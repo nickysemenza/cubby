@@ -44,7 +44,7 @@ import type { ListEntity } from "~/entity/model/list-contracts";
 import type { PresentationCoverage } from "~/entity/presentation-coverage";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-type SharedDetailRendererId = "state" | "progress";
+type SharedDetailRendererId = "state" | "progress" | "json";
 type SharedListRendererId = "data-quality" | "state" | "progress";
 
 type CustomDetailRendererId<E extends GenericDetailEntity> = Exclude<

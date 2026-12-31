@@ -341,6 +341,7 @@ export const inventoryListOverride = defineListOverride<
               },
             ),
           );
+          place("placement");
           add(
             columnHelper.accessor(
               (row) => fieldValueOf(row.product.fields.brandName),

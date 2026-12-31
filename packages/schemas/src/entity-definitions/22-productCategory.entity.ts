@@ -181,7 +181,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "children",
         weight: "answer",
         filter: { descriptor: "parentId" },
-        columns: ["name", "productCount", "effectiveSpendingCategory"],
       },
       {
         // The category's own products, as its catalog tables.
@@ -220,10 +219,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "description",
+        title: "Description",
+        weight: "content",
+        fields: ["description"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: [
-          "description",
           "aliases",
           "feature",
           "ratingProfile",
@@ -244,6 +249,11 @@ const { definition, readSchemas } = defineEntityModel({
       actionLabel: "Add product category",
     },
     list: {
+      embeddedColumns: [
+        "effectiveSpendingCategory",
+        "productCount",
+        "stockTracked",
+      ],
       primarySearch: {
         key: "name",
         placeholder: "Search product categories...",
@@ -280,6 +290,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         reference: { entity: "spendingCategory" },
         display: {
+          preview: true,
           columnGroup: "Spending policy",
           columnLabel: "Spending",
         },
@@ -619,6 +630,7 @@ Rules:
           },
         },
         display: {
+          preview: true,
           listHidden: true,
           columnGroup: "Classification",
           width: "md",
@@ -859,6 +871,7 @@ Rules:
         key: "productCount",
         kind: "number",
         display: {
+          preview: true,
           columnGroup: "Catalog",
           columnBar: true,
           width: "sm",

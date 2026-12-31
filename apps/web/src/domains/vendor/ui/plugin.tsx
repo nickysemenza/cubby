@@ -57,6 +57,9 @@ function useMergeVendorsEntityAction(): EntityActionHandles {
 export const plugin = defineEntityWebPlugin("vendor")({
   purchasedRelationCell: ProductPurchasedCell,
   detailSlots: {
+    "mail-search": detailSlot<"vendor">(() =>
+      named(import("./vendor-mail-search"), "VendorMailSearch"),
+    ),
     "spending-classification": detailSlot<"vendor">(
       () => named(spending(), "VendorSpending"),
       undefined,

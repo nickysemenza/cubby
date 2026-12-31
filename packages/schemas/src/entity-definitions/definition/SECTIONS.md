@@ -27,32 +27,39 @@ Every entity declares `presentation.sections`: what a record's page shows, in or
 
 ## Section kinds
 
-| Kind       | Draws                                                                            | Use it for                                                                  |
-| ---------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `figures`  | 1 to 3 values                                                                    | The numbers that answer the page                                            |
-| `facts`    | `fields`, or `"stored-updates"` for every stored editable field nobody else owns | A named group of fields                                                     |
-| `relation` | One many relation, plus `contextFields` above it                                 | A table with its own columns, filter or sort                                |
-| `report`   | One `<entity>.<slot>` report                                                     | A server report with the standard body                                      |
-| `chart`    | Monthly spend over a connection view                                             | `relation:<key>` or a curated view                                          |
-| `timeline` | The timeline                                                                     | `events` or `lifecycles`                                                    |
-| `custom`   | Whatever `draws` lists                                                           | A component. The section id is its key in the entity plugin's `detailSlots` |
+| Kind       | Draws                                                                            | Use it for                                                                                                                  |
+| ---------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `figures`  | 1 to 3 values                                                                    | The numbers that answer the page                                                                                            |
+| `facts`    | `fields`, or `"stored-updates"` for every stored editable field nobody else owns | A named group of fields                                                                                                     |
+| `relation` | One many relation, plus `contextFields` above it                                 | A table whose columns inherit the target's `list.embeddedColumns` (minus `backReferenceColumn`), or override with `columns` |
+| `report`   | One `<entity>.<slot>` report                                                     | A server report with the standard body                                                                                      |
+| `chart`    | Monthly spend over a connection view                                             | `relation:<key>` or a curated view                                                                                          |
+| `timeline` | The timeline                                                                     | `events` or `lifecycles`                                                                                                    |
+| `custom`   | Whatever `draws` lists                                                           | A component. The section id is its key in the entity plugin's `detailSlots`                                                 |
 
 Output keys are `field:`, `relation:`, `records:`, `chart:`, `report:` and `view:` plus a key, or `timeline`, `photos`, `documents`. Report slots are listed in `packages/schemas/src/entity-report-slots.ts`. Use `view:<id>` for data only one component reads.
 
 ## Options every section has
 
-| Option      | Default                                           | Meaning                                                                                                             |
-| ----------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `weight`    | `reference` for figures and facts, else `content` | `answer`, `content` and `evidence` fill the main column in that order. `reference` is the side column               |
-| `fold`      | `folded` for evidence, else `open`                | Whether it starts folded                                                                                            |
-| `tab`       | none                                              | `"always"` keeps it off the overview                                                                                |
-| `surfaces`  | all                                               | Any of `page`, `inspector`, `native`                                                                                |
-| `rows`      | 6 rows, or 10 lines for a custom section          | An `answer` section's own limit. Other weights cannot set it. A custom `answer` or workflow has no limit by default |
-| `whenEmpty` | none                                              | The action that keeps the section in place at zero: a section action id or `create:<entity>`                        |
+| Option      | Default                                           | Meaning                                                                                                                                                                                                                                                             |
+| ----------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `weight`    | `reference` for figures and facts, else `content` | `answer`, `content` and `evidence` fill the main column in that order. `reference` is the side column                                                                                                                                                               |
+| `fold`      | `folded` for evidence, else `open`                | Whether it starts folded                                                                                                                                                                                                                                            |
+| `tab`       | none                                              | `"always"` keeps it off the overview                                                                                                                                                                                                                                |
+| `surfaces`  | all                                               | Any of `page`, `inspector`, `native`                                                                                                                                                                                                                                |
+| `rows`      | 6 rows, or 10 lines for a custom section          | An `answer` section's own limit, or `"all"` when a missing row would mislead (a receipt and its total). Other weights cannot set it. A custom `answer` or workflow has no limit by default. `overviewRows` still draws every row when only a few would be held back |
+| `whenEmpty` | none                                              | The action that keeps the section in place at zero: a section action id or `create:<entity>`                                                                                                                                                                        |
 
 `whenEmpty: "create:<entity>"` works on a table that can add that entity and on a custom section. A custom section's slot supplies the form request as `create(record)`, and the page draws Add. Never draw your own: the page offers it in the heading, at zero and in More, and only to a member who may create one. The detail read answers that: its `actions` carry a verdict for every `create:<entity>` the page declares, and a client treats a missing one as no. Declare a record that cannot take the new one in `createAvailabilityRules` (`action-availability.ts`), with the reason a member reads.
 
 Relation tables that can create a record or include descendants offer that from More when empty, so most need no `whenEmpty`. Fact groups with an editable field do the same with `edit`.
+
+### Relation columns (`embeddedColumns`)
+
+Every entity that appears as the target of an embedded relation table owns one column set in `presentation.list.embeddedColumns` (identity column implied). When a relation section omits `columns` (including derived relation tables), the generator resolves `target.presentation.list.embeddedColumns` minus the section's `backReferenceColumn`, and emits that resolved list to both web and Swift.
+
+- A target without `embeddedColumns` fails generation when a section inherits from it.
+- An explicit `columns` array on a relation section stays literal as a per-section override (for example, adding a context-specific column or dropping a column when `backReferenceColumn` is `null` because the filter is not a direct reference).
 
 ### Closed sections and `selfReporting`
 

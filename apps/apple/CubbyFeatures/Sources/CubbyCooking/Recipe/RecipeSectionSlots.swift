@@ -142,7 +142,8 @@ struct CookbookContentsList: View {
             Text("No ingredient usage to show. Add recipes with ingredients to see usage counts.")
                 .foregroundStyle(.secondary)
         } else {
-            let cap = rowLimit ?? visibleCount
+            let held = HeldRows(limit: rowLimit, total: usage.rows.count)
+            let cap = held?.shown ?? (rowLimit == nil ? visibleCount : usage.rows.count)
             Text("\(usage.rows.count) ingredients across \(ValueFormat.number(usage.totalRecipes)) recipes")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(usage.rows.prefix(cap), id: \.ingredientId) { row in
@@ -152,17 +153,13 @@ struct CookbookContentsList: View {
                 }
                 .buttonStyle(.plain)
             }
-            if usage.rows.count > cap {
-                if let onOpenAll, rowLimit != nil {
-                    Button("View all \(usage.rows.count) ingredients") { onOpenAll() }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CubbyTokens.interaction)
-                        .buttonStyle(.plain)
-                        .frame(minHeight: CubbyTokens.hitTarget)
-                } else {
-                    Button("Show \(min(25, usage.rows.count - visibleCount)) more ingredients") {
-                        visibleCount += 25
-                    }
+            if let held {
+                HeldRowsFooter(
+                    held: held, noun: "ingredients", identifier: "cookbook.contents.showAll",
+                    onShowAll: onOpenAll)
+            } else if usage.rows.count > cap {
+                Button("Show \(min(25, usage.rows.count - visibleCount)) more ingredients") {
+                    visibleCount += 25
                 }
             }
         }

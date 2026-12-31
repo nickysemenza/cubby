@@ -855,8 +855,11 @@ function renderFieldValue<TRecord extends object>(
       variant="outline"
       size="xs"
       className="font-normal text-muted-foreground"
+      // The full words leave no room in a cell for the references themselves.
+      aria-label={singleLine ? partialReferenceLabel : undefined}
+      title={singleLine ? partialReferenceLabel : undefined}
     >
-      {partialReferenceLabel}
+      {singleLine ? "Partial" : partialReferenceLabel}
     </Badge>
   );
   const allocationAmount = (amount: number | null | undefined) =>

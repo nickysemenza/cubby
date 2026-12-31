@@ -30,6 +30,7 @@ import {
   ControlledMailImport,
   type BatchControlledMailImportMutation,
 } from "./controlled-import";
+import { SearchList } from "./search-list";
 import {
   accountLabel,
   coverageVendors,
@@ -364,49 +365,7 @@ function CellInspector({
         ]}
       />
       <section className="space-y-2" aria-label="Searches">
-        <h3 className="text-sm font-semibold">
-          Searches{" "}
-          <span className="font-mono text-muted-foreground tabular-nums">
-            {formatCount(row.searchesCompleted)}/
-            {formatCount(row.searchesTotal)}
-          </span>
-        </h3>
-        {row.searches.length ? (
-          <ul className="space-y-2 text-xs">
-            {row.searches.map((search) => (
-              <li
-                key={search.query}
-                className="flex flex-wrap items-center gap-2"
-              >
-                <code className="break-all">{search.query}</code>
-                <Badge
-                  variant={
-                    search.state === "complete"
-                      ? "positive"
-                      : search.state === "in_progress"
-                        ? "warning"
-                        : "secondary"
-                  }
-                >
-                  {mailCoverageLabel(search.state)}
-                </Badge>
-                {search.queuePosition !== null ? (
-                  <span>Queue #{formatCount(search.queuePosition)}</span>
-                ) : null}
-                {search.completedAt ? (
-                  <DateDisplay timestamp={search.completedAt} />
-                ) : null}
-                {search.runId ? (
-                  <EntityRefLink entity="run" id={search.runId} />
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <StatusText>
-            No search until the Vendor has its own website or order sender.
-          </StatusText>
-        )}
+        <SearchList row={row} />
         <p className="text-xs break-words">
           Domains: {row.domains.join(", ") || "None"}
         </p>

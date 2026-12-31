@@ -84,6 +84,13 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "fromPartyId",
+        "toPartyId",
+        "classification",
+        "amount",
+        "date",
+      ],
       primarySearch: { key: "q", placeholder: "Search transfer notes..." },
       rail: [{ field: "amount", sub: "date" }],
     },
@@ -103,7 +110,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "evidence-transactions",
         weight: "answer",
         filter: { descriptor: "ledgerTransferId" },
-        columns: ["amount", "transactionDate", "accountId", "status"],
       },
       {
         kind: "figures",
@@ -113,9 +119,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "transfer",
         title: "Transfer",
-        fields: ["fromPartyId", "toPartyId", "classification", "notes"],
+        fields: ["fromPartyId", "toPartyId", "classification"],
       },
     ],
     // The table lists the same transactions the field links.
@@ -133,6 +146,7 @@ const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
         display: {
+          preview: true,
           columnGroup: "Transfer",
           width: "md",
           mobile: { slot: "title", priority: 0 },
@@ -146,6 +160,7 @@ const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
         display: {
+          preview: true,
           columnGroup: "Transfer",
           width: "md",
           mobile: { slot: "subtitle", priority: 10 },
@@ -161,6 +176,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "number",
         control: { kind: "number", renderer: "money" },
         display: {
+          preview: true,
           columnGroup: "Transfer",
           columnBar: true,
           width: "sm",
@@ -179,6 +195,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "date",
         control: { kind: "date" },
         display: {
+          preview: true,
           columnGroup: "Transfer",
           format: "plainDate",
           mobile: { slot: "meta", priority: 20 },
@@ -191,7 +208,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
-        display: { columnGroup: "Evidence", width: "xl" },
+        display: { columnGroup: "Evidence", listHidden: true, width: "xl" },
         validation: defaultVal(z.string().nullable(), null),
       },
       {
@@ -233,9 +250,10 @@ const { definition, readSchemas } = defineEntityModel({
       idField(ledgerTransferShortcode),
       {
         key: "classification",
-        kind: "json",
+        kind: "enum",
         display: {
-          list: false,
+          columnGroup: "Transfer",
+          width: "sm",
           renderer: { detail: "ledger-transfer-classification" },
           valueOptions: [
             {

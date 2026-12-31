@@ -643,6 +643,7 @@ const { definition, readSchemas } = defineEntityModel(
             width: "xs",
             format: "bytes",
             mobile: { slot: "trailing", priority: 5 },
+            listHidden: true,
           },
         }),
         readField("contentType", "text", z.string(), {
@@ -652,6 +653,7 @@ const { definition, readSchemas } = defineEntityModel(
             columnGroup: "File",
             width: "sm",
             mobile: { slot: "subtitle", priority: 10 },
+            listHidden: true,
           },
         }),
         readField("status", "enum", z.enum(generatedImageStatusValues), {
@@ -662,6 +664,7 @@ const { definition, readSchemas } = defineEntityModel(
           display: {
             columnGroup: "Processing",
             mobile: { slot: "meta", priority: 20 },
+            listOrder: 4,
             valueOptions: [
               {
                 value: "PENDING",
@@ -740,6 +743,7 @@ const { definition, readSchemas } = defineEntityModel(
               columnLabel: "Render",
               optionRole: "status",
               optionColor: "neutral-status",
+              listHidden: true,
               valueOptions: [
                 {
                   value: "unverified",
@@ -764,6 +768,7 @@ const { definition, readSchemas } = defineEntityModel(
               columnLabel: "Storage",
               optionRole: "status",
               optionColor: "neutral-status",
+              listHidden: true,
               valueOptions: [...STORAGE_STATUS_VALUE_OPTIONS],
             },
           },
@@ -804,6 +809,7 @@ const { definition, readSchemas } = defineEntityModel(
             optionRole: "category",
             optionColor: "neutral-status",
             optionGlyph: "image",
+            listHidden: true,
           },
           validation: {
             read: z.enum(imageSourceValues),
@@ -859,7 +865,7 @@ const { definition, readSchemas } = defineEntityModel(
           column: { defaultValue: false },
           control: { kind: "checkbox" },
           kind: "boolean",
-          display: { columnGroup: "Processing" },
+          display: { columnGroup: "Processing", listHidden: true },
           validation: {
             read: z.boolean(),
             create: null,
@@ -869,7 +875,7 @@ const { definition, readSchemas } = defineEntityModel(
         readField("verifiedAt", "timestamp", dateTime.nullable(), {
           column: true,
           nullable: true,
-          display: { columnGroup: "Processing" },
+          display: { columnGroup: "Processing", listOrder: 3 },
         }),
         {
           audit: false,
@@ -878,7 +884,11 @@ const { definition, readSchemas } = defineEntityModel(
           control: { kind: "text", placeholder: "ISO date and time" },
           kind: "timestamp",
           nullable: true,
-          display: { columnGroup: "Provenance", format: "timestamp" },
+          display: {
+            columnGroup: "Provenance",
+            format: "timestamp",
+            listOrder: 2,
+          },
           validation: {
             read: dateTime.nullable(),
             create: null,
@@ -932,7 +942,11 @@ const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           reference: { entity: "ledgerParty" },
           control: entitySelect(),
-          display: { columnGroup: "Provenance", columnLabel: "Captured by" },
+          display: {
+            columnGroup: "Provenance",
+            columnLabel: "Captured by",
+            listOrder: 1,
+          },
           explanation: {
             ruleId: "image.capturedBy",
             description:
@@ -972,6 +986,7 @@ const { definition, readSchemas } = defineEntityModel(
             columnLabel: "Attribution",
             optionRole: "status",
             optionColor: "neutral-status",
+            listHidden: true,
             valueOptions: [...CAPTURE_ATTRIBUTION_VALUE_OPTIONS],
           },
         }),

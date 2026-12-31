@@ -413,6 +413,9 @@ describe("Email review report", () => {
     // Another member's Email reads as metadata: no pipeline, no review.
     const foreignBlocks = await report(foreign.email.shortcode);
     expect(rows(foreignBlocks, "Email pipeline")).toEqual([]);
+    expect(rows(foreignBlocks, "Import status")).toEqual([
+      expect.objectContaining({ title: "Import outcome" }),
+    ]);
     expect(
       foreignBlocks.flatMap((block) =>
         block.kind === "records"
@@ -932,5 +935,88 @@ describe("Email review report", () => {
     );
     expect(usage.join("\n")).not.toContain("synthetic-unrelated");
     expect(usage.join("\n")).toMatch(/Est\. \$99 per Email/u);
+  });
+
+  it("names the email owner instead of addressing a foreign viewer when a member hold is open", async () => {
+    const ownerUserId = testUserId("synthetic-foreign-hold-owner");
+    await getDb(ctx.db)
+      .insert(user)
+      .values({
+        id: ownerUserId,
+        name: "Synthetic Hold Owner",
+        email: "foreign-hold-owner@example.test",
+        emailVerified: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing();
+    const ownerParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Hold Owner",
+      kind: "member",
+      userId: ownerUserId,
+    });
+    const email = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: ownerParty.id,
+      mailboxId: "synthetic-foreign-hold-mailbox",
+      messageId: "synthetic-foreign-hold-msg",
+      checksum: "e".repeat(64),
+      classification: "related",
+      status: "completed",
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({
+        latestOutcome: "needs_member",
+        latestOutcomeDetail: {
+          outcome: "needs_member",
+          category: "member_decision",
+          executor: "human",
+          reason: "Synthetic settlement conflict",
+          waitingOn: null,
+          runId: null,
+        },
+        projectionComputedAt: new Date("2026-10-15T12:00:00Z"),
+      })
+      .where(eq(emailTable.id, email.id));
+
+    const foreignBlocks = await emailReviewReport(
+      ctx.db,
+      email.shortcode,
+      null,
+      ctx.actor,
+    );
+    const foreignImport = foreignBlocks.find(
+      (block) => block.kind === "records" && block.title === "Import status",
+    );
+    if (foreignImport?.kind !== "records")
+      throw new Error("Foreign import block missing");
+    const foreignOutcome = foreignImport.rows.find(
+      (row) => row.title === "Import outcome",
+    );
+    const foreignText =
+      foreignOutcome?.lines?.map((entry) => entry.text).join("\n") ?? "";
+    expect(foreignText).toContain("Needs Synthetic Hold Owner");
+    expect(foreignText).toContain("Synthetic Hold Owner's call");
+    expect(foreignText).toContain("settled by Synthetic Hold Owner");
+    expect(foreignText).not.toContain("Needs you");
+    expect(foreignText).not.toContain("Your call");
+
+    const ownerBlocks = await emailReviewReport(ctx.db, email.shortcode, null, {
+      ...ctx.actor,
+      userId: ownerUserId,
+    });
+    const ownerPipeline = ownerBlocks.find(
+      (block) => block.kind === "records" && block.title === "Email pipeline",
+    );
+    if (ownerPipeline?.kind !== "records")
+      throw new Error("Owner pipeline block missing");
+    const ownerOutcome = ownerPipeline.rows.find(
+      (row) => row.title === "Import outcome",
+    );
+    const ownerText =
+      ownerOutcome?.lines?.map((entry) => entry.text).join("\n") ?? "";
+    expect(ownerText).toContain("Needs you");
+    expect(ownerText).toContain("Your call");
+    expect(ownerText).toContain("settled by a member");
   });
 });

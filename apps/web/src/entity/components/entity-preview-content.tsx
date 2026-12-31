@@ -4,6 +4,7 @@ import {
   dataQuality,
 } from "@cubby/schemas/data-quality";
 import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
+import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
   imageUrlSummary,
@@ -18,7 +19,7 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { z } from "zod";
 
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
@@ -63,8 +64,8 @@ import {
   ManifestCard,
   type ManifestCardProps,
   PreviewIdentityHeader,
+  PreviewLoading,
 } from "../preview/manifest-card";
-import type { HoverPreviewEntity } from "../preview/preview-entities";
 import { PreviewQuery } from "../preview/preview-query";
 
 type EntityPreviewDensity = "compact" | "rich";
@@ -133,7 +134,7 @@ function ResolvedManifestCard({
 // preview facts (`entityPreviewFacts`), inline related records, and quality.
 // usda-food keeps its own card: it is the external USDA catalog read by fdc_id.
 
-type ManifestPreviewEntity = Exclude<HoverPreviewEntity, "usda-food">;
+type ManifestPreviewEntity = Exclude<BrowserRoutedEntity, "usda-food">;
 
 const titleValue = z.string().nullish();
 const recordId = z.string();
@@ -171,11 +172,14 @@ function PreviewRelatedRecords({
   id,
   density,
   excludeTargets,
+  shown,
 }: {
   entity: ManifestPreviewEntity;
   id: string;
   density: EntityPreviewDensity;
   excludeTargets?: readonly Entity[];
+  /** Records the card's facts already name; a branch of only those repeats them. */
+  shown: ReadonlySet<string>;
 }) {
   const supported = entityRoster[entity].graph;
   const query = useQuery({
@@ -201,7 +205,13 @@ function PreviewRelatedRecords({
       (branch) =>
         branch.totalCount > 0 &&
         branch.items.length > 0 &&
-        !excluded.has(branch.target),
+        !excluded.has(branch.target) &&
+        !(
+          branch.totalCount === branch.items.length &&
+          branch.items.every((ref) =>
+            shown.has(entityRefKey(ref.entityKind, ref.entityId)),
+          )
+        ),
     )
     .toSorted(
       (a, b) =>
@@ -343,6 +353,27 @@ function previewSource(entity: ManifestPreviewEntity, data: object) {
       />
       {page && <span className="shrink-0">p. {page}</span>}
     </div>
+  );
+}
+
+/** The records the declared preview facts link to. */
+function previewFactRecords(
+  queryClient: QueryClient,
+  entity: ManifestPreviewEntity,
+  data: object,
+): ReadonlySet<string> {
+  const { preview } = entityMetadata(queryClient, entity).summary.detail;
+  const { fields } = entityMetadata(queryClient, entity).fields;
+  return new Set(
+    fields
+      .filter((field) => preview.includes(field.key))
+      .flatMap((field) => {
+        const reference = readDisplayReferenceField(data, field);
+        const target = entitySchema.safeParse(reference?.entity).data;
+        return reference && target
+          ? reference.items.map((item) => entityRefKey(target, item.id))
+          : [];
+      }),
   );
 }
 
@@ -599,6 +630,7 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
               id={id}
               density={density}
               excludeTargets={excludeRelationTargets}
+              shown={previewFactRecords(queryClient, entity, data)}
             />
           )}
         </div>
@@ -613,7 +645,7 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
  */
 export function EntityPreviewContent(
   props: {
-    entity: HoverPreviewEntity;
+    entity: BrowserRoutedEntity;
     id: string;
   } & CompactPreviewPresentation,
 ) {
@@ -642,7 +674,7 @@ function RecordPreview({
   seedName,
   onNameResolved,
   onRecordResolved,
-}: { entity: HoverPreviewEntity; id: string } & CompactPreviewPresentation) {
+}: { entity: BrowserRoutedEntity; id: string } & CompactPreviewPresentation) {
   // usda-food is the external USDA catalog (fdc_id, no kernel get). Every
   // other entity is a uniform detail fetch, keyed here so switching entities
   // remounts rather than changing the query a single instance holds.
@@ -659,18 +691,22 @@ function RecordPreview({
       />
     );
   return (
-    <ManifestPreviewContent
-      key={entity}
-      entity={entity}
-      id={id}
-      density={density}
-      includeRelations={includeRelations}
-      excludeRelationTargets={excludeRelationTargets}
-      showOpenAction={showOpenAction}
-      showIdentityHeader={showIdentityHeader}
-      seedName={seedName}
-      onNameResolved={onNameResolved}
-      onRecordResolved={onRecordResolved}
-    />
+    // A type's metadata loads on first use. Its own boundary keeps that wait
+    // from suspending the pane around the preview.
+    <Suspense fallback={<PreviewLoading />}>
+      <ManifestPreviewContent
+        key={entity}
+        entity={entity}
+        id={id}
+        density={density}
+        includeRelations={includeRelations}
+        excludeRelationTargets={excludeRelationTargets}
+        showOpenAction={showOpenAction}
+        showIdentityHeader={showIdentityHeader}
+        seedName={seedName}
+        onNameResolved={onNameResolved}
+        onRecordResolved={onRecordResolved}
+      />
+    </Suspense>
   );
 }

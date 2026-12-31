@@ -16,6 +16,7 @@ import type {
   CustomSectionPlace,
   DetailSlotComponent,
 } from "~/entity/entity-detail/detail-slots";
+import { overviewRows } from "~/entity/entity-detail/plan/plan-detail-page";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { formatCount } from "~/lib/number-format";
@@ -126,6 +127,10 @@ export function CategoryCatalogView({
   }
 
   if (catalogQuery.data.productCount > 0) {
+    const drawn = overviewRows(
+      place?.rows ?? null,
+      catalogQuery.data.productCount,
+    );
     return (
       <FloatingInspectorLayout
         panel={preview.floatingInspector}
@@ -142,8 +147,8 @@ export function CategoryCatalogView({
             onOpen={handleOpenRow}
             flat={surface === "detail"}
             preview={
-              place && place.rows !== null
-                ? { rows: place.rows, onOpenAll: place.onOpenAll }
+              place && drawn !== null
+                ? { rows: drawn, onOpenAll: place.onOpenAll }
                 : undefined
             }
           />

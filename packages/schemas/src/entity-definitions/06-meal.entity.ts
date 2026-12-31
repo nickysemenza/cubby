@@ -216,6 +216,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
       },
       list: {
+        embeddedColumns: ["date", "mealType", "mealKind", "recipes", "cost"],
         rail: [{ field: "costTotal" }],
         savedViews: [
           {

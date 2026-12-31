@@ -244,6 +244,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           display: {
             columnGroup: "Booking",
+            listOrder: 5,
             columnLabel: "Categories",
             renderer: {
               detail: "spending-category-summary",
@@ -297,6 +298,7 @@ const { definition, readSchemas } = defineEntityModel(
           display: {
             columnGroup: "Evidence",
             columnLabel: "Evidence",
+            listHidden: true,
             optionRole: "status",
             optionColor: "neutral-status",
           },
@@ -336,6 +338,7 @@ const { definition, readSchemas } = defineEntityModel(
           control: entitySelect(),
           display: {
             columnGroup: "Transaction",
+            listOrder: 3,
             width: "md",
             mobile: { slot: "subtitle", priority: 10, interactive: true },
           },
@@ -350,7 +353,12 @@ const { definition, readSchemas } = defineEntityModel(
           control: entitySelect(),
           // Detail shows `allocations` instead: this mirror is NULL exactly
           // when a charge settles more than one purchase.
-          display: { columnGroup: "Booking", detail: false, width: "sm" },
+          display: {
+            columnGroup: "Booking",
+            detail: false,
+            listOrder: 4,
+            width: "md",
+          },
           validation: defaultVal(purchaseShortcode.nullable(), null),
         },
         {
@@ -457,6 +465,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           display: {
             columnGroup: "Transaction",
+            listOrder: 6,
             width: "sm",
             optionRole: "category",
             optionColor: "domain-finance",
@@ -497,6 +506,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           display: {
             columnGroup: "Transaction",
+            listOrder: 7,
             mobile: { slot: "meta", priority: 20 },
             optionRole: "status",
             optionColor: "neutral-status",
@@ -543,6 +553,7 @@ const { definition, readSchemas } = defineEntityModel(
           display: {
             columnGroup: "Evidence",
             columnLabel: "Proof",
+            listHidden: true,
             optionRole: "status",
             optionColor: "neutral-status",
           },
@@ -563,6 +574,7 @@ const { definition, readSchemas } = defineEntityModel(
           display: {
             columnGroup: "Transaction",
             columnBar: true,
+            listOrder: 1,
             width: "sm",
             format: "currency",
             mobile: { slot: "trailing", priority: 1 },
@@ -579,6 +591,7 @@ const { definition, readSchemas } = defineEntityModel(
             columnGroup: "Transaction",
             detail: false,
             columnLabel: "Date",
+            listOrder: 2,
             format: "plainDate",
             mobile: { slot: "meta", priority: 25 },
           },
@@ -592,6 +605,7 @@ const { definition, readSchemas } = defineEntityModel(
           control: { kind: "date" },
           display: {
             columnGroup: "Transaction",
+            listHidden: true,
             format: "plainDate",
             mobile: { slot: "meta", priority: 30 },
           },
@@ -722,6 +736,7 @@ const { definition, readSchemas } = defineEntityModel(
           display: {
             columnGroup: "Booking",
             detail: false,
+            listHidden: true,
             width: "sm",
             valueOptions: [
               {
@@ -1612,7 +1627,7 @@ export default defineEntity(
         { edge: "Purchase.vendorId", direction: "outgoing" },
       ])
       .named("vendor", "Vendor", {
-        view: { columnGroup: "Booking", defaultVisible: true },
+        view: { columnGroup: "Booking" },
       }),
     r
       .path("expense", "many", [

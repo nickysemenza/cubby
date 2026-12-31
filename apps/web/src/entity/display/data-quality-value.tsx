@@ -13,6 +13,7 @@ import { z } from "zod";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { useTightCell } from "~/ui/data-ink/table/cell-fit";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { FailureIcon } from "~/ui/icons/failure.gen";
 import { NotStartedIcon } from "~/ui/icons/not-started.gen";
@@ -41,6 +42,17 @@ function QualityTip({
   );
 }
 
+/** The number carries the status by itself in a tight table. */
+function scoreTone(quality: GlanceQuality) {
+  if (quality.status === "defect") return "text-destructive";
+  if (quality.halved || (quality.score != null && quality.score < 60))
+    return "text-urgency";
+  if (quality.status === "needs_data") return "text-warning-ink";
+  if (quality.status === "complete_with_exceptions")
+    return "text-muted-foreground";
+  return quality.status === "complete" ? "text-positive" : "text-foreground";
+}
+
 /**
  * Quality reads as a compact icon in dense cells and cards (with a gap count
  * only when items are missing or broken), keeping the full status in a tooltip
@@ -60,6 +72,7 @@ export function DataQualityValue({
   tooltip?: boolean;
 }) {
   const dense = useDenseCell(compact);
+  const tight = useTightCell();
   if (!quality)
     return (
       <span
@@ -91,7 +104,6 @@ export function DataQualityValue({
     const halved = quality.halved === true;
     const warning = quality.status === "needs_data";
     const exemptCapped = quality.status === "complete_with_exceptions";
-    const complete = quality.status === "complete";
     const segments =
       quality.gaps && quality.exceptions
         ? segmentsFromQuality({
@@ -108,21 +120,12 @@ export function DataQualityValue({
         : quality.exempt
           ? VerifiedIcon
           : SuccessIcon;
-    const scoreTone = defect
-      ? "text-destructive"
-      : halved || (quality.score != null && quality.score < 60)
-        ? "text-urgency"
-        : warning
-          ? "text-warning-ink"
-          : exemptCapped
-            ? "text-muted-foreground"
-            : complete
-              ? "text-positive"
-              : "text-foreground";
     return (
       <QualityTip enabled={tooltip} content={description}>
         <span
           data-quality-status={quality.status}
+          // The number alone: its tone still says a check failed.
+          data-tight-form={tight ? "" : undefined}
           className={cn(
             "inline-flex min-w-0 items-center gap-1.5 text-xs tabular-nums",
             defect
@@ -134,7 +137,7 @@ export function DataQualityValue({
                   : "text-muted-foreground",
           )}
         >
-          {!segments ? (
+          {!segments && !tight ? (
             <Icon aria-hidden className="size-3.5 shrink-0" />
           ) : null}
           <span
@@ -142,12 +145,12 @@ export function DataQualityValue({
             data-quality-score-cell
             className={cn(
               "min-w-6 text-right font-mono font-medium",
-              scoreTone,
+              scoreTone(quality),
             )}
           >
             {quality.score != null ? quality.score : "—"}
           </span>
-          {segments ? (
+          {segments && !tight ? (
             <span aria-hidden className="inline-flex w-14 shrink-0">
               <SegmentedScoreBar
                 variant="mini"
@@ -156,7 +159,7 @@ export function DataQualityValue({
               />
             </span>
           ) : null}
-          {defect ? (
+          {tight ? null : defect ? (
             <span
               aria-hidden
               className="rounded-chip bg-destructive-surface px-1 py-0.5 text-2xs leading-none font-medium text-destructive"

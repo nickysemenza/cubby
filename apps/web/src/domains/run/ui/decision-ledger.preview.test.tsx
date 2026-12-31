@@ -108,7 +108,7 @@ it("preserves attention rows and the inspector after resolution while arrivals w
       screen.queryByRole("row", { name: new RegExp(arrival.id) }),
     ).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Show 1 new items" }),
+      screen.getByRole("button", { name: "Show 1 new item" }),
     );
     expect(
       await screen.findByRole("row", { name: new RegExp(arrival.id) }),

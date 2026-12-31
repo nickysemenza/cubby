@@ -68,7 +68,13 @@ function FitFixture({
     getRowId: (row) => row.id,
   });
   const ref = useRef<HTMLDivElement>(null);
-  const measured = useRenderedColumnWidths(table, ref, scope, true);
+  const { full: measured } = useRenderedColumnWidths(
+    table,
+    ref,
+    scope,
+    true,
+    "full",
+  );
   const manual = new Set(Object.keys(table.state.columnSizing ?? {}));
   const fitted = resolvedTableColumnWidths(
     table.getVisibleLeafColumns(),
@@ -215,7 +221,13 @@ function DateFitFixture() {
     getRowId: (row) => row.id,
   });
   const ref = useRef<HTMLDivElement>(null);
-  const measured = useRenderedColumnWidths(table, ref, "date", true);
+  const { full: measured } = useRenderedColumnWidths(
+    table,
+    ref,
+    "date",
+    true,
+    "full",
+  );
   const column = table.getVisibleLeafColumns()[0];
   const cell = table.getRowModel().rows[0]?.getVisibleCells()[0];
   if (!column || !cell) throw new Error("Missing synthetic date cell");

@@ -575,6 +575,7 @@ function StaticHeader<TData extends RowData>({
   return (
     <TableHead
       data-column-id={header.column.id}
+      data-entity-column-role={header.column.columnDef.meta?.entityColumnRole}
       colSpan={header.colSpan}
       aria-sort={ariaSort(sortDirection)}
       data-sorted={sortDirection || undefined}
@@ -668,6 +669,7 @@ function SortableHeader<TData extends RowData>({
     <TableHead
       ref={setNodeRef}
       data-column-id={header.column.id}
+      data-entity-column-role={header.column.columnDef.meta?.entityColumnRole}
       colSpan={header.colSpan}
       aria-sort={ariaSort(sortDirection)}
       data-sorted={sortDirection || undefined}

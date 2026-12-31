@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { HeldRows } from "~/entity/entity-detail/page/held-rows";
+import { overviewRows } from "~/entity/entity-detail/plan/plan-detail-page";
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
@@ -91,11 +93,14 @@ export function RecipeUsagesTable({
           (a.sectionName ?? "").localeCompare(b.sectionName ?? ""),
       );
   }, [usages, ingredientName, aliases]);
+  const recipeIds = useMemo(
+    () => [...new Set(rows.map((row) => row.recipe.id))],
+    [rows],
+  );
+  const drawn = overviewRows(recipeLimit, recipeIds.length);
   const visible = useMemo(() => {
     if (recipeLimit !== null) {
-      const shown = new Set(
-        [...new Set(rows.map((row) => row.recipe.id))].slice(0, recipeLimit),
-      );
+      const shown = new Set(recipeIds.slice(0, drawn ?? undefined));
       return rows.filter((row) => shown.has(row.recipe.id));
     }
     const query = search.trim().toLocaleLowerCase();
@@ -106,7 +111,7 @@ export function RecipeUsagesTable({
           ),
         )
       : rows;
-  }, [recipeLimit, search, rows]);
+  }, [drawn, recipeIds, recipeLimit, search, rows]);
   const imageRefs = useMemo(
     () =>
       visible.map((row) => ({
@@ -130,7 +135,7 @@ export function RecipeUsagesTable({
           value={search}
           onChange={setSearch}
           shown={new Set(visible.map((row) => row.recipe.id)).size}
-          total={new Set(rows.map((row) => row.recipe.id)).size}
+          total={recipeIds.length}
         />
       ) : null}
       {visible.length === 0 && (
@@ -139,7 +144,7 @@ export function RecipeUsagesTable({
       <div
         aria-hidden="true"
         className={cn(
-          "hidden gap-4 pb-1 text-xs text-muted-foreground @xl:grid",
+          "hidden h-(--table-header-height) items-center gap-4 border-b border-border px-2 text-xs font-medium text-muted-foreground @xl:grid",
           hasLines ? WITH_LINES : WITHOUT_LINES,
         )}
       >
@@ -147,13 +152,13 @@ export function RecipeUsagesTable({
         <span>Saved amount</span>
         {hasLines ? <span>Original line</span> : null}
       </div>
-      <ul className="divide-y divide-border border-t border-border">
+      <ul className="divide-y divide-border/60 border-b border-border/60">
         {visible.map((row) => {
           const amount = formatAmounts(row.amounts);
           return (
             <li
               key={row.id}
-              className="space-y-2 py-2 [overflow-wrap:anywhere]"
+              className="space-y-2 px-2 py-2 [overflow-wrap:anywhere] transition-colors hover:bg-muted/40"
             >
               <div
                 className={cn(
@@ -240,6 +245,9 @@ export function RecipeUsagesTable({
           );
         })}
       </ul>
+      {drawn === null ? null : (
+        <HeldRows drawn={drawn} total={recipeIds.length} />
+      )}
     </div>
   );
 }

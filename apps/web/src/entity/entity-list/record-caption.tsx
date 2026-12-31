@@ -5,6 +5,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { QueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
+import { compactFieldRendererFor } from "~/entity/display/compact-field-renderers";
 import {
   type DisplayField,
   renderCompactFieldValue,
@@ -126,6 +127,8 @@ function resolveCardTextOverride(
   row: object,
   field: DisplayField,
   resolution: ReturnType<typeof fieldResolutionFor>,
+  /** Whether an empty value still draws something. */
+  hasStandIn: boolean,
 ): { skip: true } | { skip: false; text: string | null } {
   const reference = readDisplayReferenceField(row, field);
   if (reference) {
@@ -134,7 +137,9 @@ function resolveCardTextOverride(
       : { skip: false, text: null };
   }
   const rawValue = storedCardValue(row, field, resolution);
-  if (isEmptyCardValue(rawValue, field.display.format)) return { skip: true };
+  if (isEmptyCardValue(rawValue, field.display.format) && !hasStandIn) {
+    return { skip: true };
+  }
   if (field.kind === "number" && rawValue === 0) return { skip: true };
   if (field.kind === "json" && field.display.format === null) {
     if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
@@ -159,6 +164,8 @@ export function recordCardMetadata(
   entity: Entity,
   row: object,
   maxFacts = 3,
+  /** Exactly these fields, in this order, instead of the record's own pick. */
+  keys?: readonly string[],
 ): RecordCardMetadata {
   const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return { facts: [] };
@@ -190,15 +197,17 @@ export function recordCardMetadata(
     [...fieldsByKey.values()].map(({ display }) => display.labelPath),
   );
   const candidateKeys = [
-    ...new Set([
-      ...(summary.list.shelf?.subtitle ?? []),
-      ...summary.searchFacts,
-      ...(summary.detail.hero.chip ? [summary.detail.hero.chip] : []),
-      ...(summary.detail.hero.breadcrumb
-        ? [summary.detail.hero.breadcrumb]
-        : []),
-      ...orderedListKeys,
-    ]),
+    ...new Set(
+      keys ?? [
+        ...(summary.list.shelf?.subtitle ?? []),
+        ...summary.searchFacts,
+        ...(summary.detail.hero.chip ? [summary.detail.hero.chip] : []),
+        ...(summary.detail.hero.breadcrumb
+          ? [summary.detail.hero.breadcrumb]
+          : []),
+        ...orderedListKeys,
+      ],
+    ),
   ].filter(
     (key) =>
       key !== titleField &&
@@ -228,7 +237,14 @@ export function recordCardMetadata(
     const resolution = fieldResolutionFor(row, field.key);
     if (resolution?.result.kind === "missing") continue;
 
-    const extracted = resolveCardTextOverride(row, field, resolution);
+    const extracted = resolveCardTextOverride(
+      row,
+      field,
+      resolution,
+      // A named field may still have a stand-in, such as a printed count.
+      keys !== undefined &&
+        compactFieldRendererFor(entity, field.key)?.(row) != null,
+    );
     if (extracted.skip) continue;
 
     const figKind = cardFigureKind(field);

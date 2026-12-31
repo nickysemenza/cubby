@@ -17,8 +17,12 @@ import {
   reviewEmailEvidenceInput,
   reviewEmailEvidenceOut,
 } from "@cubby/schemas/email-decision-review";
-import { runShortcode } from "@cubby/schemas/identifiers";
-import { mailCoverage, mailCoverageInput } from "@cubby/schemas/mail-coverage";
+import { runShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
+import {
+  mailCoverage,
+  mailCoverageInput,
+  vendorMailSearch,
+} from "@cubby/schemas/mail-coverage";
 import {
   controlledMailImportInput,
   controlledMailImportOutput,
@@ -264,6 +268,16 @@ export const purchaseImportContract = defineContract(
           ["shopOrder"],
           ["purchase"],
         ],
+        profile: "live-status",
+      },
+    }),
+    vendorMailSearch: query({
+      exposure: "view",
+      note: "The Vendor page's Mail search; agents read mail_coverage with vendorId",
+      input: z.strictObject({ vendorId: vendorShortcode }),
+      output: vendorMailSearch,
+      cache: {
+        tags: [["run"], ["email"], ["vendor"], ["vendorAccount"], ["purchase"]],
         profile: "live-status",
       },
     }),

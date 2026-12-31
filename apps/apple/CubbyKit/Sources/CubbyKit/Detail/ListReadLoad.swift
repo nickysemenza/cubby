@@ -8,13 +8,11 @@ extension DetailPagePlanner.ReadLoad {
         case .loaded:
             let failed = list.refreshError != nil || list.nextPageError != nil
             // A changed query keeps the rows it had, without a total, until it answers.
-            guard let meta = list.meta else {
+            guard list.meta != nil else {
                 return resolved(list.rows.isEmpty ? nil : .ready(), failed: failed)
             }
             return resolved(
-                .ready(
-                    count: meta.totalCount ?? (list.hasMore ? nil : list.rows.count),
-                    hasMore: list.hasMore),
+                .ready(count: list.listedCount, hasMore: list.hasMore),
                 failed: failed)
         }
     }
@@ -36,7 +34,7 @@ extension DetailPagePlanner.ReadLoad {
         case .failed, .unavailable: return .error
         case .loaded:
             let failed = list.refreshError != nil || list.nextPageError != nil
-            guard let meta = list.meta else {
+            guard list.meta != nil else {
                 // Keep the last known overflow state while a filter toggle (e.g. Include
                 // descendants) is reloading so the full tab does not vanish mid-request.
                 let kept = section.lastKnownHasMore
@@ -50,10 +48,10 @@ extension DetailPagePlanner.ReadLoad {
                             hasMore: kept),
                     failed: failed)
             }
-            let listed = meta.totalCount ?? (list.hasMore ? nil : list.rows.count)
+            let listed = list.listedCount
             let count = section.includesDescendants ? section.effectiveDirectCount : listed
             let overflowsOverview =
-                overviewLimit.flatMap { limit in listed.map { $0 > limit } } ?? false
+                listed.map { OverviewRows.holds(overviewLimit, total: $0) } ?? false
             let hasMore = list.hasMore || overflowsOverview
             if listed == 0 && !failed { return .empty }
             // Descendant rows under a record with 0 direct rows keep the section (and View all)

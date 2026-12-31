@@ -302,10 +302,10 @@ export interface UseEntityListOptions<
     resolve: (row: TData) => EntityActionSubject | null;
   };
   initialColumnVisibility?: Record<string, boolean>;
-  adaptiveColumns?: {
-    priority: readonly string[];
-    forceVisible: readonly string[];
-  };
+  /** Column ids that lead the default order. */
+  columnPriority?: readonly string[];
+  /** Rows to draw of a total (undefined while unknown); null draws every loaded row. */
+  overviewRowsOf?: (total: number | undefined) => number | null;
   nameClassName?: string;
   /** Inline-edit callbacks must be referentially stable. */
   nameEditable?: {
@@ -369,6 +369,8 @@ export interface UseEntityListReturn<
   /** Loaded member rows from any expanded folded Product groups. */
   foldedMemberRows: TRow[];
   totalCount: number | undefined;
+  /** Set while `overviewRowsOf` holds rows back; `total` is undefined until counted. */
+  heldRows: { drawn: number; total: number | undefined } | null;
   unresolvedCount: number | undefined;
   resultMembership: ListResultMembership;
   setResultMembership: (membership: ListResultMembership) => void;
@@ -614,6 +616,40 @@ function countClosedGroupUnselected<TRow extends BaseListRow>(
   return total;
 }
 
+/** The loaded rows an overview draws, and what it holds back. */
+function useDrawnRows<TRow>(
+  loadedRows: TRow[],
+  {
+    pages,
+    totalCount,
+    isLoading,
+  }: {
+    pages?: readonly { meta: { hasNextPage: boolean } }[];
+    totalCount: number | undefined;
+    isLoading: boolean;
+  },
+  overviewRowsOf: ((total: number | undefined) => number | null) | undefined,
+) {
+  // The page's own word: `infiniteScroll.hasNextPage` turns false during a
+  // refresh, which would let held rows in and call the list whole.
+  const morePages = pages?.at(-1)?.meta.hasNextPage ?? false;
+  const drawn =
+    overviewRowsOf?.(
+      totalCount ?? (morePages ? undefined : loadedRows.length),
+    ) ?? null;
+  const data = useMemo(
+    () => (drawn === null ? loadedRows : loadedRows.slice(0, drawn)),
+    [drawn, loadedRows],
+  );
+  return {
+    data,
+    heldRows:
+      drawn === null || isLoading
+        ? null
+        : { drawn: data.length, total: totalCount },
+  };
+}
+
 export function useEntityList<
   TData extends BaseListRow,
   TFilters extends object,
@@ -650,7 +686,8 @@ export function useEntityList<
   selectable,
   deletable,
   initialColumnVisibility,
-  adaptiveColumns,
+  columnPriority,
+  overviewRowsOf,
   nameClassName,
   nameEditable,
   nameSuffix,
@@ -843,17 +880,6 @@ export function useEntityList<
       },
     };
   }, [activeSavedView, worklistColumns]);
-  const revealed = viewColumns.transientColumnVisibility;
-  const fitColumns = useMemo(() => {
-    if (!adaptiveColumns || !revealed) return adaptiveColumns;
-    return {
-      ...adaptiveColumns,
-      forceVisible: [
-        ...adaptiveColumns.forceVisible,
-        ...Object.keys(revealed).filter((id) => revealed[id]),
-      ],
-    };
-  }, [adaptiveColumns, revealed]);
   const visibility = useEntityListColumnVisibility({
     entity,
     initialColumnVisibility,
@@ -902,7 +928,7 @@ export function useEntityList<
   });
 
   const {
-    data,
+    data: loadedRows,
     isPreviousData,
     totalCount,
     sums,
@@ -912,6 +938,11 @@ export function useEntityList<
     timing,
     refreshControls,
   } = infiniteResult;
+  const { data, heldRows } = useDrawnRows(
+    loadedRows,
+    infiniteResult,
+    overviewRowsOf,
+  );
   const { setColumnFilters, columnFilters } = tableState;
   const rootBatches = infiniteResult.pages?.[0]?.meta.batches;
   const memberships = useBatchMemberships(
@@ -1445,7 +1476,7 @@ export function useEntityList<
     initialColumnVisibility: visibility.initialColumnVisibility,
     columnVisibility: listVisibility,
     onColumnVisibilityChange: setColumnVisibility,
-    adaptiveColumns: fitColumns,
+    columnPriority,
     autoHiddenColumns,
     scrollRestorationId: entity,
     serverTotals,
@@ -1618,6 +1649,7 @@ export function useEntityList<
     },
     currentFilters,
     data,
+    heldRows,
     foldedMemberRows,
     // Withhold until the first response lands — the underlying query hooks
     // default totalCount to 0 pre-response, which would otherwise flash

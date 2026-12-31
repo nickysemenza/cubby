@@ -139,6 +139,14 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Sync a connected Shop account to see its orders.",
     },
     list: {
+      embeddedColumns: [
+        "vendorId",
+        "ledgerPartyId",
+        "effectiveDeliveryStatus",
+        "placedAt",
+        "total",
+        "linkedPurchaseId",
+      ],
       initialFilter: [
         { id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] },
         { id: "trackingEvidence", value: "none" },
@@ -260,7 +268,7 @@ const { definition, readSchemas } = defineEntityModel({
       readField("ledgerPartyId", "identifier", shortcodeSchema("ledgerParty"), {
         column: true,
         reference: { entity: "ledgerParty" },
-        display: { listOrder: 11, columnLabel: "Member" },
+        display: { preview: true, listOrder: 2, columnLabel: "Member" },
       }),
       readField(
         "linkedPurchaseId",
@@ -270,7 +278,7 @@ const { definition, readSchemas } = defineEntityModel({
           column: true,
           nullable: true,
           reference: { entity: "purchase" },
-          display: { listOrder: 6, columnLabel: "Purchase" },
+          display: { preview: true, listOrder: 6, columnLabel: "Purchase" },
         },
       ),
       readField(
@@ -281,7 +289,7 @@ const { definition, readSchemas } = defineEntityModel({
           column: true,
           nullable: true,
           reference: { entity: "vendor" },
-          display: { listOrder: 2, columnLabel: "Vendor" },
+          display: { preview: true, listOrder: 1, columnLabel: "Vendor" },
         },
       ),
       readField(
@@ -292,7 +300,7 @@ const { definition, readSchemas } = defineEntityModel({
           reference: { entity: "product", multiple: true },
           display: {
             detail: false,
-            listOrder: 3,
+            listOrder: 7,
             columnLabel: "Products",
             width: "lg",
             referencePreviewLimit: 3,
@@ -309,7 +317,7 @@ const { definition, readSchemas } = defineEntityModel({
           reference: { entity: "shipment", multiple: true },
           display: {
             detail: false,
-            listOrder: 7,
+            listOrder: 8,
             columnLabel: "Shipments",
             width: "md",
             referencePreviewLimit: 2,
@@ -323,7 +331,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           reference: { entity: "email", multiple: true },
           display: {
-            listOrder: 8,
+            listHidden: true,
             columnLabel: "Emails",
             width: "lg",
             referencePreviewLimit: 2,
@@ -337,7 +345,7 @@ const { definition, readSchemas } = defineEntityModel({
       readField("source", "text", sources, {
         column: true,
         display: {
-          listOrder: 9,
+          listHidden: true,
           columnLabel: "Source",
           optionRole: "category",
           optionColor: "domain-purchases",
@@ -358,7 +366,12 @@ const { definition, readSchemas } = defineEntityModel({
       readField("placedAt", "timestamp", dateTime.nullable(), {
         column: true,
         nullable: true,
-        display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
+        display: {
+          preview: true,
+          listOrder: 3,
+          columnLabel: "Placed",
+          format: "timestamp",
+        },
       }),
       // Shop's order status mostly repeats Delivery; the Display menu keeps it.
       nullableText(
@@ -378,7 +391,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         label: "Shop status",
         display: {
-          listOrder: 5,
+          listHidden: true,
           columnLabel: "Delivery",
           optionRole: "status",
           optionColor: "neutral-status",
@@ -399,7 +412,8 @@ const { definition, readSchemas } = defineEntityModel({
             sources: [{ label: "Linked Shipments" }],
           },
           display: {
-            listOrder: 6,
+            preview: true,
+            listOrder: 5,
             columnLabel: "Tracked",
             optionRole: "status",
             optionColor: "neutral-status",
@@ -419,6 +433,7 @@ const { definition, readSchemas } = defineEntityModel({
       ),
       nullableText("currency", { listHidden: true }),
       amount("total", {
+        preview: true,
         listOrder: 4,
         columnLabel: "Total",
         format: "currency",

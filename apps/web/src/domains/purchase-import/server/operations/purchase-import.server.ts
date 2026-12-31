@@ -31,6 +31,7 @@ import { reviewImportEvidence } from "~/domains/purchase-import/server/repo/find
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { correctEmailRelevance } from "~/domains/purchase-import/server/repo/gmail/relevance-correction";
 import { mailClassificationQueue } from "~/domains/purchase-import/server/repo/gmail/session-classification-read";
+import { readVendorMailSearch } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-search";
 import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
 import { settleReviewedMailRun } from "~/domains/purchase-import/server/repo/mail-run-settlement";
 import {
@@ -51,11 +52,20 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { createAppError } from "~/server/errors/app-error";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import { classifySessionMail } from "./gmail/session-classification";
+
+/** Members run each other's mailboxes; a Run, an agent or the system does not. */
+const controlsOtherMailboxes = async (
+  context: Pick<AuthenticatedRequestContext, "actorContext" | "currentParty">,
+) =>
+  isDirectMember(context.actorContext) &&
+  (await context.currentParty()) !== null;
 
 export const purchaseImportHandlers = implementOperationDomain(
   purchaseImportContract,
@@ -137,18 +147,23 @@ export const purchaseImportHandlers = implementOperationDomain(
       searchMail(context.db, input, context.actorContext),
     mailResolve: (context, input) =>
       resolveMail(context.db, input, context.actorContext),
-    mailCoverage: async (context, input) => {
-      const canControlOtherMembers =
-        isDirectMember(context.actorContext) &&
-        (await context.currentParty()) !== null;
-      return readMailCoverage(
+    mailCoverage: async (context, input) =>
+      readMailCoverage(
         context.db,
         context.auth.userId,
         resolveVendorNames,
         input,
-        { canControlOtherMembers },
-      );
-    },
+        { canControlOtherMembers: await controlsOtherMailboxes(context) },
+      ),
+    vendorMailSearch: async (context, { vendorId }) =>
+      readVendorMailSearch(
+        context.db,
+        await resolveOrThrow(context.db, "vendor", vendorId),
+        {
+          userId: context.auth.userId,
+          canControlOtherMembers: await controlsOtherMailboxes(context),
+        },
+      ),
     mailMatchPreview: (context, input) =>
       previewMemberControlledMailMatches(context, input),
     controlledMailImport: (context, input) =>

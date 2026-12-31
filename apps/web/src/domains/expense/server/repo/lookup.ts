@@ -1,4 +1,8 @@
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
+import {
+  expenseLineKindValues,
+  isPurchaseAdjustmentExpense,
+} from "@cubby/schemas/expense-line-kind";
 import { type ExpenseId, parseEntityId } from "@cubby/schemas/identifiers";
 import { expenseCostSign } from "@cubby/schemas/project";
 import type { ExpenseFilters } from "@cubby/schemas/project";
@@ -128,6 +132,17 @@ export const expenseAllocationScope = (
   };
 };
 
+const expensePurchaser = recordPartyField("expense", sql`${expense.id}`);
+const expensePurchaserNameSql = sql<string | null>`(
+  SELECT party.name FROM "LedgerParty" party
+  WHERE party.shortcode = (${expensePurchaser.value})
+  LIMIT 1
+)`;
+
+const adjustmentKinds = expenseLineKindValues.filter((lineKind) =>
+  isPurchaseAdjustmentExpense({ lineKind }),
+);
+
 /** The SQL of every declared filter outside the allocation shares, by derived key. */
 const rowDerived = {
   // The page binding owns the allocated identity. Its names-only sort SQL
@@ -141,8 +156,16 @@ const rowDerived = {
   ).value<string>((p) => p.name),
   costSign: sql`CASE WHEN ${expense.cost} < 0 THEN ${expenseCostSign.enum.negative}::text
     WHEN ${expense.cost} > 0 THEN ${expenseCostSign.enum.positive}::text END`,
+  // Items first, then each kind of adjustment, each as entered.
+  receiptOrder: [
+    sql`COALESCE(array_position(ARRAY[${sql.join(
+      adjustmentKinds.map((kind) => sql`${kind}`),
+      sql`, `,
+    )}]::text[], ${expense.lineKind}::text), 0)`,
+    { sql: sql`${expense.createdAt}` },
+  ],
   disposalPurchase: inArray(expense.purchaseId, disposalPurchaseIds()),
-  purchaserId: recordPartyField("expense", sql`${expense.id}`),
+  purchaserId: expensePurchaser,
 } satisfies DerivedSqlArg<"expense">;
 
 const shareKeys = new Set(rowSetFilterKeys("expense", "allocationShares"));
@@ -246,6 +269,8 @@ export const expenseScaffold = listScaffold("expense", expense, {
             and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
           )})`,
       ),
+      purchaserId: expensePurchaser.value,
+      purchaserName: expensePurchaserNameSql,
     },
     bindings: (bind) => {
       const joined = bind.ids(({ db, ids }) =>

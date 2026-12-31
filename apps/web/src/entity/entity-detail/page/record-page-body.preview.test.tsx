@@ -15,6 +15,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { finalizeCatalogTableSection } from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
+import { overviewReadSize } from "~/entity/entity-detail/plan/plan-detail-page";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
@@ -43,6 +44,8 @@ const categoryItem = getEntityListItemSchema("productCategory");
 const FULL = testShortcode("productCategory", "page-full");
 const SPARSE = testShortcode("productCategory", "page-sparse");
 const PARENT = testShortcode("productCategory", "page-parent");
+/** A relation limited to six rows reads enough to draw a handful more. */
+const OVERVIEW_READ = overviewReadSize(6);
 const CHILDREN = ["page-child-a", "page-child-b"].map((seed) =>
   testShortcode("productCategory", seed),
 );
@@ -216,7 +219,7 @@ const sparseCategory = () =>
     }),
   );
 
-const catalogRows = Array.from({ length: 14 }, (_, index) => ({
+const catalogRows = Array.from({ length: 18 }, (_, index) => ({
   id: testShortcode("product", `page-row-${index}`),
   name: `Copper elbow ${index + 1}`,
   brand: "Alder Brass",
@@ -234,7 +237,7 @@ const catalogRows = Array.from({ length: 14 }, (_, index) => ({
 const catalog = (id: string): ProductCatalogOut => ({
   categoryId: id === FULL ? FULL : SPARSE,
   categoryName: id === FULL ? "Synthetic fittings" : "Synthetic netting",
-  productCount: id === FULL ? 14 : 0,
+  productCount: id === FULL ? catalogRows.length : 0,
   tables:
     id === FULL
       ? [
@@ -254,7 +257,7 @@ const graph = (id: string): EntityGraphOutput => ({
   branches: (
     [
       ["children", "productCategory", CHILDREN.length],
-      ["products", "product", 14],
+      ["products", "product", catalogRows.length],
     ] as const
   ).map(([relationshipKey, target, count]) => ({
     root: { entityKind: "productCategory", entityId: id },
@@ -447,7 +450,7 @@ it("places a full category's content beside its figures, facts and links", async
   // The figure counts the branch; the section counts this category's own rows.
   const side = screen.getByRole("complementary", { name: "Record details" });
   expect(side.textContent).toMatch(/Products\s*including subcategories\s*17/u);
-  expect(section("catalog").textContent).toMatch(/^Products\s*14/u);
+  expect(section("catalog").textContent).toMatch(/^Products\s*18/u);
   // A preview draws the first rows; the tab draws them all.
   expect(within(section("catalog")).getAllByRole("row").length).toBeLessThan(
     catalogRows.length,
@@ -507,9 +510,10 @@ it("names a missing fact in its row and not again in Gaps", async () => {
       }),
     },
   });
-  const about = section("about");
-  expect(about.textContent?.match(/Description/gu)).toHaveLength(2);
-  const mark = about.querySelector('[data-quality-state="gap"]');
+  // The section's heading says the name once more, above the row.
+  const row = section("description").querySelector("[data-facts-group]");
+  expect(row?.textContent?.match(/Description/gu)).toHaveLength(2);
+  const mark = row?.querySelector('[data-quality-state="gap"]');
   expect(mark).toHaveTextContent("Description · Missing data");
   expect(
     mark?.querySelector("[data-quality-label]")?.getBoundingClientRect().width,
@@ -663,8 +667,10 @@ it("opens a widened list in full from its link when the record has no rows of it
 
 it("edits a fact where it is read, on click and by keyboard", async () => {
   open(fullCategory());
-  const about = section("about");
-  await userEvent.click(within(about).getByText("Couplings kept for repairs."));
+  const description = section("description");
+  await userEvent.click(
+    within(description).getByText("Couplings kept for repairs."),
+  );
   const editor = await screen.findByRole("textbox");
   await waitFor(() => expect(editor).toHaveFocus());
   // Page keys are only text inside a field.
@@ -672,7 +678,7 @@ it("edits a fact where it is read, on click and by keyboard", async () => {
   expect(editor).toHaveValue("jeCouplings kept for repairs.");
   expect(document.querySelector("[data-row-cursor]")).toBeNull();
   await userEvent.keyboard("{Escape}");
-  await within(about).findByText("Couplings kept for repairs.");
+  await within(description).findByText("Couplings kept for repairs.");
   expect(calls.some(({ operation }) => operation.includes("update"))).toBe(
     false,
   );
@@ -853,7 +859,7 @@ it("sends an inspector's tab and Activity links to the record's full page", asyn
     return `${pathname}#${hash}`;
   };
   await screen.findByRole("table", { name: /Elbows/u });
-  await userEvent.click(screen.getByRole("button", { name: /^\d+ more$/u }));
+  await userEvent.click(screen.getByLabelText("Show all 18 products"));
   await waitFor(() => expect(at()).toContain(`${FULL}#tab:catalog`));
 
   await userEvent.click(
@@ -937,7 +943,7 @@ it("gives an uncounted relation a View all tab from its list count and switches 
   // Simulate an overridden relation that countedDetailRelations skips.
   uncountChildren();
   const listPageSizes: number[] = [];
-  const listChildren = childList(10);
+  const listChildren = childList(12);
   answers["entity.list"] = (input) => {
     const { entity, pagination } = input as {
       entity: string;
@@ -951,15 +957,15 @@ it("gives an uncounted relation a View all tab from its list count and switches 
   const viewAll = await within(section("subcategories")).findByRole("button", {
     name: /view all subcategories/iu,
   });
-  expect(listPageSizes[0]).toBe(6);
+  expect(listPageSizes[0]).toBe(OVERVIEW_READ);
 
   await userEvent.click(viewAll);
   await waitFor(() => expect(selected()).toMatch(/^Subcategories/u));
   await waitFor(() =>
-    expect(listPageSizes.some((size) => size > 6)).toBe(true),
+    expect(listPageSizes.some((size) => size > OVERVIEW_READ)).toBe(true),
   );
   await within(section("subcategories")).findByRole("link", {
-    name: "Synthetic branch 10",
+    name: "Synthetic branch 12",
   });
 });
 
@@ -1305,7 +1311,12 @@ const retryButton = (id: string) =>
     ...section(id).querySelectorAll<HTMLElement>(
       ':is(output, [role="status"], [aria-live="polite"]) button',
     ),
-  ].find((button) => button.getClientRects().length > 0);
+  ].find(
+    (button) =>
+      // A failure also offers Copy, beside its reason.
+      /retry|try again/iu.test(button.textContent ?? "") &&
+      button.getClientRects().length > 0,
+  );
 const failureOn = (id: string) =>
   waitFor(() => expect(retryButton(id)).toBeDefined());
 const retryOn = (id: string) => {
@@ -1591,7 +1602,7 @@ it("lists a report's first rows and leaves the rest to its full view", async () 
             {
               kind: "records",
               empty: "",
-              rows: Array.from({ length: 9 }, (_, index) => ({
+              rows: Array.from({ length: 11 }, (_, index) => ({
                 entity: null,
                 id: null,
                 title: `Synthetic item ${index + 1}`,
@@ -1607,6 +1618,7 @@ it("lists a report's first rows and leaves the rest to its full view", async () 
   const stock = () => within(section("subcategories"));
   await stock().findByText("Synthetic item 6");
   expect(stock().queryByText("Synthetic item 7")).toBeNull();
+  expect(stock().getByText("Showing 6 of 11")).toBeVisible();
   // The last stage of a pipeline is often the one with its command.
   expect(stock().getByText("Synthetic stage 8")).toBeVisible();
   // A search over part of a list would miss the rest.
@@ -1614,7 +1626,7 @@ it("lists a report's first rows and leaves the rest to its full view", async () 
   await userEvent.click(
     stock().getByRole("button", { name: "View all synthetic stock" }),
   );
-  await stock().findByText("Synthetic item 9");
+  await stock().findByText("Synthetic item 11");
   expect(stock().getByText("Synthetic verdict")).toBeVisible();
   expect(selected()).toMatch(/^Synthetic stock/u);
 });
@@ -1683,14 +1695,14 @@ it("keeps the open full view of a section that starts a new read for it", async 
 
 it("keeps the open full view while its larger page loads, and after it fails", async () => {
   uncountChildren();
-  const list = childList(10);
+  const list = childList(12);
   const larger: { resolve: () => void; reject: () => void }[] = [];
   answers["entity.list"] = (input) => {
     const { entity, pagination } = input as {
       entity: string;
       pagination: { pageSize: number };
     };
-    return entity !== "productCategory" || pagination.pageSize === 6
+    return entity !== "productCategory" || pagination.pageSize === OVERVIEW_READ
       ? list(input)
       : new Promise((resolve, reject) => {
           larger.push({
@@ -1714,7 +1726,7 @@ it("keeps the open full view while its larger page loads, and after it fails", a
   await waitFor(() => expect(larger).toHaveLength(2));
   larger[1]?.resolve();
   await within(section("subcategories")).findByRole("link", {
-    name: "Synthetic branch 10",
+    name: "Synthetic branch 12",
   });
   // Every row is loaded now, and the tab that holds them stays.
   expect(selected()).toMatch(/^Subcategories/u);

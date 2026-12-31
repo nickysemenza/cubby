@@ -31,10 +31,6 @@ import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-imag
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { useIsInspected } from "~/entity/preview/inspected-record";
 import { useInspectorRecordClick } from "~/entity/preview/inspector-record-drill";
-import {
-  isHoverPreviewEntity,
-  type HoverPreviewEntity,
-} from "~/entity/preview/preview-entities";
 import { useRecordOverlaySlots } from "~/entity/preview/record-overlay-slots";
 import { useIdentityCell } from "~/ui/data-ink/stacked-value";
 import { useInFactMenu } from "~/ui/domain/facts";
@@ -59,7 +55,7 @@ import {
 // ── preview ────────────────────────────────────────────────────────────────
 
 type PreviewRefLinkProps = {
-  entity: HoverPreviewEntity;
+  entity: BrowserRoutedEntity;
   title: string;
   /**
    * The canonical public id used for both navigation and the preview query.
@@ -82,7 +78,7 @@ const OPEN_DELAY_MS = 300;
 const CLOSE_DELAY_MS = 150;
 
 function useEntityHoverPreview<T extends HTMLElement>(
-  entity: HoverPreviewEntity,
+  entity: BrowserRoutedEntity,
   id: string,
   seedName?: string,
 ) {
@@ -239,7 +235,7 @@ export function SelectableEntityChip({
   displayImage,
   emoji,
 }: {
-  entity: HoverPreviewEntity;
+  entity: BrowserRoutedEntity;
   id: string;
   name: string;
   selected: boolean;
@@ -396,7 +392,7 @@ export function TableRefLink({
 // ── chip ───────────────────────────────────────────────────────────────────
 
 type ChipRefLinkProps = {
-  entity: BrowserRoutedEntity | "usda-food";
+  entity: BrowserRoutedEntity;
   id: string;
   name: string | null;
   /** Hierarchy ancestors of `name`, joined root first with " / ". */
@@ -477,7 +473,7 @@ export function ChipRefLink({
       record={record}
       fallback={fallback}
       // Inside the hover-card link below, the card owns the preview.
-      preview={state || !isHoverPreviewEntity(entity) ? undefined : false}
+      preview={state ? undefined : false}
     />
   );
   if (deleted || (current && !identity))
@@ -490,7 +486,7 @@ export function ChipRefLink({
         {content}
       </span>
     );
-  return isHoverPreviewEntity(entity) ? (
+  return (
     <PreviewRefLink
       entity={entity}
       id={id}
@@ -508,23 +504,6 @@ export function ChipRefLink({
     >
       {content}
     </PreviewRefLink>
-  ) : (
-    <TableRefLink
-      to={entities[entity].routes.detail}
-      params={entityDetailParams(id)}
-      state={recordOpeningState(id, { title: leaf, image: displayImage })}
-      title={label}
-      ariaLabel={accessibleLabel}
-      tone={identity ? "identity" : undefined}
-      className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1 align-middle",
-        !identity && "hover:no-underline",
-        className,
-      )}
-      onClick={onClick}
-    >
-      {content}
-    </TableRefLink>
   );
 }
 

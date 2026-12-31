@@ -148,6 +148,7 @@ export function FoldedGroupRow<TItem extends RowData>({
       key={cell.id}
       colSpan={colSpan && colSpan > 1 ? colSpan : undefined}
       data-column-id={cell.column.id}
+      data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
       className={cn(
         cellClassName,
         colSpan && colSpan > 1

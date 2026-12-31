@@ -14,6 +14,7 @@ import { recordStateOf } from "~/entity/entity-detail/record-header";
 import { entityMetadata } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
 import { StateBadge } from "~/ui/domain/state-badge";
+import JsonRenderer from "~/ui/primitives/json-renderer";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { ProgressMeter } from "~/ui/primitives/progress-meter";
 
@@ -22,7 +23,7 @@ import type { DetailFieldRenderer } from "../entity-display";
 type Field = EntityFieldModel["fields"][number];
 type DetailRecord = DetailRecordOf<GenericDetailEntity>;
 /** The runtime's own detail rows (`SHARED_DETAIL_RENDERERS` in native coverage). */
-type SharedDetailRendererId = "state" | "progress";
+type SharedDetailRendererId = "state" | "progress" | "json";
 
 const optionSchema = z.looseObject({
   value: z.string(),
@@ -115,9 +116,30 @@ function progressRenderer(
   };
 }
 
+/** A stored structure nothing else describes, printed readably where a declaration asks. */
+function jsonRenderer(
+  _entity: GenericDetailEntity,
+  field: Field,
+): DetailFieldRenderer<DetailRecord> {
+  return (record) => {
+    const value = readField(record, field);
+    return {
+      value:
+        value === null || value === undefined ? (
+          <NoneValue />
+        ) : (
+          <div className="max-h-80 max-w-full overflow-auto text-xs">
+            <JsonRenderer input={value} />
+          </div>
+        ),
+    };
+  };
+}
+
 const SHARED = {
   state: stateRenderer,
   progress: progressRenderer,
+  json: jsonRenderer,
 } satisfies Record<
   SharedDetailRendererId,
   (
@@ -131,7 +153,7 @@ export const isSharedDetailRenderer = (
 ): id is SharedDetailRendererId => Object.hasOwn(SHARED, id);
 
 /**
- * The shared renderer a field gets: a declared `state`/`progress` id, else the
+ * The shared renderer a field gets: a declared shared id, else the
  * field `presentation.state` or `presentation.progress` names.
  */
 export function sharedDetailRenderer(

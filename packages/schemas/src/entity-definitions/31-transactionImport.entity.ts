@@ -100,6 +100,12 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Record financial evidence through the intake workflow.",
     },
     list: {
+      embeddedColumns: [
+        "source",
+        "observedAt",
+        "completedAt",
+        "rowCountStored",
+      ],
       rail: [{ field: "rowCountStored" }, { field: "observedAt" }],
       savedViews: [],
     },
@@ -118,7 +124,14 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "records",
         weight: "answer",
         filter: { descriptor: "importId" },
-        columns: ["amount", "statementDate", "matchState", "transactionId"],
+        // `importId` is a derived filter (`backReferenceColumn` is null); omit `source`, which this import owns.
+        columns: [
+          "statementDate",
+          "amount",
+          "accountId",
+          "matchState",
+          "transactionId",
+        ],
       },
       {
         // Usually the same rows as above, less any seen in an earlier import.
@@ -127,7 +140,13 @@ const { definition, readSchemas } = defineEntityModel({
         title: "First recorded here",
         relation: "firstRecords",
         filter: { descriptor: "batchId" },
-        columns: ["amount", "statementDate", "matchState", "transactionId"],
+        columns: [
+          "statementDate",
+          "amount",
+          "accountId",
+          "matchState",
+          "transactionId",
+        ],
         tab: "always",
         selfReporting: true,
       },
@@ -137,7 +156,13 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Withdrawn by this import",
         relation: "withdrawnRecords",
         filter: { descriptor: "withdrawalImportId" },
-        columns: ["amount", "statementDate", "withdrawnAt", "matchState"],
+        columns: [
+          "statementDate",
+          "amount",
+          "accountId",
+          "withdrawnAt",
+          "matchState",
+        ],
       },
       {
         kind: "figures",
@@ -149,6 +174,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "import",
         title: "Import",
         fields: [
@@ -157,14 +189,13 @@ const { definition, readSchemas } = defineEntityModel({
           "completedAt",
           "rowCountDeclared",
           "dateKind",
-          "notes",
         ],
       },
       {
         kind: "facts",
         id: "technical",
         title: "Technical",
-        fields: ["fingerprint"],
+        fields: ["fingerprint", "coverage"],
         weight: "evidence",
       },
     ],
@@ -193,6 +224,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           labelPath: "sourceLabel",
           detailLabelPath: "sourceLabel",
+          listOrder: 1,
         },
       }),
       labelField("sourceLabel", "The source's registered name"),
@@ -217,6 +249,7 @@ const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
           optionGlyph: "info",
+          listHidden: true,
         },
         control: {
           kind: "select",
@@ -236,13 +269,17 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "number",
         nullable: true,
-        display: { columnGroup: "Rows", columnBar: true },
+        display: { columnGroup: "Rows", columnBar: true, listHidden: true },
         validation: readOnly(z.number().int().nullable()),
       },
       readField("observedAt", "timestamp", dateTime, {
         column: { defaultOverride: "now" },
         audit: true,
-        display: { columnGroup: "Source", format: "timestamp" },
+        display: {
+          columnGroup: "Source",
+          format: "timestamp",
+          listOrder: 2,
+        },
       }),
       {
         audit: true,
@@ -250,7 +287,7 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "json",
         nullable: true,
-        display: {},
+        display: { renderer: { detail: "json" } },
         validation: readOnly(z.json().nullable()),
       },
       {
@@ -259,7 +296,11 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "timestamp",
         nullable: true,
-        display: { columnGroup: "Execution", format: "timestamp" },
+        display: {
+          columnGroup: "Execution",
+          format: "timestamp",
+          listOrder: 3,
+        },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -271,7 +312,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
         validation: readOnly(z.string().nullable()),
       },
-      timestampField("createdAt", { format: "timestamp" }),
+      timestampField("createdAt", { format: "timestamp", listHidden: true }),
       timestampField("updatedAt", { list: false, format: "timestamp" }),
       readField("deletedAt", "timestamp", dateTime.nullable(), {
         output: false,
@@ -286,7 +327,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "Retained import membership" }],
         },
         kind: "number",
-        display: { columnGroup: "Rows", columnBar: true },
+        display: { columnGroup: "Rows", columnBar: true, listOrder: 4 },
         validation: readOnly(z.number().int().nonnegative()),
       },
     ],

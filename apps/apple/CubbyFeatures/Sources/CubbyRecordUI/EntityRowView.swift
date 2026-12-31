@@ -35,6 +35,9 @@ package struct EntityQualityFact: View {
 /// one free trailing value over its date. Everything is read off `row.raw` — never an extra
 /// request — and one spoken label covers the whole row.
 ///
+/// A related record on a detail page picks a `role`: `.related` words every column its section
+/// agreed on, and `.tableName` is the name cell of a table whose other cells hold them.
+///
 /// A chooser row adds `accessory` (what tapping does, or the current choice) and may add `note`
 /// (why the record is offered). The accessory takes the trailing edge, so rail values move onto
 /// line 2 there.
@@ -42,6 +45,17 @@ package struct EntityRowView: View {
     package enum Accessory: Hashable {
         case action(String)
         case choice(isSelected: Bool)
+    }
+
+    /// How much of its record a row has to show, by what else its host draws.
+    package enum Role: Hashable {
+        /// The status and at most two facts on one line.
+        case list
+        /// A related record without room for a table: every column its section agreed on, the most
+        /// useful first, wrapping rather than leaving any out.
+        case related
+        /// The name cell of a table whose other cells hold `columns`.
+        case tableName
     }
 
     /// Why a record is offered, on its own line under the facts.
@@ -67,6 +81,7 @@ package struct EntityRowView: View {
     package var title: String? = nil
     package var note: Note? = nil
     package var accessory: Accessory? = nil
+    package var role = Role.list
     @Environment(AppModel.self) private var appModel: AppModel?
 
     package init(
@@ -79,7 +94,8 @@ package struct EntityRowView: View {
         showsLeadingImage: Bool = true,
         title: String? = nil,
         note: Note? = nil,
-        accessory: Accessory? = nil
+        accessory: Accessory? = nil,
+        role: Role = .list
     ) {
         self.key = key
         self.row = row
@@ -91,6 +107,7 @@ package struct EntityRowView: View {
         self.title = title
         self.note = note
         self.accessory = accessory
+        self.role = role
     }
 
     /// One manifest projection feeds both visible lines and the complete spoken row label.
@@ -114,29 +131,66 @@ package struct EntityRowView: View {
 
     private var layout: Layout {
         let descriptor = EntityCatalog[key]
+        let agreed = Set(
+            (columns ?? []).compactMap { id in
+                descriptor.fields.first { $0.key == id || $0.columnId == id }?.key
+            })
+        // The table's other cells already hold its columns.
+        let contextFields = role == .tableName ? self.contextFields.union(agreed) : self.contextFields
         let presentation = EntityRowPresentation.resolve(
-            descriptor: descriptor, row: row, columns: columns, photoMode: photoMode)
-        let status = EntityRowPresentation.status(descriptor: descriptor, row: row)
+            descriptor: descriptor, row: row, columns: role == .tableName ? [] : columns,
+            photoMode: photoMode)
         let statusKey = EntityRowPresentation.statusField(descriptor: descriptor)?.key
-        let declaredRail = EntityRowPresentation.rail(descriptor: descriptor, row: row)
-            .filter { !contextFields.contains($0.id) }
+        let status =
+            statusKey.map(contextFields.contains) == true
+            ? nil : EntityRowPresentation.status(descriptor: descriptor, row: row)
+        // Two money figures in one row are told apart only by their names.
+        let namesMoney =
+            role == .related
+            && descriptor.fields.count {
+                agreed.contains($0.key) && !contextFields.contains($0.key) && $0.isMoney
+            }
+                > 1
+        let declaredRail: [RecordRailCell] =
+            switch role {
+            case .list:
+                EntityRowPresentation.rail(descriptor: descriptor, row: row)
+                    .filter { !contextFields.contains($0.id) }
+            case .related:
+                EntityRowPresentation.rail(descriptor: descriptor, row: row)
+                    .filter { agreed.contains($0.id) && !contextFields.contains($0.id) }
+                    .map { namesMoney ? $0.named : $0 }
+            case .tableName: []
+            }
         let rail = declaredRail.filter(\.hasContent)
+        // A related row's rail holds only what it draws, so every other agreed column stays a fact.
         let railKeys = Set(
-            (descriptor.presentation.listRail ?? []).prefix(2).flatMap {
-                [$0.field] + [$0.sub].compactMap { $0 }
+            (descriptor.presentation.listRail ?? []).prefix(2).flatMap { column -> [String] in
+                guard role != .list else { return [column.field] + [column.sub].compactMap { $0 } }
+                guard rail.contains(where: { $0.id == column.field }) else { return [] }
+                return [column.field] + (namesMoney ? [] : [column.sub].compactMap { $0 })
             })
 
         // The status field reads as line 2's mark (or stays quiet) and rail fields read in their
         // columns; neither repeats as the subtitle.
         let headerKeys = descriptor.presentation.recordState == nil ? [] : descriptor.headerFieldKeys
-        let stateKeys = headerKeys.subtracting(descriptor.presentation.detailLines.map(\.field))
+        // Off a list every agreed column shows, so only the fields the pill and meter draw stand aside.
+        let stateKeys =
+            role == .list
+            ? headerKeys.subtracting(descriptor.presentation.detailLines.map(\.field))
+            : Set(
+                [
+                    descriptor.presentation.recordState?.field,
+                    descriptor.presentation.recordProgress?.field,
+                ].compactMap { $0 })
         let lineExcluded = railKeys.union([statusKey].compactMap { $0 }).union(contextFields)
             .union(stateKeys)
         let titleSubtitle = EntityRowPresentation.titleSubtitle(descriptor: descriptor, row: row)
             .flatMap { lineExcluded.contains($0.id) ? nil : $0 }
         let subtitleCandidates = EntityRowPresentation.subtitleFacts(
             descriptor: descriptor, row: row, excluding: lineExcluded)
-        let mobileSubtitle = subtitleCandidates.first
+        // Off a list, a subtitle field is either an agreed column, and so a fact, or left out.
+        let mobileSubtitle = role == .list ? subtitleCandidates.first : nil
         // Line 2 never repeats the title (an Expense named after its Product).
         func addsToTitle(_ fact: EntityRowPresentation.Fact) -> Bool {
             fact.flag != false && fact.id != descriptor.titleField
@@ -145,7 +199,8 @@ package struct EntityRowView: View {
         }
         // A two-line row with a declared state reads its subtitle fields together (Why · Outcome).
         let secondary =
-            descriptor.presentation.titleSubtitle && descriptor.presentation.recordState != nil
+            role == .list && descriptor.presentation.titleSubtitle
+                && descriptor.presentation.recordState != nil
             ? Array(subtitleCandidates.filter(addsToTitle).prefix(2)) : []
         let subtitle = [titleSubtitle, mobileSubtitle].compactMap { $0 }.first(where: addsToTitle)
         // An empty subtitle lets a composed title move its reference suffix to line 2.
@@ -160,18 +215,21 @@ package struct EntityRowView: View {
         // the free trailing slot. The status field already reads on line 2.
         var trailingValue: EntityRowPresentation.Fact?
         var date: EntityRowPresentation.Fact?
-        if declaredRail.isEmpty {
+        if declaredRail.isEmpty, role != .tableName {
             date = presentation.facts.first {
                 $0.isDate && $0.id != "dataQuality" && !contextFields.contains($0.id)
             }
-            trailingValue = presentation.facts.filter {
-                !$0.isDate && $0.id != "dataQuality" && $0.id != statusKey
-                    && !contextFields.contains($0.id)
-                    && descriptor.field($0.id)?.mobileSlot == "trailing"
-            }.min { left, right in
-                (descriptor.field(left.id)?.mobilePriority ?? 0)
-                    < (descriptor.field(right.id)?.mobilePriority ?? 0)
-            }.map { EntityRowPresentation.aligned($0, descriptor: descriptor, row: row) }
+            trailingValue =
+                namesMoney
+                ? nil
+                : presentation.facts.filter {
+                    !$0.isDate && $0.id != "dataQuality" && $0.id != statusKey
+                        && !contextFields.contains($0.id)
+                        && descriptor.field($0.id)?.mobileSlot == "trailing"
+                }.min { left, right in
+                    (descriptor.field(left.id)?.mobilePriority ?? 0)
+                        < (descriptor.field(right.id)?.mobilePriority ?? 0)
+                }.map { EntityRowPresentation.aligned($0, descriptor: descriptor, row: row) }
         }
         let omitted = Set(
             ["dataQuality", statusKey, subtitle?.id, trailingValue?.id, date?.id].compactMap { $0 }
@@ -193,7 +251,10 @@ package struct EntityRowView: View {
             },
             rail: rail, trailingValue: trailingValue, date: date,
             needsData: EntityRowPresentation.needsData(in: row.raw),
-            state: descriptor.recordState(in: row.raw), progress: descriptor.recordProgress(in: row.raw),
+            state: contextFields.contains(descriptor.presentation.recordState?.field ?? "")
+                ? nil : descriptor.recordState(in: row.raw),
+            progress: contextFields.contains(descriptor.presentation.recordProgress?.field ?? "")
+                ? nil : descriptor.recordProgress(in: row.raw),
             provenanceFields: provenanceFields)
     }
 
@@ -206,11 +267,13 @@ package struct EntityRowView: View {
             emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
             people: showsLeadingImage ? rowPeople(imageURL: presentation.imageURL) : [],
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
+            titleLineLimit: role == .list ? RecordRowMetrics.titleLineLimit : nil,
+            contextLineLimit: role == .list ? 1 : nil,
             showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {
             // CompactEntityRow owns line 2's one-line clamp; a nested limit here would still
             // truncate context there.
-            HStack(spacing: CubbyTokens.Space.xs) {
+            HStack(alignment: role == .list ? .center : .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 if let marker = currentMarker { CurrentDeviceBadge(label: marker) }
                 FieldValueStatus(raw: row.raw)
                 if let status = layout.status { statusMark(status) }
@@ -261,8 +324,9 @@ package struct EntityRowView: View {
                     ? ", " + FieldEnvelopePresentation.staleLabel : ""))
     }
 
-    /// Line 2 after the status mark, at most two items: Needs data, the declared breadcrumb (a
-    /// Product's placement), the subtitle, then the remaining facts. `spoken` labels a fact.
+    /// Line 2 after the status mark, at most two items in a list: Needs data, the declared
+    /// breadcrumb (a Product's placement), the subtitle, then the remaining facts. A related row
+    /// keeps every item, its facts most useful first. `spoken` labels a fact.
     private func lineItems(_ layout: Layout) -> [(text: String, spoken: String)] {
         let descriptor = EntityCatalog[key]
         let breadcrumb = descriptor.presentation.heroBreadcrumb
@@ -273,6 +337,14 @@ package struct EntityRowView: View {
             )
         }
         var items: [(text: String, spoken: String)] = []
+        guard role == .list else {
+            if layout.needsData { items.append(("Needs data", "Needs data")) }
+            items += EntityRowPresentation.mostUsefulFirst(layout.facts, descriptor: descriptor).map { fact in
+                (EntityRowPresentation.relatedText(fact, descriptor: descriptor), item(fact).spoken)
+            }
+            if let subtitle = layout.subtitleText { items.append((subtitle, subtitle)) }
+            return items
+        }
         if layout.needsData { items.append(("Needs data", "Needs data")) }
         if let lead = layout.facts.first(where: { $0.id == breadcrumb }) { items.append(item(lead)) }
         if let subtitle = layout.subtitleText { items.append((subtitle, subtitle)) }

@@ -101,14 +101,6 @@ const { definition, readSchemas } = defineEntityModel(
           relation: "recipes",
           weight: "answer",
           filter: { descriptor: "source" },
-          columns: [
-            "name",
-            "servings",
-            "tags",
-            "costTotal",
-            "caloriesTotal",
-            "totalMinutes",
-          ],
         },
         {
           kind: "report",

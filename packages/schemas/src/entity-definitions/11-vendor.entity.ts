@@ -599,7 +599,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Purchases",
         relation: "purchases",
         filter: { descriptor: "vendorId" },
-        columns: ["products", "date", "statedTotal"],
         weight: "answer",
       },
       {
@@ -614,7 +613,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Prices",
         relation: "prices",
         filter: { descriptor: "vendorId" },
-        columns: ["seenOn", "price", "amount", "unitPrice"],
         sort: { field: "seenOn", direction: "desc" },
       },
       {
@@ -623,7 +621,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Transactions without a purchase",
         relation: "merchant-transactions",
         filter: { descriptor: "merchantVendorId" },
-        columns: ["transactionDate", "amount", "kind", "accountId"],
       },
       {
         kind: "relation",
@@ -631,7 +628,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Branded products",
         relation: "branded-products",
         filter: { descriptor: "brandId" },
-        columns: ["name", "categoryId"],
       },
       {
         kind: "relation",
@@ -639,14 +635,24 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Emails",
         relation: "emails",
         filter: { descriptor: "vendorId" },
-        columns: ["receivedAt", "sender", "linkState", "purchaseLinks"],
         // Linked, then suggestions to act on, then dismissals, newest first.
         sort: { field: "linkState", direction: "asc" },
       },
       {
-        kind: "report",
+        kind: "custom",
         id: "mail-search",
         title: "Mail search",
+        surfaces: ["page", "inspector"],
+        weight: "evidence",
+        draws: ["view:mail-search"],
+        selfReporting: true,
+      },
+      // The iPhone app reads the same mailboxes without the import controls.
+      {
+        kind: "report",
+        id: "mail-search-report",
+        title: "Mail search",
+        surfaces: ["native"],
         report: "vendor.mail-search",
         weight: "evidence",
       },
@@ -674,6 +680,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: [
@@ -686,7 +699,6 @@ const { definition, readSchemas } = defineEntityModel({
           "firstPurchaseDate",
           "latestPurchaseDate",
           "aliases",
-          "notes",
         ],
       },
       {
@@ -737,7 +749,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Purchased products",
         relation: "products",
         filter: { descriptor: "related:product.vendors" },
-        columns: ["name", "brandId", "categoryId", "expenseTotal"],
         tab: "always",
       },
       {
@@ -746,7 +757,14 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Expenses",
         relation: "expenses",
         filter: { descriptor: "purchaseId" },
-        columns: ["name", "cost", "date", "spendingCategoryId", "purchaseId"],
+        // `purchaseId` filters by vendor (`backReferenceColumn` is null); omit `purchaseId` on the Vendor page.
+        columns: [
+          "date",
+          "cost",
+          "productId",
+          "spendingCategoryId",
+          "projectId",
+        ],
         tab: "always",
       },
       {
@@ -755,7 +773,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Financial transactions",
         relation: "transactions",
         filter: { descriptor: "vendorId" },
-        columns: ["transactionDate", "amount", "kind", "accountId"],
         tab: "always",
       },
       {
@@ -764,7 +781,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Vendor accounts",
         relation: "vendor-accounts",
         filter: { descriptor: "vendorId" },
-        columns: ["ledgerPartyId", "purchaseCount", "lastSuccessAt"],
         tab: "always",
       },
       {
@@ -773,7 +789,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Accounts",
         relation: "accounts",
         filter: { descriptor: "providerVendorId" },
-        columns: ["name", "identity", "ledgerPartyId", "transactionCount"],
         tab: "always",
       },
       {
@@ -782,7 +797,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Projects",
         relation: "projects",
         filter: { descriptor: "vendorId" },
-        columns: ["name", "status", "taskProgress", "startDate"],
         tab: "always",
       },
       {
@@ -791,12 +805,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Shipments",
         relation: "shipments",
         filter: { descriptor: "carrierId" },
-        columns: [
-          "purchaseId",
-          "trackingNumber",
-          "deliveryStatus",
-          "lastEventDate",
-        ],
         tab: "always",
       },
       {
@@ -805,7 +813,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Shop orders",
         relation: "shop-orders",
         filter: { descriptor: "vendorId" },
-        columns: ["displayName", "ledgerPartyId", "placedAt", "total"],
         tab: "always",
       },
       {
@@ -814,13 +821,13 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Runs",
         relation: "runs",
         filter: { descriptor: "vendorId" },
-        columns: ["purpose", "status", "outcomeLine", "startedAt"],
         tab: "always",
       },
     ],
     sameOutput: [
       ["field:purchasedCategories", "records:purchased-categories"],
       ["relation:transactions", "records:settlement-transactions"],
+      ["report:vendor.mail-search", "view:mail-search"],
     ],
     detail: {
       hero: { extraActions: ["fetchLogo", "refreshLogo"] },
@@ -830,6 +837,12 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "spend",
+        "purchaseCount",
+        "latestPurchaseDate",
+        "spendingProfile",
+      ],
       rail: [
         { field: "spend", sub: "latestPurchaseDate", total: "sum" },
         { field: "purchaseCount" },
@@ -985,6 +998,7 @@ const { definition, readSchemas } = defineEntityModel({
           detail: false,
           columnGroup: "Purchasing",
           columnLabel: "Profile",
+          listOrder: 4,
           optionRole: "category",
           optionColor: "domain-purchases",
           optionGlyph: "vendor",
@@ -1022,6 +1036,7 @@ const { definition, readSchemas } = defineEntityModel({
           detail: false,
           columnGroup: "Purchasing",
           columnLabel: "Category",
+          listHidden: true,
         },
         validation: {
           read: spendingCategoryShortcode.nullable().default(null),
@@ -1050,6 +1065,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Item lines",
+          listHidden: true,
           optionRole: "status",
           optionColor: "neutral-status",
         },
@@ -1105,6 +1121,7 @@ const { definition, readSchemas } = defineEntityModel({
         control: { kind: "text", renderer: "url", placeholder: "https://…" },
         display: {
           format: "external-link",
+          listHidden: true,
           width: "md",
           mobile: { slot: "meta", priority: 30, interactive: true },
         },
@@ -1129,7 +1146,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
-        display: { width: "xl" },
+        display: { listHidden: true, width: "xl" },
         validation: defaultVal(z.string().nullable(), null),
       },
       {
@@ -1162,6 +1179,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Kind",
+          listHidden: true,
           width: "sm",
           optionRole: "category",
           optionColor: "neutral-status",
@@ -1197,6 +1215,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Evidence",
+          listHidden: true,
           optionRole: "category",
           optionColor: "domain-purchases",
         },
@@ -1215,7 +1234,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Normalized statement labels from confirmed purchase allocations across all household members. Labels shared by several Vendors remain ambiguous for matching.",
         control: null,
-        display: { columnGroup: "Purchasing" },
+        display: { columnGroup: "Purchasing", listHidden: true },
         validation: readOnly(z.array(z.string())),
       },
       {
@@ -1326,6 +1345,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         display: {
           columnLabel: "Role",
+          listOrder: 5,
           width: "sm",
           optionRole: "category",
           optionColor: "neutral-status",
@@ -1375,6 +1395,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Brand / catalog",
           columnLabel: "Categories",
+          listHidden: true,
           width: "sm",
         },
         provenance: {
@@ -1396,6 +1417,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Brand / catalog",
           columnLabel: "Purchased",
+          listHidden: true,
           width: "sm",
         },
         provenance: {
@@ -1417,6 +1439,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Brand / catalog",
           columnLabel: "Brand spend",
+          listHidden: true,
           width: "sm",
           format: "signedCurrency",
           columnBar: true,
@@ -1440,6 +1463,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Expense lines",
+          listHidden: true,
           width: "sm",
         },
         provenance: { kind: "derived", sources: [{ entity: "expense" }] },
@@ -1458,6 +1482,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "First purchase",
+          listHidden: true,
           width: "sm",
           format: "plainDate",
         },
@@ -1477,6 +1502,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Documented",
+          listHidden: true,
           width: "sm",
         },
         provenance: { kind: "derived", sources: [{ entity: "purchase" }] },
@@ -1495,6 +1521,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Missing items",
+          listHidden: true,
           width: "sm",
         },
         provenance: { kind: "derived", sources: [{ entity: "purchase" }] },
@@ -1513,6 +1540,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Brand / catalog",
           columnLabel: "Products",
+          listHidden: true,
           width: "sm",
         },
         provenance: {
@@ -1532,6 +1560,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "number",
         display: {
           columnGroup: "Purchasing",
+          listOrder: 2,
           width: "sm",
           mobile: { slot: "meta", priority: 20 },
         },
@@ -1558,6 +1587,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Purchasing",
           columnLabel: "Seller spend",
           columnBar: true,
+          listOrder: 1,
           format: "signedCurrency",
           width: "sm",
           mobile: { slot: "trailing", priority: 5 },
@@ -1584,6 +1614,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Last purchase",
+          listOrder: 3,
           format: "plainDate",
           mobile: { slot: "meta", priority: 35 },
         },
@@ -1609,6 +1640,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Purchasing",
           columnLabel: "Mail search",
+          listHidden: true,
           width: "sm",
           valueOptions: [
             {
@@ -2299,7 +2331,6 @@ export default defineEntity(
           key: "brandedProducts",
           columnGroup: "Brand / catalog",
           filterPrefix: "brandedProduct",
-          defaultVisible: true,
         },
       }),
     // Its Purchases' Emails plus its sender-proof mail (ADR 0011).
@@ -2331,7 +2362,6 @@ export default defineEntity(
         view: {
           columnGroup: "Purchasing",
           order: "newest",
-          defaultVisible: true,
         },
       }),
     r

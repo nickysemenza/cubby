@@ -17,6 +17,7 @@ import {
 
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
 import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
+import { formatCount } from "~/lib/number-format";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
@@ -24,7 +25,6 @@ import {
   columnMoneySummary,
   tableMoneyTotals,
 } from "~/ui/data-ink/table/bulk/table-money";
-import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
 import {
   pinnedColumnPosition,
   columnWidthValue,
@@ -45,6 +45,7 @@ import {
 } from "~/ui/data-ink/table/static-table";
 import { collectTableEntityMediaRefs } from "~/ui/data-ink/table/table-entity-media";
 import type {
+  CubbyColumn,
   CubbyTable as ITable,
   CubbyRow as Row,
 } from "~/ui/data-ink/table/table-features";
@@ -102,7 +103,7 @@ import { DataTableToolbar } from "./data-table-toolbar";
 import { DesktopDataRow as DataRow } from "./desktop-data-row";
 import { TableEmptyState } from "./entity-empty-states";
 import { FoldedGroupRow } from "./folded-group-row";
-import { HeaderFilterEditor } from "./ledger-filters";
+import { HeaderTableControls } from "./ledger-filters";
 import { useListQuery } from "./list-query-context";
 import { useRowContextMenu } from "./row-context-menu";
 import { TableFooterBar } from "./table-footer-bar";
@@ -144,11 +145,13 @@ type DesktopPaneStyle = React.CSSProperties & {
 function desktopPaneStyle({
   embedded,
   fillViewport,
+  growWithRows,
   paneMaxHeight,
   entity,
 }: {
   embedded: boolean;
   fillViewport: boolean;
+  growWithRows: boolean;
   paneMaxHeight: number | null;
   entity?: Entity;
 }): DesktopPaneStyle {
@@ -162,6 +165,7 @@ function desktopPaneStyle({
       paneMaxHeight === null ? "calc(100dvh - 14rem)" : `${paneMaxHeight}px`;
     return style;
   }
+  if (embedded && growWithRows) return style;
   // Match the virtualizer's initial estimate so the first layout cannot mount
   // the whole page and request more rows before the pane is measured.
   const height =
@@ -186,6 +190,20 @@ export interface RTableProps<TItem extends RowData> {
   isLoading?: boolean;
   error?: unknown;
   ariaLabel?: string;
+  /**
+   * An embedded table drawing only its first rows: the footer says so in place
+   * of its row count, and its totals say they cover every row.
+   */
+  heldRows?: { note: ReactNode; total: number | undefined } | null;
+  /**
+   * An embedded table's totals as its record states them, one footer row each,
+   * in place of the count and sums the footer works out from its rows.
+   */
+  statedTotals?: {
+    /** The column each value sits under; its label sits under the name. */
+    columnId: string;
+    rows: readonly { id: string; label: ReactNode; value: ReactNode }[];
+  };
   timing?: QueryTiming;
   /** Entity owning the table’s query, actions and empty state. */
   entity?: Entity;
@@ -279,6 +297,11 @@ export interface RTableProps<TItem extends RowData> {
    * the viewport's bottom edge instead of the stacked 60vh cap.
    */
   fillViewport?: boolean;
+  /**
+   * An `embedded` table whose rows must all be in view at once, such as a
+   * receipt above its total: the pane grows with them and never scrolls down.
+   */
+  growWithRows?: boolean;
   /** Fill a height-bounded flex workbench. Only the table rows scroll. */
   fillContainer?: boolean;
   /**
@@ -566,24 +589,44 @@ function NestedListMenuItem({ toggle }: { toggle: NestToggle }) {
   );
 }
 
+/** Where a footer counts rows: under the name, or the first fact of a table that shows none. */
+function rowCountColumnId<TItem extends RowData>(
+  columns: readonly CubbyColumn<TItem, unknown>[],
+) {
+  const facts = columns.filter(
+    ({ columnDef }) => (columnDef.meta?.entityColumnRole ?? "fact") === "fact",
+  );
+  return (
+    columns.find(
+      ({ columnDef }) => columnDef.meta?.entityColumnRole === "identity",
+    ) ??
+    facts.find((column) => columnMoneySummary(column) === "none") ??
+    facts[0]
+  )?.id;
+}
+
 /**
  * An embedded table's ruled totals row, in the pinned headers' coordinate
  * system: the row count under the identity and a sum under each money column
  * additive for the record the table sits on. Server aggregates keep their
  * full-set totals; other money columns sum the loaded rows. A single row
- * needs no footer.
+ * needs no footer, unless the record states totals of its own.
  */
 function PinnedTableFooter<TItem extends RowData>({
   table,
   unpaintedColumns,
+  heldRows,
+  statedTotals,
 }: {
   table: ITable<TItem>;
   unpaintedColumns: ReadonlySet<string>;
+  heldRows: RTableProps<TItem>["heldRows"];
+  statedTotals: RTableProps<TItem>["statedTotals"];
 }) {
   const count =
     table.options.meta?.serverTotals?.totalCount ??
     table.getFilteredRowModel().rows.length;
-  if (count < 2) return null;
+  if (statedTotals ? statedTotals.rows.length === 0 : count < 2) return null;
   const startGroups = table.getStartFooterGroups();
   const centerGroups = table.getCenterFooterGroups();
   const endGroups = table.getEndFooterGroups();
@@ -606,16 +649,58 @@ function PinnedTableFooter<TItem extends RowData>({
       ),
     }),
   );
+  const labelColumnId = rowCountColumnId(
+    (footerGroups[0]?.leading ?? []).map(({ column }) => column),
+  );
+  const rows: {
+    id: string;
+    group: (typeof footerGroups)[number];
+    contentFor: (columnId: string) => ReactNode;
+  }[] = statedTotals
+    ? footerGroups.slice(0, 1).flatMap((group) =>
+        statedTotals.rows.map(({ id, label, value }) => ({
+          id,
+          group,
+          contentFor: (columnId) =>
+            columnId === statedTotals.columnId
+              ? value
+              : columnId === labelColumnId
+                ? label
+                : null,
+        })),
+      )
+    : footerGroups.map((group) => ({
+        id: group.id,
+        group,
+        contentFor: (columnId) =>
+          columnId === labelColumnId ? heldRows?.note : undefined,
+      }));
   return (
     <TableFooter className="border-t border-hairline-strong bg-card text-sm font-semibold">
-      {footerGroups.map((group) => (
-        <TableRow key={group.id} className="hover:bg-card">
+      {rows.map(({ id, group, contentFor }) => (
+        <TableRow key={id} className="hover:bg-card">
           {group.leading.map((header) => (
-            <PinnedFooterCell key={header.id} header={header} table={table} />
+            <PinnedFooterCell
+              key={header.id}
+              header={header}
+              table={table}
+              heldRows={heldRows}
+              content={contentFor(header.column.id)}
+            />
           ))}
-          <TableCell data-spacer aria-hidden />
+          <TableCell
+            data-spacer
+            aria-hidden
+            className="border-t border-hairline-strong"
+          />
           {group.trailing.map((header) => (
-            <PinnedFooterCell key={header.id} header={header} table={table} />
+            <PinnedFooterCell
+              key={header.id}
+              header={header}
+              table={table}
+              heldRows={heldRows}
+              content={contentFor(header.column.id)}
+            />
           ))}
         </TableRow>
       ))}
@@ -626,11 +711,16 @@ function PinnedTableFooter<TItem extends RowData>({
 function PinnedFooterCell<TItem extends RowData>({
   header,
   table,
+  heldRows,
+  content,
 }: {
   header: ReturnType<
     ITable<TItem>["getStartFooterGroups"]
   >[number]["headers"][number];
   table: ITable<TItem>;
+  heldRows: RTableProps<TItem>["heldRows"];
+  /** Drawn in place of this cell's own content; null leaves it empty. */
+  content?: ReactNode;
 }) {
   const { pinned, boundary, inset } = pinnedColumnPosition(
     table,
@@ -645,17 +735,27 @@ function PinnedFooterCell<TItem extends RowData>({
   const serverTotal = summarize
     ? table.options.meta?.serverTotals?.sums?.[header.column.id]
     : undefined;
-  const total = serverTotal ?? money?.value;
+  // The drawn rows' own sum would pass for the whole while others are held.
+  const total = serverTotal ?? (heldRows ? undefined : money?.value);
   const identity =
     header.column.columnDef.meta?.entityColumnRole === "identity";
   const population = table.options.meta?.serverTotals?.totalCount;
   const count = population ?? loaded.length;
   const footer =
-    total !== undefined ? (
-      moneySummary === "avg" ? (
-        <span className="inline-flex items-baseline justify-end gap-1">
-          <span className="font-sans text-xs font-normal text-muted-foreground">
-            avg
+    content !== undefined ? (
+      content
+    ) : total !== undefined ? (
+      moneySummary === "avg" || heldRows ? (
+        <span className="inline-flex max-w-full flex-wrap items-baseline justify-end gap-x-1">
+          <span className="font-sans text-xs font-normal whitespace-nowrap text-muted-foreground">
+            {[
+              moneySummary === "avg" ? "avg" : null,
+              heldRows
+                ? `all ${heldRows.total === undefined ? "" : formatCount(heldRows.total)}`.trim()
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
           <CurrencyValue value={total} interactive={false} />
         </span>
@@ -672,6 +772,7 @@ function PinnedFooterCell<TItem extends RowData>({
   return (
     <TableCell
       data-column-id={header.column.id}
+      data-entity-column-role={header.column.columnDef.meta?.entityColumnRole}
       colSpan={header.colSpan}
       className={cn(
         "h-(--table-row-height) border-t border-hairline-strong px-2 py-0",
@@ -956,6 +1057,7 @@ function DesktopTableView<TItem extends RowData>({
   entity,
   embedded = false,
   fillViewport = false,
+  growWithRows = false,
   fillContainer = false,
   externalToolbar,
   desktopToolbar,
@@ -963,6 +1065,8 @@ function DesktopTableView<TItem extends RowData>({
   showPagination,
   timing,
   ariaLabel,
+  heldRows,
+  statedTotals,
   statusContent,
   tableBody,
   footerContent,
@@ -975,10 +1079,13 @@ function DesktopTableView<TItem extends RowData>({
   | "entity"
   | "embedded"
   | "fillViewport"
+  | "growWithRows"
   | "fillContainer"
   | "infiniteScroll"
   | "timing"
   | "ariaLabel"
+  | "heldRows"
+  | "statedTotals"
   | "footerContent"
 > & {
   rowContextMenu: ReturnType<typeof useRowContextMenu<TItem>>;
@@ -1000,7 +1107,7 @@ function DesktopTableView<TItem extends RowData>({
     scrollRestorationId,
     styles,
     tableContainerRef,
-    tableContainerWidth,
+    cellFit,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
   const { density } = controller.dConfig;
@@ -1013,6 +1120,7 @@ function DesktopTableView<TItem extends RowData>({
     : desktopPaneStyle({
         embedded,
         fillViewport,
+        growWithRows,
         paneMaxHeight,
         entity,
       });
@@ -1072,11 +1180,6 @@ function DesktopTableView<TItem extends RowData>({
         <section
           ref={tableContainerRef}
           data-scroll-restoration-id={scrollRestorationId}
-          // Cells that step down on a narrow pane (the title's kind tag)
-          // read this instead of measuring.
-          data-table-narrow={
-            isNarrowTable(tableContainerWidth) ? "" : undefined
-          }
           aria-label={ariaLabel}
           className={cn(
             "min-h-0 flex-1 overflow-auto bg-card outline-none",
@@ -1086,6 +1189,7 @@ function DesktopTableView<TItem extends RowData>({
         >
           <Table
             layout="fixed"
+            data-cell-fit={cellFit}
             aria-label={ariaLabel}
             aria-busy={isTransitioning || isLoading}
             className={styles.table}
@@ -1118,6 +1222,8 @@ function DesktopTableView<TItem extends RowData>({
               <PinnedTableFooter
                 table={table}
                 unpaintedColumns={unpaintedColumns}
+                heldRows={heldRows}
+                statedTotals={statedTotals}
               />
             )}
           </Table>
@@ -1361,9 +1467,9 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
         }
       >
         <Stack className={fillContainer ? "min-h-0 flex-1" : undefined}>
-          {/* Without a toolbar, header Filter… opens beside the header. */}
+          {/* Without a toolbar, the headers filter and hide in place. */}
           {showToolbar ? null : (
-            <HeaderFilterEditor
+            <HeaderTableControls
               table={table}
               entity={entity}
               optionHints={filterOptionHints}
@@ -1384,6 +1490,9 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             showPagination={showPagination}
             timing={timing}
             ariaLabel={ariaLabel}
+            heldRows={props.heldRows}
+            statedTotals={props.statedTotals}
+            growWithRows={props.growWithRows}
             statusContent={statusContent}
             tableBody={
               <VirtualTableBody

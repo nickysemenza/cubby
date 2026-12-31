@@ -9,8 +9,8 @@ import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-st
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityActionButtons } from "~/entity/actions/entity-actions";
-import { ListRefLink } from "~/entity/components/ref-link/list";
 import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import { ScopedRecordTable } from "~/entity/entity-detail/scoped-record-table";
 import { entityMetadata } from "~/entity/metadata";
 import { Page, usePageDetailContext } from "~/entity/page/page";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
@@ -58,6 +58,8 @@ const COOK_WAYFINDING = {
   label: domainWayfinding("cook").label,
   domain: "cook",
 } as const;
+
+const BY_NAME = { field: "name", direction: "asc" } as const;
 
 function FoodNutrientDensity({
   food,
@@ -329,6 +331,11 @@ export const USDAFoodDetail: React.FC<{
       : []),
   ];
 
+  const linkedProductIds = useMemo(
+    () => linkedProducts.map((product) => product.id),
+    [linkedProducts],
+  );
+
   const bodies: Record<string, ReactNode> = {
     nutrition: (
       <div className="grid min-w-0 gap-3">
@@ -362,8 +369,16 @@ export const USDAFoodDetail: React.FC<{
         <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
       ) : null,
     products:
-      linkedProducts.length > 0 ? (
-        <ListRefLink entity="product" items={linkedProducts} />
+      linkedProductIds.length > 0 ? (
+        <ScopedRecordTable
+          source="usda-food"
+          recordId={String(food.fdc_id)}
+          target="product"
+          filterKey="ids"
+          filterValue={linkedProductIds}
+          title="Products"
+          sort={BY_NAME}
+        />
       ) : null,
     food:
       foodFacts.length > 0 ? <Facts layout="list" facts={foodFacts} /> : null,

@@ -381,7 +381,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Emails for the same Purchases",
         relation: "samePurchaseEmails",
         filter: { descriptor: "samePurchaseEmailId" },
-        columns: ["receivedAt", "sender", "linkState"],
         sort: { field: "linkState", direction: "asc" },
       },
       {
@@ -391,6 +390,13 @@ const { definition, readSchemas } = defineEntityModel({
         weight: "evidence",
         selfReporting: false,
         draws: ["view:email-diagnostics"],
+      },
+      {
+        kind: "facts",
+        id: "classification-notes",
+        title: "Classification notes",
+        weight: "content",
+        fields: ["classificationReason", "reviewedClassificationReason"],
       },
       {
         kind: "facts",
@@ -404,10 +410,8 @@ const { definition, readSchemas } = defineEntityModel({
           "importOutcome",
           "runId",
           "classificationStage",
-          "classificationReason",
           "reviewedClassification",
           "reviewConflict",
-          "reviewedClassificationReason",
         ],
       },
       {
@@ -439,6 +443,14 @@ const { definition, readSchemas } = defineEntityModel({
       },
     },
     list: {
+      embeddedColumns: [
+        "receivedAt",
+        "sender",
+        "ledgerPartyId",
+        "importOutcome",
+        "linkState",
+        "purchaseLinks",
+      ],
       primarySearch: { key: "q", placeholder: "Search sender or subject..." },
       rail: [{ field: "receivedAt" }],
       // Opens on Mine (docs/guide/terminology.md). An Email
@@ -486,8 +498,10 @@ const { definition, readSchemas } = defineEntityModel({
         column: true,
         nullable: true,
         display: {
+          preview: true,
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Message",
+          listOrder: 1,
         },
       }),
       readField("subject", "text", z.string().nullable(), {
@@ -501,7 +515,12 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "timestamp",
         nullable: true,
         label: "Received",
-        display: { columnGroup: "Message", format: "timestamp" },
+        display: {
+          preview: true,
+          columnGroup: "Message",
+          listOrder: 3,
+          format: "timestamp",
+        },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -515,6 +534,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 30 },
           columnGroup: "Review",
+          listOrder: 4,
           labelPath: "relevanceLabel",
           optionRole: "status",
           optionColor: "neutral-status",
@@ -603,6 +623,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Import",
+          listHidden: true,
           optionRole: "status",
           optionColor: "neutral-status",
         },
@@ -618,7 +639,12 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         label: "Owner",
-        display: { list: false, labelPath: "ledgerPartyName" },
+        display: {
+          preview: true,
+          columnGroup: "Message",
+          listOrder: 2,
+          labelPath: "ledgerPartyName",
+        },
         validation: readOnly(ledgerPartyShortcode),
       },
       {
@@ -754,7 +780,7 @@ const { definition, readSchemas } = defineEntityModel({
         // glance and facts read each pair's label, never the raw rows.
         display: {
           columnGroup: "Import",
-          listHidden: true,
+          listOrder: 35,
           labelPath: "purchaseLinks[].label",
           detailLabelPath: "purchaseLinks[].label",
           renderer: { list: "purchase-links" },
@@ -824,6 +850,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         display: {
+          preview: true,
           columnGroup: "Import",
           width: "sm",
           optionRole: "status",

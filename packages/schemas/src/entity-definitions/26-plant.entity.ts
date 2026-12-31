@@ -126,7 +126,11 @@ const searchFields = [
     kind: "text",
     nullable: true,
     control: { kind: "text" },
-    display: { list: false, mobile: { slot: "subtitle", priority: 10 } },
+    display: {
+      preview: true,
+      list: false,
+      mobile: { slot: "subtitle", priority: 10 },
+    },
     validation: defaultVal(optionalText, null),
   },
   breeding,
@@ -290,6 +294,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: "stored-updates",
@@ -298,6 +309,9 @@ const { definition, readSchemas } = defineEntityModel({
     sameOutput: [["field:displayName", "field:name"]],
     detail: {
       activityRelations: [{ relation: "plantings", dateField: "sowedOn" }],
+    },
+    list: {
+      embeddedColumns: ["verdict", "gardenGuideKey"],
     },
   },
   model: {
@@ -344,6 +358,7 @@ const { definition, readSchemas } = defineEntityModel({
           options: [...verdictOptions],
         },
         display: {
+          preview: true,
           columnGroup: "Garden plan",
           mobile: { slot: "trailing", priority: 10 },
           optionRole: "status",

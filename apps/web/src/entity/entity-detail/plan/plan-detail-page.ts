@@ -86,7 +86,7 @@ export interface PlannedSection {
   /** Failed reads to offer a retry for, even beside content that loaded. */
   retry: readonly OutputKey[];
   count: number | null;
-  /** Rows, tiles or lines to draw here; null draws everything. */
+  /** The most rows, tiles or lines to draw here, applied by `overviewRows`; null draws everything. */
   rows: number | null;
   /** Where the rest is: this section's tab, or the full page from an inspector. */
   viewAll: "tab" | "record" | null;
@@ -126,6 +126,28 @@ export interface DetailPagePlan {
   /** Empty sections drawn nowhere. The page keeps the ones that watch their own read. */
   hidden: readonly PlannedSection[];
 }
+
+/** Holding back this few rows or fewer costs more than drawing them. */
+const SPARE_ROWS = 4;
+
+/**
+ * How many of `total` rows an overview limited to `limit` draws; null draws
+ * them all. The one rule for held-back rows: the planner offers View all by
+ * it, and every list cuts its rows and says so by it. An unknown total holds.
+ */
+export const overviewRows = (
+  limit: number | null,
+  total: number | null | undefined,
+): number | null =>
+  limit === null || (total != null && total <= limit + SPARE_ROWS)
+    ? null
+    : limit;
+
+/**
+ * How many rows an overview list reads: every row the rule could draw, so a
+ * list that turns out to fit needs no second read and never grows on screen.
+ */
+export const overviewReadSize = (limit: number) => limit + SPARE_ROWS;
 
 const MAIN_ORDER = ["answer", "content", "evidence"] as const;
 
@@ -184,8 +206,14 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     const rows = rowsOf === undefined ? null : load(rowsOf);
     const count = rows?.state === "ready" ? (rows.count ?? null) : null;
     const { keep, offer } = section.empty;
+    // A photo strip's full view is a gallery, not the same rows continued.
+    const held =
+      count !== null &&
+      (section.body.kind === "photos"
+        ? section.limit !== null && count > section.limit
+        : overviewRows(section.limit, count) !== null);
     const overflows =
-      (section.limit !== null && count !== null && count > section.limit) ||
+      held ||
       ((rows?.state === "ready" || rows?.state === "error") &&
         rows.hasMore === true);
     return {

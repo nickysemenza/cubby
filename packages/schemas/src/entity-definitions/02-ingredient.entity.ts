@@ -286,14 +286,15 @@ const { definition, readSchemas } = defineEntityModel(
           relation: "products",
           weight: "answer",
           filter: { descriptor: "ingredient" },
+          // What a cook checks here: stock, place and nutrition, beside the shared money columns.
           columns: [
-            "name",
             "brandId",
-            "price",
             "onHandUnits",
             "primaryPlacement",
             "food",
+            "cost",
             "expenseTotal",
+            "owners",
             "dataQuality",
           ],
         },
@@ -355,6 +356,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
       },
       list: {
+        embeddedColumns: ["aliases", "usuallyOnHand"],
         savedViews: [
           {
             id: "needs-a-product",

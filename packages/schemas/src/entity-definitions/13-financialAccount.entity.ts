@@ -104,6 +104,12 @@ const { definition, readSchemas } = defineEntityModel({
   presentation: {
     searchFacts: ["providerVendorName", "network"],
     list: {
+      embeddedColumns: [
+        "identity",
+        "providerVendorId",
+        "ledgerPartyId",
+        "transactionCount",
+      ],
       rail: [{ field: "transactionCount" }],
     },
     titleField: "name",
@@ -130,7 +136,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "transactions",
         weight: "answer",
         filter: { descriptor: "accountId" },
-        columns: ["amount", "transactionDate", "kind", "status", "purchaseId"],
         whenEmpty: "create:financialTransaction",
       },
       {
@@ -139,7 +144,14 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Points purchases",
         relation: "points-purchases",
         filter: { descriptor: "pointsAccountId" },
-        columns: ["pointsUsed", "date", "statedTotal"],
+        columns: [
+          "vendorId",
+          "date",
+          "pointsUsed",
+          "expenseTotal",
+          "products",
+          "financialReconciliation",
+        ],
       },
       {
         kind: "figures",
@@ -156,15 +168,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "account",
         title: "Account",
-        fields: [
-          "identity",
-          "network",
-          "providerVendorId",
-          "ledgerPartyId",
-          "notes",
-        ],
+        fields: ["identity", "network", "providerVendorId", "ledgerPartyId"],
       },
       {
         kind: "facts",
@@ -219,6 +232,7 @@ const { definition, readSchemas } = defineEntityModel({
           readPath: "identity.kind",
           renderer: { detail: "financial-account-identity" },
           mobile: { slot: "subtitle", priority: 10 },
+          listOrder: 3,
           valueOptions: [
             {
               value: "credit_card",
@@ -315,6 +329,7 @@ const { definition, readSchemas } = defineEntityModel({
           optionRole: "category",
           optionColor: "domain-finance",
           optionGlyph: "finance",
+          listHidden: true,
         },
         validation: optionalVal(financialAccountNetwork.nullable()),
       },
@@ -339,6 +354,7 @@ const { definition, readSchemas } = defineEntityModel({
           readPath: "sourceAliases",
           format: "arrayCount",
           detailLabelPath: "sourceAliasesLabel",
+          listHidden: true,
         },
         validation: defaultVal(financialAccountSourceAliases, []),
       },
@@ -375,7 +391,11 @@ const { definition, readSchemas } = defineEntityModel({
             apply: "review",
           },
         }),
-        display: { columnGroup: "Account", columnLabel: "Provider" },
+        display: {
+          columnGroup: "Account",
+          columnLabel: "Provider",
+          listOrder: 4,
+        },
         validation: defaultVal(vendorShortcode.nullable(), null),
       },
       {
@@ -428,7 +448,7 @@ const { definition, readSchemas } = defineEntityModel({
             apply: "review",
           },
         },
-        display: { columnGroup: "People" },
+        display: { columnGroup: "People", listOrder: 2 },
         validation: defaultVal(ledgerPartyShortcode.nullable(), null),
       },
       {
@@ -490,7 +510,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
-        display: { columnGroup: "People", width: "md" },
+        display: { columnGroup: "People", width: "md", listOrder: 1 },
         validation: defaultVal(ledgerPartyShortcode.nullable(), null),
       },
       {
@@ -499,7 +519,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
-        display: { columnGroup: "Evidence", width: "xl" },
+        display: { columnGroup: "Evidence", width: "xl", listHidden: true },
         validation: defaultVal(z.string().nullable(), null),
       },
       idField(financialAccountShortcode),
@@ -512,7 +532,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "transactionCount",
         kind: "number",
-        display: { columnGroup: "Activity", columnBar: true },
+        display: { columnGroup: "Activity", columnBar: true, listOrder: 5 },
         provenance: {
           kind: "derived",
           sources: [
@@ -825,7 +845,6 @@ export default defineEntity(
         view: {
           columnGroup: "Activity",
           order: "newest",
-          defaultVisible: true,
         },
       }),
     r

@@ -1033,7 +1033,7 @@ struct RecordPageReadTests {
     @Test("Report sections made of records cap at section limit with View all while timelines stay whole")
     func reportSectionRecordLimitAndViewAll() async throws {
         defer { PageStub.handler.withLock { $0 = nil } }
-        let eightRows: [JSONValue] = (1...8).map { i in
+        let elevenRows: [JSONValue] = (1...11).map { i in
             [
                 "entity": "product", "id": .string("PRD-\(i)"),
                 "title": .string("Item \(i)"), "trailing": .null,
@@ -1050,7 +1050,7 @@ struct RecordPageReadTests {
                             "blocks": [
                                 [
                                     "kind": "records",
-                                    "rows": .array(eightRows),
+                                    "rows": .array(elevenRows),
                                     "empty": "None",
                                 ]
                             ]
@@ -1065,7 +1065,7 @@ struct RecordPageReadTests {
                                 [
                                     "kind": "records",
                                     "presentation": "timeline",
-                                    "rows": .array(eightRows),
+                                    "rows": .array(elevenRows),
                                     "empty": "None",
                                 ]
                             ]
@@ -1118,7 +1118,7 @@ struct RecordPageReadTests {
             let includeDescendants = filters["includeSubLocations"]?.boolValue == true
             let rows: [JSONValue] =
                 includeDescendants
-                ? (1...10).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
+                ? (1...11).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
                 : []
             return (
                 200,
@@ -1149,7 +1149,7 @@ struct RecordPageReadTests {
             load(store, "relation:\(inventory.spec.relation)", locationRow, relations: relationSections)
                 == .empty)
 
-        // Toggle Include descendants ON: 0 own rows, 10 descendant rows (> 6 overview limit).
+        // Toggle Include descendants ON: 0 own rows, 11 descendant rows (more than the overview draws).
         await inventory.setIncludesDescendants(true)
         #expect(inventory.includesDescendants)
         #expect(inventory.effectiveDirectCount == 0)
@@ -1193,7 +1193,7 @@ struct RecordPageReadTests {
             }
             let rows: [JSONValue] =
                 includeDescendants
-                ? (1...10).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
+                ? (1...11).map { i in ["id": .string("INV-\(i)"), "name": .string("Item \(i)")] }
                 : []
             return (
                 200,

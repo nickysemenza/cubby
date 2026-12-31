@@ -50,13 +50,14 @@ import {
   relationCreateRequest,
 } from "../entity-relation-table";
 import { detailFiles } from "../generic-entity-summary";
-import type { PlannedSection } from "../plan/plan-detail-page";
+import { overviewRows, type PlannedSection } from "../plan/plan-detail-page";
 import { photosContent, PhotoStrip, WhyThisCover } from "../record-photos";
 import { QualityOwnedChecks, QualityStatedChecks } from "../record-quality";
 import { GraphLink, RecordConnectedPills } from "../record-relations";
 import { SpendFigure } from "../record-signals";
 import { EntityReportSlot } from "../report-slot";
 import { FoldedFactsSummary, FoldedReportSummary } from "./folded-summary";
+import { HeldRows, SectionViewAllProvider } from "./held-rows";
 import { createActionOf } from "./page-actions";
 import { fullViewTarget } from "./page-links";
 import { PageSectionReporterProvider } from "./page-loads-context";
@@ -179,12 +180,12 @@ function ViewAll<E extends GenericDetailEntity>({
   section,
   descendants,
   onOpenAll,
+  text = section.body.kind === "photos" ? "Show all" : "View all",
 }: Pick<
   PageSectionProps<E>,
   "entity" | "record" | "section" | "descendants" | "onOpenAll"
->) {
+> & { text?: string }) {
   if (section.viewAll === null) return null;
-  const text = section.body.kind === "photos" ? "Show all" : "View all";
   const label = `${text} ${section.title.toLocaleLowerCase()}`;
   return section.viewAll === "tab" ? (
     <Command onClick={onOpenAll} label={label}>
@@ -238,10 +239,6 @@ function RelationPageSection<E extends GenericDetailEntity>(
     );
     return field !== undefined && fieldRecorded(entity, record, field);
   });
-  const purchaseReceipt =
-    entity === "purchase" && props.surface === "page" && id === "expenses"
-      ? record
-      : undefined;
   const plan = useMemo(() => {
     const declared = planRelationSection(queryClient, entity, {
       id,
@@ -253,9 +250,6 @@ function RelationPageSection<E extends GenericDetailEntity>(
   return (
     <Frame
       {...props}
-      section={
-        purchaseReceipt ? { ...section, title: "Receipt lines" } : section
-      }
       actions={
         <>
           {plan.subtree !== null && !solo ? (
@@ -293,9 +287,11 @@ function RelationPageSection<E extends GenericDetailEntity>(
         recordId={record.id}
         title={section.title}
         overviewLimit={rows}
-        purchaseReceipt={purchaseReceipt}
+        purchaseReceipt={
+          entity === "purchase" && id === "expenses" ? record : undefined
+        }
         expectedRows={
-          count === null || rows === null ? undefined : Math.min(count, rows)
+          count === null ? undefined : (overviewRows(rows, count) ?? count)
         }
         descendants={descendants}
         declaredOnly
@@ -307,28 +303,31 @@ function RelationPageSection<E extends GenericDetailEntity>(
 }
 
 /** The frame every section shares: heading, count, checks, load state. */
-function Frame<E extends GenericDetailEntity>({
-  section,
-  place,
-  page,
-  surface,
-  domId,
-  hidden,
-  fold,
-  failure,
-  reportLoad,
-  untitled = false,
-  statedChecks,
-  summary,
-  actions,
-  children,
-}: PageSectionProps<E> & {
-  untitled?: boolean;
-  statedChecks?: readonly string[];
-  summary?: ReactNode;
-  actions?: ReactNode;
-  children: ReactNode;
-}) {
+function Frame<E extends GenericDetailEntity>(
+  props: PageSectionProps<E> & {
+    untitled?: boolean;
+    statedChecks?: readonly string[];
+    summary?: ReactNode;
+    actions?: ReactNode;
+    children: ReactNode;
+  },
+) {
+  const {
+    section,
+    place,
+    page,
+    surface,
+    domId,
+    hidden,
+    fold,
+    failure,
+    reportLoad,
+    untitled = false,
+    statedChecks,
+    summary,
+    actions,
+    children,
+  } = props;
   const { id, state, body, count } = section;
   const [total, setTotal] = useState<string>();
   const reporter = useMemo(
@@ -387,13 +386,17 @@ function Frame<E extends GenericDetailEntity>({
       // The connected pills name and count themselves.
       untitled={untitled || (body.kind === "connected" && state === "ready")}
     >
-      {reporter ? (
-        <PageSectionReporterProvider value={reporter}>
-          {inner}
-        </PageSectionReporterProvider>
-      ) : (
-        inner
-      )}
+      <SectionViewAllProvider
+        value={(text) => <ViewAll {...props} text={text} />}
+      >
+        {reporter ? (
+          <PageSectionReporterProvider value={reporter}>
+            {inner}
+          </PageSectionReporterProvider>
+        ) : (
+          inner
+        )}
+      </SectionViewAllProvider>
     </SectionFrame>
   );
 }
@@ -767,12 +770,18 @@ export function PageSection<E extends GenericDetailEntity>(
     }
     case "documents": {
       const { documents } = detailFiles(entity, record);
+      const drawn = overviewRows(rows, documents.length);
       return (
         <Frame {...props} actions={<ViewAll {...props} />}>
           {documents.length > 0 ? (
-            <DocumentViewerList
-              documents={rows === null ? documents : documents.slice(0, rows)}
-            />
+            <>
+              <DocumentViewerList
+                documents={documents.slice(0, drawn ?? undefined)}
+              />
+              {drawn === null ? null : (
+                <HeldRows drawn={drawn} total={documents.length} />
+              )}
+            </>
           ) : (
             EMPTY
           )}

@@ -5,15 +5,10 @@ import type {
   RowData,
   RowSelectionState,
 } from "@tanstack/react-table";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import type { TableStateReturn } from "~/entity/table/use-table-state";
 
-import {
-  adaptiveVisibility,
-  bindAdaptiveLayout,
-  type AdaptiveMeasurement,
-} from "./adaptive-layout";
 import { useTableColumnLayout } from "./column-layout";
 import type { FilterBarField } from "./filter-bar-core";
 import {
@@ -50,10 +45,8 @@ interface UseTableConfigOptions<TData extends RowData> {
    */
   columnVisibility?: ColumnVisibilityState;
   onColumnVisibilityChange?: OnChangeFn<ColumnVisibilityState>;
-  adaptiveColumns?: {
-    priority: readonly string[];
-    forceVisible: readonly string[];
-  };
+  /** Column ids that lead the default order; the rest follow as declared. */
+  columnPriority?: readonly string[];
   /**
    * Columns transiently hidden because an active exact grouping already states
    * their value in every section header. Re-appear immediately on ungroup and
@@ -126,7 +119,7 @@ export function useTableConfig<TData extends RowData>({
   initialColumnVisibility,
   columnVisibility: controlledVisibility,
   onColumnVisibilityChange: controlledOnVisibilityChange,
-  adaptiveColumns,
+  columnPriority,
   autoHiddenColumns,
   scrollRestorationId,
   serverTotals,
@@ -158,7 +151,7 @@ export function useTableConfig<TData extends RowData>({
   const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
     columns,
     initialColumnVisibility,
-    priority: adaptiveColumns?.priority,
+    priority: columnPriority,
   });
   // A filter with no column (a relation scope, the primary search) reaches
   // the server through `tableState`. Only the client filtered row model
@@ -177,81 +170,61 @@ export function useTableConfig<TData extends RowData>({
   const baseVisibility = controlledVisibility ?? internalVisibility;
   const setBaseVisibility =
     controlledOnVisibilityChange ?? setInternalVisibility;
-  const [measurement, setMeasurement] = useState<AdaptiveMeasurement | null>(
-    null,
-  );
-  const [adaptiveEnabled, setAdaptiveEnabled] = useState(true);
-  const [userCustomized, setUserCustomized] = useState(false);
-  const [overrides, setOverrides] = useState<ColumnVisibilityState>({});
-  const applyingLayout = useRef(false);
-  const autoHiddenKey = autoHiddenColumns?.length
-    ? autoHiddenColumns.join("\0")
-    : "";
-  const effectiveBaseVisibility = useMemo(() => {
-    if (!autoHiddenKey) return baseVisibility;
-    const ids = autoHiddenKey.split("\0");
-    let changed = false;
-    const next: ColumnVisibilityState = { ...baseVisibility };
-    for (const id of ids) {
-      if (overrides[id] === true) continue;
-      if (next[id] !== false) {
-        next[id] = false;
-        changed = true;
-      }
-    }
-    return changed ? next : baseVisibility;
-  }, [autoHiddenKey, baseVisibility, overrides]);
-  const columnVisibility = useMemo(
-    () =>
-      adaptiveColumns && adaptiveEnabled
-        ? adaptiveVisibility(
-            measurement,
-            effectiveBaseVisibility,
-            {
-              ...Object.fromEntries(
-                adaptiveColumns.forceVisible.map((id) => [id, true]),
-              ),
-              ...overrides,
-            },
-            adaptiveColumns.priority,
-          )
-        : effectiveBaseVisibility,
-    [
-      adaptiveColumns,
-      adaptiveEnabled,
-      effectiveBaseVisibility,
-      measurement,
-      overrides,
-    ],
-  );
+  // Grouped columns a member asked to see anyway.
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
+  const autoHiddenKey = autoHiddenColumns?.join("\0") ?? "";
+  const columnVisibility = useMemo(() => {
+    const hidden = autoHiddenKey
+      .split("\0")
+      .filter((id) => id && !revealed.has(id) && baseVisibility[id] !== false);
+    return hidden.length === 0
+      ? baseVisibility
+      : {
+          ...baseVisibility,
+          ...Object.fromEntries(hidden.map((id) => [id, false])),
+        };
+  }, [autoHiddenKey, baseVisibility, revealed]);
+  // Only what a change touched is the member's choice: writing the whole
+  // painted state back would keep a grouped column hidden after ungrouping.
   const setColumnVisibility = useCallback<OnChangeFn<ColumnVisibilityState>>(
     (updater) => {
       const next =
         typeof updater === "function" ? updater(columnVisibility) : updater;
-      if (!adaptiveColumns || applyingLayout.current) {
-        applyingLayout.current = false;
-        setBaseVisibility(next);
-        return;
-      }
-      const changes: ColumnVisibilityState = {};
-      for (const id of new Set([
-        ...Object.keys(next),
-        ...Object.keys(columnVisibility),
-      ])) {
-        if ((next[id] !== false) !== (columnVisibility[id] !== false))
-          changes[id] = next[id] !== false;
-      }
-      if (Object.keys(changes).length > 0) setUserCustomized(true);
-      setOverrides((previous) => ({ ...previous, ...changes }));
+      const changes = Object.fromEntries(
+        [...new Set([...Object.keys(next), ...Object.keys(columnVisibility)])]
+          .filter(
+            (id) => (next[id] !== false) !== (columnVisibility[id] !== false),
+          )
+          .map((id) => [id, next[id] !== false]),
+      );
+      setRevealed((previous) => {
+        const ids = new Set(previous);
+        for (const [id, visible] of Object.entries(changes)) {
+          if (visible) ids.add(id);
+          else ids.delete(id);
+        }
+        return ids;
+      });
       setBaseVisibility((previous) => ({ ...previous, ...changes }));
     },
-    [adaptiveColumns, columnVisibility, setBaseVisibility],
+    [columnVisibility, setBaseVisibility],
+  );
+  const memberVisibility = useMemo(
+    () => ({
+      current: baseVisibility,
+      replace: (next: ColumnVisibilityState) => {
+        setRevealed(new Set());
+        setBaseVisibility(next);
+      },
+    }),
+    [baseVisibility, setBaseVisibility],
   );
 
   // Memoize table options to prevent recreating on every render
   const tableOptions = useMemo(() => {
     const meta: CubbyTableMeta = {
       defaultLayout,
+      memberVisibility,
       scrollRestorationId,
       ...(serverTotals ? { serverTotals } : {}),
       ...(closedGroupUnselectedCount ? { closedGroupUnselectedCount } : {}),
@@ -321,6 +294,7 @@ export function useTableConfig<TData extends RowData>({
     data,
     tableColumns,
     defaultLayout,
+    memberVisibility,
     scrollRestorationId,
     sorting,
     setSorting,
@@ -357,24 +331,5 @@ export function useTableConfig<TData extends RowData>({
     onExpandedChange,
   ]);
 
-  const table = useCubbyTable<TData>(tableOptions);
-  if (adaptiveColumns) {
-    bindAdaptiveLayout(table, {
-      report: (next) =>
-        setMeasurement((previous) =>
-          JSON.stringify(previous) === JSON.stringify(next) ? previous : next,
-        ),
-      applyLayout: (isDefault) => {
-        applyingLayout.current = true;
-        setAdaptiveEnabled(isDefault);
-        setUserCustomized(!isDefault);
-        setOverrides({});
-      },
-      customization: () => ({
-        visibility: baseVisibility,
-        customized: userCustomized,
-      }),
-    });
-  }
-  return table;
+  return useCubbyTable<TData>(tableOptions);
 }

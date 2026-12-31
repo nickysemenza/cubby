@@ -189,6 +189,30 @@ package struct EntityRowPresentation: Sendable, Hashable {
         return fact.dateValue.flatMap { DatePresentation.absolute(of: $0, compact: true) } ?? fact.value
     }
 
+    /// A fact as a related record's row words it. Names, options and text say what they are; a
+    /// figure, date or yes/no needs its column's name.
+    package static func relatedText(_ fact: Fact, descriptor: EntityDescriptor) -> String {
+        guard let field = descriptor.field(fact.id), fact.flag == nil, field.reference == nil,
+            field.valueOptions == nil || field.kind == .json,
+            fact.isDate || field.kind == .number || field.kind == .json
+        else { return lineText(fact) }
+        return "\(field.columnHeader) \(lineText(fact))"
+    }
+
+    /// The facts of a related row, most useful first: what it cost, when it happened, who it
+    /// belongs to, then the rest. Each group keeps its declared column order.
+    package static func mostUsefulFirst(_ facts: [Fact], descriptor: EntityDescriptor) -> [Fact] {
+        func rank(_ fact: Fact) -> Int {
+            guard let field = descriptor.field(fact.id) else { return 3 }
+            if field.isMoney { return 0 }
+            if fact.isDate { return 1 }
+            return field.reference?.entity == .ledgerParty ? 2 : 3
+        }
+        return facts.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+            .map(\.element)
+    }
+
     /// A composed title may include a declared reference name after the canonical ` · `
     /// separator. When the manifest asks for a title subtitle and supplies no separate caption,
     /// put that reference suffix on the row's second line instead of wrapping the title.

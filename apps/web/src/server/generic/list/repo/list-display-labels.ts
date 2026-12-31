@@ -184,12 +184,18 @@ const settlementOptions =
     (field) => field.key === "financialReconciliation",
   )?.display.valueOptions ?? [];
 
-/** Settlement status from the declared roster, beside how many entries back it. */
+/** Settlement status from the declared roster, beside how many entries back it, if any. */
 export const settlementLabel = (settlement: {
   status: string;
   transactionCount: number;
-}): string =>
-  `${settlementOptions.find((option) => option.value === settlement.status)?.label ?? settlement.status} · ${settlement.transactionCount}`;
+}): string => {
+  const label =
+    settlementOptions.find((option) => option.value === settlement.status)
+      ?.label ?? settlement.status;
+  return settlement.transactionCount === 0
+    ? label
+    : `${label} · ${settlement.transactionCount}`;
+};
 
 type ListTotal = EntitySummary["list"]["totals"][number];
 

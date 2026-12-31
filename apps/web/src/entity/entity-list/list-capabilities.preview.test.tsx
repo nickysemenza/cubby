@@ -377,22 +377,20 @@ it.each([1440, 402])(
       fireEvent.click(screen.getByRole("button", { name: "Display" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Columns…/ }));
     const columns = await screen.findByRole("dialog", { name: "Columns" });
-    // At phone width Cost starts outside the automatic column budget.
     const costHeader = () =>
       surface.querySelector('thead th[data-column-id="cost"]');
-    expect(costHeader()).toBeNull();
+    // A phone scrolls to Cost; only the member hides it.
+    expect(costHeader()).not.toBeNull();
+    fireEvent.click(
+      within(columns).getByRole("checkbox", { name: "Hide Cost" }),
+    );
+    await waitFor(() => expect(costHeader()).toBeNull());
     const showCost = within(columns).getByRole("checkbox", {
       name: "Show Cost",
     });
     expect(showCost).not.toBeChecked();
     fireEvent.click(showCost);
     await waitFor(() => expect(costHeader()).not.toBeNull());
-    const hideCost = within(columns).getByRole("checkbox", {
-      name: "Hide Cost",
-    });
-    expect(hideCost).toBeChecked();
-    fireEvent.click(hideCost);
-    await waitFor(() => expect(costHeader()).toBeNull());
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   },
 );
@@ -544,7 +542,7 @@ it("fits populated declared money, count, date and identifier columns", async ()
     return header?.getBoundingClientRect().width ?? Infinity;
   };
   await waitFor(() => {
-    expect(width("expenseCount")).toBeLessThanOrEqual(48);
+    expect(width("onHandUnits")).toBeLessThanOrEqual(104);
     // Money keeps its six-figure floor: fit samples only the first rows.
     expect(width("cost")).toBeLessThanOrEqual(104);
     expect(width("purchaseDate")).toBeLessThanOrEqual(140);
@@ -568,7 +566,8 @@ it("fits populated declared money, count, date and identifier columns", async ()
     within(columns).getByRole("checkbox", { name: "Show Primary GTIN" }),
   );
   await waitFor(() => {
-    expect(width("primaryGtin")).toBeLessThanOrEqual(96);
+    // Spare pane width goes to a clipped code, up to its whole value.
+    expect(width("primaryGtin")).toBeLessThanOrEqual(140);
   });
   expect(
     row?.querySelector('[data-column-id="primaryGtin"]'),

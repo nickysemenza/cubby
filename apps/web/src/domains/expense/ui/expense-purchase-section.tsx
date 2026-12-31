@@ -1,24 +1,31 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, type FC } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, type FC } from "react";
 import { z } from "zod";
 
 import { partitionReceiptLines } from "~/domains/purchase/ui/purchase-receipt-lines";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { createImageColumn } from "~/entity/table/column-helpers";
+import {
+  ListWorkbench,
+  useBoundedListWorkbench,
+} from "~/entity/table/list-workbench";
 import { expense as expenseOperations } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
 import { SourceMoneySubtext } from "~/ui/data-ink/currency-value";
-import { DateDisplay } from "~/ui/data-ink/date-display";
-import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
-import { RecordList, RecordRow, RecordTotal } from "~/ui/domain/record-list";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -26,13 +33,10 @@ import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-const SIBLING_COLUMNS = [
-  { id: "date", label: "Date" },
-  { id: "amount", label: "Amount" },
-] as const;
-
 // Module-level so the fallback keeps a stable reference across renders.
 const NO_OTHER_EXPENSES: ExpenseOut[] = [];
+
+const helper = createCubbyColumnHelper<ExpenseOut>();
 
 type ChargeContextQuery = ReturnType<
   typeof expenseOperations.chargeContext.queryOptions
@@ -195,7 +199,7 @@ const beneficiaryParties = (line: ExpenseOut) =>
       : [],
   );
 
-/** The purchase's other lines as a column ledger, separating taxes and discounts into a footer. */
+/** The purchase's other lines in the shared expense table, principal first and adjustments muted. */
 function SiblingExpenses({
   lines,
   displayImages,
@@ -205,138 +209,147 @@ function SiblingExpenses({
   displayImages: ReturnType<typeof useEntityDisplayImages>;
   summaryLine: string | null;
 }) {
-  const { principal, adjustments } = partitionReceiptLines(
-    lines.map((line) => ({
-      line,
-      lineKind: fieldValueOf(line.fields.lineKind) ?? "unclassified",
-    })),
-  );
-  const mobile = useIsMobile();
-  const imageOf = (entityKind: "expense" | "ledgerParty", entityId: string) =>
-    displayImages[entityDisplayImageKey({ entityKind, entityId })] ?? null;
-  const people = (line: ExpenseOut) =>
-    beneficiaryParties(line).map((party) => (
-      <span key={party.id} className="inline-flex items-center gap-1">
-        <EntityIdentityMark
-          entity="ledgerParty"
-          id={party.id}
-          name={party.name}
-          displayImage={
-            party.partyId ? imageOf("ledgerParty", party.partyId) : null
-          }
-          size="compact"
-        />
-        <span>{party.name}</span>
-      </span>
-    ));
-  const title = (line: ExpenseOut, muted: boolean) => (
-    <EntityRefLink
-      displayImage={muted ? null : imageOf("expense", line.id)}
-      entity="expense"
-      data={line}
-    />
-  );
+  const queryClient = useQueryClient();
+  useEntityMetadata("expense");
 
-  if (mobile) {
-    const phoneRow = (line: ExpenseOut, muted: boolean): PhoneRow => {
-      const names = people(line);
-      return {
-        kind: "row",
-        id: line.id,
-        title: title(line, muted),
-        detail: [
-          ...(names.length > 0
-            ? [
-                {
-                  id: "people",
-                  node: <span className="inline-flex gap-1.5">{names}</span>,
-                },
-              ]
-            : []),
-          ...(line.date
-            ? [{ id: "date", node: <DateDisplay start={line.date} /> }]
-            : []),
-        ],
-        trailing: <LineAmount line={line} />,
-      };
+  const { orderedLines, adjustmentIds } = useMemo(() => {
+    const { principal, adjustments } = partitionReceiptLines(
+      lines.map((line) => ({
+        line,
+        lineKind: fieldValueOf(line.fields.lineKind) ?? "unclassified",
+      })),
+    );
+    return {
+      orderedLines: [
+        ...principal.map(({ line }) => line),
+        ...adjustments.map(({ line }) => line),
+      ],
+      adjustmentIds: new Set<string>(adjustments.map(({ line }) => line.id)),
     };
-    return (
-      <RecordPillHost host="columns">
-        <Stack gap="xs">
-          <PhoneRows
-            label="Other expenses in this purchase"
-            rows={[
-              ...principal.map(({ line }) => phoneRow(line, false)),
-              ...adjustments.map(({ line }) => phoneRow(line, true)),
-            ]}
-          />
-          {summaryLine ? <SummaryLine>{summaryLine}</SummaryLine> : null}
-        </Stack>
-      </RecordPillHost>
-    );
-  }
+  }, [lines]);
 
-  const renderRow = (line: ExpenseOut, muted = false) => {
-    const names = people(line);
-    return (
-      <RecordRow
-        key={line.id}
-        className={muted ? "text-muted-foreground" : undefined}
-        // The person leads: sibling lines of one booking differ by who
-        // they are for long before their titles do.
-        leading={
-          names.length > 0 ? (
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
-              {names}
-            </span>
-          ) : null
-        }
-        primary={title(line, muted)}
-        facts={[
-          ...(line.date
-            ? [
-                {
-                  id: "date",
-                  label: "Date",
-                  value: <DateDisplay start={line.date} />,
-                },
-              ]
-            : []),
+  const embeddedColumns = useMemo(
+    () =>
+      (
+        entityMetadata(queryClient, "expense").summary.list.embeddedColumns ??
+        []
+      ).filter((column) => column !== "purchaseId"),
+    [queryClient],
+  );
+
+  const imageOf = useCallback(
+    (entityKind: "expense" | "ledgerParty", entityId: string) =>
+      displayImages[entityDisplayImageKey({ entityKind, entityId })] ?? null,
+    [displayImages],
+  );
+
+  const mostBeneficiaries = Math.max(
+    1,
+    ...orderedLines.map((line) => beneficiaryParties(line).length),
+  );
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<ExpenseOut>((add) => {
+        add(
+          createImageColumn(helper, {
+            imageRef: (line) => ({ entityKind: "expense", entityId: line.id }),
+          }),
+        );
+        add(
+          helper.accessor("name", {
+            id: "name",
+            header: "Expense",
+            cell: ({ row }) => (
+              <EntityRefLink entity="expense" data={row.original} />
+            ),
+          }),
+        );
+        add(
+          helper.accessor(
+            (line) =>
+              beneficiaryParties(line)
+                .map((party) => party.name)
+                .join(", "),
+            {
+              id: "beneficiaries",
+              header: "For",
+              // Rows are one line high, so every name needs its own room.
+              minSize: mostBeneficiaries * 110,
+              cell: ({ row }) => {
+                const parties = beneficiaryParties(row.original);
+                if (parties.length === 0) return <NoneValue />;
+                return (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-foreground">
+                    {parties.map((party) => (
+                      <span
+                        key={party.id}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <EntityIdentityMark
+                          entity="ledgerParty"
+                          id={party.id}
+                          name={party.name}
+                          displayImage={
+                            party.partyId
+                              ? imageOf("ledgerParty", party.partyId)
+                              : null
+                          }
+                          size="compact"
+                        />
+                        <span>{party.name}</span>
+                      </span>
+                    ))}
+                  </span>
+                );
+              },
+            },
+          ),
+        );
+        createEntityDisplayColumns<ExpenseOut>(
+          queryClient,
+          "expense",
+          helper,
+          createCubbyColumnCollection<ExpenseOut>((override) => {
+            override(
+              helper.accessor("cost", {
+                id: "cost",
+                header: "Cost",
+                meta: { numeric: true },
+                cell: ({ row }) => <LineAmount line={row.original} />,
+              }),
+            );
+          }),
           {
-            id: "amount",
-            label: "Amount",
-            className: "text-right font-mono tabular-nums",
-            value: <LineAmount line={line} />,
+            only: embeddedColumns,
+            skipSpecialized: true,
           },
-        ]}
-      />
-    );
-  };
+        ).visit(add);
+      }),
+    [embeddedColumns, imageOf, mostBeneficiaries, queryClient],
+  );
+
+  const workbench = useBoundedListWorkbench({
+    entity: "expense",
+    data: orderedLines,
+    columns,
+    getRowId: (row) => row.id,
+  });
 
   return (
     // The columns hold the facts, so each row's pill is only its title.
     <RecordPillHost host="columns">
       <Stack gap="xs">
-        {principal.length > 0 && (
-          <RecordList
-            aria-label="Other expenses in this purchase"
-            columns={SIBLING_COLUMNS}
-          >
-            {principal.map(({ line }) => renderRow(line))}
-            {adjustments.length === 0 && summaryLine ? (
-              <RecordTotal>{summaryLine}</RecordTotal>
-            ) : null}
-          </RecordList>
-        )}
-        {adjustments.length > 0 && (
-          <RecordList
-            aria-label="Purchase adjustments"
-            columns={SIBLING_COLUMNS}
-          >
-            {adjustments.map(({ line }) => renderRow(line, true))}
-            {summaryLine ? <RecordTotal>{summaryLine}</RecordTotal> : null}
-          </RecordList>
-        )}
+        <ListWorkbench
+          model={workbench}
+          mode="embedded"
+          toolbarMode="none"
+          showColumnMenu={false}
+          ariaLabel="Other expenses in this purchase"
+          getRowClassName={(row) =>
+            adjustmentIds.has(row.id) ? "text-muted-foreground" : undefined
+          }
+        />
+        {summaryLine ? <SummaryLine>{summaryLine}</SummaryLine> : null}
       </Stack>
     </RecordPillHost>
   );

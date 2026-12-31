@@ -37,6 +37,8 @@ package struct ReportDetailSlot: View {
     package var showsFailure: Bool
     /// Overview row cap for plain `records` blocks (`nil` draws every row).
     package var rowLimit: Int?
+    /// Opens the full view of a capped block.
+    package var onShowAll: (() -> Void)?
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.reportBatchStore) private var batchStore
@@ -51,6 +53,7 @@ package struct ReportDetailSlot: View {
         hidesWhenEmpty: Bool = false,
         showsFailure: Bool = true,
         rowLimit: Int? = nil,
+        onShowAll: (() -> Void)? = nil,
         transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) {
         self.slot = slot
@@ -60,6 +63,7 @@ package struct ReportDetailSlot: View {
         self.hidesWhenEmpty = hidesWhenEmpty
         self.showsFailure = showsFailure
         self.rowLimit = rowLimit
+        self.onShowAll = onShowAll
         self.transform = transform
     }
 
@@ -69,7 +73,7 @@ package struct ReportDetailSlot: View {
                 ReportSlotContent(
                     model: model, host: host,
                     hidesWhenEmpty: hidesWhenEmpty, showsFailure: showsFailure,
-                    rowLimit: rowLimit, transform: transform
+                    rowLimit: rowLimit, onShowAll: onShowAll, transform: transform
                 )
                 .id("\(slot.rawValue)|\(id)")
             } else {
@@ -115,6 +119,7 @@ private struct ReportSlotContent: View {
     var hidesWhenEmpty = false
     var showsFailure = true
     var rowLimit: Int? = nil
+    var onShowAll: (() -> Void)? = nil
     var transform: ((ReportPresentation) -> ReportPresentation)?
     @Environment(AppModel.self) private var appModel
 
@@ -124,7 +129,8 @@ private struct ReportSlotContent: View {
                 let displayReport = transform?(presentation) ?? presentation
                 if !hidesWhenEmpty || !displayReport.blocks.isEmpty {
                     ReportBlocksView(
-                        report: displayReport, host: host, model: model, rowLimit: rowLimit)
+                        report: displayReport, host: host, model: model, rowLimit: rowLimit,
+                        onShowAll: onShowAll)
                 }
                 if showsFailure, let failure = model.failure {
                     InlineLoadFailure(message: failure) { await model.refresh() }
@@ -200,15 +206,18 @@ package struct ReportBlocksView: View {
     package var model: ReportSlotModel?
     /// Overview row cap for plain `records` blocks (`nil` draws every row).
     package var rowLimit: Int?
+    /// Opens the full view of a capped block.
+    package var onShowAll: (() -> Void)?
 
     package init(
         report: ReportPresentation, host: ReportHost? = nil, model: ReportSlotModel? = nil,
-        rowLimit: Int? = nil
+        rowLimit: Int? = nil, onShowAll: (() -> Void)? = nil
     ) {
         self.report = report
         self.host = host
         self.model = model
         self.rowLimit = rowLimit
+        self.onShowAll = onShowAll
     }
 
     package var body: some View {
@@ -239,7 +248,8 @@ package struct ReportBlocksView: View {
                 case .table(let table): ReportTableView(table: table)
                 case .records(let records):
                     RecordsBlockView(
-                        records: records, host: host, model: model, rowLimit: rowLimit)
+                        records: records, host: host, model: model, rowLimit: rowLimit,
+                        onShowAll: onShowAll)
                 case .unsupported(let raw):
                     Text(UnsupportedNativeResponse(context: "report block", raw: raw).localizedDescription)
                         .font(.footnote).textSelection(.enabled)

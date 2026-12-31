@@ -196,7 +196,8 @@ describe("purchase list display labels", () => {
     const row = data.find((candidate) => candidate.id === purchase.shortcode);
     expect(row?.expenseCountLabel).toBe("1");
     expect(row?.reconciliationLabel).toBe("Needs review −$50");
-    expect(row?.financialReconciliationLabel).toMatch(/ · 0$/);
+    // No posted transaction backs it, so there is no count to state.
+    expect(row?.financialReconciliationLabel).not.toMatch(/ · /);
   });
 });
 

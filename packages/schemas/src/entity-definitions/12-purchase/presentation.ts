@@ -61,21 +61,21 @@ export const purchasePresentation = defineEntityPresentation({
     {
       kind: "relation",
       id: "expenses",
-      title: "Expenses",
+      title: "Receipt lines",
       weight: "answer",
+      // A total beside only some of its lines reads as a mistake.
+      rows: "all",
       relation: "expenses",
       filter: { descriptor: "purchaseIdFilter" },
+      // In the order a receipt reads.
       columns: [
-        "name",
-        "cost",
-        "printedQuantity",
-        "productId",
+        "productQuantity",
         "spendingCategoryId",
         "projectId",
-        "lineKind",
-        "costType",
-        "trade",
+        "productId",
+        "cost",
       ],
+      sort: { field: "receiptOrder", direction: "asc" },
     },
     {
       kind: "custom",
@@ -105,12 +105,6 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Shipments",
       relation: "shipments",
       filter: { descriptor: "purchaseId" },
-      columns: [
-        "trackingNumber",
-        "deliveryStatus",
-        "lastEventDate",
-        "carrierId",
-      ],
     },
     {
       kind: "custom",
@@ -126,7 +120,6 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Received into inventory",
       relation: "inventory",
       filter: { descriptor: "sourcePurchaseId" },
-      columns: ["amount", "placement", "ownerLedgerPartyId", "verifiedAt"],
     },
     {
       kind: "relation",
@@ -134,7 +127,14 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Emails",
       relation: "emails",
       filter: { descriptor: "purchaseId" },
-      columns: ["receivedAt", "sender", "linkState"],
+      // `purchaseId` is a derived filter (`backReferenceColumn` is null); omit `purchaseLinks` on the Purchase page.
+      columns: [
+        "receivedAt",
+        "sender",
+        "ledgerPartyId",
+        "importOutcome",
+        "linkState",
+      ],
       // Linked, then suggestions to act on, then dismissals, newest first.
       sort: { field: "linkState", direction: "asc" },
     },
@@ -144,7 +144,6 @@ export const purchasePresentation = defineEntityPresentation({
       title: "Shop orders",
       relation: "shop-orders",
       filter: { descriptor: "linkedPurchaseId" },
-      columns: ["displayName", "effectiveDeliveryStatus", "placedAt", "total"],
     },
     {
       kind: "relation",
@@ -153,7 +152,6 @@ export const purchasePresentation = defineEntityPresentation({
       tab: "always",
       relation: "products",
       filter: { descriptor: "related:product.purchases" },
-      columns: ["name", "brandId", "categoryId", "expenseTotal"],
     },
     {
       kind: "custom",
@@ -250,6 +248,14 @@ export const purchasePresentation = defineEntityPresentation({
     ],
   },
   list: {
+    embeddedColumns: [
+      "vendorId",
+      "date",
+      "purchaserId",
+      "expenseTotal",
+      "products",
+      "financialReconciliation",
+    ],
     rail: [{ field: "expenseTotal", sub: "date", total: "sum" }],
     titleSubtitle: true,
     shelfSubtitleOverride: ["vendorId", "displayLabel"],

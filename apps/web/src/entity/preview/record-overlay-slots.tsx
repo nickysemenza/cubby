@@ -1,10 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
+import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { HoverPreviewEntity } from "./preview-entities";
-
 export type HoverPreviewRendererProps = {
-  entity: HoverPreviewEntity;
+  entity: BrowserRoutedEntity;
   id: string;
   seedName?: string;
 };

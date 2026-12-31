@@ -1,4 +1,3 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vite-plus/test";
@@ -71,7 +70,9 @@ const purchaseRecord = (
       unpricedIncurredExpenseCount: allUnpriced ? count : count > 2 ? 1 : 0,
       createdAt: new Date("2026-12-29T15:03:00Z"),
       fields: {
-        reconciliation: computed("match" as const),
+        reconciliation: computed(
+          status === "mismatch" ? ("mismatch" as const) : ("match" as const),
+        ),
         ...(status === "match"
           ? { effectiveDeliveryStatus: computed("delivered" as const) }
           : {}),
@@ -149,7 +150,11 @@ const rows = [
     printedQuantity: 2,
     productQuantity: 1.5,
     productQuantityUnit: "lb" as const,
-    fields: { productId: computed(productId) },
+    spendingCategoryId: categoryId,
+    fields: {
+      productId: computed(productId),
+      spendingCategoryId: computed(categoryId),
+    },
     spendingCategoryAllocations: [
       {
         spendingCategoryId: categoryId,
@@ -266,26 +271,14 @@ it.each([
     const unsubscribe = harness.router.history.subscribe(
       () => void harness.router.load(),
     );
-    let taxFilterRequested = false;
     const restore = overrideOperationDispatch(async (operation, input) => {
       if (operation === "entity.list") {
-        const { entity, fields, filters, pagination } = input as {
+        const { entity, fields, pagination } = input as {
           entity: string;
           fields?: string[];
-          filters?: { lineKind?: string | string[] };
           pagination: { pageIndex: number; pageSize: number };
         };
-        const kinds = filters?.lineKind;
-        if (entity === "expense" && kinds?.includes("tax"))
-          taxFilterRequested = true;
-        const rows =
-          entity === "expense"
-            ? kinds
-              ? allExpenses.filter((row) =>
-                  kinds.includes(fieldValueOf(row.fields.lineKind) ?? ""),
-                )
-              : allExpenses
-            : [];
+        const rows = entity === "expense" ? allExpenses : [];
         const start = pagination.pageIndex * pagination.pageSize;
         const end = start + pagination.pageSize;
         const items = rows.slice(start, end);
@@ -391,30 +384,37 @@ it.each([
       await waitFor(
         () =>
           expect(
-            within(document.getElementById("expenses")!).getByRole("link", {
+            within(document.getElementById("expenses")!).getAllByRole("link", {
               name: expenseName,
-            }),
+            })[0],
           ).toBeVisible(),
         { timeout: 10_000 },
       );
       await screen.findByText("Only posted transactions confirm payment.");
-      const lines = screen.getByRole("list", { name: "Receipt lines" });
-      const coupling = within(lines)
-        .getByRole("link", { name: expenseName })
-        .closest("li")!;
-      const tax = within(lines)
-        .getByRole("link", { name: "Tax" })
-        .closest("li")!;
-      expect(within(coupling).getByText("1.5 lb")).toBeInTheDocument();
-      const gaps = within(coupling).getByRole("button", {
-        name: "Missing · brand, image",
-      });
-      await waitFor(() => expect(gaps).toBeVisible());
-      expect(
-        within(coupling).queryByText("Product brand is missing."),
-      ).toBeNull();
-      const order = document.getElementById("order");
       const mobile = width < 768;
+      const section = within(document.getElementById("expenses")!);
+      expect(section.queryByRole("table") === null).toBe(mobile);
+      // A table line's detail is the row beneath it.
+      const lineOf = (name: string) => {
+        const link = section.getAllByRole("link", { name })[0]!;
+        const row = link.closest<HTMLElement>(mobile ? "li" : "tr")!;
+        const detail = mobile ? null : row.nextElementSibling;
+        const parts = [row, ...(detail instanceof HTMLElement ? [detail] : [])];
+        return {
+          row,
+          has: (text: string) =>
+            parts.some((part) => part.textContent?.includes(text)),
+        };
+      };
+      const coupling = lineOf(expenseName);
+      const tax = lineOf("Tax");
+      expect(within(coupling.row).getByText(/1\.5 lb/u)).toBeVisible();
+      const gaps = section.getAllByRole("button", {
+        name: "Missing · brand, image",
+      })[0]!;
+      await waitFor(() => expect(gaps).toBeVisible());
+      expect(section.queryByText("Product brand is missing.")).toBeNull();
+      const order = document.getElementById("order");
       expect(Boolean(order?.getClientRects().length)).toBe(!mobile);
       if (mobile)
         await userEvent.click(
@@ -425,64 +425,54 @@ it.each([
         await userEvent.click(
           screen.getByRole("button", { name: "Fewer details" }),
         );
-      expect(screen.getByText("Receipt reconciles")).toBeVisible();
-      expect(within(coupling).getByText("Suggested")).toBeVisible();
       expect(
-        within(coupling).getByRole("link", {
-          name: allUnpriced ? `Product: ${expenseName}` : productName,
-        }),
+        screen.getByText(planned ? "Needs review" : "Receipt reconciles"),
       ).toBeVisible();
-      expect(Boolean(within(coupling).queryByText("$32.00"))).toBe(
-        !allUnpriced,
+      expect(coupling.has("Suggested")).toBe(true);
+      expect(
+        within(coupling.row)
+          .getAllByRole("link", {
+            name: allUnpriced ? expenseName : productName,
+          })
+          .at(-1),
+      ).toBeVisible();
+      expect(coupling.has("$32")).toBe(!allUnpriced);
+      expect(tax.has("Planned")).toBe(planned);
+      expect(tax.has("Excluded from expense total")).toBe(planned);
+      // A split names each share's amount, whatever has no category included.
+      expect(tax.has("Synthetic repairs")).toBe(true);
+      expect(tax.has("$3.00")).toBe(!manyRows && !allUnpriced);
+      expect(tax.has("$1.00")).toBe(!manyRows && !allUnpriced);
+      expect(tax.has("Uncategorized")).toBe(!manyRows);
+      expect(tax.has("Incomplete allocation")).toBe(true);
+      expect(tax.has("Suggested")).toBe(false);
+
+      // The purchase's own total, planned line left out, under every line.
+      const label = allUnpriced
+        ? "All incurred expenses unpriced"
+        : manyRows
+          ? "Priced expense subtotal"
+          : "Expense total";
+      const total = section
+        .getByText(label)
+        .closest<HTMLElement>(mobile ? "div" : "tr")!;
+      expect(total.textContent).toContain(
+        allUnpriced ? "—" : planned ? "$32.00" : "$36.00",
       );
-      expect(Boolean(within(coupling).queryByLabelText("Price unknown"))).toBe(
-        allUnpriced,
+      expect(total.getBoundingClientRect().top).toBeGreaterThan(
+        tax.row.getBoundingClientRect().top,
       );
-      expect(Boolean(within(tax).queryByText("Planned"))).toBe(planned);
-      expect(
-        Boolean(within(tax).queryByText("Excluded from expense total")),
-      ).toBe(planned);
-      expect(
-        Boolean(
-          document
-            .querySelector(".purchase-receipt-total")
-            ?.textContent?.includes("$32.00"),
-        ),
-      ).toBe(planned);
-      expect(
-        screen.queryAllByText("All incurred expenses unpriced"),
-      ).toHaveLength(allUnpriced ? 2 : 0);
-      expect(
-        Boolean(
-          document
-            .querySelector(".purchase-receipt-total")
-            ?.textContent?.includes("$0.00"),
-        ),
-      ).toBe(false);
+      expect(section.queryByText("Stated total") !== null).toBe(planned);
       expect(screen.queryByText(/^\$0(?:\.00)?$/u)).toBeNull();
+      // Every line is drawn: nothing is held back or waits for a scroll.
       expect(
-        within(tax).getByRole("link", { name: "Synthetic repairs" }),
-      ).toBeVisible();
+        section.queryByRole("link", {
+          name: "Synthetic unpriced later line",
+        }) !== null,
+      ).toBe(manyRows);
       expect(
-        within(tax).queryAllByText(manyRows ? "$4.00" : "$3.00"),
-      ).toHaveLength(allUnpriced ? 0 : manyRows ? 2 : 1);
-      expect(Boolean(within(tax).queryByText("$1.00"))).toBe(
-        !manyRows && !allUnpriced,
-      );
-      expect(Boolean(within(tax).queryByText("Uncategorized"))).toBe(!manyRows);
-      expect(within(tax).getAllByText("Incomplete allocation")).toHaveLength(
-        manyRows ? 1 : 2,
-      );
-      expect(
-        screen.getAllByText(
-          manyRows ? "Priced expense subtotal" : "Expense total",
-        ),
-      ).toHaveLength(manyRows ? 2 : 1);
-      expect(
-        screen.queryByRole("link", { name: "Synthetic unpriced later line" }),
+        section.queryByRole("button", { name: /View all|Load more/u }),
       ).toBeNull();
-      expect(within(tax).queryByText("Suggested")).toBeNull();
-      expect(within(tax).queryByText("Product brand is missing.")).toBeNull();
       expect(screen.getByRole("link", { name: paymentLabel })).toHaveAttribute(
         "href",
         "#financial-settlement",
@@ -504,12 +494,10 @@ it.each([
 
       await userEvent.click(gaps);
       await waitFor(() =>
-        expect(
-          within(coupling).getByText("Product brand is missing."),
-        ).toBeVisible(),
+        expect(section.getByText("Product brand is missing.")).toBeVisible(),
       );
-      expect(within(coupling).getByText("No original photo.")).toBeVisible();
-      expect(within(coupling).getByText("No display image.")).toBeVisible();
+      expect(section.getByText("No original photo.")).toBeVisible();
+      expect(section.getByText("No display image.")).toBeVisible();
       await userEvent.click(gaps);
 
       await userEvent.click(screen.getByRole("link", { name: /^Proof/u }));
@@ -535,70 +523,15 @@ it.each([
         });
       }
 
-      await userEvent.click(
-        screen.getByRole("button", { name: "Show as table" }),
-      );
+      // Only a phone offers a table instead of its rows.
+      const showTable = section.queryByRole("button", {
+        name: "Show as table",
+      });
+      expect(showTable !== null).toBe(mobile);
+      if (showTable) await userEvent.click(showTable);
       expect(
-        await screen.findByRole("table", { name: "Expenses" }),
+        await section.findByRole("table", { name: "Receipt lines" }),
       ).toBeVisible();
-      if (manyRows) {
-        await userEvent.click(
-          screen.getByRole("button", { name: "View all expenses" }),
-        );
-        await userEvent.click(
-          await screen.findByRole("button", {
-            name: "Load more receipt lines",
-          }),
-        );
-      }
-      await waitFor(() =>
-        expect(
-          Boolean(
-            screen.queryByRole("button", { name: "Missing · identifier" }),
-          ),
-        ).toBe(manyRows),
-      );
-      if (manyRows) {
-        await userEvent.click(
-          screen.getByRole("button", { name: "Show as table" }),
-        );
-        (
-          await screen.findByRole("button", { name: "Line kind column menu" })
-        ).focus();
-        await userEvent.keyboard("{Enter}");
-        await userEvent.click(
-          await screen.findByRole("menuitem", { name: "Filter…" }),
-        );
-        await userEvent.click(
-          await screen.findByRole("option", { name: "Tax" }),
-        );
-        await waitFor(() => {
-          if (
-            !taxFilterRequested ||
-            screen.queryByRole("link", { name: expenseName })
-          )
-            throw new Error("Waiting for the tax-only list");
-        });
-        await userEvent.keyboard("{Escape}");
-        await userEvent.click(
-          screen.getByRole("button", { name: "Show as receipt" }),
-        );
-      }
-      await waitFor(() =>
-        expect(
-          Boolean(screen.queryByRole("list", { name: "Receipt lines" })),
-        ).toBe(manyRows),
-      );
-      expect(taxFilterRequested).toBe(manyRows);
-      await waitFor(() =>
-        expect(
-          Boolean(
-            screen
-              .queryByRole("list", { name: "Receipt lines" })
-              ?.textContent?.includes(expenseName),
-          ),
-        ).toBe(manyRows),
-      );
     } finally {
       delete document.documentElement.dataset.theme;
       restore();

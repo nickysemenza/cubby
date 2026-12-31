@@ -14,7 +14,7 @@ import {
 } from "~/domains/search/ui/product-family";
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
 import { EntityPreviewContent } from "~/entity/components/entity-preview-content";
-import { EntityIcon, entities } from "~/entity/entities";
+import { EntityIcon, entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { SearchPreviewFacts } from "~/entity/presentation/search-facts";
 import {
   formatSearchContextText,
@@ -23,7 +23,6 @@ import {
   SearchResultMedia,
   searchHitContext,
 } from "~/entity/presentation/search-utils";
-import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { copyText } from "~/lib/clipboard";
 import { AiIcon } from "~/ui/icons/ai.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
@@ -251,7 +250,7 @@ export function SearchInspectorPane({
           <SearchPreviewFacts item={primary} />
         ) : null}
 
-        {dwellKey === activeKey && isHoverPreviewEntity(primary.entityKind) ? (
+        {dwellKey === activeKey && isBrowserRoutedEntity(primary.entityKind) ? (
           <EntityPreviewContent
             key={`${primary.entityKind}:${primary.id}`}
             entity={primary.entityKind}

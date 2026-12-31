@@ -723,7 +723,6 @@ struct RecordPageSectionView: View {
                 loadsItself: true
             ) {
                 headerExplain(explains)
-                viewAllButton
             } content: {
                 if !rawSlot.isEmpty {
                     reportSlot(ReportSlot(rawValue: rawSlot), rowLimit: section.rows)
@@ -818,6 +817,7 @@ struct RecordPageSectionView: View {
             hidesWhenEmpty: hidesWhenEmpty,
             showsFailure: RunReportBatch.pagedSlots.contains(slot),
             rowLimit: rowLimit,
+            onShowAll: showAll,
             transform: transform
         )
     }
@@ -827,9 +827,12 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private func relationSection(spec: RelationSectionSpec) -> some View {
         let model = relationSections.first { $0.id == section.id || $0.spec.relation == spec.relation }
-        let isReceipt = usesInlinePurchaseReceipt && section.id == "expenses"
+        let isReceipt = isPurchaseReceipt
+        // The receipt states its totals under its lines.
         let headingCount =
-            isReceipt ? model?.effectiveDirectCount.map { ValueFormat.count($0) } : model?.headingCountText
+            isReceipt
+            ? model?.effectiveDirectCount.map { ValueFormat.count($0) }
+            : model?.headingCountText(rowsHeld: held(model) != nil)
         RecordPageSectionFrame(
             section: section,
             place: place,
@@ -883,7 +886,6 @@ struct RecordPageSectionView: View {
                     .accessibilityLabel("Add \(section.title.lowercased())")
                     .accessibilityIdentifier("recordPage.relation.add.\(section.id)")
                 }
-                viewAllButton
             }
         } content: {
             if let model {
@@ -901,8 +903,10 @@ struct RecordPageSectionView: View {
                     relationRows(model: model)
                     if isReceipt {
                         Separator()
-                        PurchaseReceiptTotals(row: row)
-                            .id("totals")
+                        let totals = PurchaseReceiptTotals(
+                            row: row, heldLineCount: held(model) == nil ? nil : model.list.listedCount)
+                        // Beside a facts column the figures card there keeps this link target.
+                        if usesInlinePurchaseReceipt { totals.id("totals") } else { totals }
                     }
                 }
             } else {
@@ -911,81 +915,163 @@ struct RecordPageSectionView: View {
         }
     }
 
+    /// A purchase's expenses read as its receipt on every device.
+    private var isPurchaseReceipt: Bool { descriptor.key == .purchase && section.id == "expenses" }
+
+    private func held(_ model: RelationSectionModel?) -> HeldRows? {
+        model.flatMap { HeldRows(limit: section.rows, total: $0.list.listedCount) }
+    }
+
     @ViewBuilder
     private func relationRows(model: RelationSectionModel) -> some View {
-        let list = model.list
         RecordPageList(
-            list: list, limit: section.rows, noun: model.target.plural,
-            empty: model.spec.empty ?? "None yet.",
+            list: model.list, limit: section.rows, noun: model.target.plural.lowercased(),
+            empty: model.spec.empty ?? "None yet.", sectionID: section.id,
+            onShowAll: showAll,
+            arrange: isPurchaseReceipt ? PurchaseReceipt.ordered : { $0 },
             onLoadedMore: { await model.loadConnectionEvidence() }
         ) { shownRows in
-            let contextFields = model.suppliedContextFields
-            let receiptProducts =
-                usesInlinePurchaseReceipt && model.target.key == .expense
-                ? relationSections.first(where: { $0.id == "products" })?.list.rows ?? []
-                : []
-            let products = Dictionary(
-                receiptProducts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 {
-                        Separator()
+            if descriptor.key == .planting && model.target.key == .gardenEntry {
+                journalRows(shownRows, model: model)
+            } else {
+                RelatedRecordsLayout { tableWidth in
+                    switch (tableWidth, isPurchaseReceipt) {
+                    case (let width?, true):
+                        PurchaseReceiptTable(
+                            lines: shownRows, products: receiptProducts, purchase: row, available: width
+                        ) { rowCommand($0, model: model) }
+                    case (let width?, false):
+                        relationTable(shownRows, model: model, width: width)
+                    case (nil, _):
+                        compactRows(shownRows, model: model)
                     }
-                    if descriptor.key == .planting && model.target.key == .gardenEntry {
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                            EntityJournalEntryRow(
-                                descriptor: model.target,
-                                row: item,
-                                columns: model.spec.columns,
-                                contextFields: contextFields
-                            )
+                }
+            }
+        }
+    }
+
+    /// The purchase's loaded Products, whose own quality gaps a receipt line reports.
+    private var receiptProducts: [String: EntityRow] {
+        Dictionary(
+            (relationSections.first { $0.id == "products" }?.list.rows ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    private func rowCommand(_ item: EntityRow, model: RelationSectionModel) -> some View {
+        RelationRowCommand(entity: model.target.key, row: item) {
+            Task { await model.refresh() }
+        }
+    }
+
+    private func hasRowCommand(_ item: EntityRow, model: RelationSectionModel) -> Bool {
+        ActionPlacement(entity: model.target, row: item).rowCommand != nil
+    }
+
+    private func relationTable(
+        _ rows: [EntityRow], model: RelationSectionModel, width: CGFloat
+    ) -> some View {
+        let target = model.target
+        let supplied = model.suppliedContextFields
+        let agreed = model.spec.columns ?? EntityRowPresentation.defaultColumns(descriptor: target)
+        let fields = agreed.compactMap { id in
+            target.fields.first { ($0.columnId ?? $0.key) == id || $0.key == id }
+        }
+        return RelatedRecordTable(
+            nameHeader: "Name", nameWidth: .title, columns: fields.map(RelatedTableColumn.init),
+            rows: rows, available: width, route: { .entityDetail(target.key, id: $0.id) }
+        ) { item in
+            HStack(spacing: 0) {
+                rowCommand(item, model: model)
+                NavigationLink(value: Route.entityDetail(target.key, id: item.id)) {
+                    EntityRowView(
+                        key: target.key, row: item, columns: agreed, contextFields: supplied,
+                        showsFallbackImage: !hasRowCommand(item, model: model), role: .tableName)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("relation.row.\(target.key.rawValue).\(item.id)")
+            }
+        } cell: { item, column in
+            if let field = target.field(column.id) {
+                EntityTableCell(
+                    descriptor: target, field: field, row: item,
+                    fact: EntityRowPresentation.fact(field.key, descriptor: target, row: item).map {
+                        EntityRowPresentation.aligned($0, descriptor: target, row: item)
+                    },
+                    wraps: true)
+            }
+        } below: { item in
+            indirectPathsView(for: item, in: model)
+        }
+    }
+
+    private func compactRows(_ rows: [EntityRow], model: RelationSectionModel) -> some View {
+        let contextFields = model.suppliedContextFields
+        let products = isPurchaseReceipt ? receiptProducts : [:]
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Separator()
+                }
+                let hasCommand = hasRowCommand(item, model: model)
+                if isPurchaseReceipt {
+                    HStack(alignment: .top, spacing: 0) {
+                        rowCommand(item, model: model)
+                        PurchaseReceiptLine(
+                            row: item, columns: model.spec.columns, contextFields: contextFields,
+                            product: PurchaseReceipt.product(for: item).flatMap { products[$0.id] },
+                            purchase: row,
+                            showsFallbackImage: !hasCommand
+                        )
+                    }
+                    .padding(.vertical, CubbyTokens.Space.xs)
+                } else {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        HStack(spacing: 0) {
+                            rowCommand(item, model: model)
+                            NavigationLink(
+                                value: Route.entityDetail(model.target.key, id: item.id)
+                            ) {
+                                EntityRowView(
+                                    key: model.target.key,
+                                    row: item,
+                                    columns: model.spec.columns
+                                        ?? EntityRowPresentation.defaultColumns(descriptor: model.target),
+                                    contextFields: contextFields,
+                                    showsFallbackImage: !hasCommand,
+                                    role: .related
+                                )
+                            }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier(
                                 "relation.row.\(model.target.key.rawValue).\(item.id)")
-                            indirectPathsView(for: item, in: model)
                         }
-                    } else if usesInlinePurchaseReceipt && model.target.key == .expense {
-                        HStack(alignment: .top, spacing: 0) {
-                            RelationRowCommand(entity: .expense, row: item) {
-                                Task { await model.refresh() }
-                            }
-                            PurchaseReceiptLine(
-                                row: item, columns: model.spec.columns, contextFields: contextFields,
-                                product: PurchaseReceipt.product(for: item).flatMap { products[$0.id] },
-                                purchase: row,
-                                showsFallbackImage: ActionPlacement(entity: model.target, row: item)
-                                    .rowCommand == nil
-                            )
+                        indirectPathsView(for: item, in: model)
+                        if usesInlinePurchaseReceipt && model.target.key == .product {
+                            PurchaseReceiptGaps(product: PurchaseReceipt.gaps(in: item, entity: .product))
                         }
-                        .padding(.vertical, CubbyTokens.Space.xs)
-                    } else {
-                        let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                            HStack(spacing: 0) {
-                                RelationRowCommand(entity: model.target.key, row: item) {
-                                    Task { await model.refresh() }
-                                }
-                                NavigationLink(
-                                    value: Route.entityDetail(model.target.key, id: item.id)
-                                ) {
-                                    EntityRowView(
-                                        key: model.target.key,
-                                        row: item,
-                                        columns: model.spec.columns,
-                                        contextFields: contextFields,
-                                        showsFallbackImage: !hasCommand
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier(
-                                    "relation.row.\(model.target.key.rawValue).\(item.id)")
-                            }
-                            indirectPathsView(for: item, in: model)
-                            if usesInlinePurchaseReceipt && model.target.key == .product {
-                                PurchaseReceiptGaps(product: PurchaseReceipt.gaps(in: item, entity: .product))
-                            }
-                        }
-                        .padding(.vertical, CubbyTokens.Space.xs)
                     }
+                    .padding(.vertical, CubbyTokens.Space.xs)
+                }
+            }
+        }
+    }
+
+    private func journalRows(_ rows: [EntityRow], model: RelationSectionModel) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Separator()
+                }
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    EntityJournalEntryRow(
+                        descriptor: model.target,
+                        row: item,
+                        columns: model.spec.columns,
+                        contextFields: model.suppliedContextFields
+                    )
+                    .accessibilityIdentifier(
+                        "relation.row.\(model.target.key.rawValue).\(item.id)")
+                    indirectPathsView(for: item, in: model)
                 }
             }
         }
@@ -1033,7 +1119,6 @@ struct RecordPageSectionView: View {
                         .accessibilityLabel("Add product")
                         .accessibilityIdentifier("recordPage.catalog.add")
                     }
-                    viewAllButton
                 }
             } content: {
                 CategoryCatalogView(
@@ -1043,7 +1128,7 @@ struct RecordPageSectionView: View {
                     refreshToken: detailRefreshToken,
                     showsSubcategories: false,
                     rowLimit: section.rows,
-                    onOpenAll: section.viewAll != nil ? { onOpenFullSection(section.id) } : nil,
+                    onOpenAll: showAll,
                     onLoadState: { load in
                         loads.setCustomLoad("relation:products", load)
                     }
@@ -1155,16 +1240,13 @@ struct RecordPageSectionView: View {
                 onRetry: retryAction,
                 loadsItself: true
             ) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    headerExplain(explains)
-                    viewAllButton
-                }
+                headerExplain(explains)
             } content: {
                 CookbookContentsSlot(
                     cookbookID: row.id,
                     extraction: FieldEnvelope.of(row.raw, key: "needsReextract"),
                     rowLimit: section.rows,
-                    onOpenAll: section.viewAll != nil ? { onOpenFullSection(section.id) } : nil,
+                    onOpenAll: showAll,
                     showsExtractionReport: false
                 )
             }
@@ -1471,12 +1553,13 @@ struct RecordPageSectionView: View {
             onRetry: retryAction,
             loadsItself: true
         ) {
-            viewAllButton
+            EmptyView()
         } content: {
             if let list = loads.runRelations["children"] {
                 RecordPageList(
                     list: list, limit: section.rows, noun: "child runs",
-                    empty: "No child runs were started by this run."
+                    empty: "No child runs were started by this run.", sectionID: section.id,
+                    onShowAll: showAll
                 ) { RunChildrenListView(rows: $0) }
             } else {
                 LoadingIndicator(label: "Loading child runs")
@@ -1748,7 +1831,8 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private var documentsSection: some View {
         let docs = loads.documentAttachments(in: row)
-        let shown = section.rows.map { Array(docs.prefix($0)) } ?? docs
+        let held = HeldRows(limit: section.rows, total: docs.count)
+        let shown = held.map { Array(docs.prefix($0.shown)) } ?? docs
         RecordPageSectionFrame(
             section: section,
             place: place,
@@ -1756,7 +1840,7 @@ struct RecordPageSectionView: View {
             summaryLine: docs.isEmpty ? nil : "\(ValueFormat.count(docs.count)) documents",
             isExpanded: isExpanded
         ) {
-            viewAllButton
+            EmptyView()
         } content: {
             if shown.isEmpty {
                 emptyLine("No documents yet.")
@@ -1779,6 +1863,11 @@ struct RecordPageSectionView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(CubbyTokens.foreground)
                         }
+                    }
+                    if let held {
+                        HeldRowsFooter(
+                            held: held, noun: "documents",
+                            identifier: "recordPage.showAll.\(section.id)", onShowAll: showAll)
                     }
                 }
             }
@@ -1826,6 +1915,12 @@ struct RecordPageSectionView: View {
 
     // MARK: Helpers
 
+    /// Opens this section's full view, for a list that says beside its rows how many it holds back.
+    private var showAll: (() -> Void)? {
+        section.viewAll == nil ? nil : { onOpenFullSection(section.id) }
+    }
+
+    /// The heading's way to the full view, for a body that cannot count what it leaves out.
     @ViewBuilder
     private var viewAllButton: some View {
         if section.viewAll != nil {
@@ -1871,6 +1966,12 @@ struct RecordPageList<Rows: View>: View {
     let limit: Int?
     let noun: String
     let empty: String
+    /// The section a capped list belongs to, naming its **Show all** control.
+    var sectionID = ""
+    /// Opens the full view of a list that holds rows back.
+    var onShowAll: (() -> Void)? = nil
+    /// Reorders the loaded rows before the overview takes its share.
+    var arrange: ([EntityRow]) -> [EntityRow] = { $0 }
     var onLoadedMore: @MainActor () async -> Void = {}
     @ViewBuilder let rows: ([EntityRow]) -> Rows
 
@@ -1898,8 +1999,15 @@ struct RecordPageList<Rows: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case nil:
             if !list.rows.isEmpty {
+                let held = HeldRows(limit: limit, total: list.listedCount)
+                let arranged = arrange(list.rows)
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    rows(limit.map { Array(list.rows.prefix($0)) } ?? list.rows)
+                    rows(held.map { Array(arranged.prefix($0.shown)) } ?? arranged)
+                    if let held {
+                        HeldRowsFooter(
+                            held: held, noun: noun, identifier: "recordPage.showAll.\(sectionID)",
+                            onShowAll: onShowAll)
+                    }
                     if limit == nil { nextPage }
                 }
             }

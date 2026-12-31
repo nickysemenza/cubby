@@ -40,7 +40,11 @@ export function FinancialSettlementStatus({
       field="financialReconciliation"
       value={settlement.status}
     >
-      {(label) => `${label} · ${settlement.transactionCount}`}
+      {(label) =>
+        settlement.transactionCount === 0
+          ? label
+          : `${label} · ${settlement.transactionCount}`
+      }
     </FieldEnumValue>
   );
 }

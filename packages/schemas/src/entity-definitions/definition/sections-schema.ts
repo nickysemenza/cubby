@@ -58,8 +58,8 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
     fold: z.enum(["open", "folded"]).optional(),
     /** `always`: its own tab from the start, never on the overview. */
     tab: z.literal("always").optional(),
-    /** An `answer` section's own overview limit. */
-    rows: z.number().int().positive().optional(),
+    /** An `answer` section's own overview limit; `all` never holds rows back. */
+    rows: z.union([z.number().int().positive(), z.literal("all")]).optional(),
     /** The action that keeps this section on the page with nothing recorded. */
     whenEmpty: z
       .union([z.enum(SECTION_ACTION_IDS), z.templateLiteral(["create:", name])])

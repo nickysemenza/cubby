@@ -6,7 +6,11 @@ import type {
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { type NumberRange } from "@cubby/schemas/values/filter";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
-import type { CellData, RowData } from "@tanstack/react-table";
+import type {
+  CellData,
+  ColumnVisibilityState,
+  RowData,
+} from "@tanstack/react-table";
 import { type ReactNode, useEffect } from "react";
 
 import type { PickerRecordSource } from "~/ui/forms/combobox-types";
@@ -98,6 +102,8 @@ export interface CubbyColumnMeta<TData = CellData> {
   rowMenu?: (row: TData) => ReactNode;
   /** The declaration's thematic band; columns in a band move and pin together. */
   columnGroup?: string;
+  /** Starts pinned at the right edge, before the row's actions; can be unpinned. */
+  pinnedEnd?: boolean;
   /** Generated origin metadata for relation-backed or computed values. */
   provenance?: EntityFieldProvenance | null;
   /** How footers and relation headings summarize a money column (`sum` | `avg` | `none`). */
@@ -220,6 +226,14 @@ export interface CubbyTableMeta {
   previousRows?: boolean;
   /** Code-defined layout a "Customized" badge and "Restore default" compare against. */
   defaultLayout?: CubbyDefaultTableLayout;
+  /**
+   * The member's own column choices, without the columns a grouping hides
+   * while its section headers state them. `replace` sets them wholesale.
+   */
+  memberVisibility?: {
+    current: ColumnVisibilityState;
+    replace: (next: ColumnVisibilityState) => void;
+  };
   /**
    * Stable id for the desktop scroll pane. Routed through meta rather than an
    * RTable prop so every existing call site gets pane scroll restoration

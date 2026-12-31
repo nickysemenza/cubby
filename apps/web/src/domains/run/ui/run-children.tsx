@@ -8,6 +8,11 @@ import {
   type DetailSlotComponent,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
+import { HeldRows } from "~/entity/entity-detail/page/held-rows";
+import {
+  overviewReadSize,
+  overviewRows,
+} from "~/entity/entity-detail/plan/plan-detail-page";
 import { entityListFor } from "~/entity/entity-list";
 import { useEntityList } from "~/entity/hooks/use-entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -55,7 +60,8 @@ function ChildRuns({
   place: CustomSectionPlace;
 }) {
   const overviewLimit = place.rows;
-  const pageSize = overviewLimit ?? FULL_PAGE_SIZE;
+  const pageSize =
+    overviewLimit === null ? FULL_PAGE_SIZE : overviewReadSize(overviewLimit);
   const queryClient = useQueryClient();
   useEntityMetadata("run");
   const scope = useMemo(
@@ -95,6 +101,7 @@ function ChildRuns({
     // Room for the name beside its kind tag.
     nameClassName: "min-w-72",
     initialColumnVisibility: { dataQuality: false, machineryStage: false },
+    overviewRowsOf: (known) => overviewRows(overviewLimit, known),
     preview: { responsiveInspector: true, mobileBehavior: "sheet" },
   });
   const { table, error, isLoading, infiniteScroll, refreshControls } =
@@ -126,7 +133,12 @@ function ChildRuns({
         : {
             state: "ready",
             count: total ?? loaded,
-            hasMore: total === undefined ? hasNextPage : total > pageSize,
+            hasMore:
+              total === undefined
+                ? hasNextPage
+                : overviewLimit === null
+                  ? total > pageSize
+                  : overviewRows(overviewLimit, total) !== null,
             error: error ?? undefined,
             retry: error ? retry : undefined,
           },
@@ -154,6 +166,12 @@ function ChildRuns({
         model={{ ...list.workbench, infiniteScroll: undefined }}
         mode="embedded"
         ariaLabel="Child runs"
+        heldRows={
+          list.heldRows && {
+            note: <HeldRows {...list.heldRows} />,
+            total: list.heldRows.total,
+          }
+        }
         toolbarMode={overviewLimit === null ? "internal" : "none"}
         showColumnMenu={overviewLimit === null}
         onRowClick={inspection.onRowClick}

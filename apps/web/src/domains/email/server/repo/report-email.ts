@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  EMAIL_IMPORT_OUTCOME_LABEL as IMPORT_OUTCOME_LABEL,
+  emailImportOutcomeLabel,
   EMAIL_LINK_STATE_LABEL,
   mailImportGapLabel,
   type EmailImportOutcomeDetail,
@@ -662,6 +662,10 @@ function waitingOnLine(
 function outcomeRow(
   detail: EmailImportOutcomeDetail | undefined,
   accepted: boolean,
+  /** The Run another row on the page already links. */
+  linkedRunId: string | null = null,
+  /** Set when another household member owns the Email, so wording names them instead of "you". */
+  ownerName: string | null = null,
 ) {
   if (!detail) return null;
   const state: PipelineState =
@@ -676,16 +680,23 @@ function outcomeRow(
             ? "Not reached"
             : "Ran";
   return pipelineRow("Import outcome", state, {
-    ...(detail.runId ? { entity: "run", id: detail.runId } : {}),
+    ...(detail.runId && detail.runId !== linkedRunId
+      ? { entity: "run", id: detail.runId }
+      : {}),
     lines: [
       [
-        IMPORT_OUTCOME_LABEL[detail.outcome],
+        emailImportOutcomeLabel(detail.outcome, ownerName),
         detail.category
-          ? (mailImportGapLabel(detail.category) ??
+          ? (mailImportGapLabel(detail.category, ownerName) ??
             sentenceCase(detail.category))
           : null,
         detail.executor
-          ? `settled by ${EXECUTOR_LABEL[detail.executor] ?? sentenceCase(detail.executor)}`
+          ? `settled by ${
+              detail.executor === "human" && ownerName
+                ? ownerName
+                : (EXECUTOR_LABEL[detail.executor] ??
+                  sentenceCase(detail.executor))
+            }`
           : null,
       ]
         .filter(Boolean)
@@ -1130,15 +1141,16 @@ export async function householdEmailImport(
 }
 
 /**
- * Another member's Email: its metadata and Purchase links stay readable, and
- * a household member may import it, while its content and review belong to its
- * owner.
+ * Another member's Email: its metadata, import outcome and Purchase links
+ * stay readable, and a household member may import it, while its content and
+ * review belong to its owner.
  */
 async function foreignEmailReport(
   db: Database,
   email: EmailRow,
   ownerName: string,
   links: readonly EmailPurchaseLink[],
+  outcome: ReportRecordRow | null,
   actor: ActorContext,
 ): Promise<ReportBlock[]> {
   const client = getDb(db);
@@ -1150,6 +1162,17 @@ async function foreignEmailReport(
         ? `${ownerName}'s Email. Its content and Relevance review belong to ${ownerName}; only they can link or dismiss it.`
         : `${ownerName}'s Email. Its content, Relevance review and import belong to ${ownerName}; only they can link or dismiss it.`,
     },
+    ...(outcome
+      ? [
+          {
+            kind: "records" as const,
+            title: "Import status",
+            presentation: "timeline" as const,
+            rows: [outcome],
+            empty: "",
+          },
+        ]
+      : []),
     ...(household?.blocks ?? []),
     await purchaseLinksBlock(client, email, links, false),
   ];
@@ -1183,15 +1206,22 @@ export async function emailReviewReport(
     (
       await readEmailPurchaseLinks(db, [parseEntityId("email", email.id)], null)
     ).get(email.id) ?? [];
-  if (selected.ownerUserId !== actor.userId)
-    return foreignEmailReport(db, email, selected.ownerName, links, actor);
-  const shortcode = parseShortcodeFor("email", email.shortcode);
-  const costs = await loadImportCosts(client, email);
   const outcome = (
     await loadEmailImportOutcomes(db, [
       { id: email.id, accepted: links.some((link) => link.accepted) },
     ])
   ).get(email.id);
+  if (selected.ownerUserId !== actor.userId)
+    return foreignEmailReport(
+      db,
+      email,
+      selected.ownerName,
+      links,
+      outcomeRow(outcome, selected.hasAcceptedSource, null, selected.ownerName),
+      actor,
+    );
+  const shortcode = parseShortcodeFor("email", email.shortcode);
+  const costs = await loadImportCosts(client, email);
   const [predictions, candidates, failures, reviews] = await Promise.all([
     client
       .select()
@@ -1335,9 +1365,13 @@ export async function emailReviewReport(
           current,
         ),
         importRow(email, shortcode, costs, canImport, automaticImport),
-        ...[outcomeRow(outcome, selected.hasAcceptedSource)].filter(
-          (row) => row !== null,
-        ),
+        ...[
+          outcomeRow(
+            outcome,
+            selected.hasAcceptedSource,
+            costs.importRun?.shortcode,
+          ),
+        ].filter((row) => row !== null),
         purchaseRow(email, associations.purchases),
       ],
       empty: "No pipeline steps.",

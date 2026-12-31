@@ -153,20 +153,28 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
-        fields: [
-          "startDate",
-          "endDate",
-          "placeId",
-          "projectId",
-          "publicSlug",
-          "notes",
-        ],
+        fields: ["startDate", "endDate", "placeId", "projectId", "publicSlug"],
       },
     ],
     detail: {},
     list: {
+      embeddedColumns: [
+        "kind",
+        "placeId",
+        "startDate",
+        "endDate",
+        "projectId",
+        "setCount",
+      ],
       rail: [{ field: "setCount" }],
     },
     edit: {
@@ -255,6 +263,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         display: {
+          preview: true,
           columnGroup: "Identity",
           optionRole: "category",
           optionColor: "category-3",
@@ -270,6 +279,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "date",
         control: { kind: "date", width: "half" },
         display: {
+          preview: true,
           columnGroup: "Schedule",
           format: "plainDate",
           width: "sm",
@@ -299,6 +309,7 @@ const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "place" },
         control: entitySelect(),
         display: {
+          preview: true,
           columnGroup: "Location",
           labelPath: "placeName",
           mobile: { slot: "meta", priority: 20 },
@@ -368,6 +379,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "OutingSet rows" }],
         },
         display: {
+          preview: true,
           columnGroup: "Lineup",
           format: "count",
           width: "xs",

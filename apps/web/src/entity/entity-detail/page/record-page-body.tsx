@@ -485,22 +485,14 @@ function renderMainSections({
         rest.push(item);
     }
   }
-  const showsDelivery = delivery.some(({ hidden }) => !hidden);
   return (
     <>
       {overview ? (
         <PurchaseReceiptStatus record={record} hasShipments={hasShipments} />
       ) : null}
       {lines.map(render)}
-      <div
-        className="purchase-receipt-fulfillment"
-        hidden={(!payment || payment.hidden) && !showsDelivery}
-      >
-        {payment ? render(payment) : null}
-        <div className="min-w-0" hidden={!showsDelivery}>
-          {delivery.map(render)}
-        </div>
-      </div>
+      {payment ? render(payment) : null}
+      {delivery.map(render)}
       {rest.map(render)}
     </>
   );

@@ -904,7 +904,10 @@ function renderEditableField<TRecord extends object>(
           config={{ type: "number" }}
           onSave={save}
           renderValue={(v) =>
-            displayed(v === null ? <NoneValue /> : <NumberValue value={v} />)
+            displayed(
+              compactFieldRendererFor(entity, key)?.({ ...record, [key]: v }) ??
+                (v === null ? <NoneValue /> : <NumberValue value={v} />),
+            )
           }
         />
       );

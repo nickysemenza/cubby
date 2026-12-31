@@ -261,22 +261,6 @@ function useListInitialColumnVisibility(
   );
 }
 
-function useAdaptiveColumns(
-  entity: BrowserRoutedEntity,
-  options?: { initialColumnVisibility?: Record<string, boolean> },
-) {
-  const overrides = options?.initialColumnVisibility;
-  return useMemo(
-    () => ({
-      priority: adaptiveColumnPriority(entity),
-      forceVisible: Object.entries(overrides ?? {})
-        .filter(([, visible]) => visible)
-        .map(([id]) => id),
-    }),
-    [entity, overrides],
-  );
-}
-
 /* -------------------------------------------------------------------------- */
 /* Component                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -653,7 +637,6 @@ function ServerListBody({
     entity,
     listOptions?.initialColumnVisibility,
   );
-  const adaptiveColumns = useAdaptiveColumns(entity, listOptions);
   const list = useEntityList<BaseListRow, object, BaseListRow>({
     entity,
     queryOptions,
@@ -664,7 +647,7 @@ function ServerListBody({
     ...listOptions,
     preview: previewOptions,
     initialColumnVisibility,
-    adaptiveColumns,
+    columnPriority: adaptiveColumnPriority(entity),
     filterOptions,
     // SAFETY: the flat and tree overloads only differ in whether `tree` is
     // present; the hook branches on it at runtime.

@@ -36,6 +36,7 @@ type EvidenceCoverageField<
   display: {
     columnGroup: "Evidence";
     columnLabel: string;
+    listHidden: true;
     optionRole: "status";
     optionColor: "neutral-status";
   };
@@ -67,6 +68,7 @@ function coverageField<
     display: {
       columnGroup: "Evidence",
       columnLabel,
+      listHidden: true,
       optionRole: "status",
       optionColor: "neutral-status",
     },

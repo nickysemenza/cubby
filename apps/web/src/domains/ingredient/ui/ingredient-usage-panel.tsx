@@ -1,16 +1,34 @@
 import type { CookbookShortcode } from "@cubby/schemas/identifiers";
 import type { IngredientUsageRow } from "@cubby/schemas/ingredient-usage";
-import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useMemo, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
 import {
   type CustomSectionPlace,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
+import { HeldRows } from "~/entity/entity-detail/page/held-rows";
+import { overviewRows } from "~/entity/entity-detail/plan/plan-detail-page";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { createImageColumn } from "~/entity/table/column-helpers";
+import {
+  ListWorkbench,
+  useBoundedListWorkbench,
+} from "~/entity/table/list-workbench";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { QuerySection } from "~/ui/primitives/query-section";
@@ -18,6 +36,10 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { IngredientUsageChart } from "./ingredient-usage-chart";
+
+type UsageTableRow = IngredientUsageRow & { id: string };
+
+const helper = createCubbyColumnHelper<UsageTableRow>();
 
 /** The most-used ingredients as a chart, with the way to the full list. */
 export function IngredientUsagePanel({
@@ -70,8 +92,19 @@ export function IngredientUsageList({
   if (isPending) return <LoadingLine label="Loading ingredients…" />;
   // The section says what failed and offers the retry.
   if (data === undefined) return null;
-  const rows = place.rows;
-  if (rows !== null) return <UsageTable rows={data.rows.slice(0, rows)} />;
+  if (place.rows !== null) {
+    const drawn = overviewRows(place.rows, data.rows.length);
+    if (drawn === null) return <UsageTable rows={data.rows} />;
+    return (
+      <UsageTable
+        rows={data.rows.slice(0, drawn)}
+        heldRows={{
+          note: <HeldRows drawn={drawn} total={data.rows.length} />,
+          total: data.rows.length,
+        }}
+      />
+    );
+  }
   return (
     <Stack gap="lg">
       <IngredientUsageChart rows={data.rows} />
@@ -161,35 +194,105 @@ function UsageContent({
   );
 }
 
-function UsageTable({ rows }: { rows: IngredientUsageRow[] }) {
+function UsageTable({
+  rows,
+  heldRows,
+}: {
+  rows: IngredientUsageRow[];
+  heldRows?: { note: ReactNode; total: number | undefined };
+}) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("ingredient");
+
+  const embeddedColumns = useMemo(
+    () =>
+      entityMetadata(queryClient, "ingredient").summary.list.embeddedColumns ??
+      [],
+    [queryClient],
+  );
+
+  const tableRows = useMemo<UsageTableRow[]>(
+    () => rows.map((row) => ({ ...row, id: row.ingredientId })),
+    [rows],
+  );
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<UsageTableRow>((add) => {
+        add(
+          createImageColumn(helper, {
+            imageRef: (row) => ({
+              entityKind: "ingredient",
+              entityId: row.ingredientId,
+            }),
+          }),
+        );
+        add(
+          helper.accessor("name", {
+            id: "name",
+            header: "Ingredient",
+            cell: ({ row }) => (
+              <EntityRefLink
+                entity="ingredient"
+                id={row.original.ingredientId}
+                name={row.original.name}
+              />
+            ),
+          }),
+        );
+        createEntityDisplayColumns<UsageTableRow>(
+          queryClient,
+          "ingredient",
+          helper,
+          undefined,
+          {
+            only: embeddedColumns,
+            skipSpecialized: true,
+          },
+        ).visit(add);
+        add(
+          helper.accessor("recipeCount", {
+            id: "recipeCount",
+            header: "Recipes",
+            meta: { numeric: true },
+            cell: ({ getValue }) => (
+              <span className="font-mono tabular-nums">
+                {formatCount(getValue())}
+              </span>
+            ),
+          }),
+        );
+        add(
+          helper.accessor("sharePercent", {
+            id: "sharePercent",
+            header: "% of recipes",
+            meta: { numeric: true },
+            cell: ({ getValue }) => (
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {getValue()}%
+              </span>
+            ),
+          }),
+        );
+      }),
+    [embeddedColumns, queryClient],
+  );
+
+  const workbench = useBoundedListWorkbench({
+    entity: "ingredient",
+    data: tableRows,
+    columns,
+    getRowId: (row) => row.id,
+  });
+
   return (
-    <StaticTable
-      rows={rows}
-      rowKey={(row) => row.ingredientId}
-      containerClassName="border border-[var(--border)]"
-      className="table-auto"
-      columns={(col) => [
-        {
-          id: "ingredient",
-          header: "Ingredient",
-          cellClassName: "whitespace-normal",
-          cell: (row) => (
-            <EntityRefLink
-              entity="ingredient"
-              id={row.ingredientId}
-              name={row.name}
-            />
-          ),
-        },
-        col.text("Recipes", (row) => row.recipeCount, {
-          headClassName: "text-right",
-          cellClassName: "text-right tabular-nums",
-        }),
-        col.text("% of recipes", (row) => `${row.sharePercent}%`, {
-          headClassName: "text-right",
-          cellClassName: "text-right text-muted-foreground tabular-nums",
-        }),
-      ]}
+    <ListWorkbench
+      model={workbench}
+      mode="embedded"
+      toolbarMode="none"
+      showColumnMenu={false}
+      ariaLabel="Ingredients used"
+      heldRows={heldRows}
     />
   );
 }

@@ -6,6 +6,8 @@ import { ingredientShortcode } from "./identifiers";
 const ingredientUsageRowSchema = z.object({
   ingredientId: ingredientShortcode,
   name: z.string(),
+  aliases: z.array(z.string()).default([]),
+  usuallyOnHand: z.boolean().default(false),
   recipeCount: z.number(),
   // Whole-number percent of the scope's recipes using it, rounded once on the
   // server so every client prints the same figure (`recipeSharePercent`).

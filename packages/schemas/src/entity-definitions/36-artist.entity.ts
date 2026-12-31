@@ -136,9 +136,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
-        fields: ["aliases", "notes"],
+        fields: ["aliases"],
       },
       {
         kind: "facts",
@@ -195,6 +202,7 @@ const { definition, readSchemas } = defineEntityModel({
         collection: { key: "value" },
         control: { kind: "specialized", renderer: "tag-list" },
         display: {
+          preview: true,
           columnGroup: "Identity",
           format: "join",
           mobile: { slot: "subtitle", priority: 10 },
@@ -285,6 +293,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "OutingSetArtist credits" }],
         },
         display: {
+          preview: true,
           columnGroup: "Activity",
           format: "count",
           width: "xs",

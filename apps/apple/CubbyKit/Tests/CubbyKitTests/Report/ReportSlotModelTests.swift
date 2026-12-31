@@ -1216,17 +1216,18 @@ struct ReportSlotModelTests {
 
     @Test("ReportPresentation.Block.isCutTo caps plain records blocks and keeps special blocks whole")
     func reportBlockIsCutToMatchesWebRule() throws {
-        let sevenRows = (1...7).map { row("r\($0)") }
-        let sixRows = (1...6).map { row("r\($0)") }
+        let elevenRows = (1...11).map { row("r\($0)") }
+        let tenRows = (1...10).map { row("r\($0)") }
 
-        let plainSeven = ReportPresentation(try report(live: false, rows: sevenRows)).blocks[0]
-        let plainSix = ReportPresentation(try report(live: false, rows: sixRows)).blocks[0]
-        #expect(plainSeven.isCutTo(6))
-        #expect(!plainSeven.isCutTo(nil))
-        #expect(!plainSix.isCutTo(6))
+        let plainEleven = ReportPresentation(try report(live: false, rows: elevenRows)).blocks[0]
+        let plainTen = ReportPresentation(try report(live: false, rows: tenRows)).blocks[0]
+        #expect(plainEleven.isCutTo(6))
+        #expect(!plainEleven.isCutTo(nil))
+        // Only a handful past the limit: drawn, not held.
+        #expect(!plainTen.isCutTo(6))
 
         // Timeline, filmstrip, disclosure, form, and choice rows stay whole.
-        guard case .records(let base) = plainSeven else {
+        guard case .records(let base) = plainEleven else {
             Issue.record("expected records block")
             return
         }
@@ -1242,11 +1243,14 @@ struct ReportSlotModelTests {
         disclosed.disclosureLabel = "More items"
         #expect(!ReportPresentation.Block.records(disclosed).isCutTo(6))
 
+        let plainRows = (2...11).map {
+            #"{"entity":"product","id":"c\#($0)","title":"Row \#($0)","trailing":null}"#
+        }.joined(separator: ",")
         let choiceJSON = """
-            {"blocks":[{"kind":"records","rows":[{"entity":"product","id":"c1","title":"Row 1","trailing":null,"choice":{"id":"ch1","label":"Pick","required":true,"options":[{"id":"o1","label":"Yes"}]}},{"entity":"product","id":"c2","title":"Row 2","trailing":null},{"entity":"product","id":"c3","title":"Row 3","trailing":null}],"empty":"None"}]}
+            {"blocks":[{"kind":"records","rows":[{"entity":"product","id":"c1","title":"Row 1","trailing":null,"choice":{"id":"ch1","label":"Pick","required":true,"options":[{"id":"o1","label":"Yes"}]}},\(plainRows)],"empty":"None"}]}
             """
         let withChoice = ReportPresentation(try decode(choiceJSON)).blocks[0]
-        #expect(!withChoice.isCutTo(2))
+        #expect(!withChoice.isCutTo(6))
 
         let noteBlock = ReportPresentation.Block.note("Summary", tone: nil, strong: false)
         #expect(!noteBlock.isCutTo(1))

@@ -65,7 +65,7 @@ describe("Run detail reports", () => {
       ledgerPartyId: party.id,
       vendorAccountId: account.id,
     });
-    return { run, id: runShortcode.parse(run.publicId), vendor };
+    return { run, id: runShortcode.parse(run.publicId), vendor, party };
   }
 
   it("separates a publication-only Sweep from later manual applications and revisited inputs", async () => {
@@ -527,5 +527,59 @@ describe("Run detail reports", () => {
         scope: { kind: "record", id: "RUN-9Z9Z" },
       }),
     ).rejects.toThrow("was not found");
+  });
+
+  it("renders run.import-purchases as a table with purchase details and record links", async () => {
+    const { run, id, vendor, party } = await startRun();
+    const touchedPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYN-RUN-TABLE-1",
+      date: "2026-10-12",
+      statedTotal: 4250n,
+      purchaserOverrideId: party.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: touchedPurchase.id,
+      name: "Synthetic touched line",
+      cost: 4250n,
+      date: "2026-10-12",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+      future: false,
+    });
+    await getDb(ctx.db).insert(auditLog).values({
+      runId: run.id,
+      entityKind: "purchase",
+      entityId: touchedPurchase.id,
+      action: "create",
+      channel: "system",
+      userId: ctx.actor.userId,
+      changes: {},
+    });
+
+    const report = await buildEntityReport(ctx.db, {
+      slot: "run.import-purchases",
+      scope: { kind: "record", id },
+    });
+    const table = report.blocks.find((block) => block.kind === "table");
+    expect(table).toMatchObject({
+      kind: "table",
+      columns: [
+        "Purchase",
+        "Vendor",
+        "Date",
+        "Purchaser",
+        "Spend",
+        "Settlement",
+      ],
+      rows: [
+        expect.objectContaining({
+          id: touchedPurchase.shortcode,
+          ref: { entity: "purchase", id: touchedPurchase.shortcode },
+          cells: expect.arrayContaining([vendor.name, party.name, "$42.50"]),
+        }),
+      ],
+    });
   });
 });
