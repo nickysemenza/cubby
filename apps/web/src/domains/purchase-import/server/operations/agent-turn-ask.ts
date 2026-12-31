@@ -1,3 +1,4 @@
+import type { R2Bucket, R2ObjectBody } from "@cloudflare/workers-types";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
@@ -11,22 +12,45 @@ import {
 import {
   declaredRefusal,
   refusedBeforeSending,
+  runProduce,
 } from "~/server/ai/produce-ledger";
+import {
+  answerInputHashOf,
+  buildAnswerEnvelope,
+  readNewestAnswer,
+} from "~/server/ai/repo/model-answer";
+import { getArchiveBucket } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
+import { reportServerError } from "~/server/errors/report-error";
 import { WorkDeferredError } from "~/server/errors/work-errors";
+import {
+  decodeGzipJson,
+  encodeGzipJson,
+} from "~/server/generic/blob-storage/repo/blob-storage";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { deferredWorkDelaySeconds } from "~/server/machinery/cron-gate/policy";
 import {
   memoryCheckpoint,
   withModelActivity,
 } from "~/server/observability/isolate-activity";
+import { createLogger } from "~/server/observability/log";
+
+const log = createLogger("agent-turn-cache");
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+
+export const AGENT_TURN_R2_PREFIX = "agent-turns";
 
 const agentTurnResponse = z.object({
   status: z.number().int(),
   headers: z.record(z.string(), z.string()),
   body: z.string(),
 });
+
+type AgentTurnResponse = z.infer<typeof agentTurnResponse>;
 
 /** The host supplies the producer while its durable Pi task is executing. */
 const agentTurnAsk = {
@@ -45,6 +69,104 @@ const agentTurnAsk = {
   policy: {},
   maxAttempts: 4,
 };
+
+/** Build and validate the private R2 replay cache key (`agent-turns/<runId>/<inputHash>.json.gz`). */
+export function agentTurnCacheKey(runId: string, inputHash: string): string {
+  if (!UUID_RE.test(runId)) {
+    throw new Error("Invalid runId for agent turn cache key");
+  }
+  if (!SHA256_HEX_RE.test(inputHash)) {
+    throw new Error("Invalid inputHash for agent turn cache key");
+  }
+  return `${AGENT_TURN_R2_PREFIX}/${runId}/${inputHash}.json.gz`;
+}
+
+/** Canonical `Answer.inputHash` for an agent turn, shared by R2 and legacy Neon fallback. */
+export async function agentTurnInputHash(input: {
+  runId: string;
+  generation: string;
+  request: z.JSONType;
+}): Promise<string> {
+  const requestHash = await sha256CanonicalJson(input.request);
+  const envelope = buildAnswerEnvelope(agentTurnAsk, {
+    runId: runEntityId.parse(input.runId),
+    generation: input.generation,
+    requestHash,
+  });
+  return answerInputHashOf(envelope);
+}
+
+async function readR2CachedTurn(
+  bucket: R2Bucket,
+  key: string,
+  meta: { runId: string; generation: string },
+): Promise<AgentTurnResponse | null> {
+  let obj: R2ObjectBody | null;
+  try {
+    obj = await bucket.get(key);
+  } catch (error) {
+    log.warn("agent turn R2 cache read failed; treating as miss", {
+      runId: meta.runId,
+      generation: meta.generation,
+      error,
+    });
+    reportServerError(error, {
+      operation: "purchase-agent-turn-r2-cache",
+      stage: "get",
+    });
+    return null;
+  }
+  if (!obj) return null;
+  try {
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    return await decodeGzipJson(agentTurnResponse, bytes);
+  } catch (error) {
+    log.warn(
+      "agent turn R2 cache payload corrupt or invalid; treating as miss",
+      {
+        runId: meta.runId,
+        generation: meta.generation,
+        error,
+      },
+    );
+    return null;
+  }
+}
+
+async function writeR2CachedTurn(
+  bucket: R2Bucket,
+  key: string,
+  output: AgentTurnResponse,
+  meta: { runId: string; generation: string },
+): Promise<void> {
+  try {
+    const compressed = await encodeGzipJson(agentTurnResponse, output);
+    await bucket.put(key, compressed, {
+      httpMetadata: {
+        contentType: "application/json",
+        contentEncoding: "gzip",
+      },
+      customMetadata: {
+        feature: PURCHASE_AGENT_TURN_FEATURE,
+        runId: meta.runId,
+        generation: meta.generation,
+      },
+    });
+  } catch (error) {
+    log.warn(
+      "agent turn R2 cache write failed; returning model response uncached",
+      {
+        runId: meta.runId,
+        generation: meta.generation,
+        error,
+      },
+    );
+    reportServerError(error, {
+      operation: "purchase-agent-turn-r2-cache",
+      stage: "put",
+    });
+  }
+}
 
 /**
  * A failed model response reaches Pi as it arrived and is never an Answer:
@@ -101,6 +223,15 @@ export type AgentTurnTimeoutOptions = {
   firstByteTimeoutMs?: number;
   chunkIdleTimeoutMs?: number;
   absoluteTimeoutMs?: number;
+};
+
+export type AgentTurnOptions = AgentTurnTimeoutOptions & {
+  /**
+   * Private R2 bucket for turn replay storage (`ARCHIVE_BUCKET` in production).
+   * Omit to resolve `getArchiveBucket()`; pass `null` to force the legacy
+   * `withDirectAnswer` fallback.
+   */
+  bucket?: R2Bucket | null;
 };
 
 export class AgentTurnStreamTimeoutError extends Error {
@@ -330,7 +461,7 @@ async function sendAndStreamResponse(
   }
 }
 
-/** One model turn through its Ask: the committed Answer, or the failed response unstored. */
+/** One model turn through its replay cache: the committed answer (private R2 when bound, legacy Neon fallback), or the failed response unstored. */
 export async function runAgentTurn(
   db: Database,
   input: {
@@ -341,42 +472,39 @@ export async function runAgentTurn(
   },
   send: (signal: AbortSignal) => Promise<Response>,
   fence: () => Promise<void>,
-  options?: AgentTurnTimeoutOptions,
+  options?: AgentTurnOptions,
 ): Promise<Response> {
   const { runId, generation } = input;
-  const kind = {
-    ...agentTurnAsk,
-    produce: async () => {
-      // A lost dispatch claim stops the turn before any transport runs.
-      await fence().catch((error: unknown) => {
-        throw refusedBeforeSending(error);
-      });
-      // The send and its streamed body can take minutes: hold no pool
-      // across them. The Answer and its ledger reopen one afterward.
-      let ok: boolean;
-      let output: z.infer<typeof agentTurnResponse>;
-      try {
-        ({ ok, output } = await withInvocationDbReleased(() =>
-          sendAndStreamResponse(send, options),
-        ));
-      } catch (error) {
-        const recorded = declaredRefusal();
-        if (recorded instanceof WorkDeferredError) throw recorded;
-        throw error;
-      }
-      if (ok) return { output };
+  const produce = async () => {
+    // A lost dispatch claim stops the turn before any transport runs.
+    await fence().catch((error: unknown) => {
+      throw refusedBeforeSending(error);
+    });
+    // The send and its streamed body can take minutes: hold no pool
+    // across them. Any ledger or fallback DB write reopens one afterward.
+    let ok: boolean;
+    let output: AgentTurnResponse;
+    try {
+      ({ ok, output } = await withInvocationDbReleased(() =>
+        sendAndStreamResponse(send, options),
+      ));
+    } catch (error) {
       const recorded = declaredRefusal();
-      // Preserve a transport's declared capacity or rate-limit wait (cause and
-      // time) so the coordinator parks instead of burning its retry ladder.
-      if (
-        recorded instanceof WorkDeferredError &&
-        (recorded.reason === "provider_capacity" ||
-          recorded.reason === "rate_limit")
-      ) {
-        throw recorded;
-      }
-      throw new ModelTurnResponseError(output);
-    },
+      if (recorded instanceof WorkDeferredError) throw recorded;
+      throw error;
+    }
+    if (ok) return { output };
+    const recorded = declaredRefusal();
+    // Preserve a transport's declared capacity or rate-limit wait (cause and
+    // time) so the coordinator parks instead of burning its retry ladder.
+    if (
+      recorded instanceof WorkDeferredError &&
+      (recorded.reason === "provider_capacity" ||
+        recorded.reason === "rate_limit")
+    ) {
+      throw recorded;
+    }
+    throw new ModelTurnResponseError(output);
   };
   try {
     const bytes =
@@ -386,17 +514,56 @@ export async function runAgentTurn(
       typeof input.request.body === "string"
         ? Buffer.byteLength(input.request.body)
         : 0;
-    // Hash before calling withDirectAnswer so buildAnswerEnvelope/jsonSnapshot
-    // never clones or retains the multi-MB request body across the model fetch.
+    // Hash before building the envelope so jsonSnapshot never clones or
+    // retains the multi-MB request body across the model fetch.
     const requestHash = await sha256CanonicalJson(input.request);
-    const answer = await withModelActivity(bytes, () =>
-      withDirectAnswer(
-        db,
-        kind,
-        { runId, generation, requestHash },
-        { runId: runEntityId.parse(runId) },
-      ),
-    );
+    const parsedRunId = runEntityId.parse(runId);
+    const bucket =
+      options?.bucket !== undefined
+        ? options.bucket
+        : (getArchiveBucket() ?? null);
+    const answer = await withModelActivity(bytes, async () => {
+      if (!bucket) {
+        return withDirectAnswer(
+          db,
+          { ...agentTurnAsk, produce },
+          { runId: parsedRunId, generation, requestHash },
+          { runId: parsedRunId },
+        );
+      }
+
+      const envelope = buildAnswerEnvelope(agentTurnAsk, {
+        runId: parsedRunId,
+        generation,
+        requestHash,
+      });
+      const inputHash = await answerInputHashOf(envelope);
+      const cacheKey = agentTurnCacheKey(parsedRunId, inputHash);
+
+      const cached = await readR2CachedTurn(bucket, cacheKey, {
+        runId: parsedRunId,
+        generation,
+      });
+      if (cached) return cached;
+
+      // Rollout compatibility: serve pre-migration Neon Answer rows on R2 miss.
+      const legacy = await readNewestAnswer(db, inputHash);
+      if (legacy) {
+        const parsedLegacy = agentTurnResponse.safeParse(legacy.output);
+        if (parsedLegacy.success) return parsedLegacy.data;
+      }
+
+      const outcome = await runProduce(produce);
+      if (outcome.status === "failed") {
+        throw outcome.error;
+      }
+      const parsedOutput = agentTurnResponse.parse(outcome.value.output);
+      await writeR2CachedTurn(bucket, cacheKey, parsedOutput, {
+        runId: parsedRunId,
+        generation,
+      });
+      return parsedOutput;
+    });
     memoryCheckpoint("model.answer", {
       answerBytes: Buffer.byteLength(answer.body),
     });
