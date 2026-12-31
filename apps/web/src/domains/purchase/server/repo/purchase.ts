@@ -3515,6 +3515,19 @@ export const mergePurchases = async (
       );
     }
 
+    if (duplicateListMerge) {
+      // A charge that failed verification must not fall through to the
+      // ordinary booking fold, which does not check its settlement.
+      const unverified = losers
+        .map((id) => verifiedCrossStore?.donorStatus.get(id))
+        .find((status) => status?.holdsOnlyCharges && !status.verifiedBankOnly);
+      if (unverified)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          unverified.refusalReason ?? "This bank charge cannot be merged.",
+        );
+    }
+
     const verifiedBankOnlyIds = new Set(
       losers.filter(
         (id) =>

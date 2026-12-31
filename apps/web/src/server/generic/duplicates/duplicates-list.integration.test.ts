@@ -14,6 +14,7 @@ import {
   decision,
   emailPurchaseLink,
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
   purchase,
@@ -1555,6 +1556,22 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.id, rowDiff.id));
     expect(diffQ?.status).toBe("open");
+
+    // A void charge fails verification -> refused, not folded as an ordinary booking.
+    const setSameBankStatus = (status: "posted" | "void") =>
+      getDb(ctx.db)
+        .update(financialTransaction)
+        .set({ status })
+        .where(
+          sql`${financialTransaction.id} IN (SELECT "transactionId" FROM "FinancialTransactionAllocation" WHERE "purchaseId" = ${sameBank.id}::uuid)`,
+        );
+    await setSameBankStatus("void");
+    const voidRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [{ questionId: rowSame.id, keepId: sameOrder.shortcode }],
+    });
+    expect(voidRes.merged).toEqual([]);
+    expect(voidRes.skipped[0]?.reason).toBe("merge_failed");
+    await setSameBankStatus("posted");
 
     // A) Single same-store placeholder -> merges to $45 spend and $45 allocated, preserves confirmsMerchant, undoable.
     const sameRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {

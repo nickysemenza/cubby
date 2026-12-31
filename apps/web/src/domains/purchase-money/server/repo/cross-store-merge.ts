@@ -128,7 +128,12 @@ async function readTxAllocStats(
 export type VerifiedCrossStoreMerge = {
   donorStatus: Map<
     PurchaseId,
-    { verifiedBankOnly: boolean; refusalReason?: string }
+    {
+      verifiedBankOnly: boolean;
+      /** Holds only bank charges, whether or not they passed verification. */
+      holdsOnlyCharges: boolean;
+      refusalReason?: string;
+    }
   >;
   keeperIsBankOnly: boolean;
   keeperOrderRefusalReason?: string;
@@ -368,6 +373,11 @@ export async function inspectCrossStoreMerge(
     });
     donorStatus.set(donorId, {
       verifiedBankOnly: check.ok,
+      holdsOnlyCharges:
+        ownAllocs.length > 0 &&
+        row.orderId === null &&
+        !acceptedSourceIds.has(donorId) &&
+        !ownExpenses.some((e) => e.lineBasis === "item_line"),
       ...(!check.ok ? { refusalReason: check.reason } : {}),
     });
     if (check.ok && ownExpenses[0]) retireExpenseIds.push(ownExpenses[0].id);
