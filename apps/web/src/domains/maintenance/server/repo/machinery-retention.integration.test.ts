@@ -39,6 +39,7 @@ import {
 } from "~/server/ai/repo/ai-usage";
 import * as dbCore from "~/server/db/helpers/core";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import * as requestScope from "~/server/db/request-scope";
 import {
   aiUsage,
   aiUsageDailyRollup,
@@ -5188,18 +5189,21 @@ describe("machinery retention", () => {
     const rowB = await makeOldUpdateRow("B");
 
     const getDbSpy = vi.spyOn(dbCore, "getDb");
+    const releaseSpy = vi.spyOn(requestScope, "withInvocationDbReleased");
     try {
       const result = await offloadOldAuditLogBlobs(ctx.db, {
         now,
         bucket: mem.bucket,
       });
       expect(result).toEqual({ affected: 2, more: false });
-      // 1 candidate SELECT + 1 UPDATE per offloaded row = 3 minimum. If
-      // someone re-captures `const database = getDb(db)` across R2 uploads,
-      // this drops to a single call and the regression trips.
-      expect(getDbSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      // 1 candidate SELECT + 1 batched UPDATE resolved afresh after
+      // `withInvocationDbReleased` = 2 `getDb` calls (never cached across R2),
+      // and all batch R2 uploads share 1 single `withInvocationDbReleased`.
+      expect(getDbSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
     } finally {
       getDbSpy.mockRestore();
+      releaseSpy.mockRestore();
     }
 
     // Both rows ended up with pointers, so the offload actually ran.
@@ -5334,6 +5338,7 @@ describe("machinery retention", () => {
       workerAResult = await offloadOldAuditLogBlobs(ctx.db, {
         now,
         bucket: mem.bucket,
+        concurrency: 1,
       });
     } finally {
       racePutSpy.mockRestore();
@@ -5442,7 +5447,11 @@ describe("machinery retention", () => {
 
     try {
       await expect(
-        offloadOldAuditLogBlobs(ctx.db, { now, bucket: mem.bucket }),
+        offloadOldAuditLogBlobs(ctx.db, {
+          now,
+          bucket: mem.bucket,
+          concurrency: 1,
+        }),
       ).rejects.toThrow(/simulated R2 outage on field 2/);
     } finally {
       putSpy.mockRestore();
@@ -5460,5 +5469,28 @@ describe("machinery retention", () => {
     expect(
       parseAuditLogBlobPointer(rowYAfter.changes.identityProof),
     ).toBeNull();
+
+    // Case 4: Invalid non-finite / <1 concurrency rejects immediately and
+    // leaves row Y's AuditLog.changes completely untouched (never NULLed).
+    for (const invalidConcurrency of [
+      Number.NaN,
+      0,
+      -2,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      await expect(
+        offloadOldAuditLogBlobs(ctx.db, {
+          now,
+          bucket: mem.bucket,
+          concurrency: invalidConcurrency,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
+    const rowYAfterInvalid = (
+      await db.execute<{ changes: Record<string, unknown> }>(sql`
+        SELECT changes FROM "AuditLog" WHERE id = ${rowY.id}::uuid
+      `)
+    ).rows[0]!;
+    expect(rowYAfterInvalid.changes).toEqual(rowYAfter.changes);
   });
 });

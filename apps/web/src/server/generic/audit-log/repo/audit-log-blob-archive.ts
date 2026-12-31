@@ -78,12 +78,14 @@ export function uploadAndVerifyAuditLogBlob(
   bucket: R2Bucket,
   key: string,
   value: unknown,
+  options?: { releaseDb?: boolean },
 ): Promise<{ pointer: ArchiveBlobPointer; existedBefore: boolean }> {
   return putAndVerifyArchiveJsonBlob(bucket, {
     key,
     value,
     onlyIf: { etagDoesNotMatch: "*" },
     cleanupOnFailure: true,
+    releaseDb: options?.releaseDb,
   });
 }
 
