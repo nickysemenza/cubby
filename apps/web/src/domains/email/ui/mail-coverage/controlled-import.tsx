@@ -723,7 +723,10 @@ export function BatchControlledMailImport({
           </div>
 
           {matchesCurrentRequest && control.error ? (
-            <ErrorDisplay error={control.error} live="alert" />
+            <ActionFailureNotice
+              title="Couldn't start import"
+              error={control.error}
+            />
           ) : null}
           {matchesCurrentRequest && control.data ? (
             <ControlledImportConfirmation
