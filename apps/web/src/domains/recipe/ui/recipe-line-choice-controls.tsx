@@ -17,7 +17,11 @@ import {
   type ResolvedLineChoice,
 } from "~/lib/recipe-decisions";
 import { CheckIcon } from "~/ui/icons/check.gen";
+import { ClearIcon } from "~/ui/icons/clear.gen";
+import { FocusIcon } from "~/ui/icons/focus.gen";
 import { MoreIcon } from "~/ui/icons/more.gen";
+import { PrimaryIcon } from "~/ui/icons/primary.gen";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -289,14 +293,17 @@ function LineDefaultActionsMenu({
       <DropdownMenuContent align="start">
         {toggleScopeAction && (
           <DropdownMenuItem onClick={toggleScopeAction.onClick}>
-            <span className="flex items-center gap-1.5">
-              {singleOnly && <CheckIcon className="size-3 text-primary" />}
-              {toggleScopeAction.label}
-            </span>
+            {singleOnly ? (
+              <CheckIcon aria-hidden className="text-primary" />
+            ) : (
+              <FocusIcon aria-hidden />
+            )}
+            {toggleScopeAction.label}
           </DropdownMenuItem>
         )}
         {promoteAction && (
           <DropdownMenuItem disabled={isMutating} onClick={promoteAction}>
+            <PrimaryIcon aria-hidden />
             Set as recipe default
           </DropdownMenuItem>
         )}
@@ -305,6 +312,7 @@ function LineDefaultActionsMenu({
             disabled={isMutating}
             onClick={alwaysStoreBoughtAction}
           >
+            <PurchasesIcon aria-hidden />
             Default to store-bought everywhere
           </DropdownMenuItem>
         )}
@@ -313,6 +321,7 @@ function LineDefaultActionsMenu({
             disabled={isMutating}
             onClick={clearStoreBoughtAction}
           >
+            <ClearIcon aria-hidden />
             Clear store-bought default
           </DropdownMenuItem>
         )}

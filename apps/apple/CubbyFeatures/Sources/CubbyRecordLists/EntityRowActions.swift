@@ -130,7 +130,7 @@ struct EntityRowContextMenu: View {
                         )
                     }
                     if case .copyLink = action.kind {
-                        Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+                        Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) {
                             Clipboard.copy(row.id)
                         }
                     }

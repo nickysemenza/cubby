@@ -6,6 +6,9 @@ import { Facts } from "~/ui/domain/facts";
 import { MonogramTile } from "~/ui/domain/icon-tile";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { AddIcon } from "~/ui/icons/add.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
 import { FilterIcon } from "~/ui/icons/filter.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -338,15 +341,27 @@ function MoreMenuSpecimen() {
       <DropdownMenu>
         <MoreMenuTrigger />
         <DropdownMenuContent align="end">
-          <DropdownMenuItem>Rename</DropdownMenuItem>
+          <DropdownMenuItem>
+            <EditIcon aria-hidden />
+            Rename
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <LazyMoreMenu
         items={() => (
           <>
-            <DropdownMenuItem>Rename</DropdownMenuItem>
-            <DropdownMenuItem>Duplicate</DropdownMenuItem>
-            <DropdownMenuItem variant="destructive">Delete</DropdownMenuItem>
+            <DropdownMenuItem>
+              <EditIcon aria-hidden />
+              Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem>
+              <CopyIcon aria-hidden />
+              Duplicate
+            </DropdownMenuItem>
+            <DropdownMenuItem variant="destructive">
+              <DeleteIcon aria-hidden />
+              Delete
+            </DropdownMenuItem>
           </>
         )}
       />

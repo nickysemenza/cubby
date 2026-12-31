@@ -251,7 +251,7 @@ package struct EntityDetailView: View {
                     Button {
                         Clipboard.copy(row.id)
                     } label: {
-                        Label("Copy shortcode", icon: .number)
+                        Label("Copy shortcode", icon: .copy)
                     }
                 }
                 if group.contains(where: { $0.kind == .openOnWeb }) {

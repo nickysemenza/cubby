@@ -204,7 +204,7 @@ package struct RunConsoleView: View {
             Button("Copy link", systemImage: CubbyIcon.link.systemName) {
                 Clipboard.copy(appModel.webHandoff.url(.record(key: .run, id: runID)).absoluteString)
             }
-            Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+            Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) {
                 Clipboard.copy(runID)
             }
             ShareLink(item: appModel.webHandoff.url(.record(key: .run, id: runID))) {

@@ -750,7 +750,7 @@ struct FieldsSectionView: View {
             descriptor.key.nativeActions.contains(.update)
         {
             ForEach(envelope.actions(field: field)) { action in
-                Button(action.label) {
+                Button(action.label, systemImage: action.icon.systemName) {
                     resolutionReview = ResolutionActionRequest(field: field.key, kind: action.kind)
                 }
                 .accessibilityIdentifier(

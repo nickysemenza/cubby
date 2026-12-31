@@ -30,11 +30,13 @@ struct BinRowView: View {
         .accessibilityAction(named: "Move to…") { showingMoveTo = true }
         .accessibilityAction(named: "Move to Unknown") { Task { await session.relocateToUnknown(row.id) } }
         .swipeActions(edge: .leading) {
-            Button("Verify") { session.stage(.verify, for: row.id) }
+            Button("Verify", systemImage: CubbyIcon.check.systemName) { session.stage(.verify, for: row.id) }
                 .tint(CubbyTokens.positive)
         }
         .swipeActions(edge: .trailing) {
-            Button("Remove", role: .destructive) { session.stage(.remove, for: row.id) }
+            Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+                session.stage(.remove, for: row.id)
+            }
         }
         .contextMenu { decisionButtons }
         .confirmationDialog(row.product.name, isPresented: $showingDialog, titleVisibility: .visible) {
@@ -51,13 +53,19 @@ struct BinRowView: View {
 
     @ViewBuilder
     private var decisionButtons: some View {
-        Button("Verify") { session.stage(.verify, for: row.id) }
-        Button("Adjust count…") { showingAdjust = true }
-        Button("Remove", role: .destructive) { session.stage(.remove, for: row.id) }
-        Button("Move to Unknown") { Task { await session.relocateToUnknown(row.id) } }
-        Button("Move to…") { showingMoveTo = true }
+        Button("Verify", systemImage: CubbyIcon.check.systemName) { session.stage(.verify, for: row.id) }
+        Button("Adjust count…", systemImage: CubbyIcon.adjust.systemName) { showingAdjust = true }
+        Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+            session.stage(.remove, for: row.id)
+        }
+        Button("Move to Unknown", systemImage: CubbyIcon.unfiled.systemName) {
+            Task { await session.relocateToUnknown(row.id) }
+        }
+        Button("Move to…", systemImage: CubbyIcon.transfer.systemName) { showingMoveTo = true }
         if resolution != nil {
-            Button("Clear decision") { session.clearResolution(for: row.id) }
+            Button("Clear decision", systemImage: CubbyIcon.reset.systemName) {
+                session.clearResolution(for: row.id)
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import { useCallback, useMemo } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
+import { OpenIcon } from "~/ui/icons/open.gen";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 
 import { VerbMenuItem } from "./action-verb-ui";
@@ -142,6 +143,7 @@ function useVendorLogoAction(refresh: boolean): EntityActionHandles {
                 />
               }
             >
+              <OpenIcon aria-hidden />
               Open vendor to edit website
             </DropdownMenuItem>
           )}

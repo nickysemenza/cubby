@@ -42,7 +42,8 @@ struct StraysView: View {
                             }
                             .padding(.vertical, CubbyTokens.Space.xs)
                             .swipeActions {
-                                Button("Skip", role: .destructive) { session.dismissStray(stray.productID) }
+                                Button("Skip", systemImage: CubbyIcon.excluded.systemName, role: .destructive)
+                                { session.dismissStray(stray.productID) }
                             }
                         }
                     } header: {

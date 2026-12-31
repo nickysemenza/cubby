@@ -91,11 +91,19 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { createRequestBatcher } from "~/integrations/tanstack-query/request-batcher";
 import { Facts } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import type { Icon } from "~/ui/icon";
+import { AddIcon } from "~/ui/icons/add.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { GridIcon } from "~/ui/icons/grid.gen";
+import { ItemIcon } from "~/ui/icons/item.gen";
 import { MergeIcon } from "~/ui/icons/merge.gen";
+import { PackageFormIcon } from "~/ui/icons/package-form.gen";
+import { SplitIcon } from "~/ui/icons/split.gen";
 import { TableIcon } from "~/ui/icons/table.gen";
+import { TagsIcon } from "~/ui/icons/tags.gen";
+import { TransferIcon } from "~/ui/icons/transfer.gen";
+import { UnsortedIcon } from "~/ui/icons/unsorted.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
@@ -570,10 +578,11 @@ const PHOTO_PURPOSE_SORT_RANK: Record<ProductImagePurpose, number> = {
 const PHOTO_PURPOSE_OPTIONS: readonly {
   value: ProductImagePurpose;
   label: string;
+  icon: Icon;
 }[] = [
-  { value: "item", label: "item" },
-  { value: "packaging", label: "packaging" },
-  { value: "label", label: "label" },
+  { value: "item", label: "item", icon: ItemIcon },
+  { value: "packaging", label: "packaging", icon: PackageFormIcon },
+  { value: "label", label: "label", icon: TagsIcon },
 ];
 
 function ImageMenu({
@@ -634,6 +643,7 @@ function ImageMenu({
                 key={option.value}
                 onClick={() => setPurpose(option.value)}
               >
+                <option.icon aria-hidden />
                 Mark as {option.label} photo
               </DropdownMenuItem>
             ))}
@@ -646,6 +656,7 @@ function ImageMenu({
                 })
               }
             >
+              <UnsortedIcon aria-hidden />
               Set aside for later
             </DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -660,6 +671,7 @@ function ImageMenu({
             }
           }}
         >
+          {groupKey ? <SplitIcon aria-hidden /> : <AddIcon aria-hidden />}
           {groupKey ? "Split into a new group" : "Start a new group"}
         </DropdownMenuItem>
         {targets.length ? (
@@ -678,6 +690,7 @@ function ImageMenu({
                     })
                   }
                 >
+                  <TransferIcon aria-hidden />
                   <span className="truncate">{proposalName(target)}</span>
                 </DropdownMenuItem>
               ))}
@@ -685,11 +698,23 @@ function ImageMenu({
           ) : (
             (
               [
-                { purpose: "label", label: "Attach as label to" },
-                { purpose: "item", label: "Attach as item photo to" },
-                { purpose: "packaging", label: "Attach as packaging photo to" },
+                {
+                  purpose: "label",
+                  label: "Attach as label to",
+                  icon: TagsIcon,
+                },
+                {
+                  purpose: "item",
+                  label: "Attach as item photo to",
+                  icon: ItemIcon,
+                },
+                {
+                  purpose: "packaging",
+                  label: "Attach as packaging photo to",
+                  icon: PackageFormIcon,
+                },
               ] as const
-            ).map(({ purpose, label }, index) => (
+            ).map(({ purpose, label, icon: PurposeIcon }, index) => (
               <Fragment key={purpose}>
                 {index > 0 ? <DropdownMenuSeparator /> : null}
                 <DropdownMenuGroup>
@@ -707,6 +732,7 @@ function ImageMenu({
                         })
                       }
                     >
+                      <PurposeIcon aria-hidden />
                       <span className="truncate">{proposalName(target)}</span>
                     </DropdownMenuItem>
                   ))}

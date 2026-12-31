@@ -111,7 +111,7 @@ package struct EntityShelfView: View {
                         Clipboard.copy(
                             appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)).absoluteString)
                     }
-                    Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+                    Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) {
                         Clipboard.copy(row.id)
                     }
                     ShareLink(item: appModel.webHandoff.url(.record(key: descriptor.key, id: row.id)))

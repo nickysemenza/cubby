@@ -104,7 +104,9 @@ struct CommandPalette: View {
             }
             .contextMenu(forSelectionType: Item.ID.self) { ids in
                 if let item = items.first(where: { ids.contains($0.id) }), item.isRecord {
-                    Button("Open in New Window") { open(item, inNewWindow: true) }
+                    Button("Open in New Window", systemImage: CubbyIcon.newWindow.systemName) {
+                        open(item, inNewWindow: true)
+                    }
                 }
             } primaryAction: { ids in
                 open(items.first { ids.contains($0.id) }, inNewWindow: false)

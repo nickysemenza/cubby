@@ -137,7 +137,9 @@ struct PhotoPlanView: View {
             ForEach(manifest.items.filter { shown.contains($0.id) }) { item in
                 Menu {
                     moveMenu(for: [item.id], from: group, among: groups)
-                    Menu("Match as") { typeMenu(for: [item.id]) }
+                    Menu("Match as", systemImage: CubbyIcon.kind.systemName) {
+                        typeMenu(for: [item.id])
+                    }
                 } label: {
                     Image(decorative: item.preview, scale: 1)
                         .resizable()
@@ -170,8 +172,12 @@ struct PhotoPlanView: View {
                     Button {
                         manifest.movePhotos(ids, toGroup: other.id)
                     } label: {
-                        Text(PhotoPlanWording.title(of: other))
-                        if let day = PhotoPlanWording.day(of: other) { Text(day) }
+                        Label {
+                            Text(PhotoPlanWording.title(of: other))
+                            if let day = PhotoPlanWording.day(of: other) { Text(day) }
+                        } icon: {
+                            Image(.transfer)
+                        }
                     }
                 }
             }
@@ -585,8 +591,12 @@ private struct PhotoTypeMenuItems: View {
     var body: some View {
         let scopes = Set(photoIDs.map { manifest.typeScopes[$0] })
         let current = scopes.count == 1 ? scopes.first : nil
-        Toggle("Automatic", isOn: binding(nil, current == .some(nil)))
-        Toggle("Any type", isOn: binding(.any, current == .some(.any)))
+        Toggle(
+            "Automatic", systemImage: CubbyIcon.automation.systemName,
+            isOn: binding(nil, current == .some(nil)))
+        Toggle(
+            "Any type", systemImage: CubbyIcon.kind.systemName,
+            isOn: binding(.any, current == .some(.any)))
         Divider()
         ForEach(manifest.sourceTypeOptions) { type in
             Toggle(isOn: binding(.type(type.source), current == .some(.type(type.source)))) {
