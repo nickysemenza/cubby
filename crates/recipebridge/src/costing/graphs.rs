@@ -804,20 +804,16 @@ impl ProductGraphs {
         } else if let Some(last) = steps.last_mut()
             && matches!(last.to_unit, Unit::Cent | Unit::Dollar)
         {
-            let ratio = if base_resolved.measure.value() > 0.0 {
-                Some(lower / base_resolved.measure.value())
+            // Unrounded, so replaying the steps gives the averaged price.
+            let base = base_resolved.exact;
+            let ratio = if base.0 > 0.0 {
+                exact.0 / base.0
             } else {
-                base_resolved
-                    .measure
-                    .upper_value()
-                    .filter(|base_upper| *base_upper > 0.0)
-                    .map(|base_upper| upper.unwrap_or(lower) / base_upper)
+                exact.1 / base.1
             };
-            if let Some(ratio) = ratio {
-                let scaled = last.factor * ratio;
-                if scaled.is_finite() {
-                    last.factor = scaled;
-                }
+            let scaled = last.factor * ratio;
+            if scaled.is_finite() {
+                last.factor = scaled;
             }
         }
         Some(ProductMoney {

@@ -206,6 +206,25 @@ fn a_mixed_average_buys_the_same_in_any_group_order() {
 }
 
 #[test]
+fn averaged_steps_replay_to_the_price() {
+    let pound = average("lb", 5.0, 2);
+    let each = average("each", 3.0, 1);
+    for prices in [vec![pound.clone(), each.clone()], vec![each, pound]] {
+        let item = averaged("item", prices, vec![mapping((1.0, "each"), (340.0, "g"))]);
+        let quote = quote(item, 983.0, "g").unwrap();
+        let cents = quote
+            .steps
+            .iter()
+            .fold(983.0, |sum, step| sum * step.factor);
+        assert!(
+            (cents / 100.0 - quote.price.value).abs() < 1e-9,
+            "steps give {cents} cents, price is {}",
+            quote.price.value
+        );
+    }
+}
+
+#[test]
 fn a_stored_price_with_a_size_round_trips() {
     let item = || {
         product(
