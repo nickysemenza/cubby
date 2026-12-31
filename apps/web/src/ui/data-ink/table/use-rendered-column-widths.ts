@@ -3,18 +3,26 @@ import {
   type RefObject,
   useLayoutEffect,
   useEffectEvent,
+  useMemo,
   useState,
 } from "react";
 
+import type { CellFit } from "./cell-fit";
 import { isLockedColumn, MIN_COLUMN_WIDTH } from "./column-layout";
 import type { CubbyTable } from "./table-features";
 
 // Bound the amount of rich cell DOM measured on a mount or horizontal scroll.
-// Bounded local tables (`completeLocalData`) sample more rows so grouped
-// sections beyond row 4 (e.g. a later group's longer badge) are not clipped.
-const SAMPLE_ROWS = 4;
+// Four rows left a wider value on the fifth cut beside spare room; twelve scroll
+// as fast. Bounded local tables (`completeLocalData`) sample more so a later
+// group's longer badge is not clipped.
+const SAMPLE_ROWS = 12;
 const LOCAL_SAMPLE_ROWS = 25;
-const HEADER_CAP = 160;
+const HEADER_CAP = { full: 160, tight: 96 } as const satisfies Record<
+  CellFit,
+  number
+>;
+/** What a tight cell's narrower side padding (`table.css`) gives back. */
+const TIGHT_PADDING_SAVED = 8;
 const EDITOR = "input,textarea,[contenteditable=true]";
 const SCROLLING = "data-table-scrolling";
 const INHERITED_TYPOGRAPHY = [
@@ -123,12 +131,37 @@ function fitSample(
   return { header: cell.tagName === "TH", clone };
 }
 
-function sampleWidth(sample: FitSample) {
-  const painted = Math.ceil(sample.clone.getBoundingClientRect().width);
-  // Headers are one line; a label past the cap truncates with its title.
-  if (painted === 0 || !sample.header) return painted;
-  return Math.min(painted, HEADER_CAP);
+/** One column's natural width, and the data scope it was read in. */
+type Fit = { scope: string; width: number };
+type Fits = Readonly<Record<string, Fit>>;
+
+/**
+ * Widths only grow within a scope. Another scope's width holds until this
+ * one measures the column, so a sort or filter keeps its columns still.
+ */
+function grownFits(
+  fits: Fits,
+  scope: string,
+  widths: Readonly<Record<string, number>>,
+): Fits {
+  const changed = Object.entries(widths).filter(([id, width]) => {
+    const current = fits[id];
+    return current?.scope !== scope || width > current.width;
+  });
+  return changed.length === 0
+    ? fits
+    : {
+        ...fits,
+        ...Object.fromEntries(
+          changed.map(([id, width]) => [id, { scope, width }]),
+        ),
+      };
 }
+
+const widthsOf = (fits: Fits) =>
+  Object.fromEntries(
+    Object.entries(fits).map(([id, { width }]) => [id, width]),
+  );
 
 function dataRowIndex(row: HTMLElement | null) {
   const index = row?.dataset.cellRow?.trim();
@@ -139,8 +172,7 @@ export function renderedColumnFitScope<TData extends RowData>(
   table: CubbyTable<TData>,
 ) {
   return JSON.stringify([
-    // A responsive omission is not a new data scope; retain its measured
-    // width so a column returning after an inspector closes does not oscillate.
+    // Hiding a column is not a new data scope: it returns at its own width.
     table
       .getAllLeafColumns()
       .map((column) => column.id)
@@ -156,17 +188,22 @@ export function renderedColumnFitScope<TData extends RowData>(
  * In-session content widths are separate from deliberate TanStack resizing.
  * One inert, offscreen batch samples headers and at most a screen of rendered rows;
  * widths only grow within the current data/query scope, including enrichment.
+ *
+ * Clones always measure at full padding. A value in its short form counts
+ * toward the tight widths only, so the full widths stay what the table would
+ * need with every value whole.
  */
 export function useRenderedColumnWidths<TData extends RowData>(
   table: CubbyTable<TData>,
   container: RefObject<HTMLElement | null>,
   scope: string,
   enabled: boolean,
-): Readonly<Record<string, number>> {
-  const [fit, setFit] = useState<{
-    scope: string;
-    widths: Record<string, number>;
-  }>({ scope, widths: {} });
+  cellFit: CellFit,
+): Readonly<Record<CellFit, Readonly<Record<string, number>>>> {
+  const [fits, setFits] = useState<Readonly<Record<CellFit, Fits>>>({
+    full: {},
+    tight: {},
+  });
   const columnsKey = table
     .getVisibleLeafColumns()
     .map((column) => column.id)
@@ -269,35 +306,50 @@ export function useRenderedColumnWidths<TData extends RowData>(
       // the reads finish. No React components or network requests are mounted.
       host.replaceChildren(fragment);
       if (!host.isConnected) document.body.append(host);
-      const widths: Record<string, number> = {};
+      // Only a full table draws every value whole. In a tight one, a column of
+      // short forms keeps the full width last read while the table was full.
+      const shortened = new Set(
+        samples
+          .filter(({ cell }) => cell.querySelector("[data-tight-form]"))
+          .map(({ id }) => id),
+      );
+      const widths: Record<CellFit, Record<string, number>> = {
+        full: {},
+        tight: {},
+      };
+      const claim = (fit: CellFit, sample: FitSample, id: string) => {
+        const column = currentColumn(id);
+        if (!column) return;
+        const padded = fit === "tight" ? TIGHT_PADDING_SAVED : 0;
+        // Headers are one line; a label past the cap truncates with its title.
+        const natural = Math.min(
+          Math.ceil(sample.clone.getBoundingClientRect().width) - padded,
+          sample.header ? HEADER_CAP[fit] : Number.POSITIVE_INFINITY,
+        );
+        widths[fit][id] = Math.max(
+          widths[fit][id] ?? column.columnDef.minSize ?? MIN_COLUMN_WIDTH,
+          Math.min(natural, column.columnDef.maxSize ?? 320),
+        );
+      };
       for (const sample of samples) {
-        const natural = sampleWidth(sample);
-        if (natural === 0) continue;
+        if (sample.clone.getBoundingClientRect().width === 0) continue;
         measured.set(sample.cell, sample.key);
         if (sample.signature !== undefined) {
           measuredRows.set(sample.key, sample.signature);
         }
-        widths[sample.id] = Math.max(widths[sample.id] ?? 0, natural);
+        if (!shortened.has(sample.id)) claim("full", sample, sample.id);
+        // While full, a value's whole form would hold a later tight column wide.
+        if (cellFit === "tight") claim("tight", sample, sample.id);
       }
       host.replaceChildren();
-      for (const [id, width] of Object.entries(widths)) {
-        const column = currentColumn(id);
-        if (!column) continue;
-        widths[id] = Math.max(
-          column.columnDef.minSize ?? MIN_COLUMN_WIDTH,
-          Math.min(width, column.columnDef.maxSize ?? 320),
-        );
-      }
-      setFit((previous) => {
-        const current = previous.scope === scope ? previous.widths : {};
-        const next = { ...current };
-        let changed = previous.scope !== scope;
-        for (const [id, width] of Object.entries(widths)) {
-          if (width <= (current[id] ?? 0)) continue;
-          next[id] = width;
-          changed = true;
-        }
-        return changed ? { scope, widths: next } : previous;
+      setFits((previous) => {
+        const next = {
+          full: grownFits(previous.full, scope, widths.full),
+          tight: grownFits(previous.tight, scope, widths.tight),
+        };
+        return next.full === previous.full && next.tight === previous.tight
+          ? previous
+          : next;
       });
     };
     const schedule = () => {
@@ -368,9 +420,10 @@ export function useRenderedColumnWidths<TData extends RowData>(
       scrollObserver.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [container, scope, enabled, columnsKey, completeLocalData]);
+  }, [container, scope, enabled, columnsKey, completeLocalData, cellFit]);
 
-  // A new scope keeps the prior fit until its own first measure replaces it, so
-  // a transition holds its columns instead of snapping them to their defaults.
-  return fit.widths;
+  return useMemo(
+    () => ({ full: widthsOf(fits.full), tight: widthsOf(fits.tight) }),
+    [fits],
+  );
 }

@@ -3,6 +3,7 @@ import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import type { ReactNode } from "react";
 
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
+import { useTightCell } from "~/ui/data-ink/table/cell-fit";
 import {
   RecordPill,
   type RecordPillFact,
@@ -55,6 +56,8 @@ export function EntityPill({
   preview?: boolean;
 }) {
   const slots = useRecordPillSlots();
+  // A person is known by their avatar; no other record is by its mark alone.
+  const markOnly = useTightCell() && entity === "ledgerParty";
   // An emoji replaces the image, so the pill never joins the image batch.
   // Preserve explicit `null` so callers that already know a record has no
   // cover never trigger a redundant `entityMedia.displayImages` lookup.
@@ -84,6 +87,7 @@ export function EntityPill({
       title={fullTitle}
       wrap={slots.wrap}
       oneLine={slots.oneLine}
+      markOnly={markOnly}
       mark={
         <EntityIdentityMark
           entity={entity}

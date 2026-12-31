@@ -8,6 +8,7 @@ import type {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  overviewRows,
   planDetailPage,
   type PlannedSection,
   type ReadLoad,
@@ -116,6 +117,29 @@ describe("planDetailPage", () => {
     expect(inspector.main[0]).toMatchObject({ rows: 6, viewAll: "record" });
     expect(inspector.tabs).toEqual([]);
   });
+
+  it.each(["page", "inspector"] as const)(
+    "draws a handful over the limit whole, with no other way to it (%s)",
+    (surface) => {
+      const at = (count: number) =>
+        plan(
+          page,
+          { "relation:products": { state: "ready", count } },
+          { surface },
+        );
+      const whole = at(8);
+      expect(whole.main[0]).toMatchObject({ count: 8, viewAll: null });
+      expect(whole.tabs).toEqual([]);
+      expect(at(10).main[0]?.viewAll).toBeNull();
+      expect(at(11).main[0]?.viewAll).not.toBeNull();
+      expect([8, 10, 11, undefined].map((n) => overviewRows(6, n))).toEqual([
+        null,
+        null,
+        6,
+        6,
+      ]);
+    },
+  );
 
   it("draws a section only on its own surfaces", () => {
     const webOnly = syntheticPage([

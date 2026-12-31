@@ -17,6 +17,7 @@ import {
   DetailAction,
   type ReportDetailActionPlacement,
 } from "./detail-action-bar";
+import { HeldRows } from "./page/held-rows";
 import {
   ledgerDay,
   type LedgerContext,
@@ -194,6 +195,9 @@ function RecordsRows({
           timeline={block.presentation === "timeline"}
           dayHeading={!block.title}
         />
+      )}
+      {limit === null ? null : (
+        <HeldRows drawn={rows.length} total={block.rows.length} />
       )}
     </>
   );

@@ -84,31 +84,27 @@ function applyTableLayout<TData extends RowData>(
   const defaults = table.options.meta?.defaultLayout;
   if (!defaults) return;
   const { columnOrder, columnPinning, columnSizing } = savedLayout;
-  applyColumnLayout(
-    table,
-    {
-      columnOrder: columnOrder.length > 0 ? columnOrder : defaults.columnOrder,
-      columnPinning: {
-        start:
-          columnPinning.start.length > 0
-            ? columnPinning.start
-            : defaults.columnPinning.start,
-        end:
-          columnPinning.end.length > 0
-            ? columnPinning.end
-            : defaults.columnPinning.end,
-      },
-      columnVisibility: {
-        ...defaults.columnVisibility,
-        ...savedLayout.columnVisibility,
-      },
-      columnSizing:
-        Object.keys(columnSizing).length > 0
-          ? columnSizing
-          : defaults.columnSizing,
+  applyColumnLayout(table, {
+    columnOrder: columnOrder.length > 0 ? columnOrder : defaults.columnOrder,
+    columnPinning: {
+      start:
+        columnPinning.start.length > 0
+          ? columnPinning.start
+          : defaults.columnPinning.start,
+      end:
+        columnPinning.end.length > 0
+          ? columnPinning.end
+          : defaults.columnPinning.end,
     },
-    Object.keys(savedLayout.columnVisibility).length === 0,
-  );
+    columnVisibility: {
+      ...defaults.columnVisibility,
+      ...savedLayout.columnVisibility,
+    },
+    columnSizing:
+      Object.keys(columnSizing).length > 0
+        ? columnSizing
+        : defaults.columnSizing,
+  });
 }
 
 /**

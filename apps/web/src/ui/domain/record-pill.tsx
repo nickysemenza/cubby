@@ -119,6 +119,7 @@ export function RecordPill({
   title,
   oneLine,
   wrap,
+  markOnly = false,
 }: {
   name: string;
   mark: ReactNode;
@@ -126,6 +127,8 @@ export function RecordPill({
   oneLine?: boolean;
   /** Opt in to wrapping on words where a pill has a full-width value to itself. */
   wrap?: RecordPillWrap;
+  /** Draw the mark alone; the name stays spoken and in the tooltip. */
+  markOnly?: boolean;
   /** The record type's shortcode prefix ("EXP"). */
   type?: string | null;
   /** A hierarchy path or the shared part of a title. */
@@ -158,7 +161,7 @@ export function RecordPill({
 
   const shouldRevealFullTitle = useCallback(() => {
     if (!singleLine) return false;
-    if (title) return true;
+    if (title || markOnly) return true;
     const nameEl = nameRef.current;
     if (nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1) return true;
     const qualifierEl = qualifierRef.current;
@@ -169,7 +172,7 @@ export function RecordPill({
         (nameEl &&
           qualifierEl.offsetTop >= nameEl.offsetTop + nameEl.offsetHeight)),
     );
-  }, [singleLine, title]);
+  }, [singleLine, title, markOnly]);
 
   useEffect(() => {
     if (!singleLine) {
@@ -217,6 +220,7 @@ export function RecordPill({
       <span
         ref={pillRef}
         data-entity-pill=""
+        data-tight-form={markOnly ? "" : undefined}
         data-state={state}
         data-wrap={singleLine ? "truncate" : "words"}
         title={singleLine ? fullTitle : title}
@@ -230,6 +234,7 @@ export function RecordPill({
           // short labels never drop onto a second line under it.
           "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-4 font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
           singleLine ? "overflow-hidden" : "py-0.5",
+          markOnly && "pe-0.5",
           state === "deleted" &&
             "border-dashed border-border bg-transparent text-muted-foreground",
           state === "current" && "bg-fill-3 font-medium text-foreground",
@@ -248,7 +253,7 @@ export function RecordPill({
         <span className="flex size-(--record-pill-mark) shrink-0 items-center justify-center">
           {mark}
         </span>
-        {type ? (
+        {type && !markOnly ? (
           // Visual only: a link's accessible name stays the record's own name.
           <span
             aria-hidden
@@ -266,7 +271,7 @@ export function RecordPill({
             <span aria-hidden>→</span>
           </span>
         ) : null}
-        {qualifier ? (
+        {qualifier && !markOnly ? (
           <span
             className={cn(
               "min-w-0",
@@ -305,9 +310,10 @@ export function RecordPill({
             className={cn(
               "min-w-0",
               state === "deleted" && "line-through",
+              markOnly && "sr-only",
               // The title gives way first, down to a few letters; the type and
               // badge follow, so a narrow pill never outgrows its box.
-              singleLine
+              !markOnly && singleLine
                 ? "min-w-[2ch] shrink-[1000] truncate"
                 : "leading-4 break-words whitespace-normal",
             )}
@@ -315,7 +321,7 @@ export function RecordPill({
             {name}
           </span>
         )}
-        {fact ? (
+        {fact && !markOnly ? (
           <span
             className={cn(
               "shrink-0 border-s border-border ps-1.5 font-mono text-foreground-secondary tabular-nums",
@@ -327,7 +333,7 @@ export function RecordPill({
             {fact.text}
           </span>
         ) : null}
-        {badge ? (
+        {badge && !markOnly ? (
           <span
             className={cn(
               "rounded-inner-chip bg-fill-3 px-1 py-px font-mono text-2xs font-normal text-foreground-secondary",

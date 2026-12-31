@@ -12,7 +12,9 @@ import {
   useViewCounts,
   withFacets,
 } from "~/entity/table/list-query-context";
+import { memberHiddenColumns } from "~/ui/data-ink/table/column-layout";
 import {
+  ActiveFilterChips,
   FilterBar,
   type FilterResultCount,
   FiltersPanel,
@@ -26,6 +28,8 @@ import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
 import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
 import { useColumnFilterEditRequests } from "~/ui/data-ink/table/table-meta";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import { HideIcon } from "~/ui/icons/hide.gen";
+import { Button } from "~/ui/primitives/button";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
 
 /**
@@ -243,11 +247,11 @@ export function LedgerFilters<TData extends RowData>({
 }
 
 /**
- * The filter editor of a table without a toolbar: a column header's Filter…
- * opens the shared focused panel beside that header. Filters stay in the
- * table's own state; the page renders no chips for them.
+ * What a table without a toolbar keeps of one: a column header's Filter…
+ * opens the shared panel beside that header, and a strip above the table
+ * undoes what the headers changed. At rest the strip is absent.
  */
-export function HeaderFilterEditor<TData extends RowData>({
+export function HeaderTableControls<TData extends RowData>({
   table,
   entity,
   optionHints,
@@ -274,36 +278,75 @@ export function HeaderFilterEditor<TData extends RowData>({
   const query = useListQuery(entity);
   const { fields, draftFilters, handleChange, primarySearch, setOpenEditor } =
     useLedgerFilterState({ table, entity, optionHints, query });
+  const resultCount = localResultCount(
+    table,
+    query,
+    undefined,
+    pluralLowerOf(entity),
+  );
+  const hidden = memberHiddenColumns(table);
   return (
-    <Popover
-      open={request !== null}
-      onOpenChange={(open) => {
-        if (!open) setRequest(null);
-      }}
-    >
-      <PopoverContent
-        anchor={request?.anchor}
-        align="start"
-        className="w-[28rem] p-0"
-      >
-        {request ? (
-          <FiltersPanel
-            key={request.seq}
+    <>
+      {table.state.columnFilters.length > 0 || hidden.length > 0 ? (
+        <div
+          data-table-changes=""
+          className="flex min-w-0 flex-wrap items-center gap-1.5"
+        >
+          {/* No search field sits above this table, so a filter on the
+              searched column is a chip like any other. */}
+          <ActiveFilterChips
             filters={draftFilters}
             fields={fields}
             onChange={handleChange}
-            searchKey={primarySearch?.key}
-            initialKey={request.key}
             onEditorChange={setOpenEditor}
-            resultCount={localResultCount(
-              table,
-              query,
-              undefined,
-              pluralLowerOf(entity),
-            )}
+            resultCount={resultCount}
+            className="flex-initial"
           />
-        ) : null}
-      </PopoverContent>
-    </Popover>
+          {hidden.map((column) => {
+            const label = mobileColumnLabel(column);
+            return (
+              <Button
+                key={column.id}
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Show ${label} column`}
+                title={`Show ${label} column`}
+                className="text-pill h-5 shrink-0 gap-1 rounded-chip border border-dashed border-border px-1.5 text-muted-foreground"
+                onClick={() => column.toggleVisibility(true)}
+              >
+                <HideIcon aria-hidden className="size-3" />
+                {label}
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
+      <Popover
+        open={request !== null}
+        onOpenChange={(open) => {
+          if (!open) setRequest(null);
+        }}
+      >
+        <PopoverContent
+          anchor={request?.anchor}
+          align="start"
+          className="w-[28rem] p-0"
+        >
+          {request ? (
+            <FiltersPanel
+              key={request.seq}
+              filters={draftFilters}
+              fields={fields}
+              onChange={handleChange}
+              searchKey={primarySearch?.key}
+              initialKey={request.key}
+              onEditorChange={setOpenEditor}
+              resultCount={resultCount}
+            />
+          ) : null}
+        </PopoverContent>
+      </Popover>
+    </>
   );
 }

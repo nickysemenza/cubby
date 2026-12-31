@@ -71,6 +71,7 @@ type CallerOwnedProps<TItem extends RowData> = Pick<
   | "actions"
   | "rowDetail"
   | "ariaLabel"
+  | "heldRows"
   | "emptyState"
   | "footerContent"
   | "filterOptionHints"

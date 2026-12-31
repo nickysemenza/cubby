@@ -19,6 +19,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  type ReactNode,
 } from "react";
 
 import { entityRowActionReadFields } from "~/entity/actions/entity-actions";
@@ -78,8 +79,10 @@ import { ListQueryProvider } from "../table/list-query-context";
 import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
 import { type SectionLoadReport, useReportSectionLoad } from "./detail-slots";
+import { HeldRows } from "./page/held-rows";
 import { usePageSectionReporter } from "./page/page-loads-context";
 import { PurchaseReceiptLines } from "./page/purchase-receipt";
+import { overviewReadSize, overviewRows } from "./plan/plan-detail-page";
 import { RelationScopeContext } from "./relation-scope";
 import {
   relationshipMovementSource,
@@ -104,46 +107,54 @@ export type RelationSectionPlan = Omit<
 const isListEntity = (value: string): value is ListEntity =>
   listEntities.some((entity) => entity === value);
 
-/** Hides the columns every list adds beside the ones a section declared. */
-function declaredColumnVisibility(
+/**
+ * Which of the target's columns a section shows at rest. The table paints
+ * this, its rows request it and the first page keys on it, so a painted
+ * column always has its value. A section without `columns` keeps the
+ * target's own hidden defaults; `declaredOnly` also drops the columns every
+ * list adds beside the declared ones.
+ */
+function relationColumnVisibility(
   queryClient: QueryClient,
-  target: ListEntity,
-  columns: readonly string[],
+  plan: RelationSectionPlan,
+  declaredOnly: boolean,
 ): Record<string, boolean> {
-  const { fields, relatedViews } = entityMetadata(queryClient, target);
+  const { fields, relatedViews } = entityMetadata(queryClient, plan.target);
+  const visibility = Object.fromEntries(
+    fields.fields
+      .filter((field) => field.display.list)
+      .map((field) => {
+        const id = field.display.columnId ?? field.key;
+        const added =
+          id === "dataQuality" || field.display.standard
+            ? !declaredOnly
+            : false;
+        return [
+          id,
+          plan.columns === null
+            ? id !== plan.backReferenceColumn && !field.display.listHidden
+            : plan.columns.includes(id) || (added && !field.display.listHidden),
+        ];
+      }),
+  );
+  if (!declaredOnly || plan.columns === null) return visibility;
   const added = [
+    "dataQuality",
     "machineryStage",
     ...relatedViews.map((view) => `related:${view.key}`),
-    ...fields.fields
-      .filter((field) => field.display.list && field.display.standard)
-      .map((field) => field.display.columnId ?? field.key),
-  ];
-  return Object.fromEntries(
-    added.filter((id) => !columns.includes(id)).map((id) => [id, false]),
-  );
+  ].filter((id) => !plan.columns?.includes(id));
+  return {
+    ...visibility,
+    ...Object.fromEntries(added.map((id) => [id, false])),
+  };
 }
 
-/** The section's declared columns determine its canonical row demand. */
 const relationReadProjection =
-  (plan: RelationSectionPlan): ListReadProjection =>
+  (plan: RelationSectionPlan, declaredOnly: boolean): ListReadProjection =>
   (queryClient, entity, visibility = DEFAULT_LIST_COLUMN_VISIBILITY) => {
-    const columns = plan.columns === null ? null : new Set(plan.columns);
-    const sectionVisibility = Object.fromEntries(
-      entityMetadata(queryClient, entity)
-        .fields.fields.filter((field) => field.display.list)
-        .map((field) => {
-          const key = field.display.columnId ?? field.key;
-          return [
-            key,
-            columns
-              ? columns.has(key)
-              : key !== plan.backReferenceColumn && !field.display.listHidden,
-          ];
-        }),
-    );
     const fields = declaredListReadProjection(queryClient, entity, {
       ...DEFAULT_LIST_COLUMN_VISIBILITY,
-      ...sectionVisibility,
+      ...relationColumnVisibility(queryClient, plan, declaredOnly),
       ...visibility,
     });
     return [
@@ -313,10 +324,7 @@ const EMBEDDED_TABLE_STATE = {
   syncPaginationToUrl: false,
 } as const;
 
-const PURCHASED_COLUMN_LAYOUT = {
-  priority: ["purchased", "dataQuality"],
-  forceVisible: [],
-} as const;
+const PURCHASED_COLUMN_PRIORITY = ["purchased", "dataQuality"] as const;
 
 const EvidenceContext = createContext<Map<
   string,
@@ -508,12 +516,17 @@ function useFirstPageOptions({
   plan,
   recordId,
   overviewLimit = null,
+  declaredOnly = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
-  const effectivePageSize = overviewLimit ?? plan.pageSize;
+  const effectivePageSize =
+    overviewLimit === null ? plan.pageSize : overviewReadSize(overviewLimit);
   const queryClient = useQueryClient();
   useEntityMetadata(plan.target);
-  const projection = useMemo(() => relationReadProjection(plan), [plan]);
+  const projection = useMemo(
+    () => relationReadProjection(plan, declaredOnly),
+    [declaredOnly, plan],
+  );
   return entityListFor(
     plan.target,
     operations.list,
@@ -583,22 +596,18 @@ function useRelationSectionReport({
   list,
   directCount,
   widened,
-  overviewLimit,
   active,
 }: {
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   directCount: number | undefined;
   /** Descendants' rows are listed too: they overflow the section without joining its count. */
   widened: boolean;
-  overviewLimit: number | null;
   active: boolean;
 }) {
   const sectionReporter = usePageSectionReporter();
   const hasNextPage = list.workbench.infiniteScroll.hasNextPage;
   const listed = widened ? list.totalCount : directCount;
-  const listOverflow =
-    hasNextPage ||
-    (overviewLimit !== null && listed !== undefined && listed > overviewLimit);
+  const listOverflow = hasNextPage || list.heldRows !== null;
   const { isLoading, error, refreshControls } = list.workbench;
   const retry = () => void refreshControls.onRefresh();
   const load =
@@ -638,7 +647,8 @@ function LiveEntityRelationTable({
   fillViewport = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
-  const effectivePageSize = overviewLimit ?? plan.pageSize;
+  const effectivePageSize =
+    overviewLimit === null ? plan.pageSize : overviewReadSize(overviewLimit);
   const { target } = plan;
   const purchasedRelation =
     plan.source === "vendor" && plan.relation === "products";
@@ -650,13 +660,18 @@ function LiveEntityRelationTable({
   const inspectRows = isBrowserRoutedEntity(target);
   const queryClient = useQueryClient();
   useEntityMetadata(target);
-  const readProjection = useMemo(() => relationReadProjection(plan), [plan]);
+  const readProjection = useMemo(
+    () => relationReadProjection(plan, declaredOnly),
+    [declaredOnly, plan],
+  );
+  // Only routes that differ by row earn the "Connected through" column.
+  const [varyingRoutes, setVaryingRoutes] = useState(false);
   const initialColumnVisibility = useMemo(
-    () =>
-      declaredOnly && plan.columns !== null
-        ? declaredColumnVisibility(queryClient, target, plan.columns)
-        : undefined,
-    [declaredOnly, plan.columns, queryClient, target],
+    () => ({
+      ...relationColumnVisibility(queryClient, plan, declaredOnly),
+      connection: varyingRoutes,
+    }),
+    [declaredOnly, plan, queryClient, varyingRoutes],
   );
   const movementSource = relationshipMovementSource(
     plan.source,
@@ -803,7 +818,8 @@ function LiveEntityRelationTable({
     scopeFilters: scope,
     columns,
     initialColumnVisibility,
-    adaptiveColumns: PurchasedCell ? PURCHASED_COLUMN_LAYOUT : undefined,
+    columnPriority: PurchasedCell ? PURCHASED_COLUMN_PRIORITY : undefined,
+    overviewRowsOf: (total) => overviewRows(overviewLimit, total),
     tableStateOptions,
     hiddenFilterColumns,
     groupBy: groupBy ? [{ key: groupBy }] : undefined,
@@ -853,11 +869,10 @@ function LiveEntityRelationTable({
     () => new Map(evidenceItems.map((item) => [item.target.entityId, item])),
     [evidenceItems],
   );
-  // Only routes that differ by row earn the "Connected through" column.
   const routes = new Set(
     evidenceItems.map((item) => connectionRoute(item.paths)),
   );
-  const varyingRoutes = routes.size > 1;
+  if (varyingRoutes !== routes.size > 1) setVaryingRoutes(routes.size > 1);
   const connectionColumn = plan.derived
     ? undefined
     : list.workbench.table.getColumn("connection");
@@ -882,7 +897,6 @@ function LiveEntityRelationTable({
     list,
     directCount,
     widened: subtree,
-    overviewLimit,
     active: !filtered,
   });
   const reportTotal = sectionReporter?.reportTotal;
@@ -1006,11 +1020,13 @@ function RelationPhoneRows({
   plan,
   list,
   title,
+  held,
   onShowTable,
 }: {
   plan: EntityRelationTableProps["plan"];
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
+  held: ReactNode;
   onShowTable: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -1090,7 +1106,14 @@ function RelationPhoneRows({
         ),
       ])
     : loaded.map((row) => phoneRow(row));
-  return <PhoneRows label={title} rows={rows} onShowTable={onShowTable} />;
+  return (
+    <PhoneRows
+      label={title}
+      rows={rows}
+      held={held}
+      onShowTable={onShowTable}
+    />
+  );
 }
 
 function RelationWorkbench({
@@ -1130,6 +1153,7 @@ function RelationWorkbench({
   const asTable = tableLimit === overviewLimit;
   const showTable = () => setTableLimit(overviewLimit);
   const filtered = list.workbench.table.state.columnFilters.length > 0;
+  const held = list.heldRows ? <HeldRows {...list.heldRows} /> : null;
   // On Overview, keep the slice capped at overviewLimit; full views page through everything.
   const model =
     overviewLimit !== null
@@ -1150,14 +1174,17 @@ function RelationWorkbench({
     list.data.length > 0
   )
     return (
-      <PurchaseReceiptLines
-        rows={list.workbench.table
-          .getRowModel()
-          .rows.map(({ original }) => original)}
-        record={purchaseReceipt}
-        paging={model.infiniteScroll}
-        onShowTable={showTable}
-      />
+      <>
+        <PurchaseReceiptLines
+          rows={list.workbench.table
+            .getRowModel()
+            .rows.map(({ original }) => original)}
+          record={purchaseReceipt}
+          paging={model.infiniteScroll}
+          onShowTable={showTable}
+        />
+        {held}
+      </>
     );
   // A tab of its own and "Show as table" keep the sortable table.
   if (onPage && mobile && !fillViewport && !asTable && !purchaseReceipt)
@@ -1166,6 +1193,7 @@ function RelationWorkbench({
         plan={plan}
         list={list}
         title={title}
+        held={held}
         onShowTable={showTable}
       />
     );
@@ -1176,6 +1204,7 @@ function RelationWorkbench({
       toolbarMode={fillViewport ? "internal" : "none"}
       showColumnMenu={fillViewport}
       ariaLabel={title}
+      heldRows={held && { note: held, total: list.heldRows?.total }}
       fillViewport={fillViewport}
       contextualStatus={
         descendants ? (

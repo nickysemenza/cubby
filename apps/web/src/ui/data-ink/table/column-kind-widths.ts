@@ -1,9 +1,4 @@
-/**
- * A table pane narrower than this steps every kinded column to its narrow
- * width; 912px content panes are first-class. No column leaves for width: a
- * wider table scrolls sideways inside its pane.
- */
-const NARROW_TABLE_WIDTH = 1100;
+import type { CellFit } from "./cell-fit";
 
 export type ColumnKind =
   | "text"
@@ -14,7 +9,7 @@ export type ColumnKind =
   | "money";
 
 /**
- * Widths belong to the column kind, never the entity: `[full, narrow]` px.
+ * Widths belong to the column kind, never the entity: `[full, tight]` px.
  * State and progress (`CONTENT_KINDS`) always take their kind's width and fit
  * their content up to it; a longer reason or progress note ends in an
  * ellipsis. Dates, ages and money fit their content (`NATURAL_KINDS`): the
@@ -24,9 +19,9 @@ export type ColumnKind =
 const COLUMN_KIND_WIDTHS = {
   text: [220, 104],
   progress: [200, 160],
-  state: [200, 188],
-  activity: [56, 48],
-  date: [112, 96],
+  state: [200, 144],
+  activity: [56, 40],
+  date: [112, 56],
   money: [104, 104],
 } as const satisfies Record<ColumnKind, readonly [number, number]>;
 
@@ -51,7 +46,7 @@ type KindedMeta = {
  * its own fit and pane slack (`column-layout.ts`).
  */
 export function columnKindOf(meta: KindedMeta | undefined): ColumnKind | null {
-  // A narrow text cap held a 120px title at 104px on a 912px pane.
+  // A tight text cap held a 120px title at 104px on a 912px pane.
   if (meta?.entityColumnRole === "identity") return null;
   if (meta?.widthKind) return meta.widthKind;
   if (meta?.valueKind === "date") return "date";
@@ -67,9 +62,9 @@ export function columnKindOf(meta: KindedMeta | undefined): ColumnKind | null {
 }
 
 /** A kinded column's starting width, and the most a measured value may claim. */
-export function columnKindWidth(kind: ColumnKind, narrow: boolean) {
-  const [full, small] = COLUMN_KIND_WIDTHS[kind];
-  const size = narrow ? small : full;
+export function columnKindWidth(kind: ColumnKind, fit: CellFit) {
+  const [full, tight] = COLUMN_KIND_WIDTHS[kind];
+  const size = fit === "tight" ? tight : full;
   return {
     size,
     // A date or amount clipped to "1w agc" says less than a wider column.
@@ -78,13 +73,9 @@ export function columnKindWidth(kind: ColumnKind, narrow: boolean) {
 }
 
 /**
- * Whether a column takes its kind's width at this pane width: state and
- * progress always do; other kinds only on a narrow pane, so a full-width
- * pane fits their measured content as before.
+ * Whether a column takes its kind's width: state and progress always do;
+ * other kinds only in a tight table, so a table with room fits their measured
+ * content.
  */
-export const columnUsesKindWidth = (kind: ColumnKind, narrow: boolean) =>
-  narrow || CONTENT_KINDS.has(kind);
-
-/** Whether a pane is narrow; an unmeasured pane (0) draws full widths. */
-export const isNarrowTable = (availableWidth: number) =>
-  availableWidth > 0 && availableWidth < NARROW_TABLE_WIDTH;
+export const columnUsesKindWidth = (kind: ColumnKind, fit: CellFit) =>
+  fit === "tight" || CONTENT_KINDS.has(kind);

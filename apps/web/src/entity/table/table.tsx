@@ -17,6 +17,7 @@ import {
 
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
 import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
+import { formatCount } from "~/lib/number-format";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
@@ -24,7 +25,6 @@ import {
   columnMoneySummary,
   tableMoneyTotals,
 } from "~/ui/data-ink/table/bulk/table-money";
-import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
 import {
   pinnedColumnPosition,
   columnWidthValue,
@@ -45,6 +45,7 @@ import {
 } from "~/ui/data-ink/table/static-table";
 import { collectTableEntityMediaRefs } from "~/ui/data-ink/table/table-entity-media";
 import type {
+  CubbyColumn,
   CubbyTable as ITable,
   CubbyRow as Row,
 } from "~/ui/data-ink/table/table-features";
@@ -102,7 +103,7 @@ import { DataTableToolbar } from "./data-table-toolbar";
 import { DesktopDataRow as DataRow } from "./desktop-data-row";
 import { TableEmptyState } from "./entity-empty-states";
 import { FoldedGroupRow } from "./folded-group-row";
-import { HeaderFilterEditor } from "./ledger-filters";
+import { HeaderTableControls } from "./ledger-filters";
 import { useListQuery } from "./list-query-context";
 import { useRowContextMenu } from "./row-context-menu";
 import { TableFooterBar } from "./table-footer-bar";
@@ -186,6 +187,11 @@ export interface RTableProps<TItem extends RowData> {
   isLoading?: boolean;
   error?: unknown;
   ariaLabel?: string;
+  /**
+   * An embedded table drawing only its first rows: the footer says so in place
+   * of its row count, and its totals say they cover every row.
+   */
+  heldRows?: { note: ReactNode; total: number | undefined } | null;
   timing?: QueryTiming;
   /** Entity owning the table’s query, actions and empty state. */
   entity?: Entity;
@@ -566,6 +572,22 @@ function NestedListMenuItem({ toggle }: { toggle: NestToggle }) {
   );
 }
 
+/** Where a footer counts rows: under the name, or the first fact of a table that shows none. */
+function rowCountColumnId<TItem extends RowData>(
+  columns: readonly CubbyColumn<TItem, unknown>[],
+) {
+  const facts = columns.filter(
+    ({ columnDef }) => (columnDef.meta?.entityColumnRole ?? "fact") === "fact",
+  );
+  return (
+    columns.find(
+      ({ columnDef }) => columnDef.meta?.entityColumnRole === "identity",
+    ) ??
+    facts.find((column) => columnMoneySummary(column) === "none") ??
+    facts[0]
+  )?.id;
+}
+
 /**
  * An embedded table's ruled totals row, in the pinned headers' coordinate
  * system: the row count under the identity and a sum under each money column
@@ -576,9 +598,11 @@ function NestedListMenuItem({ toggle }: { toggle: NestToggle }) {
 function PinnedTableFooter<TItem extends RowData>({
   table,
   unpaintedColumns,
+  heldRows,
 }: {
   table: ITable<TItem>;
   unpaintedColumns: ReadonlySet<string>;
+  heldRows: RTableProps<TItem>["heldRows"];
 }) {
   const count =
     table.options.meta?.serverTotals?.totalCount ??
@@ -606,16 +630,38 @@ function PinnedTableFooter<TItem extends RowData>({
       ),
     }),
   );
+  const noteColumnId = heldRows
+    ? rowCountColumnId(
+        (footerGroups[0]?.leading ?? []).map(({ column }) => column),
+      )
+    : undefined;
   return (
     <TableFooter className="border-t border-hairline-strong bg-card text-sm font-semibold">
       {footerGroups.map((group) => (
         <TableRow key={group.id} className="hover:bg-card">
           {group.leading.map((header) => (
-            <PinnedFooterCell key={header.id} header={header} table={table} />
+            <PinnedFooterCell
+              key={header.id}
+              header={header}
+              table={table}
+              heldRows={heldRows}
+              note={
+                header.column.id === noteColumnId ? heldRows?.note : undefined
+              }
+            />
           ))}
-          <TableCell data-spacer aria-hidden />
+          <TableCell
+            data-spacer
+            aria-hidden
+            className="border-t border-hairline-strong"
+          />
           {group.trailing.map((header) => (
-            <PinnedFooterCell key={header.id} header={header} table={table} />
+            <PinnedFooterCell
+              key={header.id}
+              header={header}
+              table={table}
+              heldRows={heldRows}
+            />
           ))}
         </TableRow>
       ))}
@@ -626,11 +672,16 @@ function PinnedTableFooter<TItem extends RowData>({
 function PinnedFooterCell<TItem extends RowData>({
   header,
   table,
+  heldRows,
+  note,
 }: {
   header: ReturnType<
     ITable<TItem>["getStartFooterGroups"]
   >[number]["headers"][number];
   table: ITable<TItem>;
+  heldRows: RTableProps<TItem>["heldRows"];
+  /** Drawn in place of this cell's own content. */
+  note?: ReactNode;
 }) {
   const { pinned, boundary, inset } = pinnedColumnPosition(
     table,
@@ -645,17 +696,26 @@ function PinnedFooterCell<TItem extends RowData>({
   const serverTotal = summarize
     ? table.options.meta?.serverTotals?.sums?.[header.column.id]
     : undefined;
-  const total = serverTotal ?? money?.value;
+  // The drawn rows' own sum would pass for the whole while others are held.
+  const total = serverTotal ?? (heldRows ? undefined : money?.value);
   const identity =
     header.column.columnDef.meta?.entityColumnRole === "identity";
   const population = table.options.meta?.serverTotals?.totalCount;
   const count = population ?? loaded.length;
   const footer =
-    total !== undefined ? (
-      moneySummary === "avg" ? (
-        <span className="inline-flex items-baseline justify-end gap-1">
-          <span className="font-sans text-xs font-normal text-muted-foreground">
-            avg
+    note ??
+    (total !== undefined ? (
+      moneySummary === "avg" || heldRows ? (
+        <span className="inline-flex max-w-full flex-wrap items-baseline justify-end gap-x-1">
+          <span className="font-sans text-xs font-normal whitespace-nowrap text-muted-foreground">
+            {[
+              moneySummary === "avg" ? "avg" : null,
+              heldRows
+                ? `all ${heldRows.total === undefined ? "" : formatCount(heldRows.total)}`.trim()
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
           <CurrencyValue value={total} interactive={false} />
         </span>
@@ -668,10 +728,11 @@ function PinnedFooterCell<TItem extends RowData>({
       </span>
     ) : (
       flexRender(header.column.columnDef.footer, header.getContext())
-    );
+    ));
   return (
     <TableCell
       data-column-id={header.column.id}
+      data-entity-column-role={header.column.columnDef.meta?.entityColumnRole}
       colSpan={header.colSpan}
       className={cn(
         "h-(--table-row-height) border-t border-hairline-strong px-2 py-0",
@@ -963,6 +1024,7 @@ function DesktopTableView<TItem extends RowData>({
   showPagination,
   timing,
   ariaLabel,
+  heldRows,
   statusContent,
   tableBody,
   footerContent,
@@ -979,6 +1041,7 @@ function DesktopTableView<TItem extends RowData>({
   | "infiniteScroll"
   | "timing"
   | "ariaLabel"
+  | "heldRows"
   | "footerContent"
 > & {
   rowContextMenu: ReturnType<typeof useRowContextMenu<TItem>>;
@@ -1000,7 +1063,7 @@ function DesktopTableView<TItem extends RowData>({
     scrollRestorationId,
     styles,
     tableContainerRef,
-    tableContainerWidth,
+    cellFit,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
   const { density } = controller.dConfig;
@@ -1072,11 +1135,6 @@ function DesktopTableView<TItem extends RowData>({
         <section
           ref={tableContainerRef}
           data-scroll-restoration-id={scrollRestorationId}
-          // Cells that step down on a narrow pane (the title's kind tag)
-          // read this instead of measuring.
-          data-table-narrow={
-            isNarrowTable(tableContainerWidth) ? "" : undefined
-          }
           aria-label={ariaLabel}
           className={cn(
             "min-h-0 flex-1 overflow-auto bg-card outline-none",
@@ -1086,6 +1144,7 @@ function DesktopTableView<TItem extends RowData>({
         >
           <Table
             layout="fixed"
+            data-cell-fit={cellFit}
             aria-label={ariaLabel}
             aria-busy={isTransitioning || isLoading}
             className={styles.table}
@@ -1118,6 +1177,7 @@ function DesktopTableView<TItem extends RowData>({
               <PinnedTableFooter
                 table={table}
                 unpaintedColumns={unpaintedColumns}
+                heldRows={heldRows}
               />
             )}
           </Table>
@@ -1361,9 +1421,9 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
         }
       >
         <Stack className={fillContainer ? "min-h-0 flex-1" : undefined}>
-          {/* Without a toolbar, header Filter… opens beside the header. */}
+          {/* Without a toolbar, the headers filter and hide in place. */}
           {showToolbar ? null : (
-            <HeaderFilterEditor
+            <HeaderTableControls
               table={table}
               entity={entity}
               optionHints={filterOptionHints}
@@ -1384,6 +1444,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             showPagination={showPagination}
             timing={timing}
             ariaLabel={ariaLabel}
+            heldRows={props.heldRows}
             statusContent={statusContent}
             tableBody={
               <VirtualTableBody

@@ -913,11 +913,6 @@ const TABLE_STATE = {
   readUrlState: false,
 };
 const PRIORITY = ["date", "amount", "category", ...FACTS.map(({ id }) => id)];
-const WIDE_COLUMNS = {
-  priority: PRIORITY,
-  forceVisible: ["date", "amount", "category"],
-};
-const COMPACT_COLUMNS = { priority: PRIORITY, forceVisible: ["amount"] };
 const SORTS = [
   { value: "amount", label: "Largest first" },
   { value: "date", label: "Newest first" },
@@ -978,7 +973,7 @@ function ExpenseTable({
     completeLocalData: rows.length === total,
     initialColumnVisibility: columnVisibility,
     columnVisibility,
-    adaptiveColumns: compact ? COMPACT_COLUMNS : WIDE_COLUMNS,
+    columnPriority: PRIORITY,
     getRowId: (row) => row.id,
   });
   const openIds = new Set<string>(compact ? rows.map((row) => row.id) : []);

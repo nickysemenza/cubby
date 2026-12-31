@@ -238,7 +238,9 @@ export function ChipCluster({
           data-chip=""
           title={count > 0 ? item.label : undefined}
           className={cn(
-            "flex max-w-full min-w-0",
+            // The chip shrinks with its box, so its own text ellipsizes
+            // instead of the box cutting it mid-letter.
+            "flex max-w-full min-w-0 *:max-w-full *:min-w-0 *:shrink",
             shown === 1 && cn(CLUSTER_MAX_HEIGHT, "overflow-hidden"),
           )}
         >

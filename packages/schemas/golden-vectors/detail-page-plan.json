@@ -3491,7 +3491,7 @@
         },
         "relation:children": {
           "state": "ready",
-          "count": 8
+          "count": 11
         },
         "activity": {
           "state": "ready"
@@ -3537,7 +3537,7 @@
             "state": "ready",
             "bodyKind": "relation",
             "retry": [],
-            "count": 8,
+            "count": 11,
             "rows": 6,
             "viewAll": "tab",
             "folded": false,
@@ -3638,7 +3638,7 @@
             "state": "ready",
             "bodyKind": "relation",
             "retry": [],
-            "count": 8,
+            "count": 11,
             "rows": null,
             "viewAll": null,
             "folded": false,
