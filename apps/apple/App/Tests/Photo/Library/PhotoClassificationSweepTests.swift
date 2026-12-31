@@ -62,6 +62,18 @@ struct PhotoClassificationSweepTests {
         #expect(ordered == ["in-window"])
     }
 
+    @Test func aMonthOnScreenIsClassifiedHoweverOldItIs() {
+        let onScreen = Date(timeIntervalSince1970: 1_000)
+        let ordered = PhotoSweepScheduler.order(
+            candidates: [
+                candidate("old-on-screen", day: 10, monthID: onScreen), candidate("old", day: 11),
+                candidate("in-window", day: 60),
+            ], visibleMonthIDs: [onScreen], windowBound: Date(timeIntervalSince1970: 50 * 86_400),
+            alreadyClassified: []
+        ).map(\.localIdentifier)
+        #expect(ordered == ["old-on-screen", "in-window"])
+    }
+
     @Test func undatedCandidatesAreNeverExcludedByAWindowBound() {
         let bound = Date(timeIntervalSince1970: 50 * 86_400)
         let undated = PhotoSweepScheduler.Candidate(

@@ -97,6 +97,7 @@ package struct CubbyPhotoPicker: View {
                 if ownsLibrarySession { library.deactivate(session) }
                 ownsLibrarySession = false
                 model.actions.stop()
+                model.shelf.stop()
                 decision?.tasks.cancel()
                 decision?.manifest.cancelEagerStaging()
                 if model.mode.isLibrary { appModel.photoClassificationSweep?.setActive(false) }
@@ -197,13 +198,18 @@ package struct CubbyPhotoPicker: View {
                         snapshot: model.grid.snapshot, revision: model.grid.gridRevision, columns: columns,
                         pixelSize: pixelSize, selectionNumbers: numbers, dimsInCubby: dimsInCubby,
                         targetShortcode: target, uploading: uploading, developerOverlays: developerOverlays,
-                        library: library, matches: matches
+                        library: library, matches: matches, shelf: model.shelf,
+                        shelfMonths: model.shelfMonths, width: width
                     )
                     .equatable()
                 }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
-            .refreshControl { await refreshMatching() }
+            .refreshControl {
+                // SwiftUI cancels a pull-to-refresh when the grid redraws, and a cancelled library
+                // refresh leaves the photo index empty.
+                await Task { await refreshMatching() }.value
+            }
             .overlay { PhotoEmptyGridOverlay(library: library, grid: model.grid) }
             .onAppear {
                 if let id = library.scrollID, model.mode.isLibrary { proxy.scrollTo(id, anchor: .center) }
@@ -326,6 +332,7 @@ package struct CubbyPhotoPicker: View {
     }
 
     private func refreshMatching() async {
+        model.shelf.refresh(rereadingMeals: true)
         if model.mode.attachTarget != nil {
             await matches.refresh(client: appModel.client, scheduleRepair: false)
         } else {
@@ -362,6 +369,7 @@ package struct CubbyPhotoPicker: View {
 
     private func start() async {
         model.bind(library: library)
+        model.shelf.bind(library: library, matches: matches, client: appModel.client)
         wireActions()
         model.actions.pixelSize = gridPixelSize
         await appModel.preparePhotoSubsystem()
@@ -382,6 +390,7 @@ package struct CubbyPhotoPicker: View {
                 }
             await library.activate(session, matches: matches, client: appModel.client, access: access)
         }
+        model.shelf.refresh(rereadingMeals: true)
         await library.loadAlbums()
     }
 
@@ -410,7 +419,78 @@ package struct CubbyPhotoPicker: View {
         actions.onVisibleMonths = { months in
             guard model.mode.isLibrary else { return }
             appModel.photoClassificationSweep?.updateVisibleMonths(months)
+            model.shelf.show(months)
             Task { await library.loadAnalysisBadges(visible: months, matches: matches) }
+        }
+        actions.onTop = { [shelf = model.shelf] top in shelf.setTop(top) }
+        actions.onAddCard = { card in Task { await add(card) } }
+        actions.onReviewShelf = { month in reviewShelf(month) }
+    }
+
+    // MARK: Meal shelf
+
+    /// Saves one card's photos to its meal, with the usual Undo. Anything that needs a decision
+    /// opens Assign instead.
+    private func add(_ card: PhotoMealCard) async {
+        let shelf = model.shelf
+        guard shelf.beginAdding(card) else { return }
+        defer { shelf.endAdding(card) }
+        model.message = nil
+        do {
+            let batch = PhotoSelectionBatch(
+                items: try await library.selection(card.photos.map(\.id)), appModel: appModel)
+            let manifest = batch.manifest
+            let ids = Set(manifest.items.map(\.id))
+            guard !ids.isEmpty else { return }
+            switch card.destination {
+            case .recorded(let mealID, let title):
+                let target = EntityRef(entity: .meal, id: mealID)
+                guard
+                    case .ready = await manifest.resolveAttach(
+                        to: target, title: title, client: appModel.client)
+                else {
+                    assignBatch = batch
+                    return
+                }
+                appModel.photoCommits.attach(
+                    manifest: manifest, target: target, title: title, makeCover: false,
+                    onReturned: { shelf.giveBack($0) })
+            case .new:
+                guard try await shelf.isStillNew(card) else {
+                    model.message = "A meal was recorded then. The shelf is updated."
+                    shelf.refresh(rereadingMeals: true)
+                    return
+                }
+                guard manifest.placeInNewMeal(ids) else {
+                    assignBatch = batch
+                    return
+                }
+                appModel.photoCommits.handOff(
+                    manifest: manifest, photoIDs: ids, title: "a \(card.title.lowercased())",
+                    onReturned: { shelf.giveBack($0) })
+            }
+            shelf.handOff(ids)
+        } catch {
+            guard !error.isCancellation else { return }
+            model.message = error.userMessage
+            Diagnostics.report(error, context: "photos.shelf.add")
+        }
+    }
+
+    /// Opens Assign on the month's shelf, as many whole cards as one Assign holds, already told
+    /// that they are meals.
+    private func reviewShelf(_ month: Date) {
+        var ids: [String] = []
+        for card in model.shelf.cards[month] ?? [] {
+            guard ids.count + card.photos.count <= model.mode.limit else { continue }
+            ids += card.photos.map(\.id)
+        }
+        model.prepare(ids, library: library) { items in
+            let batch = PhotoSelectionBatch(items: items, appModel: appModel)
+            batch.manifest.setTypeScope(
+                .type(.meal), for: Set(batch.manifest.items.map(\.id)), client: appModel.client,
+                matches: matches)
+            assignBatch = batch
         }
     }
 
@@ -692,8 +772,12 @@ private struct PhotoPickerPresentations: ViewModifier {
             ) { batch in
                 PhotoAssignSheet(
                     manifest: batch.manifest,
-                    onAssigned: { ids in model.removeFromSelection(ids) },
+                    onAssigned: { ids in
+                        model.removeFromSelection(ids)
+                        model.shelf.handOff(ids)
+                    },
                     onReturned: { [items = batch.manifest.items] ids in
+                        model.shelf.giveBack(ids)
                         restore(items.filter { ids.contains($0.id) })
                     },
                     onSortWithCubby: { run in pendingRun = run })
@@ -784,13 +868,18 @@ struct PhotoPickerGrid: View, Equatable {
     let developerOverlays: Bool
     let library: PhotoLibraryStore
     let matches: PhotoMatchStore
+    let shelf: PhotoMealShelfModel
+    let shelfMonths: Set<Date>
+    /// The grid's full width, which a shelf spans.
+    let width: CGFloat
 
     nonisolated static func == (lhs: PhotoPickerGrid, rhs: PhotoPickerGrid) -> Bool {
         lhs.revision == rhs.revision && lhs.columns == rhs.columns && lhs.pixelSize == rhs.pixelSize
             && lhs.selectionNumbers == rhs.selectionNumbers && lhs.dimsInCubby == rhs.dimsInCubby
             && lhs.targetShortcode == rhs.targetShortcode && lhs.uploading == rhs.uploading
             && lhs.developerOverlays == rhs.developerOverlays && lhs.library === rhs.library
-            && lhs.matches === rhs.matches
+            && lhs.matches === rhs.matches && lhs.shelf === rhs.shelf
+            && lhs.shelfMonths == rhs.shelfMonths && lhs.width == rhs.width
     }
 
     var body: some View {
@@ -800,6 +889,7 @@ struct PhotoPickerGrid: View, Equatable {
         ) {
             ForEach(snapshot.sections) { section in
                 Section {
+                    if shelfMonths.contains(section.id), width > 0 { shelfRow(section.id) }
                     ForEach(section.items) { item in
                         PhotoTile(
                             item: item, box: matches.cellStateBox(for: item.id), library: library,
@@ -814,6 +904,17 @@ struct PhotoPickerGrid: View, Equatable {
                     PhotoMonthHeader(month: section.id, count: section.items.count)
                 }
             }
+        }
+    }
+
+    /// A row of its own. A grid cell can't span columns and only a section's header or footer
+    /// can, so the first cell draws the shelf across the row and the others stay empty.
+    @ViewBuilder private func shelfRow(_ month: Date) -> some View {
+        PhotoMealShelfRow(month: month, shelf: shelf, library: library)
+            .frame(width: width)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        ForEach(1..<columns, id: \.self) { _ in
+            Color.clear.frame(height: 0).allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 }
@@ -902,17 +1003,21 @@ private struct PhotoGridFeed: View {
             .accessibilityHidden(true)
             .onChange(of: library.monthsRevision, initial: true) { _, _ in
                 model.refresh(library: library, matches: matches)
+                model.shelf.refresh()
                 if drivesLibraryWork { appModel.photoClassificationSweep?.reconcile() }
             }
             .onChange(of: library.sourceRevision) { _, _ in model.refresh(library: library, matches: matches)
             }
             .onChange(of: matches.revision) { _, _ in
                 model.refresh(library: library, matches: matches)
+                model.shelf.refresh()
                 if drivesLibraryWork { appModel.libraryMetadataSync?.reconcile() }
             }
             .onChange(of: matches.classifiedRevision) { _, _ in
                 model.refreshCategory(analysisStore: analysisStore, library: library, matches: matches)
+                model.shelf.refresh()
             }
+            .reloadsForEntityChanges(of: [.meal]) { model.shelf.refresh(rereadingMeals: true) }
             .onChange(of: model.grid.gridRevision, initial: true) { _, _ in
                 model.actions.setOrder(model.grid.snapshot)
             }

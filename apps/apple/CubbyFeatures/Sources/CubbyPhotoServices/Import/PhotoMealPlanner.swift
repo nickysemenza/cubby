@@ -4,7 +4,7 @@ import Foundation
 /// Places food photos on meals by capture time alone: which recorded meal each photo belongs
 /// to, or the new meal it should start. Pure, so every calendar rule here is testable without a
 /// manifest. Days and hours are the household's, like the meals themselves.
-package enum PhotoMealPlanner {
+nonisolated package enum PhotoMealPlanner {
     package struct Photo: Sendable {
         package let id: String
         package let capturedAt: Date?
@@ -118,7 +118,7 @@ package enum PhotoMealPlanner {
 }
 
 /// How sure Vision is that a photo shows food, from the Meal type's own classifier labels.
-package enum PhotoFoodGuess {
+nonisolated package enum PhotoFoodGuess {
     /// Enough to join a meal recorded at that time.
     private static let joinConfidence = 0.2
 
@@ -139,6 +139,16 @@ package enum PhotoFoodGuess {
         let rival = best(PhotoImportCatalog.routingPolicies.filter { !foodLike.contains($0.key) }.values)
         return food >= joinConfidence && food >= rival ? food : nil
     }
+
+    /// Whether `confidence(in:)` could depend on this label, so a stored subset that keeps every
+    /// such label gives the same answer as the full list.
+    static func reads(_ classification: PhotoClassification) -> Bool {
+        classification.confidence >= joinConfidence
+            && routedLabels.contains(classification.identifier.lowercased())
+    }
+
+    private static let routedLabels = Set(
+        PhotoImportCatalog.routingPolicies.values.flatMap(\.classifierLabels).map { $0.lowercased() })
 
     /// The bar every other type suggestion already uses.
     package static func canStartMeal(_ confidence: Double) -> Bool {

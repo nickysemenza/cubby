@@ -22,10 +22,14 @@ enum PhotoCategoryHit {
             .map(\.key)
     }
 
-    /// The highest-confidence `limit` labels, persisted with a photo-analysis snapshot.
+    /// The labels persisted with a photo-analysis snapshot: the highest-confidence `limit`, plus
+    /// every lower one `PhotoFoodGuess` would read. A plate often scores several broader or
+    /// neighbouring labels ("structure", "tableware") above "food", so the cutoff alone hides meals.
     static func topLabels(for classifications: [PhotoClassification], limit: Int = 5) -> [PhotoLabelScore] {
         classifications.sorted { $0.confidence > $1.confidence }
-            .prefix(limit)
+            .enumerated()
+            .filter { $0.offset < limit || PhotoFoodGuess.reads($0.element) }
+            .map(\.element)
             .map { PhotoLabelScore(identifier: $0.identifier, confidence: $0.confidence) }
     }
 }

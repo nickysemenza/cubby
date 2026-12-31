@@ -75,7 +75,7 @@ package struct MealCompositionSlot: View {
         return chosenMode
             ?? MealCompositionPolicy.defaultMode(
                 in: row.raw,
-                hasOwnPhotos: !MealPhotos.images(in: row).isEmpty)
+                hasOwnPhotos: !row.photographs.isEmpty)
     }
 
     private var modeBinding: Binding<Mode> {

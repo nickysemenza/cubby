@@ -14,6 +14,7 @@ import SwiftUI
 final class PhotoPickerModel {
     let mode: PhotoPickerMode
     let grid: PhotoGridSnapshotModel
+    let shelf = PhotoMealShelfModel()
     private(set) var localSelection: [String] = []
     private(set) var category: PhotoCategory?
     private(set) var suggestedItems: [PhotoGridAssetItem] = []
@@ -41,6 +42,15 @@ final class PhotoPickerModel {
 
     func bind(library: PhotoLibraryStore) {
         self.library = library
+    }
+
+    /// The months whose meal shelf shows: only while browsing the whole library for photos that
+    /// aren't in Cubby, or the category meals belong to.
+    var shelfMonths: Set<Date> {
+        guard mode.isLibrary, grid.scope == .all || grid.scope == .new, library?.source == .allPhotos,
+            category?.entities.contains(.meal) ?? true
+        else { return [] }
+        return shelf.months
     }
 
     // MARK: Selection
@@ -137,7 +147,7 @@ final class PhotoPickerModel {
             guard let self else { return }
             do {
                 let members = try await analysisStore.ids(
-                    in: requestedCategory.key, newerThan: PhotoClassificationSweep.classifyVersion)
+                    in: requestedCategory.key, newerThan: PhotoClassificationSweep.categoriesVersion)
                 guard categoryGeneration == generation, !Task.isCancelled else { return }
                 category = requestedCategory
                 categoryMembers = members
@@ -236,6 +246,9 @@ final class PhotoGridActions {
     var onOpenRecord: (String) -> Void = { _ in }
     var onInspect: (String) -> Void = { _ in }
     var onVisibleMonths: ([Date]) -> Void = { _ in }
+    var onTop: (PhotoMealShelfModel.Top?) -> Void = { _ in }
+    var onAddCard: (PhotoMealCard) -> Void = { _ in }
+    var onReviewShelf: (Date) -> Void = { _ in }
     weak var library: PhotoLibraryStore?
     weak var matches: PhotoMatchStore?
     var isAttach = false
@@ -297,6 +310,10 @@ final class PhotoGridActions {
         if let matches {
             library.prioritizeMatchCheck(
                 for: positions.map { ordered[$0] }, matches: matches, isAttach: isAttach)
+        }
+        if let month = monthOf[ordered[low]] {
+            let showsStart = low == 0 || monthOf[ordered[low - 1]] != month
+            onTop(.init(month: month, showsStart: showsStart))
         }
         let months = Array(Set(positions.compactMap { monthOf[ordered[$0]] })).sorted()
         if months != lastMonths {

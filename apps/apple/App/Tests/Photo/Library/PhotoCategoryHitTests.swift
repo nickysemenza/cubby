@@ -27,4 +27,19 @@ struct PhotoCategoryHitTests {
         let top = PhotoCategoryHit.topLabels(for: classifications, limit: 5)
         #expect(top.map(\.identifier) == ["label-7", "label-6", "label-5", "label-4", "label-3"])
     }
+
+    @Test func storedLabelsJudgeFoodLikeTheFullList() throws {
+        let broader = (0..<8).map { PhotoClassification(identifier: "label-\($0)", confidence: 0.9) }
+        let meal = try #require(PhotoImportCatalog.routingPolicies[.meal]?.classifierLabels.first)
+        let receipt = try #require(PhotoImportCatalog.routingPolicies[.purchase]?.classifierLabels.first)
+        let plate = broader + [PhotoClassification(identifier: meal, confidence: 0.25)]
+        let paper = plate + [PhotoClassification(identifier: receipt, confidence: 0.4)]
+        for (full, expected) in [(plate, 0.25), (paper, nil)] {
+            let stored = PhotoCategoryHit.topLabels(for: full).map {
+                PhotoClassification(identifier: $0.identifier, confidence: $0.confidence)
+            }
+            #expect(PhotoFoodGuess.confidence(in: full) == expected)
+            #expect(PhotoFoodGuess.confidence(in: stored) == expected)
+        }
+    }
 }

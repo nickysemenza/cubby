@@ -62,8 +62,8 @@ package enum PhotoSweepScheduler {
     }
 
     /// Visible-month candidates first (Q4c), then newest→oldest by `creationDate` within each
-    /// group (undated sorts last); already-classified ids and anything older than `windowBound`
-    /// are dropped entirely rather than merely reordered.
+    /// group (undated sorts last). Already-classified ids are dropped, and so is anything older
+    /// than `windowBound` unless its month is on screen: scrolling back is asking about it.
     package static func order(
         candidates: [Candidate],
         visibleMonthIDs: Set<Date>,
@@ -73,7 +73,9 @@ package enum PhotoSweepScheduler {
         candidates
             .filter { candidate in
                 guard !alreadyClassified.contains(candidate.localIdentifier) else { return false }
-                guard let windowBound, let date = candidate.creationDate else { return true }
+                guard let windowBound, let date = candidate.creationDate,
+                    !visibleMonthIDs.contains(candidate.monthID)
+                else { return true }
                 return date >= windowBound
             }
             .sorted { lhs, rhs in
@@ -93,9 +95,15 @@ package enum PhotoSweepScheduler {
 @MainActor
 @Observable
 package final class PhotoClassificationSweep {
-    /// Bumping this invalidates every prior classification (`PhotoAnalysisStore.ids(in:newerThan:)`
-    /// / `classifiedCount(newerThan:)` both filter on it) without a schema migration.
-    package static let classifyVersion = 1
+    /// Bumping this makes the sweep read every photo again (`classifiedLocalIdentifiers` and
+    /// `classifiedCount(newerThan:)` filter on it) without a schema migration.
+    /// 2: stored labels keep what `PhotoFoodGuess` reads, not only the top five.
+    package static let classifyVersion = 2
+
+    /// The oldest `classifyVersion` whose categories are still right. Bump it with
+    /// `classifyVersion` only when category matching changes, so a label-only change doesn't
+    /// empty the category filter while the library is read again.
+    package static let categoriesVersion = 1
 
     package struct Outcome: Sendable {
         package let categories: [String]
@@ -139,6 +147,7 @@ package final class PhotoClassificationSweep {
     @ObservationIgnored private var isParticipating: Bool
     @ObservationIgnored private var window: PhotoAnalysisWindow
     @ObservationIgnored private var visibleMonthIDs: Set<Date> = []
+    @ObservationIgnored private var visibleMonthsTask: Task<Void, Never>?
     @ObservationIgnored package private(set) var runTask: Task<Void, Never>?
     /// Identifies the in-flight `run()` call. `reconcile(force:)` replaces `runTask` and mints a
     /// new token whenever it force-restarts a run (a window change) while a previous run is still
@@ -208,9 +217,17 @@ package final class PhotoClassificationSweep {
         reconcile(force: true)
     }
 
-    /// Records the visible months for the scheduler's next pass.
+    /// Moves the months on screen to the front once scrolling settles, restarting a pass that is
+    /// busy elsewhere: it was ordered for the months that were on screen when it began.
     package func updateVisibleMonths(_ ids: some Sequence<Date>) {
-        visibleMonthIDs = Set(ids)
+        let ids = Set(ids)
+        guard ids != visibleMonthIDs else { return }
+        visibleMonthIDs = ids
+        visibleMonthsTask?.cancel()
+        visibleMonthsTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            self?.reconcile(force: true)
+        }
     }
 
     package static func shouldRun(
