@@ -61,6 +61,8 @@ import {
   aiUsage,
   decision,
   emailRetrievalFailure,
+  entityExternalId,
+  externalSource,
   orderMail,
   email as emailTable,
   run,
@@ -797,6 +799,36 @@ describe("mail research admission", () => {
       { statements: 22, parameters: 110 },
     );
     expect(page).toMatchObject({ errors: [], resume: null });
+  });
+
+  it("readmits an email waiting on an order when a Purchase with another order id gains that number as a platform_order_id", async () => {
+    const w = await waitingMail("SYN-PLATFORM-9");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    expect(await w.wakes()).toBe(false);
+
+    const existing = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: w.awaited.id,
+      vendorAccountId: w.awaited.accountId,
+      orderId: "SYN-DIFFERENT-1",
+    });
+    expect(await w.wakes()).toBe(false);
+
+    await getDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: "shop", label: "Shop" })
+      .onConflictDoNothing();
+    await getDb(ctx.db).insert(entityExternalId).values({
+      entityKind: "purchase",
+      entityId: existing.id,
+      source: "shop",
+      kind: "platform_order_id",
+      externalId: "Order #syn-platform-9",
+    });
+    expect(await w.wakes()).toBe(true);
+    // The same external-id settlement readmits once.
+    await w.wait(w.awaited.id);
+    expect(await w.wakes()).toBe(false);
   });
 
   // One read transaction still stops, and resumes, where separate ones did.

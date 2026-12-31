@@ -2293,7 +2293,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence, "vendorId" FROM (
         AND ${atAwaitedVendor(sql`p."vendorId"::text`)})
       OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
-  -- Late arrivals: an order, platform or order-status id recorded on a
+  -- Late arrivals: a platform or order-status id recorded on a
   -- Purchase whose own order id differs, a ShopOrder printing the order, or a
   -- Shipment joining the Purchase that holds it. Each evidence string
   -- re-admits a wait once.
@@ -2303,7 +2303,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence, "vendorId" FROM (
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
   WHERE ${waitingOn("kind")} = ${"order"}
     AND ${notDeleted("x")}
-    AND x.kind IN (${"order_id"}, ${"platform_order_id"}, ${"order_status_token"})
+    AND x.kind IN (${"platform_order_id"}, ${"order_status_token"})
     AND ${matchingOrderIdSql(sql`x."externalId"`, waitingOn("orderId"))}
     AND NOT ${matchingOrderIdSql(sql`coalesce(p."orderId", '')`, waitingOn("orderId"))}
     AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})

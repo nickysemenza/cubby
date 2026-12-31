@@ -12,7 +12,7 @@ export const matchingOrderIdSql = (
 ) => {
   const key = normalizedOrderIdSql(stored);
   const wanted = normalizedOrderIdSql(candidate);
-  return sql<boolean>`${stored} IS NOT NULL AND ${wanted} <> '' AND md5(${key}) = md5(${wanted}) AND ${key} = ${wanted}`;
+  return sql<boolean>`(${stored} IS NOT NULL AND ${wanted} <> '' AND md5(${key}) = md5(${wanted}) AND ${key} = ${wanted})`;
 };
 
 /** A mail speaks for its own Vendor's orders, or for any when it names none. */
