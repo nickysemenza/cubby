@@ -68,6 +68,9 @@ const REPAIR_ITEMS = `## Items
 
 - Send the \`itemize_purchase\` claim as printed, with \`answers\`, even when it does
   not add up. Never compute, guess or change a value to make a sum work.
+- Leave a per-measure or per-piece rate (such as \`$0.38/EA\` or \`$0.40/oz\`)
+  printed beside a non-weighed item's own price out of \`unitPrice\` when the
+  count is 1.
 - Leave out items printed as unavailable, removed or not charged, and a note of
   savings when the items already have their lower price.
 - ${WEIGHED_ITEM_RULE}
@@ -90,10 +93,12 @@ page. The \`repair_\` reads are actions of \`mcp__cubby__${PURCHASE_REPAIR_READ_
 - Without a known order page, itemize from a receipt in \`emails\` that shows the
   whole order. savedEvidence.receipts are complete. Read others with
   \`${PURCHASE_REPAIR_RECEIPT_ACTION}\`. An unlinked mail must print this purchase's order number or
-  the total that was paid. When a store splits one order's items across several
-  partial shipment or delivery emails, cite those emails together via
-  \`emailShortcodes\` (deduplicating shipped and delivered notices for the same
-  parcel, and counting repeated order-level tax, shipping or fees once).
+  the total that was paid. When one order's confirmation, partial shipment or
+  delivery emails together supply the items and the total (including when one
+  mail prints the items and another prints the order total), cite those emails
+  together via \`emailShortcodes\` (deduplicating shipped and delivered notices
+  for the same parcel, and counting repeated order-level tax, shipping or fees
+  once).
 - For a plan, claim an invoice or receipt that prints its amount, with each
   priced line as an item, also at $0.00.
 - ${CUT_NAME_RULE}

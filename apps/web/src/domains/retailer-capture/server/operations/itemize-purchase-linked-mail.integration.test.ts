@@ -1291,4 +1291,68 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
         .where(sql`${runOperation.result}->'order'->'answers' IS NOT NULL`),
     ).toEqual([{ kind: "browser.order_reading" }]);
   });
+
+  it("re-books the exact observation returned by intake after booking A, undoing, booking B, undoing, and re-requesting A", async () => {
+    const home = await household();
+    const target = await bankPurchase(home, { orderId: ORDER });
+    const text = [
+      `Order # ${ORDER}`,
+      "Order placed February 3, 2026",
+      "Pine mug $12.00",
+      "Oak tray $8.00",
+      "Cedar mug $12.00",
+      "Birch tray $8.00",
+      "Order total: $20.00",
+    ].join("\n");
+    const mail = await receive(home, target, { text });
+    const orderA: Claim = {
+      ...claim,
+      lines: [
+        { ...claim.lines[0]!, title: "Pine mug", quantity: 1, amount: 12 },
+        { ...claim.lines[1]!, title: "Oak tray", quantity: 1, amount: 8 },
+      ],
+    };
+    const orderB: Claim = {
+      ...claim,
+      lines: [
+        { ...claim.lines[0]!, title: "Cedar mug", quantity: 1, amount: 12 },
+        { ...claim.lines[1]!, title: "Birch tray", quantity: 1, amount: 8 },
+      ],
+    };
+
+    const runA1 = await repairRun(home, target, {
+      reading: claimAsExtraction(orderA),
+    });
+    const receiptA1 = applied(
+      await runA1.itemize({ ...mail.cite, order: orderA, requestKey: "a1" }),
+    );
+    expect(await lines(target.id)).toMatchObject([
+      { name: "Oak tray", cost: 800n },
+      { name: "Pine mug", cost: 1200n },
+    ]);
+    await undo(target.id, receiptA1.receiptRef);
+
+    const runB = await repairRun(home, target, {
+      reading: claimAsExtraction(orderB),
+    });
+    const receiptB = applied(
+      await runB.itemize({ ...mail.cite, order: orderB, requestKey: "b1" }),
+    );
+    expect(await lines(target.id)).toMatchObject([
+      { name: "Birch tray", cost: 800n },
+      { name: "Cedar mug", cost: 1200n },
+    ]);
+    await undo(target.id, receiptB.receiptRef);
+
+    const runA2 = await repairRun(home, target, {
+      reading: claimAsExtraction(orderA),
+    });
+    applied(
+      await runA2.itemize({ ...mail.cite, order: orderA, requestKey: "a2" }),
+    );
+    expect(await lines(target.id)).toMatchObject([
+      { name: "Oak tray", cost: 800n },
+      { name: "Pine mug", cost: 1200n },
+    ]);
+  });
 });

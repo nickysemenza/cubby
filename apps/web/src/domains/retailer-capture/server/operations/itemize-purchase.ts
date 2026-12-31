@@ -155,7 +155,7 @@ import {
   soleCharge,
 } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
-import { readCapturedObservation } from "../repo/settle-receipt";
+import { readCapturedObservationById } from "../repo/settle-receipt";
 import { orderWithSiblingMerchant } from "../repo/store-resolver";
 import {
   enrichSavedOrder,
@@ -397,19 +397,7 @@ async function recordCapture(
     },
   );
   const [item] = items;
-  return item
-    ? readCapturedObservation(
-        tx,
-        {
-          ledgerPartyId,
-          vendorId: binding.vendorId,
-          externalKey: item.externalKey,
-          checksum: item.checksum,
-          orderId: order.orderId,
-        },
-        mail ? "mail_message" : undefined,
-      )
-    : null;
+  return item ? readCapturedObservationById(tx, item.observationId) : null;
 }
 
 /** The kernel's own answer, accepted only when it itemized the target. */
