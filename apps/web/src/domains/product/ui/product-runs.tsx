@@ -1,18 +1,20 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useMemo } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { entityListFor } from "~/entity/entity-list";
+import { ScopedRecordTable } from "~/entity/entity-detail/scoped-record-table";
+import { entityListSearch } from "~/entity/entity-list-href";
+import { useEntityMetadata } from "~/entity/metadata";
 import { formatPlainDate } from "~/lib/date-format";
-import { purchaseLabel } from "~/lib/purchase-label";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
-import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
+
+const BY_DATE = { field: "date", direction: "desc" } as const;
+const PRODUCTS_COLUMN = ["products"];
 
 function JourneyStep({
   label,
@@ -80,25 +82,28 @@ export const ProductOwnershipSummary: DetailSlotComponent<"product"> = ({
 export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
   record: product,
 }) => {
+  const queryClient = useQueryClient();
+  useEntityMetadata("purchase");
   const effectiveProductOnHandUnits = fieldValueOf(product.fields.onHandUnits);
   const hasInventory =
     effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0;
 
-  const purchases = useQuery(
-    entityListFor("purchase").queryOptions({
-      filters: { productId: product.id },
-      pagination: { pageIndex: 0, pageSize: 12 },
-    }),
-  );
   const { service, evidence, ownPhotos } = projectProductOwnership(product);
-  const linkedPurchases = purchases.data?.items ?? [];
+  const purchasesSearch = useMemo(
+    () =>
+      entityListSearch(queryClient, "purchase", {
+        filters: [{ id: "productId", value: [product.id] }],
+      }),
+    [product.id, queryClient],
+  );
+
   return (
     <Stack gap="sm">
       <p className="text-sm">
         {service
           ? "Actual Expenses record charge history; bill amounts may vary."
           : evidence.state === "exited"
-            ? `Recorded ownership ended${evidence.exitedAt ? ` on ${evidence.exitedAt}` : ""}.`
+            ? `Recorded ownership ended${evidence.exitedAt ? ` on ${formatPlainDate(evidence.exitedAt)}` : ""}.`
             : evidence.state === "owned"
               ? "Recorded movements establish ownership."
               : "Ownership is uncertain: recorded movements do not establish the current quantity."}
@@ -123,56 +128,19 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
           />
         </RecordList>
       ) : null}
-      {purchases.isPending ? (
-        <LoadingLine label="Loading purchase evidence…" />
-      ) : null}
-      {purchases.isError ? (
-        <InlineLoadFailure
-          title="purchase evidence"
-          error={purchases.error}
-          onRetry={() => {
-            void purchases.refetch();
-          }}
-        />
-      ) : null}
-      {linkedPurchases.length ? (
-        <RecordList aria-label="Purchase evidence">
-          {linkedPurchases.map((purchase) => {
-            const effectivePurchaseFinancialReconciliation = fieldValueOf(
-              purchase.fields.financialReconciliation,
-            );
-
-            const matched =
-              effectivePurchaseFinancialReconciliation?.status === "match";
-            const matchLabel = matched
-              ? "Statement matched"
-              : "Statement evidence not matched";
-            return (
-              <RecordRow
-                key={purchase.id}
-                leading={
-                  <RecordDot
-                    state={matched ? "done" : "warning"}
-                    label={matchLabel}
-                  />
-                }
-                primary={
-                  <EntityRefLink
-                    entity="purchase"
-                    id={purchase.id}
-                    name={purchaseLabel(purchase)}
-                  />
-                }
-                secondary={matchLabel}
-              />
-            );
-          })}
-        </RecordList>
-      ) : null}
+      <ScopedRecordTable
+        source="product"
+        recordId={product.id}
+        target="purchase"
+        filterKey="productId"
+        title="Purchase evidence"
+        sort={BY_DATE}
+        omit={PRODUCTS_COLUMN}
+      />
       {service || evidence.state !== "exited" ? (
         <Link
           to="/purchases"
-          search={{ filters: "none" }}
+          search={purchasesSearch}
           className="w-fit text-sm font-medium text-primary hover:underline"
         >
           Review purchase evidence

@@ -82,7 +82,10 @@ import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
 import { type SectionLoadReport, useReportSectionLoad } from "./detail-slots";
 import { HeldRows } from "./page/held-rows";
-import { usePageSectionReporter } from "./page/page-loads-context";
+import {
+  PageSectionReporterProvider,
+  usePageSectionReporter,
+} from "./page/page-loads-context";
 import {
   isUncategorizedLine,
   purchaseLineDetail,
@@ -124,9 +127,9 @@ const isListEntity = (value: string): value is ListEntity =>
  * list adds beside the declared ones. The title names the row, so it always
  * shows.
  */
-function relationColumnVisibility(
+export function relationColumnVisibility(
   queryClient: QueryClient,
-  plan: RelationSectionPlan,
+  plan: Pick<RelationSectionPlan, "target" | "columns" | "backReferenceColumn">,
   declaredOnly: boolean,
 ): Record<string, boolean> {
   const { fields, relatedViews } = entityMetadata(queryClient, plan.target);
@@ -321,7 +324,9 @@ function RelationLoadingSkeleton<TItem extends RowData>({
 }
 
 /** One descriptor key → the record's shortcode; the target's schema parses it. */
-type RelationFilters = Partial<Record<string, string | boolean>>;
+type RelationFilters = Partial<
+  Record<string, string | boolean | readonly string[]>
+>;
 
 const EMBEDDED_TABLE_STATE = {
   urlSync: false,
@@ -375,6 +380,12 @@ function ConnectionEvidenceCell({ id }: { id: string }) {
 type EntityRelationTableProps = {
   plan: RelationSectionPlan;
   recordId: string;
+  /** What `plan.filterKey` filters by, when it is not the record itself. */
+  filterValue?: string | readonly string[];
+  /** A table inside a custom section, which reports its own load and count. */
+  standalone?: boolean;
+  /** One control per row, such as undoing the link the table shows. */
+  rowAction?: (row: BaseListRow) => ReactNode;
   title: string;
   /** One line for an empty table. */
   emptyLabel?: string;
@@ -470,6 +481,17 @@ function RelationStaticSkeleton({ rows }: { rows: number }) {
  * controls and row inspection. Stacked sections keep the table and row menus.
  */
 export function EntityRelationTable(props: EntityRelationTableProps) {
+  const table = <ReportedRelationTable {...props} />;
+  return props.standalone ? (
+    <PageSectionReporterProvider value={null}>
+      {table}
+    </PageSectionReporterProvider>
+  ) : (
+    table
+  );
+}
+
+function ReportedRelationTable(props: EntityRelationTableProps) {
   // Above the live table: its row-action hooks read the scope while it renders.
   const scope = useMemo(
     () => ({ source: props.plan.source, recordId: props.recordId }),
@@ -526,6 +548,7 @@ export function EntityRelationTable(props: EntityRelationTableProps) {
 function useFirstPageOptions({
   plan,
   recordId,
+  filterValue = recordId,
   overviewLimit = null,
   declaredOnly = false,
   operations = productionOperations,
@@ -554,7 +577,7 @@ function useFirstPageOptions({
             getEntityFilters(queryClient, plan.target),
             () => undefined,
           ),
-          [plan.filterKey]: recordId,
+          [plan.filterKey]: filterValue,
           ...(plan.subtree === null ? {} : { [plan.subtree]: false }),
         },
         pagination: {
@@ -648,6 +671,9 @@ function useRelationSectionReport({
 function LiveEntityRelationTable({
   plan,
   recordId,
+  filterValue = recordId,
+  standalone = false,
+  rowAction,
   title,
   emptyLabel,
   overviewLimit = null,
@@ -712,10 +738,10 @@ function LiveEntityRelationTable({
   );
   const scope = useMemo<RelationFilters>(
     () => ({
-      [plan.filterKey]: recordId,
+      [plan.filterKey]: filterValue,
       ...(plan.subtree === null ? {} : { [plan.subtree]: subtree }),
     }),
-    [plan.filterKey, plan.subtree, recordId, subtree],
+    [filterValue, plan.filterKey, plan.subtree, subtree],
   );
   const hiddenFilterColumns = useMemo(
     () => [
@@ -796,6 +822,16 @@ function LiveEntityRelationTable({
               ),
             }),
           );
+        if (rowAction)
+          add(
+            helper.display({
+              id: "rowAction",
+              header: "",
+              size: 40,
+              enableSorting: false,
+              cell: ({ row }) => rowAction(row.original),
+            }),
+          );
         if (!plan.derived)
           add(
             helper.display({
@@ -821,6 +857,7 @@ function LiveEntityRelationTable({
       queryClient,
       PurchasedCell,
       isReceipt,
+      rowAction,
     ],
   );
   const tableStateOptions = useMemo(
@@ -1003,6 +1040,8 @@ function LiveEntityRelationTable({
             >
               <RelationWorkbench
                 purchaseReceipt={purchaseReceipt}
+                standalone={standalone}
+                rowAction={rowAction}
                 plan={plan}
                 list={list}
                 title={title}
@@ -1053,11 +1092,13 @@ function RelationPhoneRows({
   list,
   title,
   purchaseReceipt,
+  rowAction,
   held,
   onShowTable,
 }: {
   plan: EntityRelationTableProps["plan"];
   purchaseReceipt?: object;
+  rowAction: EntityRelationTableProps["rowAction"];
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
   held: ReactNode;
@@ -1139,7 +1180,7 @@ function RelationPhoneRows({
       ),
       below: purchaseReceipt
         ? purchaseLineDetail(original, purchaseReceipt)
-        : undefined,
+        : rowAction?.(original),
     };
   };
   const { groupConfig } = list.workbench;
@@ -1185,6 +1226,8 @@ function RelationPhoneRows({
 function RelationWorkbench({
   plan,
   purchaseReceipt,
+  standalone,
+  rowAction,
   list,
   title,
   inspectRows,
@@ -1195,6 +1238,8 @@ function RelationWorkbench({
 }: {
   plan: EntityRelationTableProps["plan"];
   purchaseReceipt?: object;
+  standalone: boolean;
+  rowAction: EntityRelationTableProps["rowAction"];
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
   inspectRows: boolean;
@@ -1211,7 +1256,7 @@ function RelationWorkbench({
     onRowHover,
     onRowHoverEnd,
   } = list.inspection;
-  const onPage = usePageSectionReporter() !== null;
+  const onPage = usePageSectionReporter() !== null || standalone;
   const mobile = useIsMobile();
   const [tableLimit, setTableLimit] = useState<number | null | undefined>(
     undefined,
@@ -1241,6 +1286,7 @@ function RelationWorkbench({
         list={list}
         title={title}
         purchaseReceipt={purchaseReceipt}
+        rowAction={rowAction}
         held={held}
         onShowTable={showTable}
       />

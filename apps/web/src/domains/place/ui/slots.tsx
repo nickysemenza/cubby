@@ -1,19 +1,15 @@
 import {
-  OUTING_KIND_LABELS,
   PLACE_KIND_LABELS,
-  type OutingKind,
   type PlaceKind,
 } from "@cubby/schemas/outing-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { ScopedRecordTable } from "~/entity/entity-detail/scoped-record-table";
 import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
-import { formatPlainDate } from "~/lib/date-format";
-import { RecordList, RecordRow } from "~/ui/domain/record-list";
-import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
@@ -21,26 +17,18 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+const BY_START = { field: "startDate", direction: "desc" } as const;
+const PLACE_COLUMN = ["placeId"];
+
 function placeKindLabel(value: string): string {
   return value in PLACE_KIND_LABELS
     ? PLACE_KIND_LABELS[value as PlaceKind]
     : value;
 }
 
-function outingKindLabel(value: string): string {
-  return value in OUTING_KIND_LABELS
-    ? OUTING_KIND_LABELS[value as OutingKind]
-    : value;
-}
-
-function formatOutingDates(startDate: string, endDate: string | null): string {
-  const start = formatPlainDate(startDate);
-  if (!endDate || endDate === startDate) return start;
-  return `${start} – ${formatPlainDate(endDate)}`;
-}
-
 export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
   record: place,
+  place: sectionPlace,
 }) => {
   const [includeDescendants, setIncludeDescendants] = useState(true);
   const [knownSubPlaces, setKnownSubPlaces] = useState<{
@@ -72,6 +60,15 @@ export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
   const hasSubPlaces =
     loadedHasSubPlaces ||
     (knownSubPlaces.placeId === place.id && knownSubPlaces.has);
+  const outingIds = useMemo(
+    () => (data?.outings ?? []).map((item) => item.id),
+    [data?.outings],
+  );
+  const showPlaceColumn =
+    (includeDescendants && hasSubPlaces) ||
+    (data?.outings ?? []).some(
+      (item) => item.placeName && item.placeName !== place.name,
+    );
 
   return (
     <Stack gap="sm">
@@ -125,44 +122,23 @@ export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
             void placeOutingsQuery.refetch();
           }}
         />
-      ) : !data || data.outings.length === 0 ? (
+      ) : outingIds.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No outings recorded at this place
           {includeDescendants && hasSubPlaces ? " or its sub-places" : ""} yet.
         </p>
       ) : (
-        <RecordList aria-label="Outings">
-          {data.outings.map((item) => (
-            <RecordRow
-              key={item.id}
-              primary={
-                <Row align="center" wrap gap="xs">
-                  <EntityRefLink
-                    entity="outing"
-                    id={item.id}
-                    name={item.name}
-                  />
-                  {item.placeName && item.placeName !== place.name && (
-                    <Badge variant="outline" size="xs">
-                      {item.placeName}
-                    </Badge>
-                  )}
-                </Row>
-              }
-              secondary={
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {formatOutingDates(item.startDate, item.endDate)}
-                </span>
-              }
-              trailing={
-                <Badge variant="secondary" size="xs">
-                  {outingKindLabel(item.kind)}
-                </Badge>
-              }
-              clip={false}
-            />
-          ))}
-        </RecordList>
+        <ScopedRecordTable
+          source="place"
+          recordId={place.id}
+          target="outing"
+          filterKey="ids"
+          filterValue={outingIds}
+          title="Outings"
+          sort={BY_START}
+          omit={showPlaceColumn ? undefined : PLACE_COLUMN}
+          rows={sectionPlace.rows}
+        />
       )}
     </Stack>
   );

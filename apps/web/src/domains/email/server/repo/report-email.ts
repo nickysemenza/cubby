@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  EMAIL_IMPORT_OUTCOME_LABEL as IMPORT_OUTCOME_LABEL,
+  emailImportOutcomeLabel,
   EMAIL_LINK_STATE_LABEL,
   mailImportGapLabel,
   type EmailImportOutcomeDetail,
@@ -653,6 +653,8 @@ function outcomeRow(
   accepted: boolean,
   /** The Run another row on the page already links. */
   linkedRunId: string | null = null,
+  /** Set when another household member owns the Email, so wording names them instead of "you". */
+  ownerName: string | null = null,
 ) {
   if (!detail) return null;
   const state: PipelineState =
@@ -672,13 +674,18 @@ function outcomeRow(
       : {}),
     lines: [
       [
-        IMPORT_OUTCOME_LABEL[detail.outcome],
+        emailImportOutcomeLabel(detail.outcome, ownerName),
         detail.category
-          ? (mailImportGapLabel(detail.category) ??
+          ? (mailImportGapLabel(detail.category, ownerName) ??
             sentenceCase(detail.category))
           : null,
         detail.executor
-          ? `settled by ${EXECUTOR_LABEL[detail.executor] ?? sentenceCase(detail.executor)}`
+          ? `settled by ${
+              detail.executor === "human" && ownerName
+                ? ownerName
+                : (EXECUTOR_LABEL[detail.executor] ??
+                  sentenceCase(detail.executor))
+            }`
           : null,
       ]
         .filter(Boolean)
@@ -1089,7 +1096,7 @@ export async function emailReviewReport(
       email,
       selected.ownerName,
       links,
-      outcomeRow(outcome, selected.hasAcceptedSource),
+      outcomeRow(outcome, selected.hasAcceptedSource, null, selected.ownerName),
     );
   const shortcode = parseShortcodeFor("email", email.shortcode);
   const costs = await loadImportCosts(client, email);

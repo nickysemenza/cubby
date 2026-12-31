@@ -218,6 +218,17 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "deviceId",
+        // First, so a phone reaches the switch without scrolling.
+        "remotePaused",
+        "bundle",
+        "appVersion",
+        "lastSeenAt",
+        "automaticWork",
+        "updateRequired",
+        "inactive",
+      ],
       rail: [{ field: "lastSeenAt" }],
     },
     titleField: "displayName",

@@ -1,6 +1,7 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { type RunOut } from "@cubby/schemas/entities/run";
 import { entityRefKey } from "@cubby/schemas/entity";
+import { purchaseRawOut as rawPurchaseOut } from "@cubby/schemas/entity-contracts/purchase";
 import type {
   EntityReportOut,
   ReportBlock,
@@ -15,6 +16,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 
+import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { loadRunReportedWork } from "~/domains/run/server/repo/import-review-gaps";
 import {
   aiUsageBlocks,
@@ -67,6 +69,7 @@ import {
   type ReportExecution,
 } from "~/server/generic/entity-report/repo/dependency";
 import { runId } from "~/server/generic/entity-report/repo/record-dependencies";
+import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-labels";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const PAGE_SIZE = 25;
@@ -369,14 +372,65 @@ export const RUN_REPORTS = {
   ),
   "run.import-progress-live": importProgressSlot(true),
   "run.import-progress-stopped": importProgressSlot(false),
-  "run.import-purchases": importSlot(async (execution) =>
-    importPurchasesBlocks({
-      affectedPurchases: await loadRunPurchases(
-        execution.request.db,
-        await execution.read(runId),
-      ),
-    }),
-  ),
+  "run.import-purchases": importSlot(async (execution) => {
+    const affected = await loadRunPurchases(
+      execution.request.db,
+      await execution.read(runId),
+    );
+    if (affected.length === 0)
+      return importPurchasesBlocks({ affectedPurchases: [] });
+    const shortcodes = affected.map((item) => item.shortcode);
+    const { data: purchases } = await purchaseScaffold.read(
+      execution.request.db,
+      {
+        filters: { ids: shortcodes },
+        pagination: { pageIndex: 0, pageSize: shortcodes.length },
+        sorts: [{ orderBy: "date", direction: "desc" }],
+      },
+    );
+    const purchaseSummarySchema = rawPurchaseOut.pick({
+      id: true,
+      displayName: true,
+      vendorName: true,
+      date: true,
+      purchaserId: true,
+      expenseTotal: true,
+      financialReconciliation: true,
+      financialReconciliationLabel: true,
+    });
+    const byShortcode = new Map<
+      string,
+      ReturnType<typeof purchaseSummarySchema.parse>
+    >(
+      purchases.map((row) => {
+        const parsed = purchaseSummarySchema.parse(row);
+        return [parsed.id, parsed] as const;
+      }),
+    );
+    const purchasers = await shortcodeLabels(
+      execution.request.db,
+      [...byShortcode.values()].flatMap(({ purchaserId }) => purchaserId ?? []),
+    );
+    return importPurchasesBlocks({
+      affectedPurchases: affected.map((item) => {
+        const detail = byShortcode.get(item.shortcode);
+        return {
+          ...item,
+          displayName: detail?.displayName ?? item.displayName,
+          vendorName: detail?.vendorName ?? null,
+          date: detail?.date ?? null,
+          purchaserName: detail?.purchaserId
+            ? (purchasers.get(detail.purchaserId) ?? null)
+            : null,
+          expenseTotal: detail?.expenseTotal ?? null,
+          financialReconciliationStatus:
+            detail?.financialReconciliation?.status ?? null,
+          financialReconciliationLabel:
+            detail?.financialReconciliationLabel ?? null,
+        };
+      }),
+    });
+  }),
   "run.open-work": runSlot(async (execution) => {
     const id = await execution.read(runId);
     const db = execution.request.db;

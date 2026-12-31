@@ -144,7 +144,7 @@ export function RecipeUsagesTable({
       <div
         aria-hidden="true"
         className={cn(
-          "hidden gap-4 pb-1 text-xs text-muted-foreground @xl:grid",
+          "hidden h-(--table-header-height) items-center gap-4 border-b border-border px-2 text-xs font-medium text-muted-foreground @xl:grid",
           hasLines ? WITH_LINES : WITHOUT_LINES,
         )}
       >
@@ -152,13 +152,13 @@ export function RecipeUsagesTable({
         <span>Saved amount</span>
         {hasLines ? <span>Original line</span> : null}
       </div>
-      <ul className="divide-y divide-border border-t border-border">
+      <ul className="divide-y divide-border/60 border-b border-border/60">
         {visible.map((row) => {
           const amount = formatAmounts(row.amounts);
           return (
             <li
               key={row.id}
-              className="space-y-2 py-2 [overflow-wrap:anywhere]"
+              className="space-y-2 px-2 py-2 [overflow-wrap:anywhere] transition-colors hover:bg-muted/40"
             >
               <div
                 className={cn(

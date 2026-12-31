@@ -31,7 +31,7 @@ import type {
   RunStepReportRow,
 } from "~/domains/run/server/repo/run-report-types";
 import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";
-import { formatInstant } from "~/lib/date-format";
+import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatAiCost, formatAiCostSubtotal } from "~/lib/number-format";
 import {
@@ -315,18 +315,73 @@ export function importProgressBlocks(
   return blocks;
 }
 
-export const importPurchasesBlocks = (
-  run: Pick<RunDetail, "affectedPurchases">,
-): ReportBlock[] => [
-  records(
-    run.affectedPurchases.map((purchase) =>
-      row(purchase.shortcode, {
-        title: purchase.displayName,
+type RunAffectedPurchase = RunDetail["affectedPurchases"][number] & {
+  vendorName?: string | null;
+  date?: string | null;
+  purchaserName?: string | null;
+  expenseTotal?: number | null;
+  financialReconciliationStatus?:
+    | "unknown"
+    | "pending"
+    | "partly_settled"
+    | "match"
+    | "mismatch"
+    | null;
+  financialReconciliationLabel?: string | null;
+};
+
+const settlementRowState = (
+  status: RunAffectedPurchase["financialReconciliationStatus"],
+): NonNullable<Row["state"]>["kind"] | null => {
+  switch (status) {
+    case "match":
+      return "done";
+    case "pending":
+    case "partly_settled":
+      return "running";
+    case "mismatch":
+      return "warning";
+    case "unknown":
+      return "not_reached";
+    default:
+      return null;
+  }
+};
+
+export const importPurchasesBlocks = (run: {
+  affectedPurchases: readonly RunAffectedPurchase[];
+}): ReportBlock[] => [
+  {
+    kind: "table",
+    columns: ["Purchase", "Vendor", "Date", "Purchaser", "Spend", "Settlement"],
+    rows: run.affectedPurchases.map((purchase) => {
+      const settlementState = settlementRowState(
+        purchase.financialReconciliationStatus,
+      );
+      const settlementText = purchase.financialReconciliationLabel ?? "";
+      return {
+        id: purchase.shortcode,
         ref: { entity: "purchase", id: purchase.shortcode },
-      }),
-    ),
-    { empty: "No purchases were changed by this run." },
-  ),
+        cells: [
+          purchase.displayName,
+          purchase.vendorName ?? "—",
+          purchase.date ? formatCalendarDay(purchase.date, "dateShort") : "—",
+          purchase.purchaserName ?? "—",
+          purchase.expenseTotal == null
+            ? "—"
+            : formatCurrency(purchase.expenseTotal),
+          settlementText || "—",
+        ],
+        presentation: {
+          "4": { kind: "figure" },
+          ...(settlementState && settlementText
+            ? { "5": { kind: "status", state: settlementState } }
+            : {}),
+        },
+      };
+    }),
+    empty: "No purchases were changed by this run.",
+  },
 ];
 
 function findingFix(finding: RunDetail["reportedWork"][number]) {

@@ -63,6 +63,7 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "facts",
           id: "products",
           title: "Products",
+          weight: "content",
           fields: ["linkedProducts"],
         },
         {

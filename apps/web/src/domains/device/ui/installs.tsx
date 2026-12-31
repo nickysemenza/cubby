@@ -1,4 +1,3 @@
-import type { DeviceInstallBundle } from "@cubby/schemas/device-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type DeviceInstallShortcode,
@@ -10,34 +9,58 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
+import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
+import { HeldRows } from "~/entity/entity-detail/page/held-rows";
+import { overviewRows } from "~/entity/entity-detail/plan/plan-detail-page";
 import { entityListFor } from "~/entity/entity-list";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { createImageColumn } from "~/entity/table/column-helpers";
+import {
+  ListWorkbench,
+  useBoundedListWorkbench,
+} from "~/entity/table/list-workbench";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { device } from "~/integrations/tanstack-query/generated/domains/device.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { formatInstant, formatRelative } from "~/lib/date-format";
 import {
-  RecordDot,
-  RecordList,
-  RecordRow,
-  type RecordDotState,
-} from "~/ui/domain/record-list";
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { RecordDot, type RecordDotState } from "~/ui/domain/record-list";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Switch } from "~/ui/primitives/switch";
 import { Stack } from "~/ui/surfaces/stack";
 
-const BUNDLE_LABEL: Record<DeviceInstallBundle, string> = {
-  release: "Release",
-  dev: "Dev",
-  cli: "CLI",
-  simulator: "Simulator",
-  e2e: "E2E",
-};
+type DeviceInstallRow = ListRowOf<"deviceInstall">;
+
+const helper = createCubbyColumnHelper<DeviceInstallRow>();
+
+function installStatus(install: DeviceInstallRow): {
+  state: RecordDotState;
+  label: string;
+} {
+  const updateRequired = fieldValueOf(install.fields.updateRequired);
+  const inactive = fieldValueOf(install.fields.inactive);
+  if (install.remotePaused) return { state: "skipped", label: "Paused" };
+  if (updateRequired) return { state: "warning", label: "Update required" };
+  if (inactive) return { state: "not_reached", label: "Inactive" };
+  return { state: "done", label: "Active" };
+}
+
+function pushStatusLabel(install: DeviceInstallRow): string | null {
+  if (!install.pushRegistered) return null;
+  return install.backgroundAlerts ? "Alerts on" : "Ready";
+}
 
 export function useDeviceInstalls(deviceId: DeviceShortcode) {
   const query = useInfiniteQuery(
@@ -70,14 +93,18 @@ export function useDeviceInstalls(deviceId: DeviceShortcode) {
   };
 }
 
-export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
+export const DeviceInstalls: DetailSlotComponent<"device"> = ({
+  record,
+  place,
+}) => {
   const queryClient = useQueryClient();
+  useEntityMetadata("deviceInstall");
   const deviceCode = parseShortcodeFor("device", record.id);
   const { installs, isLoading, error, retry } = useDeviceInstalls(deviceCode);
 
-  const invalidate = () => {
+  const invalidate = useCallback(() => {
     void invalidateOperationTags(queryClient, ripple.device);
-  };
+  }, [queryClient]);
 
   const setAllPaused = useMutation({
     ...device.setAllPaused.mutationOptions(),
@@ -91,16 +118,130 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
 
   const anyActive = installs.some((install) => !install.remotePaused);
   const anyPaused = installs.some((install) => install.remotePaused);
+  const pausePending = updateInstall.isPending || setAllPaused.isPending;
 
-  const handleToggleInstall = (
-    installId: DeviceInstallShortcode,
-    remotePaused: boolean,
-  ) => {
-    updateInstall.mutate({
-      id: installId,
-      data: { remotePaused },
-    });
-  };
+  const handleToggleInstall = useCallback(
+    (installId: DeviceInstallShortcode, remotePaused: boolean) => {
+      updateInstall.mutate({
+        id: installId,
+        data: { remotePaused },
+      });
+    },
+    [updateInstall],
+  );
+
+  const embeddedColumns = useMemo(
+    () =>
+      (
+        entityMetadata(queryClient, "deviceInstall").summary.list
+          .embeddedColumns ?? []
+      ).filter((column) => column !== "deviceId"),
+    [queryClient],
+  );
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<DeviceInstallRow>((add) => {
+        add(
+          createImageColumn(helper, {
+            imageRef: (install) => ({
+              entityKind: "deviceInstall",
+              entityId: install.id,
+            }),
+          }),
+        );
+        add(
+          helper.accessor(
+            (install) => fieldValueOf(install.fields.displayName) ?? install.id,
+            {
+              id: "displayName",
+              header: "Install",
+              cell: ({ row }) => {
+                const install = row.original;
+                const installCode = parseShortcodeFor(
+                  "deviceInstall",
+                  install.id,
+                );
+                const displayName =
+                  fieldValueOf(install.fields.displayName) ?? installCode;
+                return (
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <RecordDot {...installStatus(install)} />
+                    <EntityRefLink
+                      entity="deviceInstall"
+                      id={installCode}
+                      name={displayName}
+                    />
+                  </span>
+                );
+              },
+            },
+          ),
+        );
+        createEntityDisplayColumns<DeviceInstallRow>(
+          queryClient,
+          "deviceInstall",
+          helper,
+          createCubbyColumnCollection<DeviceInstallRow>((override) => {
+            override(
+              helper.accessor("remotePaused", {
+                id: "remotePaused",
+                header: "Paused",
+                enableSorting: true,
+                cell: ({ row }) => {
+                  const install = row.original;
+                  const installCode = parseShortcodeFor(
+                    "deviceInstall",
+                    install.id,
+                  );
+                  const displayName =
+                    fieldValueOf(install.fields.displayName) ?? installCode;
+                  return (
+                    <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                      <span>{install.remotePaused ? "Paused" : "Active"}</span>
+                      <Switch
+                        size="sm"
+                        checked={!install.remotePaused}
+                        disabled={pausePending}
+                        aria-label={`${install.remotePaused ? "Resume" : "Pause"} ${displayName}`}
+                        onCheckedChange={(active) =>
+                          handleToggleInstall(installCode, !active)
+                        }
+                      />
+                    </label>
+                  );
+                },
+              }),
+            );
+          }),
+          {
+            only: embeddedColumns,
+            skipSpecialized: true,
+          },
+        ).visit(add);
+        add(
+          helper.accessor((install) => pushStatusLabel(install), {
+            id: "push",
+            header: "Push",
+            cell: ({ getValue }) => getValue() ?? <NoneValue />,
+          }),
+        );
+      }),
+    [embeddedColumns, handleToggleInstall, pausePending, queryClient],
+  );
+
+  const drawn = overviewRows(place?.rows ?? null, installs.length);
+  const visibleInstalls = useMemo(
+    () => (drawn === null ? installs : installs.slice(0, drawn)),
+    [drawn, installs],
+  );
+
+  const workbench = useBoundedListWorkbench({
+    entity: "deviceInstall",
+    data: visibleInstalls,
+    columns,
+    getRowId: (row) => row.id,
+  });
 
   return (
     <Stack gap="sm">
@@ -150,94 +291,31 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
           </Alert>
         ) : null,
       )}
-      <RecordList
-        state={
-          isLoading
-            ? { status: "pending", rows: 2 }
-            : error
-              ? {
-                  status: "error",
-                  error,
-                  title: "Could not load installs",
-                  onRetry: retry,
+      {isLoading ? (
+        <LoadingLine label="Loading installs…" />
+      ) : error ? (
+        <InlineLoadFailure title="installs" error={error} onRetry={retry} />
+      ) : installs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No app installs are registered on this device yet.
+        </p>
+      ) : (
+        <ListWorkbench
+          model={workbench}
+          mode="embedded"
+          toolbarMode="none"
+          showColumnMenu={false}
+          ariaLabel="Installs"
+          heldRows={
+            drawn === null
+              ? undefined
+              : {
+                  note: <HeldRows drawn={drawn} total={installs.length} />,
+                  total: installs.length,
                 }
-              : { status: "success" }
-        }
-        empty="No app installs are registered on this device yet."
-      >
-        {installs.map((install) => {
-          const installCode = parseShortcodeFor("deviceInstall", install.id);
-          const displayName =
-            fieldValueOf(install.fields.displayName) ?? installCode;
-          const updateRequired = fieldValueOf(install.fields.updateRequired);
-          const inactive = fieldValueOf(install.fields.inactive);
-
-          const details: string[] = [];
-          if (install.bundle) details.push(BUNDLE_LABEL[install.bundle]);
-          if (install.appVersion) details.push(`v${install.appVersion}`);
-          if (install.lastSeenAt) {
-            details.push(`Seen ${formatRelative(install.lastSeenAt)}`);
-          } else {
-            details.push("Never seen");
           }
-          if (install.pushRegistered) {
-            details.push(
-              install.backgroundAlerts ? "Push alerts on" : "Push ready",
-            );
-          }
-          if (!install.automaticWork) details.push("Manual work only");
-          if (updateRequired) details.push("Update required");
-
-          const status: { state: RecordDotState; label: string } =
-            install.remotePaused
-              ? { state: "skipped", label: "Paused" }
-              : updateRequired
-                ? { state: "warning", label: "Update required" }
-                : inactive
-                  ? { state: "not_reached", label: "Inactive" }
-                  : { state: "done", label: "Active" };
-
-          return (
-            <RecordRow
-              key={install.id}
-              leading={<RecordDot {...status} />}
-              primary={
-                <EntityRefLink
-                  entity="deviceInstall"
-                  id={installCode}
-                  name={displayName}
-                />
-              }
-              secondary={
-                <span
-                  title={
-                    install.lastSeenAt
-                      ? formatInstant(install.lastSeenAt, "dateShortTime")
-                      : undefined
-                  }
-                >
-                  {details.join(" · ")}
-                </span>
-              }
-              trailing={
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>{install.remotePaused ? "Paused" : "Active"}</span>
-                  <Switch
-                    size="sm"
-                    checked={!install.remotePaused}
-                    disabled={updateInstall.isPending || setAllPaused.isPending}
-                    aria-label={`${install.remotePaused ? "Resume" : "Pause"} ${displayName}`}
-                    onCheckedChange={(active) =>
-                      handleToggleInstall(installCode, !active)
-                    }
-                  />
-                </label>
-              }
-              clip={false}
-            />
-          );
-        })}
-      </RecordList>
+        />
+      )}
     </Stack>
   );
 };
