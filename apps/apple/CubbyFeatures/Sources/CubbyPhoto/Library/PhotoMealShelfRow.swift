@@ -144,7 +144,8 @@ private struct PhotoMealShelfCard: View {
     }
 
     private var taken: [String] {
-        let date = [card.isNew ? nil : card.slotLabel, card.dateLabel(as: .monthDay)]
+        // An unnamed new meal already says its slot in the title.
+        let date = [card.isNew && card.venue == nil ? nil : card.slotLabel, card.dateLabel(as: .monthDay)]
             .compactMap(\.self).joined(separator: ", ")
         let time = card.photos.first?.creationDate.map { card.clockLabel($0) }
         return [date, time].compactMap(\.self)
