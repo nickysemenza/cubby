@@ -6,13 +6,15 @@ import {
   productCaptureResult,
 } from "@cubby/schemas/product-capture-research";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
-import { sql, type SQL } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
+
+import { atStore } from "./store-stops";
 
 /**
  * Bounded hold on unattended browser reads after a store redirects a terminal
@@ -21,16 +23,6 @@ import { run, vendor, vendorAccount } from "~/server/db/schema";
  * automatically the next day; any later successful read clears it immediately.
  */
 export const UNATTENDED_REDIRECT_BACKOFF_MS = 24 * 60 * 60_000;
-
-/** The store that `alias` represents covers this host. */
-const atStore = (host: SQL, alias: string) => {
-  const storeRef = sql.identifier(alias);
-  return sql`EXISTS (
-    SELECT 1 FROM unnest(${storeRef}."browserDomains" ||
-      substring(${storeRef}.website from '^(?:https?://)?(?:www[.])?([^/:?#]+)')) domain
-    WHERE lower(${host}) = lower(domain)
-      OR right(lower(${host}), length(domain) + 1) = '.' || lower(domain))`;
-};
 
 export type RedirectBackoffScope = {
   vendorAccountId: string;
@@ -83,6 +75,7 @@ export async function isAccountInRedirectBackoff(
         AND asked."vendorAccountId" = account.id
         AND ${notDeleted("asked")}
         AND asked."retiredAt" IS NULL
+        AND asked."updatedAt" > ${cutoff}
         AND asked.purpose = ${runPurpose.enum.product_enrichment}
         AND asked.trigger = ${runTrigger.enum.scheduled}
         AND asked.status = ${runStatus.enum.completed}
@@ -109,6 +102,7 @@ export async function isAccountInRedirectBackoff(
         ON asked."ledgerPartyId" = account."ledgerPartyId"
         AND ${notDeleted("asked")}
         AND asked."retiredAt" IS NULL
+        AND asked."updatedAt" > ${cutoff}
         AND asked.purpose = ${runPurpose.enum.purchase_repair}
         AND asked.trigger = ${runTrigger.enum.scheduled}
         AND asked.status IN (

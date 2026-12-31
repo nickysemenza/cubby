@@ -24,7 +24,7 @@ import { run, vendor, vendorAccount } from "~/server/db/schema";
 import type { CaptureMember } from "./grants";
 
 /** The store that `alias` represents covers this host. */
-const atStore = (host: SQL, alias: string) => {
+export const atStore = (host: SQL, alias: string) => {
   const storeRef = sql.identifier(alias);
   return sql`EXISTS (
   SELECT 1 FROM unnest(${storeRef}."browserDomains" ||
