@@ -103,6 +103,39 @@ public struct ReportPresentation: Hashable, Sendable {
                     if case .relativeDate = $0 { true } else { false }
                 }
             }
+
+            /// Whether the cell at `column` renders interactive record links.
+            public func hasRecordLinks(at column: Int) -> Bool {
+                if case .records(let records) = cellKinds[column] { !records.isEmpty } else { false }
+            }
+
+            /// Single spoken summary for a wide grid row (seller, date, price, and "not averaged"
+            /// when muted) so VoiceOver announces the row once on its leading cell while record
+            /// links and menus remain reachable.
+            public var accessibilitySummary: String {
+                var parts: [String] = []
+                var mentionsNotAveraged = false
+                for raw in cells {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let pieces =
+                        trimmed
+                        .components(separatedBy: "\n")
+                        .flatMap { $0.components(separatedBy: " · ") }
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    for piece in pieces {
+                        if piece.caseInsensitiveCompare("not averaged") == .orderedSame {
+                            mentionsNotAveraged = true
+                        }
+                        parts.append(piece)
+                    }
+                }
+                if muted, !mentionsNotAveraged {
+                    parts.append("not averaged")
+                }
+                return parts.joined(separator: ", ")
+            }
         }
         public struct RowDate: Hashable, Sendable {
             public let column: Int

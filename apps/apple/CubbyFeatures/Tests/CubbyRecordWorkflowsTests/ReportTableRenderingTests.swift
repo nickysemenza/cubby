@@ -200,8 +200,9 @@ struct ReportTableRenderingTests {
             ReportSavedPriceActions.actionPrefix(for: estimate, in: table.rows[1]) == "Estimate · $9.00: ")
     }
 
-    @Test func toggleEstimateWritesExplicitOppositeBooleanAndNotifiesPriceAndProduct() async throws {
+    @Test func toggleEstimateWritesExplicitOppositeBooleanAndNotifiesPriceDependents() async throws {
         let requests = Mutex<[[String: JSONValue]]>([])
+        _ = PriceActionStub.session(parking: false)
         PriceActionStub.handler.withLock { handler in
             handler = { request in
                 guard request.url?.path == "/api/operations/entity.mutate" else {
@@ -218,16 +219,18 @@ struct ReportTableRenderingTests {
         }
         let appModel = Self.makeAppModel()
         let actions = ReportSavedPriceActions()
+        let dependents = HeroActionRunner.priceDependentKeys
 
-        let priceBefore = appModel.entityRevision(of: [.price])
-        let productBefore = appModel.entityRevision(of: [.product])
+        let revisionsBefore = Dictionary(
+            uniqueKeysWithValues: dependents.map { ($0, appModel.entityRevision(of: [$0])) })
 
         let real = ReportPresentation.Table.SavedPrice(
             id: "PRC-2345", label: "Seen · $6.00", estimated: false)
         let flippedToEstimate = await actions.performToggleEstimate(real, appModel: appModel)
         #expect(flippedToEstimate)
-        #expect(appModel.entityRevision(of: [.price]) > priceBefore)
-        #expect(appModel.entityRevision(of: [.product]) > productBefore)
+        for key in dependents {
+            #expect(appModel.entityRevision(of: [key]) > (revisionsBefore[key] ?? 0), "\(key)")
+        }
 
         let first = try #require(requests.withLock { $0.first })
         #expect(first["action"] == "update")
@@ -235,21 +238,23 @@ struct ReportTableRenderingTests {
         #expect(first["id"] == "PRC-2345")
         #expect(first["data"] == ["estimated": true])
 
-        let priceAfterFirst = appModel.entityRevision(of: [.price])
-        let productAfterFirst = appModel.entityRevision(of: [.product])
+        let revisionsAfterFirst = Dictionary(
+            uniqueKeysWithValues: dependents.map { ($0, appModel.entityRevision(of: [$0])) })
         let estimate = ReportPresentation.Table.SavedPrice(
             id: "PRC-2345", label: "Estimate · $6.00", estimated: true)
         let flippedToReal = await actions.performToggleEstimate(estimate, appModel: appModel)
         #expect(flippedToReal)
-        #expect(appModel.entityRevision(of: [.price]) > priceAfterFirst)
-        #expect(appModel.entityRevision(of: [.product]) > productAfterFirst)
+        for key in dependents {
+            #expect(appModel.entityRevision(of: [key]) > (revisionsAfterFirst[key] ?? 0), "\(key)")
+        }
 
         let second = try #require(requests.withLock { $0.last })
         #expect(second["data"] == ["estimated": false])
     }
 
-    @Test func editAndDeleteActionsStageSheetAndConfirmationAndNotifyPriceAndProduct() async throws {
+    @Test func editAndDeleteActionsNotifyAllPriceDependentEntities() async throws {
         let requests = Mutex<[[String: JSONValue]]>([])
+        _ = PriceActionStub.session(parking: false)
         PriceActionStub.handler.withLock { handler in
             handler = { request in
                 guard request.url?.path == "/api/operations/entity.mutate" else {
@@ -268,13 +273,18 @@ struct ReportTableRenderingTests {
         let actions = ReportSavedPriceActions()
         let target = ReportPresentation.Table.SavedPrice(
             id: "PRC-2345", label: "Seen · $6.00", estimated: false)
+        let dependents = HeroActionRunner.priceDependentKeys
 
-        // Edit opens EntityEditorSheet for the exact Price shortcode; Price's relations include Product.
+        // Edit opens EntityEditorSheet for the exact Price shortcode and saving notifies every
+        // price-dependent entity (including meal, recipe, inventory, location, ingredient, wishlistItem).
         actions.edit(target)
         #expect(actions.editing == .init(id: "PRC-2345"))
-        let priceAffected = HeroActionRunner.affectedKeys(for: EntityCatalog[.price])
-        #expect(priceAffected.contains(.price))
-        #expect(priceAffected.contains(.product))
+        let beforeEditSave = Dictionary(
+            uniqueKeysWithValues: dependents.map { ($0, appModel.entityRevision(of: [$0])) })
+        EntityEditorSheet.recordSavedMutation(for: EntityCatalog[.price], in: appModel)
+        for key in dependents {
+            #expect(appModel.entityRevision(of: [key]) > (beforeEditSave[key] ?? 0), "\(key)")
+        }
 
         // Delete stages RecordActionPresenter confirmation before sending any request.
         actions.delete(target, appModel: appModel)
@@ -283,9 +293,9 @@ struct ReportTableRenderingTests {
         #expect(confirmation.row.title == "Seen · $6.00")
         #expect(requests.withLock { $0.isEmpty })
 
-        // Confirming delete executes the delete and notifies both Price and Product.
-        let priceBefore = appModel.entityRevision(of: [.price])
-        let productBefore = appModel.entityRevision(of: [.product])
+        // Confirming delete executes the delete and notifies every price-dependent entity.
+        let beforeDelete = Dictionary(
+            uniqueKeysWithValues: dependents.map { ($0, appModel.entityRevision(of: [$0])) })
         await withCheckedContinuation { continuation in
             actions.presenter.run(
                 confirmation.plan, row: confirmation.row, appModel: appModel, confirmed: true
@@ -293,9 +303,90 @@ struct ReportTableRenderingTests {
                 continuation.resume()
             }
         }
-        #expect(appModel.entityRevision(of: [.price]) > priceBefore)
-        #expect(appModel.entityRevision(of: [.product]) > productBefore)
+        for key in dependents {
+            #expect(appModel.entityRevision(of: [key]) > (beforeDelete[key] ?? 0), "\(key)")
+        }
         let sent = try #require(requests.withLock { $0.first })
         #expect(sent == ["action": "delete", "entity": "price", "ids": ["PRC-2345"]])
+    }
+
+    @Test func deleteAndEditDoNothingWhileToggleIsRunningAndAccessibilityActionsOmitThem() async throws {
+        let gate = Gate()
+        let requests = Mutex<[[String: JSONValue]]>([])
+        _ = PriceActionStub.session(parking: true)
+        defer { _ = PriceActionStub.session(parking: false) }
+        PriceActionStub.handler.withLock { handler in
+            handler = { request in
+                guard request.url?.path == "/api/operations/entity.mutate" else {
+                    return (200, Data("{}".utf8))
+                }
+                requests.withLock { $0.append(StubNetworking.operationFields(of: request)) }
+                gate.holdBlocking()
+                return (
+                    200,
+                    Data(
+                        #"{"action":"update","entity":"price","item":{"id":"PRC-2345"},"sideEffects":{}}"#
+                            .utf8)
+                )
+            }
+        }
+        let appModel = Self.makeAppModel()
+        let actions = ReportSavedPriceActions()
+        let target = ReportPresentation.Table.SavedPrice(
+            id: "PRC-2345", label: "Seen · $6.00", estimated: false)
+
+        let rowPayload: JSONValue = [
+            "blocks": [
+                [
+                    "kind": "table",
+                    "columns": ["Seller"],
+                    "rows": [
+                        [
+                            "id": "PRC-2345",
+                            "cells": ["Spice Market"],
+                            "savedPrices": [
+                                ["id": "PRC-2345", "label": "Seen · $6.00", "estimated": false]
+                            ],
+                        ]
+                    ],
+                ]
+            ]
+        ]
+        guard
+            case .table(let table) = ReportPresentation(try rowPayload.decoded() as EntityReportOut).blocks
+                .first,
+            let row = table.rows.first
+        else {
+            Issue.record("Expected table row")
+            return
+        }
+
+        // Idle accessibility actions expose Edit, Toggle, Copy Code and Delete.
+        #expect(
+            ReportSavedPriceActions.accessibilityActions(for: row, isBusy: false).map(\.title) == [
+                "Edit", "Mark as estimate", "Copy Code", "Delete",
+            ])
+
+        // Start a toggle and wait until its request is parked in flight.
+        let toggleTask = Task { await actions.performToggleEstimate(target, appModel: appModel) }
+        await gate.arrivals(1)
+        #expect(actions.isBusy)
+
+        // While busy, delete, edit and another toggle do nothing, and VoiceOver omits mutating actions.
+        actions.delete(target, appModel: appModel)
+        actions.edit(target)
+        actions.toggleEstimate(target, appModel: appModel)
+        #expect(actions.presenter.confirmation == nil)
+        #expect(actions.editing == nil)
+        #expect(requests.withLock { $0.count } == 1)
+        #expect(
+            ReportSavedPriceActions.accessibilityActions(for: row, isBusy: actions.isBusy).map(\.title)
+                == ["Copy Code"])
+
+        // Releasing the toggle completes cleanly and clears busy state.
+        gate.release(1)
+        let succeeded = await toggleTask.value
+        #expect(succeeded)
+        #expect(!actions.isBusy)
     }
 }

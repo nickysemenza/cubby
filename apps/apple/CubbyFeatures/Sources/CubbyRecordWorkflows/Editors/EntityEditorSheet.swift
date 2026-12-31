@@ -568,12 +568,16 @@ package struct EntityEditorSheet: View {
             }
         }
         guard !Task.isCancelled, await model.save(), let id = model.savedID else { return }
-        var keys: Set<EntityKey> = [key]
-        for relation in descriptor.relations { keys.insert(relation.target) }
-        appModel.recordEntityMutation(keys: keys)
+        Self.recordSavedMutation(for: descriptor, in: appModel)
         onSaved(id)
         guard !Task.isCancelled else { return }
         allowsDismissal = true
+    }
+
+    /// Notifies local caches for the saved entity and its dependents (including `.price`'s wider
+    /// cost-and-stock dependents).
+    package static func recordSavedMutation(for descriptor: EntityDescriptor, in appModel: AppModel) {
+        appModel.recordEntityMutation(keys: HeroActionRunner.affectedKeys(for: descriptor))
     }
 
     /// Uploads each picked photo once (an id a failed save already earned is reused) and hands

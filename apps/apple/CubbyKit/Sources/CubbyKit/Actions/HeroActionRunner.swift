@@ -230,12 +230,21 @@ public struct HeroActionRunner: Sendable {
         }
     }
 
-    /// The record's own entity plus every related entity declared in the manifest, so an open
-    /// parent screen (such as a Product watching `.product` when one of its Prices changes)
-    /// refreshes alongside the mutated record. Matches `EntityEditorSheet.save()`.
+    /// Every entity whose read surfaces depend on Price writes (cost rollups, valuation, and
+    /// unbought-product fallbacks). Mirrors `ripple.price` in
+    /// `apps/web/src/integrations/tanstack-query/cache-tags.ts`.
+    public static let priceDependentKeys: Set<EntityKey> = [
+        .price, .product, .vendor, .ingredient, .wishlistItem,
+        .inventory, .location, .recipe, .meal,
+    ]
+
+    /// The record's own entity plus every related entity declared in the manifest (and the wider
+    /// price-dependent set for `.price`), so open screens watching dependent entities refresh
+    /// alongside the mutated record.
     public static func affectedKeys(for descriptor: EntityDescriptor) -> Set<EntityKey> {
         var keys: Set<EntityKey> = [descriptor.key]
         for relation in descriptor.relations { keys.insert(relation.target) }
+        if descriptor.key == .price { keys.formUnion(priceDependentKeys) }
         return keys
     }
 
@@ -297,21 +306,16 @@ public struct HeroActionRunner: Sendable {
                 throw HeroActionError.missing(field)
             }
             try await client.update(descriptor, id: row.id, patch: EntityPatch(values: [field: value]))
-            return .completed("\(descriptor.singular) updated", changed: Self.affectedKeys(for: descriptor))
+            return .completed("\(descriptor.singular) updated", changed: [entity])
         case .editField(let field):
             guard let value = values[field], value != .null else { throw HeroActionError.missing(field) }
             try await client.update(descriptor, id: row.id, patch: EntityPatch(values: [field: value]))
-            return .completed("\(descriptor.singular) updated", changed: Self.affectedKeys(for: descriptor))
+            return .completed("\(descriptor.singular) updated", changed: [entity])
         case .toggleField(let field, let stateField):
-            let isSet: Bool =
-                switch row.raw[stateField] {
-                case .bool(let flag)?: flag
-                case nil, .null?: false
-                default: true
-                }
+            let isSet = row.raw[stateField].map { $0 != .null } ?? false
             try await client.update(
                 descriptor, id: row.id, patch: EntityPatch(values: [field: .bool(!isSet)]))
-            return .completed("\(descriptor.singular) updated", changed: Self.affectedKeys(for: descriptor))
+            return .completed("\(descriptor.singular) updated", changed: [entity])
         case .flow, .handoff:
             // The screen presents these itself; there is nothing for the runner to send.
             throw HeroActionError.unsupported(plan.label)

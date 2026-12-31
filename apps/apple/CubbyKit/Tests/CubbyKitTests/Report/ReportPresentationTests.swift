@@ -545,4 +545,93 @@ struct ReportPresentationTests {
                 .relativeDate(day: "2026-04-10"), .text("Seen"), .text("for 1 each"),
             ])
     }
+
+    @Test func wideRowAccessibilitySummaryIncludesSellerDatePriceAndNotAveraged() throws {
+        let value: JSONValue = [
+            "blocks": [
+                [
+                    "kind": "table",
+                    "columns": ["Seller", "Date", "Type", "Price", "For", "Unit price"],
+                    "holdsRows": true,
+                    "rows": [
+                        [
+                            "id": "PRC-1111",
+                            "cells": [
+                                "No seller", "Jun 1, 2026", "Estimate", "$9.00", "1 each · 2 oz",
+                                "$4.50/oz · not averaged",
+                            ],
+                            "presentation": [
+                                "0": ["kind": "records", "records": []],
+                                "2": [
+                                    "kind": "records",
+                                    "records": [
+                                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-1111"]]
+                                    ],
+                                ],
+                                "3": ["kind": "figure"],
+                                "5": ["kind": "figure"],
+                            ],
+                            "date": ["column": 1, "day": "2026-06-01"],
+                            "muted": true,
+                        ],
+                        [
+                            "id": "EXP-2222",
+                            "cells": ["Spice Market", "Apr 10, 2026", "Paid", "$6.00", "⅛ lb", "$3/oz"],
+                            "presentation": [
+                                "0": [
+                                    "kind": "records",
+                                    "records": [
+                                        [
+                                            "label": "Spice Market",
+                                            "ref": ["entity": "vendor", "id": "VEN-2222"],
+                                        ]
+                                    ],
+                                ],
+                                "2": [
+                                    "kind": "records",
+                                    "records": [
+                                        ["label": "Paid", "ref": ["entity": "expense", "id": "EXP-2222"]]
+                                    ],
+                                ],
+                                "3": ["kind": "figure"],
+                                "5": ["kind": "figure"],
+                            ],
+                            "date": ["column": 1, "day": "2026-04-10"],
+                        ],
+                        [
+                            "id": "PRC-3333",
+                            "cells": ["Corner Shop", "Feb 2, 2026", "Seen", "$3.00", "1 bunch", "$3/bunch"],
+                            "muted": true,
+                        ],
+                    ],
+                ]
+            ]
+        ]
+        guard
+            case .table(let table) = ReportPresentation(try value.decoded() as EntityReportOut).blocks.first
+        else {
+            Issue.record("Expected table")
+            return
+        }
+
+        // Muted estimate row with "· not averaged" includes seller, date, price and "not averaged" once.
+        #expect(
+            table.rows[0].accessibilitySummary
+                == "No seller, Jun 1, 2026, Estimate, $9.00, 1 each, 2 oz, $4.50/oz, not averaged")
+        #expect(!table.rows[0].hasRecordLinks(at: 0))
+        #expect(!table.rows[0].hasRecordLinks(at: 1))
+        #expect(table.rows[0].hasRecordLinks(at: 2))
+        #expect(!table.rows[0].hasRecordLinks(at: 3))
+
+        // Averaged row reads seller, date, type, price, for, unit price without "not averaged".
+        #expect(table.rows[1].accessibilitySummary == "Spice Market, Apr 10, 2026, Paid, $6.00, ⅛ lb, $3/oz")
+        #expect(table.rows[1].hasRecordLinks(at: 0))
+        #expect(table.rows[1].hasRecordLinks(at: 2))
+        #expect(!table.rows[1].hasRecordLinks(at: 5))
+
+        // Muted row whose cells omit "not averaged" still appends "not averaged" to its spoken summary.
+        #expect(
+            table.rows[2].accessibilitySummary
+                == "Corner Shop, Feb 2, 2026, Seen, $3.00, 1 bunch, $3/bunch, not averaged")
+    }
 }
