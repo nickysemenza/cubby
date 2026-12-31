@@ -1,5 +1,6 @@
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
+  parseEntityId,
   parseShortcodeFor,
   type EmailId,
   type PurchaseId,
@@ -466,7 +467,9 @@ async function preflightUnlinkedShipments(
 ): Promise<ShipmentId[]> {
   if (!shipmentIds.length) return [];
   const resolved = await resolveShipmentsPurchasesFromSources(db, shipmentIds);
-  return shipmentIds.filter((id) => resolved.has(id));
+  return shipmentIds.filter((id) =>
+    resolved.has(parseEntityId("shipment", id.toLowerCase())),
+  );
 }
 
 /** Joins each unlinked, unreviewed live Shipment through the one authoritative linker. */

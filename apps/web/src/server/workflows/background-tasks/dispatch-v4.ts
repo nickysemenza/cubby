@@ -483,20 +483,28 @@ export async function runDerivedDrainObligations(
   // A substitute ingredient sits outside its recipe's inputs, so its change
   // reaches planned decision totals only through this match; recipe totals
   // and decision totals drain in catch-up. Skip opening empty transactions for
-  // tables that cannot affect MealRecipe.decisionTotals.
-  const mealStaleWrites =
-    !writes.length || hooks.markMealStale
-      ? writes
-      : await (async () => {
-          const { mealRecipeDecisionTotalsAffectsWrite } =
-            await import("~/domains/meal/server/repo/decision-totals");
-          return writes.filter((write) =>
-            mealRecipeDecisionTotalsAffectsWrite(
-              write,
-              broadTables.includes(write.table),
-            ),
-          );
-        })();
+  // tables that cannot affect MealRecipe.decisionTotals, while keeping module
+  // loading and filtering isolated inside the error accumulator so independent
+  // obligations still run if loading fails.
+  let mealStaleWrites: readonly DerivedWrite[] = [];
+  if (writes.length) {
+    if (hooks.markMealStale) {
+      mealStaleWrites = writes;
+    } else {
+      try {
+        const { mealRecipeDecisionTotalsAffectsWrite } =
+          await import("~/domains/meal/server/repo/decision-totals");
+        mealStaleWrites = writes.filter((write) =>
+          mealRecipeDecisionTotalsAffectsWrite(
+            write,
+            broadTables.includes(write.table),
+          ),
+        );
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  }
   for (const write of mealStaleWrites) {
     try {
       staleMealRecipes += await publishSnapshotPage(db, (tx) =>

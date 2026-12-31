@@ -1098,13 +1098,17 @@ type CarrierOnlyCandidateInput = {
   mirrorOwner: LedgerPartyId | null;
 };
 
+const canonicalShipmentId = (id: ShipmentId): ShipmentId =>
+  parseEntityId("shipment", id.toLowerCase());
+
 /**
  * Sound superset prefilter for a batch of carrier-only Shipments. Returns every
- * `shipmentId` that has at least one candidate Email (`EmailTrackingRef` or
+ * `shipmentId` that has at least one bounded-window candidate Email with a
+ * direct live Purchase association (`EmailTrackingRef` or indexed
  * `structuredSignals->'resolvedTracking'`), checkout override, short tracking
- * key, or `vendor_export` shipping-label observation, so the 99% of unlinked
- * carrier-only parcels with zero candidates resolve to `null` in one query
- * without duplicating {@link resolveCarrierOnlyPurchase}'s full matching SQL.
+ * key, or active `vendor_export` shipping-label Purchase in window, so unlinked
+ * carrier-only parcels (including pages with unlinked merchant Emails) resolve
+ * to `null` in one query without duplicating {@link resolveCarrierOnlyPurchase}.
  */
 async function filterCarrierOnlyCandidates(
   db: RepositoryQueryInput,
@@ -1119,15 +1123,16 @@ async function filterCarrierOnlyCandidates(
   }> = [];
 
   for (const item of items) {
+    const shipmentId = canonicalShipmentId(item.shipmentId);
     const number = shipmentTrackingIdentityNumber(item.trackingNumber);
     if (number.length < 8 || !/\d/u.test(number)) continue;
     const refKey = shipmentTrackingComparisonKey(number);
     if (item.checkoutId || refKey.length < 8) {
-      candidates.add(item.shipmentId);
+      candidates.add(shipmentId);
       continue;
     }
     toPrefilter.push({
-      shipmentId: item.shipmentId,
+      shipmentId,
       number,
       refKey,
       mirrorOwner:
@@ -1165,42 +1170,85 @@ async function filterCarrierOnlyCandidates(
           ${req.col("mirrorOwner")} AS "mirrorOwner"
         FROM ${req.from}
       ),
+      req_windows AS MATERIALIZED (
+        SELECT
+          r."shipmentId",
+          r.number,
+          r."mirrorOwner",
+          w.first_day,
+          w.last_day,
+          ((w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
+          ((w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
+        FROM req r
+        CROSS JOIN LATERAL ${shipmentIdentityWindowSql(sql`r."shipmentId"`)} w
+      ),
+      window_bounds AS MATERIALIZED (
+        SELECT
+          min(received_from) AS min_from,
+          max(received_to) AS max_to
+        FROM req_windows
+      ),
       ref_emails AS MATERIALIZED (
         ${refBranch}
       ),
       email_hits AS (
         SELECT DISTINCT r."shipmentId"
         FROM ref_emails c
-        JOIN "Email" e ON e.id = c.id
-        JOIN req r
-          ON e."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', r.number))
-        WHERE ${notDeleted("e")}
-          AND e."mailKeysChecksum" = e.checksum
-          AND e."structuredSignals"->>'carrierFeed' IS NULL
-          AND NOT ${isNotificationSenderSql(sql`e`)}
+        JOIN "Email" ON "Email".id = c.id
+        JOIN req_windows r
+          ON "Email"."receivedAt" >= r.received_from
+          AND "Email"."receivedAt" < r.received_to
+          AND "Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', r.number))
+        WHERE ${notDeleted("Email")}
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND EXISTS (
+            SELECT 1
+            FROM LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+            JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+          )
       ),
       resolved_tracking_hits AS (
         SELECT DISTINCT r."shipmentId"
-        FROM "Email" e
-        JOIN req r
-          ON e."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', r.number))
-        WHERE ${notDeleted("e")}
-          AND e."mailKeysChecksum" = e.checksum
-          AND e."structuredSignals" IS NOT NULL
-          AND e."structuredSignals" ? 'resolvedTracking'
-          AND e."structuredSignals"->>'carrierFeed' IS NULL
-          AND NOT ${isNotificationSenderSql(sql`e`)}
+        FROM "Email"
+        JOIN req_windows r
+          ON "Email"."receivedAt" >= r.received_from
+          AND "Email"."receivedAt" < r.received_to
+          AND "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', r.number))
+        WHERE ${notDeleted("Email")}
+          AND "Email"."receivedAt" >= (SELECT min_from FROM window_bounds)
+          AND "Email"."receivedAt" < (SELECT max_to FROM window_bounds)
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals" IS NOT NULL
+          AND "Email"."structuredSignals" ? 'resolvedTracking'
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND EXISTS (
+            SELECT 1
+            FROM LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+            JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+          )
       )
       ${
         hasMirrorLookups
           ? sql`,
       mirror_hits AS (
         SELECT DISTINCT r."shipmentId"
-        FROM req r
+        FROM req_windows r
         JOIN "SourceOrderObservation" obs
           ON obs."sourceKind" = ${importSourceKind.enum.vendor_export}
           AND obs."ledgerPartyId" = r."mirrorOwner"
           AND obs.extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
+        JOIN "Purchase" p
+          ON p.id = obs."purchaseId"
+          AND p."vendorId" = obs."vendorId"
+          AND ${notDeleted("p")}
+          AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active}
+          AND p.date BETWEEN r.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
+            AND r.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
         CROSS JOIN LATERAL jsonb_array_elements(
           CASE
             WHEN jsonb_typeof(obs.extraction#>'{candidate,shipments}') = 'array'
@@ -1227,7 +1275,7 @@ async function filterCarrierOnlyCandidates(
   );
 
   for (const row of hitRows.rows) {
-    candidates.add(parseEntityId("shipment", row.shipmentId));
+    candidates.add(parseEntityId("shipment", row.shipmentId.toLowerCase()));
   }
   return candidates;
 }
@@ -1251,18 +1299,19 @@ async function shipmentPurchaseSourcesByShipment(
 ): Promise<Map<ShipmentId, ShipmentPurchaseSourceRow[]>> {
   const byShipment = new Map<ShipmentId, ShipmentPurchaseSourceRow[]>();
   if (!shipmentRows.length) return byShipment;
-  for (const row of shipmentRows) byShipment.set(row.id, []);
+  const normalizedRows = shipmentRows.map((row) => ({
+    id: canonicalShipmentId(row.id),
+    trackingNumber: row.trackingNumber,
+  }));
+  for (const row of normalizedRows) byShipment.set(row.id, []);
 
   const q = repositoryQueries(db);
   const targetReq = requestedRows(
-    shipmentRows.map((row) => ({
-      id: row.id,
-      trackingNumber: row.trackingNumber,
-    })),
+    normalizedRows,
     { id: "uuid", trackingNumber: "text" },
     "target",
   );
-  const shipmentIds = shipmentRows.map((row) => row.id);
+  const shipmentIds = normalizedRows.map((row) => row.id);
 
   // Retired sources still constrain ownership but cannot prove a carrier exception.
   const captures = await q.execute<
@@ -1305,7 +1354,7 @@ async function shipmentPurchaseSourcesByShipment(
   `);
 
   const primaryByShipment = new Map(
-    shipmentRows.map((row) => [
+    normalizedRows.map((row) => [
       row.id,
       row.trackingNumber && shipmentTrackingIdentityNumber(row.trackingNumber),
     ]),
@@ -1314,7 +1363,7 @@ async function shipmentPurchaseSourcesByShipment(
   // Older carrier captures predate structured feeds. Re-read the retained
   // body with the same parser so a digest's Outbound section stays excluded.
   for (const row of captures.rows) {
-    const sid = parseEntityId("shipment", row.shipmentId);
+    const sid = parseEntityId("shipment", row.shipmentId.toLowerCase());
     const primary = primaryByShipment.get(sid);
     if (!row.carrierOnly && row.retained && primary) {
       const feed = parseCarrierEmail({
@@ -1337,10 +1386,9 @@ async function shipmentPurchaseSources(
   db: RepositoryQueryInput,
   shipmentRow: { id: ShipmentId; trackingNumber: string | null },
 ) {
+  const id = canonicalShipmentId(shipmentRow.id);
   return (
-    (await shipmentPurchaseSourcesByShipment(db, [shipmentRow])).get(
-      shipmentRow.id,
-    ) ?? []
+    (await shipmentPurchaseSourcesByShipment(db, [shipmentRow])).get(id) ?? []
   );
 }
 
@@ -1746,9 +1794,18 @@ export async function resolveShipmentsPurchasesFromSources(
   rawShipmentIds: readonly ShipmentId[],
   optionsByShipment?: ReadonlyMap<ShipmentId, ResolveShipmentPurchaseOptions>,
 ): Promise<Map<ShipmentId, ResolvedShipmentPurchase>> {
-  const shipmentIds = [...new Set(rawShipmentIds)];
+  const shipmentIds = [...new Set(rawShipmentIds.map(canonicalShipmentId))];
   const resolved = new Map<ShipmentId, ResolvedShipmentPurchase>();
   if (!shipmentIds.length) return resolved;
+
+  const normalizedOptions = optionsByShipment
+    ? new Map(
+        [...optionsByShipment.entries()].map(([id, opts]) => [
+          canonicalShipmentId(id),
+          opts,
+        ]),
+      )
+    : undefined;
 
   const q = repositoryQueries(db);
   const shipmentRows = await q
@@ -1785,8 +1842,9 @@ export async function resolveShipmentsPurchasesFromSources(
   const merchantItems: MerchantShipmentBatchItem[] = [];
 
   for (const shipmentRow of shipmentRows) {
-    const options = optionsByShipment?.get(shipmentRow.id);
-    const captures = capturesByShipment.get(shipmentRow.id) ?? [];
+    const shipmentId = canonicalShipmentId(shipmentRow.id);
+    const options = normalizedOptions?.get(shipmentId);
+    const captures = capturesByShipment.get(shipmentId) ?? [];
     const incoming =
       shipmentRow.purpose === "incoming" || shipmentRow.purpose === "unknown";
     const onlyCarrierSources =
@@ -1884,12 +1942,13 @@ export async function resolveShipmentPurchaseFromSources(
   shipmentId: ShipmentId,
   options?: ResolveShipmentPurchaseOptions,
 ): Promise<ResolvedShipmentPurchase | null> {
+  const normalizedId = canonicalShipmentId(shipmentId);
   const results = await resolveShipmentsPurchasesFromSources(
     db,
-    [shipmentId],
-    options ? new Map([[shipmentId, options]]) : undefined,
+    [normalizedId],
+    options ? new Map([[normalizedId, options]]) : undefined,
   );
-  return results.get(shipmentId) ?? null;
+  return results.get(normalizedId) ?? null;
 }
 
 /**

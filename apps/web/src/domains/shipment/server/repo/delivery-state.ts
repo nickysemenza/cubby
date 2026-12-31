@@ -946,7 +946,7 @@ export async function resolveOrderShipmentTargetsFromStates(
   states: ReadonlyMap<string, ShipmentDeliveryState>,
 ): Promise<OrderShipmentMatch> {
   const open = reached.shipmentIds.flatMap((id) => {
-    const state = states.get(id);
+    const state = states.get(id) ?? states.get(id.toLowerCase());
     return state?.lifecycle === "active" ? [state] : [];
   });
   if (!open.length) return { kind: "none" };

@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   type RecordShipmentEvidenceInput,
   recordShipmentEvidenceInput,
@@ -529,7 +530,9 @@ async function withoutPendingConvergence(
               extraOrderIds: delivery.amazon ? [delivery.amazon.orderId] : [],
             }),
           )
-        : resolvableUnlinked.has(row.id);
+        : resolvableUnlinked.has(
+            parseEntityId("shipment", row.id.toLowerCase()),
+          );
       if (resolvable) continue;
     }
     settled.push(item);

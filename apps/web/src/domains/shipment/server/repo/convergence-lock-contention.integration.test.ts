@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -14,6 +15,10 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import {
+  resolveShipmentPurchaseFromSources,
+  resolveShipmentsPurchasesFromSources,
+} from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import * as moneyLock from "~/server/db/money-lock";
@@ -23,6 +28,8 @@ import {
   withMoneyScope,
 } from "~/server/db/money-lock";
 import {
+  email,
+  emailTrackingRef,
   orderMail,
   orderMailEvent,
   shipment,
@@ -487,7 +494,18 @@ describe("shipment convergence lock contention & revalidation", () => {
     expect(discoveryLocks).toEqual([true]);
   });
 
-  it("keeps convergeShipmentsPage queries flat O(1) as unlinked unreviewed Shipments scale", async () => {
+  it("keeps convergeShipmentsPage queries flat O(1) as unlinked unreviewed Shipments scale (including candidate-heavy unlinked merchant Emails and out-of-window resolvedTracking)", async () => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const oldOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: seller.id, orderId: "SYN-OLD-REUSED", date: "2024-01-10" },
+      ctx.actor,
+    );
+
     const seedUnlinkedBatch = async (start: number, count: number) => {
       for (let i = start; i < start + count; i += 1) {
         const trackingNumber = `1Z999AA10${String(1000000 + i)}`;
@@ -540,6 +558,82 @@ describe("shipment convergence lock contention & revalidation", () => {
           },
           ctx.actor,
         );
+        if (isSms) {
+          // Matching merchant Email in window WITHOUT any Purchase link:
+          // prefilter must reject it without falling back to per-shipment SQL.
+          const unlinkedMail = await retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            vendorId: seller.id,
+            messageId: `msg-unlinked-track-${i}`,
+            checksum: `a${String(i).padStart(63, "0")}`,
+            subject: `Your shipment ${trackingNumber}`,
+            bodyText: `Tracking ${trackingNumber} is on the way.`,
+            receivedAt: new Date("2026-07-05T12:00:00Z"),
+          });
+          await getDb(ctx.db)
+            .update(email)
+            .set({
+              mailKeysChecksum: unlinkedMail.rawChecksum,
+              trackingKeys: [{ number: trackingNumber, carrier: "UPS" }],
+            })
+            .where(eq(email.id, unlinkedMail.emailId));
+          await getDb(ctx.db).insert(emailTrackingRef).values({
+            emailId: unlinkedMail.emailId,
+            normalizedNumber: trackingNumber,
+            carrier: "UPS",
+          });
+
+          // Historical linked Email with resolvedTracking outside the identity
+          // window: bounded receivedAt filter must exclude it in the prefilter.
+          const oldMail = await retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            vendorId: seller.id,
+            messageId: `msg-old-resolved-track-${i}`,
+            checksum: `b${String(i).padStart(63, "0")}`,
+            subject: `Old order ${trackingNumber}`,
+            bodyText: `Old shipment ${trackingNumber}.`,
+            receivedAt: new Date("2024-01-10T12:00:00Z"),
+          });
+          await getDb(ctx.db)
+            .update(email)
+            .set({
+              mailKeysChecksum: oldMail.rawChecksum,
+              structuredSignals: {
+                version: 1,
+                parcels: [],
+                orders: [],
+                carrierFeed: null,
+                letterOnly: false,
+                trackingLinks: [],
+                resolvedTracking: [
+                  {
+                    number: trackingNumber,
+                    carrier: "UPS",
+                    order: "SYN-OLD-REUSED",
+                  },
+                ],
+              },
+            })
+            .where(eq(email.id, oldMail.emailId));
+          const [oldEvent] = await getDb(ctx.db)
+            .insert(orderMailEvent)
+            .values({
+              orderMailId: oldMail.id,
+              event: "shipped",
+              orderId: "SYN-OLD-REUSED",
+              sourceKey: `old-reused-${i}:shipped`,
+            })
+            .returning();
+          await publishEmailLinkDecision(ctx.db, {
+            emailId: oldMail.emailId,
+            eventId: oldEvent!.id,
+            purchaseId: oldOrder.id,
+            decision: "linked",
+            evidenceChecksum: oldMail.rawChecksum,
+            proposedBy: "agent",
+            decidedByUserId: ctx.actor.userId,
+          });
+        }
       }
     };
 
@@ -559,9 +653,54 @@ describe("shipment convergence lock contention & revalidation", () => {
     expect(large.page.linked).toBe(false);
     expect(large.page.after).toBeNull();
 
-    // Must stay flat O(1) — zero per-shipment SQL scaling.
+    // Must stay flat O(1) — zero per-shipment SQL scaling even with unlinked
+    // merchant Emails and out-of-window resolvedTracking candidates.
     expect(large.queryCount).toBe(small.queryCount);
     expect(large.queryCount).toBeLessThanOrEqual(8);
+  });
+
+  it("normalizes uppercase Shipment UUIDs in single and batched purchase resolution", async () => {
+    const { vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: seller.id,
+        orderId: "SYN-UPPERCASE-UUID",
+        date: "2026-07-08",
+      },
+      ctx.actor,
+    );
+    const created = await seedTransitShipment({
+      trackingNumber: "UPPER-UUID-1",
+      externalKey: "upper-uuid-1",
+      capturedAt: "2026-07-08T12:00:00Z",
+      eventDate: "2026-07-08",
+      purchaseId: null,
+    });
+    const [row] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, created.shipmentIds[0]!));
+    const upperId = parseEntityId("shipment", row!.id.toUpperCase());
+
+    const single = await resolveShipmentPurchaseFromSources(ctx.db, upperId, {
+      extraOrderIds: ["SYN-UPPERCASE-UUID"],
+    });
+    expect(single).toEqual({
+      purchaseId: order.id,
+      orderId: "SYN-UPPERCASE-UUID",
+    });
+
+    const batched = await resolveShipmentsPurchasesFromSources(
+      ctx.db,
+      [upperId],
+      new Map([[upperId, { extraOrderIds: ["SYN-UPPERCASE-UUID"] }]]),
+    );
+    expect(batched.get(row!.id)).toEqual({
+      purchaseId: order.id,
+      orderId: "SYN-UPPERCASE-UUID",
+    });
   });
 
   it("keeps convergeDeliveredOrderMail queries flat O(1) and skips R2 reads when Shipments are already delivered", async ({
