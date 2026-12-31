@@ -136,6 +136,16 @@ package final class AppModel {
     /// The SQLite cache opens away from the UI actor and attaches matching/classification once
     /// available. Local photo browsing never waits for it.
     package private(set) var photoAnalysisStore: PhotoAnalysisStore?
+    /// On-device GRDB FTS5 catalog index synced via `sync.catalogDelta`, isolated by host and
+    /// account so ⌘K and Search answer in <5 ms without leaking across accounts or servers.
+    package private(set) var localCatalogStore: LocalCatalogStore?
+    @ObservationIgnored private var localCatalogSync: LocalCatalogSyncCoordinator?
+    @ObservationIgnored private var localCatalogTask: Task<Void, Never>?
+    @ObservationIgnored private var localCatalogOpeningScope: LocalCatalogScope?
+    @ObservationIgnored private var localCatalogCleanupTask: Task<Void, Never>?
+    /// Every catalog scope opened (or started opening) during the current signed-in session, so
+    /// credential-to-account transitions and explicit sign-out never leave stale SQLite files behind.
+    @ObservationIgnored private var sessionCatalogScopes: Set<LocalCatalogScope> = []
     package private(set) var photoClassificationSweep: PhotoClassificationSweep?
     // Not `@ObservationIgnored`: `LibraryMetadataSyncActivitySource`'s adapter closure below reads
     // this property fresh on every access, so its assignment in `preparePhotoSubsystem()` (the
@@ -316,6 +326,8 @@ package final class AppModel {
             guard baseURL != oldValue else { return }
             let previousClient = client
             let commits = retirePhotoCommits()
+            sessionCatalogScopes.removeAll()
+            let catalogCleanup = stopLocalCatalogSync(clearStore: false)
             sessionGeneration += 1
             let photoImports = detachPhotoImports()
             PhotoImportNotificationCoordinator.shared.suspendRegistration()
@@ -334,6 +346,7 @@ package final class AppModel {
             let generation = sessionGeneration
             cleanUp { [spotlight] in
                 async let spotlightCleanup: Void = spotlight.wipe(before: generation)
+                await catalogCleanup?.value
                 await AppHooks.stopHealth()
                 await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
                 for queue in commits { await queue.waitUntilStopped() }
@@ -508,6 +521,7 @@ package final class AppModel {
         Task { await client.invalidatePlotCatalogCache() }
         _ = photoCommits
         warmBrowseCounts()
+        startLocalCatalogSync()
         warmMemberPhotos()
         recoverPhotoImports()
         if accountID == nil { Task { await resolveAccount() } }
@@ -575,6 +589,9 @@ package final class AppModel {
         adoptWork(from: workOwner, to: accountWork(account))
         NotificationPreferences.shared.claim(for: accountWork(account).draftNamespace)
         accountID = account
+        if phase == .signedIn {
+            startLocalCatalogSync()
+        }
     }
 
     package func signIn(email: String, password: String) async {
@@ -733,6 +750,14 @@ package final class AppModel {
         openLogin = nil
         dismissLastError()
         let commits = retirePhotoCommits(discardPersisted: reason == .explicit)
+        let scopesToRemove: Set<LocalCatalogScope> =
+            reason == .explicit ? sessionCatalogScopes : []
+        sessionCatalogScopes.removeAll()
+        let catalogCleanup = stopLocalCatalogSync(
+            clearStore: reason == .explicit,
+            removeFiles: reason == .explicit,
+            extraScopesToDelete: scopesToRemove
+        )
         if reason == .explicit { discardCountDrafts() }
         let photoImports = detachPhotoImports()
         stopAutomaticPhotoMatching()
@@ -760,6 +785,7 @@ package final class AppModel {
         let generation = sessionGeneration
         cleanUp { [self, spotlight] in
             async let spotlightCleanup: Void = spotlight.wipe(before: generation)
+            await catalogCleanup?.value
             for queue in commits { await queue.waitUntilStopped() }
             await photoImports.value
             if let handOver { adoptWork(from: handOver.from, to: handOver.to) }
@@ -866,6 +892,9 @@ package final class AppModel {
         entityMutationRevision += 1
         entityRevisions.record(keys)
         nativeWorkspaces.entitiesChanged(keys, from: origin)
+        if keys.contains(where: { $0.catalogSyncEntity != nil }) {
+            wakeLocalCatalogSync()
+        }
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }
 
@@ -873,12 +902,145 @@ package final class AppModel {
     /// refresh quietly and cached lists (including `NativeBrowserSession` lists) catch up on next view.
     package func recordRemoteEntityChanges(_ changes: HouseholdEntityChanges) {
         let keys = changes.affectedKeys
-        guard !keys.isEmpty else { return }
-        entityMutationKeys = keys
-        entityMutationRevision += 1
-        entityRevisions.record(keys)
+        if !keys.isEmpty {
+            entityMutationKeys = keys
+            entityMutationRevision += 1
+            entityRevisions.record(keys)
+        }
         if !changes.isImageProcessingOnly {
-            Task { await browseCounts.load(client: client, host: host, force: true) }
+            if changes.catalogSearchChanged || !keys.isEmpty {
+                wakeLocalCatalogSync()
+            }
+            if !keys.isEmpty {
+                Task { await browseCounts.load(client: client, host: host, force: true) }
+            }
+        }
+    }
+
+    /// Triggers an incremental `sync.catalogDelta` catch-up pass if a local catalog coordinator is
+    /// active for the signed-in session. Strictly a wake signal — cursors stay inside SQLite.
+    package func wakeLocalCatalogSync() {
+        guard phase == .signedIn, let coordinator = localCatalogSync else { return }
+        Task { await coordinator.wake() }
+    }
+
+    /// Waits for any in-flight local catalog store open and active sync pass to finish.
+    package func waitForLocalCatalogSync() async {
+        await localCatalogTask?.value
+        await localCatalogSync?.waitUntilIdle()
+    }
+
+    private var catalogMemberKey: String? {
+        if let accountID, !accountID.isEmpty {
+            return "account:\(accountID)"
+        }
+        if let credential {
+            let source =
+                switch credential {
+                case .bearer(let token): "bearer:\(token)"
+                case .apiKey(let key): "apiKey:\(key)"
+                }
+            return "cred:\(LocalCatalogScope.fingerprint(source))"
+        }
+        return nil
+    }
+
+    private func startLocalCatalogSync() {
+        guard phase == .signedIn, let memberKey = catalogMemberKey else { return }
+        let scope = LocalCatalogScope(hostKey: host, memberKey: memberKey)
+        if localCatalogStore?.scope == scope, let coordinator = localCatalogSync {
+            Task { await coordinator.wake() }
+            return
+        }
+        if localCatalogOpeningScope == scope, localCatalogTask != nil {
+            return
+        }
+        let supersededCredentialScopes: Set<LocalCatalogScope> =
+            scope.isCredentialScoped
+            ? []
+            : sessionCatalogScopes.filter { $0.isCredentialScoped && $0 != scope }
+        let clearSupersededCurrent =
+            !scope.isCredentialScoped
+            && ((localCatalogStore?.scope.isCredentialScoped ?? false)
+                || (localCatalogOpeningScope?.isCredentialScoped ?? false))
+        sessionCatalogScopes.subtract(supersededCredentialScopes)
+        sessionCatalogScopes.insert(scope)
+        let previousCleanup = stopLocalCatalogSync(
+            clearStore: clearSupersededCurrent,
+            removeFiles: clearSupersededCurrent,
+            extraScopesToDelete: supersededCredentialScopes
+        )
+        let session = sessionGeneration
+        let currentClient = client
+        localCatalogOpeningScope = scope
+        localCatalogTask = Task { [weak self] in
+            await previousCleanup?.value
+            guard !Task.isCancelled else { return }
+            let store = await Task.detached(priority: .userInitiated) {
+                Self.makeCatalogStore(scope: scope)
+            }.value
+            guard let self, !Task.isCancelled, self.sessionGeneration == session,
+                self.phase == .signedIn, self.catalogMemberKey == memberKey
+            else { return }
+            self.localCatalogStore = store
+            let coordinator = LocalCatalogSyncCoordinator(
+                client: currentClient,
+                store: store,
+                onError: { error in
+                    Diagnostics.report(error, context: "catalog.sync")
+                }
+            )
+            self.localCatalogSync = coordinator
+            self.localCatalogTask = nil
+            self.localCatalogOpeningScope = nil
+            await coordinator.wake()
+        }
+    }
+
+    private func stopLocalCatalogSync(
+        clearStore: Bool,
+        removeFiles: Bool = false,
+        extraScopesToDelete: Set<LocalCatalogScope> = []
+    ) -> Task<Void, Never>? {
+        let earlierCleanup = localCatalogCleanupTask
+        let pendingOpen = localCatalogTask
+        localCatalogTask?.cancel()
+        localCatalogTask = nil
+        localCatalogOpeningScope = nil
+        let coordinator = localCatalogSync
+        let store = localCatalogStore
+        localCatalogSync = nil
+        localCatalogStore = nil
+        guard
+            earlierCleanup != nil || pendingOpen != nil || coordinator != nil
+                || (clearStore && store != nil) || !extraScopesToDelete.isEmpty
+        else { return nil }
+        let task = Task {
+            await earlierCleanup?.value
+            await pendingOpen?.value
+            if let coordinator {
+                await coordinator.stop(clearStore: clearStore, removeFiles: removeFiles)
+            } else if clearStore, let store {
+                do {
+                    try await store.clear(removeFiles: removeFiles)
+                } catch {
+                    Diagnostics.report(error, context: "catalog.clear")
+                }
+            }
+            for scope in extraScopesToDelete {
+                LocalCatalogStore.removeDatabaseFiles(for: scope)
+            }
+        }
+        localCatalogCleanupTask = task
+        return task
+    }
+
+    private nonisolated static func makeCatalogStore(scope: LocalCatalogScope) -> LocalCatalogStore {
+        do {
+            return try LocalCatalogStore.make(scope: scope)
+        } catch {
+            Diagnostics.report(error, context: "catalog.store.open")
+            return try! LocalCatalogStore.make(scope: scope, inMemory: true)
         }
     }
 

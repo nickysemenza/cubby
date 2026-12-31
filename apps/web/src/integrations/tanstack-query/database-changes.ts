@@ -28,6 +28,26 @@ const HANDSHAKE_GRACE_MS = 3000;
 /** Longest a jobs, Run or count view trails a draining image queue. */
 const IMAGE_WORK_REREAD_MS = 5_000;
 
+const householdChangeWakeListeners = new Set<() => void>();
+
+/**
+ * Subscribe to `household.changed` live-change events strictly as a wake-only
+ * doorbell signal. Subscribers never consume WebSocket payloads as replication
+ * cursors; they pull authoritative deltas from `sync.catalogDelta`.
+ */
+export function subscribeHouseholdChangeWake(listener: () => void): () => void {
+  householdChangeWakeListeners.add(listener);
+  return () => {
+    householdChangeWakeListeners.delete(listener);
+  };
+}
+
+function notifyHouseholdChangeWake() {
+  for (const listener of householdChangeWakeListeners) {
+    listener();
+  }
+}
+
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
   let stopped = false;
@@ -144,8 +164,10 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     revision = greeting?.revision;
     if (initial) return;
     if (greeting?.changes && !Object.keys(greeting.changes).length) return;
-    if (!greeting?.changes || !isImageProcessingOnlyChanges(greeting.changes))
+    if (!greeting?.changes || !isImageProcessingOnlyChanges(greeting.changes)) {
       invalidateShellBadgeSnapshots();
+      notifyHouseholdChangeWake();
+    }
     if (greeting?.changes) queueChanges(greeting.changes);
     else resync = true;
     requestRefresh();
@@ -200,8 +222,10 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
           resync ||
           !frame.changes ||
           !isImageProcessingOnlyChanges(frame.changes)
-        )
+        ) {
           invalidateShellBadgeSnapshots();
+          notifyHouseholdChangeWake();
+        }
         if (resync) {
           requestRefresh();
           return;
@@ -281,6 +305,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     )
       return;
     resync = true;
+    notifyHouseholdChangeWake();
     requestRefresh();
   }
   connect();

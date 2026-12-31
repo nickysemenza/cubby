@@ -3,6 +3,7 @@ import { declaredClassificationPolicies } from "@cubby/schemas/classification-fi
 import { decisionCurrentStateDdl } from "./decision-current-state-ddl";
 import { derivedCaptureDdl } from "./derived-capture-ddl";
 import { productBrandDdl } from "./product-brand-ddl";
+import { searchDocumentCatalogDdl } from "./search-document-catalog-ddl";
 
 /**
  * One CHECK per field of an enforced same-record classification policy:
@@ -69,5 +70,5 @@ ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK 
  * migration, not another copy of this whole script.
  */
 export function renderDerivedDdl(): string {
-  return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${emailLinkDecisionFenceDdl()}\n\n${decisionCurrentStateDdl()}\n\n${derivedCaptureDdl()}\n`;
+  return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${emailLinkDecisionFenceDdl()}\n\n${decisionCurrentStateDdl()}\n\n${derivedCaptureDdl()}\n\n${searchDocumentCatalogDdl()}\n`;
 }

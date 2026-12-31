@@ -21,6 +21,10 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         ]
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        AppModel.active?.wakeLocalCatalogSync()
+    }
+
     /// Quitting (an app update included) waits briefly so the companion hands its claims back
     /// instead of leaving them to lease expiry.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

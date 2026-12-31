@@ -165,4 +165,37 @@ struct HouseholdImageFeedTests {
         #expect(gapResult.entities == .unknown)
         #expect(gapResult.entities?.affectedKeys == Set(EntityKey.allCases))
     }
+
+    @Test("Search-only household.changed rings preserve catalogSearchChanged even with zero EntityKeys")
+    func searchOnlyRingPreservesCatalogWake() throws {
+        var cursor = try cursor(at: "r1")
+        let searchOnly = cursor.receiveHousehold(
+            try frame(
+                #"""
+                {"type":"ring","revision":"r2","previous":"r1",
+                "changes":{"search":null}}
+                """#))
+        #expect(searchOnly.images == nil)
+        let entities = try #require(searchOnly.entities)
+        #expect(entities.affectedKeys.isEmpty)
+        #expect(entities.isImageProcessingOnly == false)
+        #expect(entities.catalogSearchChanged == true)
+
+        let projectionBundle = cursor.receiveHousehold(
+            try frame(
+                #"""
+                {"type":"ring","revision":"r3","previous":"r2",
+                "changes":{"search":null,"relatedData":null,"problems":null}}
+                """#))
+        #expect(projectionBundle.entities?.affectedKeys.isEmpty == true)
+        #expect(projectionBundle.entities?.catalogSearchChanged == true)
+
+        let nonSearchAuxOnly = cursor.receiveHousehold(
+            try frame(
+                #"""
+                {"type":"ring","revision":"r4","previous":"r3",
+                "changes":{"relatedData":null,"problems":null}}
+                """#))
+        #expect(nonSearchAuxOnly.entities == nil)
+    }
 }

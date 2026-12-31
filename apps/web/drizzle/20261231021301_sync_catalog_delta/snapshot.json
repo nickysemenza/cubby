@@ -1,0 +1,362 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4a1dfe8b-e1c2-4273-ada9-cdb7e6bba0f4",
+  "prevIds": [
+    "8c7e61fa-3e82-4cd9-87b9-3fceee7ac0fb"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_sequence",
+      "statementTarget": [
+        "sequence",
+        "public",
+        "SearchDocument_catalogRevision_seq"
+      ],
+      "writes": [
+        "s|seq|public.SearchDocument_catalogRevision_seq",
+        "n|seq|public.SearchDocument_catalogRevision_seq",
+        "e|seq|public.SearchDocument_catalogRevision_seq",
+        "n|rel|public.SearchDocument_catalogRevision_seq"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "CatalogDeltaState"
+      ],
+      "writes": [
+        "s|tbl|public.CatalogDeltaState",
+        "n|tbl|public.CatalogDeltaState",
+        "e|tbl|public.CatalogDeltaState",
+        "n|rel|public.CatalogDeltaState",
+        "n|type|public.CatalogDeltaState",
+        "n|rel|public.CatalogDeltaState_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "catalogRevision"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.catalogRevision",
+        "n|col|public.SearchDocument.catalogRevision",
+        "e|col|public.SearchDocument.catalogRevision"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "catalogXid"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.catalogXid",
+        "n|col|public.SearchDocument.catalogXid",
+        "e|col|public.SearchDocument.catalogXid"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_catalog_revision_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_catalog_revision_idx",
+        "n|idx|public.SearchDocument_catalog_revision_idx",
+        "e|idx|public.SearchDocument_catalog_revision_idx",
+        "n|rel|public.SearchDocument_catalog_revision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.catalogRevision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_catalog_xid_revision_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_catalog_xid_revision_idx",
+        "n|idx|public.SearchDocument_catalog_xid_revision_idx",
+        "e|idx|public.SearchDocument_catalog_xid_revision_idx",
+        "n|rel|public.SearchDocument_catalog_xid_revision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.catalogXid",
+        "n|col|public.SearchDocument.catalogRevision"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_catalog_uninitialized_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_catalog_uninitialized_idx",
+        "n|idx|public.SearchDocument_catalog_uninitialized_idx",
+        "e|idx|public.SearchDocument_catalog_uninitialized_idx",
+        "n|rel|public.SearchDocument_catalog_uninitialized_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.updatedAt",
+        "n|col|public.SearchDocument.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "CatalogDeltaState",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogDeltaState",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'default'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogDeltaState",
+        "name": "minRetainedRevision",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogDeltaState",
+        "name": "epochId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogDeltaState",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "catalogRevision",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "catalogXid",
+        "type": "xid8",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_catalog_revision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "catalogRevision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"catalogRevision\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_catalog_xid_revision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "catalogXid",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "catalogRevision",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"catalogXid\" IS NOT NULL AND \"catalogRevision\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_catalog_uninitialized_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updatedAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"catalogRevision\" IS NULL OR \"catalogXid\" IS NULL) AND \"entityKind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal')",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CatalogDeltaState",
+        "name": "CatalogDeltaState_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "SearchDocument_catalogRevision_seq",
+        "incrementBy": "1",
+        "minValue": "1",
+        "maxValue": "9223372036854775807",
+        "startWith": "1",
+        "cacheSize": 1,
+        "cycle": false,
+        "entityType": "sequences"
+      }
+    }
+  ]
+}

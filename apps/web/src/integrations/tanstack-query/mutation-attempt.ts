@@ -392,6 +392,19 @@ function getNavigatorLocks(): WebLocksLike | null {
 }
 
 let activeActorScope: string | null = null;
+const actorScopeListeners = new Set<(userId: string | null) => void>();
+
+/**
+ * Subscribe to browser actor-scope changes (sign-in, member switch, sign-out).
+ */
+export function subscribeMutationAttemptActorScope(
+  listener: (userId: string | null) => void,
+): () => void {
+  actorScopeListeners.add(listener);
+  return () => {
+    actorScopeListeners.delete(listener);
+  };
+}
 
 /**
  * Bind the active browser user ID to scope persisted mutation attempt keys per
@@ -401,7 +414,12 @@ let activeActorScope: string | null = null;
 export function setMutationAttemptActorScope(userId: string | null): void {
   if (typeof window === "undefined") return;
   const trimmed = userId?.trim();
-  activeActorScope = trimmed && trimmed.length > 0 ? trimmed : null;
+  const next = trimmed && trimmed.length > 0 ? trimmed : null;
+  if (next === activeActorScope) return;
+  activeActorScope = next;
+  for (const listener of actorScopeListeners) {
+    listener(activeActorScope);
+  }
 }
 
 export function getMutationAttemptActorScope(): string {

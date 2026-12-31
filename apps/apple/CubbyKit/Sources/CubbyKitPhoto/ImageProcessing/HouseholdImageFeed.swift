@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyKitCore
 import Foundation
 import Synchronization
@@ -40,18 +41,41 @@ public struct ImageChanges: Equatable, Sendable {
 /// Non-image entity categories the server says changed on `household.changed`.
 /// `entities == nil` means an unknown gap where any entity category may have changed.
 public struct HouseholdEntityChanges: Equatable, Sendable {
+    private static let catalogSyncCategoryNames: Set<String> = Set(
+        CatalogSyncEntity.allCases.map(\.rawValue)
+    ).union(["search"])
+
     /// Changed shortcodes per entity key (`nil` value means any record of that entity).
     /// `nil` map means any entity may have changed (gap or unexplained reconnect).
     public private(set) var entities: [EntityKey: Set<String>?]?
     /// True when the publication carried only image-processing categories (`imageStatus`,
     /// `imagePicture`, `imageJob`), matching web's `isImageProcessingOnlyChanges`.
     public let isImageProcessingOnly: Bool
+    /// True when the publication carried `"search"` (search-projection publication), any
+    /// `CatalogSyncEntity` raw category name, or an unknown gap — ensuring on-device catalog sync
+    /// always wakes even when zero `EntityKey` values matched.
+    public let catalogSearchChanged: Bool
 
-    public static let unknown = HouseholdEntityChanges(entities: nil, isImageProcessingOnly: false)
+    public static let unknown = HouseholdEntityChanges(
+        entities: nil,
+        isImageProcessingOnly: false,
+        catalogSearchChanged: true
+    )
 
-    public init(entities: [EntityKey: Set<String>?]?, isImageProcessingOnly: Bool = false) {
+    public init(
+        entities: [EntityKey: Set<String>?]?,
+        isImageProcessingOnly: Bool = false,
+        catalogSearchChanged: Bool? = nil
+    ) {
         self.entities = entities
         self.isImageProcessingOnly = isImageProcessingOnly
+        if let catalogSearchChanged {
+            self.catalogSearchChanged = catalogSearchChanged
+        } else if let entities {
+            self.catalogSearchChanged = entities.keys.contains { $0.catalogSyncEntity != nil }
+        } else {
+            self.catalogSearchChanged = !isImageProcessingOnly
+        }
     }
 
     /// `changes` is a `household.changed` hint; `imageStatus` and `imagePicture` belong to
@@ -63,16 +87,21 @@ public struct HouseholdEntityChanges: Equatable, Sendable {
             && categories.allSatisfy {
                 $0 == "imageStatus" || $0 == "imagePicture" || $0 == "imageJob"
             }
+        let catalogChanged = categories.contains { Self.catalogSyncCategoryNames.contains($0) }
         var mapped: [EntityKey: Set<String>?] = [:]
         for (category, ids) in changes {
             guard category != "imageStatus", category != "imagePicture" else { continue }
             guard let key = EntityKey(rawValue: category) else { continue }
             mapped.updateValue(ids.map(Set.init), forKey: key)
         }
-        self.init(entities: mapped, isImageProcessingOnly: imageOnly)
+        self.init(
+            entities: mapped,
+            isImageProcessingOnly: imageOnly,
+            catalogSearchChanged: catalogChanged
+        )
     }
 
-    public var isEmpty: Bool { entities?.isEmpty == true }
+    public var isEmpty: Bool { entities?.isEmpty == true && !catalogSearchChanged }
 
     /// Every `EntityKey` that should refresh: all keys on an unknown gap, else the named keys.
     public var affectedKeys: Set<EntityKey> {

@@ -177,6 +177,8 @@ final class SearchModel {
     private let extraGroupsDelay: Duration
     private let extraGroupsSleeper: @Sendable (Duration) async throws -> Void
     private let recentIDs: () -> [String]
+    private let localCatalog: () -> LocalCatalogStore?
+    private var currentLocalGroups: [ResultGroup] = []
     private var lastInputAt: ContinuousClock.Instant = .now
     private var watchTask: Task<Void, Never>?
     /// The search in flight; `nil` once it publishes (tests await it).
@@ -191,13 +193,15 @@ final class SearchModel {
         debounceInterval: Duration = SearchDebouncer.defaultInterval,
         extraGroupsDelay: Duration = defaultExtraGroupsDelay,
         extraGroupsSleeper: (@Sendable (Duration) async throws -> Void)? = nil,
-        recentIDs: @escaping () -> [String] = { RecentEntities.ids() }
+        recentIDs: @escaping () -> [String] = { RecentEntities.ids() },
+        localCatalog: @escaping () -> LocalCatalogStore? = { nil }
     ) {
         self.client = client
         self.debouncer = SearchDebouncer(interval: debounceInterval)
         self.extraGroupsDelay = extraGroupsDelay
         self.extraGroupsSleeper = extraGroupsSleeper ?? { try await Task.sleep(for: $0) }
         self.recentIDs = recentIDs
+        self.localCatalog = localCatalog
     }
 
     isolated deinit {
@@ -310,36 +314,45 @@ final class SearchModel {
         var staggerSleepTask: Task<Void, Never>?
     }
 
-    private func publishPhase(state: ConcurrentSearchState, generation: Int) {
+    private func publishPhase(
+        state: ConcurrentSearchState, localGroups: [ResultGroup], generation: Int
+    ) {
         guard !Task.isCancelled, generation == searchGeneration else { return }
         switch (state.lexical, state.extra) {
         case (.pending, .pending), (.pending, .skipped), (.failed, .pending):
-            break
+            if !localGroups.isEmpty { phase = .results(localGroups) }
         case (.pending, .finished(let extra, let extraFailures)):
             partialFailures = extraFailures
-            if !extra.isEmpty { phase = .results(extra) }
+            let combined = localGroups + extra
+            if !combined.isEmpty { phase = .results(combined) }
         case (.succeeded(_, let lex), .pending):
             partialFailures = []
-            if !lex.isEmpty { phase = .results(lex) }
+            let merged = Self.merge(server: lex, local: localGroups)
+            if !merged.isEmpty { phase = .results(merged) }
         case (.succeeded(_, let lex), .skipped):
             partialFailures = []
-            phase = lex.isEmpty ? .empty : .results(lex)
+            let merged = Self.merge(server: lex, local: localGroups)
+            phase = merged.isEmpty ? .empty : .results(merged)
         case (.succeeded(_, let lex), .finished(let extra, let extraFailures)):
             partialFailures = extraFailures
-            let combined = lex + extra
+            let combined = Self.merge(server: lex, local: localGroups) + extra
             phase = combined.isEmpty ? .empty : .results(combined)
         case (.failed(let error), .skipped):
-            partialFailures = []
-            phase = .failed(error.userMessage)
+            partialFailures =
+                localGroups.isEmpty
+                ? []
+                : [PartialFailure(lane: .records, diagnostic: ErrorDiagnostic(error: error))]
+            phase = localGroups.isEmpty ? .failed(error.userMessage) : .results(localGroups)
         case (.failed(let error), .finished(let extra, let extraFailures)):
-            if extra.isEmpty {
+            let combined = localGroups + extra
+            if combined.isEmpty {
                 partialFailures = []
                 phase = .failed(error.userMessage)
             } else {
                 partialFailures =
                     [PartialFailure(lane: .records, diagnostic: ErrorDiagnostic(error: error))]
                     + extraFailures
-                phase = .results(extra)
+                phase = .results(combined)
             }
         }
     }
@@ -347,6 +360,7 @@ final class SearchModel {
     private func runSearch(
         _ text: String, scope: EntityKey?, generation: Int, inputAt: ContinuousClock.Instant
     ) async {
+        let localGroups = currentLocalGroups
         let query = String(text.prefix(SearchHit.maxQueryLength))
         let includeMedia = scope == nil || scope == .image
         let canRunExtraGroups = includeMedia && query.count >= Self.extraGroupsMinimumQueryLength
@@ -357,15 +371,16 @@ final class SearchModel {
                     text, kinds: scope.map { [$0] }, limit: 30)
                 try Task.checkCancellation()
                 guard generation == searchGeneration else { return }
-                let groups = Self.group(response.groups)
-                phase = groups.isEmpty ? .empty : .results(groups)
+                let serverGroups = Self.group(response.groups)
+                let merged = Self.merge(server: serverGroups, local: localGroups)
+                phase = merged.isEmpty ? .empty : .results(merged)
                 searchTask = nil
             } catch is CancellationError {
                 // A later query or scope owns the visible result.
             } catch {
                 guard generation == searchGeneration else { return }
                 Diagnostics.report(error, context: "search.query")
-                phase = .failed(error.userMessage)
+                phase = localGroups.isEmpty ? .failed(error.userMessage) : .results(localGroups)
                 searchTask = nil
             }
             return
@@ -389,11 +404,11 @@ final class SearchModel {
         await withDiscardingTaskGroup { group in
             group.addTask {
                 await self.runLexicalLane(
-                    text, scope: scope, generation: generation, state: state)
+                    text, scope: scope, localGroups: localGroups, generation: generation, state: state)
             }
             group.addTask {
                 await self.runExtraMediaLane(
-                    query, scope: scope, generation: generation, state: state)
+                    query, scope: scope, localGroups: localGroups, generation: generation, state: state)
             }
         }
 
@@ -402,7 +417,8 @@ final class SearchModel {
     }
 
     private func runLexicalLane(
-        _ text: String, scope: EntityKey?, generation: Int, state: ConcurrentSearchState
+        _ text: String, scope: EntityKey?, localGroups: [ResultGroup], generation: Int,
+        state: ConcurrentSearchState
     ) async {
         do {
             let response = try await client.searchGrouped(
@@ -414,7 +430,7 @@ final class SearchModel {
             if scope == nil, response.groups.count >= Self.extraGroupsSkipGroupThreshold {
                 state.staggerSleepTask?.cancel()
             }
-            publishPhase(state: state, generation: generation)
+            publishPhase(state: state, localGroups: localGroups, generation: generation)
         } catch is CancellationError {
             // A later query or scope owns the visible result.
         } catch {
@@ -423,12 +439,13 @@ final class SearchModel {
             state.lexical = .failed(error)
             // Don't hold media/documents behind the rest of the stagger once lexical fails.
             state.staggerSleepTask?.cancel()
-            publishPhase(state: state, generation: generation)
+            publishPhase(state: state, localGroups: localGroups, generation: generation)
         }
     }
 
     private func runExtraMediaLane(
-        _ query: String, scope: EntityKey?, generation: Int, state: ConcurrentSearchState
+        _ query: String, scope: EntityKey?, localGroups: [ResultGroup], generation: Int,
+        state: ConcurrentSearchState
     ) async {
         if let sleepTask = state.staggerSleepTask {
             await withTaskCancellationHandler {
@@ -446,13 +463,13 @@ final class SearchModel {
             }
         if enoughMatches {
             state.extra = .skipped
-            publishPhase(state: state, generation: generation)
+            publishPhase(state: state, localGroups: localGroups, generation: generation)
             return
         }
         let (supplementary, failures) = await mediaGroups(query)
         guard !Task.isCancelled, generation == searchGeneration else { return }
         state.extra = .finished(supplementary, failures)
-        publishPhase(state: state, generation: generation)
+        publishPhase(state: state, localGroups: localGroups, generation: generation)
     }
 
     private func mediaGroups(_ query: String) async -> ([ResultGroup], [PartialFailure]) {
@@ -554,7 +571,75 @@ final class SearchModel {
         searchGeneration += 1
         expandedFoldedIDs = []
         partialFailures = []
-        phase = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .searching
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            currentLocalGroups = []
+            phase = .idle
+            return
+        }
+        let localGroups = runImmediateLocalSearch(trimmed, scope: scope)
+        currentLocalGroups = localGroups
+        phase = localGroups.isEmpty ? .searching : .results(localGroups)
+    }
+
+    /// Queries the on-device GRDB FTS5 catalog synchronously (<5 ms, zero debounce) when ready and
+    /// when the active scope is either unscoped (`nil`) or one of the 13 replicated catalog kinds.
+    private func runImmediateLocalSearch(_ trimmed: String, scope: EntityKey?) -> [ResultGroup] {
+        guard let store = localCatalog(), store.isReady else { return [] }
+        if let scope, scope.catalogSyncEntity == nil { return [] }
+        do {
+            let grouped = try store.searchGrouped(trimmed, scope: scope)
+            return grouped.map { ResultGroup(key: $0.key, hits: $0.hits) }
+        } catch {
+            Diagnostics.report(error, context: "search.localCatalog")
+            return []
+        }
+    }
+
+    /// Deterministically merges authoritative server groups with instant local catalog groups,
+    /// deduplicating by `(entityKey, shortcode)` across both primary hits and folded siblings.
+    static func merge(server: [ResultGroup], local: [ResultGroup]) -> [ResultGroup] {
+        guard !local.isEmpty else { return server }
+        guard !server.isEmpty else { return local }
+
+        var entriesByKey: [EntityKey: [ResultEntry]] = [:]
+        var seenIDsByKey: [EntityKey: Set<String>] = [:]
+        var headingGroups: [ResultGroup] = []
+
+        func appendEntry(_ entry: ResultEntry, to key: EntityKey) {
+            guard seenIDsByKey[key, default: []].insert(entry.id).inserted else { return }
+            let uniqueSiblings = entry.foldedSiblings.filter {
+                seenIDsByKey[key, default: []].insert($0.id).inserted
+            }
+            entriesByKey[key, default: []].append(
+                ResultEntry(
+                    hit: entry.hit,
+                    foldedSiblings: uniqueSiblings,
+                    foldedKind: uniqueSiblings.isEmpty ? nil : entry.foldedKind
+                )
+            )
+        }
+
+        for group in server {
+            if group.heading != nil {
+                headingGroups.append(group)
+                continue
+            }
+            for entry in group.entries {
+                appendEntry(entry, to: group.key)
+            }
+        }
+
+        for group in local {
+            for entry in group.entries {
+                appendEntry(entry, to: group.key)
+            }
+        }
+
+        let ordered = EntityCatalog.intentExposed.compactMap { descriptor in
+            entriesByKey[descriptor.key].map { ResultGroup(key: descriptor.key, entries: $0) }
+        }
+        return ordered + headingGroups
     }
 
     private static func hit(from destination: SearchDestination, match: SearchHit) -> SearchHit {

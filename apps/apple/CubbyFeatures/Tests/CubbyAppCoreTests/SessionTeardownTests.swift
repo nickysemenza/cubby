@@ -271,6 +271,94 @@ struct SessionTeardownTests {
         #expect(model.activeError?.diagnostic.context == "test.upload")
         #expect(model.phase == .signedIn)
     }
+
+    @Test func credentialScopedCatalogIsDeletedOnAccountTransitionAndSignOutLeavesNoCatalogFiles()
+        async throws
+    {
+        let server = try StubServer()
+        defer { server.cleanUp() }
+        let token = server.issue("a")
+        try server.store.save(.bearer(token), for: CubbyBaseURL.host(of: server.url))
+        let model = server.model()
+
+        let naming = server.hold("get-session", token: token)
+        defer { naming.open() }
+        await model.restoreSession()
+        #expect(model.phase == .signedIn && model.accountID == nil)
+
+        await observe { model.localCatalogStore != nil }
+        await model.waitForLocalCatalogSync()
+        let credStore = try #require(model.localCatalogStore)
+        #expect(credStore.isReady)
+        #expect(credStore.scope.isCredentialScoped)
+        let credURL = try #require(credStore.fileURL)
+        defer { LocalCatalogStore.removeDatabaseFiles(at: credURL) }
+        #expect(FileManager.default.fileExists(atPath: credURL.path(percentEncoded: false)))
+
+        naming.open()
+        await observe {
+            model.accountID == "a"
+                && model.localCatalogStore?.scope.memberKey == "account:a"
+        }
+        await model.waitForLocalCatalogSync()
+        let accountStore = try #require(model.localCatalogStore)
+        #expect(accountStore.isReady)
+        #expect(!accountStore.scope.isCredentialScoped)
+        let accountURL = try #require(accountStore.fileURL)
+        defer { LocalCatalogStore.removeDatabaseFiles(at: accountURL) }
+
+        // Superseded credential-scoped SQLite file and WAL/SHM sidecars must be removed.
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            #expect(!FileManager.default.fileExists(atPath: credURL.path(percentEncoded: false) + suffix))
+        }
+        #expect(FileManager.default.fileExists(atPath: accountURL.path(percentEncoded: false)))
+
+        // Explicit sign-out must leave zero catalog DB files behind.
+        await model.signOut()
+        for url in [credURL, accountURL] {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                #expect(!FileManager.default.fileExists(atPath: url.path(percentEncoded: false) + suffix))
+            }
+        }
+    }
+
+    @Test func searchOnlyDoorbellFrameWakesLocalCatalogSyncWithoutEntityKeys() async throws {
+        let server = try StubServer()
+        defer { server.cleanUp() }
+        let model = server.model()
+        await model.signIn(email: "a", password: "synthetic")
+        await observe { model.localCatalogStore != nil }
+        await model.waitForLocalCatalogSync()
+        #expect(model.localCatalogStore?.isReady == true)
+        let storeURL = model.localCatalogStore?.fileURL
+        defer {
+            if let storeURL { LocalCatalogStore.removeDatabaseFiles(at: storeURL) }
+        }
+
+        let beforeDeltaCalls = server.catalogDeltaCalls
+        let beforeMutation = model.entityMutationRevision
+
+        var cursor = HouseholdImageCursor()
+        _ = cursor.receiveHousehold(
+            try HouseholdFrame(
+                .string(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)))
+        let changes = cursor.receiveHousehold(
+            try HouseholdFrame(
+                .string(
+                    #"{"type":"ring","topic":"household.changed","revision":"r2","previous":"r1","changes":{"search":null}}"#
+                )))
+        let entityChanges = try #require(changes.entities)
+        #expect(entityChanges.affectedKeys.isEmpty)
+        #expect(entityChanges.catalogSearchChanged)
+
+        model.recordRemoteEntityChanges(entityChanges)
+        await server.catalogDeltaGate.arrivals(beforeDeltaCalls + 1)
+        await model.waitForLocalCatalogSync()
+
+        #expect(server.catalogDeltaCalls > beforeDeltaCalls)
+        #expect(model.entityMutationRevision == beforeMutation)
+        await model.signOut()
+    }
 }
 
 extension AppModel {
@@ -304,12 +392,14 @@ extension PhotoImportCommitPayload {
 private nonisolated final class StubServer: Sendable {
     let url: URL
     let store = InMemorySessionTokenStore()
+    let catalogDeltaGate = Gate()
     private struct State {
         var issued: [String: String] = [:]
         var counts: [String: Int] = [:]
         var refused: Set<String> = []
         var signOuts: [String] = []
         var holds: [String: Gate] = [:]
+        var catalogDeltaCalls = 0
     }
     private let state = Mutex(State())
     private static let all = Mutex<[String: StubServer]>([:])
@@ -333,6 +423,7 @@ private nonisolated final class StubServer: Sendable {
     }
 
     var signOuts: [String] { state.withLock { $0.signOuts } }
+    var catalogDeltaCalls: Int { state.withLock { $0.catalogDeltaCalls } }
 
     @MainActor func model() -> AppModel {
         AppModel.preview(
@@ -436,6 +527,40 @@ private nonisolated final class StubServer: Sendable {
             return StubResponse(200, Data(#"{"session":{},"user":{"id":"\#(account)"}}"#.utf8))
         case ("get-session", nil): return StubResponse(200, Data("null".utf8))
         case ("sign-out", _): return StubResponse(200, Data("{}".utf8))
+        case ("sync.catalogDelta", _?):
+            let call = state.withLock { state -> Int in
+                state.catalogDeltaCalls += 1
+                return state.catalogDeltaCalls
+            }
+            catalogDeltaGate.signal()
+            let payload: [String: Any] = [
+                "resetRequired": false,
+                "schemaVersion": 1,
+                "serverRevision": String(call),
+                "items": [
+                    [
+                        "op": "upsert",
+                        "entityKind": "product",
+                        "entityId": "u-stub-\(call)",
+                        "id": "PRD-\(String(format: "%04d", call))",
+                        "title": "Stub Item \(call)",
+                        "subtitle": NSNull(),
+                        "typeHint": NSNull(),
+                        "aliases": [String](),
+                        "keywords": [String](),
+                        "notesPreview": "",
+                        "emoji": NSNull(),
+                        "coverImageKey": NSNull(),
+                        "facts": [String](),
+                        "revision": String(call),
+                    ]
+                ],
+                "hasMore": false,
+                "hasPendingCommits": false,
+                "nextCursor": "stub-cur-\(call)",
+            ]
+            let data = try! JSONSerialization.data(withJSONObject: payload)
+            return StubResponse.operation(request, (200, data))
         case (_, nil): return StubResponse(401, Data("{}".utf8))
         default: return StubResponse(500, Data("{}".utf8))
         }

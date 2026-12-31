@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyKit
 import Foundation
 import Observation
@@ -820,6 +821,239 @@ struct SearchModelTests {
                 "totalMs": 1.0,
                 "readPolicy": "cached",
                 "returnedCount": count,
+                "stages": [],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    @Test
+    func instantLocalCatalogPublishesImmediatelyAndMergesServerWithoutDuplicates() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let serverGate = Gate()
+        defer { serverGate.open() }
+
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                if request.url?.lastPathComponent == "search.grouped" {
+                    serverGate.holdBlocking()
+                    return (200, Self.foldedAndExpensePayload())
+                }
+                return (200, Self.emptyMediaBatchPayload())
+            }
+        }
+
+        let catalog = try await Self.makeBootstrappedLocalCatalog([
+            // Overlaps server folded leader PRD-2D01
+            Self.catalogUpsert(
+                kind: "product", entityId: "u-1", shortcode: "PRD-2D01",
+                title: "Alder 1/2 in Coupling", subtitle: "Alder"),
+            // Overlaps server folded sibling PRD-2D02
+            Self.catalogUpsert(
+                kind: "product", entityId: "u-2", shortcode: "PRD-2D02",
+                title: "Alder 3/4 in Coupling", subtitle: "Alder"),
+            // Local-only recipe hit
+            Self.catalogUpsert(
+                kind: "recipe", entityId: "u-3", shortcode: "RCP-2D03",
+                title: "Coupling Sauce", subtitle: "Test"),
+        ])
+
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .zero,
+            localCatalog: { catalog }
+        )
+
+        // Setting query publishes local GRDB FTS5 results synchronously with zero debounce.
+        model.query = "coupling"
+        guard case .results(let instantGroups) = model.phase else {
+            Issue.record("Expected instant local catalog results immediately on query change")
+            return
+        }
+        #expect(instantGroups.map(\.key) == [.product, .recipe])
+        #expect(instantGroups[0].entries.map(\.id) == ["PRD-2D01", "PRD-2D02"])
+
+        // Trigger async server search while holding it behind a gate; local results stay visible.
+        model.retry()
+        await serverGate.arrivals(1)
+        if case .results(let stillVisible) = model.phase {
+            #expect(stillVisible.map(\.key) == [.product, .recipe])
+        } else {
+            Issue.record("Local results should stay visible while server search is in flight")
+        }
+
+        // Release server response: folded server leader + sibling win without duplicating PRD-2D02,
+        // non-catalog expense merges in, and local-only recipe stays present.
+        serverGate.open()
+        await model.searchTask?.waitUnlessCancelled()
+
+        guard case .results(let mergedGroups) = model.phase else {
+            Issue.record("Expected merged server and local groups")
+            return
+        }
+        let products = try #require(mergedGroups.first { $0.key == .product })
+        #expect(products.entries.map(\.id) == ["PRD-2D01"])
+        #expect(products.entries[0].foldedSiblings.map(\.id) == ["PRD-2D02"])
+        #expect(products.hits.map(\.id) == ["PRD-2D01", "PRD-2D02"])
+
+        let recipes = try #require(mergedGroups.first { $0.key == .recipe })
+        #expect(recipes.entries.map(\.id) == ["RCP-2D03"])
+
+        let expenses = try #require(mergedGroups.first { $0.key == .expense })
+        #expect(expenses.entries.map(\.id) == ["EXP-2D99"])
+    }
+
+    @Test
+    func offlineServerFailurePreservesInstantLocalCatalogResultsAndColdStartFallsBack() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                if request.url?.lastPathComponent == "search.grouped" {
+                    return (
+                        503,
+                        Data(#"{"code":"OFFLINE","message":"Synthetic server offline"}"#.utf8)
+                    )
+                }
+                return (200, Self.emptyMediaBatchPayload())
+            }
+        }
+
+        // 1. Cold-start (unbootstrapped) store falls back to server without pretending to be ready.
+        let unbootstrapped = try LocalCatalogStore.make(
+            scope: LocalCatalogScope(hostKey: "http://localhost:3000", memberKey: "account:cold"),
+            inMemory: true
+        )
+        let coldModel = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .zero,
+            localCatalog: { unbootstrapped }
+        )
+        coldModel.query = "espresso"
+        #expect(coldModel.phase == .searching)
+        coldModel.retry()
+        await coldModel.searchTask?.waitUnlessCancelled()
+        #expect(coldModel.phase == .failed("OFFLINE: Synthetic server offline"))
+
+        // 2. Bootstrapped store keeps local results visible even when the server returns 503.
+        let readyCatalog = try await Self.makeBootstrappedLocalCatalog([
+            Self.catalogUpsert(
+                kind: "product", entityId: "u-esp", shortcode: "PRD-ESP1",
+                title: "Espresso Grinder", subtitle: "Counter")
+        ])
+        let warmModel = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .zero,
+            localCatalog: { readyCatalog }
+        )
+        warmModel.query = "espresso"
+        #expect(Self.resultTitle(in: warmModel.phase) == "Espresso Grinder")
+        warmModel.retry()
+        await warmModel.searchTask?.waitUnlessCancelled()
+        #expect(Self.resultTitle(in: warmModel.phase) == "Espresso Grinder")
+    }
+
+    private static func makeBootstrappedLocalCatalog(
+        _ items: [[String: Any]]
+    ) async throws -> LocalCatalogStore {
+        let store = try LocalCatalogStore.make(
+            scope: LocalCatalogScope(hostKey: "http://localhost:3000", memberKey: "account:test"),
+            inMemory: true
+        )
+        let payload: [String: Any] = [
+            "resetRequired": false,
+            "schemaVersion": 1,
+            "serverRevision": "1",
+            "items": items,
+            "hasMore": false,
+            "hasPendingCommits": false,
+            "nextCursor": "cur-1",
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let output = try JSONDecoder().decode(CatalogDeltaOutput.self, from: data)
+        try await store.applyDelta(output)
+        return store
+    }
+
+    nonisolated private static func catalogUpsert(
+        kind: String, entityId: String, shortcode: String, title: String, subtitle: String? = nil
+    ) -> [String: Any] {
+        [
+            "op": "upsert",
+            "entityKind": kind,
+            "entityId": entityId,
+            "id": shortcode,
+            "title": title,
+            "subtitle": subtitle ?? NSNull(),
+            "typeHint": NSNull(),
+            "aliases": [String](),
+            "keywords": [String](),
+            "notesPreview": "",
+            "emoji": NSNull(),
+            "coverImageKey": NSNull(),
+            "facts": [String](),
+            "revision": "1",
+        ]
+    }
+
+    nonisolated private static func foldedAndExpensePayload() -> Data {
+        let leaderDest: [String: Any] = [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+        let leaderHit: [String: Any] = [
+            "id": "PRD-2D01", "entityKind": "product", "title": "Alder 1/2 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let siblingDest: [String: Any] = [
+            "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "facts": [],
+        ]
+        let siblingHit: [String: Any] = [
+            "id": "PRD-2D02", "entityKind": "product", "title": "Alder 3/4 in Coupling",
+            "subtitle": "Alder", "typeHint": "Pipe fittings", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let expenseHit: [String: Any] = [
+            "id": "EXP-2D99", "entityKind": "expense", "title": "Hardware Coupling Receipt",
+            "subtitle": "$12.50", "typeHint": "Expense", "imageUrl": NSNull(), "matchKind": "text",
+            "matchField": "title", "matchReason": "Title", "matchTerms": ["coupling"], "facts": [],
+        ]
+        let object: [String: Any] = [
+            "groups": [
+                [
+                    "kind": "product",
+                    "key": "product:PRD-2D01",
+                    "primary": leaderDest,
+                    "bestMatch": leaderHit,
+                    "placementCount": 0,
+                    "componentPlacementCount": 0,
+                    "locationPaths": [],
+                    "placements": [],
+                    "componentPlacements": [],
+                    "matchedActivity": [],
+                    "foldedKind": "sizes",
+                    "foldedSiblings": [
+                        [
+                            "primary": siblingDest,
+                            "bestMatch": siblingHit,
+                            "factSummary": "3/4 in",
+                        ]
+                    ],
+                ],
+                [
+                    "kind": "entity",
+                    "key": "expense:EXP-2D99",
+                    "primary": expenseHit,
+                    "linkedProduct": NSNull(),
+                ],
+            ],
+            "countsByKind": ["product": 1, "expense": 1],
+            "cappedKinds": [String](),
+            "diagnostics": [
+                "totalMs": 2.0,
+                "readPolicy": "cached",
+                "returnedCount": 2,
                 "stages": [],
             ],
         ]

@@ -113,7 +113,12 @@ struct CommandPalette: View {
         .frame(width: 560, height: 440)
         .onExitCommand { dismiss() }
         .task {
-            let search = search ?? SearchModel(client: model.client)
+            let search =
+                search
+                ?? SearchModel(
+                    client: model.client,
+                    localCatalog: { [weak model] in model?.localCatalogStore }
+                )
             self.search = search
             fieldFocused = true
             await search.start()
