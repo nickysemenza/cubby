@@ -8,6 +8,7 @@ registerWasmModuleTelemetry("html", htmlModule);
 const htmlInstance = {
   compact_email_html: htmlModule.compact_email_html,
   extract_readable_markdown: htmlModule.extract_readable_markdown,
+  is_message_reference_id: htmlModule.is_message_reference_id,
   parse_scraped_recipe: htmlModule.parse_scraped_recipe,
   purchase_cues: htmlModule.purchase_cues,
   readable_chars: htmlModule.readable_chars,

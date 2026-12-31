@@ -22,6 +22,7 @@ import {
 import { carrierFromNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { printedOrderDate } from "~/lib/printed-date";
+import { htmlWasm } from "~/server/wasm-html";
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 /** A whole button phrase, as in `T12-ADD-TO-CALENDAR`; `T12-VIEW-WEST` has none. */
@@ -459,6 +460,11 @@ export function corroboratesOrderId(
   if (currency !== "USD" || total === null || !quotedAmount(totalQuote, total))
     return false;
   if (isPackageNumber(id, tracking)) return false;
+  if (
+    htmlWasm.is_message_reference_id(quotes.orderId, id) ||
+    htmlWasm.is_message_reference_id(content.bodyText, id)
+  )
+    return false;
   const printed = words(content.bodyText);
   const cited = [quotes.orderId, totalQuote].map(words);
   return (
