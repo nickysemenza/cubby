@@ -2628,6 +2628,7 @@ export async function updatePhotoGroupProductDraft(
               ...(input.brandId === undefined
                 ? {}
                 : { brandCreate: undefined }),
+              ...(input.size === undefined ? {} : { sizeSystem: undefined }),
               ...Object.fromEntries(
                 Object.entries(edits).filter(
                   ([, value]) => value !== undefined,

@@ -439,6 +439,14 @@ it.each([
   ["32", "Waist", "EU 32", "Size 32 conflicts with the label (EU 32)"],
   ["32", "US", "EU 32", "Size US 32 conflicts with the label (EU 32)"],
   ["32", "Waist", "W34 L30", "Size 32 conflicts with the label (34x30)"],
+  [
+    "US W 8",
+    null,
+    "US W 8 Wide",
+    "Size US W 8 conflicts with the label (US W 8 wide)",
+  ],
+  ["US W 8 Wide", null, "US W 8 Wide", null],
+  ["US 9 EE", null, "US 9 2E", null],
 ])(
   "relates saved size %s (%s) to printed %s",
   (size, sizeSystem, text, want) => {

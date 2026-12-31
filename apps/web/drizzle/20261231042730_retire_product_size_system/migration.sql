@@ -20,7 +20,7 @@ BEGIN
           SELECT
             CASE
               WHEN nullif(btrim(coalesce(size, '')), '') IS NULL THEN sys
-              WHEN lower(btrim(size)) ~ (
+              WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
                 '^' || CASE lower(sys)
                   WHEN 'us' THEN '(?:us|usa)'
                   WHEN 'eu' THEN '(?:eu|eur)'
@@ -31,7 +31,7 @@ BEGIN
                   ELSE regexp_replace(lower(sys), '([.^$*+?()[\]{}|\\])', '\\\1', 'g')
                 END || '(?:\s|$|[:#-])'
               ) THEN btrim(size)
-              WHEN lower(btrim(size)) ~ (
+              WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
                 '\s+' || CASE lower(sys)
                   WHEN 'us' THEN '(?:us|usa)'
                   WHEN 'eu' THEN '(?:eu|eur)'
@@ -97,7 +97,7 @@ WITH folded AS (
         SELECT
           CASE
             WHEN nullif(btrim(coalesce(size, '')), '') IS NULL THEN sys
-            WHEN lower(btrim(size)) ~ (
+            WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
               '^' || CASE lower(sys)
                 WHEN 'us' THEN '(?:us|usa)'
                 WHEN 'eu' THEN '(?:eu|eur)'
@@ -108,7 +108,7 @@ WITH folded AS (
                 ELSE regexp_replace(lower(sys), '([.^$*+?()[\]{}|\\])', '\\\1', 'g')
               END || '(?:\s|$|[:#-])'
             ) THEN btrim(size)
-            WHEN lower(btrim(size)) ~ (
+            WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
               '\s+' || CASE lower(sys)
                 WHEN 'us' THEN '(?:us|usa)'
                 WHEN 'eu' THEN '(?:eu|eur)'

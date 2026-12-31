@@ -25,20 +25,42 @@ nonisolated enum InventoryShelfSizeScale {
     ]
 
     private static let leadingPattern =
-        #"^(us\s+[wm]|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp|cm)(?=\s|$|[:#-])"#
+        #"^(us\s+[wm](?=\s+\S|\s*[:#-])|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp|cm)(?=\s|$|[:#-])"#
 
-    private static func matchLeading(in trimmed: String) -> (canonical: String, rest: String)? {
-        guard let regex = try? NSRegularExpression(pattern: leadingPattern, options: [.caseInsensitive]),
+    private static func matchLeading(in raw: String) -> (canonical: String, rest: String)? {
+        let leadingTrimmed = String(raw.drop(while: \.isWhitespace))
+        let trimmed = leadingTrimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Disambiguate clothing "US M" (scale US, size M) from an empty-field
+        // prefix "US M " (trailing space right after tapping US M) or "US W".
+        if let bareRegex = try? NSRegularExpression(
+            pattern: #"^(us\s+m\s+|us\s+w\s*)$"#, options: [.caseInsensitive]),
+            bareRegex.firstMatch(
+                in: leadingTrimmed,
+                range: NSRange(leadingTrimmed.startIndex..., in: leadingTrimmed)) != nil
+        {
+            let collapsed =
+                trimmed
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+                .lowercased()
+            return (canonicalPrefixes[collapsed] ?? trimmed.uppercased(), "")
+        }
+
+        guard
+            let regex = try? NSRegularExpression(
+                pattern: leadingPattern, options: [.caseInsensitive]),
             let match = regex.firstMatch(
                 in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
             let prefixRange = Range(match.range(at: 1), in: trimmed),
             let fullRange = Range(match.range(at: 0), in: trimmed)
         else { return nil }
-        let raw = trimmed[prefixRange]
+        let rawPrefix = trimmed[prefixRange]
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
             .lowercased()
-        let canonical = canonicalPrefixes[raw] ?? String(trimmed[prefixRange]).uppercased()
+        let canonical = canonicalPrefixes[rawPrefix] ?? String(trimmed[prefixRange]).uppercased()
         var rest = String(trimmed[fullRange.upperBound...])
         while let first = rest.first, first.isWhitespace || first == ":" || first == "#" || first == "-" {
             rest.removeFirst()
@@ -47,20 +69,19 @@ nonisolated enum InventoryShelfSizeScale {
     }
 
     static func activeChip(in value: String, chips: [String] = defaultScales) -> String? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let match = matchLeading(in: trimmed) else { return nil }
+        guard let match = matchLeading(in: value) else { return nil }
         return chips.first { $0 == match.canonical }
     }
 
-    /// Apply or toggle a leading scale chip without losing widths, fractions, or secondary parts.
+    /// Apply or toggle a leading scale chip without losing widths, fractions, clothing size M, or secondary parts.
     static func apply(_ scale: String, to current: String) -> String {
-        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let match = matchLeading(in: trimmed) {
+        if let match = matchLeading(in: current) {
             if match.canonical == scale {
                 return match.rest
             }
             return match.rest.isEmpty ? "\(scale) " : "\(scale) \(match.rest)"
         }
+        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "\(scale) " : "\(scale) \(trimmed)"
     }
 }

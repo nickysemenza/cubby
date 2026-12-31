@@ -41,11 +41,26 @@ const CANONICAL_SYSTEM_LABEL: Readonly<Record<string, string>> = {
   cm: "CM",
 };
 
-const LEADING_SCALE_RE =
-  /^(us\s+[wm]|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp|cm)(?=\s|$|[:#-])/i;
+const SCALE_ALIAS_GROUP: Readonly<Record<string, string>> = {
+  us: "(?:us|usa)",
+  eu: "(?:eu|eur)",
+  it: "(?:it|ita)",
+  fr: "(?:fr|fra)",
+  au: "(?:au|aus)",
+  jp: "(?:jp|jpn)",
+};
 
-const TRAILING_SCALE_RE =
-  /\s+(usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp)$/i;
+function escapeRegExp(value: string): string {
+  return value.replace(/[.^$*+?()[\]{}|\\]/gu, "\\$&");
+}
+
+function scalePatternFor(canonicalSystem: string): string {
+  const lower = canonicalSystem.toLowerCase();
+  return SCALE_ALIAS_GROUP[lower] ?? escapeRegExp(lower);
+}
+
+const LEADING_SCALE_RE =
+  /^(us\s+[wm](?=\s+\S|\s*[:#-])|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp|cm)(?=\s|$|[:#-])/i;
 
 function canonicalScalePrefix(raw: string): string {
   const collapsed = raw.trim().replace(/\s+/gu, " ");
@@ -54,9 +69,10 @@ function canonicalScalePrefix(raw: string): string {
 }
 
 /**
- * Fold legacy `(sizeSystem, size)` pairs into one canonical size label.
- * Shared by migration tests, legacy undo snapshot projection, and retained
- * import-evidence readers so every boundary agrees on the folded string.
+ * Fold legacy `(size, sizeSystem)` pairs into one canonical size label.
+ * Matches `20261231042730_retire_product_size_system/migration.sql` exactly so
+ * migration, historical undo snapshot projection, and retained import readers
+ * agree on every edge case.
  */
 export function combineLegacySize(
   rawSize: string | null | undefined,
@@ -71,51 +87,71 @@ export function combineLegacySize(
   const system = canonicalScalePrefix(sysRaw);
   if (!size) return system;
 
-  const sysLower = system.toLowerCase();
-  const leading = size.match(LEADING_SCALE_RE);
-  if (leading && canonicalScalePrefix(leading[1]!).toLowerCase() === sysLower) {
-    return size;
-  }
-  const trailing = size.match(TRAILING_SCALE_RE);
-  if (
-    trailing &&
-    canonicalScalePrefix(trailing[1]!).toLowerCase() === sysLower
-  ) {
+  const pattern = scalePatternFor(system);
+  const leadingRe = new RegExp(`^${pattern}(?:\\s|$|[:#-])`, "i");
+  const trailingRe = new RegExp(`\\s+${pattern}$`, "i");
+  const normalizedSize = size.replace(/\s+/gu, " ");
+  if (leadingRe.test(normalizedSize) || trailingRe.test(normalizedSize)) {
     return size;
   }
   return `${system} ${size}`;
+}
+
+/**
+ * Match a leading scale chip on an editable size string.
+ * Disambiguates clothing `US M` (scale `US`, size `M`) from shoe `US M 9.5`
+ * (scale `US M`, size `9.5`) and from an empty-field prefix `"US M "` (trailing
+ * space right after tapping the `US M` chip).
+ */
+function matchEditableLeadingScale(
+  raw: string,
+): { canonical: string; rest: string } | null {
+  const leadingTrimmed = raw.trimStart();
+  const trimmed = leadingTrimmed.trimEnd();
+  if (!trimmed) return null;
+
+  // Bare two-word chip with trailing space (just tapped on empty field) or `US W` alone.
+  const bareTwoWord = leadingTrimmed.match(/^(us\s+m\s+|us\s+w\s*)$/iu);
+  if (bareTwoWord) {
+    return {
+      canonical: canonicalScalePrefix(trimmed),
+      rest: "",
+    };
+  }
+
+  const match = trimmed.match(LEADING_SCALE_RE);
+  if (!match) return null;
+  const canonical = canonicalScalePrefix(match[1]!);
+  const rest = trimmed.slice(match[0].length).replace(/^[:#\s-]+/u, "");
+  return { canonical, rest };
 }
 
 /** Which quick-scale chip currently prefixes `value`, if any. */
 export function activeSizeScaleChip(
   value: string | null | undefined,
 ): SizeScaleChip | null {
-  const trimmed = value?.trim() ?? "";
-  if (!trimmed) return null;
-  const match = trimmed.match(/^(US\s+[WM]|US|EU|IT|UK)(?:\s+|$)/iu);
-  if (!match) return null;
-  const normalized = match[1]!.toUpperCase().replace(/\s+/gu, " ");
-  return SIZE_SCALE_CHIPS.find((chip) => chip === normalized) ?? null;
+  if (!value) return null;
+  const matched = matchEditableLeadingScale(value);
+  if (!matched) return null;
+  return SIZE_SCALE_CHIPS.find((chip) => chip === matched.canonical) ?? null;
 }
 
 /**
  * Apply or toggle a leading scale chip on an editable size string without
- * discarding widths, fractions, or secondary parts (e.g. `7.5 M`, `7½`).
+ * discarding widths, fractions, clothing size `M`, or secondary parts.
  */
 export function applySizeScaleChip(
   current: string,
   scale: SizeScaleChip,
 ): string {
-  const trimmed = current.trim();
-  const match = trimmed.match(LEADING_SCALE_RE);
-  if (match) {
-    const existing = canonicalScalePrefix(match[1]!);
-    const rest = trimmed.slice(match[0].length).replace(/^[:#\s-]+/u, "");
-    if (existing === scale) {
-      return rest;
+  const matched = matchEditableLeadingScale(current);
+  if (matched) {
+    if (matched.canonical === scale) {
+      return matched.rest;
     }
-    return rest ? `${scale} ${rest}` : `${scale} `;
+    return matched.rest ? `${scale} ${matched.rest}` : `${scale} `;
   }
+  const trimmed = current.trim();
   return trimmed ? `${scale} ${trimmed}` : `${scale} `;
 }
 
@@ -273,18 +309,13 @@ export function isApparelShoeSizeText(raw: string | null | undefined): boolean {
 export function parseSizeSortKey(
   raw: string | null | undefined,
 ): SizeSortKey | null {
-  const firstPart =
-    (raw ?? "")
-      .trim()
-      .split(/\s*\/\s*/u)[0]
-      ?.trim() ?? "";
+  const expanded = expandShoeFractions((raw ?? "").trim());
+  const firstPart = expanded.split(/\s*\/\s*/u)[0]?.trim() ?? "";
   if (!firstPart) return null;
-  const cleaned = expandShoeFractions(
-    firstPart
-      .replace(/^(?:size|sz)\s*[:#-]?\s*/iu, "")
-      .replace(/\s+/gu, " ")
-      .trim(),
-  );
+  const cleaned = firstPart
+    .replace(/^(?:size|sz)\s*[:#-]?\s*/iu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
   if (!cleaned) return null;
 
   // Alpha (including S/P, XS/S first half, One Size)
@@ -332,12 +363,15 @@ export function parseSizeSortKey(
   }
   const waistSingle = cleaned.match(/^w(\d{2})$/iu);
   if (waistSingle) {
-    return {
-      group: "waist",
-      groupOrder: SCALE_ORDER.waist!,
-      primary: Number(waistSingle[1]),
-      secondary: 0,
-    };
+    const inches = Number(waistSingle[1]);
+    if (inches >= 24 && inches <= 48) {
+      return {
+        group: "waist",
+        groupOrder: SCALE_ORDER.waist!,
+        primary: inches,
+        secondary: 0,
+      };
+    }
   }
   const waistRise = cleaned.match(/^(\d{2})\s*([srlt])$/iu);
   if (waistRise) {

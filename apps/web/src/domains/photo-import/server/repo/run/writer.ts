@@ -400,10 +400,14 @@ function normalizeOptionalApparelFields<
       next[key] = trimmed ? trimmed : null;
     }
   }
-  if (sizeSystem !== undefined && sizeSystem !== null && sizeSystem.trim()) {
-    if (next.size !== undefined) {
-      next.size = combineLegacySize(next.size, sizeSystem);
-    }
+  if (
+    sizeSystem !== undefined &&
+    sizeSystem !== null &&
+    sizeSystem.trim() &&
+    typeof next.size === "string" &&
+    next.size.trim()
+  ) {
+    next.size = combineLegacySize(next.size, sizeSystem);
   }
   return next;
 }

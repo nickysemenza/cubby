@@ -585,6 +585,20 @@ describe("provenStructuredKey", () => {
       ).proven,
     ).toBe(false);
 
+    // Title extraction preserves dual-size slashes and 4E widths so narrower variants never false-match.
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ name: "Synthetic Sandal Size IT 38/39", size: null }),
+        jacket({ name: "Synthetic Sandal", size: "IT 38" }),
+      ).proven,
+    ).toBe(false);
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ name: "Synthetic Runner Size US W 8 4E", size: null }),
+        jacket({ name: "Synthetic Runner", size: "US W 8" }),
+      ),
+    ).toMatchObject({ proven: false, conflicts: ["size"] });
+
     // Consumable quantity equivalence remains intact (`16 oz` vs `1 lb`).
     expect(
       evaluateProvenIdentityMatch(

@@ -29,11 +29,15 @@ describe("size helpers", () => {
       expect(combineLegacySize("8", "numeric")).toBe("8");
     });
 
-    it("avoids duplicating existing prefixes or suffixes", () => {
+    it("avoids duplicating existing prefixes, gender-qualified scales, or unknown scales", () => {
       expect(combineLegacySize("EU 41", "EU")).toBe("EU 41");
       expect(combineLegacySize("EUR 38", "EU")).toBe("EUR 38");
       expect(combineLegacySize("38 IT", "IT")).toBe("38 IT");
       expect(combineLegacySize("US 7.5", "USA")).toBe("US 7.5");
+      expect(combineLegacySize("US W 8", "US")).toBe("US W 8");
+      expect(combineLegacySize("8 US W", "US W")).toBe("8 US W");
+      expect(combineLegacySize("KR 250", "KR")).toBe("KR 250");
+      expect(combineLegacySize("250", "KR")).toBe("KR 250");
     });
 
     it("preserves system-only values and nulls blank inputs", () => {
@@ -44,15 +48,26 @@ describe("size helpers", () => {
   });
 
   describe("scale chips", () => {
-    it("detects and swaps leading scales without losing widths or fractions", () => {
+    it("detects and swaps leading scales without losing widths, fractions, or clothing M", () => {
       expect(activeSizeScaleChip("US 7.5 M")).toBe("US");
       expect(activeSizeScaleChip("US W 7½")).toBe("US W");
+      expect(activeSizeScaleChip("US M 9.5")).toBe("US M");
+      expect(activeSizeScaleChip("US M ")).toBe("US M");
+      expect(activeSizeScaleChip("US M")).toBe("US");
       expect(activeSizeScaleChip("M")).toBeNull();
 
       expect(applySizeScaleChip("7.5 M", "US W")).toBe("US W 7.5 M");
       expect(applySizeScaleChip("US 7.5 M", "IT")).toBe("IT 7.5 M");
       expect(applySizeScaleChip("US W 7½", "US W")).toBe("7½");
       expect(applySizeScaleChip("", "EU")).toBe("EU ");
+      // Clothing size M: applying US -> "US M", switching to IT -> "IT M", toggling US -> "M".
+      expect(applySizeScaleChip("M", "US")).toBe("US M");
+      expect(applySizeScaleChip("US M", "IT")).toBe("IT M");
+      expect(applySizeScaleChip("US M", "US")).toBe("M");
+      // Empty-field chip tap ("US M ") still swaps/toggles cleanly.
+      expect(applySizeScaleChip("", "US M")).toBe("US M ");
+      expect(applySizeScaleChip("US M ", "US W")).toBe("US W ");
+      expect(applySizeScaleChip("US M ", "US M")).toBe("");
     });
   });
 
@@ -72,6 +87,7 @@ describe("size helpers", () => {
       expect(isApparelShoeSizeText("EU 38/39")).toBe(true);
       expect(isApparelShoeSizeText("M 9.5 / W 10.5")).toBe(true);
       expect(isApparelShoeSizeText("38 IT")).toBe(true);
+      expect(isApparelShoeSizeText("2 m")).toBe(false);
       expect(isApparelShoeSizeText("1 in x 55 yd")).toBe(false);
     });
 
@@ -79,6 +95,16 @@ describe("size helpers", () => {
       expect(
         ["Size 10.5", "Size 9.5", "7.5 M", "7½"].sort(compareSizeLabels),
       ).toEqual(["7.5 M", "7½", "Size 9.5", "Size 10.5"]);
+
+      expect(["US 8", "US 7 1/2", "US 7"].sort(compareSizeLabels)).toEqual([
+        "US 7",
+        "US 7 1/2",
+        "US 8",
+      ]);
+
+      expect(
+        ["W11.5", "W10", "W9", "W10.5", "W11"].sort(compareSizeLabels),
+      ).toEqual(["W9", "W10", "W10.5", "W11", "W11.5"]);
 
       expect(["M9.5", "M8", "M10"].sort(compareSizeLabels)).toEqual([
         "M8",

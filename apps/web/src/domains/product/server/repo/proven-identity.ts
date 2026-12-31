@@ -508,6 +508,19 @@ export function normalizeSizeValue(
   };
 }
 
+const EXTRACTED_WIDTH =
+  "(?:extra\\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e)";
+const EXTRACTED_SCALE =
+  "(?:us\\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn)";
+const LABELED_SIZE_RE = new RegExp(
+  `\\b(?:size|sz)\\s*[:#-]?\\s*(${EXTRACTED_SCALE}\\s*[:#-]?\\s*\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?(?:\\s*${EXTRACTED_WIDTH})?|\\d{2}\\s*[x×/]\\s*\\d{2}|\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?(?:\\s*${EXTRACTED_WIDTH})?|extra\\s+extra\\s+(?:small|large)|extra\\s+(?:small|large)|one\\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)(?![\\w./-])`,
+  "i",
+);
+const SYSTEM_PREFIXED_SIZE_RE = new RegExp(
+  `\\b(${EXTRACTED_SCALE})\\s*[:#-]?\\s*(\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?)(?:\\s*(${EXTRACTED_WIDTH}))?(?![\\w./-])`,
+  "i",
+);
+
 /** Extract a normalized size from unstructured title/OCR text. */
 export function extractSizeFromText(text: string): {
   size: string | null;
@@ -517,18 +530,14 @@ export function extractSizeFromText(text: string): {
     splitCamelCase(text).replace(/\b\d+(?:\.\d+)?\s*%/g, " "),
   );
 
-  // 1. Explicit labeled size ("Size 9", "Size: M", "Sz XL", "Size 32x30", "Size IT 38")
-  const labeled = prepared.match(
-    /\b(?:size|sz)\s*[:#-]?\s*((?:us\s+[wm]|us|eu|it|fr|au|de|uk|jp)\s*\d{1,2}(?:\.\d+)?(?:\s*(?:wide|narrow|2e|ee|[md]))?|\d{2}\s*[x×/]\s*\d{2}|\d{1,2}(?:\.\d+)?(?:\s*(?:wide|narrow|2e|ee|[md]))?|extra\s+extra\s+(?:small|large)|extra\s+(?:small|large)|one\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)\b/i,
-  );
+  // 1. Explicit labeled size ("Size 9", "Size: M", "Sz XL", "Size 32x30", "Size IT 38/39", "Size US W 8 4E")
+  const labeled = prepared.match(LABELED_SIZE_RE);
   if (labeled?.[1]) {
     return normalizeSizeValue(labeled[1]);
   }
 
-  // 2. System-prefixed numeric size ("US 9.5", "US W 8", "IT 38", "EU 42", "UK 8")
-  const systemPrefixed = prepared.match(
-    /\b(us\s+[wm]|us|eu|it|fr|au|de|uk|jp)\s*[:#-]?\s*(\d{1,2}(?:\.\d+)?)(?:\s*(wide|narrow|2e|ee|[md]))?\b/i,
-  );
+  // 2. System-prefixed numeric size ("US 9.5", "US W 8 4E", "IT 38/39", "EU 42", "UK 8")
+  const systemPrefixed = prepared.match(SYSTEM_PREFIXED_SIZE_RE);
   if (systemPrefixed?.[1] && systemPrefixed[2]) {
     const suffix = systemPrefixed[3] ? ` ${systemPrefixed[3]}` : "";
     return normalizeSizeValue(

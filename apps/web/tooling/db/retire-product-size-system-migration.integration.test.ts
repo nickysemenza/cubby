@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { combineLegacySize } from "@cubby/schemas/size";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 
@@ -35,6 +36,10 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
         (gen_random_uuid(), 'product', 'PRD-S009'),
         (gen_random_uuid(), 'product', 'PRD-S010'),
         (gen_random_uuid(), 'product', 'PRD-S011'),
+        (gen_random_uuid(), 'product', 'PRD-S012'),
+        (gen_random_uuid(), 'product', 'PRD-S013'),
+        (gen_random_uuid(), 'product', 'PRD-S014'),
+        (gen_random_uuid(), 'product', 'PRD-S015'),
         (gen_random_uuid(), 'product', 'PRD-C001'),
         (gen_random_uuid(), 'product', 'PRD-C002');
       INSERT INTO "Vendor" (id, shortcode, name)
@@ -64,6 +69,10 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
         ('PRD-S009', 'Synthetic System Only', NULL::uuid, NULL::text, 'IT', NULL::timestamp),
         ('PRD-S010', 'Synthetic Deleted', $1::uuid, '39', 'IT', now()),
         ('PRD-S011', 'Synthetic Unchanged', $1::uuid, 'M', NULL::text, NULL::timestamp),
+        ('PRD-S012', 'Synthetic US Womens', $1::uuid, 'US W 8', 'US', NULL::timestamp),
+        ('PRD-S013', 'Synthetic US Womens Suffix', $1::uuid, '8 US W', 'US W', NULL::timestamp),
+        ('PRD-S014', 'Synthetic Unknown Scale Dup', $1::uuid, 'KR 250', 'KR', NULL::timestamp),
+        ('PRD-S015', 'Synthetic Unknown Scale Bare', $1::uuid, '250', 'KR', NULL::timestamp),
         ('PRD-C001', 'Synthetic Collide', $1::uuid, '38', 'IT', NULL::timestamp),
         ('PRD-C002', 'Synthetic Collide', $1::uuid, 'IT 38', NULL::text, NULL::timestamp)
       ) AS f(shortcode, name, brand_id, size, size_system, deleted_at)
@@ -120,18 +129,35 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
     }>(`SELECT shortcode, size, xmin::text FROM "Product" ORDER BY shortcode`);
     const byCode = new Map(rows.map((r) => [r.shortcode, r]));
 
-    expect(byCode.get("PRD-S001")?.size).toBe("IT 38");
-    expect(byCode.get("PRD-S002")?.size).toBe("UK 6");
-    expect(byCode.get("PRD-S003")?.size).toBe("US XS");
-    expect(byCode.get("PRD-S004")?.size).toBe("M");
-    expect(byCode.get("PRD-S005")?.size).toBe("32x30");
-    expect(byCode.get("PRD-S006")?.size).toBe("EU 41");
-    expect(byCode.get("PRD-S007")?.size).toBe("38 IT");
-    expect(byCode.get("PRD-S008")?.size).toBe("US 7.5");
-    expect(byCode.get("PRD-S009")?.size).toBe("IT");
-    expect(byCode.get("PRD-S010")?.size).toBe("IT 39");
-    expect(byCode.get("PRD-S011")?.size).toBe("M");
+    // Verify 100% SQL <-> combineLegacySize parity across every folding edge case
+    // (required for historical undo snapshot fingerprints to match migrated rows).
+    const parityCases: readonly [
+      string,
+      string | null,
+      string | null,
+      string | null,
+    ][] = [
+      ["PRD-S001", "38", "IT", "IT 38"],
+      ["PRD-S002", "6", "UK", "UK 6"],
+      ["PRD-S003", "XS", "US", "US XS"],
+      ["PRD-S004", "M", "Alpha", "M"],
+      ["PRD-S005", "32x30", "waist", "32x30"],
+      ["PRD-S006", "EU 41", "EU", "EU 41"],
+      ["PRD-S007", "38 IT", "IT", "38 IT"],
+      ["PRD-S008", "7.5", "USA", "US 7.5"],
+      ["PRD-S009", null, "IT", "IT"],
+      ["PRD-S010", "39", "IT", "IT 39"],
+      ["PRD-S011", "M", null, "M"],
+      ["PRD-S012", "US W 8", "US", "US W 8"],
+      ["PRD-S013", "8 US W", "US W", "8 US W"],
+      ["PRD-S014", "KR 250", "KR", "KR 250"],
+      ["PRD-S015", "250", "KR", "KR 250"],
+      ["PRD-C001", "38", "IT", "IT 38"],
+    ];
+    for (const [code, rawSize, rawSystem, expected] of parityCases) {
+      expect(byCode.get(code)?.size).toBe(expected);
+      expect(combineLegacySize(rawSize, rawSystem)).toBe(expected);
+    }
     expect(byCode.get("PRD-S011")?.xmin).toBe(unchangedXminBefore);
-    expect(byCode.get("PRD-C001")?.size).toBe("IT 38");
   });
 });

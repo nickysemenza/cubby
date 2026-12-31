@@ -28,6 +28,7 @@ import {
   reviewPhotoGroupsOutput,
   type PhotoRunDefaults,
 } from "@cubby/schemas/photo-import-run";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { brandNameKey } from "@cubby/schemas/vendor";
@@ -1352,9 +1353,11 @@ function ExistingProductChanges({
             const after =
               field === "brandId"
                 ? (changes.brandCreate?.name ?? selectedBrand?.name ?? "")
-                : Array.isArray(change)
-                  ? change.join(", ")
-                  : (change ?? "");
+                : field === "size"
+                  ? (combineLegacySize(changes.size, changes.sizeSystem) ?? "")
+                  : Array.isArray(change)
+                    ? change.join(", ")
+                    : (change ?? "");
             const selected = Object.hasOwn(changes, field);
             return (
               <Stack key={field} gap="xs">
@@ -1369,6 +1372,7 @@ function ExistingProductChanges({
                     if (!checked) {
                       delete next[field];
                       if (field === "brandId") delete next.brandCreate;
+                      if (field === "size") delete next.sizeSystem;
                     } else if (field === "tags")
                       next.tags = tags?.kind === "value" ? tags.value : [];
                     else if (field === "brandId")
@@ -1423,18 +1427,17 @@ function ExistingProductChanges({
                         }
                         value={after}
                         disabled={busy}
-                        onCommit={(value, onSaved) =>
-                          saveChanges(
-                            {
-                              ...changes,
-                              [field]:
-                                field === "tags"
-                                  ? splitTags(value)
-                                  : value || (field === "name" ? "" : null),
-                            },
-                            onSaved,
-                          )
-                        }
+                        onCommit={(value, onSaved) => {
+                          const nextChanges = {
+                            ...changes,
+                            [field]:
+                              field === "tags"
+                                ? splitTags(value)
+                                : value || (field === "name" ? "" : null),
+                          };
+                          if (field === "size") delete nextChanges.sizeSystem;
+                          return saveChanges(nextChanges, onSaved);
+                        }}
                       />
                     )}
                   </>
@@ -1950,7 +1953,10 @@ function ProductPanel({
       "create",
     );
     if (!presentation.editable && !isApparelFieldKey(field)) return null;
-    const value = createFields[field];
+    const value =
+      field === "size"
+        ? combineLegacySize(createFields.size, createFields.sizeSystem)
+        : createFields[field];
     const label =
       field === "notes"
         ? "Product notes"
@@ -1975,18 +1981,14 @@ function ProductPanel({
             : undefined
         }
         disabled={busy}
-        onCommit={(next, onSaved) =>
-          saveProduct(
-            {
-              kind: "create",
-              create: {
-                ...createFields,
-                [field]: field === "tags" ? splitTags(next) : next || null,
-              },
-            },
-            onSaved,
-          )
-        }
+        onCommit={(next, onSaved) => {
+          const nextCreate = {
+            ...createFields,
+            [field]: field === "tags" ? splitTags(next) : next || null,
+          };
+          if (field === "size") delete nextCreate.sizeSystem;
+          return saveProduct({ kind: "create", create: nextCreate }, onSaved);
+        }}
       />
     );
   };

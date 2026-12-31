@@ -397,6 +397,18 @@ struct InventoryShelfStateTests {
         #expect(InventoryShelfSizeScale.activeChip(in: "US W 7.5") == "US W")
         #expect(InventoryShelfSizeScale.activeChip(in: "IT 38") == "IT")
         #expect(InventoryShelfSizeScale.activeChip(in: "M") == nil)
+
+        // Clothing size M must not be erased when switching scales.
+        #expect(InventoryShelfSizeScale.apply("US", to: "M") == "US M")
+        #expect(InventoryShelfSizeScale.activeChip(in: "US M") == "US")
+        #expect(InventoryShelfSizeScale.apply("IT", to: "US M") == "IT M")
+        #expect(InventoryShelfSizeScale.apply("US", to: "US M") == "M")
+
+        // Empty-field chip tap ("US M ") still swaps and toggles cleanly.
+        #expect(InventoryShelfSizeScale.apply("US M", to: "") == "US M ")
+        #expect(InventoryShelfSizeScale.activeChip(in: "US M ") == "US M")
+        #expect(InventoryShelfSizeScale.apply("US W", to: "US M ") == "US W ")
+        #expect(InventoryShelfSizeScale.apply("US M", to: "US M ") == "")
     }
 
     @Test func clearingFiltersAndFullListAccountForSizeFilter() {

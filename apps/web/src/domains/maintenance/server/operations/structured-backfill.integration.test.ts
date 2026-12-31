@@ -366,4 +366,81 @@ describe("structured identity backfill page", () => {
       ],
     );
   });
+
+  it("projects active legacy sizeSystem holds onto size until a newer size release supersedes them", async () => {
+    const heldShoe = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Held Loafer",
+    });
+    const releasedShoe = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Released Loafer",
+    });
+    const t1 = new Date("2026-01-01T00:00:00.000Z");
+    const t2 = new Date("2026-01-02T00:00:00.000Z");
+    await getDb(ctx.db)
+      .insert(decision)
+      .values([
+        {
+          channel: "assignment",
+          kind: "none",
+          subject: `product:${heldShoe.id}`,
+          slot: "sizeSystem",
+          field: "sizeSystem",
+          value: null,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          at: t1,
+        },
+        {
+          channel: "assignment",
+          kind: "none",
+          subject: `product:${releasedShoe.id}`,
+          slot: "sizeSystem",
+          field: "sizeSystem",
+          value: null,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          at: t1,
+        },
+        {
+          channel: "assignment",
+          kind: "release",
+          subject: `product:${releasedShoe.id}`,
+          slot: "size",
+          field: "size",
+          value: null,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          at: t2,
+        },
+      ]);
+
+    const rows = [heldShoe, releasedShoe]
+      .map(pageRow)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const identities = new Map([
+      [heldShoe.id, agreed({ size: "IT 38" })],
+      [releasedShoe.id, agreed({ size: "IT 39" })],
+    ]);
+
+    const result = await applyBackfillPage(
+      ctx.db,
+      ctx.actor,
+      rows,
+      identities,
+      50,
+    );
+    expect(result.skippedMemberCleared).toBe(1);
+    expect(result.written).toEqual([releasedShoe.id]);
+
+    const after = new Map(
+      (
+        await getDb(ctx.db)
+          .select({ id: product.id, size: product.size })
+          .from(product)
+          .where(inArray(product.id, [heldShoe.id, releasedShoe.id]))
+      ).map((r) => [r.id, r.size]),
+    );
+    expect(after.get(heldShoe.id)).toBeNull();
+    expect(after.get(releasedShoe.id)).toBe("IT 39");
+  });
 });
