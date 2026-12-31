@@ -2645,6 +2645,32 @@ fn average_prices_cover_weighting_estimates_ranges_steps_and_legacy_fallback() {
         "zero-lower range explain rate is averaged 500 cents per each, not first group's 400",
     );
 
+    // An exact 0 oz request also carries the averaged 500 cents per each rate (not 400).
+    let r_exact_zero = cost_with(
+        vec![row(
+            "item",
+            "synthetic spice",
+            Some((0.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(r_exact_zero.price, 0.0, 1e-6, "exact 0 oz costs $0");
+    let exact_zero_steps = r_exact_zero.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("exact 0 oz explain path");
+    assert_close(
+        exact_zero_steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "exact 0 oz explain rate is averaged 500 cents per each, not first group's 400",
+    );
+
     // A $0 real group alongside a $6 real group averages to $3 and keeps a non-zero explain rate.
     let free_and_paid = WProductInput {
         id: "p-free-paid".to_string(),

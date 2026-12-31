@@ -9,8 +9,11 @@
 //! Pure serde + parser code (no JsValue except the export shims) so
 //! `cargo test` runs natively.
 
+use std::str::FromStr;
+
 use ingredient::unit::{
-    MeasureKind, parse_portion_label, usda_portion_unit, usda_serving_size_unit,
+    ConversionStep, MeasureKind, convert_measure_with_qualifier_explained, make_graph,
+    parse_portion_label, usda_portion_unit, usda_serving_size_unit,
 };
 use ingredient::{
     DensityQualifier, from_str as parse_ingredient_str,
@@ -22,6 +25,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+use crate::conversion::{WAmountExplainedKind, WAmountExplainedKinds, WConversionStep};
 use crate::costing::ProductGraphs;
 use crate::{WAmount, WAmounts, WUnitMapping, WUnitMappings};
 
@@ -959,23 +963,19 @@ pub fn serving_basis_unit(serving_size_unit: Option<String>) -> String {
     serving_basis(serving_size_unit.as_deref()).to_owned()
 }
 
-/// Canonical comparable unit spelling from the engine's own unit parser
-/// (`"cups"` / `"Cup"` → `"cup"`, `"tablespoons"` → `"tbsp"`, `"bunches"` → `"bunch"`).
+/// Canonical comparable unit spelling from the engine's own unit parser.
+/// Recognized units normalize to their canonical spelling (`"cups"` / `"Cup"` → `"cup"`,
+/// `"tablespoons"` → `"tbsp"`). Unrecognized custom units stay trimmed and lowercased
+/// without singularizing, so labels like `"bag XS"` and `"bag X"` never merge.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn normalize_unit(unit: &str) -> String {
     let trimmed = unit.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let normalized = Measure::new(trimmed, 1.0)
-        .unit()
-        .normalize()
-        .to_str()
-        .into_owned();
-    if normalized.is_empty() {
-        trimmed.to_lowercase()
-    } else {
-        normalized
+    match Measure::new(trimmed, 1.0).unit().normalize() {
+        Unit::Other(_) => trimmed.to_lowercase(),
+        known => known.to_str().into_owned(),
     }
 }
 
@@ -1083,6 +1083,201 @@ pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOpti
             })
             .collect(),
     )
+}
+
+fn round_sig(value: f64, sig: i32) -> f64 {
+    if value == 0.0 || !value.is_finite() {
+        return value;
+    }
+    let digits = (sig - 1) - value.abs().log10().floor() as i32;
+    let power = 10f64.powi(digits);
+    (value * power).round() / power
+}
+
+fn money_dollars(measure: &Measure) -> Option<(f64, Option<f64>)> {
+    let scale = match measure.unit().normalize() {
+        Unit::Dollar => 1.0,
+        Unit::Cent => 0.01,
+        _ => return None,
+    };
+    let lower = measure.value() * scale;
+    if !lower.is_finite() || lower < 0.0 {
+        return None;
+    }
+    let upper = measure
+        .upper_value()
+        .map(|bound| bound * scale)
+        .filter(|bound| bound.is_finite() && *bound > lower);
+    Some((lower, upper))
+}
+
+fn invert_conversion_steps(
+    steps: &[ConversionStep],
+    expected_from: &Unit,
+) -> Option<Vec<WConversionStep>> {
+    if steps.is_empty() || steps.first()?.from_unit != *expected_from {
+        return None;
+    }
+    let mut reversed = Vec::with_capacity(steps.len());
+    for step in steps.iter().rev() {
+        if !step.factor.is_finite() || step.factor <= 0.0 {
+            return None;
+        }
+        let inv = 1.0 / step.factor;
+        if !inv.is_finite() {
+            return None;
+        }
+        reversed.push(WConversionStep {
+            from_unit: step.to_unit.to_str().into_owned(),
+            to_unit: step.from_unit.to_str().into_owned(),
+            factor: inv,
+        });
+    }
+    Some(reversed)
+}
+
+/// Explain conversions from `amount_w` to every kind in `target_kinds` across one
+/// or more linked products without pooling siblings or leaking replaced scalar /
+/// stored price edges. Money in is the exact inverse of money out: both directions
+/// use each product's average-price groups (or legacy fallback when absent) and
+/// select the cheapest product that converts to that target.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn explain_products_amount_kinds(
+    products: WProductDisplayInputs,
+    target_kinds: Vec<String>,
+    amount_w: WAmount,
+) -> Result<WAmountExplainedKinds, String> {
+    let measure = amount_w.to_measure();
+    let input_is_money = measure.kind() == MeasureKind::Money;
+    let isolated: Vec<(ProductGraphs, Option<f64>, bool)> = products
+        .0
+        .iter()
+        .map(|product| {
+            (
+                ProductGraphs::new([product]),
+                product.price,
+                product.average_prices.is_some(),
+            )
+        })
+        .collect();
+    let empty_graph = make_graph(&[]);
+    let mut out = Vec::with_capacity(target_kinds.len());
+
+    for kind_str in target_kinds {
+        let target_kind = MeasureKind::from_str(&kind_str)
+            .map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
+        let (result, path) = if input_is_money && target_kind == MeasureKind::Money {
+            match convert_measure_with_qualifier_explained(
+                &measure,
+                None,
+                MeasureKind::Money,
+                &empty_graph,
+            ) {
+                Some((m, steps)) => (
+                    Some(WAmount::from(m)),
+                    (!steps.is_empty())
+                        .then(|| steps.into_iter().map(WConversionStep::from).collect()),
+                ),
+                None => (None, None),
+            }
+        } else if !input_is_money && target_kind == MeasureKind::Money {
+            let best = isolated
+                .iter()
+                .filter_map(|(graph, price, has_average)| {
+                    graph.dialog_money(0, *price, std::slice::from_ref(&measure), *has_average)
+                })
+                .filter(|resolved| {
+                    let v = resolved.measure.value();
+                    v.is_finite() && v >= 0.0
+                })
+                .min_by(|a, b| a.measure.value().total_cmp(&b.measure.value()));
+            match best {
+                Some(resolved) => (
+                    Some(WAmount::from(&resolved.measure)),
+                    (!resolved.steps.is_empty()).then(|| {
+                        resolved
+                            .steps
+                            .into_iter()
+                            .map(WConversionStep::from)
+                            .collect()
+                    }),
+                ),
+                None => (None, None),
+            }
+        } else if input_is_money {
+            // Money -> physical target: exact inverse of physical -> money.
+            // Probe 1 unit of `target_unit` on each product in isolation and pick
+            // the cheapest positive cost per unit (same product choice as forward).
+            let resolved_reverse = money_dollars(&measure).and_then(|(dollars, upper_dollars)| {
+                let target_unit = target_kind.unit().normalize();
+                let one_target = Measure::new(&target_unit.to_str(), 1.0);
+                let best = isolated
+                    .iter()
+                    .filter_map(|(graph, price, has_average)| {
+                        graph.dialog_money(
+                            0,
+                            *price,
+                            std::slice::from_ref(&one_target),
+                            *has_average,
+                        )
+                    })
+                    .filter(|resolved| {
+                        let cost_per_unit = resolved.measure.value();
+                        cost_per_unit.is_finite() && cost_per_unit > 0.0
+                    })
+                    .min_by(|a, b| a.measure.value().total_cmp(&b.measure.value()))?;
+                let cost_per_unit = best.measure.value();
+                let lower = round_sig(dollars / cost_per_unit, 6);
+                if !lower.is_finite() {
+                    return None;
+                }
+                let upper = upper_dollars
+                    .map(|u| round_sig(u / cost_per_unit, 6))
+                    .filter(|u| u.is_finite() && *u > lower);
+                let converted = match upper {
+                    Some(bound) => Measure::with_range(&target_unit.to_str(), lower, bound),
+                    None => Measure::new(&target_unit.to_str(), lower),
+                };
+                let reversed_path = invert_conversion_steps(&best.steps, &target_unit);
+                Some((WAmount::from(converted.denormalize()), reversed_path))
+            });
+            match resolved_reverse {
+                Some((amt, steps)) => (Some(amt), steps),
+                None => (None, None),
+            }
+        } else {
+            // Physical -> physical: run on each product's isolated physical graph
+            // (which never contains money edges or sibling mappings).
+            let hit = if isolated.is_empty() {
+                convert_measure_with_qualifier_explained(&measure, None, target_kind, &empty_graph)
+            } else {
+                isolated.iter().find_map(|(graph, _, _)| {
+                    let phys = graph.product_graph(0)?;
+                    convert_measure_with_qualifier_explained(
+                        &measure,
+                        None,
+                        target_kind.clone(),
+                        phys,
+                    )
+                })
+            };
+            match hit {
+                Some((m, steps)) => (
+                    Some(WAmount::from(m)),
+                    (!steps.is_empty())
+                        .then(|| steps.into_iter().map(WConversionStep::from).collect()),
+                ),
+                None => (None, None),
+            }
+        };
+        out.push(WAmountExplainedKind {
+            kind: kind_str,
+            result,
+            path,
+        });
+    }
+
+    Ok(WAmountExplainedKinds(out))
 }
 
 /// Synthesize mappings and comparable prices with one graph per Product.
@@ -2187,11 +2382,210 @@ mod tests {
             ("fl oz", "fl oz"),
             ("each", "each"),
             ("Each", "each"),
-            ("bunches", "bunch"),
+            ("bag XS", "bag xs"),
+            ("bag X", "bag x"),
+            ("  Bag XS ", "bag xs"),
+            ("bunches", "bunches"),
             ("bunch", "bunch"),
             ("", ""),
         ] {
             assert_eq!(normalize_unit(input), expected, "{input}");
         }
+        assert_ne!(normalize_unit("bag XS"), normalize_unit("bag X"));
+    }
+
+    #[test]
+    fn explain_products_amount_kinds_is_bidirectional_isolated_and_honors_legacy_fallback() {
+        let amount = |value: f64, unit: &str| WAmount {
+            value,
+            unit: unit.to_string(),
+            upper_value: None,
+        };
+        let mapping = |a: (f64, &str), b: (f64, &str)| WUnitMapping {
+            a: amount(a.0, a.1),
+            b: amount(b.0, b.1),
+            source: None,
+            source_metadata: None,
+        };
+        let avg = |unit: &str, price: f64, count: u32, estimated: bool| WAveragePrice {
+            unit: unit.to_string(),
+            price,
+            count,
+            estimated,
+        };
+        let by_kind = |entries: &[WAmountExplainedKind], kind: &str| -> Option<(f64, String)> {
+            entries
+                .iter()
+                .find(|e| e.kind == kind)
+                .and_then(|e| e.result.as_ref())
+                .map(|r| (r.value, r.unit.clone()))
+        };
+
+        // 1. One product with $2 and $6 quotes (avg $4/each) + 1 each = 120 g,
+        //    plus a replaced stored money edge (1 cup = $1) that must never take part.
+        let make_quoted = || WProductInput {
+            id: "p-quoted".to_string(),
+            price: Some(6.0),
+            average_prices: Some(vec![avg("each", 4.0, 2, false)]),
+            unit_mappings: vec![
+                mapping((1.0, "each"), (120.0, "g")),
+                mapping((1.0, "cup"), (1.0, "dollar")),
+            ],
+            ..Default::default()
+        };
+        let fwd = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_quoted()]),
+            vec!["weight".into(), "volume".into(), "money".into()],
+            amount(120.0, "g"),
+        )
+        .expect("forward quoted")
+        .0;
+        let (fwd_money, fwd_unit) = by_kind(&fwd, "money").expect("120 g -> $4");
+        assert_eq!(fwd_unit, "$");
+        assert!((fwd_money - 4.0).abs() < 1e-4);
+
+        let rev = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_quoted()]),
+            vec!["weight".into(), "volume".into(), "money".into()],
+            amount(4.0, "dollar"),
+        )
+        .expect("reverse quoted")
+        .0;
+        let (rev_weight, rev_unit) = by_kind(&rev, "weight").expect("$4 -> 120 g");
+        assert_eq!(rev_unit, "g");
+        assert!((rev_weight - 120.0).abs() < 1e-3);
+        assert!(
+            by_kind(&rev, "volume").is_none(),
+            "replaced $1/cup edge must not participate in reverse"
+        );
+        let cup_fwd = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_quoted()]),
+            vec!["money".into()],
+            amount(1.0, "cup"),
+        )
+        .expect("forward replaced cup")
+        .0;
+        assert!(
+            by_kind(&cup_fwd, "money").is_none(),
+            "replaced $1/cup edge must not participate in forward"
+        );
+
+        // 2. Measured-only product ($4/lb, 1 cup = 8 oz, price: None).
+        let make_measured = || WProductInput {
+            id: "p-measured".to_string(),
+            price: None,
+            measured_prices: vec![WMeasuredPrice {
+                price: 4.0,
+                amount: amount(1.0, "lb"),
+            }],
+            average_prices: Some(vec![avg("lb", 4.0, 1, false)]),
+            unit_mappings: vec![mapping((1.0, "cup"), (8.0, "oz"))],
+            ..Default::default()
+        };
+        let m_fwd = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_measured()]),
+            vec!["money".into()],
+            amount(1.0, "cup"),
+        )
+        .expect("measured forward")
+        .0;
+        assert!((by_kind(&m_fwd, "money").expect("1 cup -> $2").0 - 2.0).abs() < 1e-4);
+        let m_rev = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_measured()]),
+            vec!["weight".into(), "volume".into()],
+            amount(2.0, "dollar"),
+        )
+        .expect("measured reverse")
+        .0;
+        assert!((by_kind(&m_rev, "weight").expect("$2 -> 8 oz in g").0 - 226.796).abs() < 0.05);
+        assert!((by_kind(&m_rev, "volume").expect("$2 -> 1 cup in ml").0 - 236.588).abs() < 0.05);
+
+        // 3. Two linked products with different averages: cheapest wins in both directions, no pooling.
+        let make_expensive = || WProductInput {
+            id: "p-expensive".to_string(),
+            price: Some(10.0),
+            average_prices: Some(vec![avg("each", 10.0, 1, false)]),
+            unit_mappings: vec![
+                mapping((1.0, "each"), (120.0, "g")),
+                mapping((1.0, "each"), (1.0, "cup")),
+            ],
+            ..Default::default()
+        };
+        let multi_fwd = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_quoted(), make_expensive()]),
+            vec!["money".into()],
+            amount(120.0, "g"),
+        )
+        .expect("multi forward")
+        .0;
+        assert!((by_kind(&multi_fwd, "money").expect("cheapest $4").0 - 4.0).abs() < 1e-4);
+        let multi_rev = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_quoted(), make_expensive()]),
+            vec!["weight".into(), "volume".into()],
+            amount(4.0, "dollar"),
+        )
+        .expect("multi reverse")
+        .0;
+        assert!((by_kind(&multi_rev, "weight").expect("$4 -> 120 g").0 - 120.0).abs() < 1e-3);
+        // Volume only converts via expensive ($10/cup): $4 buys 0.4 cup (~94.635 ml).
+        assert!(
+            (by_kind(&multi_rev, "volume")
+                .expect("$4 -> 0.4 cup in ml")
+                .0
+                - 94.6353)
+                .abs()
+                < 0.05
+        );
+
+        // 4. Unpriced product: physical works, money fails both ways.
+        let make_unpriced = || WProductInput {
+            id: "p-unpriced".to_string(),
+            price: None,
+            average_prices: Some(vec![]),
+            unit_mappings: vec![mapping((1.0, "each"), (120.0, "g"))],
+            ..Default::default()
+        };
+        let u_fwd = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_unpriced()]),
+            vec!["weight".into(), "money".into()],
+            amount(1.0, "each"),
+        )
+        .expect("unpriced forward")
+        .0;
+        assert!((by_kind(&u_fwd, "weight").expect("1 each -> 120 g").0 - 120.0).abs() < 1e-3);
+        assert!(by_kind(&u_fwd, "money").is_none());
+        let u_rev = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_unpriced()]),
+            vec!["weight".into()],
+            amount(4.0, "dollar"),
+        )
+        .expect("unpriced reverse")
+        .0;
+        assert!(by_kind(&u_rev, "weight").is_none());
+
+        // 5. Legacy input without average_prices keeps scalar fallback in both directions.
+        let make_legacy = || WProductInput {
+            id: "p-legacy".to_string(),
+            price: Some(6.0),
+            average_prices: None,
+            unit_mappings: vec![mapping((1.0, "each"), (120.0, "g"))],
+            ..Default::default()
+        };
+        let l_fwd = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_legacy()]),
+            vec!["money".into()],
+            amount(120.0, "g"),
+        )
+        .expect("legacy forward")
+        .0;
+        assert!((by_kind(&l_fwd, "money").expect("120 g -> $6").0 - 6.0).abs() < 1e-4);
+        let l_rev = explain_products_amount_kinds(
+            WProductDisplayInputs(vec![make_legacy()]),
+            vec!["weight".into()],
+            amount(4.0, "dollar"),
+        )
+        .expect("legacy reverse")
+        .0;
+        assert!((by_kind(&l_rev, "weight").expect("$4 -> 80 g").0 - 80.0).abs() < 1e-3);
     }
 }

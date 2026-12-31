@@ -12,7 +12,7 @@ import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
 import type { Result } from "~/lib/result-types";
 import {
-  priceProductAmounts,
+  explainProductsAmountKinds,
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
@@ -140,54 +140,35 @@ function ConversionDialogContent({
         Record<AmountKind, readonly WConversionStep[]>
       > = {};
 
-      // One MeasureGraph build for all non-money (or fallback) target kinds.
-      // When product pricing inputs are present, money always comes from the
-      // average-aware per-product engine (`priceProductAmounts`) so sibling
-      // products never pool mappings and measured/averaged prices match labels.
-      const graphKinds =
-        pricingProducts && effectiveKinds.includes("money")
-          ? effectiveKinds.filter((kind) => kind !== "money")
-          : [...effectiveKinds];
+      // When product pricing inputs are present, resolve every direction
+      // (including money -> physical) through the engine's isolated bidirectional
+      // resolver so replaced scalar/stored price edges never take part and sibling
+      // products never pool.
       try {
-        if (graphKinds.length > 0) {
-          const explained = wasm.conv_amount_explain_kinds(
-            mappings,
-            graphKinds,
-            currentAmount,
-          );
-          for (const entry of explained) {
-            const kind = effectiveKinds.find((k) => k === entry.kind);
-            if (!kind) continue;
-            if (entry.result) {
-              results[kind] = ok(entry.result);
-            } else {
-              results[kind] = err(
-                `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
-              );
-            }
-            if (entry.path && entry.path.length > 0) {
-              resultPaths[kind] = entry.path;
-            }
+        const explained = pricingProducts
+          ? explainProductsAmountKinds(
+              pricingProducts,
+              effectiveKinds,
+              currentAmount,
+            )
+          : wasm.conv_amount_explain_kinds(
+              mappings,
+              [...effectiveKinds],
+              currentAmount,
+            );
+        for (const entry of explained) {
+          const kind = effectiveKinds.find((k) => k === entry.kind);
+          if (!kind) continue;
+          if (entry.result) {
+            results[kind] = ok(entry.result);
+          } else {
+            results[kind] = err(
+              `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
+            );
           }
-        }
-        if (pricingProducts && effectiveKinds.includes("money")) {
-          let best: number | null = null;
-          for (const candidate of pricingProducts) {
-            const [dollars] = priceProductAmounts(candidate, [currentAmount]);
-            if (
-              dollars != null &&
-              Number.isFinite(dollars) &&
-              (best === null || dollars < best)
-            ) {
-              best = dollars;
-            }
+          if (entry.path && entry.path.length > 0) {
+            resultPaths[kind] = entry.path;
           }
-          results.money =
-            best !== null
-              ? ok({ value: best, unit: "dollar" })
-              : err(
-                  `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to 'money'`,
-                );
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
