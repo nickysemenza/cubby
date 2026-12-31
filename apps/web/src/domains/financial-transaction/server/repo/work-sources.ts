@@ -1,7 +1,5 @@
 import {
   allocationCohort,
-  duplicatePurchaseCohort,
-  duplicateSpendCohort,
   settlementCohort,
 } from "~/domains/financial-transaction/server/repo/work-facts";
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
@@ -14,7 +12,7 @@ const retiredMoneyProblemSource = ({
   label,
 }: {
   id: string;
-  entity: "purchase" | "expense" | "financialTransaction";
+  entity: "purchase" | "financialTransaction";
   reconciler: "purchaseEvent" | "bankEvent";
   label: string;
 }): WorkSource => {
@@ -39,18 +37,6 @@ export const moneyProblemWorkSources = (): WorkSource[] => [
     entity: "purchase",
     reconciler: "purchaseEvent",
     label: "Purchase financial settlement mismatch",
-  }),
-  retiredMoneyProblemSource({
-    id: duplicateSpendCohort,
-    entity: "expense",
-    reconciler: "purchaseEvent",
-    label: "Possible duplicate spend",
-  }),
-  retiredMoneyProblemSource({
-    id: duplicatePurchaseCohort,
-    entity: "purchase",
-    reconciler: "purchaseEvent",
-    label: "Possible duplicate purchase",
   }),
   retiredMoneyProblemSource({
     id: allocationCohort,
