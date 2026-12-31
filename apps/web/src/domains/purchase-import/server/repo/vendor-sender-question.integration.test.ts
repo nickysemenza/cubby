@@ -61,6 +61,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { AppError } from "~/server/errors/app-error";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { memberSessionAgent } from "~/server/lib/member-actor";
@@ -3210,33 +3211,67 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     expect(qA).toBeDefined();
     expect(qB).toBeDefined();
 
-    // Run many concurrent rounds to maximize the chance of surfacing a
-    // deadlock on the old unordered FOR UPDATE / UPDATE paths. Even one
-    // Postgres deadlock aborts one task with `40P01` and fails this test.
+    // Run concurrent rounds covering BOTH direct `answerNeedsYouQuestion` and
+    // idempotent `machinery.decide` (`insideOuterTransaction === true`) against
+    // `reconcilePrimaryVendorSenderQuestion`. Only explicitly expected business
+    // refusals (`CONSTRAINT_VIOLATION` / `JOB_NOT_FOUND`) are tolerated — any
+    // translated or raw Postgres deadlock (`40P01`) or unexpected DB failure
+    // fails the test immediately.
     for (let round = 0; round < 6; round++) {
+      const useIdempotentPath = round % 2 === 1;
+      const confirmTask = useIdempotentPath
+        ? (async () => {
+            const headers = new Headers({
+              "idempotency-key": `multi-q-deadlock-round-${round}`,
+            });
+            const requestContext = requireActor(
+              createTestRequestContext(ctx.db, {
+                auth: { userId: ctx.actor.userId },
+                headers,
+              }),
+            );
+            const decided = await machineryHandlers.operations.decide({
+              data: {
+                questionId: qB!.id,
+                actionId: `confirm_vendor_sender:${sellerB.entityId}`,
+              },
+              request: {
+                principal: systemPrincipal(requestContext),
+                signal: new AbortController().signal,
+                headers,
+              },
+            });
+            if (
+              !decided.ok &&
+              decided.error.reason !== "CONSTRAINT_VIOLATION" &&
+              decided.error.reason !== "JOB_NOT_FOUND"
+            ) {
+              throw new Error(
+                `Unexpected decide failure: ${decided.error.reason}: ${decided.error.message}`,
+              );
+            }
+          })()
+        : answerNeedsYouQuestion(
+            ctx.db,
+            ctx.actor,
+            {
+              questionId: qB!.id,
+              actionId: `confirm_vendor_sender:${sellerB.entityId}`,
+            },
+            { memberPartyId: party.id },
+          ).catch((error: unknown) => {
+            if (
+              error instanceof AppError &&
+              (error.reason === "CONSTRAINT_VIOLATION" ||
+                error.reason === "JOB_NOT_FOUND")
+            ) {
+              return;
+            }
+            throw error;
+          });
+
       await Promise.all([
-        // Confirmation on question B drives:
-        //   (1) `reReadOpenVendorSenderQuestion(forUpdate, senderAddress)` →
-        //       locks the full sender set in id ASC,
-        //   (2) `reconcilePrimaryVendorSenderQuestion` (via stale-primary
-        //       reconciler) → same ordered lock,
-        //   (3) `dismissOpenVendorSenderQuestionsForSender` → same ordered lock.
-        answerNeedsYouQuestion(
-          ctx.db,
-          ctx.actor,
-          {
-            questionId: qB!.id,
-            actionId: `confirm_vendor_sender:${sellerB.entityId}`,
-          },
-          { memberPartyId: party.id },
-        ).catch((error: unknown) => {
-          // A `CONSTRAINT_VIOLATION` from candidate ambiguity is fine; a raw
-          // Postgres deadlock (`40P01`) is NOT.
-          const msg = String(
-            error instanceof Error ? error.message : (error ?? ""),
-          );
-          if (/deadlock/i.test(msg)) throw error;
-        }),
+        confirmTask,
         // Independent transaction mimicking the post-commit reconcile hook
         // for mailA's sender — must lock questions in the same id ASC order.
         withTransactionDatabase(ctx.db, async (tx) => {
@@ -3244,11 +3279,6 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
             id: mailA.emailRow.id,
             sender: display,
           });
-        }).catch((error: unknown) => {
-          const msg = String(
-            error instanceof Error ? error.message : (error ?? ""),
-          );
-          if (/deadlock/i.test(msg)) throw error;
         }),
       ]);
 

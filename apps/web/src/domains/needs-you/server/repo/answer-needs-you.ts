@@ -1585,7 +1585,53 @@ async function answerConfirmVendorSenderAction(
   if (!checked.ok) return { error: checked.error };
   // The validator may have re-pointed the question to a sibling Email; use
   // its refreshed row so downstream reads the current primary/metadata.
-  const liveRow = checked.row;
+  let liveRow = checked.row;
+  // Inside an outer session-receipt transaction, validation skipped row locks
+  // so `dismissStale()` could commit on an independent connection without
+  // self-deadlocking. Now that validation passed (and no independent-connection
+  // dismiss will run), lock the full open sender question set in ascending
+  // `id` order BEFORE `markNeedsYouAnswered` so idempotent confirmation and
+  // concurrent `reconcilePrimaryVendorSenderQuestion` acquire multi-question
+  // locks in the exact same order.
+  if (insideOuterTransaction) {
+    const lockedSet = await lockOpenVendorSenderQuestionsForSender(tx, {
+      senderAddress: checked.payload.sender,
+      includeQuestionId: liveRow.id,
+    });
+    const lockedRow = lockedSet.find(
+      (candidate) => candidate.id === liveRow.id,
+    );
+    if (!lockedRow) {
+      throw createAppError(
+        "JOB_NOT_FOUND",
+        "This question has already been answered or dismissed.",
+      );
+    }
+    if (
+      lockedRow.primaryEntityId !== liveRow.primaryEntityId ||
+      lockedRow.metadata?.emailChecksum !== liveRow.metadata?.emailChecksum
+    ) {
+      const revalidated = await validateVendorSenderQuestionForConfirmation(
+        tx,
+        lockedRow,
+        {
+          sender: checked.payload.sender,
+          vendorShortcode: checked.payload.vendorId,
+          vendorEntityId: checked.payload.vendorEntityId,
+        },
+      );
+      if (!revalidated.eligible) {
+        // Throwing rolls back the outer transaction (keeping the refreshed row
+        // open), so never claim the stale question was closed.
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The email evidence or candidate Vendor changed while confirming. Refresh and review the updated question.",
+        );
+      }
+    }
+    liveRow = lockedRow;
+  }
+
   const answered = await markNeedsYouAnswered(tx, {
     id: liveRow.id,
     actionId: action.id,
@@ -1596,36 +1642,6 @@ async function answerConfirmVendorSenderAction(
       "JOB_NOT_FOUND",
       "This question has already been answered or dismissed.",
     );
-  }
-  // Inside an outer session-receipt transaction, validation held no row lock,
-  // so a concurrent post-commit sync may have re-pointed the question between
-  // validation and `markNeedsYouAnswered`. `markNeedsYouAnswered`'s UPDATE
-  // locks the row `FOR UPDATE` inside `tx`, so after this point no further
-  // concurrent change can happen — but the row we just answered may already
-  // have different `primaryEntityId` / `metadata.emailChecksum` than what the
-  // validator saw. Re-validate against the live row before applying the
-  // sender attribution so `applyConfirmVendorSenderAction` writes
-  // `senderAttributionUndo` onto the REFRESHED metadata (not the stale copy
-  // the validator captured).
-  if (
-    answered.primaryEntityId !== liveRow.primaryEntityId ||
-    answered.metadata?.emailChecksum !== liveRow.metadata?.emailChecksum
-  ) {
-    const eligibility = await validateVendorSenderQuestionForConfirmation(
-      tx,
-      answered,
-      {
-        sender: checked.payload.sender,
-        vendorShortcode: checked.payload.vendorId,
-        vendorEntityId: checked.payload.vendorEntityId,
-      },
-    );
-    if (!eligibility.eligible) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        vendorSenderConfirmationRefusalMessage(eligibility.reason),
-      );
-    }
   }
   const notice = await applyConfirmVendorSenderAction(
     tx,
