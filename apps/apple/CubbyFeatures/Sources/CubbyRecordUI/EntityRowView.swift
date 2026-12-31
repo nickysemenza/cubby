@@ -317,9 +317,11 @@ package struct EntityRowView: View {
         case .ledgerParty:
             return PeopleMark.people(key: key, id: row.id, title: row.title, imageURL: imageURL)
         case .ledgerTransfer:
-            let fromName = row.raw.recordValue("fromPartyName")?.stringValue?
+            let fromName =
+                row.raw.recordValue("fromPartyName")?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let toName = row.raw.recordValue("toPartyName")?.stringValue?
+            let toName =
+                row.raw.recordValue("toPartyName")?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !fromName.isEmpty, !toName.isEmpty {
                 let fromID = row.raw.recordValue("fromPartyId")?.stringValue

@@ -48,7 +48,7 @@ private struct IridescentProposalModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Group {
             if active && showLabel {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(label)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -58,7 +58,10 @@ private struct IridescentProposalModifier: ViewModifier {
                         .overlay(
                             Capsule().strokeBorder(
                                 CubbyTokens.proposalBorder,
-                                lineWidth: CubbyTokens.hairlineWidth))
+                                lineWidth: CubbyTokens.hairlineWidth)
+                        )
+                        .padding(.top, CubbyTokens.Space.sm)
+                        .padding(.horizontal, CubbyTokens.Space.md)
                     content
                 }
             } else {

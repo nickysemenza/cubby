@@ -41,7 +41,7 @@ final class RecordNeedsYouModel {
             guard !Task.isCancelled else { return }
             questions = items
             error = nil
-        } catch where Task.isCancelled || error.isCancellation {
+        } catch  where Task.isCancelled || error.isCancellation {
         } catch {
             self.error = error.userMessage
             Diagnostics.report(error, context: "recordPage.needsYou.load")
@@ -64,7 +64,7 @@ final class RecordNeedsYouModel {
             answeredIDs.insert(questionID)
             appModel.recordEntityMutation(keys: [descriptor.key])
             await load(recordID: recordID, descriptor: descriptor, client: appModel.client)
-        } catch where Task.isCancelled || error.isCancellation {
+        } catch  where Task.isCancelled || error.isCancellation {
         } catch {
             actionError = error.userMessage
             Diagnostics.report(error, context: "recordPage.needsYou.decide")
@@ -319,7 +319,8 @@ private struct RecordNeedsYouQuestionRow: View {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs / 2) {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                         StatusPill(
-                            text: "AI · \(suggestion.confidence.formatted(.percent.precision(.fractionLength(0))))",
+                            text:
+                                "AI · \(suggestion.confidence.formatted(.percent.precision(.fractionLength(0))))",
                             tone: .proposal,
                             symbol: .ai)
                         if let suggestedAction {
@@ -344,7 +345,8 @@ private struct RecordNeedsYouQuestionRow: View {
                     let label = question.label(for: action, naming: refName)
                     if action.kind == .uploadEvidence, let qid = question.id {
                         OpenOnWebButton(
-                            target: .route(path: "/work", query: [URLQueryItem(name: "question", value: qid)]),
+                            target: .route(
+                                path: "/work", query: [URLQueryItem(name: "question", value: qid)]),
                             label: label)
                     } else if action.id == recommendedActionID {
                         Button(label) { onAnswer(action) }

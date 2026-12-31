@@ -129,7 +129,8 @@ package struct PeopleMark: View {
     /// Pinned with web `personInitials` by `packages/schemas/golden-vectors/person-avatar-tone.json`.
     package nonisolated static func initials(for name: String) -> String {
         let base = name.components(separatedBy: " · ").first ?? name
-        let words = base
+        let words =
+            base
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
             .filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }

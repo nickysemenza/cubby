@@ -107,8 +107,9 @@ package struct CalendarEventDetail: View {
         guard let memberId = calendar.memberId, !memberId.isEmpty else {
             return SharedCopy.Calendar.sharedCalendar
         }
-        guard let fullName = appModel?.referenceTitles.title(for: .ledgerParty, id: memberId)?.title
-            .trimmingCharacters(in: .whitespacesAndNewlines), !fullName.isEmpty
+        guard
+            let fullName = appModel?.referenceTitles.title(for: .ledgerParty, id: memberId)?.title
+                .trimmingCharacters(in: .whitespacesAndNewlines), !fullName.isEmpty
         else {
             return "Member"
         }

@@ -782,30 +782,31 @@ struct NeedsYouClusterTriageSheet: View {
     /// One file that would answer many open records at once. Uploading happens on web, where the
     /// evidence importer lives.
     private func suggestedDropCallout(_ drop: NeedsYouClusterTriageModel.SuggestedDrop) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Label {
-                Text(
-                    drop.unblocksCount > 1
-                        ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
-                        : "One file clears this"
-                )
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(CubbyTokens.foreground)
-            } icon: {
-                Image(.inbox)
-                    .foregroundStyle(CubbyTokens.interaction)
+        IridescentProposalFrame(active: true, showLabel: true, label: SharedCopy.Proposal.suggested) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Label {
+                    Text(
+                        drop.unblocksCount > 1
+                            ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
+                            : "One file clears this"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                } icon: {
+                    Image(.inbox)
+                        .foregroundStyle(CubbyTokens.interaction)
+                }
+                Text(drop.text)
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+                OpenOnWebButton(
+                    target: .route(path: "/work", query: model.webQuery),
+                    label: "Upload on web")
             }
-            Text(drop.text)
-                .font(.subheadline)
-                .foregroundStyle(CubbyTokens.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-            OpenOnWebButton(
-                target: .route(path: "/work", query: model.webQuery),
-                label: "Upload on web")
+            .padding(CubbyTokens.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(CubbyTokens.Space.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .iridescentProposal(true, showLabel: true, label: SharedCopy.Proposal.suggested)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("needsYou.cluster.suggestedDrop")
     }

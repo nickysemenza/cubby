@@ -165,9 +165,11 @@ private struct IridescentProposalFrameSpecimen: View {
                             : "Household supplies"
                     )
                     .font(.subheadline.weight(.medium))
-                    Text("Unconfirmed proposal framed with proposalSurface, proposalBorder, and Suggested pill.")
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(
+                        "Unconfirmed proposal framed with proposalSurface, proposalBorder, and Suggested pill."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 .padding(CubbyTokens.Space.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
