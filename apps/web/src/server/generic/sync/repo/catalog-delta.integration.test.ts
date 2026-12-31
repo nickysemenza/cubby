@@ -52,6 +52,70 @@ async function refreshDocs(
   await publishPreparedSearchDocuments(db, prepared);
 }
 
+/**
+ * In parallel CI runs, sibling Vitest databases on the same Postgres cluster
+ * can hold an older write transaction open for a few milliseconds, temporarily
+ * pinning cluster-wide `pg_snapshot_xmin(pg_current_snapshot())` below our
+ * just-committed `catalogXid`. Wait for cluster `xmin` to advance past
+ * committed `"SearchDocument"` rows in this test DB before asserting settled
+ * reads (never called while a test intentionally holds an open transaction).
+ */
+async function waitForClusterXminSettled(
+  db: Parameters<typeof readCatalogDelta>[0],
+) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const res = await getDb(db).execute(sql`
+      SELECT EXISTS (
+        SELECT 1
+        FROM "SearchDocument"
+        WHERE "catalogXid" IS NOT NULL
+          AND "catalogXid" >= pg_snapshot_xmin(pg_current_snapshot())
+      ) AS pending
+    `);
+    const pending = Boolean(
+      (res.rows as Array<{ pending?: boolean }>)[0]?.pending,
+    );
+    if (!pending) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        "Timed out waiting for cluster pg_snapshot_xmin to advance past committed SearchDocument rows",
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function waitForXidBelowClusterXmin(
+  db: Parameters<typeof readCatalogDelta>[0],
+  xid: string,
+) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const res = await getDb(db).execute(sql`
+      SELECT (${xid}::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AS settled
+    `);
+    const settled = Boolean(
+      (res.rows as Array<{ settled?: boolean }>)[0]?.settled,
+    );
+    if (settled) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for cluster pg_snapshot_xmin to advance past xid ${xid}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function readSettledCatalogDelta(
+  db: Parameters<typeof readCatalogDelta>[0],
+  options: Parameters<typeof readCatalogDelta>[1],
+) {
+  await waitForClusterXminSettled(db);
+  return readCatalogDelta(db, options);
+}
+
 describe("sync.catalogDelta", () => {
   const ctx = withTestDb("mcp");
 
@@ -135,7 +199,7 @@ describe("sync.catalogDelta", () => {
     let pages = 0;
     while (true) {
       pages += 1;
-      const page = await readCatalogDelta(ctx.db, {
+      const page = await readSettledCatalogDelta(ctx.db, {
         cursor,
         limit: 2,
         member: null,
@@ -198,7 +262,7 @@ describe("sync.catalogDelta", () => {
     // Subsequent incremental poll at end-of-bootstrap cursor is empty.
     const parsedEnd = parseCatalogDeltaCursor(cursor!);
     expect(parsedEnd?.mode).toBe("incremental");
-    const idle = await readCatalogDelta(ctx.db, {
+    const idle = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -211,7 +275,7 @@ describe("sync.catalogDelta", () => {
   });
 
   it("streams incremental upserts and tombstones for create, update, soft-delete, and merge without churning on embedding-only writes", async () => {
-    const initial = await readCatalogDelta(ctx.db, {
+    const initial = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 100,
       member: null,
@@ -242,7 +306,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "task", entityId: task.entityId },
     ]);
 
-    const afterCreate = await readCatalogDelta(ctx.db, {
+    const afterCreate = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -277,7 +341,7 @@ describe("sync.catalogDelta", () => {
       },
     ]);
     expect(marked).toBe(1);
-    const afterEmbed = await readCatalogDelta(ctx.db, {
+    const afterEmbed = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -298,7 +362,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: keeper.entityId },
     ]);
 
-    const afterUpdate = await readCatalogDelta(ctx.db, {
+    const afterUpdate = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -317,7 +381,7 @@ describe("sync.catalogDelta", () => {
 
     // 4. Soft-delete task -> incremental delete tombstone.
     await deleteTasks(ctx.db, [task.output.id], ctx.actor);
-    const afterDelete = await readCatalogDelta(ctx.db, {
+    const afterDelete = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -343,7 +407,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: donor.entityId },
     ]);
 
-    const afterMerge = await readCatalogDelta(ctx.db, {
+    const afterMerge = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -399,7 +463,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: productD.entityId },
     ]);
 
-    const boot = await readCatalogDelta(ctx.db, {
+    const boot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 100,
       member: null,
@@ -443,7 +507,7 @@ describe("sync.catalogDelta", () => {
         await tx1.query("COMMIT");
 
         // Once Tx1 commits, BOTH Product A and Product B arrive cleanly.
-        const afterA = await readCatalogDelta(ctx.db, {
+        const afterA = await readSettledCatalogDelta(ctx.db, {
           cursor,
           limit: 50,
           member: null,
@@ -477,7 +541,10 @@ describe("sync.catalogDelta", () => {
       try {
         await txEarly.query("BEGIN");
         // Force txEarly to acquire its xid BEFORE txLate starts.
-        await txEarly.query(`SELECT pg_current_xact_id()`);
+        const earlyXidRow = await txEarly.query<{ xid: string }>(
+          `SELECT pg_current_xact_id()::text AS xid`,
+        );
+        const earlyXid = earlyXidRow.rows[0]!.xid;
 
         await txLate.query("BEGIN");
         await txLate.query(
@@ -490,6 +557,10 @@ describe("sync.catalogDelta", () => {
           [productD.entityId],
         );
         await txEarly.query("COMMIT");
+
+        // Wait for any unrelated parallel test DB transaction older than
+        // txEarly to finish; txLate stays open with xid1 > earlyXid.
+        await waitForXidBelowClusterXmin(ctx.db, earlyXid);
 
         // txEarly committed (xid0 < xmin = xid1) with a higher sequence value than
         // open txLate. Reader receives Product D and advances cursor to (xid0, rev2).
@@ -512,7 +583,7 @@ describe("sync.catalogDelta", () => {
         // catalogRevision) guarantees Product C is STILL delivered, never skipped.
         await txLate.query("COMMIT");
 
-        const secondPoll = await readCatalogDelta(ctx.db, {
+        const secondPoll = await readSettledCatalogDelta(ctx.db, {
           cursor,
           limit: 50,
           member: null,
@@ -546,7 +617,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: product.entityId },
     ]);
 
-    const boot = await readCatalogDelta(ctx.db, {
+    const boot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -566,7 +637,7 @@ describe("sync.catalogDelta", () => {
       "v2:1:LPY:abc:i:1:1",
       "v1:bad:LPY:abc:i:1:1",
     ]) {
-      const res = await readCatalogDelta(ctx.db, {
+      const res = await readSettledCatalogDelta(ctx.db, {
         cursor: badCursor,
         member: null,
         memberKey: TEST_MEMBER_KEY,
@@ -584,7 +655,7 @@ describe("sync.catalogDelta", () => {
     }
 
     // Wrong input schemaVersion
-    const wrongInputSchema = await readCatalogDelta(ctx.db, {
+    const wrongInputSchema = await readSettledCatalogDelta(ctx.db, {
       cursor: validCursor,
       schemaVersion: CATALOG_SYNC_SCHEMA_VERSION + 1,
       member: null,
@@ -601,7 +672,7 @@ describe("sync.catalogDelta", () => {
     });
     expect(
       (
-        await readCatalogDelta(ctx.db, {
+        await readSettledCatalogDelta(ctx.db, {
           cursor: wrongCursorSchema,
           member: null,
           memberKey: TEST_MEMBER_KEY,
@@ -613,7 +684,7 @@ describe("sync.catalogDelta", () => {
     // Wrong memberId / memberKey
     expect(
       (
-        await readCatalogDelta(ctx.db, {
+        await readSettledCatalogDelta(ctx.db, {
           cursor: validCursor,
           member: null,
           memberKey: "LPY-OTHER",
@@ -625,7 +696,7 @@ describe("sync.catalogDelta", () => {
     // Wrong envFingerprint (appOrigin change)
     expect(
       (
-        await readCatalogDelta(ctx.db, {
+        await readSettledCatalogDelta(ctx.db, {
           cursor: validCursor,
           member: null,
           memberKey: TEST_MEMBER_KEY,
@@ -637,7 +708,7 @@ describe("sync.catalogDelta", () => {
     // Wrong envFingerprint (explicit override)
     expect(
       (
-        await readCatalogDelta(ctx.db, {
+        await readSettledCatalogDelta(ctx.db, {
           cursor: validCursor,
           member: null,
           memberKey: TEST_MEMBER_KEY,
@@ -657,7 +728,7 @@ describe("sync.catalogDelta", () => {
       SET "minRetainedRevision" = EXCLUDED."minRetainedRevision",
           "updatedAt" = now()
     `);
-    const expired = await readCatalogDelta(ctx.db, {
+    const expired = await readSettledCatalogDelta(ctx.db, {
       cursor: validCursor,
       member: null,
       memberKey: TEST_MEMBER_KEY,
@@ -669,7 +740,7 @@ describe("sync.catalogDelta", () => {
 
     // Fresh bootstrap after reset succeeds and returns a cursor >= minRetainedRevision
     // so the next incremental poll does NOT loop back into resetRequired.
-    const reboot = await readCatalogDelta(ctx.db, {
+    const reboot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -678,7 +749,7 @@ describe("sync.catalogDelta", () => {
     });
     expect(reboot.resetRequired).toBe(false);
     expect(reboot.items).toHaveLength(1);
-    const afterReboot = await readCatalogDelta(ctx.db, {
+    const afterReboot = await readSettledCatalogDelta(ctx.db, {
       cursor: reboot.nextCursor,
       limit: 50,
       member: null,
@@ -712,7 +783,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "expense", entityId: expense.entityId },
     ]);
 
-    const res = await readCatalogDelta(ctx.db, {
+    const res = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 100,
       member: null,
@@ -740,7 +811,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: product.entityId },
     ]);
 
-    const boot = await readCatalogDelta(ctx.db, {
+    const boot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -762,7 +833,7 @@ describe("sync.catalogDelta", () => {
         AND "entityId" = ${product.entityId}::uuid
     `);
 
-    const delta = await readCatalogDelta(ctx.db, {
+    const delta = await readSettledCatalogDelta(ctx.db, {
       cursor: boot.nextCursor,
       limit: 50,
       member: null,
@@ -819,7 +890,7 @@ describe("sync.catalogDelta", () => {
 
     while (true) {
       pages += 1;
-      const page = await readCatalogDelta(ctx.db, {
+      const page = await readSettledCatalogDelta(ctx.db, {
         cursor,
         limit: 2,
         member: null,
@@ -850,7 +921,7 @@ describe("sync.catalogDelta", () => {
     );
 
     // Subsequent incremental pull succeeds without falsely tripping minRetainedRevision.
-    const idle = await readCatalogDelta(ctx.db, {
+    const idle = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -870,7 +941,7 @@ describe("sync.catalogDelta", () => {
     await refreshDocs(ctx.db, [
       { entityKind: "product", entityId: sixth.entityId },
     ]);
-    const afterSixth = await readCatalogDelta(ctx.db, {
+    const afterSixth = await readSettledCatalogDelta(ctx.db, {
       cursor: idle.nextCursor,
       limit: 50,
       member: null,
@@ -892,7 +963,7 @@ describe("sync.catalogDelta", () => {
           "updatedAt" = now()
       WHERE id = ${stateRowId}
     `);
-    const staleBootstrap = await readCatalogDelta(ctx.db, {
+    const staleBootstrap = await readSettledCatalogDelta(ctx.db, {
       cursor: firstPageCursor,
       limit: 2,
       member: null,
@@ -949,7 +1020,7 @@ describe("sync.catalogDelta", () => {
       )
     `);
 
-    const boot = await readCatalogDelta(ctx.db, {
+    const boot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -966,7 +1037,7 @@ describe("sync.catalogDelta", () => {
       SET "deletedAt" = now()
       WHERE id = ${deletedOnly.entityId}::uuid
     `);
-    const afterDeletedAt = await readCatalogDelta(ctx.db, {
+    const afterDeletedAt = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -994,7 +1065,7 @@ describe("sync.catalogDelta", () => {
           "mergedIntoId" = ${keeper.entityId}::uuid
       WHERE id = ${mergedOnly.entityId}::uuid
     `);
-    const afterMergedInto = await readCatalogDelta(ctx.db, {
+    const afterMergedInto = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -1021,7 +1092,7 @@ describe("sync.catalogDelta", () => {
       SET shortcode = ${updatedShortcode}
       WHERE id = ${shortcodeEntityId}::uuid
     `);
-    const afterShortcode = await readCatalogDelta(ctx.db, {
+    const afterShortcode = await readSettledCatalogDelta(ctx.db, {
       cursor,
       limit: 50,
       member: null,
@@ -1048,7 +1119,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: product.entityId },
     ]);
 
-    const boot = await readCatalogDelta(ctx.db, {
+    const boot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -1090,7 +1161,7 @@ describe("sync.catalogDelta", () => {
       // Roll back txA — txB's committed change is now strictly below xmin.
       await txA.query("ROLLBACK");
 
-      const afterRollback = await readCatalogDelta(ctx.db, {
+      const afterRollback = await readSettledCatalogDelta(ctx.db, {
         cursor,
         limit: 50,
         member: null,
@@ -1162,7 +1233,7 @@ describe("sync.catalogDelta", () => {
     const delivered: CatalogDeltaItem[] = [];
     let cursor: string | null = null;
     while (true) {
-      const page = await readCatalogDelta(ctx.db, {
+      const page = await readSettledCatalogDelta(ctx.db, {
         cursor,
         limit: 2,
         member: null,
@@ -1202,7 +1273,7 @@ describe("sync.catalogDelta", () => {
       { entityKind: "product", entityId: product.entityId },
     ]);
 
-    const boot = await readCatalogDelta(ctx.db, {
+    const boot = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -1225,7 +1296,7 @@ describe("sync.catalogDelta", () => {
     ];
     for (const rawCursor of outOfRangeCursors) {
       expect(parseCatalogDeltaCursor(rawCursor)).toBeNull();
-      const res = await readCatalogDelta(ctx.db, {
+      const res = await readSettledCatalogDelta(ctx.db, {
         cursor: rawCursor,
         member: null,
         memberKey: TEST_MEMBER_KEY,
@@ -1260,7 +1331,7 @@ describe("sync.catalogDelta", () => {
     ];
     for (const futureCursor of futureCursors) {
       expect(parseCatalogDeltaCursor(futureCursor)).not.toBeNull();
-      const res = await readCatalogDelta(ctx.db, {
+      const res = await readSettledCatalogDelta(ctx.db, {
         cursor: futureCursor,
         member: null,
         memberKey: TEST_MEMBER_KEY,
@@ -1272,7 +1343,7 @@ describe("sync.catalogDelta", () => {
     }
 
     // After resetting, a fresh bootstrap + subsequent mutation streams normally.
-    const recovered = await readCatalogDelta(ctx.db, {
+    const recovered = await readSettledCatalogDelta(ctx.db, {
       cursor: null,
       limit: 50,
       member: null,
@@ -1291,7 +1362,7 @@ describe("sync.catalogDelta", () => {
     await refreshDocs(ctx.db, [
       { entityKind: "product", entityId: product.entityId },
     ]);
-    const followUp = await readCatalogDelta(ctx.db, {
+    const followUp = await readSettledCatalogDelta(ctx.db, {
       cursor: recovered.nextCursor,
       limit: 50,
       member: null,
