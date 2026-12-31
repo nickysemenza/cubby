@@ -6,6 +6,7 @@ import {
   shortcodeSchema,
   ledgerPartyShortcode,
   runShortcode,
+  type RunShortcode,
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
@@ -13,6 +14,7 @@ import {
 } from "./identifiers";
 import { runStatus } from "./run-fields";
 import { syncActivityDay } from "./sync-activity";
+import { ACTIVE_RUN_STATUSES } from "./values/client-constants";
 
 /**
  * Mail coverage views, one per gap the member can act on: charges with no
@@ -96,6 +98,14 @@ const mailCoverageMailbox = z.strictObject({
   canControl: z.boolean(),
 });
 
+const mailCoverageSearch = z.strictObject({
+  query: z.string(),
+  state: z.enum(["not_started", "in_progress", "complete"]),
+  completedAt: z.iso.datetime().nullable(),
+  runId: runShortcode.nullable(),
+  queuePosition: count.nullable(),
+});
+
 export const mailCoverageRow = z.strictObject({
   key: z.string(),
   vendorId: vendorShortcode,
@@ -110,15 +120,7 @@ export const mailCoverageRow = z.strictObject({
   state: mailCoverageState,
   searchesCompleted: count,
   searchesTotal: count,
-  searches: z.array(
-    z.strictObject({
-      query: z.string(),
-      state: z.enum(["not_started", "in_progress", "complete"]),
-      completedAt: z.iso.datetime().nullable(),
-      runId: runShortcode.nullable(),
-      queuePosition: count.nullable(),
-    }),
-  ),
+  searches: z.array(mailCoverageSearch),
   /** Why the Vendor has no search, and which fix unlocks one. */
   searchGap: z
     .strictObject({
@@ -321,6 +323,58 @@ export const mailCoverage = z.strictObject({
 export type MailCoverage = z.infer<typeof mailCoverage>;
 export type MailCoverageRow = z.infer<typeof mailCoverageRow>;
 
+/** Why a Vendor has no mailbox rows, in the words every client shows. */
+export const vendorMailSearchNotice = {
+  generic_brand:
+    "Generic / Unbranded is a Brand only and has no order-mail searches.",
+  no_search_terms:
+    "No Mail searches: add a verified order Email sender or a website.",
+  no_mailbox: "No member has connected a Google mailbox.",
+} as const;
+
+/**
+ * One Vendor in one mailbox: the coverage row without what a Vendor's own page
+ * already shows (its account, purchases and charges). It names no place in the
+ * mailbox's queue, which only the household-wide read can rank.
+ */
+const vendorMailSearchRow = mailCoverageRow
+  .pick({
+    key: true,
+    vendorId: true,
+    vendorName: true,
+    mailboxId: true,
+    memberId: true,
+    searchTerms: true,
+    state: true,
+    searchesCompleted: true,
+    searchesTotal: true,
+    queue: true,
+    lastSearchedAt: true,
+    controlledRun: true,
+    scanned: true,
+    unlinkedOrderEmails: true,
+  })
+  .extend({
+    searches: z.array(
+      mailCoverageSearch
+        .omit({ queuePosition: true })
+        .extend({
+          /** Emails this search kept; null before searches recorded it. */
+          emailCount: count.nullable(),
+        })
+        .strip(),
+    ),
+  })
+  .strip();
+
+export const vendorMailSearch = z.strictObject({
+  notice: z.enum(["generic_brand", "no_search_terms", "no_mailbox"]).nullable(),
+  mailboxes: z.array(mailCoverageMailbox),
+  rows: z.array(vendorMailSearchRow),
+});
+export type VendorMailSearch = z.infer<typeof vendorMailSearch>;
+export type VendorMailSearchRow = z.infer<typeof vendorMailSearchRow>;
+
 type MailCoverageRowViewShape = Pick<
   MailCoverageRow,
   "state" | "unallocatedCharges" | "unlinkedOrderEmails" | "queue"
@@ -386,6 +440,61 @@ export function compareMailCoverageRowsByUrgency(
     a.vendorName.localeCompare(b.vendorName) ||
     a.key.localeCompare(b.key)
   );
+}
+
+/**
+ * The Run working in a mailbox for this Vendor, or the one that needs a
+ * member, in the words every client shows. Null when neither is true.
+ */
+export function mailSearchActivity(
+  row: Pick<MailCoverageRow, "controlledRun" | "queue">,
+): {
+  label: string;
+  problem: boolean;
+  run: { id: RunShortcode; label: string } | null;
+  reason: string | null;
+} | null {
+  const controlled = row.controlledRun;
+  if (controlled) {
+    const { imports, status } = controlled;
+    const stuck =
+      imports.failed > 0 || status === "failed" || status === "dispatch_failed";
+    const problem =
+      stuck || imports.needsReview > 0 || status === "paused_auth";
+    if (
+      problem ||
+      controlled.queued ||
+      imports.running > 0 ||
+      imports.paused > 0 ||
+      ACTIVE_RUN_STATUSES.some((active) => active === status)
+    )
+      return {
+        label: problem
+          ? stuck
+            ? "Import stuck"
+            : "Needs review"
+          : controlled.queued
+            ? "Import queued"
+            : imports.running > 0
+              ? "Importing"
+              : mailCoverageLabel(status),
+        problem,
+        run: {
+          id: controlled.id,
+          label: mailCoverageLabel(controlled.phase ?? status),
+        },
+        reason: null,
+      };
+  }
+  if (row.queue.state !== "running") return null;
+  return {
+    label: "Searching now",
+    problem: false,
+    run: row.queue.runId
+      ? { id: row.queue.runId, label: mailCoverageLabel(row.queue.state) }
+      : null,
+    reason: row.queue.reason,
+  };
 }
 
 /** Presentation of search progress and attribution, shared by coverage surfaces. */

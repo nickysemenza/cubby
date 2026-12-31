@@ -14,6 +14,8 @@ export type PhoneRow =
       /** One quiet line, in order; leave unknown values out. */
       detail: readonly { id: string; node: ReactNode }[];
       trailing?: ReactNode;
+      /** Full width beneath the row, such as what the row's own control opened. */
+      below?: ReactNode;
     };
 
 /**
@@ -79,6 +81,7 @@ export function PhoneRows({
               ) : null
             }
             trailing={row.trailing}
+            detail={row.below}
           />
         ),
       )}

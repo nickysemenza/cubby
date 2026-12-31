@@ -2,6 +2,7 @@ import type { MailCoverageRow } from "@cubby/schemas/mail-coverage";
 import { mailCoverageLabel } from "@cubby/schemas/mail-coverage";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
 import { useEffect, useId, useMemo, type FormEvent } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -22,9 +23,17 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 
-import type { ControlledMailDraft, MailCoverageMailbox } from "./types";
+import type {
+  ControlledMailDraft,
+  MailCoverageMailbox,
+  MailSearchRow,
+} from "./types";
 
-function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
+function ControlledRunStatus({
+  row,
+}: {
+  row: Pick<MailSearchRow, "controlledRun">;
+}) {
   const controlled = row.controlledRun;
   if (!controlled)
     return <span className="text-muted-foreground">Not requested</span>;
@@ -69,6 +78,19 @@ function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
       </span>
       <span>{importParts.join(" · ") || "No import Runs"}</span>
     </span>
+  );
+}
+
+/** Why this member cannot search or import from a mailbox. */
+export function MailboxControlReason({
+  mailbox,
+}: {
+  mailbox: Pick<MailCoverageMailbox, "memberName">;
+}) {
+  return (
+    <StatusText>
+      Only {mailbox.memberName} can search or run imports on this mailbox.
+    </StatusText>
   );
 }
 
@@ -242,7 +264,7 @@ function ControlledImportActions({
   draft,
   onDraftChange,
 }: {
-  row: MailCoverageRow;
+  row: MailSearchRow;
   mailbox: MailCoverageMailbox;
   draft: ControlledMailDraft;
   onDraftChange: (draft: ControlledMailDraft) => void;
@@ -404,19 +426,27 @@ export function ControlledMailImport({
   mailbox,
   draft,
   onDraftChange,
+  titled = true,
 }: {
-  row: MailCoverageRow;
+  row: MailSearchRow;
   mailbox: MailCoverageMailbox;
   draft: ControlledMailDraft;
   onDraftChange: (draft: ControlledMailDraft) => void;
+  /** Off inside a dialog that already names the action. */
+  titled?: boolean;
 }) {
   const isOther = !mailbox.isSelf;
   return (
     <section
-      className="min-w-0 space-y-3 border-t border-border pt-4"
+      className={cn(
+        "min-w-0 space-y-3",
+        titled && "border-t border-border pt-4",
+      )}
       aria-label="Controlled import"
     >
-      <h2 className="text-base font-semibold">Search and import</h2>
+      {titled ? (
+        <h2 className="text-base font-semibold">Search and import</h2>
+      ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
         <span className="max-w-full min-w-0 overflow-hidden">
           <EntityRefLink
@@ -439,11 +469,7 @@ export function ControlledMailImport({
         </Panel>
       ) : null}
 
-      {!mailbox.canControl ? (
-        <StatusText>
-          Only {mailbox.memberName} can search or run imports on this mailbox.
-        </StatusText>
-      ) : null}
+      {!mailbox.canControl ? <MailboxControlReason mailbox={mailbox} /> : null}
 
       {row.queue.reason ? (
         <p className="text-xs text-muted-foreground">{row.queue.reason}</p>
@@ -620,11 +646,7 @@ export function BatchControlledMailImport({
         </Panel>
       ) : null}
 
-      {!mailbox.canControl ? (
-        <StatusText>
-          Only {mailbox.memberName} can search or run imports on this mailbox.
-        </StatusText>
-      ) : null}
+      {!mailbox.canControl ? <MailboxControlReason mailbox={mailbox} /> : null}
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">

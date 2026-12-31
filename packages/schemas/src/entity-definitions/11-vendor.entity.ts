@@ -644,9 +644,20 @@ const { definition, readSchemas } = defineEntityModel({
         sort: { field: "linkState", direction: "asc" },
       },
       {
-        kind: "report",
+        kind: "custom",
         id: "mail-search",
         title: "Mail search",
+        surfaces: ["page", "inspector"],
+        weight: "evidence",
+        draws: ["view:mail-search"],
+        selfReporting: true,
+      },
+      // The iPhone app reads the same mailboxes without the import controls.
+      {
+        kind: "report",
+        id: "mail-search-report",
+        title: "Mail search",
+        surfaces: ["native"],
         report: "vendor.mail-search",
         weight: "evidence",
       },
@@ -821,6 +832,7 @@ const { definition, readSchemas } = defineEntityModel({
     sameOutput: [
       ["field:purchasedCategories", "records:purchased-categories"],
       ["relation:transactions", "records:settlement-transactions"],
+      ["report:vendor.mail-search", "view:mail-search"],
     ],
     detail: {
       hero: { extraActions: ["fetchLogo", "refreshLogo"] },

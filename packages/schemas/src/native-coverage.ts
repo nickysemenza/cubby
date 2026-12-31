@@ -412,6 +412,10 @@ export const nativeCoverage = {
       { section: "diagnostics", label: "Preview classification on web" },
       "Ad-hoc classifier and settlement notice previews run on web.",
     ),
+    "vendor.mail-search": handoff(
+      { section: "mail-search", label: "Search and import on web" },
+      "The native mail-search report lists each mailbox; the controlled import opens on web.",
+    ),
     ...implemented([
       "device.installs",
       "meal.nutrition",

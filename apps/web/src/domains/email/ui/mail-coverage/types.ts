@@ -11,6 +11,20 @@ import { householdLocalDate } from "~/lib/household-date";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 
 export type MailCoverageMailbox = MailCoverage["mailboxes"][number];
+/** What search status, counts and controlled import read of a row, on any page. */
+export type MailSearchRow = Pick<
+  MailCoverageRow,
+  | "vendorId"
+  | "vendorName"
+  | "mailboxId"
+  | "memberId"
+  | "searchTerms"
+  | "searchesCompleted"
+  | "searchesTotal"
+  | "queue"
+  | "lastSearchedAt"
+  | "controlledRun"
+>;
 export type MailCoverageDiscovery = MailCoverage["discovery"][number];
 export type MailCoverageSenderRow = MailCoverage["senderCoverage"][number];
 export type MailCoverageMerchantRow =
@@ -396,18 +410,27 @@ export const coverageVendors = (coverage: MailCoverage) => [
   ).values(),
 ];
 
-export const queueLabel = (row: MailCoverageRow): string | null =>
+export const queueLabel = (
+  row: Pick<MailCoverageRow, "queue">,
+): string | null =>
   row.queue.state === "running"
     ? "Running now"
     : row.queue.state === "queued"
-      ? `Next · #${formatCount(row.queue.position ?? 1)}`
+      ? row.queue.position === null
+        ? "Waiting"
+        : `Next · #${formatCount(row.queue.position)}`
       : row.queue.state === "paused"
         ? "Paused"
         : null;
 
 /** Controlled work follows the member's Run; automatic discovery follows its windows. */
 export const mailCoverageRefetchInterval = (
-  coverage: MailCoverage | undefined,
+  coverage:
+    | {
+        rows: readonly Pick<MailCoverageRow, "controlledRun" | "queue">[];
+        discovery?: readonly Pick<MailCoverageDiscovery, "runStatus">[];
+      }
+    | undefined,
 ): number | false => {
   if (
     coverage?.rows.some(
@@ -419,7 +442,7 @@ export const mailCoverageRefetchInterval = (
   ) {
     return 30_000;
   }
-  return coverage?.discovery.some((row) => row.runStatus === "running") ||
+  return coverage?.discovery?.some((row) => row.runStatus === "running") ||
     coverage?.rows.some((row) => row.queue.state === "running")
     ? 30_000
     : false;

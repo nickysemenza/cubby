@@ -5,7 +5,7 @@ import {
   decisionChannel,
   decisionKind,
 } from "@cubby/schemas/field-provenance";
-import { runShortcode } from "@cubby/schemas/identifiers";
+import { runShortcode, type VendorId } from "@cubby/schemas/identifiers";
 import {
   compareMailCoverageRowsByUrgency,
   mailCoverage,
@@ -30,6 +30,7 @@ import {
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
   orderedMailSearches,
+  type MailboxCoverage,
   type ScopedPositionIndex,
 } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
@@ -131,7 +132,7 @@ type MailboxTotalsRow = {
   retained: number;
 };
 
-type LinkedCoverageRow = {
+export type LinkedCoverageRow = {
   mailboxId: string;
   memberId: string;
   vendorId: string;
@@ -143,6 +144,19 @@ type LinkedCoverageRow = {
   purchaseIds: string[];
   weeklyMail: number[] | null;
 };
+
+/** What a Vendor's row counts need of the observed mail groups. */
+export type ObservedMailRow = Pick<
+  ObservedCoverageRow,
+  | "mailboxId"
+  | "memberId"
+  | "sender"
+  | "vendorId"
+  | "scanned"
+  | "classified"
+  | "retained"
+  | "weeklyMail"
+>;
 
 type UnresolvedCoverageEmailRow = {
   id: string;
@@ -855,12 +869,16 @@ type MailCoverageRowInput = z.input<typeof mailCoverageRow>;
 function summarizeQueue({
   controlledRun,
   running,
+  pending,
   position,
   active,
   enabled,
 }: {
   controlledRun: MailCoverageRow["controlledRun"];
   running: boolean;
+  /** Whether this Vendor still has a targeted search to run here. */
+  pending: boolean;
+  /** Its place in the mailbox's queue, or null when the read did not rank it. */
   position: number | null;
   active: { id: MailCoverageRow["queue"]["runId"]; status: string } | undefined;
   enabled: boolean;
@@ -883,15 +901,15 @@ function summarizeQueue({
         : controlledActive && controlledRun.queued
           ? "queued"
           : controlledPaused ||
-              (position !== null && active && active.status !== "running")
+              (pending && active && active.status !== "running")
             ? "paused"
-            : position !== null
+            : pending
               ? "queued"
               : "idle",
     position: controlledActive && controlledRun.queued ? 1 : position,
     runId: controlledActive
       ? controlledRun.id
-      : running || (position !== null && active?.status !== "running")
+      : running || (pending && active?.status !== "running")
         ? (active?.id ?? null)
         : null,
     reason: controlledPaused
@@ -904,7 +922,9 @@ function summarizeQueue({
             ? "Waiting for active work to finish."
             : position !== null
               ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
-              : null,
+              : pending
+                ? "Waiting among this mailbox's targeted queries; new-mail checks may run between searches."
+                : null,
   };
 }
 
@@ -1061,6 +1081,131 @@ async function loadOrderCoverageLeads(
   };
 }
 
+/**
+ * Search progress and Runs behind coverage rows: member-selected requests and
+ * their imports, each mailbox's cursor, and its active discovery Run.
+ * `vendorIds` keeps only requests that selected one of them; `queries` keeps
+ * only those searches' cursor positions, so one Vendor never reads the
+ * mailbox's whole search history.
+ */
+export async function loadMailSearchState(
+  db: Database,
+  scope: {
+    mailboxId?: string;
+    vendorIds?: readonly VendorId[];
+    queries?: readonly string[];
+  },
+) {
+  const controls =
+    scope.vendorIds?.length === 0
+      ? []
+      : await getDb(db)
+          .select({
+            internalId: run.id,
+            shortcode: run.shortcode,
+            vendorId: run.vendorId,
+            ledgerPartyId: run.ledgerPartyId,
+            mailboxId: sql<string>`${run.input}->>'mailboxId'`,
+            status: run.status,
+            failureCode: run.failureCode,
+            phase: sql<string | null>`${run.progress}->>'phase'`,
+            controlled: sql<unknown>`${run.input}->'controlled'`,
+            // Only a completed request's query list is coverage evidence.
+            input: sql<unknown>`CASE WHEN ${run.status} = ${runStatus.enum.completed} THEN ${run.input} END`,
+            endedAt: run.endedAt,
+          })
+          .from(run)
+          .where(
+            and(
+              eq(run.purpose, runPurpose.enum.mail_discovery),
+              scope.vendorIds
+                ? controlledRunSelectsVendorSql(scope.vendorIds)
+                : or(isNotNull(run.vendorId), eq(run.trigger, "manual")),
+              sql`${run.input}->'controlled' IS NOT NULL`,
+              scope.mailboxId
+                ? sql`${run.input}->>'mailboxId' = ${scope.mailboxId}`
+                : undefined,
+              notDeleted(run),
+            ),
+          )
+          .orderBy(desc(run.startedAt), desc(run.id));
+  const cursorRows = await getDb(db)
+    .select({
+      memberId: mailboxCursor.ledgerPartyId,
+      mailboxId: mailboxCursor.mailboxId,
+      coverage: scope.queries
+        ? sql<MailboxCoverage | null>`CASE WHEN ${mailboxCursor.coverage} IS NOT NULL THEN jsonb_set(
+            ${mailboxCursor.coverage},
+            '{scoped}',
+            coalesce((
+              SELECT jsonb_agg(position)
+              FROM jsonb_array_elements(${mailboxCursor.coverage}->'scoped') position
+              WHERE position->>'query' = ANY(${textArrayParam(scope.queries)})
+            ), '[]'::jsonb)
+          ) END`
+        : mailboxCursor.coverage,
+      lastPolledAt: mailboxCursor.lastPolledAt,
+    })
+    .from(mailboxCursor)
+    .where(
+      and(
+        eq(mailboxCursor.provider, "gmail"),
+        scope.mailboxId
+          ? eq(mailboxCursor.mailboxId, scope.mailboxId)
+          : undefined,
+      ),
+    );
+  const controlParentIds = controls.map((control) => control.internalId);
+  const importRuns =
+    controlParentIds.length === 0
+      ? []
+      : await getDb(db)
+          .select({
+            parentId: run.parentRunId,
+            vendorId: run.vendorId,
+            status: run.status,
+            total: count(),
+          })
+          .from(run)
+          .where(
+            and(
+              eq(run.purpose, runPurpose.enum.mail_import),
+              inArray(run.parentRunId, controlParentIds),
+              notDeleted(run),
+            ),
+          )
+          .groupBy(run.parentRunId, run.vendorId, run.status);
+  const discoveryRuns = await getDb(db)
+    .select({
+      id: run.shortcode,
+      mailboxId: sql<string>`${run.input}->>'mailboxId'`,
+      status: run.status,
+      failureCode: run.failureCode,
+      activeQueryKey: sql<
+        string | null
+      >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,
+    })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, runPurpose.enum.mail_discovery),
+        isNull(run.retiredAt),
+        inArray(run.status, [
+          "running",
+          "paused",
+          "paused_auth",
+          "paused_offline",
+        ]),
+        scope.mailboxId
+          ? sql`${run.input}->>'mailboxId' = ${scope.mailboxId}`
+          : undefined,
+        notDeleted(run),
+      ),
+    )
+    .orderBy(desc(run.startedAt), desc(run.id));
+  return { controls, cursorRows, importRuns, discoveryRuns };
+}
+
 async function loadMailCoverage(
   db: Database,
   resolveVendorNames: VendorNameResolver,
@@ -1164,103 +1309,11 @@ async function loadMailCoverage(
             ),
           );
   const settings = await readMailImportSettings(db);
-  const controls =
-    input.vendorId && scopedVendors.length === 0
-      ? []
-      : await getDb(db)
-          .select({
-            internalId: run.id,
-            shortcode: run.shortcode,
-            vendorId: run.vendorId,
-            ledgerPartyId: run.ledgerPartyId,
-            mailboxId: sql<string>`${run.input}->>'mailboxId'`,
-            status: run.status,
-            failureCode: run.failureCode,
-            phase: sql<string | null>`${run.progress}->>'phase'`,
-            controlled: sql<unknown>`${run.input}->'controlled'`,
-            // Only a completed request's query list is coverage evidence.
-            input: sql<unknown>`CASE WHEN ${run.status} = ${runStatus.enum.completed} THEN ${run.input} END`,
-            endedAt: run.endedAt,
-          })
-          .from(run)
-          .where(
-            and(
-              eq(run.purpose, runPurpose.enum.mail_discovery),
-              input.vendorId && scopedVendors.length === 1
-                ? controlledRunSelectsVendorSql([scopedVendors[0]!.id])
-                : or(isNotNull(run.vendorId), eq(run.trigger, "manual")),
-              sql`${run.input}->'controlled' IS NOT NULL`,
-              input.mailboxId
-                ? sql`${run.input}->>'mailboxId' = ${input.mailboxId}`
-                : undefined,
-              notDeleted(run),
-            ),
-          )
-          .orderBy(desc(run.startedAt), desc(run.id));
-  const cursorRows = await getDb(db)
-    .select({
-      memberId: mailboxCursor.ledgerPartyId,
-      mailboxId: mailboxCursor.mailboxId,
-      coverage: mailboxCursor.coverage,
-      lastPolledAt: mailboxCursor.lastPolledAt,
-    })
-    .from(mailboxCursor)
-    .where(
-      and(
-        eq(mailboxCursor.provider, "gmail"),
-        input.mailboxId
-          ? eq(mailboxCursor.mailboxId, input.mailboxId)
-          : undefined,
-      ),
-    );
-  const controlParentIds = controls.map((control) => control.internalId);
-  const importRuns =
-    controlParentIds.length === 0
-      ? []
-      : await getDb(db)
-          .select({
-            parentId: run.parentRunId,
-            vendorId: run.vendorId,
-            status: run.status,
-            total: count(),
-          })
-          .from(run)
-          .where(
-            and(
-              eq(run.purpose, runPurpose.enum.mail_import),
-              inArray(run.parentRunId, controlParentIds),
-              notDeleted(run),
-            ),
-          )
-          .groupBy(run.parentRunId, run.vendorId, run.status);
-  const discoveryRuns = await getDb(db)
-    .select({
-      id: run.shortcode,
-      mailboxId: sql<string>`${run.input}->>'mailboxId'`,
-      status: run.status,
-      failureCode: run.failureCode,
-      activeQueryKey: sql<
-        string | null
-      >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,
-    })
-    .from(run)
-    .where(
-      and(
-        eq(run.purpose, runPurpose.enum.mail_discovery),
-        isNull(run.retiredAt),
-        inArray(run.status, [
-          "running",
-          "paused",
-          "paused_auth",
-          "paused_offline",
-        ]),
-        input.mailboxId
-          ? sql`${run.input}->>'mailboxId' = ${input.mailboxId}`
-          : undefined,
-        notDeleted(run),
-      ),
-    )
-    .orderBy(desc(run.startedAt), desc(run.id));
+  const { controls, cursorRows, importRuns, discoveryRuns } =
+    await loadMailSearchState(db, {
+      mailboxId: input.mailboxId,
+      ...(input.vendorId ? { vendorIds: scopedVendors.map((v) => v.id) } : {}),
+    });
 
   // Reuse observed rows to derive related senders.
   const receiptSenders = observed.flatMap((row) =>
@@ -1706,10 +1759,10 @@ const coverageRowKey = (
 const scopedQueryCacheKey = (query: { key: string; query: string }) =>
   `${query.key}\0${query.query}`;
 
-function aggregateObservedAndLinked(
+export function aggregateObservedAndLinked(
   vendors: LoadedMailCoverage["vendors"],
   terms: Map<string, string[]>,
-  observed: readonly ObservedCoverageRow[],
+  observed: readonly ObservedMailRow[],
   linked: readonly LinkedCoverageRow[],
 ) {
   const identities = new Map<string, Set<string>>();
@@ -1839,7 +1892,7 @@ const emptyControlImportCounts = () => ({
   completed: 0,
 });
 
-function buildControlRuns(
+export function buildControlRuns(
   controls: LoadedMailCoverage["controls"],
   importRuns: LoadedMailCoverage["importRuns"],
 ) {
@@ -1906,10 +1959,10 @@ function buildControlRuns(
   return { controlRuns, completedSearches };
 }
 
-function buildMailboxesSection(
+export function buildMailboxesSection(
   members: LoadedMailCoverage["members"],
   settings: LoadedMailCoverage["settings"],
-  viewerUserId: string,
+  viewerUserId: string | null,
   canControlOtherMembers: boolean,
 ) {
   const memberMailboxCounts = new Map<string, number>();
@@ -1923,7 +1976,7 @@ function buildMailboxesSection(
   return members.map((member) => {
     const ordinal = (memberMailboxOrdinal.get(member.ledgerPartyId) ?? 0) + 1;
     memberMailboxOrdinal.set(member.ledgerPartyId, ordinal);
-    const isSelf = member.userId === viewerUserId;
+    const isSelf = viewerUserId !== null && member.userId === viewerUserId;
     return {
       mailboxId: member.mailboxId,
       memberId: member.memberShortcode,
@@ -1940,7 +1993,7 @@ function buildMailboxesSection(
   });
 }
 
-type CoverageRowShell = {
+export type CoverageRowShell = {
   key: string;
   vendorName: string;
   vendorAccountId: string | null;
@@ -1968,7 +2021,7 @@ type CoverageRowShell = {
   pendingPositions: Map<string, number>;
 };
 
-function buildCoverageRowShells(params: {
+export function buildCoverageRowShells(params: {
   members: LoadedMailCoverage["members"];
   vendors: LoadedMailCoverage["vendors"];
   terms: Map<string, string[]>;
@@ -1996,6 +2049,8 @@ function buildCoverageRowShells(params: {
   vendorCharges: Map<string, { count: number; minor: bigint }>;
   accountCodes: Map<string, LoadedMailCoverage["accounts"][number]>;
   isFirstMailbox: (member: LoadedMailCoverage["members"][number]) => boolean;
+  /** False when the read holds one Vendor's searches, not the mailbox's queue. */
+  ranked?: boolean;
 }): CoverageRowShell[] {
   const {
     members,
@@ -2014,6 +2069,7 @@ function buildCoverageRowShells(params: {
     vendorCharges,
     accountCodes,
     isFirstMailbox,
+    ranked = true,
   } = params;
   return members.flatMap((member) => {
     const mailboxKey = `${member.ledgerPartyId}/${member.mailboxId}`;
@@ -2100,6 +2156,7 @@ function buildCoverageRowShells(params: {
       const queue = summarizeQueue({
         controlledRun,
         running,
+        pending: ranked ? position !== null : complete < queries.length,
         position,
         active,
         enabled,
@@ -2138,7 +2195,7 @@ function buildCoverageRowShells(params: {
   });
 }
 
-function hydrateCoverageRows(
+export function hydrateCoverageRows(
   pagedShells: readonly CoverageRowShell[],
   attributionBySender: Map<string, SenderAttribution>,
   detailLimit: number | undefined,
