@@ -73,10 +73,9 @@ mod tests {
     use super::*;
     use ingredient::Quantity;
 
-    #[test]
-    fn plus_extra_with_bare_whole_recovers_sprig_and_sums() {
+    fn sprig_with_extra_garnish() -> Quantity {
         // Exact stored shape from `"1 small sprig of dill, plus an extra sprig to garnish"`.
-        let q: Quantity = serde_json::from_value(serde_json::json!({
+        serde_json::from_value(serde_json::json!({
             "kind": "measured",
             "value": {
                 "equivalents": [{"terms": [{"measure": {"unit": "sprig", "value": 1.0}}]}],
@@ -87,8 +86,12 @@ mod tests {
                 }
             }
         }))
-        .unwrap();
+        .unwrap()
+    }
 
+    #[test]
+    fn plus_extra_with_bare_whole_recovers_sprig_and_sums() {
+        let q = sprig_with_extra_garnish();
         let resolved = resolve_quantity(Some(&q), &[]);
         assert!(resolved.extra.is_empty());
         assert_eq!(resolved.primary.len(), 1);
@@ -198,17 +201,7 @@ mod tests {
         assert!(parse_eff(serde_json::json!({ "kind": "none" })).is_empty());
 
         // 06-360: sprig + bare `whole` extra -> 2 sprig.
-        let sprig = parse_eff(serde_json::json!({
-            "kind": "measured",
-            "value": {
-                "equivalents": [{"terms": [{"measure": {"unit": "sprig", "value": 1.0}}]}],
-                "plus_extra": {
-                    "text": "plus an extra sprig to garnish",
-                    "amount": {"terms": [{"measure": {"unit": "whole", "value": 1.0}}]},
-                    "purpose": "to garnish"
-                }
-            }
-        }));
+        let sprig = effective_amounts_for_quantity(WQuantity(sprig_with_extra_garnish())).0;
         assert_eq!(sprig.len(), 1);
         assert_eq!(sprig[0].unit, "sprig");
         assert!((sprig[0].value - 2.0).abs() < 1e-9);

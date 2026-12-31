@@ -419,6 +419,28 @@ pub fn size_unit_aliases() -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) mod test_fixtures {
+    use crate::{WAmount, WUnitMapping};
+
+    pub(crate) fn amt(value: f64, unit: &str) -> WAmount {
+        WAmount {
+            unit: unit.to_string(),
+            value,
+            upper_value: None,
+        }
+    }
+
+    pub(crate) fn mapping(av: f64, au: &str, bv: f64, bu: &str) -> WUnitMapping {
+        WUnitMapping {
+            a: amt(av, au),
+            b: amt(bv, bu),
+            source: None,
+            source_metadata: None,
+        }
+    }
+}
+
 // Golden tests — drift tripwires for the ingredient crate's unit-conversion
 // surface (pinned by exact git rev). `detect_unit_mapping_islands` and
 // `is_valid_unit` take native types and run
@@ -598,23 +620,7 @@ mod tests {
     use std::collections::HashSet;
     use std::str::FromStr;
 
-    use crate::WUnitMapping;
-
-    fn amt(value: f64, unit: &str) -> WAmount {
-        WAmount {
-            unit: unit.to_string(),
-            value,
-            upper_value: None,
-        }
-    }
-    fn mapping(av: f64, au: &str, bv: f64, bu: &str) -> WUnitMapping {
-        WUnitMapping {
-            a: amt(av, au),
-            b: amt(bv, bu),
-            source: None,
-            source_metadata: None,
-        }
-    }
+    use super::test_fixtures::{amt, mapping};
 
     /// A graph whose edges all reach the standard unit graph is one component, so
     /// no product is flagged (problems.ts gates on `len >= 2`): cup→g joins the

@@ -798,51 +798,39 @@ package final class PhotoMatchStore {
         body(&value)
     }
 
+    private typealias MatchPart = [(String, [DedupCandidate])]
+
     nonisolated private static func match(
         entries: [ImageHashEntry], queries: [String: HashQuery]
     ) async throws -> [String: [DedupCandidate]] {
         let pairs = Array(queries)
         guard !pairs.isEmpty else { return [:] }
-        let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, pairs.count / 16))
         let chunkSize = 2_048
-        let task = Task.detached(priority: .utility) {
+        return try await collectMatchCandidates(queryCount: pairs.count) { group, lanes in
             let index = HashIndex(entries: entries)
-            return try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
-                let perLane = (pairs.count + lanes - 1) / lanes
-                for lane in 0..<lanes {
-                    let start = lane * perLane
-                    let end = min(pairs.count, start + perLane)
-                    guard start < end else { continue }
-                    let slice = Array(pairs[start..<end])
-                    group.addTask(priority: .utility) {
-                        var part: [(String, [DedupCandidate])] = []
-                        part.reserveCapacity(slice.count)
-                        var offset = 0
-                        while offset < slice.count {
-                            try Task.checkCancellation()
-                            let upper = min(slice.count, offset + chunkSize)
-                            let batch = slice[offset..<upper]
-                            let results = index.candidatesBatch(for: batch.map(\.value))
-                            for (pair, found) in zip(batch, results) {
-                                part.append((pair.key, found))
-                            }
-                            offset = upper
+            let perLane = (pairs.count + lanes - 1) / lanes
+            for lane in 0..<lanes {
+                let start = lane * perLane
+                let end = min(pairs.count, start + perLane)
+                guard start < end else { continue }
+                let slice = Array(pairs[start..<end])
+                group.addTask(priority: .utility) {
+                    var part: MatchPart = []
+                    part.reserveCapacity(slice.count)
+                    var offset = 0
+                    while offset < slice.count {
+                        try Task.checkCancellation()
+                        let upper = min(slice.count, offset + chunkSize)
+                        let batch = slice[offset..<upper]
+                        let results = index.candidatesBatch(for: batch.map(\.value))
+                        for (pair, found) in zip(batch, results) {
+                            part.append((pair.key, found))
                         }
-                        return part
+                        offset = upper
                     }
+                    return part
                 }
-                var result: [String: [DedupCandidate]] = [:]
-                result.reserveCapacity(pairs.count)
-                for try await part in group {
-                    for (id, found) in part { result[id] = found }
-                }
-                return result
             }
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
         }
     }
 
@@ -852,28 +840,36 @@ package final class PhotoMatchStore {
         try await parallelMap(queries) { id, query in delta.apply(to: stored[id] ?? [], query: query) }
     }
 
-    /// Spreads per-query work over the cores (one left for the UI) at utility priority: a cold
-    /// library scan is ~90k queries against the whole index, which pinned one core before.
     nonisolated private static func parallelMap(
         _ queries: [String: HashQuery],
         _ transform: @escaping @Sendable (String, HashQuery) -> [DedupCandidate]
     ) async throws -> [String: [DedupCandidate]] {
         let pairs = Array(queries)
-        let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, pairs.count / 16))
-        let task = Task.detached(priority: .utility) {
-            try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
-                for lane in 0..<lanes {
-                    group.addTask(priority: .utility) {
-                        var part: [(String, [DedupCandidate])] = []
-                        for index in stride(from: lane, to: pairs.count, by: lanes) {
-                            try Task.checkCancellation()
-                            part.append((pairs[index].key, transform(pairs[index].key, pairs[index].value)))
-                        }
-                        return part
+        return try await collectMatchCandidates(queryCount: pairs.count) { group, lanes in
+            for lane in 0..<lanes {
+                group.addTask(priority: .utility) {
+                    var part: MatchPart = []
+                    for index in stride(from: lane, to: pairs.count, by: lanes) {
+                        try Task.checkCancellation()
+                        part.append((pairs[index].key, transform(pairs[index].key, pairs[index].value)))
                     }
+                    return part
                 }
+            }
+        }
+    }
+
+    /// Spreads matching work over the cores (one left for the UI) at utility priority.
+    nonisolated private static func collectMatchCandidates(
+        queryCount: Int,
+        enqueue: @escaping @Sendable (inout ThrowingTaskGroup<MatchPart, any Error>, Int) -> Void
+    ) async throws -> [String: [DedupCandidate]] {
+        let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, queryCount / 16))
+        let task = Task.detached(priority: .utility) {
+            try await withThrowingTaskGroup(of: MatchPart.self) { group in
+                enqueue(&group, lanes)
                 var result: [String: [DedupCandidate]] = [:]
-                result.reserveCapacity(pairs.count)
+                result.reserveCapacity(queryCount)
                 for try await part in group {
                     for (id, found) in part { result[id] = found }
                 }

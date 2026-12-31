@@ -364,41 +364,11 @@ public actor CubbyClient {
 
     /// Backfills a device-run analysis onto an already-uploaded image. The server re-checks
     /// `status`/`sha256` transactionally and refuses with `IMAGE_PRECONDITION_FAILED` when the
-    /// analysis does not describe the row's current bytes; this wrapper only marshals the value —
-    /// the request declaration owns its analysis input type; fields are projected explicitly from
-    /// the output so server-side enrichment cannot leak into the write.
-    public func recordImageAnalysis(_ id: ImageCode, _ analysis: ImageAnalysisOutputValue) async throws
-        -> Bool
-    {
-        return try await native_image_recordAnalysis(
-            body:
-                .init(
-                    id: id.rawValue,
-                    analysis: .init(
-                        analysisVersion: analysis.analysisVersion,
-                        analyzedAt: analysis.analyzedAt,
-                        sha256: analysis.sha256,
-                        capturedAt: analysis.capturedAt,
-                        contentType: analysis.contentType,
-                        width: analysis.width,
-                        height: analysis.height,
-                        classifications: analysis.classifications.map {
-                            .init(identifier: $0.identifier, confidence: $0.confidence)
-                        },
-                        recognizedText: analysis.recognizedText.map {
-                            .init(text: $0.text, confidence: $0.confidence)
-                        },
-                        featurePrint: .init(
-                            revision: analysis.featurePrint.revision,
-                            data: analysis.featurePrint.data),
-                        provenance: .init(
-                            source: .init(rawValue: analysis.provenance.source.rawValue),
-                            localIdentifier: analysis.provenance.localIdentifier,
-                            filename: analysis.provenance.filename)
-                    )
-                )
-
-        ).saved
+    /// analysis does not describe the row's current bytes.
+    public func recordImageAnalysis(
+        _ id: ImageCode, _ analysis: ImageAnalysisOutputValue
+    ) async throws -> Bool {
+        try await native_image_recordAnalysis(body: .init(id: id.rawValue, analysis: analysis)).saved
     }
 
     /// The entity's image ids in display order — the order `setImageOrder` rewrites. The detail

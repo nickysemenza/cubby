@@ -2133,6 +2133,7 @@ pub fn convert_derived_needs(input: WDerivedNeedsInput) -> WDerivedNeedsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversion::test_fixtures::{amt, mapping};
     use rstest::rstest;
 
     #[test]
@@ -2198,14 +2199,6 @@ mod tests {
         assert_eq!(shortfall_for(200.0, Some(500.0), Ok), Some(0.0));
     }
 
-    fn amt(value: f64, unit: &str) -> WAmount {
-        WAmount {
-            unit: unit.to_string(),
-            value,
-            upper_value: None,
-        }
-    }
-
     /// A product whose only edges are stored mappings (no food/price).
     fn product(
         id: &str,
@@ -2219,15 +2212,6 @@ mod tests {
                 ..Default::default()
             },
             on_hand,
-        }
-    }
-
-    fn mapping(av: f64, au: &str, bv: f64, bu: &str) -> WUnitMapping {
-        WUnitMapping {
-            a: amt(av, au),
-            b: amt(bv, bu),
-            source: None,
-            source_metadata: None,
         }
     }
 
