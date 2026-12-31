@@ -1112,7 +1112,7 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
             .into_iter()
             .map(|product| {
                 let mappings = product_mappings(&product);
-                let graphs = ProductGraphs::new([&product]);
+                let graphs = ProductGraphs::without_nutrition(&product);
                 let prices = [product.price];
                 let legacy_price = |unit| {
                     let measure = Measure::new(unit, 1.0);
@@ -2213,5 +2213,41 @@ mod tests {
             assert_eq!(normalize_unit(input), expected, "{input}");
         }
         assert_ne!(normalize_unit("bag XS"), normalize_unit("bag X"));
+    }
+
+    #[test]
+    fn product_display_batch_ignores_manual_calorie_mappings_for_package_size() {
+        let product = WProductInput {
+            id: "prod_calorie_only".to_string(),
+            average_prices: Some(vec![WAveragePrice {
+                unit: "each".to_string(),
+                price: 8.0,
+                count: 1,
+                estimated: false,
+            }]),
+            unit_mappings: vec![
+                WUnitMapping {
+                    a: amount(1.0, "each"),
+                    b: amount(200.0, "kcal"),
+                    source: None,
+                    source_metadata: None,
+                },
+                WUnitMapping {
+                    a: amount(100.0, "g"),
+                    b: amount(100.0, "kcal"),
+                    source: None,
+                    source_metadata: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let displays = product_display_batch(WProductDisplayInputs(vec![product])).0;
+        assert_eq!(displays.len(), 1);
+        let display = &displays[0];
+        let natural = display.natural.as_ref().expect("natural unit price");
+        assert_eq!(natural.unit, "each");
+        assert!((natural.price - 8.0).abs() < 1e-6);
+        assert_eq!(display.per_gram, None);
     }
 }
