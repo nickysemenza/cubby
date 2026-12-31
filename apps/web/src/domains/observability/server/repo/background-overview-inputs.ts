@@ -46,10 +46,7 @@ import {
   importOrderVendorSendersSql,
   UNLINKED_EMAIL_STATES,
 } from "~/domains/email/server/repo/import-order-email-sql";
-import {
-  countOpenNeedsYouQuestions,
-  openNeedsYouInScope,
-} from "~/domains/needs-you/server/repo/needs-you";
+import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import {
   loadMailImportBucketContext,
   mailEmailImportBucketSql,
@@ -77,6 +74,7 @@ import {
 } from "~/domains/work/server/repo/scheduled-jobs";
 import { createConcurrencyLimiter } from "~/lib/concurrency-limiter";
 import { householdHour, householdLocalDate } from "~/lib/household-date";
+import { settleAll } from "~/lib/settle-all";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -90,7 +88,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email as emailTable,
   ledgerParty,
-  needsYouQuestion,
   run as runTable,
 } from "~/server/db/retained-tables";
 import { isDirectMember } from "~/server/lib/member-actor";
@@ -1159,24 +1156,16 @@ async function readOpenQuestionsSummary(
   try {
     const scopeParty = direct ? viewerPartyId : null;
     const directScope = direct && viewerPartyId !== null;
-    const [counts, [clusterRow]] = await settleAll([
-      countOpenNeedsYouQuestions(db, scopeParty, null, directScope),
-      repositoryQueries(db)
-        .select({
-          clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
-        })
-        .from(needsYouQuestion)
-        .where(
-          openNeedsYouInScope({
-            memberPartyId: scopeParty,
-            directMember: directScope,
-          }),
-        ),
-    ]);
+    const counts = await countOpenNeedsYouQuestions(
+      db,
+      scopeParty,
+      null,
+      directScope,
+    );
     return {
       totalCount: counts.totalCount,
       alertCount: counts.alertCount,
-      clusterCount: clusterRow?.clusterCount ?? 0,
+      clusterCount: counts.clusterCount,
     };
   } catch (error) {
     log.warn("Overview input unavailable", { input: "open questions", error });
@@ -1388,12 +1377,6 @@ async function loadLatestMatchingProductBrowserSuccessAt(
 
 /** Reads in flight at once: the interactive pool holds four connections. */
 const OVERVIEW_READ_CONCURRENCY = 3;
-
-/** Await every read before failing, so none outlives the request's database scope. */
-async function settleAll<T extends readonly unknown[] | []>(reads: T) {
-  await Promise.allSettled(reads);
-  return Promise.all(reads);
-}
 
 /** Load daytime DB inputs for the Durable Object overview snapshot. */
 export async function loadBackgroundOverviewSnapshot(

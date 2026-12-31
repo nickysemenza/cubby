@@ -24,6 +24,7 @@ import {
   householdLocalDate,
   shiftPlainDate,
 } from "~/lib/household-date";
+import { settleAll } from "~/lib/settle-all";
 import { denseSyncDays, syncActivityFrom } from "~/lib/sync-activity";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -577,7 +578,7 @@ export async function readSourcesOverview(
   ports: SourcesOverviewPorts,
   now = new Date(),
 ): Promise<NonNullable<SourcesOverview["data"]>> {
-  const [providerGates, reports] = await Promise.all([
+  const [providerGates, reports] = await settleAll([
     ports.readProviderGates?.() ?? Promise.resolve([]),
     readSourceReports(db, ports, now),
   ]);

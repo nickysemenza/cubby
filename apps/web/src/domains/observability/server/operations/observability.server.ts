@@ -253,6 +253,7 @@ export const observabilityHandlers = implementOperationDomain(
             const snap = await memberPulse(ctx, input?.forceRefresh, {
               scheduleRefresh,
               keepLastGood: true,
+              vitalsOnly: true,
             });
             return {
               data: snap.data,

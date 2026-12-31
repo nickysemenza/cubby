@@ -562,10 +562,7 @@ function buildImportOrderEmailGoal(
         item.goalId === "import_order_email" &&
         item.memberShortcode === memberCode,
     ).length;
-    const activeRuns =
-      memberCode === ctx.snapshot.viewerPartyShortcode
-        ? liveMemberActiveRuns
-        : Math.max(liveMemberActiveRuns, e?.queue.activeRuns ?? 0);
+    const activeRuns = Math.max(liveMemberActiveRuns, e?.queue.activeRuns ?? 0);
 
     const accounts = acctRows.map((a) => {
       const running = activeMailKeys.has(

@@ -10,7 +10,15 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("observability-snapshot");
-const refreshing = new Set<string>();
+/**
+ * Refreshes running in this isolate. Workers cancels work after a response at
+ * 30 seconds without running its cleanup, so a reservation also expires.
+ */
+const refreshing = new Map<string, { expiresAt: number }>();
+const REFRESH_RESERVATION_MS = 60_000;
+const refreshedAt = new Map<string, number>();
+const isRefreshing = (key: string) =>
+  (refreshing.get(key)?.expiresAt ?? 0) > Date.now();
 const failedUntil = new Map<string, number>();
 const REFRESH_FAILURE_BACKOFF_MS = 60_000;
 const LIVE_SNAPSHOT_MIN_WRITE_INTERVAL_MS = 60_000;
@@ -222,21 +230,30 @@ export async function readWithNightSnapshot<T>(
       !nightMode &&
       cached?.stale &&
       (snapshotDb || port) &&
-      !refreshing.has(key) &&
+      !isRefreshing(key) &&
       now.getTime() >= backoffUntil
     ) {
-      refreshing.add(key);
       const scheduleRefresh = options?.scheduleRefresh ?? afterResponse;
       await scheduleRefresh(async () => {
+        // A queued refresh may start after another visit already did this one.
+        if (
+          isRefreshing(key) ||
+          (refreshedAt.get(key) ?? 0) > now.getTime() ||
+          Date.now() < (failedUntil.get(key) ?? 0)
+        )
+          return;
+        const reservation = { expiresAt: Date.now() + REFRESH_RESERVATION_MS };
+        refreshing.set(key, reservation);
         try {
           const data = schema.parse(await compute());
           failedUntil.delete(key);
           await persistSnapshot(data, now);
+          refreshedAt.set(key, Date.now());
         } catch (error) {
           failedUntil.set(key, Date.now() + REFRESH_FAILURE_BACKOFF_MS);
           log.warn("Observability snapshot refresh failed", { key, error });
         } finally {
-          refreshing.delete(key);
+          if (refreshing.get(key) === reservation) refreshing.delete(key);
         }
       });
     }

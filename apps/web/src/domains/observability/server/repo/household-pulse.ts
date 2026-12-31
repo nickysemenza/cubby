@@ -23,6 +23,7 @@ import {
 } from "~/domains/observability/server/repo/pulse-evidence";
 import { formatInstant } from "~/lib/date-format";
 import { hourLabel } from "~/lib/household-schedule";
+import { settleAll } from "~/lib/settle-all";
 import type { Database } from "~/server/db/database";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
@@ -140,12 +141,15 @@ export async function readHouseholdPulse(
   forceRefresh = false,
   preferSnapshot = false,
   directMember = true,
-  snapshotOptions?: Parameters<typeof readWithNightSnapshot>[6],
+  snapshotOptions?: Parameters<typeof readWithNightSnapshot>[6] & {
+    /** Skips the seen watermark, which only the handled digest needs. */
+    readonly vitalsOnly?: boolean;
+  },
 ) {
   // The seen watermark is a Durable Object read independent of the snapshot.
-  const watermarkRead = getDatabaseFreshnessPort()?.readObservabilitySnapshot(
-    seenKey(user),
-  );
+  const watermarkRead = snapshotOptions?.vitalsOnly
+    ? undefined
+    : getDatabaseFreshnessPort()?.readObservabilitySnapshot(seenKey(user));
   watermarkRead?.catch(() => {
     // SILENT: awaited below, where a failure surfaces; this only stops an unhandled rejection.
   });
@@ -163,15 +167,15 @@ export async function readHouseholdPulse(
       calendarRead.catch(() => {
         // SILENT: awaited below, where a failure surfaces; this only stops an unhandled rejection.
       });
-      const [facts, vitals] = await Promise.all([
+      const [facts, vitals] = await settleAll([
         pulseFacts(db, member.id, user, now),
         readVitals(db, now),
       ]);
-      const [arrivals, photoRun] = await Promise.all([
+      const [arrivals, photoRun] = await settleAll([
         readArrivals(db, member.party, now),
         readLatestPhoto(db, facts.photo),
       ]);
-      const [items, needsYouCount] = await Promise.all([
+      const [items, needsYouCount] = await settleAll([
         outcomeItems(db, start, member.since ?? start),
         countOpenNeedsYouQuestions(
           db,
