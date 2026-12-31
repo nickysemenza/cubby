@@ -120,7 +120,11 @@ import {
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
-import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import {
+  collectForeignPurchaseFxSnaps,
+  snapForeignPurchasesFxAfterCommit,
+  snapForeignPurchasesFxInTransaction,
+} from "~/domains/fx/server/repo/fx-snap";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import {
   resolveMemberAssignee,
@@ -134,6 +138,13 @@ import {
 } from "~/domains/product/server/repo/price-sync";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  applyCrossStorePostFold,
+  applyCrossStorePreFold,
+  assertCrossStoreFinalBalance,
+  inspectCrossStoreMerge,
+  planCrossStoreMerge,
+} from "~/domains/purchase-money/server/repo/cross-store-merge";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { awaitingOrderDetailsSql } from "~/domains/purchase-money/server/repo/notice-purchase";
 import {
@@ -143,11 +154,8 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
-  applyPurchaseMergePostFold,
-  applyPurchaseMergePreFold,
-  inspectPurchasesForMerge,
-  planPurchaseMergeBooking,
   preparePurchasePairMerge,
+  retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
@@ -3316,21 +3324,29 @@ export const mergePurchases = async (
     }
 
     const database = databaseForTransaction(tx);
-    const inspection = await inspectPurchasesForMerge(database, [
-      keepId,
-      ...losers,
-    ]);
+    const hasCrossStoreDonor = rows.some(
+      (row) => row.vendorId !== keeper.vendorId,
+    );
+    const inspection = hasCrossStoreDonor
+      ? await inspectCrossStoreMerge(database, keepId, losers)
+      : null;
+
     const violations = checkPurchaseMergeSet(
-      rows.map((row) => {
-        const info = inspection.byId.get(row.id);
-        return {
-          ...row,
-          verifiedBankOnly: info?.verifiedBankOnly ?? false,
-          ...(info?.bankOnlyRefusalReason
-            ? { bankOnlyRefusalReason: info.bankOnlyRefusalReason }
-            : {}),
-        };
-      }),
+      inspection
+        ? rows.map((row) => {
+            const info = inspection.byId.get(row.id);
+            return {
+              ...row,
+              verifiedBankOnly: info?.verifiedBankOnly ?? false,
+              ...(info?.bankOnlyRefusalReason
+                ? { bankOnlyRefusalReason: info.bankOnlyRefusalReason }
+                : {}),
+              ...(info?.keeperOrderRefusalReason
+                ? { keeperOrderRefusalReason: info.keeperOrderRefusalReason }
+                : {}),
+            };
+          })
+        : rows,
       keeper,
     );
     const orderCollision = violations.find((v) => v.kind === "order-collision");
@@ -3351,11 +3367,6 @@ export const mergePurchases = async (
       );
     }
 
-    const bookingPlan = await planPurchaseMergeBooking(database, {
-      keeperId: keepId,
-      loserIds: losers,
-      inspection,
-    });
     const sources = await readFoldSources(
       database,
       [keepId, ...losers],
@@ -3365,16 +3376,14 @@ export const mergePurchases = async (
       keeper,
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
     ];
-    const orderIdBearers = orderedTargets.filter((row) => row.orderId !== null);
-    const foldCandidates = input.sameOrder ? orderedTargets : orderIdBearers;
-    const foldTargets = foldCandidates.filter(
-      (row) => row.id === keepId || !bookingPlan.bankLumpDonorIds.has(row.id),
+    const sameStoreTargets = hasCrossStoreDonor
+      ? orderedTargets.filter((row) => row.vendorId === keeper.vendorId)
+      : orderedTargets;
+    const orderIdBearers = sameStoreTargets.filter(
+      (row) => row.orderId !== null,
     );
+    const foldTargets = input.sameOrder ? sameStoreTargets : orderIdBearers;
     const [foldKeeper, ...foldDonors] = foldTargets;
-    // Consolidate proven duplicates before combining id-less bookings. When
-    // `sameOrder` is asserted (duplicate convergence), fold non-bank-lump
-    // donors through booking-fold conservation while `bookingPlan` owns every
-    // duplicate bank-lump retirement and settlement adjustment atomically.
     const folds =
       foldKeeper && foldDonors.length
         ? planBookingFolds(
@@ -3389,82 +3398,105 @@ export const mergePurchases = async (
           )
         : [];
     assertBookingFolds(folds);
+
+    const crossStorePlan = inspection
+      ? await planCrossStoreMerge(tx, database, { inspection, folds })
+      : null;
     const survivingOrderId = canonicalOrderId(
       keeper.orderId ?? orderIdBearers[0]?.orderId ?? null,
     );
-    // Plan from original rows so repeated donor notes cannot be appended twice by sequential folds.
     const notes = mergeNotes(
       keeper.notes,
       ...losers.map((id) => rows.find((row) => row.id === id)?.notes),
     );
 
-    await applyPurchaseMergePreFold(database, bookingPlan, actor);
-
-    // Fold while each source Purchase is still live so inherited Expense
-    // attribution can be resolved and preserved. Each fold soft-deletes its
-    // source, which also vacates the partial unique-index slot before the
-    // keeper adopts an order id below.
-    for (const fold of folds) {
-      await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
-        notes,
-        lineCarries: fold.carries,
-        carriedDefaults: fold.carriedDefaults,
-      });
-    }
-    const folded = new Set(folds.map((fold) => fold.absorbed.id));
-    for (const loser of losers) {
-      if (!folded.has(loser)) {
-        const loserRow = rows.find((row) => row.id === loser);
-        await foldChargeInto(tx, loser, keepId, actor, {
+    const executeMerge = async () => {
+      if (crossStorePlan) {
+        await applyCrossStorePreFold(database, crossStorePlan, actor);
+      }
+      for (const fold of folds) {
+        await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
           notes,
-          skipVendorAccountCarry:
-            loserRow !== undefined && loserRow.vendorId !== keeper.vendorId,
+          lineCarries: fold.carries,
+          carriedDefaults: fold.carriedDefaults,
         });
       }
-    }
-    await applyPurchaseMergePostFold(database, {
-      keeperId: keepId,
-      plan: bookingPlan,
-      inspection,
-      actor,
-    });
-    await Promise.all(
-      losers.map((loser) =>
-        dismissNeedsYouForRecord(database, "purchase", loser, {
-          includeAlerts: true,
-          includeMissingFacts: true,
-        }),
-      ),
-    );
-    // Carried metadata (a category) can reclassify the keeper's own lines.
-    await validateProductPolicy(tx, { purchaseId: keepId });
-
-    if (survivingOrderId !== keeper.orderId) {
-      await updatePurchaseEventWhere(
-        tx,
-        "purchase",
-        { orderId: survivingOrderId },
-        eq(purchase.id, keepId),
-        actor,
+      const folded = new Set(folds.map((fold) => fold.absorbed.id));
+      for (const loser of losers) {
+        if (!folded.has(loser)) {
+          const loserRow = rows.find((row) => row.id === loser);
+          if (!hasCrossStoreDonor || loserRow?.vendorId === keeper.vendorId) {
+            await retireMatchingBankLumpBeforeFold(
+              database,
+              keepId,
+              loser,
+              actor,
+            );
+          }
+          await foldChargeInto(tx, loser, keepId, actor, { notes });
+        }
+      }
+      if (crossStorePlan) {
+        await applyCrossStorePostFold(database, {
+          keeperId: keepId,
+          keeperDefaultTrade:
+            inspection?.byId.get(keepId)?.purchase.defaultTrade ?? null,
+          plan: crossStorePlan,
+          actor,
+        });
+      }
+      await Promise.all(
+        losers.map((loser) =>
+          dismissNeedsYouForRecord(database, "purchase", loser, {
+            includeAlerts: true,
+            includeMissingFacts: true,
+          }),
+        ),
       );
+      await validateProductPolicy(tx, { purchaseId: keepId });
+
+      if (survivingOrderId !== keeper.orderId) {
+        await updatePurchaseEventWhere(
+          tx,
+          "purchase",
+          { orderId: survivingOrderId },
+          eq(purchase.id, keepId),
+          actor,
+        );
+      }
+      await logAuditEntry(tx, actor, {
+        entityKind: "purchase",
+        entityId: keepId,
+        action: "update",
+        changes: { mergedFrom: { from: null, to: losers } },
+      });
+      const [survivor] = await tx
+        .select({
+          sourceCurrency: purchase.sourceCurrency,
+          fxStatus: purchase.fxStatus,
+          lifecycleDisposition: purchase.lifecycleDisposition,
+        })
+        .from(purchase)
+        .where(eq(purchase.id, keepId));
+      if (survivor && followsFx(survivor))
+        await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
+    };
+
+    if (crossStorePlan) {
+      const { purchaseIds: fxPurchaseIds } =
+        await collectForeignPurchaseFxSnaps(executeMerge);
+      if (fxPurchaseIds.length > 0) {
+        await snapForeignPurchasesFxInTransaction(
+          database,
+          fxPurchaseIds,
+          actor,
+        );
+      }
+      await assertCrossStoreFinalBalance(database, keepId);
+    } else {
+      await executeMerge();
     }
-    await logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: keepId,
-      action: "update",
-      changes: { mergedFrom: { from: null, to: losers } },
-    });
-    // Folded lines and carried currency can move the survivor's FX figures.
-    const [survivor] = await tx
-      .select({
-        sourceCurrency: purchase.sourceCurrency,
-        fxStatus: purchase.fxStatus,
-        lifecycleDisposition: purchase.lifecycleDisposition,
-      })
-      .from(purchase)
-      .where(eq(purchase.id, keepId));
-    if (survivor && followsFx(survivor))
-      await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
+
     await settleFoldSources(database, sources, actor, keepId);
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
     const codesById = new Map(rows.map((row) => [row.id, row.shortcode]));

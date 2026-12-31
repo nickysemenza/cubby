@@ -202,6 +202,8 @@ export type PurchaseMergeCandidate<
   verifiedBankOnly?: boolean;
   /** Human-readable reason why a cross-store Purchase failed bank-only verification. */
   bankOnlyRefusalReason?: string;
+  /** Human-readable reason why the keeper failed positive order proof in a cross-store merge. */
+  keeperOrderRefusalReason?: string;
 };
 
 export type PurchaseMergeViolation<Id extends string = string> =
@@ -249,6 +251,12 @@ export const checkPurchaseMergeSet = <Id extends string, VId extends string>(
             ? "Keep the order Purchase so its store is preserved, and merge the bank-only charge into it."
             : "Cannot merge two bank-only charges across different stores; one side must be an order Purchase.",
         ],
+      });
+    } else if (keeperRow?.keeperOrderRefusalReason) {
+      violations.push({
+        kind: "cross-vendor",
+        offendingIds: [keeper.id],
+        reasons: [keeperRow.keeperOrderRefusalReason],
       });
     } else {
       const unverified = crossVendor.filter(

@@ -288,4 +288,29 @@ describe("checkPurchaseMergeSet cross-store and order-id rules", () => {
       },
     ]);
   });
+
+  it("refuses a cross-store merge when the keeper fails positive order proof", () => {
+    const emptyKeeper = {
+      id: "p1",
+      vendorId: storeA,
+      orderId: "ORD-100",
+      verifiedBankOnly: false,
+      keeperOrderRefusalReason: "PR-1 has no recorded order spending yet.",
+    };
+    const bankOnly = {
+      id: "p2",
+      vendorId: storeB,
+      orderId: null,
+      verifiedBankOnly: true,
+    };
+    expect(checkPurchaseMergeSet([emptyKeeper, bankOnly], emptyKeeper)).toEqual(
+      [
+        {
+          kind: "cross-vendor",
+          offendingIds: ["p1"],
+          reasons: ["PR-1 has no recorded order spending yet."],
+        },
+      ],
+    );
+  });
 });

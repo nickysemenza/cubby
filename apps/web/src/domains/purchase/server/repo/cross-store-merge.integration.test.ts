@@ -1,8 +1,10 @@
 import {
+  type FinancialAccountId,
   type FinancialTransactionId,
+  type LedgerPartyId,
   parseEntityId,
   parseShortcodeFor,
-  type PurchaseId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -10,15 +12,13 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { SETTLEMENT_ADJUSTMENT_FIELD } from "~/domains/purchase-money/server/policy/cross-store-merge";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
-import {
-  reconcilePurchaseOrder,
-  reconcilePurchaseSettlementAdjustment,
-  SETTLEMENT_ADJUSTMENT_FIELD,
-} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
@@ -27,20 +27,27 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  entityAttachment,
   expense,
+  expenseAttribution,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
   purchasePaymentEvidence,
   sourceOrderObservation,
   sourceTransactionRecord,
+  vendor,
 } from "~/server/db/schema";
 import { decisionCurrentState } from "~/server/db/tables/field-provenance";
+import { insertWithShortcode as insertRawWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import { foldPurchasePair, mergePurchases, readPurchaseById } from "./purchase";
+import { foldPurchasePair, mergePurchases } from "./purchase";
 
 const ORDER_DATE = "2026-09-10";
 const BANK_MERCHANT = "SYNTHETIC PAY GATEWAY 901";
+
+const codeOf = (row: { shortcode: string }) =>
+  parseShortcodeFor("purchase", row.shortcode);
 
 async function totalLiveSpendMinor(db: Database): Promise<bigint> {
   const rows = await getDb(db)
@@ -56,7 +63,6 @@ async function liveAllocationsFor(
 ) {
   return getDb(db)
     .select({
-      id: financialTransactionAllocation.id,
       transactionId: financialTransactionAllocation.transactionId,
       purchaseId: financialTransactionAllocation.purchaseId,
       amountMinor: financialTransactionAllocation.amountMinor,
@@ -75,7 +81,7 @@ async function liveAllocationsFor(
 
 async function assertNoOrphanedLiveExpenses(db: Database) {
   const orphans = await getDb(db)
-    .select({ id: expense.id, purchaseId: expense.purchaseId })
+    .select({ id: expense.id })
     .from(expense)
     .leftJoin(purchase, eq(purchase.id, expense.purchaseId))
     .where(
@@ -87,8 +93,19 @@ async function assertNoOrphanedLiveExpenses(db: Database) {
   expect(orphans).toEqual([]);
 }
 
-describe("cross-store purchase merge and whole-set settlement booking", () => {
+describe("cross-store purchase merge", () => {
   const ctx = withTestDb();
+
+  const merge = (
+    keep: { shortcode: string },
+    donors: readonly { shortcode: string }[],
+    options: { sameOrder?: boolean } = {},
+  ) =>
+    mergePurchases(
+      ctx.db,
+      { keepId: codeOf(keep), mergeIds: donors.map(codeOf), ...options },
+      ctx.actor,
+    );
 
   async function seedWorld() {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -127,695 +144,836 @@ describe("cross-store purchase merge and whole-set settlement booking", () => {
     return { party, orderStore, bankStore, cardAccount };
   }
 
-  async function seedItemizedOrder(
+  async function seedOrder(
     world: Awaited<ReturnType<typeof seedWorld>>,
     input: {
+      vendorId?: VendorId;
       orderId: string | null;
       lines: readonly {
         name: string;
-        costMinor: bigint;
+        costMinor: bigint | null;
         lineKind?: "principal" | "tax" | "shipping" | "discount";
+        sourceCurrency?: string | null;
+        sourceCostMinor?: number | null;
       }[];
       statedTotalMinor?: bigint | null;
-      vendorAccountId?: PurchaseId extends never ? never : string | null;
+      purchaserOverrideId?: LedgerPartyId | null;
+      lifecycleDisposition?: "active" | "cancelled";
       sourceCurrency?: string | null;
       sourceStatedTotalMinor?: number | null;
       fxStatus?: "estimated" | "settled" | "manual" | null;
+      fxRate?: number | null;
+      fxRateDate?: string | null;
     },
   ) {
-    const sum = input.lines.reduce((s, l) => s + l.costMinor, 0n);
+    const priced = input.lines.every((l) => l.costMinor !== null);
+    const sum = priced
+      ? input.lines.reduce((s, l) => s + (l.costMinor ?? 0n), 0n)
+      : null;
     const p = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: world.orderStore.id,
+      vendorId: input.vendorId ?? world.orderStore.id,
       orderId: input.orderId,
       date: ORDER_DATE,
       statedTotal:
         input.statedTotalMinor === undefined ? sum : input.statedTotalMinor,
-      purchaserOverrideId: world.party.id,
+      purchaserOverrideId:
+        input.purchaserOverrideId === undefined
+          ? world.party.id
+          : input.purchaserOverrideId,
+      lifecycleDisposition: input.lifecycleDisposition ?? "active",
       ...(input.sourceCurrency
         ? {
             sourceCurrency: input.sourceCurrency,
             sourceStatedTotalMinor: input.sourceStatedTotalMinor ?? null,
             fxStatus: input.fxStatus ?? "estimated",
+            fxRate: input.fxRate ?? null,
+            fxRateDate: input.fxRateDate ?? null,
           }
         : {}),
     });
-    const createdLines = await createPurchaseEventRecords(
-      ctx.db,
-      "expense",
-      input.lines.map((line) => ({
-        purchaseId: p.id,
-        name: line.name,
-        cost: line.costMinor,
-        date: ORDER_DATE,
-        lineBasis: "item_line" as const,
-        lineKind: line.lineKind ?? ("principal" as const),
-        economicRole: "vendor" as const,
-        costType: "materials" as const,
-        trade: "other" as const,
-        future: false,
-      })),
-    );
-    return { purchase: p, expenses: createdLines };
+    const expenses = [];
+    for (const line of input.lines) {
+      expenses.push(
+        await insertWithShortcode(ctx.db, "expense", {
+          purchaseId: p.id,
+          name: line.name,
+          cost: line.costMinor,
+          date: ORDER_DATE,
+          costType: "materials",
+          trade: "other",
+          lineKind: line.lineKind ?? "principal",
+          lineBasis: "item_line",
+          economicRole: "vendor",
+          future: false,
+          ...(line.sourceCurrency
+            ? {
+                sourceCurrency: line.sourceCurrency,
+                sourceCostMinor: line.sourceCostMinor ?? null,
+              }
+            : {}),
+        }),
+      );
+    }
+    return { purchase: p, expenses };
   }
 
-  async function seedBankOnlyPurchase(
+  async function seedBankDonor(
     world: Awaited<ReturnType<typeof seedWorld>>,
     input: {
       amountMinor: bigint;
+      accountId?: FinancialAccountId;
+      vendorId?: VendorId;
       merchant?: string;
-      vendorId?: typeof world.bankStore.id;
       orderId?: string | null;
+      vendorAccountId?: string | null;
+      purchaserOverrideId?: LedgerPartyId | null;
+      bookingTransactionCode?: string | null;
       status?: "posted" | "pending";
-      vendorAccountId?: typeof purchase.$inferInsert.vendorAccountId;
     },
   ) {
-    const merchant = input.merchant ?? BANK_MERCHANT;
-    const txRow = await seedBankTransaction(ctx.db, {
-      accountId: world.cardAccount.id,
-      merchant,
-      rawDescription: merchant,
-      kind: "purchase",
-      status: input.status ?? "posted",
-      transactionDate: ORDER_DATE,
-      postedDate: input.status === "pending" ? null : ORDER_DATE,
-      amount: input.amountMinor,
-    });
-    const p = await insertWithShortcode(ctx.db, "purchase", {
+    const bankPurchase = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: input.vendorId ?? world.bankStore.id,
       orderId: input.orderId ?? null,
       date: ORDER_DATE,
-      statedTotal: null,
-      vendorAccountId: input.vendorAccountId ?? null,
-      purchaserOverrideId: world.party.id,
+      statedTotal: input.amountMinor,
+      ...(input.vendorAccountId
+        ? {
+            vendorAccountId:
+              input.vendorAccountId as typeof purchase.$inferInsert.vendorAccountId,
+          }
+        : {}),
+      ...(input.purchaserOverrideId !== undefined
+        ? { purchaserOverrideId: input.purchaserOverrideId }
+        : {}),
     });
-    const [lump] = await createPurchaseEventRecords(ctx.db, "expense", [
-      {
-        purchaseId: p.id,
-        name: merchant,
-        cost: input.amountMinor,
-        date: ORDER_DATE,
-        lineBasis: "allocation",
-        lineKind: "principal",
-        economicRole: "vendor",
-        costType: "materials",
-        trade: "other",
-        bookingTransactionCode: txRow.shortcode,
-        future: false,
-      },
-    ]);
-    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
-      {
-        transactionId: txRow.id,
-        purchaseId: p.id,
-        amountMinor: input.amountMinor,
-        confirmsMerchant: true,
-      },
-    ]);
-    return { purchase: p, expense: lump!, transaction: txRow };
+    const txRow = await seedBankTransaction(ctx.db, {
+      accountId: input.accountId ?? world.cardAccount.id,
+      amount: input.amountMinor,
+      kind: "purchase",
+      status: input.status ?? "posted",
+      merchant: input.merchant ?? BANK_MERCHANT,
+      rawDescription: input.merchant ?? BANK_MERCHANT,
+      transactionDate: ORDER_DATE,
+      postedDate: ORDER_DATE,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "FinancialTransactionAllocation",
+      [
+        {
+          transactionId: txRow.id,
+          purchaseId: bankPurchase.id,
+          amountMinor: input.amountMinor,
+          confirmsMerchant: true,
+        },
+      ],
+      ctx.actor,
+    );
+    const lump = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: bankPurchase.id,
+      name: input.merchant ?? BANK_MERCHANT,
+      cost: input.amountMinor,
+      date: ORDER_DATE,
+      costType: "services",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "allocation",
+      economicRole: "vendor",
+      future: false,
+      bookingTransactionCode:
+        input.bookingTransactionCode === undefined
+          ? txRow.shortcode
+          : input.bookingTransactionCode,
+    });
+    return { purchase: bankPurchase, tx: txRow, lump };
   }
 
-  it("merges across two stores with exact totals, keeps order store, drops store account, and does not teach merchant inference", async () => {
+  it("merges exact totals across stores without teaching the order store or adding vendor aliases", async () => {
     const world = await seedWorld();
-    const donorAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
-      vendorId: world.bankStore.id,
-      ledgerPartyId: world.party.id,
-    });
-    const order = await seedItemizedOrder(world, {
+    const donorVendorAccount = await insertWithShortcode(
+      ctx.db,
+      "vendorAccount",
+      { vendorId: world.bankStore.id, ledgerPartyId: world.party.id },
+    );
+    const order = await seedOrder(world, {
       orderId: "SYN-EXACT-1",
       lines: [
-        { name: "Synthetic Widget", costMinor: 4500n },
-        { name: "Tax", costMinor: 500n, lineKind: "tax" },
+        { name: "Widget A", costMinor: 3500n },
+        { name: "Shipping", costMinor: 500n, lineKind: "shipping" },
       ],
     });
-    const bank = await seedBankOnlyPurchase(world, {
-      amountMinor: 5000n,
-      vendorAccountId: donorAccount.id,
+    const donor = await seedBankDonor(world, {
+      amountMinor: 4000n,
+      vendorAccountId: donorVendorAccount.id,
     });
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(8000n);
+    await merge(order.purchase, [donor.purchase]);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(4000n);
+    await assertNoOrphanedLiveExpenses(ctx.db);
 
-    const result = await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
-      },
-      ctx.actor,
-    );
+    const [kept] = await getDb(ctx.db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, order.purchase.id));
+    expect(kept?.vendorId).toBe(world.orderStore.id);
+    expect(kept?.vendorAccountId).toBeNull();
 
-    expect(result.mergeSummary.merged).toBe(1);
-    expect(result.purchase.vendorId).toBe(world.orderStore.shortcode);
-    expect(result.purchase.vendorAccountId).toBeNull();
-    expect(result.purchase.orderId).toBe("SYN-EXACT-1");
-    expect(result.purchase.financialReconciliation.status).toBe("match");
-    expect(result.purchase.financialReconciliation.delta).toBe(0);
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(5000n);
-    const allocs = await liveAllocationsFor(ctx.db, [bank.transaction.id]);
-    expect(allocs).toHaveLength(1);
-    expect(allocs[0]).toMatchObject({
-      transactionId: bank.transaction.id,
-      purchaseId: order.purchase.id,
-      amountMinor: 5000n,
-      confirmsMerchant: false,
-    });
-
-    const [savedTx] = await getDb(ctx.db)
-      .select({
-        merchant: financialTransaction.merchant,
-        rawDescription: financialTransaction.rawDescription,
-      })
+    const [txRow] = await getDb(ctx.db)
+      .select()
       .from(financialTransaction)
-      .where(eq(financialTransaction.id, bank.transaction.id));
-    expect(savedTx?.merchant).toBe(BANK_MERCHANT);
-    expect(savedTx?.rawDescription).toBe(BANK_MERCHANT);
+      .where(eq(financialTransaction.id, donor.tx.id));
+    expect(txRow?.merchant).toBe(BANK_MERCHANT);
+
+    expect(await liveAllocationsFor(ctx.db, [donor.tx.id])).toEqual([
+      {
+        transactionId: donor.tx.id,
+        purchaseId: order.purchase.id,
+        amountMinor: 4000n,
+        confirmsMerchant: false,
+      },
+    ]);
+
+    const vendors = await getDb(ctx.db)
+      .select({ id: vendor.id, aliases: vendor.aliases })
+      .from(vendor)
+      .where(inArray(vendor.id, [world.orderStore.id, world.bankStore.id]));
+    expect(vendors.every((v) => v.aliases.length === 0)).toBe(true);
 
     const inferred = await merchantVendorInferenceFor(ctx.db, BANK_MERCHANT);
-    expect(inferred.status).toBe("none");
+    expect(
+      inferred.candidates.some(
+        (c) => c.vendorId === world.orderStore.shortcode,
+      ),
+    ).toBe(false);
+  });
 
+  it("plans booking folds before reconciling cross-store donors (Blocker 1 in both directions)", async () => {
+    const world = await seedWorld();
+    const keep = await seedOrder(world, {
+      orderId: "SYN-FOLD-B1",
+      lines: [{ name: "Tool", costMinor: 5000n }],
+    });
+    const dup = await seedOrder(world, {
+      orderId: null,
+      lines: [{ name: "Tool", costMinor: 5000n }],
+    });
+    const bank100 = await seedBankDonor(world, { amountMinor: 10000n });
+
+    // Direction 1: two $50 same-store itemizations + $100 cross-store donor refuses.
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(20000n);
+    await expect(
+      merge(keep.purchase, [dup.purchase, bank100.purchase], {
+        sameOrder: true,
+      }),
+    ).rejects.toThrow(/exceeds.*settlement tolerance/i);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(20000n);
+    expect(await liveAllocationsFor(ctx.db, [bank100.tx.id])).toMatchObject([
+      { purchaseId: bank100.purchase.id, amountMinor: 10000n },
+    ]);
+
+    // Direction 2: two $50 same-store itemizations + $50 cross-store donor succeeds.
+    const bank50 = await seedBankDonor(world, { amountMinor: 5000n });
+    await merge(keep.purchase, [dup.purchase, bank50.purchase], {
+      sameOrder: true,
+    });
+    await assertNoOrphanedLiveExpenses(ctx.db);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(15000n);
+    const keptExpenses = await getDb(ctx.db)
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, keep.purchase.id), notDeleted(expense)),
+      );
+    expect(keptExpenses.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(5000n);
+    expect(await liveAllocationsFor(ctx.db, [bank50.tx.id])).toMatchObject([
+      {
+        purchaseId: keep.purchase.id,
+        amountMinor: 5000n,
+        confirmsMerchant: false,
+      },
+    ]);
+  });
+
+  it("keeps same-store automatic same-order-number convergence unchanged", async () => {
+    const world = await seedWorld();
+    const order = await seedOrder(world, {
+      orderId: "SYN-CONV-1",
+      lines: [{ name: "Ceramic Mug", costMinor: 4200n }],
+    });
+    const donorPurchase = await insertRawWithShortcode(ctx.db, "purchase", {
+      vendorId: world.orderStore.id,
+      orderId: null,
+      date: ORDER_DATE,
+      statedTotal: 4200n,
+    });
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ orderId: "syn-conv-1" })
+      .where(eq(purchase.id, donorPurchase.id));
+    const txRow = await seedBankTransaction(ctx.db, {
+      accountId: world.cardAccount.id,
+      amount: 4200n,
+      kind: "purchase",
+      status: "posted",
+      merchant: world.orderStore.name,
+      rawDescription: world.orderStore.name,
+      transactionDate: ORDER_DATE,
+      postedDate: ORDER_DATE,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "FinancialTransactionAllocation",
+      [
+        {
+          transactionId: txRow.id,
+          purchaseId: donorPurchase.id,
+          amountMinor: 4200n,
+          confirmsMerchant: true,
+        },
+      ],
+      ctx.actor,
+    );
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: donorPurchase.id,
+      name: world.orderStore.name,
+      cost: 4200n,
+      date: ORDER_DATE,
+      costType: "services",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "allocation",
+      economicRole: "vendor",
+      future: false,
+      bookingTransactionCode: txRow.shortcode,
+    });
+
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(8400n);
+    const page = await convergeFinanceDuplicatesPage(ctx.db, { maxMerges: 10 });
+    expect(page.merged).toBe(1);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(4200n);
+    await assertNoOrphanedLiveExpenses(ctx.db);
+    expect(await liveAllocationsFor(ctx.db, [txRow.id])).toMatchObject([
+      { purchaseId: order.purchase.id, amountMinor: 4200n },
+    ]);
+  });
+
+  it("books signed USD ±1¢ adjustments and refuses larger unexplained gaps", async () => {
+    const world = await seedWorld();
+    for (const [label, bankMinor, expectedDelta] of [
+      ["PLUS", 2501n, 1n],
+      ["MINUS", 2499n, -1n],
+    ] as const) {
+      const order = await seedOrder(world, {
+        orderId: `SYN-USD-${label}`,
+        lines: [{ name: "Parts", costMinor: 2500n }],
+      });
+      const donor = await seedBankDonor(world, { amountMinor: bankMinor });
+      await merge(order.purchase, [donor.purchase]);
+      const lines = await getDb(ctx.db)
+        .select({ cost: expense.cost, lineKind: expense.lineKind })
+        .from(expense)
+        .where(
+          and(eq(expense.purchaseId, order.purchase.id), notDeleted(expense)),
+        );
+      expect(lines.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(bankMinor);
+      expect(lines.filter((l) => l.lineKind === "other_adjustment")).toEqual([
+        { cost: expectedDelta, lineKind: "other_adjustment" },
+      ]);
+    }
+
+    const bigOrder = await seedOrder(world, {
+      orderId: "SYN-USD-BIG",
+      lines: [{ name: "Parts", costMinor: 2500n }],
+    });
+    const bigDonor = await seedBankDonor(world, { amountMinor: 3000n });
+    const before = await totalLiveSpendMinor(ctx.db);
+    await expect(merge(bigOrder.purchase, [bigDonor.purchase])).rejects.toThrow(
+      /exceeds.*settlement tolerance/i,
+    );
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(before);
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 
-  it("merges one cent apart in each direction via a single signed adjustment Expense with stable provenance", async () => {
+  it("snaps foreign non-manual FX in-transaction (and rolls back on mismatch) and adjusts manual FX within FX tolerance", async () => {
     const world = await seedWorld();
-
-    // Direction 1: order $80.01, bank $80.00 -> -$0.01 adjustment -> spend $80.00
-    const orderOver = await seedItemizedOrder(world, {
-      orderId: "SYN-CENT-DOWN",
+    const eurAuto = await seedOrder(world, {
+      orderId: "SYN-EUR-AUTO",
+      sourceCurrency: "EUR",
+      sourceStatedTotalMinor: 5000,
+      fxStatus: "estimated",
+      fxRate: 1.1,
+      fxRateDate: ORDER_DATE,
+      statedTotalMinor: 5500n,
       lines: [
-        { name: "Synthetic Item A", costMinor: 7500n },
-        { name: "Estimated tax", costMinor: 501n, lineKind: "tax" },
+        {
+          name: "Foreign Item 1",
+          costMinor: 3300n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 3000,
+        },
+        {
+          name: "Foreign Item 2",
+          costMinor: 2200n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 2000,
+        },
       ],
     });
-    const bankLess = await seedBankOnlyPurchase(world, {
-      amountMinor: 8000n,
-      merchant: "SYNTHETIC PAY DOWN",
-    });
+    const eurBank = await seedBankDonor(world, { amountMinor: 5620n });
+    await merge(eurAuto.purchase, [eurBank.purchase]);
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(16001n);
-    const mergedDown = await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", orderOver.purchase.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bankLess.purchase.shortcode)],
-      },
-      ctx.actor,
-    );
-    expect(mergedDown.purchase.vendorId).toBe(world.orderStore.shortcode);
-    expect(mergedDown.purchase.financialReconciliation.status).toBe("match");
-    expect(mergedDown.purchase.financialReconciliation.delta).toBe(0);
-    expect(mergedDown.purchase.reconciliation).toBe("match");
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(8000n);
-
-    const downLines = await getDb(ctx.db)
+    const [snapped] = await getDb(ctx.db)
       .select()
+      .from(purchase)
+      .where(eq(purchase.id, eurAuto.purchase.id));
+    expect(snapped?.fxStatus).toBe("settled");
+    expect(snapped?.statedTotal).toBe(5620n);
+    const snappedLines = await getDb(ctx.db)
+      .select({ cost: expense.cost, lineKind: expense.lineKind })
       .from(expense)
       .where(
-        and(eq(expense.purchaseId, orderOver.purchase.id), notDeleted(expense)),
+        and(eq(expense.purchaseId, eurAuto.purchase.id), notDeleted(expense)),
       );
-    const downAdj = downLines.filter((e) => e.lineKind === "other_adjustment");
-    expect(downAdj).toHaveLength(1);
-    expect(downAdj[0]?.cost).toBe(-1n);
-    const [downProv] = await getDb(ctx.db)
-      .select({ value: decisionCurrentState.value })
-      .from(decisionCurrentState)
-      .where(
-        and(
-          eq(decisionCurrentState.channel, "assignment"),
-          eq(decisionCurrentState.subject, `purchase:${orderOver.purchase.id}`),
-          eq(decisionCurrentState.slot, SETTLEMENT_ADJUSTMENT_FIELD),
-          eq(decisionCurrentState.kind, "set"),
-        ),
-      );
-    expect(downProv?.value).toBe(downAdj[0]?.id);
-    const downAllocs = await liveAllocationsFor(ctx.db, [
-      bankLess.transaction.id,
-    ]);
-    expect(downAllocs).toHaveLength(1);
-    expect(downAllocs[0]).toMatchObject({
-      purchaseId: orderOver.purchase.id,
-      amountMinor: 8000n,
-      confirmsMerchant: false,
-    });
+    expect(snappedLines).toHaveLength(2);
+    expect(snappedLines.some((l) => l.lineKind === "other_adjustment")).toBe(
+      false,
+    );
+    expect(snappedLines.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(5620n);
 
-    // Direction 2: order $80.00, bank $80.01 -> +$0.01 adjustment -> spend $80.01
-    const orderUnder = await seedItemizedOrder(world, {
-      orderId: "SYN-CENT-UP",
+    // Non-manual FX outside sanity band -> snap cannot balance -> refuses & rolls back.
+    const eurFail = await seedOrder(world, {
+      orderId: "SYN-EUR-FAIL",
+      sourceCurrency: "EUR",
+      sourceStatedTotalMinor: 5000,
+      fxStatus: "estimated",
+      fxRate: 1.1,
+      fxRateDate: ORDER_DATE,
+      statedTotalMinor: 5500n,
       lines: [
-        { name: "Synthetic Item B", costMinor: 7500n },
-        { name: "Estimated tax", costMinor: 500n, lineKind: "tax" },
+        {
+          name: "Foreign Item",
+          costMinor: 5500n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 5000,
+        },
       ],
     });
-    const bankMore = await seedBankOnlyPurchase(world, {
-      amountMinor: 8001n,
-      merchant: "SYNTHETIC PAY UP",
+    const eurTooHigh = await seedBankDonor(world, { amountMinor: 10000n });
+    const beforeRollback = await totalLiveSpendMinor(ctx.db);
+    await expect(
+      merge(eurFail.purchase, [eurTooHigh.purchase]),
+    ).rejects.toThrow(/final spending.*does not match payments/i);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(beforeRollback);
+    expect(await liveAllocationsFor(ctx.db, [eurTooHigh.tx.id])).toMatchObject([
+      { purchaseId: eurTooHigh.purchase.id, amountMinor: 10000n },
+    ]);
+
+    // Manual FX: outside FX tolerance refuses; inside books one adjustment line.
+    const eurManual = await seedOrder(world, {
+      orderId: "SYN-EUR-MANUAL",
+      sourceCurrency: "EUR",
+      sourceStatedTotalMinor: 5000,
+      fxStatus: "manual",
+      fxRate: 1.1,
+      statedTotalMinor: 5500n,
+      lines: [
+        {
+          name: "Manual Foreign Item",
+          costMinor: 5500n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 5000,
+        },
+      ],
     });
+    const eurManualOutside = await seedBankDonor(world, { amountMinor: 6000n });
+    await expect(
+      merge(eurManual.purchase, [eurManualOutside.purchase]),
+    ).rejects.toThrow(/FX tolerance/i);
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(8000n + 8000n + 8001n);
-    const mergedUp = await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", orderUnder.purchase.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bankMore.purchase.shortcode)],
-      },
-      ctx.actor,
-    );
-    expect(mergedUp.purchase.financialReconciliation.status).toBe("match");
-    expect(mergedUp.purchase.financialReconciliation.delta).toBe(0);
-    expect(mergedUp.purchase.reconciliation).toBe("match");
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(8000n + 8001n);
-
-    const upLines = await getDb(ctx.db)
-      .select()
+    const eurManualInside = await seedBankDonor(world, { amountMinor: 5620n });
+    await merge(eurManual.purchase, [eurManualInside.purchase]);
+    const manualLines = await getDb(ctx.db)
+      .select({ cost: expense.cost, lineKind: expense.lineKind })
       .from(expense)
       .where(
-        and(
-          eq(expense.purchaseId, orderUnder.purchase.id),
-          notDeleted(expense),
-        ),
+        and(eq(expense.purchaseId, eurManual.purchase.id), notDeleted(expense)),
       );
-    const upAdj = upLines.filter((e) => e.lineKind === "other_adjustment");
-    expect(upAdj).toHaveLength(1);
-    expect(upAdj[0]?.cost).toBe(1n);
-    const upAllocs = await liveAllocationsFor(ctx.db, [
-      bankMore.transaction.id,
-    ]);
-    expect(upAllocs).toHaveLength(1);
-    expect(upAllocs[0]).toMatchObject({
-      purchaseId: orderUnder.purchase.id,
-      amountMinor: 8001n,
-      confirmsMerchant: false,
-    });
+    expect(manualLines.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(5620n);
+    expect(
+      manualLines.filter((l) => l.lineKind === "other_adjustment"),
+    ).toEqual([{ cost: 120n, lineKind: "other_adjustment" }]);
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 
-  it("explains a gift card gap before any adjustment and records the stored-value payment", async () => {
+  it("explains a gift-card gap from recorded evidence without creating a transaction or touching unallocated gift-card debits", async () => {
     const world = await seedWorld();
-    const giftCardAccount = await insertWithShortcode(
-      ctx.db,
-      "financialAccount",
-      {
-        name: "Synthetic Store Gift Card",
-        ledgerPartyId: world.party.id,
-        providerVendorId: world.orderStore.id,
-        identity: { kind: "stored_value" },
-        cardNumbers: [],
-        sourceAliases: [],
-        notes: null,
-      },
-    );
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-GC-100",
-      lines: [{ name: "Synthetic Jacket", costMinor: 10000n }],
+    const giftAccount = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic Store Gift Card",
+      providerVendorId: world.orderStore.id,
+      ledgerPartyId: world.party.id,
+      identity: { kind: "stored_value" },
+      notes: null,
+    });
+    const existingGiftTx = await seedBankTransaction(ctx.db, {
+      accountId: giftAccount.id,
+      amount: 1500n,
+      kind: "purchase",
+      status: "posted",
+      merchant: world.orderStore.name,
+      rawDescription: "Gift card spend",
+      transactionDate: ORDER_DATE,
+      postedDate: ORDER_DATE,
+    });
+
+    const order = await seedOrder(world, {
+      orderId: "SYN-GIFT-1",
+      lines: [{ name: "Jacket", costMinor: 5000n }],
     });
     await getDb(ctx.db)
       .insert(purchasePaymentEvidence)
       .values([
         {
           purchaseId: order.purchase.id,
-          amountMinor: 2500n,
+          amountMinor: 1500n,
           tender: "stored_value",
-          description: "Gift card",
+          description: "Store gift card",
           evidenceIndex: 0,
         },
         {
           purchaseId: order.purchase.id,
-          amountMinor: 7500n,
+          amountMinor: 3500n,
           tender: "card",
           cardLastFour: "4242",
           description: "Visa 4242",
           evidenceIndex: 1,
         },
       ]);
-    const bank = await seedBankOnlyPurchase(world, {
-      amountMinor: 7500n,
-      merchant: "SYNTHETIC PAY GC",
-    });
+    const bankDonor = await seedBankDonor(world, { amountMinor: 3500n });
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(17500n);
+    const countTxs = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ id: financialTransaction.id })
+          .from(financialTransaction)
+          .where(notDeleted(financialTransaction))
+      ).length;
+    const txCountBefore = await countTxs();
 
-    const merged = await mergePurchases(
-      ctx.db,
+    await merge(order.purchase, [bankDonor.purchase]);
+
+    expect(await countTxs()).toBe(txCountBefore);
+    expect(await liveAllocationsFor(ctx.db, [existingGiftTx.id])).toEqual([]);
+    expect(await liveAllocationsFor(ctx.db, [bankDonor.tx.id])).toMatchObject([
       {
-        keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
+        purchaseId: order.purchase.id,
+        amountMinor: 3500n,
+        confirmsMerchant: false,
       },
-      ctx.actor,
-    );
-
-    // Total spending stays $100.00 (never reduced by gift card), no adjustment line created.
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
-    const liveLines = await getDb(ctx.db)
-      .select()
+    ]);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(5000n);
+    const lines = await getDb(ctx.db)
+      .select({ lineKind: expense.lineKind })
       .from(expense)
       .where(
         and(eq(expense.purchaseId, order.purchase.id), notDeleted(expense)),
       );
-    expect(liveLines).toHaveLength(1);
-    expect(liveLines.some((e) => e.lineKind === "other_adjustment")).toBe(
-      false,
-    );
-
-    // Stored-value payment is recorded on the gift card account + card allocation moved over.
-    expect(merged.purchase.financialReconciliation.status).toBe("match");
-    expect(merged.purchase.financialReconciliation.delta).toBe(0);
-    expect(merged.purchase.financialReconciliation.postedTotal).toBe(100);
-
-    const orderAllocs = await getDb(ctx.db)
-      .select({
-        transactionId: financialTransactionAllocation.transactionId,
-        amountMinor: financialTransactionAllocation.amountMinor,
-        confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
-        accountId: financialTransaction.accountId,
-      })
-      .from(financialTransactionAllocation)
-      .innerJoin(
-        financialTransaction,
-        eq(
-          financialTransaction.id,
-          financialTransactionAllocation.transactionId,
-        ),
-      )
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, order.purchase.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
-    expect(orderAllocs).toHaveLength(2);
-    const cardAlloc = orderAllocs.find(
-      (a) => a.transactionId === bank.transaction.id,
-    );
-    const gcAlloc = orderAllocs.find((a) => a.accountId === giftCardAccount.id);
-    expect(cardAlloc).toMatchObject({
-      amountMinor: 7500n,
-      confirmsMerchant: false,
-    });
-    expect(gcAlloc).toMatchObject({
-      amountMinor: 2500n,
-    });
-    // One live allocation per charge.
-    const allChargeAllocs = await liveAllocationsFor(ctx.db, [
-      bank.transaction.id,
-      gcAlloc!.transactionId,
-    ]);
-    expect(allChargeAllocs).toHaveLength(2);
+    expect(lines.some((l) => l.lineKind === "other_adjustment")).toBe(false);
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 
-  it("merges two bank-only charges for one order together in a single booking plan", async () => {
+  it("merges two cross-store bank charges into one order atomically", async () => {
     const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-TWO-CHARGES",
+    const order = await seedOrder(world, {
+      orderId: "SYN-SPLIT-2",
       lines: [
-        { name: "Synthetic Ticket 1", costMinor: 6000n },
-        { name: "Synthetic Ticket 2", costMinor: 4000n },
+        { name: "Item One", costMinor: 3000n },
+        { name: "Item Two", costMinor: 2000n },
       ],
     });
-    const bank1 = await seedBankOnlyPurchase(world, {
-      amountMinor: 6000n,
-      merchant: "SYNTHETIC GATEWAY PART 1",
-    });
-    const bank2 = await seedBankOnlyPurchase(world, {
-      amountMinor: 4000n,
-      merchant: "SYNTHETIC GATEWAY PART 2",
-    });
+    const c1 = await seedBankDonor(world, { amountMinor: 3000n });
+    const c2 = await seedBankDonor(world, { amountMinor: 2000n });
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(20000n);
-
-    const merged = await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-        mergeIds: [
-          parseShortcodeFor("purchase", bank1.purchase.shortcode),
-          parseShortcodeFor("purchase", bank2.purchase.shortcode),
-        ],
-      },
-      ctx.actor,
-    );
-
-    expect(merged.mergeSummary.merged).toBe(2);
-    expect(merged.purchase.vendorId).toBe(world.orderStore.shortcode);
-    expect(merged.purchase.financialReconciliation.status).toBe("match");
-    expect(merged.purchase.financialReconciliation.delta).toBe(0);
     expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
-
-    const allocs = await liveAllocationsFor(ctx.db, [
-      bank1.transaction.id,
-      bank2.transaction.id,
-    ]);
-    expect(allocs).toHaveLength(2);
-    for (const alloc of allocs) {
-      expect(alloc.purchaseId).toBe(order.purchase.id);
-      expect(alloc.confirmsMerchant).toBe(false);
-    }
+    await merge(order.purchase, [c1.purchase, c2.purchase]);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(5000n);
     await assertNoOrphanedLiveExpenses(ctx.db);
+
+    const allocs = await liveAllocationsFor(ctx.db, [c1.tx.id, c2.tx.id]);
+    expect(allocs).toHaveLength(2);
+    expect(allocs.every((a) => a.purchaseId === order.purchase.id)).toBe(true);
+    expect(allocs.every((a) => !a.confirmsMerchant)).toBe(true);
   });
 
-  it("refuses cross-store merge when the donor has a member-edited line and leaves all money untouched", async () => {
+  it("refuses stored-value, cash, wrong booking code, inbound offset, sourced inventory, edited line, order number, and incompatible account donors", async () => {
     const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-EDITED-DONOR",
-      lines: [{ name: "Synthetic Lamp", costMinor: 5000n }],
+    const order = await seedOrder(world, {
+      orderId: "SYN-REFUSE-DONORS",
+      lines: [{ name: "Supply", costMinor: 3000n }],
     });
-    const bank = await seedBankOnlyPurchase(world, { amountMinor: 5000n });
 
+    const svAcct = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Stored Value",
+      ledgerPartyId: world.party.id,
+      identity: { kind: "stored_value" },
+      notes: null,
+    });
+    const cashAcct = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Cash Wallet",
+      ledgerPartyId: world.party.id,
+      identity: { kind: "cash" },
+      notes: null,
+    });
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Other Member",
+      kind: "member",
+    });
+    const otherCard = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Other Card",
+      ledgerPartyId: otherParty.id,
+      identity: { kind: "credit_card", network: "mastercard" },
+      notes: null,
+    });
+
+    const svDonor = await seedBankDonor(world, {
+      amountMinor: 3000n,
+      accountId: svAcct.id,
+    });
+    const cashDonor = await seedBankDonor(world, {
+      amountMinor: 3000n,
+      accountId: cashAcct.id,
+    });
+    const wrongCodeDonor = await seedBankDonor(world, {
+      amountMinor: 3000n,
+      bookingTransactionCode: "FT-UNRELATED",
+    });
+    const offsetDonor = await seedBankDonor(world, { amountMinor: 3000n });
+    const otherOrder = await seedOrder(world, {
+      orderId: "SYN-OTHER-OFFSET",
+      lines: [],
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: otherOrder.purchase.id,
+      name: "Offsetting credit",
+      cost: -3000n,
+      date: ORDER_DATE,
+      costType: "services",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "item_line",
+      economicRole: "vendor",
+      future: false,
+      offsetsExpenseId: offsetDonor.lump.id,
+    });
+    const invDonor = await seedBankDonor(world, { amountMinor: 3000n });
+    const productRow = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Supply Item",
+    });
+    const locRow = await insertWithShortcode(ctx.db, "location", {
+      name: "Synthetic Shelf",
+      type: "shelf",
+    });
+    await insertRawWithShortcode(ctx.db, "inventory", {
+      productId: productRow.id,
+      locationId: locRow.id,
+      amountValue: 1,
+      amountUnit: "each",
+      sourcePurchaseId: invDonor.purchase.id,
+      sourceExpenseId: invDonor.lump.id,
+    });
+    const editedDonor = await seedBankDonor(world, { amountMinor: 3000n });
     await updateExpense(
       ctx.db,
-      parseShortcodeFor("expense", bank.expense.shortcode),
-      { name: "Member edited description" },
+      parseShortcodeFor("expense", editedDonor.lump.shortcode),
+      { notes: "Member note" },
       ctx.actor,
     );
+    const orderDonor = await seedBankDonor(world, {
+      amountMinor: 3000n,
+      orderId: "SYN-DONOR-ORD",
+    });
+    const conflictDonor = await seedBankDonor(world, {
+      amountMinor: 3000n,
+      accountId: otherCard.id,
+    });
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
+    for (const [donor, pattern] of [
+      [svDonor.purchase, /not a bank or card account/i],
+      [cashDonor.purchase, /not a bank or card account/i],
+      [wrongCodeDonor.purchase, /provenance/i],
+      [offsetDonor.purchase, /linked records/i],
+      [invDonor.purchase, /linked records/i],
+      [editedDonor.purchase, /edited or non-placeholder/i],
+      [orderDonor.purchase, /separate transactions|order id/i],
+      [conflictDonor.purchase, /cannot settle/i],
+    ] as const) {
+      await expect(merge(order.purchase, [donor])).rejects.toThrow(pattern);
+    }
+  });
 
+  it("refuses empty, cancelled, unpriced, and unproven keepers (Blocker 3)", async () => {
+    const world = await seedWorld();
+    const donor = await seedBankDonor(world, { amountMinor: 2500n });
+
+    const cases = [
+      [
+        await seedOrder(world, {
+          orderId: "SYN-EMPTY",
+          lines: [],
+          statedTotalMinor: 2500n,
+        }),
+        /no recorded order spending/i,
+      ],
+      [
+        await seedOrder(world, {
+          orderId: "SYN-CANCELLED",
+          lifecycleDisposition: "cancelled",
+          lines: [{ name: "Item", costMinor: 2500n }],
+        }),
+        /cancelled/i,
+      ],
+      [
+        await seedOrder(world, {
+          orderId: "SYN-UNPRICED",
+          lines: [{ name: "Item", costMinor: null }],
+        }),
+        /unpriced/i,
+      ],
+      [
+        await seedOrder(world, {
+          orderId: null,
+          lines: [{ name: "Manual Line", costMinor: 2500n }],
+        }),
+        /order number or accepted order source/i,
+      ],
+    ] as const;
+
+    for (const [badKeeper, pattern] of cases) {
+      await expect(merge(badKeeper.purchase, [donor.purchase])).rejects.toThrow(
+        pattern,
+      );
+    }
+  });
+
+  it("leaves nothing changed when the last of three donors conflicts", async () => {
+    const world = await seedWorld();
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Second Member",
+      kind: "member",
+    });
+    const order = await seedOrder(world, {
+      orderId: "SYN-THREE-DONORS",
+      purchaserOverrideId: null,
+      lines: [{ name: "Bundle", costMinor: 6000n }],
+    });
+    const d1 = await seedBankDonor(world, {
+      amountMinor: 2000n,
+      purchaserOverrideId: world.party.id,
+    });
+    const d2 = await seedBankDonor(world, { amountMinor: 2000n });
+    const d3 = await seedBankDonor(world, {
+      amountMinor: 2000n,
+      purchaserOverrideId: otherParty.id,
+    });
+
+    const spendBefore = await totalLiveSpendMinor(ctx.db);
     await expect(
-      mergePurchases(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-          mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
-        },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/edited or non-placeholder/i);
+      merge(order.purchase, [d1.purchase, d2.purchase, d3.purchase]),
+    ).rejects.toThrow(/conflicting purchaser overrides/i);
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
-    const allocs = await liveAllocationsFor(ctx.db, [bank.transaction.id]);
-    expect(allocs).toHaveLength(1);
-    expect(allocs[0]?.purchaseId).toBe(bank.purchase.id);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(spendBefore);
+    const allocs = await liveAllocationsFor(ctx.db, [
+      d1.tx.id,
+      d2.tx.id,
+      d3.tx.id,
+    ]);
+    expect(allocs).toHaveLength(3);
+    expect(allocs.every((a) => a.purchaseId !== order.purchase.id)).toBe(true);
+    expect(allocs.every((a) => a.confirmsMerchant)).toBe(true);
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 
-  it("refuses when the donor carries an order number or an accepted order source", async () => {
+  it("survives statement re-import, order re-import, payment-disagreement guard, and protects attached/attributed adjustment lines", async () => {
     const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-ORDER-A",
-      lines: [{ name: "Synthetic Chair", costMinor: 5000n }],
+    const orderKey = sourceOrderKey({
+      vendorId: world.orderStore.id,
+      orderId: "SYN-REIMPORT-1",
     });
-    const bankWithOrderId = await seedBankOnlyPurchase(world, {
-      amountMinor: 5000n,
-      orderId: "SYN-ORDER-B",
-    });
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
-
-    await expect(
-      mergePurchases(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-          mergeIds: [
-            parseShortcodeFor("purchase", bankWithOrderId.purchase.shortcode),
-          ],
-        },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/separate transactions|order id/i);
-
-    // Donor without orderId on keeper, but donor itself has an order number -> still refuses.
-    const unnumberedOrder = await seedItemizedOrder(world, {
-      orderId: null,
-      lines: [{ name: "Synthetic Stool", costMinor: 5000n }],
-    });
-    await expect(
-      mergePurchases(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor(
-            "purchase",
-            unnumberedOrder.purchase.shortcode,
-          ),
-          mergeIds: [
-            parseShortcodeFor("purchase", bankWithOrderId.purchase.shortcode),
-          ],
-        },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/has an order number/i);
-
-    // Donor with an accepted order source (even with orderId: null) -> refuses.
-    const bankWithSource = await seedBankOnlyPurchase(world, {
-      amountMinor: 5000n,
-    });
-    await getDb(ctx.db)
-      .insert(sourceOrderObservation)
-      .values({
-        orderKey: `${world.bankStore.id}/synthetic-src`,
-        purchaseId: bankWithSource.purchase.id,
-        vendorId: world.bankStore.id,
+    const makeObsInput = (
+      externalKey: string,
+      checksum: string,
+      payments: {
+        amount: number;
+        tender: "card" | "stored_value";
+        cardLastFour?: string;
+        chargedAt?: string;
+        description?: string;
+      }[],
+    ) => ({
+      orderKey,
+      input: {
+        vendorId: world.orderStore.id,
+        vendorAccountId: null,
         ledgerPartyId: world.party.id,
-        sourceKind: "vendor_export",
-        sourceExternalKey: "synthetic-src-ext",
-        checksum: "a".repeat(64),
-        contentFingerprint: "b".repeat(64),
+        runId: null,
+        source: { kind: "vendor_export" as const, externalKey, checksum },
+        primaryDocumentImageId: null,
+        screenshotImageId: null,
         extraction: {
-          status: "ready",
+          status: "ready" as const,
           candidate: {
-            orderId: null,
-            currency: "USD",
-            merchant: "Synthetic Pay Gateway",
+            merchant: world.orderStore.name,
+            orderId: "SYN-REIMPORT-1",
             orderedAt: ORDER_DATE,
-            printedGrandTotal: 50,
+            currency: "USD",
+            printedGrandTotal: 30,
+            sourceEvent: "confirmation" as const,
             lines: [
               {
-                title: "Synthetic",
-                amount: 50,
-                costType: "materials",
-                lineKind: "principal",
+                title: "Starter Pack",
+                amount: 30,
+                costType: "materials" as const,
+                lineKind: "principal" as const,
               },
             ],
-            payments: [],
-          },
-        },
-        productBindings: [],
-      });
-    await expect(
-      mergePurchases(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-          mergeIds: [
-            parseShortcodeFor("purchase", bankWithSource.purchase.shortcode),
-          ],
-        },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/accepted order source/i);
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(20000n);
-    const allocs = await liveAllocationsFor(ctx.db, [
-      bankWithOrderId.transaction.id,
-      bankWithSource.transaction.id,
-    ]);
-    expect(allocs).toHaveLength(2);
-    await assertNoOrphanedLiveExpenses(ctx.db);
-  });
-
-  it("refuses a large unexplained gap beyond RECONCILIATION_TOLERANCE and leaves money untouched", async () => {
-    const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-LARGE-GAP",
-      lines: [{ name: "Synthetic Table", costMinor: 10000n }],
-    });
-    const bank = await seedBankOnlyPurchase(world, { amountMinor: 8000n });
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(18000n);
-
-    await expect(
-      mergePurchases(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-          mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
-        },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/exceeds the .* settlement tolerance/i);
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(18000n);
-    const allocs = await liveAllocationsFor(ctx.db, [bank.transaction.id]);
-    expect(allocs).toHaveLength(1);
-    expect(allocs[0]?.purchaseId).toBe(bank.purchase.id);
-    await assertNoOrphanedLiveExpenses(ctx.db);
-  });
-
-  it("survives statement re-import and order re-import after cross-store merge without recreating donor or changing store", async () => {
-    const world = await seedWorld();
-    const orderId = "SYN-REIMPORT-1";
-    const checksum = "c".repeat(64);
-    const [observation] = await appendOrderEvidence(ctx.db, [
-      {
-        orderKey: sourceOrderKey({ vendorId: world.orderStore.id, orderId }),
-        input: {
-          runId: null,
-          vendorId: world.orderStore.id,
-          vendorAccountId: null,
-          ledgerPartyId: world.party.id,
-          source: {
-            kind: "vendor_export",
-            externalKey: "synthetic-order-reimport",
-            checksum,
-          },
-          primaryDocumentImageId: null,
-          screenshotImageId: null,
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId,
-              currency: "USD",
-              merchant: world.orderStore.name,
-              orderedAt: ORDER_DATE,
-              printedGrandTotal: 60.01,
-              sourceEvent: "confirmation",
-              lines: [
-                {
-                  title: "Synthetic Kettle",
-                  amount: 55,
-                  costType: "materials",
-                  lineKind: "principal",
-                },
-                {
-                  title: "Tax",
-                  amount: 5.01,
-                  costType: "services",
-                  lineKind: "tax",
-                },
-              ],
-              payments: [
-                {
-                  amount: 60.01,
-                  tender: "card",
-                  cardLastFour: "4242",
-                  chargedAt: `${ORDER_DATE}T12:00:00.000Z`,
-                },
-              ],
-            },
+            payments,
           },
         },
       },
+    });
+
+    const [initialObs] = await appendOrderEvidence(ctx.db, [
+      makeObsInput("export:syn-reimport-1", "a".repeat(64), [
+        {
+          amount: 30,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${ORDER_DATE}T12:00:00.000Z`,
+        },
+      ]),
     ]);
-    const settledOrder = await reconcilePurchaseOrder(
+    const booked = await reconcilePurchaseOrder(
       ctx.db,
-      { kind: "order", observationId: observation!.id },
+      { kind: "order", observationId: initialObs!.id },
       { actor: ctx.actor },
     );
-    expect(settledOrder.kind).toBe("created_from_order");
-    const orderPurchaseId =
-      settledOrder.kind === "created_from_order"
-        ? settledOrder.purchaseId
+    expect(booked.kind).toBe("created_from_order");
+    const orderId =
+      booked.kind === "created_from_order"
+        ? parseEntityId("purchase", booked.purchaseId)
         : null;
-    expect(orderPurchaseId).toBeTruthy();
+    const [orderRow] = await getDb(ctx.db)
+      .select({ id: purchase.id, shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, orderId!));
 
-    // Import a real statement row under the bank store.
     const stmtRow = {
       rowPosition: 1,
       providerTransactionId: "syn-reimport-tx-1",
       providerAccountId: "synthetic-card-acct",
       accountDescriptor: "Synthetic Card",
       statementDate: ORDER_DATE,
-      providerAmount: -60,
+      providerAmount: -29.99,
       merchant: BANK_MERCHANT,
       rawDescription: BANK_MERCHANT,
       sourceCategory: "Shopping",
@@ -829,61 +987,57 @@ describe("cross-store purchase merge and whole-set settlement booking", () => {
         account: { id: "synthetic-card-acct" },
       },
     };
-    await recordSourceTransactionRecords(
-      ctx.db,
-      recordSourceTransactionRecordsInput.parse({
-        import: {
-          source: "monarch",
-          label: "stmt-1.json",
-          fingerprint: "syn-reimport-stmt-1",
-          dateKind: "posted",
-          rowCountDeclared: 1,
-          observedAt: "2026-09-11T10:00:00.000Z",
-          notes: null,
-        },
-        rows: [stmtRow],
-      }),
-      ctx.actor,
-    );
+    const recordStmt = (fingerprint: string, label: string) =>
+      recordSourceTransactionRecords(
+        ctx.db,
+        recordSourceTransactionRecordsInput.parse({
+          import: {
+            source: "monarch",
+            label,
+            fingerprint,
+            dateKind: "posted",
+            rowCountDeclared: 1,
+            observedAt: "2026-09-11T10:00:00.000Z",
+            notes: null,
+          },
+          rows: [stmtRow],
+        }),
+        ctx.actor,
+      );
+
+    await recordStmt("syn-reimport-stmt-1", "stmt-1.json");
     const [firstStr] = await getDb(ctx.db)
       .select()
       .from(sourceTransactionRecord)
       .where(
         eq(sourceTransactionRecord.providerTransactionId, "syn-reimport-tx-1"),
       );
-    const firstBankRec = await reconcileBankTransaction(ctx.db, firstStr!.id, {
-      actor: ctx.actor,
-    });
-    expect(firstBankRec.kind).not.toBe("skipped");
+    await reconcileBankTransaction(ctx.db, firstStr!.id, { actor: ctx.actor });
     const [reloadedStr] = await getDb(ctx.db)
       .select()
       .from(sourceTransactionRecord)
       .where(eq(sourceTransactionRecord.id, firstStr!.id));
     const bankTxId = reloadedStr!.acceptedTransactionId!;
-    expect(bankTxId).toBeTruthy();
-
-    // Ensure the bank charge has a bank-only Purchase under bankStore.
     const [bankTxRow] = await getDb(ctx.db)
       .select()
       .from(financialTransaction)
       .where(eq(financialTransaction.id, bankTxId));
-    const bankPurchase = await insertWithShortcode(ctx.db, "purchase", {
+    const donorPurchase = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: world.bankStore.id,
       orderId: null,
       date: ORDER_DATE,
-      statedTotal: null,
-      purchaserOverrideId: world.party.id,
+      statedTotal: 2999n,
     });
     await createPurchaseEventRecords(ctx.db, "expense", [
       {
-        purchaseId: bankPurchase.id,
+        purchaseId: donorPurchase.id,
         name: BANK_MERCHANT,
-        cost: 6000n,
+        cost: 2999n,
         date: ORDER_DATE,
         lineBasis: "allocation",
         lineKind: "principal",
         economicRole: "vendor",
-        costType: "materials",
+        costType: "services",
         trade: "other",
         bookingTransactionCode: bankTxRow!.shortcode,
         future: false,
@@ -892,55 +1046,42 @@ describe("cross-store purchase merge and whole-set settlement booking", () => {
     await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
       {
         transactionId: bankTxId,
-        purchaseId: bankPurchase.id,
-        amountMinor: 6000n,
+        purchaseId: donorPurchase.id,
+        amountMinor: 2999n,
         confirmsMerchant: true,
       },
     ]);
 
-    const [orderRow] = await getDb(ctx.db)
-      .select({ id: purchase.id, shortcode: purchase.shortcode })
-      .from(purchase)
-      .where(eq(purchase.id, parseEntityId("purchase", orderPurchaseId!)));
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(12001n);
-
-    // Cross-store merge with 1-cent difference ($60.01 order vs $60.00 card charge).
-    await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", orderRow!.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bankPurchase.shortcode)],
+    await foldPurchasePair(ctx.db, {
+      primary: {
+        id: donorPurchase.id,
+        shortcode: donorPurchase.shortcode,
+        orderId: null,
       },
-      ctx.actor,
-    );
+      secondary: {
+        id: orderRow!.id,
+        shortcode: orderRow!.shortcode,
+        orderId: "SYN-REIMPORT-1",
+      },
+      actor: ctx.actor,
+    });
 
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(6000n);
-    const livePurchasesAfterMerge = await getDb(ctx.db)
-      .select({ id: purchase.id, vendorId: purchase.vendorId })
-      .from(purchase)
-      .where(notDeleted(purchase));
-    expect(livePurchasesAfterMerge).toEqual([
-      { id: orderRow!.id, vendorId: world.orderStore.id },
-    ]);
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(2999n);
+    const [adjState] = await getDb(ctx.db)
+      .select({ value: decisionCurrentState.value })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          eq(decisionCurrentState.subject, `purchase:${orderRow!.id}`),
+          eq(decisionCurrentState.slot, SETTLEMENT_ADJUSTMENT_FIELD),
+          eq(decisionCurrentState.kind, "set"),
+        ),
+      );
+    expect(adjState?.value).toBeTruthy();
 
-    // Statement re-import of the same transaction -> neither recreates donor nor changes store.
-    await recordSourceTransactionRecords(
-      ctx.db,
-      recordSourceTransactionRecordsInput.parse({
-        import: {
-          source: "monarch",
-          label: "stmt-2.json",
-          fingerprint: "syn-reimport-stmt-2",
-          dateKind: "posted",
-          rowCountDeclared: 1,
-          observedAt: "2026-09-12T10:00:00.000Z",
-          notes: null,
-        },
-        rows: [stmtRow],
-      }),
-      ctx.actor,
-    );
+    // 1. Statement re-import neither recreates the donor nor changes the store.
+    await recordStmt("syn-reimport-stmt-2", "stmt-2.json");
     const allStrs = await getDb(ctx.db)
       .select()
       .from(sourceTransactionRecord)
@@ -950,267 +1091,77 @@ describe("cross-store purchase merge and whole-set settlement booking", () => {
     for (const str of allStrs) {
       await reconcileBankTransaction(ctx.db, str.id, { actor: ctx.actor });
     }
+    expect(
+      await getDb(ctx.db)
+        .select({ id: purchase.id, vendorId: purchase.vendorId })
+        .from(purchase)
+        .where(notDeleted(purchase)),
+    ).toEqual([{ id: orderRow!.id, vendorId: world.orderStore.id }]);
 
-    // Order re-import of the same observation -> noop, preserves store and adjustment line.
-    const reimportedOrder = await reconcilePurchaseOrder(
+    // 2. Order re-import replays cleanly without adding another adjustment line.
+    expect(
+      (
+        await reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "order", observationId: initialObs!.id },
+          { actor: ctx.actor },
+        )
+      ).kind,
+    ).toBe("noop");
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(2999n);
+
+    // 3. Attachment/attribution on the adjustment line blocks retiring it.
+    const adjExpenseId = parseEntityId("expense", String(adjState!.value));
+    const img = await insertWithShortcode(ctx.db, "image", {
+      key: "synthetic/adj-receipt.png",
+      filename: "adj-receipt.png",
+      contentType: "image/png",
+      size: 128,
+      status: "UPLOADED",
+    });
+    await getDb(ctx.db).insert(entityAttachment).values({
+      entityId: adjExpenseId,
+      entityKind: "expense",
+      role: "attachment",
+      imageId: img.id,
+      sortOrder: 0,
+    });
+    await getDb(ctx.db).insert(expenseAttribution).values({
+      expenseId: adjExpenseId,
+      role: "beneficiary",
+      ledgerPartyId: world.party.id,
+      weight: 1,
+    });
+    const pennyDonor = await seedBankDonor(world, { amountMinor: 1n });
+    await expect(merge(orderRow!, [pennyDonor.purchase])).rejects.toThrow(
+      /attachments or attributions/i,
+    );
+
+    // 4. Case E4 payment-disagreement guard sees the adjustment-excluded total ($30).
+    const [conflictObs] = await appendOrderEvidence(ctx.db, [
+      makeObsInput("export:syn-reimport-1-conflict", "b".repeat(64), [
+        { amount: 30, tender: "stored_value", description: "Gift" },
+      ]),
+    ]);
+    const conflictResult = await reconcilePurchaseOrder(
       ctx.db,
-      { kind: "order", observationId: observation!.id },
+      { kind: "order", observationId: conflictObs!.id },
       { actor: ctx.actor },
     );
-    expect(reimportedOrder.kind).toBe("noop");
-
-    const livePurchasesAfterReimports = await getDb(ctx.db)
-      .select({ id: purchase.id, vendorId: purchase.vendorId })
-      .from(purchase)
-      .where(notDeleted(purchase));
-    expect(livePurchasesAfterReimports).toEqual([
-      { id: orderRow!.id, vendorId: world.orderStore.id },
-    ]);
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(6000n);
-
-    const allocs = await liveAllocationsFor(ctx.db, [bankTxId]);
-    expect(allocs).toHaveLength(1);
-    expect(allocs[0]).toMatchObject({
-      purchaseId: orderRow!.id,
-      amountMinor: 6000n,
-      confirmsMerchant: false,
-    });
-    expect(
-      (await merchantVendorInferenceFor(ctx.db, BANK_MERCHANT)).status,
-    ).toBe("none");
-    await assertNoOrphanedLiveExpenses(ctx.db);
-  });
-
-  it("is idempotent on a second run: re-running adjustment adds nothing and updates in place, and re-merging fails cleanly without adding anything", async () => {
-    const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-IDEMPOTENT-1",
-      lines: [{ name: "Synthetic Mug", costMinor: 2501n }],
-    });
-    const bank = await seedBankOnlyPurchase(world, { amountMinor: 2500n });
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(5001n);
-
-    // Also verify `foldPurchasePair` (which calls `preparePurchasePairMerge` -> `mergePurchases`)
-    // keeps the order side even when the bank-only Purchase is passed as `primary`.
-    const pair = await foldPurchasePair(ctx.db, {
-      primary: {
-        id: bank.purchase.id,
-        shortcode: bank.purchase.shortcode,
-        orderId: bank.purchase.orderId,
-      },
-      secondary: {
-        id: order.purchase.id,
-        shortcode: order.purchase.shortcode,
-        orderId: order.purchase.orderId,
-      },
-      actor: ctx.actor,
-    });
-    expect(pair.keeper.id).toBe(order.purchase.id);
-    expect(pair.loser.id).toBe(bank.purchase.id);
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(2500n);
-
-    const linesAfterFirst = await getDb(ctx.db)
-      .select()
-      .from(expense)
-      .where(
-        and(eq(expense.purchaseId, order.purchase.id), notDeleted(expense)),
-      );
-    const adjFirst = linesAfterFirst.filter(
-      (e) => e.lineKind === "other_adjustment",
-    );
-    expect(adjFirst).toHaveLength(1);
-    expect(adjFirst[0]?.cost).toBe(-1n);
-
-    // Second run of adjustment reconciliation adds nothing.
-    const secondRun = await reconcilePurchaseSettlementAdjustment(
-      ctx.db,
-      order.purchase.id,
-      ctx.actor,
-    );
-    expect(secondRun).toEqual({
-      status: "unchanged",
-      expenseId: adjFirst[0]!.id,
+    expect(conflictResult).toMatchObject({
+      kind: "conflict",
+      gaps: expect.arrayContaining([
+        expect.objectContaining({ cause: expect.stringContaining("payment") }),
+      ]),
     });
 
-    // Second call to mergePurchases on the already-merged pair refuses and adds nothing.
-    await expect(
-      mergePurchases(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-          mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
-        },
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/already merged|not found|no longer exists/i);
-
-    // If the retained order line shifts by 2 cents ($25.01 -> $24.99 vs $25.00 paid),
-    // re-running updates the SAME provenance-owned adjustment line from -1c to +1c without adding another.
-    await getDb(ctx.db)
-      .update(expense)
-      .set({ cost: 2499n })
-      .where(eq(expense.id, order.expenses[0]!.id));
-    const updatedRun = await reconcilePurchaseSettlementAdjustment(
-      ctx.db,
-      order.purchase.id,
-      ctx.actor,
-    );
-    expect(updatedRun).toEqual({
-      status: "updated",
-      expenseId: adjFirst[0]!.id,
-    });
-    const linesAfterUpdate = await getDb(ctx.db)
-      .select()
-      .from(expense)
-      .where(
-        and(eq(expense.purchaseId, order.purchase.id), notDeleted(expense)),
-      );
-    const adjAfterUpdate = linesAfterUpdate.filter(
-      (e) => e.lineKind === "other_adjustment",
-    );
-    expect(adjAfterUpdate).toHaveLength(1);
-    expect(adjAfterUpdate[0]?.id).toBe(adjFirst[0]?.id);
-    expect(adjAfterUpdate[0]?.cost).toBe(1n);
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(2500n);
-
-    const allocs = await liveAllocationsFor(ctx.db, [bank.transaction.id]);
-    expect(allocs).toHaveLength(1);
-    expect(allocs[0]).toMatchObject({
-      purchaseId: order.purchase.id,
-      amountMinor: 2500n,
-      confirmsMerchant: false,
-    });
-    const kept = await readPurchaseById(ctx.db, order.purchase.id);
-    expect(kept.vendorId).toBe(world.orderStore.shortcode);
-    expect(kept.financialReconciliation.status).toBe("match");
-    await assertNoOrphanedLiveExpenses(ctx.db);
-  });
-
-  it("never alters or drops a member-edited settlement adjustment line on re-run", async () => {
-    const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-PROT-ADJ",
-      lines: [{ name: "Synthetic Cup", costMinor: 3001n }],
-    });
-    const bank = await seedBankOnlyPurchase(world, { amountMinor: 3000n });
-
-    await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
-      },
-      ctx.actor,
-    );
-
-    const [adj] = await getDb(ctx.db)
-      .select()
-      .from(expense)
-      .where(
-        and(
-          eq(expense.purchaseId, order.purchase.id),
-          eq(expense.lineKind, "other_adjustment"),
-          notDeleted(expense),
-        ),
-      );
-    expect(adj?.cost).toBe(-1n);
-
-    // Member edits the adjustment line.
-    await updateExpense(
-      ctx.db,
-      parseShortcodeFor("expense", adj!.shortcode),
-      { name: "Member reviewed tax rounding" },
-      ctx.actor,
-    );
-
-    // If the retained order line shifts so a different adjustment would be needed,
-    // reconciliation refuses rather than modifying the protected line.
-    await getDb(ctx.db)
-      .update(expense)
-      .set({ cost: 3000n })
-      .where(eq(expense.id, order.expenses[0]!.id));
-    await expect(
-      reconcilePurchaseSettlementAdjustment(
-        ctx.db,
-        order.purchase.id,
-        ctx.actor,
-      ),
-    ).rejects.toThrow(/edited by a member/i);
-
-    const [stillThere] = await getDb(ctx.db)
-      .select()
-      .from(expense)
-      .where(and(eq(expense.id, adj!.id), notDeleted(expense)));
-    expect(stillThere?.name).toBe("Member reviewed tax rounding");
-    expect(stillThere?.cost).toBe(-1n);
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(2999n);
-    const allocs = await liveAllocationsFor(ctx.db, [bank.transaction.id]);
-    expect(allocs).toHaveLength(1);
-    await assertNoOrphanedLiveExpenses(ctx.db);
-  });
-
-  it("explains a gift card gap plus 1-cent rounding without booking the gift card as an adjustment", async () => {
-    const world = await seedWorld();
-    const order = await seedItemizedOrder(world, {
-      orderId: "SYN-GC-PLUS-CENT",
-      lines: [{ name: "Synthetic Backpack", costMinor: 10001n }],
-    });
-    // No stored_value FinancialAccount exists yet; PurchasePaymentEvidence still
-    // explains the $25.00 gift card before the -$0.01 rounding adjustment.
-    await getDb(ctx.db)
-      .insert(purchasePaymentEvidence)
-      .values([
-        {
-          purchaseId: order.purchase.id,
-          amountMinor: 2500n,
-          tender: "stored_value",
-          description: "Store credit",
-          evidenceIndex: 0,
-        },
-        {
-          purchaseId: order.purchase.id,
-          amountMinor: 7500n,
-          tender: "card",
-          cardLastFour: "4242",
-          description: "Visa 4242",
-          evidenceIndex: 1,
-        },
-      ]);
-    const bank = await seedBankOnlyPurchase(world, { amountMinor: 7500n });
-
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(17501n);
-
-    await mergePurchases(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("purchase", order.purchase.shortcode),
-        mergeIds: [parseShortcodeFor("purchase", bank.purchase.shortcode)],
-      },
-      ctx.actor,
-    );
-
-    // Spend becomes $100.00 ($75 card + $25 store credit), with only a -$0.01 adjustment.
-    expect(await totalLiveSpendMinor(ctx.db)).toBe(10000n);
-    const adjs = await getDb(ctx.db)
-      .select()
-      .from(expense)
-      .where(
-        and(
-          eq(expense.purchaseId, order.purchase.id),
-          eq(expense.lineKind, "other_adjustment"),
-          notDeleted(expense),
-        ),
-      );
-    expect(adjs).toHaveLength(1);
-    expect(adjs[0]?.cost).toBe(-1n);
-    const allocs = await liveAllocationsFor(ctx.db, [bank.transaction.id]);
-    expect(allocs).toHaveLength(1);
-    expect(allocs[0]).toMatchObject({
-      purchaseId: order.purchase.id,
-      amountMinor: 7500n,
-      confirmsMerchant: false,
-    });
+    const obsCount = (
+      await getDb(ctx.db)
+        .select({ id: sourceOrderObservation.id })
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.purchaseId, orderRow!.id))
+    ).length;
+    expect(obsCount).toBeGreaterThanOrEqual(1);
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 });

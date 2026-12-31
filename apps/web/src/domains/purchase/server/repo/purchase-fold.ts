@@ -204,7 +204,6 @@ const carryChargeMetadata = async (
   options: {
     notes?: string | null;
     carriedDefaults?: BookingFoldCarriedDefaults;
-    skipVendorAccountCarry?: boolean;
   },
 ) => {
   const selection = {
@@ -276,8 +275,9 @@ const carryChargeMetadata = async (
       "CONSTRAINT_VIOLATION",
       "These Purchases have conflicting purchaser overrides. Reconcile them before merging.",
     );
+  const sameVendor = dead.vendorId === survivor.vendorId;
   if (
-    !options.skipVendorAccountCarry &&
+    sameVendor &&
     survivor.vendorAccountId &&
     dead.vendorAccountId &&
     survivor.vendorAccountId !== dead.vendorAccountId
@@ -337,9 +337,9 @@ const carryChargeMetadata = async (
   const carried = buildPartialUpdateValues({
     ...carrySourceCurrency(survivor, dead),
     ...carryPoints(survivor, dead),
-    vendorAccountId: options.skipVendorAccountCarry
-      ? undefined
-      : carryMissing(survivor.vendorAccountId, dead.vendorAccountId),
+    vendorAccountId: sameVendor
+      ? carryMissing(survivor.vendorAccountId, dead.vendorAccountId)
+      : undefined,
     purchaserOverrideId: carryMissing(
       survivor.purchaserOverrideId,
       dead.purchaserOverrideId,
@@ -407,8 +407,6 @@ type PurchaseFoldOptions = {
   notes?: string | null;
   lineCarries?: BookingLineCarry[];
   carriedDefaults?: BookingFoldCarriedDefaults;
-  /** Cross-store merges never carry the donor's store account onto the survivor. */
-  skipVendorAccountCarry?: boolean;
 };
 
 /**
