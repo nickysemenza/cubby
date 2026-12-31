@@ -56,6 +56,7 @@ import {
   emailClassificationObservation,
   emailPurchaseLink,
   ledgerParty,
+  mailboxMessage,
   orderMail,
   purchase,
   run,
@@ -971,6 +972,26 @@ async function persistEmailReconcileResult(
     !isEqual(row.latestOutcomeDetail, params.outcomeDetail);
 
   if (coreChanged || projectionChanged) {
+    // Canonical lock order: update MailboxMessage before Email.
+    if (
+      coreChanged &&
+      (row.classification !== params.nextClassification ||
+        row.classificationVersion !== params.nextVersion)
+    ) {
+      await q
+        .update(mailboxMessage)
+        .set({
+          classification: params.nextClassification,
+          classificationVersion: params.nextVersion,
+          lastSeenAt: now,
+        })
+        .where(
+          and(
+            eq(mailboxMessage.emailId, row.id),
+            sql`(${mailboxMessage.classification} IS DISTINCT FROM ${params.nextClassification} OR ${mailboxMessage.classificationVersion} IS DISTINCT FROM ${params.nextVersion})`,
+          ),
+        );
+    }
     await q
       .update(email)
       .set({

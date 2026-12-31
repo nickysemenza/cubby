@@ -38,6 +38,7 @@ import { hasExcludedGmailLabel } from "~/domains/purchase-import/server/repo/gma
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { encodeBase64 } from "~/lib/base64";
 import type { Database } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
   getDb,
   withTransaction,
@@ -52,6 +53,7 @@ import {
   emailPublicationChanged,
 } from "./admitted-source";
 import { productionOrderMailAttachmentStorage } from "./attachment-storage";
+import { lockMailboxMessagesInCanonicalOrder } from "./mailbox-message";
 import {
   recordEmailClassificationObservation,
   recordEmailRetrievalFailure,
@@ -461,6 +463,18 @@ export async function publishPreparedEmailRelevanceCorrection(
     preparedContent,
     uploads,
   } = details;
+  // Canonical lock order: email-reconcile advisory lock FIRST, then
+  // MailboxMessage SECOND, then Email row lock THIRD (matching compaction,
+  // discovery, promotion, and reclassification admission).
+  await advisoryXactLock(tx, "email-reconcile", email.id);
+  await lockMailboxMessagesInCanonicalOrder(tx, [
+    {
+      ledgerPartyId: email.ledgerPartyId,
+      provider: "gmail",
+      mailboxId: email.mailboxId,
+      messageId: email.messageId,
+    },
+  ]);
   const { email: current, connectedAccountId: currentAccountId } =
     await correctionOwner(db, input, actor, "update");
   assertCorrectionIdentityUnchanged(

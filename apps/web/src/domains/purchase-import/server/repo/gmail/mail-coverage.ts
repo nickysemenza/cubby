@@ -217,6 +217,9 @@ async function loadCoverageEvidenceAndCounts(
   const mailboxFilter = options.mailboxId
     ? sql`AND e."mailboxId" = ${options.mailboxId}`
     : sql``;
+  const mmMailboxFilter = options.mailboxId
+    ? sql`AND mm."mailboxId" = ${options.mailboxId}`
+    : sql``;
   const acceptedMailboxFilter = options.mailboxId
     ? sql`WHERE a."mailboxId" = ${options.mailboxId}`
     : sql``;
@@ -697,29 +700,59 @@ async function loadCoverageEvidenceAndCounts(
     ${exactAddrCtes},
     mailbox_totals AS (
       SELECT
-        e."mailboxId" AS "mailboxId",
-        e."ledgerPartyId"::text AS "memberId",
-        count(*) FILTER (WHERE e.status = ${emailStatus.enum.pending})::int AS pending,
-        count(*) FILTER (WHERE e.status = ${emailStatus.enum.unsettled})::int AS unsettled,
-        count(*) FILTER (WHERE coalesce(ev."isAccepted", false))::int AS imported,
-        count(*) FILTER (
-          WHERE e.classification = ${mailboxClassification.enum.related}
+        m."mailboxId" AS "mailboxId",
+        m."ledgerPartyId"::text AS "memberId",
+        count(*) FILTER (WHERE m.status = ${emailStatus.enum.pending})::int AS pending,
+        count(*) FILTER (WHERE m.status = ${emailStatus.enum.unsettled})::int AS unsettled,
+        count(*) FILTER (WHERE m."isAccepted")::int AS imported,
+        count(*) FILTER (WHERE m."isSellerUnresolved")::int AS "sellerUnresolved",
+        count(*)::int AS scanned,
+        count(*) FILTER (WHERE m.classification IS NOT NULL)::int AS classified,
+        count(*) FILTER (WHERE m."isRetained")::int AS retained
+      FROM (
+        SELECT
+          e."mailboxId",
+          e."ledgerPartyId",
+          e.status,
+          e.classification,
+          coalesce(ev."isAccepted", false) AS "isAccepted",
+          (
+            e.classification = ${mailboxClassification.enum.related}
             AND om.id IS NOT NULL
             AND e."contentClearedAt" IS NULL
             AND om."vendorId" IS NULL
             AND ev."emailId" IS NULL
-        )::int AS "sellerUnresolved",
-        count(*)::int AS scanned,
-        count(*) FILTER (WHERE e.classification IS NOT NULL)::int AS classified,
-        count(*) FILTER (WHERE om.id IS NOT NULL AND e."contentClearedAt" IS NULL)::int AS retained
-      FROM "Email" e
-      LEFT JOIN "OrderMail" om
-        ON om.id = e."orderMailId"
-        AND om."ledgerPartyId" = e."ledgerPartyId"
-      LEFT JOIN evidence_by_email ev ON ev."emailId" = e.id
-      WHERE ${notDeleted("e")}
-        ${mailboxFilter}
-      GROUP BY e."mailboxId", e."ledgerPartyId"
+          ) AS "isSellerUnresolved",
+          (om.id IS NOT NULL AND e."contentClearedAt" IS NULL) AS "isRetained"
+        FROM "Email" e
+        LEFT JOIN "OrderMail" om
+          ON om.id = e."orderMailId"
+          AND om."ledgerPartyId" = e."ledgerPartyId"
+        LEFT JOIN evidence_by_email ev ON ev."emailId" = e.id
+        WHERE ${notDeleted("e")}
+          ${mailboxFilter}
+        UNION ALL
+        SELECT
+          mm."mailboxId",
+          mm."ledgerPartyId",
+          NULL::text AS status,
+          mm.classification,
+          false AS "isAccepted",
+          false AS "isSellerUnresolved",
+          false AS "isRetained"
+        FROM "MailboxMessage" mm
+        WHERE mm."emailId" IS NULL
+          ${mmMailboxFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM "Email" live_e
+            WHERE live_e."ledgerPartyId" = mm."ledgerPartyId"
+              AND live_e.provider = mm.provider
+              AND live_e."mailboxId" = mm."mailboxId"
+              AND live_e."messageId" = mm."messageId"
+              AND ${notDeleted("live_e")}
+          )
+      ) m
+      GROUP BY m."mailboxId", m."ledgerPartyId"
     ),
     observed_rows AS (
       SELECT
@@ -754,6 +787,32 @@ async function loadCoverageEvidenceAndCounts(
           AND om."ledgerPartyId" = e."ledgerPartyId"
         WHERE ${notDeleted("e")}
           ${mailboxFilter}
+        UNION ALL
+        SELECT
+          NULL::uuid AS id,
+          mm."mailboxId",
+          mm."ledgerPartyId",
+          mm."senderAddress" AS sender,
+          mm.classification,
+          NULL::timestamp AS "contentClearedAt",
+          ${weekIdxSql(sql`mm."internalDate"`)} AS "weekIdx",
+          NULL::uuid AS "omId",
+          NULL::uuid AS "omVendorId",
+          CASE
+            WHEN mm."senderAddress" IS NOT NULL AND strpos(mm."senderAddress", '@') > 0
+            THEN rtrim(lower(split_part(mm."senderAddress", '@', -1)), E'> \t\r\n')
+          END AS host
+        FROM "MailboxMessage" mm
+        WHERE mm."emailId" IS NULL
+          ${mmMailboxFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM "Email" live_e
+            WHERE live_e."ledgerPartyId" = mm."ledgerPartyId"
+              AND live_e.provider = mm.provider
+              AND live_e."mailboxId" = mm."mailboxId"
+              AND live_e."messageId" = mm."messageId"
+              AND ${notDeleted("live_e")}
+          )
         OFFSET 0
       ) em
       ${sql.join(domainJoinsSql, sql`\n      `)}

@@ -19,14 +19,13 @@ import {
 import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import {
   acquireDrainLease,
-  assertSourceRevisionCommitFence,
   capturedWritesPending,
   captureSourceRevisionFence,
   DRAIN_LEASE_MS,
   DrainLeaseLost,
   enumerateRequestedIds,
-  isSourceRevisionFresh,
   oldestSweepMarkerDirtyAt,
+  publishFencedProjectionObligation,
   readSweepRequest,
   releaseDrainLease,
   renewDrainLease,
@@ -149,13 +148,11 @@ async function refreshDeclaration(
       try {
         published = await publishSnapshotPage(db, async (tx) => {
           await fence?.(tx);
-          if (!(await isSourceRevisionFresh(tx, revisionFence))) return false;
-          await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT, {
-            exhaustivePass: options.exhaustivePass,
-          });
-          // Acquire non-blocking exclusive source-table advisory locks and
-          // re-verify freshness right before commit (zero deadlock risk).
-          await assertSourceRevisionCommitFence(tx, revisionFence);
+          await publishFencedProjectionObligation(tx, revisionFence, () =>
+            compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT, {
+              exhaustivePass: options.exhaustivePass,
+            }),
+          );
           assertInTime();
           return true;
         });

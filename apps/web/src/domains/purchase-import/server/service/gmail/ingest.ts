@@ -95,6 +95,7 @@ import {
   dateFromInternalDate,
   readEmail,
   readExistingGmailMessageIds,
+  readMailboxMessage,
   saveEmail,
   saveMailboxMetadata,
   markEmailRemoved,
@@ -1803,15 +1804,18 @@ export async function ingestGmailMessages(
             removed: true,
             onDecline: (reason) => outcome.declined.push({ messageId, reason }),
           },
-          async (tx) => {
-            if (fetched.missing)
+          async (tx, current) => {
+            const existingIdentity = !current
+              ? await readMailboxMessage(tx, identity)
+              : null;
+            if (fetched.missing && (current || !existingIdentity))
               await recordEmailRetrievalFailure(tx, {
                 ...identity,
                 runId: input.runId,
                 httpStatus: fetched.missing.status,
                 error: fetched.missing.message,
               });
-            if (message) {
+            if (message && (current || !existingIdentity)) {
               const normalized = normalizeMessage(input.mailboxId, message);
               const search = memberSearchOwnership(
                 input,

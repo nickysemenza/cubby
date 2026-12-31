@@ -28,12 +28,17 @@ import {
   emailCandidateObservation,
   emailRetrievalFailure,
   email as emailTable,
+  mailboxMessage,
   run,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import {
+  isSentinelMailboxChecksum,
+  lockMailboxMessagesInCanonicalOrder,
+} from "./mailbox-message";
 import {
   gmailPublicationTransaction,
   isRunLockedInGmailPublication,
@@ -365,6 +370,19 @@ export async function recordEmailRetrievalFailure(
   },
 ) {
   await joinGmailPublication(db, async (tx) => {
+    const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(tx, [
+      {
+        ledgerPartyId: input.ledgerPartyId,
+        provider: "gmail",
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+      },
+    ]);
+    const preservedChecksum =
+      existingIdentity?.checksum &&
+      !isSentinelMailboxChecksum(existingIdentity.checksum)
+        ? existingIdentity.checksum
+        : "unavailable";
     const { row } = await findOrCreateWithShortcode(tx, "email", {
       where: and(
         eq(
@@ -380,11 +398,27 @@ export async function recordEmailRetrievalFailure(
         provider: "gmail",
         mailboxId: input.mailboxId,
         messageId: input.messageId,
-        checksum: "unavailable",
+        threadId: existingIdentity?.threadId ?? null,
+        receivedAt: existingIdentity?.internalDate ?? null,
+        sender: existingIdentity?.senderAddress ?? null,
+        subject: existingIdentity?.subject ?? null,
+        classification: existingIdentity?.classification ?? null,
+        classificationVersion: existingIdentity?.classificationVersion ?? null,
+        checksum: preservedChecksum,
         status: "pending" as const,
         executionPolicy: "classification_only" as const,
       }),
     });
+    if (existingIdentity) {
+      await tx
+        .update(mailboxMessage)
+        .set({
+          emailId: row.id,
+          compactedAt: null,
+          lastSeenAt: new Date(),
+        })
+        .where(eq(mailboxMessage.id, existingIdentity.id));
+    }
     await tx.insert(emailRetrievalFailure).values(
       emailRetrievalFailureInput.parse({
         emailId: row.id,

@@ -409,6 +409,7 @@ const RETENTION_ACTIONS = {
   runOperations: "Compacting ended Run operations",
   mailHandlingReceipts: "Pruning old mail handling receipts",
   emailClassificationObservations: "Pruning old classification observations",
+  unrelatedEmails: "Compacting old unrelated Emails into MailboxMessage",
   imageProcessingEvents: "Pruning old image processing events",
   shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
 } as const satisfies Record<MachineryRetentionPhase, string>;
@@ -429,6 +430,7 @@ const runsStepCursor = z.object({
   runOperationsCompacted: z.number().int().nonnegative().default(0),
   mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
   classificationObservationsPruned: z.number().int().nonnegative().default(0),
+  unrelatedEmailsCompacted: z.number().int().nonnegative().default(0),
   imageProcessingEventsPruned: z.number().int().nonnegative().default(0),
   shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
   gateRetries: z.number().int().nonnegative().default(0),
@@ -446,6 +448,7 @@ const RETENTION_COUNT_KEYS = [
   "runOperationsCompacted",
   "mailHandlingReceiptsPruned",
   "classificationObservationsPruned",
+  "unrelatedEmailsCompacted",
   "imageProcessingEventsPruned",
   "shipmentCapturesOffloaded",
 ] as const satisfies readonly (keyof RunsStepState)[];
@@ -464,6 +467,7 @@ function runsStepMeta(state: RunsStepState) {
     runOperationsCompacted: state.runOperationsCompacted,
     mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
     classificationObservationsPruned: state.classificationObservationsPruned,
+    unrelatedEmailsCompacted: state.unrelatedEmailsCompacted,
     imageProcessingEventsPruned: state.imageProcessingEventsPruned,
     shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
   });
