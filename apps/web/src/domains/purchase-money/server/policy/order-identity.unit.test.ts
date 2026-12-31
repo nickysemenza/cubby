@@ -7,6 +7,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  checkPurchaseMergeSet,
   explicitReceiptTarget,
   namesOnlyOtherOrders,
   resolvePurchaseOwner,
@@ -145,4 +146,146 @@ describe("order-identity golden vectors", () => {
       expect(normalizeOrderKey(input)).toBe(key);
     },
   );
+});
+
+describe("checkPurchaseMergeSet cross-store and order-id rules", () => {
+  const storeA = parseEntityId(
+    "vendor",
+    "20000000-0000-4000-8000-000000000001",
+  );
+  const storeB = parseEntityId(
+    "vendor",
+    "20000000-0000-4000-8000-000000000002",
+  );
+
+  it("refuses cross-vendor merges by default when bank-only verification is omitted", () => {
+    const order = { id: "p1", vendorId: storeA, orderId: "ORD-1" };
+    const other = { id: "p2", vendorId: storeB, orderId: null };
+    expect(checkPurchaseMergeSet([order, other], order)).toEqual([
+      { kind: "cross-vendor", offendingIds: ["p2"] },
+    ]);
+  });
+
+  it("allows cross-store merge when the keeper is the order side and every cross-store donor is verified bank-only", () => {
+    const order = {
+      id: "p1",
+      vendorId: storeA,
+      orderId: "ORD-1",
+      verifiedBankOnly: false,
+    };
+    const bank1 = {
+      id: "p2",
+      vendorId: storeB,
+      orderId: null,
+      verifiedBankOnly: true,
+    };
+    const bank2 = {
+      id: "p3",
+      vendorId: storeB,
+      orderId: null,
+      verifiedBankOnly: true,
+    };
+    expect(checkPurchaseMergeSet([order, bank1, bank2], order)).toEqual([]);
+  });
+
+  it("refuses cross-store merge when the keeper is bank-only so the order's store is not lost", () => {
+    const bank = {
+      id: "p1",
+      vendorId: storeB,
+      orderId: null,
+      verifiedBankOnly: true,
+    };
+    const order = {
+      id: "p2",
+      vendorId: storeA,
+      orderId: "ORD-1",
+      verifiedBankOnly: false,
+    };
+    expect(checkPurchaseMergeSet([bank, order], bank)).toEqual([
+      {
+        kind: "cross-vendor",
+        offendingIds: ["p2"],
+        reasons: [
+          "Keep the order Purchase so its store is preserved, and merge the bank-only charge into it.",
+        ],
+      },
+    ]);
+  });
+
+  it("refuses cross-store merge when both sides are bank-only charges", () => {
+    const bankA = {
+      id: "p1",
+      vendorId: storeA,
+      orderId: null,
+      verifiedBankOnly: true,
+    };
+    const bankB = {
+      id: "p2",
+      vendorId: storeB,
+      orderId: null,
+      verifiedBankOnly: true,
+    };
+    expect(checkPurchaseMergeSet([bankA, bankB], bankA)).toEqual([
+      {
+        kind: "cross-vendor",
+        offendingIds: ["p2"],
+        reasons: [
+          "Cannot merge two bank-only charges across different stores; one side must be an order Purchase.",
+        ],
+      },
+    ]);
+  });
+
+  it("refuses two different real order numbers both within one store and across stores", () => {
+    const orderA = {
+      id: "p1",
+      vendorId: storeA,
+      orderId: "ORD-100",
+      verifiedBankOnly: false,
+    };
+    const orderB = {
+      id: "p2",
+      vendorId: storeB,
+      orderId: "ORD-200",
+      verifiedBankOnly: false,
+      bankOnlyRefusalReason: "PR-2 has an order number (ORD-200).",
+    };
+    const violations = checkPurchaseMergeSet([orderA, orderB], orderA);
+    expect(violations[0]).toEqual({
+      kind: "order-collision",
+      offendingIds: ["p1", "p2"],
+      orderIds: ["ORD-100", "ORD-200"],
+    });
+    expect(violations[1]).toEqual({
+      kind: "cross-vendor",
+      offendingIds: ["p2"],
+      reasons: ["PR-2 has an order number (ORD-200)."],
+    });
+  });
+
+  it("surfaces the bank-only refusal reason when a cross-store donor fails verification", () => {
+    const order = {
+      id: "p1",
+      vendorId: storeA,
+      orderId: "ORD-100",
+      verifiedBankOnly: false,
+    };
+    const edited = {
+      id: "p2",
+      vendorId: storeB,
+      orderId: null,
+      verifiedBankOnly: false,
+      bankOnlyRefusalReason:
+        "PR-2 has edited or non-placeholder spending and cannot be retired automatically.",
+    };
+    expect(checkPurchaseMergeSet([order, edited], order)).toEqual([
+      {
+        kind: "cross-vendor",
+        offendingIds: ["p2"],
+        reasons: [
+          "PR-2 has edited or non-placeholder spending and cannot be retired automatically.",
+        ],
+      },
+    ]);
+  });
 });

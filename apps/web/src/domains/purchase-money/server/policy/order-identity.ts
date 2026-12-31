@@ -186,27 +186,39 @@ export function resolvePurchaseOwner<T extends Owner>(
   };
 }
 
-type PurchaseMergeViolation<Id extends string = string> =
-  | { kind: "cross-vendor"; offendingIds: Id[] }
+export type PurchaseMergeCandidate<
+  Id extends string = string,
+  VId extends string = string,
+> = {
+  id: Id;
+  vendorId: VId;
+  orderId: string | null;
+  /**
+   * True only when the caller verified this Purchase is a bank-only record:
+   * only un-edited placeholder spending, backed by a live bank charge, with no
+   * order number and no accepted order source. Omitting this preserves strict
+   * same-vendor enforcement.
+   */
+  verifiedBankOnly?: boolean;
+  /** Human-readable reason why a cross-store Purchase failed bank-only verification. */
+  bankOnlyRefusalReason?: string;
+};
+
+export type PurchaseMergeViolation<Id extends string = string> =
+  | { kind: "cross-vendor"; offendingIds: Id[]; reasons?: string[] }
   | { kind: "order-collision"; offendingIds: Id[]; orderIds: string[] };
 
 /**
- * Purchases can merge only within one Vendor and without combining two
- * distinct non-null vendor order identifiers.
+ * Purchases can merge within one Vendor, or across Vendors only when the keeper
+ * is an order Purchase and every cross-store donor is a verified bank-only
+ * charge record (keeping the order side's store). Two distinct non-null vendor
+ * order identifiers always refuse.
  */
 export const checkPurchaseMergeSet = <Id extends string, VId extends string>(
-  rows: readonly { id: Id; vendorId: VId; orderId: string | null }[],
+  rows: readonly PurchaseMergeCandidate<Id, VId>[],
   keeper: { id: Id; vendorId: VId },
 ): PurchaseMergeViolation<Id>[] => {
   const violations: PurchaseMergeViolation<Id>[] = [];
-
-  const crossVendor = rows.filter((r) => r.vendorId !== keeper.vendorId);
-  if (crossVendor.length > 0) {
-    violations.push({
-      kind: "cross-vendor",
-      offendingIds: crossVendor.map((r) => r.id),
-    });
-  }
 
   const orderIdBearers = rows.filter(
     (row): row is typeof row & { orderId: string } => row.orderId !== null,
@@ -220,6 +232,43 @@ export const checkPurchaseMergeSet = <Id extends string, VId extends string>(
       offendingIds: orderIdBearers.map((r) => r.id),
       orderIds: orderIdBearers.map((row) => row.orderId),
     });
+  }
+
+  const crossVendor = rows.filter((r) => r.vendorId !== keeper.vendorId);
+  if (crossVendor.length > 0) {
+    const keeperRow = rows.find((r) => r.id === keeper.id);
+    if (keeperRow?.verifiedBankOnly === true) {
+      const hasOrderDonor = crossVendor.some(
+        (row) => row.verifiedBankOnly !== true,
+      );
+      violations.push({
+        kind: "cross-vendor",
+        offendingIds: crossVendor.map((r) => r.id),
+        reasons: [
+          hasOrderDonor
+            ? "Keep the order Purchase so its store is preserved, and merge the bank-only charge into it."
+            : "Cannot merge two bank-only charges across different stores; one side must be an order Purchase.",
+        ],
+      });
+    } else {
+      const unverified = crossVendor.filter(
+        (row) => row.verifiedBankOnly !== true || row.orderId !== null,
+      );
+      if (unverified.length > 0) {
+        const reasons = unverified.flatMap((row) =>
+          row.bankOnlyRefusalReason
+            ? [row.bankOnlyRefusalReason]
+            : row.orderId !== null
+              ? [`Order ${row.orderId} is not a bank-only charge.`]
+              : [],
+        );
+        violations.push({
+          kind: "cross-vendor",
+          offendingIds: unverified.map((r) => r.id),
+          ...(reasons.length > 0 ? { reasons } : {}),
+        });
+      }
+    }
   }
 
   return violations;

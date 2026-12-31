@@ -143,8 +143,11 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
+  applyPurchaseMergePostFold,
+  applyPurchaseMergePreFold,
+  inspectPurchasesForMerge,
+  planPurchaseMergeBooking,
   preparePurchasePairMerge,
-  retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
@@ -3312,21 +3315,47 @@ export const mergePurchases = async (
       );
     }
 
-    const [violation] = checkPurchaseMergeSet(rows, keeper);
-    if (violation) {
-      if (violation.kind === "cross-vendor") {
-        throw createAppError(
-          "PURCHASE_MERGE_VENDOR_MISMATCH",
-          `Cannot merge purchases across vendors: ${violation.offendingIds.join(", ")} belong to a different vendor than ${keepId}.`,
-        );
-      }
+    const database = databaseForTransaction(tx);
+    const inspection = await inspectPurchasesForMerge(database, [
+      keepId,
+      ...losers,
+    ]);
+    const violations = checkPurchaseMergeSet(
+      rows.map((row) => {
+        const info = inspection.byId.get(row.id);
+        return {
+          ...row,
+          verifiedBankOnly: info?.verifiedBankOnly ?? false,
+          ...(info?.bankOnlyRefusalReason
+            ? { bankOnlyRefusalReason: info.bankOnlyRefusalReason }
+            : {}),
+        };
+      }),
+      keeper,
+    );
+    const orderCollision = violations.find((v) => v.kind === "order-collision");
+    if (orderCollision) {
       throw createAppError(
         "PURCHASE_MERGE_ORDER_COLLISION",
-        `Cannot merge purchases that each carry an order id (${violation.orderIds.join(", ")}) — those are separate transactions.`,
+        `Cannot merge purchases that each carry an order id (${orderCollision.orderIds.join(", ")}) — those are separate transactions.`,
+      );
+    }
+    const crossVendor = violations.find((v) => v.kind === "cross-vendor");
+    if (crossVendor) {
+      const detail = crossVendor.reasons?.length
+        ? ` ${crossVendor.reasons.join(" ")}`
+        : "";
+      throw createAppError(
+        "PURCHASE_MERGE_VENDOR_MISMATCH",
+        `Cannot merge purchases across stores:${detail || ` ${crossVendor.offendingIds.join(", ")} belong to a different store than ${keeper.shortcode}.`}`,
       );
     }
 
-    const database = databaseForTransaction(tx);
+    const bookingPlan = await planPurchaseMergeBooking(database, {
+      keeperId: keepId,
+      loserIds: losers,
+      inspection,
+    });
     const sources = await readFoldSources(
       database,
       [keepId, ...losers],
@@ -3337,11 +3366,15 @@ export const mergePurchases = async (
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
     ];
     const orderIdBearers = orderedTargets.filter((row) => row.orderId !== null);
-    const foldTargets = input.sameOrder ? orderedTargets : orderIdBearers;
+    const foldCandidates = input.sameOrder ? orderedTargets : orderIdBearers;
+    const foldTargets = foldCandidates.filter(
+      (row) => row.id === keepId || !bookingPlan.bankLumpDonorIds.has(row.id),
+    );
     const [foldKeeper, ...foldDonors] = foldTargets;
     // Consolidate proven duplicates before combining id-less bookings. When
-    // `sameOrder` is asserted (duplicate convergence), fold every loser through
-    // booking-fold conservation even if one side carries no order id.
+    // `sameOrder` is asserted (duplicate convergence), fold non-bank-lump
+    // donors through booking-fold conservation while `bookingPlan` owns every
+    // duplicate bank-lump retirement and settlement adjustment atomically.
     const folds =
       foldKeeper && foldDonors.length
         ? planBookingFolds(
@@ -3365,6 +3398,8 @@ export const mergePurchases = async (
       ...losers.map((id) => rows.find((row) => row.id === id)?.notes),
     );
 
+    await applyPurchaseMergePreFold(database, bookingPlan, actor);
+
     // Fold while each source Purchase is still live so inherited Expense
     // attribution can be resolved and preserved. Each fold soft-deletes its
     // source, which also vacates the partial unique-index slot before the
@@ -3379,10 +3414,20 @@ export const mergePurchases = async (
     const folded = new Set(folds.map((fold) => fold.absorbed.id));
     for (const loser of losers) {
       if (!folded.has(loser)) {
-        await retireMatchingBankLumpBeforeFold(database, keepId, loser, actor);
-        await foldChargeInto(tx, loser, keepId, actor, { notes });
+        const loserRow = rows.find((row) => row.id === loser);
+        await foldChargeInto(tx, loser, keepId, actor, {
+          notes,
+          skipVendorAccountCarry:
+            loserRow !== undefined && loserRow.vendorId !== keeper.vendorId,
+        });
       }
     }
+    await applyPurchaseMergePostFold(database, {
+      keeperId: keepId,
+      plan: bookingPlan,
+      inspection,
+      actor,
+    });
     await Promise.all(
       losers.map((loser) =>
         dismissNeedsYouForRecord(database, "purchase", loser, {

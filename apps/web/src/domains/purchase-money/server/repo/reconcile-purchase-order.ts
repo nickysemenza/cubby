@@ -15,6 +15,7 @@ import {
   financialTransactionSettlementViolation,
   type FinancialTransactionKind,
   ORDER_BANK_MATCH_WINDOW_DAYS,
+  purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import {
   financialTransactionProofTier,
@@ -34,6 +35,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
 import { fxStatusSchema } from "@cubby/schemas/money";
+import { RECONCILIATION_TOLERANCE } from "@cubby/schemas/purchase";
 import {
   type ExtractedOrderCandidate,
   importExtractionReviewReason,
@@ -49,6 +51,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import {
   allocateProportionalMinor,
+  cents,
   minorToMoney,
   moneyToMinor,
   sourceMinorToMajor,
@@ -111,6 +114,10 @@ import {
   withinPostingDateWindow,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
+  acceptFreshFinancialSources,
+  lockFreshFinancialSources,
+} from "~/domains/financial-transaction/server/repo/financial-source-evidence";
+import {
   commitSettlementAllocations,
   restoreSettlementAllocations,
 } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
@@ -171,6 +178,7 @@ import {
   sumMinor,
   arePurchasersCompatible,
   allocationsAgreeWithTenders,
+  foreignFxToleranceMinor,
   hasBookedCardLeg,
   isForeignCurrency,
   isWithinForeignFxTolerance,
@@ -231,6 +239,7 @@ import {
 } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import {
   acceptedOrderLinesBoundToSql,
+  acceptedOrdersBoundTo,
   acceptedOrdersBoundToSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
@@ -258,7 +267,10 @@ import {
   purchaseForOrderAliases,
   retainOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
-import { orderClaimPurchaseKey } from "~/domains/purchase-money/server/repo/order-evidence";
+import {
+  appendOrderPayments,
+  orderClaimPurchaseKey,
+} from "~/domains/purchase-money/server/repo/order-evidence";
 import {
   findVendorOrderOwner,
   vendorOrderIdsSql,
@@ -277,6 +289,7 @@ import {
   loadVendorDomains,
   resolveMoreSpecificSiblingVendor,
 } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import { safeSqlUtcDate } from "~/domains/purchase-money/server/repo/sql-date-guard";
 import { receiptProductQuantityUnit } from "~/domains/purchase-money/server/repo/writer-plan";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
@@ -331,6 +344,7 @@ import {
 import {
   entityExternalId,
   entityIdentity,
+  financialEvidenceAlias,
   ledgerSourceClaim,
   utilityBill,
 } from "~/server/db/retained-tables";
@@ -16535,10 +16549,22 @@ async function tryHandleMultiSourceRefinement(
     hasPendingNewProductChoice,
   } = ctx;
 
+  const existingSettlementAdjustmentId =
+    await readSettlementAdjustmentExpenseId(tx, existingRow.id);
+  const refinedExistingItemLines = existingSettlementAdjustmentId
+    ? existingItemLines.filter((e) => e.id !== existingSettlementAdjustmentId)
+    : existingItemLines;
+  const refinedExistingTotal =
+    refinedExistingItemLines.length === existingItemLines.length
+      ? existingItemizedTotal
+      : refinedExistingItemLines.every((e) => e.cost !== null)
+        ? sumMinor(refinedExistingItemLines.map((e) => e.cost!))
+        : null;
+
   if (
     priorOtherObs.length === 0 ||
     orderTotalMinor === null ||
-    existingItemizedTotal !== orderTotalMinor ||
+    refinedExistingTotal !== orderTotalMinor ||
     hasPendingNewProductChoice
   ) {
     return null;
@@ -16551,7 +16577,7 @@ async function tryHandleMultiSourceRefinement(
       orderAuthorityRank(p.sourceKind, p.extraction.candidate),
     ),
   );
-  const existingAsRefinementLines = existingItemLines.map((e) => ({
+  const existingAsRefinementLines = refinedExistingItemLines.map((e) => ({
     lineKind: e.lineKind,
     title: e.name,
     amountMinor: e.cost,
@@ -16561,16 +16587,16 @@ async function tryHandleMultiSourceRefinement(
   if (
     incomingRank > highestPriorRank &&
     canRefineOrderPrincipals(existingAsRefinementLines, booking.lines) &&
-    existingItemLines.every((e) => !memberEditedExpenseIds.has(e.id))
+    refinedExistingItemLines.every((e) => !memberEditedExpenseIds.has(e.id))
   ) {
     await applyPurchaseEnrichment(tx, existingRow, enrichment, actor, {
       provenance,
     });
     const now = new Date();
-    const existingPrincipals = existingItemLines.filter(
+    const existingPrincipals = refinedExistingItemLines.filter(
       (e) => e.lineKind === "principal",
     );
-    const existingAdjustments = existingItemLines.filter(
+    const existingAdjustments = refinedExistingItemLines.filter(
       (e) => e.lineKind !== "principal",
     );
     const usedPrincipalIds = new Set<string>();
@@ -20752,10 +20778,12 @@ async function retireMatchingBankLumpFromLoaded(
 
 /**
  * Selects the surviving keeper for a member-confirmed Purchase pair merge
- * (preferring itemized `item_line` Purchases, then `orderId`, then `primary`)
- * and soft-deletes a matching un-edited bank-lump `allocation` Expense on the
- * loser so `mergePurchases` never double-counts spend or attaches a lump line
- * onto an itemized Purchase.
+ * (preferring itemized `item_line` Purchases, then `orderId`, then non-bank-only
+ * records over verified bank-only placeholders, then `primary`).
+ *
+ * Duplicate bank-lump retirement and any signed settlement adjustment happen
+ * atomically inside `mergePurchases`'s whole-set booking plan after
+ * `checkPurchaseMergeSet` succeeds, so a refused merge never retires a line.
  */
 export async function preparePurchasePairMerge(
   tx: Database,
@@ -20768,17 +20796,14 @@ export async function preparePurchasePairMerge(
   keeper: { id: PurchaseId; shortcode: string; orderId: string | null };
   loser: { id: PurchaseId; shortcode: string; orderId: string | null };
 }> {
-  const q = repositoryQueries(tx);
-  const liveExpenses = await readExpensesOf(q, [
+  const inspection = await inspectPurchasesForMerge(tx, [
     input.primary.id,
     input.secondary.id,
   ]);
-  const primaryExpenses = liveExpenses.filter(
-    (e) => e.purchaseId === input.primary.id,
-  );
-  const secondaryExpenses = liveExpenses.filter(
-    (e) => e.purchaseId === input.secondary.id,
-  );
+  const primaryInspected = inspection.byId.get(input.primary.id);
+  const secondaryInspected = inspection.byId.get(input.secondary.id);
+  const primaryExpenses = primaryInspected?.expenses ?? [];
+  const secondaryExpenses = secondaryInspected?.expenses ?? [];
   const primaryItemLines = primaryExpenses.filter(
     (e) => e.lineBasis === "item_line",
   ).length;
@@ -20805,19 +20830,1340 @@ export async function preparePurchasePairMerge(
   ) {
     keeper = input.secondary;
     loser = input.primary;
+  } else if (
+    primaryItemLines === secondaryItemLines &&
+    Boolean(input.primary.orderId) === Boolean(input.secondary.orderId) &&
+    primaryInspected?.verifiedBankOnly === true &&
+    secondaryInspected?.verifiedBankOnly === false
+  ) {
+    keeper = input.secondary;
+    loser = input.primary;
   }
 
-  const keeperExpenses =
-    keeper.id === input.primary.id ? primaryExpenses : secondaryExpenses;
-  const loserExpenses =
-    loser.id === input.primary.id ? primaryExpenses : secondaryExpenses;
+  return { keeper, loser };
+}
 
-  await retireMatchingBankLumpFromLoaded(
-    tx,
-    keeperExpenses,
-    loserExpenses,
-    input.actor,
+/**
+ * Stable Decision slot owning the single signed settlement-adjustment Expense
+ * created when merging bank charge(s) whose settled total differs slightly from
+ * the order's retained spending. Storing the line id under `purchase:<id>`
+ * avoids marking the Expense itself as member-edited while letting re-runs
+ * update or retire that exact line without ever adding a second one.
+ */
+export const SETTLEMENT_ADJUSTMENT_FIELD = "settlement-adjustment";
+
+/**
+ * Maximum unexplained USD settlement adjustment allowed during a Purchase merge:
+ * reuses `RECONCILIATION_TOLERANCE` ($0.01) so both settlement reconciliation
+ * and paperwork reconciliation stay matched without masking real gaps.
+ */
+export const PURCHASE_MERGE_ADJUSTMENT_TOLERANCE_MINOR = BigInt(
+  cents(RECONCILIATION_TOLERANCE),
+);
+
+const absMinorBigInt = (value: bigint) => (value < 0n ? -value : value);
+
+async function readSettlementAdjustmentExpenseId(
+  tx: Database,
+  purchaseId: PurchaseId,
+): Promise<ExpenseId | null> {
+  const [row] = await repositoryQueries(tx)
+    .select({ value: decisionCurrentState.value })
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(decisionCurrentState.channel, "assignment"),
+        eq(decisionCurrentState.subject, `purchase:${purchaseId}`),
+        eq(decisionCurrentState.slot, SETTLEMENT_ADJUSTMENT_FIELD),
+        eq(decisionCurrentState.kind, "set"),
+      ),
+    )
+    .limit(1);
+  const parsed = z.uuid().safeParse(row?.value);
+  return parsed.success ? parseEntityId("expense", parsed.data) : null;
+}
+
+type MergeAllocationRead = {
+  allocation: typeof financialTransactionAllocation.$inferSelect;
+  transaction: {
+    id: FinancialTransactionId;
+    shortcode: string;
+    kind: string;
+    status: string;
+    amount: bigint;
+    merchant: string | null;
+    rawDescription: string | null;
+    postedDate: string | null;
+    transactionDate: string | null;
+    ledgerTransferId: string | null;
+    deletedAt: Date | null;
+  };
+  account: {
+    id: string;
+    kind: string;
+    deletedAt: Date | null;
+  };
+};
+
+type MergeStoredValueEvidence = {
+  recordedMinor: bigint;
+  conflicting: boolean;
+  observationsToPublish: (typeof sourceOrderObservation.$inferSelect)[];
+};
+
+export type InspectedMergePurchase = {
+  purchase: {
+    id: PurchaseId;
+    shortcode: string;
+    vendorId: VendorId;
+    orderId: string | null;
+    lifecycleDisposition: string;
+    date: string | null;
+    statedTotal: bigint | null;
+    sourceCurrency: string | null;
+    sourceStatedTotalMinor: number | null;
+    fxStatus: "estimated" | "settled" | "manual" | null;
+    vendorAccountId: EntityId<"vendorAccount"> | null;
+    purchaserOverrideId: LedgerPartyId | null;
+    defaultTrade: (typeof purchase.$inferSelect)["defaultTrade"];
+  };
+  expenses: (typeof expense.$inferSelect)[];
+  allocations: MergeAllocationRead[];
+  acceptedObservations: (typeof sourceOrderObservation.$inferSelect)[];
+  hasAcceptedOrderSource: boolean;
+  existingAdjustmentExpenseId: ExpenseId | null;
+  storedValueEvidence: MergeStoredValueEvidence;
+  verifiedBankOnly: boolean;
+  bankOnlyRefusalReason?: string;
+};
+
+export type PurchaseMergeInspection = {
+  byId: Map<PurchaseId, InspectedMergePurchase>;
+  protectedExpenseIds: Set<string>;
+  expenseIdsWithAttachment: Set<string>;
+  expenseIdsWithAttribution: Set<string>;
+  expenseIdsWithIdentityDecision: Set<string>;
+};
+
+const SETTLEMENT_KIND_SET = new Set<string>(purchaseSettlementKinds);
+
+function computeStoredValueEvidenceForPurchase(
+  purchaseId: PurchaseId,
+  acceptedObservations: readonly (typeof sourceOrderObservation.$inferSelect)[],
+  paymentEvidenceRows: readonly (typeof purchasePaymentEvidence.$inferSelect)[],
+): MergeStoredValueEvidence {
+  const obsIds = new Set(acceptedObservations.map((row) => row.id));
+  const ownEvidence = paymentEvidenceRows.filter(
+    (row) =>
+      row.purchaseId === purchaseId ||
+      (row.orderObservationId !== null && obsIds.has(row.orderObservationId)),
+  );
+  const evidenceByObs = new Map<
+    string,
+    (typeof purchasePaymentEvidence.$inferSelect)[]
+  >();
+  const directGroups = new Map<
+    string,
+    (typeof purchasePaymentEvidence.$inferSelect)[]
+  >();
+  for (const row of ownEvidence) {
+    if (row.orderObservationId !== null) {
+      const list = evidenceByObs.get(row.orderObservationId) ?? [];
+      list.push(row);
+      evidenceByObs.set(row.orderObservationId, list);
+    } else {
+      const key = row.sourceClaimId ?? "direct";
+      const list = directGroups.get(key) ?? [];
+      list.push(row);
+      directGroups.set(key, list);
+    }
+  }
+
+  const storedTotals: bigint[] = [];
+  const observationsToPublish: (typeof sourceOrderObservation.$inferSelect)[] =
+    [];
+
+  for (const rows of directGroups.values()) {
+    const stored = sumMinor(
+      rows
+        .filter((row) => row.tender === "stored_value" && row.amountMinor > 0n)
+        .map((row) => row.amountMinor),
+    );
+    if (stored > 0n) storedTotals.push(stored);
+  }
+
+  for (const obs of acceptedObservations) {
+    const persisted = evidenceByObs.get(obs.id);
+    if (persisted && persisted.length > 0) {
+      const stored = sumMinor(
+        persisted
+          .filter(
+            (row) => row.tender === "stored_value" && row.amountMinor > 0n,
+          )
+          .map((row) => row.amountMinor),
+      );
+      if (stored > 0n) storedTotals.push(stored);
+      continue;
+    }
+    const candidate = obs.extraction.candidate;
+    if (candidate?.currency === "USD" && candidate.payments.length > 0) {
+      const stored = sumMinor(
+        candidate.payments
+          .filter((p) => p.tender === "stored_value" && p.amount > 0)
+          .map((p) => moneyToMinor(p.amount)),
+      );
+      if (stored > 0n) {
+        storedTotals.push(stored);
+        observationsToPublish.push(obs);
+      }
+    }
+  }
+
+  if (storedTotals.length === 0) {
+    return { recordedMinor: 0n, conflicting: false, observationsToPublish: [] };
+  }
+  const uniqueTotals = new Set(storedTotals.map((v) => v.toString()));
+  if (uniqueTotals.size > 1) {
+    return {
+      recordedMinor: 0n,
+      conflicting: true,
+      observationsToPublish: [],
+    };
+  }
+  return {
+    recordedMinor: storedTotals[0]!,
+    conflicting: false,
+    observationsToPublish,
+  };
+}
+
+/**
+ * Inspects a set of live Purchases under the money lock to classify verified
+ * bank-only records, load protected/member-edited expenses, existing settlement
+ * adjustment provenance, and recorded stored-value payment evidence.
+ */
+export async function inspectPurchasesForMerge(
+  tx: Database,
+  purchaseIds: readonly PurchaseId[],
+): Promise<PurchaseMergeInspection> {
+  const uniqueIds = [...new Set(purchaseIds)];
+  const empty: PurchaseMergeInspection = {
+    byId: new Map(),
+    protectedExpenseIds: new Set(),
+    expenseIdsWithAttachment: new Set(),
+    expenseIdsWithAttribution: new Set(),
+    expenseIdsWithIdentityDecision: new Set(),
+  };
+  if (uniqueIds.length === 0) return empty;
+
+  const q = repositoryQueries(tx);
+  const purchaseSubjects = uniqueIds.map((id) => `purchase:${id}`);
+  const [
+    purchaseRows,
+    allExpenses,
+    rawAllocations,
+    acceptedObsRows,
+    legacyOrders,
+    adjustmentDecisions,
+  ] = await Promise.all([
+    q
+      .select({
+        id: purchase.id,
+        shortcode: purchase.shortcode,
+        vendorId: purchase.vendorId,
+        orderId: purchase.orderId,
+        lifecycleDisposition: purchase.lifecycleDisposition,
+        date: purchase.date,
+        statedTotal: purchase.statedTotal,
+        sourceCurrency: purchase.sourceCurrency,
+        sourceStatedTotalMinor: purchase.sourceStatedTotalMinor,
+        fxStatus: purchase.fxStatus,
+        vendorAccountId: purchase.vendorAccountId,
+        purchaserOverrideId: purchase.purchaserOverrideId,
+        defaultTrade: purchase.defaultTrade,
+      })
+      .from(purchase)
+      .where(and(inArray(purchase.id, uniqueIds), notDeleted(purchase))),
+    readExpensesOf(q, uniqueIds),
+    q
+      .select({
+        allocation: financialTransactionAllocation,
+        txId: financialTransaction.id,
+        txShortcode: financialTransaction.shortcode,
+        txKind: financialTransaction.kind,
+        txStatus: financialTransaction.status,
+        txAmount: financialTransaction.amount,
+        txMerchant: financialTransaction.merchant,
+        txRawDescription: financialTransaction.rawDescription,
+        txPostedDate: financialTransaction.postedDate,
+        txTransactionDate: financialTransaction.transactionDate,
+        txLedgerTransferId: financialTransaction.ledgerTransferId,
+        txDeletedAt: financialTransaction.deletedAt,
+        accountId: financialAccount.id,
+        accountKind: sql<string>`${financialAccount.identity}->>'kind'`,
+        accountDeletedAt: financialAccount.deletedAt,
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        financialTransaction,
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+      )
+      .innerJoin(
+        financialAccount,
+        eq(financialAccount.id, financialTransaction.accountId),
+      )
+      .where(
+        and(
+          inArray(financialTransactionAllocation.purchaseId, uniqueIds),
+          notDeleted(financialTransactionAllocation),
+          notDeleted(financialTransaction),
+          ne(financialTransaction.status, "void"),
+        ),
+      ),
+    q.select().from(acceptedOrdersBoundTo((id) => inArray(id, uniqueIds))),
+    q
+      .select({ purchaseId: importSourceOrder.purchaseId })
+      .from(importSourceOrder)
+      .where(inArray(importSourceOrder.purchaseId, uniqueIds)),
+    q
+      .select({
+        subject: decisionCurrentState.subject,
+        value: decisionCurrentState.value,
+      })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(decisionCurrentState.subject, purchaseSubjects),
+          eq(decisionCurrentState.slot, SETTLEMENT_ADJUSTMENT_FIELD),
+          eq(decisionCurrentState.kind, "set"),
+        ),
+      ),
+  ]);
+
+  const allExpenseIds = allExpenses.map((e) => e.id);
+  const obsIds = acceptedObsRows.map((row) => row.id);
+  const expenseSubjects = allExpenseIds.map((id) => `expense:${id}`);
+  const [
+    protectedExpenseIds,
+    expenseAttachments,
+    expenseAttributions,
+    expenseIdentityDecisions,
+    paymentEvidenceRows,
+  ] = await Promise.all([
+    loadProtectedExpenseIds(tx, allExpenseIds),
+    allExpenseIds.length > 0
+      ? q
+          .select({ entityId: entityAttachment.entityId })
+          .from(entityAttachment)
+          .where(
+            and(
+              eq(entityAttachment.entityKind, "expense"),
+              inArray(entityAttachment.entityId, allExpenseIds),
+              notDeleted(entityAttachment),
+            ),
+          )
+      : Promise.resolve([]),
+    allExpenseIds.length > 0
+      ? q
+          .select({ expenseId: expenseAttribution.expenseId })
+          .from(expenseAttribution)
+          .where(
+            and(
+              inArray(expenseAttribution.expenseId, allExpenseIds),
+              notDeleted(expenseAttribution),
+            ),
+          )
+      : Promise.resolve([]),
+    expenseSubjects.length > 0
+      ? q
+          .select({
+            subject: decisionCurrentState.subject,
+            other: decisionCurrentState.other,
+          })
+          .from(decisionCurrentState)
+          .where(
+            and(
+              eq(decisionCurrentState.channel, "identity"),
+              ne(decisionCurrentState.kind, "release"),
+              or(
+                inArray(decisionCurrentState.subject, expenseSubjects),
+                inArray(decisionCurrentState.other, expenseSubjects),
+              ),
+            ),
+          )
+      : Promise.resolve([]),
+    q
+      .select()
+      .from(purchasePaymentEvidence)
+      .where(
+        and(
+          notDeleted(purchasePaymentEvidence),
+          obsIds.length > 0
+            ? or(
+                inArray(purchasePaymentEvidence.purchaseId, uniqueIds),
+                inArray(purchasePaymentEvidence.orderObservationId, obsIds),
+              )
+            : inArray(purchasePaymentEvidence.purchaseId, uniqueIds),
+        ),
+      ),
+  ]);
+
+  const expenseIdsWithAttachment = new Set(
+    expenseAttachments.map((row) => row.entityId),
+  );
+  const expenseIdsWithAttribution = new Set(
+    expenseAttributions.map((row) => row.expenseId),
+  );
+  const expenseIdBySubject = new Map(
+    allExpenseIds.map((id) => [`expense:${id}`, id]),
+  );
+  const expenseIdsWithIdentityDecision = new Set<string>();
+  for (const row of expenseIdentityDecisions) {
+    const s = expenseIdBySubject.get(row.subject);
+    if (s) expenseIdsWithIdentityDecision.add(s);
+    const o = row.other ? expenseIdBySubject.get(row.other) : undefined;
+    if (o) expenseIdsWithIdentityDecision.add(o);
+  }
+
+  const legacyOrderPurchaseIds = new Set(
+    legacyOrders.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+  );
+  const adjustmentIdByPurchase = new Map<PurchaseId, ExpenseId>();
+  for (const row of adjustmentDecisions) {
+    const pId = row.subject.slice("purchase:".length);
+    const parsedPurchase = z.uuid().safeParse(pId);
+    const parsedExpense = z.uuid().safeParse(row.value);
+    if (parsedPurchase.success && parsedExpense.success) {
+      adjustmentIdByPurchase.set(
+        parseEntityId("purchase", parsedPurchase.data),
+        parseEntityId("expense", parsedExpense.data),
+      );
+    }
+  }
+
+  const byId = new Map<PurchaseId, InspectedMergePurchase>();
+  for (const row of purchaseRows) {
+    const ownExpenses = allExpenses.filter((e) => e.purchaseId === row.id);
+    const ownAllocs: MergeAllocationRead[] = rawAllocations
+      .filter(
+        (a) =>
+          a.allocation.purchaseId === row.id &&
+          SETTLEMENT_KIND_SET.has(a.txKind),
+      )
+      .map((a) => ({
+        allocation: a.allocation,
+        transaction: {
+          id: a.txId,
+          shortcode: a.txShortcode,
+          kind: a.txKind,
+          status: a.txStatus,
+          amount: a.txAmount,
+          merchant: a.txMerchant,
+          rawDescription: a.txRawDescription,
+          postedDate: a.txPostedDate,
+          transactionDate: a.txTransactionDate,
+          ledgerTransferId: a.txLedgerTransferId,
+          deletedAt: a.txDeletedAt,
+        },
+        account: {
+          id: a.accountId,
+          kind: a.accountKind,
+          deletedAt: a.accountDeletedAt,
+        },
+      }));
+    const ownAcceptedObs = acceptedObsRows.filter(
+      (obs) => obs.purchaseId === row.id,
+    );
+    const hasAcceptedOrderSource =
+      ownAcceptedObs.length > 0 || legacyOrderPurchaseIds.has(row.id);
+
+    let bankOnlyRefusalReason: string | undefined;
+    if (row.lifecycleDisposition !== "active") {
+      bankOnlyRefusalReason = `${row.shortcode} is cancelled and is not a bank-only charge.`;
+    } else if (row.orderId !== null) {
+      bankOnlyRefusalReason = `${row.shortcode} has an order number (${row.orderId}) and is not a bank-only charge.`;
+    } else if (hasAcceptedOrderSource) {
+      bankOnlyRefusalReason = `${row.shortcode} has an accepted order source and is not a bank-only charge.`;
+    } else if (ownAllocs.length === 0) {
+      bankOnlyRefusalReason = `${row.shortcode} has no live bank charge.`;
+    } else if (
+      ownAllocs.some(
+        (a) =>
+          a.allocation.amountMinor <= 0n ||
+          a.transaction.kind !== "purchase" ||
+          a.transaction.ledgerTransferId !== null ||
+          a.account.deletedAt !== null,
+      )
+    ) {
+      bankOnlyRefusalReason = `${row.shortcode} is not backed solely by a live bank purchase charge.`;
+    } else if (ownExpenses.length === 0) {
+      bankOnlyRefusalReason = `${row.shortcode} has no placeholder bank spending.`;
+    } else if (ownExpenses.length > 1) {
+      bankOnlyRefusalReason = `${row.shortcode} has multiple expense lines instead of a single bank placeholder.`;
+    } else {
+      const [sole] = ownExpenses;
+      const allocSum = sumMinor(ownAllocs.map((a) => a.allocation.amountMinor));
+      if (
+        !sole ||
+        !isReplaceableBankLumpPurchase(ownExpenses, protectedExpenseIds) ||
+        sole.economicRole !== "vendor" ||
+        sole.future ||
+        sole.offsetsExpenseId !== null ||
+        sole.cost === null ||
+        sole.cost <= 0n ||
+        expenseIdsWithAttachment.has(sole.id) ||
+        expenseIdsWithAttribution.has(sole.id) ||
+        expenseIdsWithIdentityDecision.has(sole.id)
+      ) {
+        bankOnlyRefusalReason = `${row.shortcode} has edited or non-placeholder spending and cannot be retired automatically.`;
+      } else if (sole.cost !== allocSum) {
+        bankOnlyRefusalReason = `${row.shortcode}'s placeholder spending does not match its bank charge.`;
+      }
+    }
+
+    const storedValueEvidence = computeStoredValueEvidenceForPurchase(
+      row.id,
+      ownAcceptedObs,
+      paymentEvidenceRows,
+    );
+
+    byId.set(row.id, {
+      purchase: row,
+      expenses: ownExpenses,
+      allocations: ownAllocs,
+      acceptedObservations: ownAcceptedObs,
+      hasAcceptedOrderSource,
+      existingAdjustmentExpenseId: adjustmentIdByPurchase.get(row.id) ?? null,
+      storedValueEvidence,
+      verifiedBankOnly: bankOnlyRefusalReason === undefined,
+      ...(bankOnlyRefusalReason ? { bankOnlyRefusalReason } : {}),
+    });
+  }
+
+  return {
+    byId,
+    protectedExpenseIds,
+    expenseIdsWithAttachment,
+    expenseIdsWithAttribution,
+    expenseIdsWithIdentityDecision,
+  };
+}
+
+export type PurchaseMergeBookingPlan = {
+  /** Donors whose duplicate bank-lump Expenses are retired by this plan. */
+  bankLumpDonorIds: Set<PurchaseId>;
+  /** All duplicate bank-lump Expense IDs to retire together before folding. */
+  retireExpenseIds: ExpenseId[];
+  /** Allocation `confirmsMerchant` updates recomputed via `resolveAllocationConfirmsMerchant`. */
+  confirmsMerchantUpdates: {
+    allocationId: string;
+    confirmsMerchant: boolean;
+  }[];
+  /** Signed adjustment Expense action (at most one line, owned by stable provenance). */
+  adjustment: {
+    action: "none" | "create" | "update" | "retire";
+    existingExpenseId?: ExpenseId;
+    deltaMinor: bigint;
+    date: string | null;
+  };
+  /** Stored-value payment evidence to persist and back via `ensureStoredValueMovement`. */
+  storedValue: {
+    unbackedMinor: bigint;
+    observationsToPublish: (typeof sourceOrderObservation.$inferSelect)[];
+    date: string | null;
+  };
+};
+
+function decideSettlementAdjustment(input: {
+  keeper: InspectedMergePurchase["purchase"];
+  retainedSpendMinor: bigint;
+  grossAllocReads: readonly MergeAllocationRead[];
+  storedValueEvidence: MergeStoredValueEvidence;
+  existingAdjustmentExpense: typeof expense.$inferSelect | null;
+  protectedExpenseIds: ReadonlySet<string>;
+  errorPrefix: string;
+}): {
+  adjustment: PurchaseMergeBookingPlan["adjustment"];
+  unbackedStoredValueMinor: bigint;
+  effectiveDate: string | null;
+} {
+  if (input.storedValueEvidence.conflicting) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Accepted order sources disagree on the gift card or store credit amount; review the order before merging.",
+    );
+  }
+  const totalBankAllocatedMinor = sumMinor(
+    input.grossAllocReads.map((a) => a.allocation.amountMinor),
+  );
+  const alreadyAllocatedStoredValueMinor = sumMinor(
+    input.grossAllocReads
+      .filter(
+        (a) =>
+          a.account.kind === financialAccountIdentityKind.enum.stored_value &&
+          a.allocation.amountMinor > 0n,
+      )
+      .map((a) => a.allocation.amountMinor),
+  );
+  const unbackedStoredValueMinor =
+    input.storedValueEvidence.recordedMinor > alreadyAllocatedStoredValueMinor
+      ? input.storedValueEvidence.recordedMinor -
+        alreadyAllocatedStoredValueMinor
+      : 0n;
+  const effectivePaidMinor = totalBankAllocatedMinor + unbackedStoredValueMinor;
+
+  const chargeDates = input.grossAllocReads
+    .map((a) => a.transaction.transactionDate ?? a.transaction.postedDate)
+    .filter((d): d is string => d !== null)
+    .sort();
+  const effectiveDate = input.keeper.date ?? chargeDates.at(-1) ?? null;
+
+  // Reuse existing foreign-currency owner for non-manual FX orders.
+  if (
+    isForeignCurrency(input.keeper.sourceCurrency) &&
+    input.keeper.fxStatus !== "manual"
+  ) {
+    if (
+      effectivePaidMinor <= 0n ||
+      input.retainedSpendMinor <= 0n ||
+      !isWithinForeignFxTolerance(effectivePaidMinor, input.retainedSpendMinor)
+    ) {
+      const limit = foreignFxToleranceMinor(
+        input.retainedSpendMinor > 0n
+          ? input.retainedSpendMinor
+          : effectivePaidMinor,
+      );
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${input.errorPrefix}: paid total (${formatCurrency(minorToMoney(effectivePaidMinor))}) differs from estimated foreign-currency expenses (${formatCurrency(minorToMoney(input.retainedSpendMinor))}) by more than the ${formatCurrency(minorToMoney(limit))} FX tolerance.`,
+      );
+    }
+    const existing = input.existingAdjustmentExpense;
+    if (existing && input.protectedExpenseIds.has(existing.id)) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Cannot retire settlement adjustment ${existing.shortcode} because it was edited by a member.`,
+      );
+    }
+    return {
+      adjustment: {
+        action: existing ? "retire" : "none",
+        ...(existing ? { existingExpenseId: existing.id } : {}),
+        deltaMinor: 0n,
+        date: effectiveDate,
+      },
+      unbackedStoredValueMinor,
+      effectiveDate,
+    };
+  }
+
+  const adjustmentDeltaMinor = effectivePaidMinor - input.retainedSpendMinor;
+  if (
+    absMinorBigInt(adjustmentDeltaMinor) >
+    PURCHASE_MERGE_ADJUSTMENT_TOLERANCE_MINOR
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `${input.errorPrefix}: paid total (${formatCurrency(minorToMoney(effectivePaidMinor))}) differs from the order's expenses (${formatCurrency(minorToMoney(input.retainedSpendMinor))}) by ${formatCurrency(minorToMoney(absMinorBigInt(adjustmentDeltaMinor)))}, which exceeds the ${formatCurrency(RECONCILIATION_TOLERANCE)} settlement tolerance.`,
+    );
+  }
+  if (
+    adjustmentDeltaMinor !== 0n &&
+    input.grossAllocReads.some((a) => !countsAsPosted(a.transaction))
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Cannot book a settlement adjustment while a linked bank charge is still pending. Wait for the charge to post and try again.",
+    );
+  }
+
+  let action: PurchaseMergeBookingPlan["adjustment"]["action"] = "none";
+  const existing = input.existingAdjustmentExpense;
+  if (existing) {
+    if (existing.cost === adjustmentDeltaMinor) {
+      action = "none";
+    } else if (input.protectedExpenseIds.has(existing.id)) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Cannot update settlement adjustment ${existing.shortcode} because it was edited by a member.`,
+      );
+    } else if (adjustmentDeltaMinor === 0n) {
+      action = "retire";
+    } else {
+      action = "update";
+    }
+  } else if (adjustmentDeltaMinor !== 0n) {
+    action = "create";
+  }
+
+  return {
+    adjustment: {
+      action,
+      ...(existing ? { existingExpenseId: existing.id } : {}),
+      deltaMinor: adjustmentDeltaMinor,
+      date: effectiveDate,
+    },
+    unbackedStoredValueMinor,
+    effectiveDate,
+  };
+}
+
+/**
+ * Computes ONE atomic money plan across the keeper and all donors before any
+ * mutation runs:
+ * - Every duplicate bank placeholder line must have a valid retirement plan or
+ *   the whole merge refuses (protected/member-edited lines are never dropped).
+ * - Recomputes `confirmsMerchant` through `resolveAllocationConfirmsMerchant`
+ *   so cross-store merges never teach `merchantVendorInferenceFor` the order's
+ *   store.
+ * - Explains gaps with recorded stored-value (gift card / store credit) before
+ *   any adjustment Expense is considered.
+ * - Delegates foreign-currency spreads to the existing FX owner within
+ *   `foreignFxToleranceMinor`.
+ * - Books at most one signed `other_adjustment` Expense within
+ *   `RECONCILIATION_TOLERANCE` ($0.01) and refuses larger unexplained gaps.
+ */
+export async function planPurchaseMergeBooking(
+  tx: Database,
+  input: {
+    keeperId: PurchaseId;
+    loserIds: readonly PurchaseId[];
+    inspection: PurchaseMergeInspection;
+  },
+): Promise<PurchaseMergeBookingPlan> {
+  const keeperInfo = input.inspection.byId.get(input.keeperId);
+  if (!keeperInfo) {
+    throw new Error("The locked keeper Purchase is missing from inspection.");
+  }
+  const loserInfos = input.loserIds.map((id) => {
+    const info = input.inspection.byId.get(id);
+    if (!info) {
+      throw new Error("A locked donor Purchase is missing from inspection.");
+    }
+    return info;
+  });
+
+  const keeper = keeperInfo.purchase;
+  const keeperIsItemized = keeperInfo.expenses.some(
+    (e) => e.lineBasis === "item_line",
+  );
+  const keeperHasLiveSpending = keeperInfo.expenses.some(
+    (e) => !e.future && e.economicRole === "vendor" && e.cost !== null,
   );
 
-  return { keeper, loser };
+  // Identify every donor that carries duplicate bank placeholder spending:
+  // - across stores, every donor is a verified bank-only charge (if keeper has
+  //   live spending, its placeholder line duplicates that spend);
+  // - within one store, any donor holding an `allocation` placeholder line
+  //   merging into an itemized keeper duplicates that spend.
+  const bankLumpDonors = keeperHasLiveSpending
+    ? loserInfos.filter((donor) => {
+        if (donor.expenses.length === 0) return false;
+        if (donor.purchase.vendorId !== keeper.vendorId) return true;
+        return (
+          keeperIsItemized &&
+          donor.expenses.some((e) => e.lineBasis === "allocation")
+        );
+      })
+    : [];
+
+  // Always recompute confirmsMerchant for cross-store donors (even onto an
+  // empty order) and for any bank-lump donors so merchant inference never
+  // learns the wrong store.
+  const merchantCtx =
+    loserInfos.some((d) => d.purchase.vendorId !== keeper.vendorId) ||
+    bankLumpDonors.length > 0
+      ? await loadMerchantConfirmationContext(tx)
+      : undefined;
+
+  const confirmsMerchantUpdates: {
+    allocationId: string;
+    confirmsMerchant: boolean;
+  }[] = [];
+  const bankLumpDonorIdSet = new Set(bankLumpDonors.map((d) => d.purchase.id));
+
+  if (merchantCtx) {
+    for (const donor of loserInfos) {
+      const isCrossStoreDonor = donor.purchase.vendorId !== keeper.vendorId;
+      if (!isCrossStoreDonor && !bankLumpDonorIdSet.has(donor.purchase.id)) {
+        continue;
+      }
+      for (const allocRead of donor.allocations) {
+        const nextConfirms = await resolveAllocationConfirmsMerchant(tx, {
+          merchant: allocRead.transaction.merchant,
+          rawDescription: allocRead.transaction.rawDescription,
+          targetVendorId: keeper.vendorId,
+          requested: isCrossStoreDonor
+            ? false
+            : allocRead.allocation.confirmsMerchant,
+          context: merchantCtx,
+        });
+        if (nextConfirms !== allocRead.allocation.confirmsMerchant) {
+          confirmsMerchantUpdates.push({
+            allocationId: allocRead.allocation.id,
+            confirmsMerchant: nextConfirms,
+          });
+        }
+      }
+    }
+  }
+
+  if (bankLumpDonors.length === 0) {
+    return {
+      bankLumpDonorIds: new Set(),
+      retireExpenseIds: [],
+      confirmsMerchantUpdates,
+      adjustment: { action: "none", deltaMinor: 0n, date: null },
+      storedValue: {
+        unbackedMinor: 0n,
+        observationsToPublish: [],
+        date: null,
+      },
+    };
+  }
+
+  // 1. Validate EVERY duplicate bank line BEFORE retiring any of them.
+  const retireExpenseIds: ExpenseId[] = [];
+  for (const donor of bankLumpDonors) {
+    if (!donor.verifiedBankOnly) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        donor.bankOnlyRefusalReason ??
+          `Cannot retire duplicate bank line on ${donor.purchase.shortcode}: it has edited or non-placeholder spending.`,
+      );
+    }
+    const [sole] = donor.expenses;
+    if (!sole) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Cannot retire duplicate bank line on ${donor.purchase.shortcode}: no placeholder expense found.`,
+      );
+    }
+    retireExpenseIds.push(sole.id);
+  }
+
+  // 2. Compute complete retained spending & payment evidence across the whole set.
+  const existingAdjustmentExpense = keeperInfo.existingAdjustmentExpenseId
+    ? (keeperInfo.expenses.find(
+        (e) => e.id === keeperInfo.existingAdjustmentExpenseId,
+      ) ?? null)
+    : null;
+
+  const {
+    expenseIds: keeperRefundExpIds,
+    allocationIds: keeperRefundAllocIds,
+  } = await refundPairedGraphIds(
+    tx,
+    keeperInfo.expenses,
+    keeperInfo.allocations.map((a) => a.allocation),
+  );
+
+  const retainedKeeperExpenses = keeperInfo.expenses.filter(
+    (e) =>
+      !e.future &&
+      e.economicRole === "vendor" &&
+      !keeperRefundExpIds.has(e.id) &&
+      e.id !== existingAdjustmentExpense?.id,
+  );
+  const movingNonLumpExpenses = loserInfos
+    .filter((d) => !bankLumpDonorIdSet.has(d.purchase.id))
+    .flatMap((d) =>
+      d.expenses.filter((e) => !e.future && e.economicRole === "vendor"),
+    );
+
+  const allRetainedExpenses = [
+    ...retainedKeeperExpenses,
+    ...movingNonLumpExpenses,
+  ];
+  if (allRetainedExpenses.some((e) => e.cost === null)) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Cannot reconcile bank charges against an order that still has an unpriced expense line.",
+    );
+  }
+  const retainedSpendMinor = sumMinor(allRetainedExpenses.map((e) => e.cost!));
+
+  const grossAllocReads = [
+    ...keeperInfo.allocations.filter(
+      (a) => !keeperRefundAllocIds.has(a.allocation.id),
+    ),
+    ...loserInfos.flatMap((d) => d.allocations),
+  ];
+
+  const { adjustment, unbackedStoredValueMinor, effectiveDate } =
+    decideSettlementAdjustment({
+      keeper,
+      retainedSpendMinor,
+      grossAllocReads,
+      storedValueEvidence: keeperInfo.storedValueEvidence,
+      existingAdjustmentExpense,
+      protectedExpenseIds: input.inspection.protectedExpenseIds,
+      errorPrefix: "Cannot merge",
+    });
+
+  return {
+    bankLumpDonorIds: bankLumpDonorIdSet,
+    retireExpenseIds,
+    confirmsMerchantUpdates,
+    adjustment,
+    storedValue: {
+      unbackedMinor: unbackedStoredValueMinor,
+      observationsToPublish:
+        keeperInfo.storedValueEvidence.observationsToPublish,
+      date: effectiveDate,
+    },
+  };
+}
+
+/**
+ * Executes the pre-fold half of `PurchaseMergeBookingPlan`: retires every
+ * validated duplicate bank-lump Expense in one batch and applies recomputed
+ * `confirmsMerchant` updates before `foldChargeInto` moves allocations.
+ */
+export async function applyPurchaseMergePreFold(
+  tx: Database,
+  plan: PurchaseMergeBookingPlan,
+  actor: ActorContext,
+): Promise<void> {
+  if (plan.retireExpenseIds.length > 0) {
+    const q = repositoryQueries(tx);
+    const now = new Date();
+    await q
+      .update(expense)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(inArray(expense.id, plan.retireExpenseIds));
+    await softDeleteEntityRows(tx, "expense", plan.retireExpenseIds, now);
+    await Promise.all(
+      plan.retireExpenseIds.map((lumpId) =>
+        logAuditEntry(tx, internalStep(actor), {
+          entityKind: "expense",
+          entityId: lumpId,
+          action: "update",
+          changes: {
+            deletedAt: { from: null, to: now.toISOString() },
+          },
+        }),
+      ),
+    );
+  }
+  if (plan.confirmsMerchantUpdates.length > 0) {
+    await restoreSettlementAllocations(
+      tx,
+      { updates: plan.confirmsMerchantUpdates },
+      actor,
+    );
+  }
+}
+
+async function applySettlementAdjustmentAction(
+  tx: Database,
+  input: {
+    keeperId: PurchaseId;
+    defaultTrade: (typeof purchase.$inferSelect)["defaultTrade"];
+    adjustment: PurchaseMergeBookingPlan["adjustment"];
+    actor: ActorContext;
+  },
+): Promise<{
+  status: "unchanged" | "created" | "updated" | "retired";
+  expenseId: ExpenseId | null;
+}> {
+  const { keeperId, defaultTrade, adjustment, actor } = input;
+  const q = repositoryQueries(tx);
+  const now = new Date();
+
+  if (adjustment.action === "none") {
+    return {
+      status: "unchanged",
+      expenseId: adjustment.existingExpenseId ?? null,
+    };
+  }
+
+  if (adjustment.action === "create") {
+    const created = await repositoryTransaction(tx, (innerTx) =>
+      insertPayloadWithIdentity(innerTx, expense, "expense", {
+        purchaseId: keeperId,
+        name: "Settlement adjustment",
+        date: adjustment.date,
+        cost: adjustment.deltaMinor,
+        lineKind: "other_adjustment",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+        costType: "services",
+        trade: defaultTrade ?? "other",
+        productId: null,
+        productQuantity: null,
+        productQuantityUnit: null,
+        projectId: null,
+        spendingCategoryId: null,
+        bookingTransactionCode: null,
+        future: false,
+      }),
+    );
+    await q.insert(decision).values({
+      channel: "assignment",
+      subject: `purchase:${keeperId}`,
+      slot: SETTLEMENT_ADJUSTMENT_FIELD,
+      field: SETTLEMENT_ADJUSTMENT_FIELD,
+      kind: "set",
+      value: created.id,
+      ...decisionActor(actor),
+    });
+    await logAuditEntry(tx, internalStep(actor), {
+      entityKind: "expense",
+      entityId: created.id,
+      action: "create",
+      changes: {
+        purchaseId: { from: null, to: keeperId },
+        cost: { from: null, to: adjustment.deltaMinor.toString() },
+        lineKind: { from: null, to: "other_adjustment" },
+      },
+    });
+    return { status: "created", expenseId: created.id };
+  }
+
+  if (adjustment.action === "update" && adjustment.existingExpenseId) {
+    const [prior] = await q
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(eq(expense.id, adjustment.existingExpenseId));
+    await q
+      .update(expense)
+      .set({ cost: adjustment.deltaMinor, updatedAt: now })
+      .where(eq(expense.id, adjustment.existingExpenseId));
+    await logAuditEntry(tx, internalStep(actor), {
+      entityKind: "expense",
+      entityId: adjustment.existingExpenseId,
+      action: "update",
+      changes: {
+        cost: {
+          from: prior?.cost?.toString() ?? null,
+          to: adjustment.deltaMinor.toString(),
+        },
+      },
+    });
+    return { status: "updated", expenseId: adjustment.existingExpenseId };
+  }
+
+  if (adjustment.action === "retire" && adjustment.existingExpenseId) {
+    await q
+      .update(expense)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(eq(expense.id, adjustment.existingExpenseId));
+    await softDeleteEntityRows(
+      tx,
+      "expense",
+      [adjustment.existingExpenseId],
+      now,
+    );
+    await q.insert(decision).values({
+      channel: "assignment",
+      subject: `purchase:${keeperId}`,
+      slot: SETTLEMENT_ADJUSTMENT_FIELD,
+      field: SETTLEMENT_ADJUSTMENT_FIELD,
+      kind: "release",
+      value: null,
+      ...decisionActor(actor),
+    });
+    await logAuditEntry(tx, internalStep(actor), {
+      entityKind: "expense",
+      entityId: adjustment.existingExpenseId,
+      action: "update",
+      changes: {
+        deletedAt: { from: null, to: now.toISOString() },
+      },
+    });
+    return { status: "retired", expenseId: adjustment.existingExpenseId };
+  }
+
+  return { status: "unchanged", expenseId: null };
+}
+
+/**
+ * Executes the post-fold half of `PurchaseMergeBookingPlan`: applies the single
+ * provenance-owned settlement adjustment Expense and ensures any recorded
+ * stored-value (gift card / store credit) payment is persisted and backed on
+ * the vendor's sole stored-value account when one exists.
+ */
+export async function applyPurchaseMergePostFold(
+  tx: Database,
+  input: {
+    keeperId: PurchaseId;
+    plan: PurchaseMergeBookingPlan;
+    inspection: PurchaseMergeInspection;
+    actor: ActorContext;
+  },
+): Promise<void> {
+  const keeperInfo = input.inspection.byId.get(input.keeperId);
+  if (!keeperInfo) return;
+  const keeper = keeperInfo.purchase;
+
+  await applySettlementAdjustmentAction(tx, {
+    keeperId: keeper.id,
+    defaultTrade: keeper.defaultTrade,
+    adjustment: input.plan.adjustment,
+    actor: input.actor,
+  });
+
+  if (input.plan.storedValue.observationsToPublish.length > 0) {
+    await appendOrderPayments(tx, input.plan.storedValue.observationsToPublish);
+  }
+
+  if (input.plan.storedValue.unbackedMinor > 0n) {
+    const q = repositoryQueries(tx);
+    let ledgerPartyId: LedgerPartyId | null = keeper.purchaserOverrideId;
+    if (!ledgerPartyId && keeper.vendorAccountId) {
+      const [va] = await q
+        .select({ ledgerPartyId: vendorAccount.ledgerPartyId })
+        .from(vendorAccount)
+        .where(
+          and(
+            eq(vendorAccount.id, keeper.vendorAccountId),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .limit(1);
+      ledgerPartyId = va?.ledgerPartyId ?? null;
+    }
+    if (!ledgerPartyId) {
+      const obsParties = [
+        ...new Set(
+          keeperInfo.acceptedObservations.map((obs) => obs.ledgerPartyId),
+        ),
+      ];
+      if (obsParties.length === 1) ledgerPartyId = obsParties[0]!;
+    }
+    if (ledgerPartyId && input.plan.storedValue.date) {
+      const storedValueAccounts = await q
+        .select({
+          id: financialAccount.id,
+          shortcode: financialAccount.shortcode,
+          name: financialAccount.name,
+        })
+        .from(financialAccount)
+        .where(
+          and(
+            notDeleted(financialAccount),
+            sql`${financialAccount.identity}->>'kind' = ${financialAccountIdentityKind.enum.stored_value}`,
+            eq(financialAccount.providerVendorId, keeper.vendorId),
+            eq(financialAccount.ledgerPartyId, ledgerPartyId),
+          ),
+        )
+        .limit(2);
+      if (storedValueAccounts.length === 1) {
+        const account = storedValueAccounts[0]!;
+        const [vendorRow] = await q
+          .select({ name: vendor.name })
+          .from(vendor)
+          .where(eq(vendor.id, keeper.vendorId))
+          .limit(1);
+        const primaryObs = keeperInfo.acceptedObservations[0];
+        const orderKey = primaryObs
+          ? primaryObs.orderKey
+          : keeper.orderId
+            ? sourceOrderKey({
+                vendorId: keeper.vendorId,
+                orderId: keeper.orderId,
+              })
+            : `purchase:${keeper.id}`;
+        const debitKey = `gift-card-debit:${ledgerPartyId}:${orderKey}`;
+        const amountMinor = input.plan.storedValue.unbackedMinor;
+        const debitDate = input.plan.storedValue.date;
+        const existingKeyed = await q
+          .select({ movement: financialTransaction })
+          .from(financialEvidenceAlias)
+          .innerJoin(
+            financialTransaction,
+            eq(
+              financialTransaction.id,
+              financialEvidenceAlias.historicalTransactionId,
+            ),
+          )
+          .where(
+            and(
+              eq(financialEvidenceAlias.source, "retailer-capture"),
+              eq(financialEvidenceAlias.kind, "transaction_ref"),
+              isNull(financialEvidenceAlias.deletedAt),
+              notDeleted(financialTransaction),
+              eq(financialEvidenceAlias.value, debitKey),
+            ),
+          );
+        const existing = existingKeyed[0]?.movement;
+        if (existing) {
+          if (
+            existing.status !== "posted" ||
+            existing.ledgerTransferId !== null ||
+            existing.accountId !== account.id ||
+            existing.amount !== amountMinor ||
+            existing.kind !== "purchase"
+          ) {
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "The order reports a different stored-value movement than the one already recorded for it; review before changing recorded money.",
+            );
+          }
+          const existingAllocs = await q
+            .select({
+              purchaseId: financialTransactionAllocation.purchaseId,
+              amountMinor: financialTransactionAllocation.amountMinor,
+            })
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                eq(financialTransactionAllocation.transactionId, existing.id),
+                notDeleted(financialTransactionAllocation),
+              ),
+            );
+          if (
+            existingAllocs.length !== 1 ||
+            existingAllocs[0]!.purchaseId !== keeper.id ||
+            existingAllocs[0]!.amountMinor !== amountMinor
+          ) {
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "The recorded stored-value movement is allocated elsewhere or was modified.",
+            );
+          }
+        } else {
+          const ref = { source: "retailer-capture", externalId: debitKey };
+          const createdTx = await repositoryTransaction(tx, async (innerTx) => {
+            const locked = await lockFreshFinancialSources(innerTx, [
+              {
+                accountId: account.id,
+                amount: minorToMoney(amountMinor),
+                refs: [ref],
+              },
+            ]);
+            const inserted = await insertPayloadWithIdentity(
+              innerTx,
+              financialTransaction,
+              "financialTransaction",
+              {
+                accountId: account.id,
+                kind: "purchase",
+                status: "posted",
+                amount: amountMinor,
+                transactionDate: debitDate,
+                postedDate: debitDate,
+                merchant: vendorRow?.name ?? "Gift card",
+                rawDescription: `Gift card or store credit applied to ${keeper.orderId ?? keeper.shortcode}`,
+                proofTier: "proven",
+              },
+            );
+            await acceptFreshFinancialSources(
+              innerTx,
+              [{ transactionId: inserted.id, refs: [ref] }],
+              locked.owners,
+            );
+            return inserted;
+          });
+          await logAuditEntry(tx, input.actor, {
+            entityKind: "financialTransaction",
+            entityId: createdTx.id,
+            action: "create",
+            changes: {
+              accountId: { from: null, to: account.id },
+              amount: { from: null, to: amountMinor.toString() },
+              kind: { from: null, to: "purchase" },
+              status: { from: null, to: "posted" },
+            },
+          });
+          await commitSettlementAllocations(
+            tx,
+            [
+              {
+                transactionId: createdTx.id,
+                next: [
+                  {
+                    purchaseId: keeper.id,
+                    amountMinor,
+                    confirmsMerchant: false,
+                  },
+                ],
+              },
+            ],
+            input.actor,
+            { merchantConfirmation: "explicit" },
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Idempotently recomputes the single provenance-owned settlement adjustment
+ * Expense for an already-merged Purchase from its current complete payment
+ * evidence and retained spending. A re-run updates the existing line in place
+ * (or retires it if the gap closed) and never creates a second line.
+ */
+export async function reconcilePurchaseSettlementAdjustment(
+  db: Database,
+  purchaseId: PurchaseId,
+  actor: ActorContext,
+): Promise<{
+  status: "unchanged" | "created" | "updated" | "retired";
+  expenseId: ExpenseId | null;
+}> {
+  return withMoneyLock(db, async (tx) => {
+    const inspection = await inspectPurchasesForMerge(tx, [purchaseId]);
+    const info = inspection.byId.get(purchaseId);
+    if (!info) {
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        `Purchase ${purchaseId} not found.`,
+      );
+    }
+    const keeper = info.purchase;
+    const existingAdjustmentExpense = info.existingAdjustmentExpenseId
+      ? (info.expenses.find((e) => e.id === info.existingAdjustmentExpenseId) ??
+        null)
+      : null;
+    const { expenseIds: refundExpIds, allocationIds: refundAllocIds } =
+      await refundPairedGraphIds(
+        tx,
+        info.expenses,
+        info.allocations.map((a) => a.allocation),
+      );
+    const retained = info.expenses.filter(
+      (e) =>
+        !e.future &&
+        e.economicRole === "vendor" &&
+        !refundExpIds.has(e.id) &&
+        e.id !== existingAdjustmentExpense?.id,
+    );
+    if (retained.length === 0 || retained.some((e) => e.cost === null)) {
+      return {
+        status: "unchanged",
+        expenseId: existingAdjustmentExpense?.id ?? null,
+      };
+    }
+    const grossAllocs = info.allocations.filter(
+      (a) => !refundAllocIds.has(a.allocation.id),
+    );
+    if (grossAllocs.length === 0) {
+      return {
+        status: "unchanged",
+        expenseId: existingAdjustmentExpense?.id ?? null,
+      };
+    }
+    const { adjustment } = decideSettlementAdjustment({
+      keeper,
+      retainedSpendMinor: sumMinor(retained.map((e) => e.cost!)),
+      grossAllocReads: grossAllocs,
+      storedValueEvidence: info.storedValueEvidence,
+      existingAdjustmentExpense,
+      protectedExpenseIds: inspection.protectedExpenseIds,
+      errorPrefix: "Cannot reconcile adjustment",
+    });
+    return applySettlementAdjustmentAction(tx, {
+      keeperId: keeper.id,
+      defaultTrade: keeper.defaultTrade,
+      adjustment,
+      actor,
+    });
+  });
 }
