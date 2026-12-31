@@ -21,55 +21,53 @@ export const WRITE_RECORDER_VERSION = 1;
 const writeReceiptOpSchema = z.enum(["INSERT", "UPDATE", "DELETE"]);
 export type WriteReceiptOp = z.infer<typeof writeReceiptOpSchema>;
 
-export type WriteReceiptReferenceDigestTarget = {
-  entityKind: string;
-  entityId: string;
-};
+const referenceDigestTargetSchema = z.strictObject({
+  entityKind: z.string().min(1),
+  entityId: z.string().min(1),
+});
+const dependentScopeSchema = z.strictObject({
+  parentTable: z.string().min(1),
+  parentIds: z.array(z.string().min(1)),
+});
+const referenceDigestRowSchema = z.strictObject({
+  tableName: z.string().min(1),
+  pkKey: z.string(),
+  entityId: z.string().nullable().optional(),
+  hash: z.string().min(1),
+});
+export const writeReceiptReferenceDigestSchema = z.strictObject({
+  version: z.literal(WRITE_RECORDER_VERSION),
+  targets: z.array(referenceDigestTargetSchema),
+  dependentScopes: z.array(dependentScopeSchema),
+  rows: z.array(referenceDigestRowSchema),
+});
+export type WriteReceiptReferenceDigestTarget = z.infer<
+  typeof referenceDigestTargetSchema
+>;
+export type WriteReceiptDependentScope = z.infer<typeof dependentScopeSchema>;
+export type WriteReceiptReferenceDigestRow = z.infer<
+  typeof referenceDigestRowSchema
+>;
+export type WriteReceiptReferenceDigest = z.infer<
+  typeof writeReceiptReferenceDigestSchema
+>;
 
-export type WriteReceiptDependentScope = {
-  parentTable: string;
-  parentIds: string[];
-};
-
-export type WriteReceiptReferenceDigestRow = {
-  tableName: string;
-  pkKey: string;
-  entityId?: string | null;
-  hash: string;
-};
-
-/**
- * Seal-time digest of every recorded row referencing the receipt's merge
- * targets (across `INCOMING_EDGES` and declared non-id dependencies) plus any
- * column-triggered dependent rows (such as `InventoryStockCare`,
- * `InventoryTagTask`, and linked `Task`s when `InventoryEntry` quantity
- * changes). Hashes are computed natively inside PostgreSQL.
- */
-export type WriteReceiptReferenceDigest = {
-  version: 1;
-  targets: WriteReceiptReferenceDigestTarget[];
-  dependentScopes: WriteReceiptDependentScope[];
-  rows: WriteReceiptReferenceDigestRow[];
-};
-
-/**
- * Seal-time effective winner for every `Decision` slot touched by a receipt:
- * inserted slots, both old and new scopes of physically updated rows, undone
- * identity pairs, and assignment slots for changed recorded entity columns.
- */
-export type WriteReceiptSealedDecisionSlot = {
-  subject: string;
-  channel: string;
-  slot: string;
-  /** Seal-time `DecisionCurrentState.decisionId` (or `null` when no winner existed). */
-  sealedWinnerId: string | null;
-  /** For slots where this receipt inserted a Decision, the prior winner before those inserts. */
-  priorDecisionId?: string | null;
-  /** Whether this receipt inserted at least one Decision row on this slot. */
-  inserted?: boolean;
-  /** Whether this slot is the post-rekey destination scope of a physical Decision update. */
-  rekeyNew?: boolean;
-};
+const writeReceiptSealedDecisionSlotSchema = z.strictObject({
+  subject: z.string().min(1),
+  channel: z.string().min(1),
+  slot: z.string(),
+  sealedWinnerId: z.uuid().nullable(),
+  priorDecisionId: z.uuid().nullable().optional(),
+  inserted: z.boolean().optional(),
+  rekeyOld: z.boolean().optional(),
+  rekeyNew: z.boolean().optional(),
+});
+export const writeReceiptSealedDecisionSlotsSchema = z.array(
+  writeReceiptSealedDecisionSlotSchema,
+);
+export type WriteReceiptSealedDecisionSlot = z.infer<
+  typeof writeReceiptSealedDecisionSlotSchema
+>;
 
 /** Links a compensating Decision appended by undo back to the winner it restored. */
 export type WriteReceiptUndoDecisionLink = {

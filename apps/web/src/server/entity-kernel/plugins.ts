@@ -1058,7 +1058,7 @@ export async function loadShipmentIdentityGuard() {
 
 export async function loadWriteRecorderInvariantHooks() {
   const [
-    { reconcileEmail },
+    { reconcileEmailProjection },
     { enqueueSpendingPredictions },
     { markProductConversionCoverageInputStale },
     { markProductsPlacementStaleAndWake },
@@ -1083,7 +1083,7 @@ export async function loadWriteRecorderInvariantHooks() {
     import("~/domains/inventory/server/repo/inventory-shelf-write-state"),
   ]);
   return {
-    reconcileEmail,
+    reconcileEmailProjection,
     enqueueSpendingPredictions,
     markProductConversionCoverageInputStale,
     markProductsPlacementStaleAndWake,

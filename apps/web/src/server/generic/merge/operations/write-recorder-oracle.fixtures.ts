@@ -18,14 +18,19 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import type { UndoWriteReceiptResult } from "~/server/db/write-recorder";
+import {
+  readWriteReceiptHeader,
+  type UndoWriteReceiptResult,
+} from "~/server/db/write-recorder";
 import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   runLatestUndoableMerge,
   runUndoMerge,
 } from "~/server/generic/merge/operations/merge-undo.server";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 
 const EXCLUDED_SNAPSHOT_TABLES = new Set<string>([
   "WriteReceipt",
@@ -35,10 +40,11 @@ const EXCLUDED_SNAPSHOT_TABLES = new Set<string>([
 
 /**
  * Oracle-owned allowlist of tables legitimately expected to advance across
- * merge+undo, each with an explicit reason (receipts, audit rows, compensating
- * Decisions, count deltas, derived dirty tracking / read-snapshot timestamps).
- * `EmailPurchaseLink` and `SearchDocument` are explicitly excluded here and
- * compared by effective content instead.
+ * merge+undo, each with an explicit reason (audit logs, append-only Decisions,
+ * count deltas, and derived dirty-tracking / catalog-revision bookkeeping).
+ * `EmailPurchaseLink`, `SearchDocument`, `ShipmentTrackingKey`, and every
+ * `*ReadSnapshot` table are NOT on this allowlist: they are compared by
+ * effective content natively in PostgreSQL after refreshing derived snapshots.
  */
 const EXPECTED_POST_UNDO_DIFF_REASONS: ReadonlyMap<string, string> = new Map([
   ["AuditLog", "append-only merge and undo audit rows"],
@@ -63,46 +69,50 @@ const EXPECTED_POST_UNDO_DIFF_REASONS: ReadonlyMap<string, string> = new Map([
   ],
   ["DerivedWriteReceiptTarget", "derived capture target log"],
   [
-    "ExpenseReadSnapshot",
-    "derived read snapshot rebuilt with updated refreshedAt timestamp",
-  ],
-  [
-    "InventoryReadSnapshot",
-    "derived read snapshot rebuilt with updated refreshedAt timestamp",
-  ],
-  [
     "ProductCatalogEntry",
-    "derived catalog projection rebuilt with updated timestamp/revision",
+    "placement staleness hashes cleared on product undo for background placement",
   ],
   [
     "ProductConversionCoverage",
     "derived coverage staleness timestamp marked stale on undo",
   ],
-  [
-    "ProductReadSnapshot",
-    "derived read snapshot rebuilt with updated refreshedAt timestamp",
-  ],
-  [
-    "PurchaseReadSnapshot",
-    "derived read snapshot rebuilt with updated refreshedAt timestamp",
-  ],
-  [
-    "ShipmentReadSnapshot",
-    "derived read snapshot rebuilt with updated refreshedAt timestamp",
-  ],
-  ["ShipmentTrackingKey", "derived tracking key projection rebuilt on undo"],
-  [
-    "VendorReadSnapshot",
-    "derived read snapshot rebuilt with updated refreshedAt timestamp",
-  ],
 ]);
+
+/** Derived snapshot tables compared strictly by content (stripping timestamp columns only). */
+const CONTENT_COMPARED_SNAPSHOT_TABLES: ReadonlyMap<string, readonly string[]> =
+  new Map([
+    ["PurchaseReadSnapshot", ["updatedAt"]],
+    ["VendorReadSnapshot", ["updatedAt"]],
+    ["IngredientReadSnapshot", ["updatedAt"]],
+    ["ExpenseReadSnapshot", ["updatedAt"]],
+    ["InventoryReadSnapshot", ["updatedAt"]],
+    ["ProductReadSnapshot", ["updatedAt"]],
+    ["ShipmentReadSnapshot", ["updatedAt"]],
+    ["ShipmentTrackingKey", ["createdAt", "updatedAt"]],
+    ["QualitySnapshot", ["computedAt"]],
+  ]);
 
 /** Tables compared by effective content rather than raw row timestamps/IDs. */
 const EFFECTIVE_CONTENT_TABLES = new Set<string>([
   "Email",
   "EmailPurchaseLink",
   "SearchDocument",
+  ...CONTENT_COMPARED_SNAPSHOT_TABLES.keys(),
 ]);
+
+export type ExpectedUndonePair = {
+  entityKind: string;
+  survivorId: string;
+  donorId: string;
+};
+
+function canonicalPairKey(pair: ExpectedUndonePair): string {
+  const [a, b] = [
+    `${pair.entityKind}:${pair.survivorId}`,
+    `${pair.entityKind}:${pair.donorId}`,
+  ].sort();
+  return `${a}\0${b}`;
+}
 
 type TableDiff = {
   tableName: string;
@@ -156,16 +166,28 @@ export type NativeDatabaseSnapshot = {
   emailEffective: string[];
   emailPurchaseLinksEffective: string[];
   searchDocumentsEffective: string[];
+  snapshotTablesEffective: Map<string, string[]>;
+  columnExemptTablesEffective: Map<string, string[]>;
 };
+
+/** Refresh all derived read-snapshot projections so snapshot content can be compared honestly. */
+export async function refreshOracleReadSnapshots(db: Database): Promise<void> {
+  await drainFixtureDerivedWrites(db);
+}
 
 /**
  * Snapshot every public table using PostgreSQL native `t::text` (`record_out`),
  * plus effective `DecisionCurrentState`, `Email` (excluding `projectionComputedAt`),
- * `EmailPurchaseLink`, and live `SearchDocument` content.
+ * `EmailPurchaseLink`, live `SearchDocument`, every `*ReadSnapshot` /
+ * `ShipmentTrackingKey` content (stripping timestamp columns only), and any
+ * caller-declared per-table freshness column exemptions.
  */
 export async function snapshotAllPublicTables(
   db: Database,
-  options: { includeReceipts?: boolean } = {},
+  options: {
+    includeReceipts?: boolean;
+    exemptColumnsByTable?: ReadonlyMap<string, readonly string[]>;
+  } = {},
 ): Promise<NativeDatabaseSnapshot> {
   const client = getDb(db);
   const { rows: tableRows } = await client.execute<{ tablename: string }>(sql`
@@ -176,6 +198,9 @@ export async function snapshotAllPublicTables(
   `);
 
   const tables = new Map<string, string[]>();
+  const snapshotTablesEffective = new Map<string, string[]>();
+  const columnExemptTablesEffective = new Map<string, string[]>();
+
   for (const { tablename } of tableRows) {
     if (!options.includeReceipts && EXCLUDED_SNAPSHOT_TABLES.has(tablename)) {
       continue;
@@ -190,6 +215,38 @@ export async function snapshotAllPublicTables(
       tablename,
       rows.map((r) => r.nativeRow),
     );
+
+    const snapDropCols = CONTENT_COMPARED_SNAPSHOT_TABLES.get(tablename);
+    if (snapDropCols) {
+      const { rows: snapRows } = await client.execute<{ nativeRow: string }>(
+        sql`
+        SELECT (
+          SELECT coalesce(jsonb_object_agg(kv.key, kv.value), '{}'::jsonb)
+          FROM jsonb_each(to_jsonb(t)) AS kv(key, value)
+          WHERE NOT (kv.key LIKE '%ComputedAt' OR kv.key = ANY(${textArrayParam(snapDropCols)}))
+        )::text AS "nativeRow"
+        FROM ${sql.identifier(tablename)} AS t
+        ORDER BY 1
+      `,
+      );
+      snapshotTablesEffective.set(
+        tablename,
+        snapRows.map((r) => r.nativeRow),
+      );
+    }
+
+    const exemptCols = options.exemptColumnsByTable?.get(tablename);
+    if (exemptCols && exemptCols.length > 0) {
+      const { rows: exRows } = await client.execute<{ nativeRow: string }>(sql`
+        SELECT (to_jsonb(t) - ${textArrayParam(exemptCols)})::text AS "nativeRow"
+        FROM ${sql.identifier(tablename)} AS t
+        ORDER BY 1
+      `);
+      columnExemptTablesEffective.set(
+        tablename,
+        exRows.map((r) => r.nativeRow),
+      );
+    }
   }
 
   const [
@@ -256,7 +313,7 @@ export async function snapshotAllPublicTables(
           emoji,
           "coverImageKey",
           facts,
-          "fieldFacts",
+          regexp_replace("fieldFacts"::text, '"computedAt": "[^"]+"', '"computedAt": "<ts>"', 'g'),
           "placementSummary",
           "sourceHash",
           "embeddingTextHash"
@@ -278,6 +335,8 @@ export async function snapshotAllPublicTables(
     emailEffective: emailRows.map((r) => r.nativeRow),
     emailPurchaseLinksEffective: linkRows.map((r) => r.nativeRow),
     searchDocumentsEffective: searchRows.map((r) => r.nativeRow),
+    snapshotTablesEffective,
+    columnExemptTablesEffective,
   };
 }
 
@@ -340,19 +399,27 @@ function diffSortedArrays(
 function diffEffectiveDecisions(
   before: ReadonlyMap<string, EffectiveDecisionSlot>,
   after: ReadonlyMap<string, EffectiveDecisionSlot>,
+  allowedDistinctPairs?: ReadonlySet<string>,
 ): DecisionStateDiff {
   const changedSlots: DecisionStateDiff["changedSlots"] = [];
   const removedSlots: DecisionStateDiff["removedSlots"] = [];
   const unexpectedAddedSlots: DecisionStateDiff["unexpectedAddedSlots"] = [];
   const expectedDistinctSlots: string[] = [];
 
+  const isAllowedDistinct = (cur: EffectiveDecisionSlot) =>
+    cur.channel === "identity" &&
+    cur.kind === "distinct" &&
+    (allowedDistinctPairs === undefined ||
+      allowedDistinctPairs.has(`${cur.subject}\0${cur.slot}`));
+
   for (const [key, prev] of before) {
     const cur = after.get(key);
     if (!cur) {
       removedSlots.push({ slotKey: key, before: prev.effectiveSignature });
     } else if (cur.effectiveSignature !== prev.effectiveSignature) {
-      // Undone pair's pre-existing `same` identity decision intentionally becomes `distinct`.
-      if (prev.channel === "identity" && cur.kind === "distinct") {
+      // Undone pair's pre-existing `same` identity decision intentionally becomes `distinct`
+      // ONLY for the pairs actually undone.
+      if (isAllowedDistinct(cur)) {
         expectedDistinctSlots.push(`${cur.subject}/${cur.slot}`);
       } else {
         changedSlots.push({
@@ -366,7 +433,7 @@ function diffEffectiveDecisions(
 
   for (const [key, cur] of after) {
     if (before.has(key)) continue;
-    if (cur.channel === "identity" && cur.kind === "distinct") {
+    if (isAllowedDistinct(cur)) {
       expectedDistinctSlots.push(`${cur.subject}/${cur.slot}`);
     } else if (cur.kind === "release") {
       // Releasing a slot that had no prior decision restores the effective "no decision" state.
@@ -387,6 +454,9 @@ function diffEffectiveDecisions(
 export function diffDatabaseSnapshots(
   before: NativeDatabaseSnapshot,
   after: NativeDatabaseSnapshot,
+  options: {
+    expectedUndonePairs?: readonly ExpectedUndonePair[];
+  } = {},
 ): DatabaseDiffReport {
   const allTables = new Set([...before.tables.keys(), ...after.tables.keys()]);
   const unexplained: TableDiff[] = [];
@@ -410,12 +480,16 @@ export function diffDatabaseSnapshots(
     const allowedReason = EXPECTED_POST_UNDO_DIFF_REASONS.get(tableName);
     if (allowedReason) {
       explained.push({ ...diff, reason: allowedReason });
-    } else if (EFFECTIVE_CONTENT_TABLES.has(tableName)) {
-      // Raw row timestamps/IDs/tombstones may advance; effective content is
-      // checked strictly below and any effective difference is reported as unexplained.
+    } else if (
+      EFFECTIVE_CONTENT_TABLES.has(tableName) ||
+      (before.columnExemptTablesEffective.has(tableName) &&
+        after.columnExemptTablesEffective.has(tableName))
+    ) {
+      // Raw row timestamps/IDs/exempt freshness columns may advance; effective
+      // content is checked strictly below and any real diff is unexplained.
       explained.push({
         ...diff,
-        reason: `${tableName} timestamps/ids/tombstones (effective content verified strictly)`,
+        reason: `${tableName} timestamps/exempt-freshness (content verified strictly)`,
       });
     } else {
       unexplained.push(diff);
@@ -453,10 +527,27 @@ export function diffDatabaseSnapshots(
     before.searchDocumentsEffective,
     after.searchDocumentsEffective,
   );
+  for (const tableName of CONTENT_COMPARED_SNAPSHOT_TABLES.keys()) {
+    const bRows = before.snapshotTablesEffective.get(tableName);
+    const aRows = after.snapshotTablesEffective.get(tableName);
+    if (bRows && aRows) {
+      checkEffective(`${tableName}(content)`, bRows, aRows);
+    }
+  }
+  for (const [tableName, bRows] of before.columnExemptTablesEffective) {
+    const aRows = after.columnExemptTablesEffective.get(tableName);
+    if (aRows) {
+      checkEffective(`${tableName}(non-freshness)`, bRows, aRows);
+    }
+  }
 
+  const allowedDistinctPairs = options.expectedUndonePairs
+    ? new Set(options.expectedUndonePairs.map(canonicalPairKey))
+    : undefined;
   const decisionDiff = diffEffectiveDecisions(
     before.decisions,
     after.decisions,
+    allowedDistinctPairs,
   );
   if (
     decisionDiff.changedSlots.length > 0 ||
@@ -553,6 +644,7 @@ export async function runWiredMergeAndUndo<T>(
   target: { survivorCode: string; actor: ActorContext },
   mergeFn: () => Promise<T>,
 ): Promise<RecordedMergeOracleReport<T>> {
+  await refreshOracleReadSnapshots(db);
   const before = await snapshotAllPublicTables(db);
   const countsBefore = await readEntityKindCounts(db);
 
@@ -567,6 +659,7 @@ export async function runWiredMergeAndUndo<T>(
     );
   }
   const receiptId = inspection.receiptId;
+  const header = await readWriteReceiptHeader(db, receiptId);
   const receiptStats = await readReceiptStats(db, receiptId);
 
   const undoOut = await runUndoMerge(
@@ -580,9 +673,18 @@ export async function runWiredMergeAndUndo<T>(
     );
   }
 
+  await refreshOracleReadSnapshots(db);
   const after = await snapshotAllPublicTables(db);
   const countsAfter = await readEntityKindCounts(db);
-  const diff = diffDatabaseSnapshots(before, after);
+  const expectedUndonePairs: ExpectedUndonePair[] =
+    header?.entityKind && header.survivorId
+      ? header.donorIds.map((donorId) => ({
+          entityKind: header.entityKind!,
+          survivorId: header.survivorId!,
+          donorId,
+        }))
+      : [];
+  const diff = diffDatabaseSnapshots(before, after, { expectedUndonePairs });
 
   return {
     mergeResult,

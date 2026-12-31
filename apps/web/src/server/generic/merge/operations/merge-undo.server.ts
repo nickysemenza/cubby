@@ -80,11 +80,11 @@ export async function runLatestUndoableMerge(
 ): Promise<LatestUndoableMergeOut> {
   const { entity, shortcode } = parseSubjectCode(input.id, input.entity);
   const roster = entityRoster[entity];
+  const base = { entity, id: shortcode };
   if (!roster.mergeUndo) {
     return {
       status: "unavailable",
-      entity,
-      id: shortcode,
+      ...base,
       reason: `Merge undo is not available for ${roster.singular} records.`,
     };
   }
@@ -94,44 +94,36 @@ export async function runLatestUndoableMerge(
   if (!inspection || inspection.status === "not_found") {
     return {
       status: "none",
-      entity,
-      id: shortcode,
+      ...base,
       reason: `No recorded merge receipt was found for ${shortcode}.`,
     };
   }
 
+  const meta = {
+    ...base,
+    receiptId: inspection.receiptId,
+    createdAt: inspection.createdAt.toISOString(),
+  };
   if (inspection.status === "already_undone") {
     return {
       status: "already_undone",
-      entity,
-      id: shortcode,
-      receiptId: inspection.receiptId,
-      createdAt: inspection.createdAt.toISOString(),
+      ...meta,
       undoneAt: inspection.undoneAt.toISOString(),
       reason: `Latest merge for ${shortcode} has already been undone.`,
     };
   }
-
   if (inspection.status === "blocked") {
     return {
       status: "blocked",
-      entity,
-      id: shortcode,
-      receiptId: inspection.receiptId,
-      createdAt: inspection.createdAt.toISOString(),
+      ...meta,
       reason: inspection.reason,
       changedRecords: formatChangedRecords(inspection.conflicts),
     };
   }
-
-  const donorShortcodes = await resolveDonorShortcodes(db, inspection.donorIds);
   return {
     status: "undoable",
-    entity,
-    id: shortcode,
-    receiptId: inspection.receiptId,
-    createdAt: inspection.createdAt.toISOString(),
-    donorIds: donorShortcodes,
+    ...meta,
+    donorIds: await resolveDonorShortcodes(db, inspection.donorIds),
   };
 }
 
@@ -142,12 +134,11 @@ export async function runUndoMerge(
 ): Promise<UndoMergeOut> {
   const { entity, shortcode } = parseSubjectCode(input.id, input.entity);
   const roster = entityRoster[entity];
+  const base = { entity, id: shortcode, receiptId: input.receiptId };
   if (!roster.mergeUndo) {
     return {
       status: "unavailable",
-      entity,
-      id: shortcode,
-      receiptId: input.receiptId,
+      ...base,
       reason: `Merge undo is not available for ${roster.singular} records.`,
     };
   }
@@ -157,9 +148,7 @@ export async function runUndoMerge(
   if (!header || !header.sealedAt) {
     return {
       status: "refused",
-      entity,
-      id: shortcode,
-      receiptId: input.receiptId,
+      ...base,
       reason: "Merge receipt was not found.",
       changedRecords: [],
     };
@@ -167,9 +156,7 @@ export async function runUndoMerge(
   if (header.entityKind !== entity || header.survivorId !== survivorId) {
     return {
       status: "refused",
-      entity,
-      id: shortcode,
-      receiptId: input.receiptId,
+      ...base,
       reason: `Merge receipt does not belong to ${shortcode}.`,
       changedRecords: [],
     };
@@ -179,8 +166,7 @@ export async function runUndoMerge(
     const result = await undoMergeWriteReceipt(db, input.receiptId, actor);
     return {
       status: "undone",
-      entity,
-      id: shortcode,
+      ...base,
       receiptId: result.receiptId,
       alreadyUndone: result.alreadyUndone,
       restoredRows: result.restoredRows,
@@ -193,9 +179,7 @@ export async function runUndoMerge(
     if (error instanceof WriteReceiptUndoConflictError) {
       return {
         status: "refused",
-        entity,
-        id: shortcode,
-        receiptId: input.receiptId,
+        ...base,
         reason: error.message,
         changedRecords: formatChangedRecords(error.conflicts),
       };

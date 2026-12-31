@@ -42,8 +42,10 @@ import {
   WRITE_RECORDER_VERSION,
   type WriteReceiptDependentScope,
   type WriteReceiptReferenceDigest,
+  writeReceiptReferenceDigestSchema,
   type WriteReceiptReferenceDigestTarget,
   type WriteReceiptSealedDecisionSlot,
+  writeReceiptSealedDecisionSlotsSchema,
 } from "~/server/db/write-recorder-schema";
 import {
   allTriggeredWriteTables,
@@ -173,28 +175,24 @@ function formatUndoRefusalMessage(
   const parts = conflicts.slice(0, 6).map((c) => {
     const target = sanitizePublicText(c.label ?? c.tableName);
     const detail = c.detail ? sanitizePublicText(c.detail) : undefined;
-    switch (c.reason) {
-      case "later_live_receipt":
-        return `blocked by a later merge${c.label ? ` on ${target}` : ""}${detail ? ` (${detail})` : ""}`;
-      case "unsupported_version":
-        return detail ?? "unsupported recorder version";
-      case "receipt_tampered":
-        return detail ?? "write receipt entry count mismatch";
-      case "unknown_table":
-        return detail ?? `unknown recorded table ${target}`;
-      case "constraint_violation":
-        return `${target}: ${detail ?? "constraint conflict"}`;
-      case "reference_added":
-        return `new referencing record ${target} added after merge`;
-      case "reference_removed":
-        return `referencing record ${target} removed after merge`;
-      case "reference_changed":
-        return `referencing record ${target} edited after merge`;
-      case "decision_superseded":
-        return `${target} was superseded`;
-      default:
-        return `${target}: ${c.reason}${c.changedColumns?.length ? ` [${c.changedColumns.join(", ")}]` : ""}`;
-    }
+    if (c.reason === "later_live_receipt")
+      return `blocked by a later merge${c.label ? ` on ${target}` : ""}${detail ? ` (${detail})` : ""}`;
+    if (c.reason === "unsupported_version")
+      return detail ?? "unsupported recorder version";
+    if (c.reason === "receipt_tampered")
+      return detail ?? "write receipt entry count mismatch";
+    if (c.reason === "unknown_table")
+      return detail ?? `unknown recorded table ${target}`;
+    if (c.reason === "constraint_violation")
+      return `${target}: ${detail ?? "constraint conflict"}`;
+    if (c.reason === "reference_added")
+      return `new referencing record ${target} added after merge`;
+    if (c.reason === "reference_removed")
+      return `referencing record ${target} removed after merge`;
+    if (c.reason === "reference_changed")
+      return `referencing record ${target} edited after merge`;
+    if (c.reason === "decision_superseded") return `${target} was superseded`;
+    return `${target}: ${c.reason}${c.changedColumns?.length ? ` [${c.changedColumns.join(", ")}]` : ""}`;
   });
   const more = conflicts.length > 6 ? ` (+${conflicts.length - 6} more)` : "";
   return `Cannot undo merge: ${parts.join("; ")}${more}`;
@@ -231,36 +229,23 @@ export type UndoWriteReceiptResult = {
   tablesTouched: string[];
 };
 
+type ReceiptSummary = {
+  receiptId: string;
+  entityKind: string | null;
+  survivorId: string | null;
+  donorIds: string[];
+  createdAt: Date;
+};
+
 export type InspectWriteReceiptUndoResult =
   | { status: "not_found"; receiptId: string; reason: string }
-  | {
-      status: "already_undone";
-      receiptId: string;
-      entityKind: string | null;
-      survivorId: string | null;
-      donorIds: string[];
-      createdAt: Date;
-      undoneAt: Date;
-    }
-  | {
+  | ({ status: "already_undone"; undoneAt: Date } & ReceiptSummary)
+  | ({
       status: "blocked";
-      receiptId: string;
-      entityKind: string | null;
-      survivorId: string | null;
-      donorIds: string[];
-      createdAt: Date;
       reason: string;
       conflicts: readonly UndoConflictMismatch[];
-    }
-  | {
-      status: "undoable";
-      receiptId: string;
-      entityKind: string | null;
-      survivorId: string | null;
-      donorIds: string[];
-      createdAt: Date;
-      tablesTouched: string[];
-    };
+    } & ReceiptSummary)
+  | ({ status: "undoable"; tablesTouched: string[] } & ReceiptSummary);
 
 // --- Trigger manifest verification (uncached; runs inside recording tx at section close) ---
 
@@ -308,19 +293,22 @@ async function ensureWriteRecorderTriggersInstalled(
     const actual = byTable.get(spec.table);
     const expectedTgtype = spec.mode === "append-only" ? 21 : 29;
     const expectedCall = `cubby_write_record('${pgArrayArg(spec.pkColumns)}', '${pgArrayArg(spec.jsonColumns)}')`;
-    if (!actual) problems.push(`missing trigger on "${spec.table}"`);
-    else if (actual.triggerName !== `${spec.table}_write_record`)
-      problems.push(`unexpected trigger name on "${spec.table}"`);
-    else if (actual.enabled !== "O" && actual.enabled !== "A")
-      problems.push(`disabled trigger on "${spec.table}"`);
-    else if (actual.tgtype !== expectedTgtype)
-      problems.push(`wrong trigger events on "${spec.table}"`);
-    else if (actual.fnName !== "cubby_write_record")
-      problems.push(`wrong trigger function on "${spec.table}"`);
-    else if (!EXPECTED_TRIGGER_WHEN_RE.test(actual.triggerDef))
-      problems.push(`missing or altered WHEN condition on "${spec.table}"`);
-    else if (!actual.triggerDef.includes(expectedCall))
-      problems.push(`mismatched trigger args on "${spec.table}"`);
+    const issue = !actual
+      ? "missing trigger"
+      : actual.triggerName !== `${spec.table}_write_record`
+        ? "unexpected trigger name"
+        : actual.enabled !== "O" && actual.enabled !== "A"
+          ? "disabled trigger"
+          : actual.tgtype !== expectedTgtype
+            ? "wrong trigger events"
+            : actual.fnName !== "cubby_write_record"
+              ? "wrong trigger function"
+              : !EXPECTED_TRIGGER_WHEN_RE.test(actual.triggerDef)
+                ? "missing or altered WHEN condition"
+                : !actual.triggerDef.includes(expectedCall)
+                  ? "mismatched trigger args"
+                  : null;
+    if (issue) problems.push(`${issue} on "${spec.table}"`);
   }
   if (problems.length > 0) {
     throw new Error(
@@ -387,12 +375,15 @@ export async function withWriteReceipt<T>(
     typeof optionsOrRun === "function" ? {} : optionsOrRun;
   const run = typeof optionsOrRun === "function" ? optionsOrRun : maybeRun!;
   const boundTx = asBoundTransaction(tx);
-  if (!hasBeforeCommitBoundary(tx) && !hasBeforeCommitBoundary(boundTx)) {
+  const rootTx = rootTransaction(boundTx);
+  if (
+    (!hasBeforeCommitBoundary(tx) && !hasBeforeCommitBoundary(boundTx)) ||
+    !hasBeforeCommitBoundary(rootTx)
+  ) {
     throw new Error(
       "withWriteReceipt requires a transaction opened with withTransaction or a managed commit boundary.",
     );
   }
-  const rootTx = rootTransaction(boundTx);
   const stack = activeFramesByRootTx.get(rootTx) ?? [];
   const topFrame = stack.at(-1);
   const alsState = activeReceiptAls.getStore();
@@ -494,34 +485,48 @@ export async function withWriteReceipt<T>(
         ? tableNameForEntityKind(options.entityKind)
         : null;
       const requiredTables = donorTable ? ["Entity", donorTable] : ["Entity"];
-      const res = await boundTx.execute<{
-        tableName: string;
-        donorId: string;
-      }>(sql`
-        SELECT DISTINCT "tableName", (pk ->> 'id') AS "donorId"
+      const res = await boundTx.execute<{ tableName: string; cnt: number }>(sql`
+        SELECT "tableName", count(DISTINCT pk ->> 'id')::int AS cnt
         FROM "WriteReceiptEntry"
         WHERE "receiptId" = ${receiptId}::uuid
           AND "tableName" = ANY(${textArrayParam(requiredTables)})
           AND (pk ->> 'id') = ANY(${textArrayParam(uniqueDonors)})
+        GROUP BY "tableName"
       `);
-      const recordedByTable = new Map<string, Set<string>>();
-      for (const r of res.rows) {
-        const set = recordedByTable.get(r.tableName) ?? new Set<string>();
-        set.add(r.donorId);
-        recordedByTable.set(r.tableName, set);
-      }
+      const byTable = new Map(res.rows.map((r) => [r.tableName, r.cnt]));
       for (const reqTable of requiredTables) {
-        const present = recordedByTable.get(reqTable);
-        const missing = uniqueDonors.filter((id) => !present?.has(id));
-        if (missing.length > 0) {
+        const missing = uniqueDonors.length - (byTable.get(reqTable) ?? 0);
+        if (missing > 0) {
           throw new Error(
-            `Refusing to seal merge receipt: missing recorded "${reqTable}" write for ${missing.length} declared donor(s).`,
+            `Refusing to seal merge receipt: missing recorded "${reqTable}" write for ${missing} declared donor(s).`,
           );
         }
       }
     }
+    // Capture sealed decision winners and entry count at section close (before
+    // later writes in the enclosing transaction can supersede them).
+    const undonePairs = pairsForReceipt(
+      options.entityKind,
+      options.survivorId,
+      options.donorIds,
+    );
+    const [capturedDecisions, countRes] = await Promise.all([
+      computeSealedDecisionSlots(boundTx, receiptId, undonePairs),
+      boundTx.execute<{ cnt: number }>(sql`
+        SELECT count(*)::int AS cnt FROM "WriteReceiptEntry"
+        WHERE "receiptId" = ${receiptId}::uuid
+      `),
+    ]);
+    const capturedEntryCount = Number(countRes.rows[0]?.cnt ?? 0);
+
     const sealEffect = (sealTx: DrizzleTransaction) =>
-      sealWriteReceipt(sealTx, receiptId, options);
+      sealWriteReceipt(
+        sealTx,
+        receiptId,
+        options,
+        capturedDecisions,
+        capturedEntryCount,
+      );
     const enrolled =
       tryEnrollBeforeCommitEffect(tx, "publication", sealEffect) ||
       tryEnrollBeforeCommitEffect(boundTx, "publication", sealEffect);
@@ -534,10 +539,22 @@ export async function withWriteReceipt<T>(
   return { receiptId, value: value! };
 }
 
+function pairsForReceipt(
+  entityKind: string | null | undefined,
+  survivorId: string | null | undefined,
+  donorIds: readonly string[] | null | undefined,
+): UndoneMergePair[] {
+  return entityKind && survivorId && donorIds?.length
+    ? donorIds.map((donorId) => ({ entityKind, survivorId, donorId }))
+    : [];
+}
+
 async function sealWriteReceipt(
   tx: DrizzleTransaction,
   receiptId: string,
   options: WithWriteReceiptOptions,
+  sealedDecisions: readonly WriteReceiptSealedDecisionSlot[],
+  entryCount: number,
 ): Promise<void> {
   const targets = new Map<string, WriteReceiptReferenceDigestTarget>();
   const add = (kind: string | null | undefined, id: string) => {
@@ -583,26 +600,12 @@ async function sealWriteReceipt(
     }
   }
 
-  const undonePairs: UndoneMergePair[] =
-    options.entityKind && options.survivorId && options.donorIds?.length
-      ? options.donorIds.map((donorId) => ({
-          entityKind: options.entityKind!,
-          survivorId: options.survivorId!,
-          donorId,
-        }))
-      : [];
-
-  const [digest, sealedDecisions, countRes] = await Promise.all([
-    computeReferenceDigest(tx, [...targets.values()], dependentScopes, {
-      forUpdate: false,
-    }),
-    computeSealedDecisionSlots(tx, receiptId, undonePairs),
-    tx.execute<{ cnt: number }>(sql`
-      SELECT count(*)::int AS cnt FROM "WriteReceiptEntry"
-      WHERE "receiptId" = ${receiptId}::uuid
-    `),
-  ]);
-  const entryCount = Number(countRes.rows[0]?.cnt ?? 0);
+  const digest = await computeReferenceDigest(
+    tx,
+    [...targets.values()],
+    dependentScopes,
+    { forUpdate: false },
+  );
 
   await tx.execute(sql`
     UPDATE "WriteReceipt"
@@ -621,12 +624,11 @@ function pkJoinCondition(spec: RecordedWriteTable, t: string, c: string): SQL {
     spec.pkColumns.map((col) => {
       const lhs = sql`${sql.raw(t)}.${sql.identifier(col)}`;
       const rhs = sql`(${sql.raw(c)}.pk ->> ${col})`;
-      const sqlType = spec.columnsByName.get(col)?.sqlType ?? "text";
-      if (sqlType === "uuid") return sql`${lhs} = ${rhs}::uuid`;
-      if (sqlType === "integer" || sqlType === "int4")
+      const st = spec.columnsByName.get(col)?.sqlType ?? "text";
+      if (st === "uuid") return sql`${lhs} = ${rhs}::uuid`;
+      if (st === "integer" || st === "int4")
         return sql`${lhs} = ${rhs}::integer`;
-      if (sqlType === "bigint" || sqlType === "int8")
-        return sql`${lhs} = ${rhs}::bigint`;
+      if (st === "bigint" || st === "int8") return sql`${lhs} = ${rhs}::bigint`;
       return sql`${lhs}::text = ${rhs}`;
     }),
     sql` AND `,
@@ -723,16 +725,27 @@ type ReceiptRow = {
 
 const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
 
+async function loadReceiptRow(
+  client: ExecutableTx,
+  receiptId: string,
+  options: { full?: boolean; forUpdate?: boolean } = {},
+): Promise<ReceiptRow | null> {
+  const extra = options.full
+    ? sql`, "entryCount", "referenceDigest", "sealedDecisions"`
+    : sql``;
+  const res = await client.execute<ReceiptRow>(sql`
+    SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
+      "entityKind", "survivorId"::text AS "survivorId", "donorIds"${extra}
+    FROM "WriteReceipt" WHERE id = ${receiptId}::uuid ${options.forUpdate ? sql`FOR UPDATE` : sql``}
+  `);
+  return res.rows[0] ?? null;
+}
+
 export async function readWriteReceiptHeader(
   db: WriteRecorderTx,
   receiptId: string,
 ): Promise<WriteReceiptHeader | null> {
-  const res = await executable(db).execute<ReceiptRow>(sql`
-    SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
-      "entityKind", "survivorId"::text AS "survivorId", "donorIds"
-    FROM "WriteReceipt" WHERE id = ${receiptId}::uuid
-  `);
-  const row = res.rows[0];
+  const row = await loadReceiptRow(executable(db), receiptId);
   return row
     ? {
         id: row.id,
@@ -748,20 +761,6 @@ export async function readWriteReceiptHeader(
     : null;
 }
 
-async function loadReceiptFull(
-  client: ExecutableTx,
-  receiptId: string,
-  forUpdate: boolean,
-): Promise<ReceiptRow | null> {
-  const res = await client.execute<ReceiptRow>(sql`
-    SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
-      "entityKind", "survivorId"::text AS "survivorId", "donorIds",
-      "entryCount", "referenceDigest", "sealedDecisions"
-    FROM "WriteReceipt" WHERE id = ${receiptId}::uuid ${forUpdate ? sql`FOR UPDATE` : sql``}
-  `);
-  return res.rows[0] ?? null;
-}
-
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -773,31 +772,30 @@ function formatDecisionSlotLabel(
   slot: { subject: string; channel: string; slot: string },
   byId: ReadonlyMap<string, { kind: string; shortcode: string | null }>,
 ): string {
-  const resolveRef = (raw: string): string | null => {
-    const ids = extractUuids(raw);
-    const resolved = ids
+  const resolveRef = (raw: string) =>
+    extractUuids(raw)
       .map((id) => byId.get(id)?.shortcode)
-      .filter((code): code is string => !!code);
-    return resolved.length > 0 ? resolved.join(", ") : null;
-  };
+      .filter((code): code is string => !!code)
+      .join(", ") || null;
   if (slot.channel === "identity") {
     const left = resolveRef(slot.subject);
     const right = resolveRef(slot.slot);
-    if (left && right) return `Decision on ${left} and ${right} (identity)`;
-    return "Decision (identity pair)";
+    return left && right
+      ? `Decision on ${left} and ${right} (identity)`
+      : "Decision (identity pair)";
   }
   const slotName = UUID_INLINE_RE.test(slot.slot)
     ? (resolveRef(slot.slot) ?? "slot")
     : sanitizePublicText(slot.slot);
+  const target = resolveRef(slot.subject);
   if (slot.subject.startsWith("purchaseEvent:")) {
-    const target = resolveRef(slot.subject);
     return target
       ? `Decision on order scope for ${target} (${slotName})`
       : `Decision on order scope (${slotName})`;
   }
-  const target = resolveRef(slot.subject);
-  if (target) return `Decision on ${target} (${slotName})`;
-  return `Decision (${slot.channel} ${slotName})`;
+  return target
+    ? `Decision on ${target} (${slotName})`
+    : `Decision (${slot.channel} ${slotName})`;
 }
 
 async function enrichConflictLabels(
@@ -805,16 +803,15 @@ async function enrichConflictLabels(
   conflicts: UndoConflictMismatch[],
 ): Promise<void> {
   const idSet = new Set<string>();
-  const addUuid = (v: string | null | undefined) => {
-    if (v && UUID_RE.test(v)) idSet.add(v);
-  };
   for (const c of conflicts) {
-    addUuid(c.entityId);
+    if (c.entityId && UUID_RE.test(c.entityId)) idSet.add(c.entityId);
     if (c.decisionSlot) {
-      for (const u of extractUuids(c.decisionSlot.subject)) idSet.add(u);
-      for (const u of extractUuids(c.decisionSlot.slot)) idSet.add(u);
-    }
-    if (!c.label && c.pkKey) {
+      for (const u of extractUuids(
+        `${c.decisionSlot.subject} ${c.decisionSlot.slot}`,
+      )) {
+        idSet.add(u);
+      }
+    } else if (!c.label && c.pkKey) {
       for (const u of extractUuids(c.pkKey)) idSet.add(u);
     }
   }
@@ -841,20 +838,21 @@ async function enrichConflictLabels(
     }
     if (!c.label) {
       const entity = c.entityId ? byId.get(c.entityId) : undefined;
-      if (entity?.shortcode) {
-        c.label =
-          c.tableName === "WriteReceipt"
-            ? entity.shortcode
-            : `${c.tableName} ${entity.shortcode}`;
-      } else if (c.pkKey) {
-        const pkShortcode = extractUuids(c.pkKey)
-          .map((id) => byId.get(id)?.shortcode)
-          .find((code): code is string => !!code);
-        if (pkShortcode) c.label = `${c.tableName} on ${pkShortcode}`;
-      }
-      if (!c.label && entity) {
-        c.label = `${c.tableName} (${entity.kind})`;
-      }
+      const pkShortcode =
+        !entity?.shortcode && c.pkKey
+          ? extractUuids(c.pkKey)
+              .map((id) => byId.get(id)?.shortcode)
+              .find((code): code is string => !!code)
+          : undefined;
+      c.label = entity?.shortcode
+        ? c.tableName === "WriteReceipt"
+          ? entity.shortcode
+          : `${c.tableName} ${entity.shortcode}`
+        : pkShortcode
+          ? `${c.tableName} on ${pkShortcode}`
+          : entity
+            ? `${c.tableName} (${entity.kind})`
+            : undefined;
     }
     if (c.label) c.label = sanitizePublicText(c.label);
     if (c.detail) c.detail = sanitizePublicText(c.detail);
@@ -876,19 +874,52 @@ type TableCollapsePlan = {
   touchedIds: string[];
 };
 
-async function checkReceiptHeaderAndCount(
+const receiptConflict = (
+  reason: UndoConflictMismatch["reason"],
+  detail: string,
+): UndoConflictMismatch => ({
+  tableName: "WriteReceipt",
+  pkKey: "",
+  reason,
+  detail,
+});
+
+async function prepareReceiptUndoPlan(
   client: ExecutableTx,
   receipt: ReceiptRow,
-): Promise<UndoConflictMismatch[]> {
+): Promise<
+  | { ok: false; conflicts: UndoConflictMismatch[] }
+  | {
+      ok: true;
+      recordedPlans: TableCollapsePlan[];
+      referenceDigest: WriteReceiptReferenceDigest;
+      sealedDecisions: WriteReceiptSealedDecisionSlot[];
+    }
+> {
+  const fail = (
+    reason: UndoConflictMismatch["reason"],
+    detail: string,
+  ): { ok: false; conflicts: UndoConflictMismatch[] } => ({
+    ok: false,
+    conflicts: [receiptConflict(reason, detail)],
+  });
   if (Number(receipt.recorderVersion) !== WRITE_RECORDER_VERSION) {
-    return [
-      {
-        tableName: "WriteReceipt",
-        pkKey: "",
-        reason: "unsupported_version",
-        detail: `unsupported recorder version ${receipt.recorderVersion} (expected ${WRITE_RECORDER_VERSION})`,
-      },
-    ];
+    return fail(
+      "unsupported_version",
+      `unsupported recorder version ${receipt.recorderVersion} (expected ${WRITE_RECORDER_VERSION})`,
+    );
+  }
+  const parsedDigest = writeReceiptReferenceDigestSchema.safeParse(
+    receipt.referenceDigest,
+  );
+  if (!parsedDigest.success) {
+    return fail("receipt_tampered", "missing or malformed reference digest");
+  }
+  const parsedDecisions = writeReceiptSealedDecisionSlotsSchema.safeParse(
+    receipt.sealedDecisions,
+  );
+  if (!parsedDecisions.success) {
+    return fail("receipt_tampered", "missing or malformed sealed decisions");
   }
   const countRes = await client.execute<{ cnt: number }>(sql`
     SELECT count(*)::int AS cnt FROM "WriteReceiptEntry"
@@ -899,16 +930,30 @@ async function checkReceiptHeaderAndCount(
     receipt.entryCount === null ||
     Number(receipt.entryCount) !== actualCount
   ) {
-    return [
-      {
-        tableName: "WriteReceipt",
-        pkKey: "",
-        reason: "receipt_tampered",
-        detail: `entry count mismatch (sealed ${receipt.entryCount ?? "none"}, found ${actualCount})`,
-      },
-    ];
+    return fail(
+      "receipt_tampered",
+      `entry count mismatch (sealed ${receipt.entryCount ?? "none"}, found ${actualCount})`,
+    );
   }
-  return [];
+  const { plans: recordedPlans, unknownTables } =
+    await loadRecordedCollapsePlans(client, receipt.id);
+  if (unknownTables.length > 0) {
+    return {
+      ok: false,
+      conflicts: unknownTables.map((tableName) => ({
+        tableName,
+        pkKey: "",
+        reason: "unknown_table",
+        detail: `unknown or unrecorded table "${tableName}"`,
+      })),
+    };
+  }
+  return {
+    ok: true,
+    recordedPlans,
+    referenceDigest: parsedDigest.data,
+    sealedDecisions: parsedDecisions.data,
+  };
 }
 
 async function loadRecordedCollapsePlans(
@@ -996,6 +1041,8 @@ async function checkReceiptUndoState(
   client: ExecutableTx,
   receipt: ReceiptRow,
   recordedPlans: readonly TableCollapsePlan[],
+  referenceDigest: WriteReceiptReferenceDigest,
+  sealedDecisions: readonly WriteReceiptSealedDecisionSlot[],
   undonePairs: readonly UndoneMergePair[],
   options: { forUpdate: boolean },
 ) {
@@ -1084,29 +1131,24 @@ async function checkReceiptUndoState(
       ORDER BY c.first_seq ASC
     `);
     for (const row of checkRes.rows) {
-      if (row.netOp === "delete") {
-        conflicts.push({
-          tableName: plan.tableName,
-          pkKey: row.pkKey,
-          entityId: row.entityId,
-          reason: "row_reappeared",
-        });
-      } else if (!row.rowExists) {
-        conflicts.push({
-          tableName: plan.tableName,
-          pkKey: row.pkKey,
-          entityId: row.entityId,
-          reason: "row_missing",
-        });
-      } else if (row.mismatchedCols?.length) {
-        conflicts.push({
-          tableName: plan.tableName,
-          pkKey: row.pkKey,
-          entityId: row.entityId,
-          reason: "column_changed",
-          changedColumns: row.mismatchedCols,
-        });
-      }
+      const reason =
+        row.netOp === "delete"
+          ? "row_reappeared"
+          : !row.rowExists
+            ? "row_missing"
+            : row.mismatchedCols?.length
+              ? "column_changed"
+              : null;
+      if (!reason) continue;
+      conflicts.push({
+        tableName: plan.tableName,
+        pkKey: row.pkKey,
+        entityId: row.entityId,
+        reason,
+        ...(reason === "column_changed"
+          ? { changedColumns: row.mismatchedCols! }
+          : {}),
+      });
     }
   }
 
@@ -1114,7 +1156,7 @@ async function checkReceiptUndoState(
   const decisionPlan = await loadDecisionUndoPlan(
     client,
     receipt.id,
-    receipt.sealedDecisions,
+    sealedDecisions,
     undonePairs,
   );
   conflicts.push(
@@ -1128,38 +1170,44 @@ async function checkReceiptUndoState(
   );
 
   // 4. Lock & check seal-time reference + column-dependent digest.
-  if (receipt.referenceDigest) {
-    const liveDigest = await computeReferenceDigest(
-      client,
-      receipt.referenceDigest.targets,
-      receipt.referenceDigest.dependentScopes ?? [],
-      { forUpdate: options.forUpdate },
-    );
-    const seen = new Set(conflicts.map((c) => `${c.tableName}\0${c.pkKey}`));
-    for (const diff of diffReferenceDigests(
-      receipt.referenceDigest,
-      liveDigest,
-    )) {
-      if (seen.has(`${diff.tableName}\0${diff.pkKey}`)) continue;
-      conflicts.push({
-        tableName: diff.tableName,
-        pkKey: diff.pkKey,
-        entityId: diff.entityId,
-        reason: diff.reason,
-      });
-    }
+  const liveDigest = await computeReferenceDigest(
+    client,
+    referenceDigest.targets,
+    referenceDigest.dependentScopes,
+    { forUpdate: options.forUpdate },
+  );
+  const seen = new Set(conflicts.map((c) => `${c.tableName}\0${c.pkKey}`));
+  for (const diff of diffReferenceDigests(referenceDigest, liveDigest)) {
+    if (seen.has(`${diff.tableName}\0${diff.pkKey}`)) continue;
+    conflicts.push({
+      tableName: diff.tableName,
+      pkKey: diff.pkKey,
+      entityId: diff.entityId,
+      reason: diff.reason,
+    });
   }
 
   if (conflicts.length > 0) await enrichConflictLabels(client, conflicts);
   return { conflicts, decisionPlan };
 }
 
+const collectTouchedTables = (
+  plans: readonly TableCollapsePlan[],
+  touchedDecision: boolean,
+) =>
+  [
+    ...new Set([
+      ...plans.map((p) => p.tableName),
+      ...(touchedDecision ? ["Decision"] : []),
+    ]),
+  ].sort();
+
 export async function inspectWriteReceiptUndo(
   db: WriteRecorderTx,
   receiptId: string,
 ): Promise<InspectWriteReceiptUndoResult> {
   const client = executable(db);
-  const receipt = await loadReceiptFull(client, receiptId, false);
+  const receipt = await loadReceiptRow(client, receiptId, { full: true });
   if (!receipt || !receipt.sealedAt) {
     return {
       status: "not_found",
@@ -1167,103 +1215,48 @@ export async function inspectWriteReceiptUndo(
       reason: "Merge receipt was not found.",
     };
   }
-  const donorIds = receipt.donorIds ?? [];
-  const createdAt = toDate(receipt.createdAt);
+  const base = {
+    receiptId: receipt.id,
+    entityKind: receipt.entityKind,
+    survivorId: receipt.survivorId,
+    donorIds: receipt.donorIds ?? [],
+    createdAt: toDate(receipt.createdAt),
+  };
   if (receipt.undoneAt) {
     return {
       status: "already_undone",
-      receiptId: receipt.id,
-      entityKind: receipt.entityKind,
-      survivorId: receipt.survivorId,
-      donorIds,
-      createdAt,
+      ...base,
       undoneAt: toDate(receipt.undoneAt),
     };
   }
+  const blocked = (conflicts: readonly UndoConflictMismatch[]) => ({
+    status: "blocked" as const,
+    ...base,
+    reason: formatUndoRefusalMessage(conflicts),
+    conflicts,
+  });
 
-  // Check recorderVersion and sealed entryCount BEFORE planning collapse queries.
-  const preCheckConflicts = await checkReceiptHeaderAndCount(client, receipt);
-  if (preCheckConflicts.length > 0) {
-    return {
-      status: "blocked",
-      receiptId: receipt.id,
-      entityKind: receipt.entityKind,
-      survivorId: receipt.survivorId,
-      donorIds,
-      createdAt,
-      reason: formatUndoRefusalMessage(preCheckConflicts),
-      conflicts: preCheckConflicts,
-    };
-  }
-
-  const { plans: recordedPlans, unknownTables } =
-    await loadRecordedCollapsePlans(client, receipt.id);
-  if (unknownTables.length > 0) {
-    const unknownConflicts: UndoConflictMismatch[] = unknownTables.map(
-      (tableName) => ({
-        tableName,
-        pkKey: "",
-        reason: "unknown_table",
-        detail: `unknown or unrecorded table "${tableName}"`,
-      }),
-    );
-    return {
-      status: "blocked",
-      receiptId: receipt.id,
-      entityKind: receipt.entityKind,
-      survivorId: receipt.survivorId,
-      donorIds,
-      createdAt,
-      reason: formatUndoRefusalMessage(unknownConflicts),
-      conflicts: unknownConflicts,
-    };
-  }
-
-  const undonePairs: UndoneMergePair[] =
-    receipt.entityKind && receipt.survivorId
-      ? donorIds.map((donorId) => ({
-          entityKind: receipt.entityKind!,
-          survivorId: receipt.survivorId!,
-          donorId,
-        }))
-      : [];
+  const prepared = await prepareReceiptUndoPlan(client, receipt);
+  if (!prepared.ok) return blocked(prepared.conflicts);
+  const { recordedPlans, referenceDigest, sealedDecisions } = prepared;
   const { conflicts, decisionPlan } = await checkReceiptUndoState(
     client,
     receipt,
     recordedPlans,
-    undonePairs,
+    referenceDigest,
+    sealedDecisions,
+    pairsForReceipt(receipt.entityKind, receipt.survivorId, base.donorIds),
     { forUpdate: false },
   );
-  if (conflicts.length > 0) {
-    return {
-      status: "blocked",
-      receiptId: receipt.id,
-      entityKind: receipt.entityKind,
-      survivorId: receipt.survivorId,
-      donorIds,
-      createdAt,
-      reason: formatUndoRefusalMessage(conflicts),
-      conflicts,
-    };
-  }
-  const tablesTouched = [
-    ...new Set([
-      ...recordedPlans.map((p) => p.tableName),
-      ...(decisionPlan &&
-      (decisionPlan.physicalUpdateIds.length > 0 ||
-        decisionPlan.allInsertedIds.length > 0)
-        ? ["Decision"]
-        : []),
-    ]),
-  ].sort();
+  if (conflicts.length > 0) return blocked(conflicts);
   return {
     status: "undoable",
-    receiptId: receipt.id,
-    entityKind: receipt.entityKind,
-    survivorId: receipt.survivorId,
-    donorIds,
-    createdAt,
-    tablesTouched,
+    ...base,
+    tablesTouched: collectTouchedTables(
+      recordedPlans,
+      decisionPlan.physicalUpdateIds.length > 0 ||
+        decisionPlan.allInsertedIds.length > 0,
+    ),
   };
 }
 
@@ -1306,6 +1299,21 @@ const affectedRows = (res: unknown): number =>
     ? Number((res as { rowCount: number | null }).rowCount ?? 0)
     : 0;
 
+function assertAffectedRows(
+  res: unknown,
+  expected: number,
+  verb: string,
+  tableName: string,
+): number {
+  const count = affectedRows(res);
+  if (count !== expected) {
+    throw new Error(
+      `Expected to ${verb} ${expected} row(s) in "${tableName}", affected ${count}.`,
+    );
+  }
+  return count;
+}
+
 async function applyUpdateGroup(
   tx: DrizzleTransaction,
   receiptId: string,
@@ -1345,13 +1353,7 @@ async function applyUpdateGroup(
     WHERE c.net_op = ${opUpdate} AND c.changed_cols = ${textArrayParam(group.columns)}
       AND ${phaseSql} AND ${pkJoinCondition(spec, "t", "c")}
   `);
-  const updated = affectedRows(res);
-  if (updated !== group.rowCount) {
-    throw new Error(
-      `Expected to restore ${group.rowCount} row(s) in "${plan.tableName}", updated ${updated}.`,
-    );
-  }
-  return updated;
+  return assertAffectedRows(res, group.rowCount, "restore", plan.tableName);
 }
 
 async function restoreRecordedTables(
@@ -1400,13 +1402,12 @@ async function restoreRecordedTables(
         USING cubby_write_receipt_collapse(${receiptId}::uuid, ${plan.tableName}) AS c
         WHERE c.net_op = 'insert' AND ${pkJoinCondition(plan.spec, "t", "c")}
       `);
-      const deleted = affectedRows(res);
-      if (deleted !== plan.insertCount) {
-        throw new Error(
-          `Expected to delete ${plan.insertCount} inserted row(s) in "${plan.tableName}", deleted ${deleted}.`,
-        );
-      }
-      deletedRows += deleted;
+      deletedRows += assertAffectedRows(
+        res,
+        plan.insertCount,
+        "delete",
+        plan.tableName,
+      );
     }
 
     // Phase 2: vacate soft-delete updates (children -> parents).
@@ -1438,13 +1439,12 @@ async function restoreRecordedTables(
         CROSS JOIN LATERAL jsonb_populate_record(NULL::${sql.identifier(plan.tableName)}, c.first_before) AS pop
         WHERE c.net_op = ${opDelete} ORDER BY c.first_seq ASC
       `);
-      const inserted = affectedRows(res);
-      if (inserted !== plan.deleteCount) {
-        throw new Error(
-          `Expected to re-insert ${plan.deleteCount} deleted row(s) in "${plan.tableName}", inserted ${inserted}.`,
-        );
-      }
-      reinsertedRows += inserted;
+      reinsertedRows += assertAffectedRows(
+        res,
+        plan.deleteCount,
+        "re-insert",
+        plan.tableName,
+      );
     }
 
     // Phase 3c: remaining live updates (tables whose FK parents were re-inserted in 3b).
@@ -1558,7 +1558,10 @@ async function undoWriteReceiptLocked(
   actor?: ActorContext,
   hooks?: UndoWriteReceiptHooks,
 ): Promise<UndoWriteReceiptResult> {
-  const receipt = await loadReceiptFull(tx, receiptId, true);
+  const receipt = await loadReceiptRow(tx, receiptId, {
+    full: true,
+    forUpdate: true,
+  });
   if (!receipt || !receipt.sealedAt) {
     throw new Error(`WriteReceipt ${receiptId} not found or not sealed`);
   }
@@ -1575,25 +1578,24 @@ async function undoWriteReceiptLocked(
     };
   }
 
-  // Check recorderVersion and sealed entryCount BEFORE planning or locking.
-  const preCheckConflicts = await checkReceiptHeaderAndCount(tx, receipt);
-  if (preCheckConflicts.length > 0) {
-    throw new WriteReceiptUndoConflictError(receipt.id, preCheckConflicts);
+  // Require origin replication role so DecisionCurrentState / derived triggers run.
+  const roleRes = await tx.execute<{ role: string }>(
+    sql`SELECT current_setting('session_replication_role') AS role`,
+  );
+  if (roleRes.rows[0]?.role !== "origin") {
+    throw new WriteReceiptUndoConflictError(receipt.id, [
+      receiptConflict(
+        "constraint_violation",
+        "session_replication_role must be origin during undo",
+      ),
+    ]);
   }
 
-  const { plans: recordedPlans, unknownTables } =
-    await loadRecordedCollapsePlans(tx, receipt.id);
-  if (unknownTables.length > 0) {
-    throw new WriteReceiptUndoConflictError(
-      receipt.id,
-      unknownTables.map((tableName) => ({
-        tableName,
-        pkKey: "",
-        reason: "unknown_table",
-        detail: `unknown or unrecorded table "${tableName}"`,
-      })),
-    );
+  const prepared = await prepareReceiptUndoPlan(tx, receipt);
+  if (!prepared.ok) {
+    throw new WriteReceiptUndoConflictError(receipt.id, prepared.conflicts);
   }
+  const { recordedPlans, referenceDigest, sealedDecisions } = prepared;
 
   const touchedIdsByTable = new Map<string, readonly string[]>(
     recordedPlans.map((p) => [p.tableName, p.touchedIds]),
@@ -1601,19 +1603,18 @@ async function undoWriteReceiptLocked(
   if (hooks?.acquireLocks) await hooks.acquireLocks(tx, touchedIdsByTable);
 
   const donorIds = receipt.donorIds ?? [];
-  const undonePairs: UndoneMergePair[] =
-    receipt.entityKind && receipt.survivorId
-      ? donorIds.map((donorId) => ({
-          entityKind: receipt.entityKind!,
-          survivorId: receipt.survivorId!,
-          donorId,
-        }))
-      : [];
+  const undonePairs = pairsForReceipt(
+    receipt.entityKind,
+    receipt.survivorId,
+    donorIds,
+  );
 
   const { conflicts, decisionPlan } = await checkReceiptUndoState(
     tx,
     receipt,
     recordedPlans,
+    referenceDigest,
+    sealedDecisions,
     undonePairs,
     { forUpdate: true },
   );
@@ -1665,12 +1666,29 @@ async function undoWriteReceiptLocked(
 
   const { deletedRows, reinsertedRows, restoredRows } =
     await restoreRecordedTables(tx, receipt.id, recordedPlans);
-  const decisionOutcome = decisionPlan
-    ? await applyDecisionUndo(tx, receipt.id, decisionPlan, undonePairs, actor)
-    : { restoredPhysical: 0, appendedDecisions: 0, undoDecisionLinks: [] };
+  const decisionOutcome = await applyDecisionUndo(
+    tx,
+    receipt.id,
+    decisionPlan,
+    undonePairs,
+    actor,
+  );
 
   await verifyRestoredRecordedTables(tx, receipt.id, recordedPlans);
-  if (decisionPlan) await verifyRestoredDecisions(tx, receipt.id, decisionPlan);
+  const decisionVerifyConflicts = await verifyRestoredDecisions(
+    tx,
+    receipt.id,
+    decisionPlan,
+    decisionOutcome.undoDecisionLinks,
+    decisionOutcome.appendedDistinctLinks,
+  );
+  if (decisionVerifyConflicts.length > 0) {
+    await enrichConflictLabels(tx, decisionVerifyConflicts);
+    throw new WriteReceiptUndoConflictError(
+      receipt.id,
+      decisionVerifyConflicts,
+    );
+  }
 
   const entityLiveAfter = await loadEntityLive();
   const entityLiveChanges = entityIds.flatMap((id) => {
@@ -1724,16 +1742,6 @@ async function undoWriteReceiptLocked(
     });
   }
 
-  const tablesTouched = [
-    ...new Set([
-      ...recordedPlans.map((p) => p.tableName),
-      ...(decisionOutcome.restoredPhysical > 0 ||
-      decisionOutcome.appendedDecisions > 0
-        ? ["Decision"]
-        : []),
-    ]),
-  ].sort();
-
   return {
     receiptId: receipt.id,
     alreadyUndone: false,
@@ -1742,6 +1750,10 @@ async function undoWriteReceiptLocked(
     reinsertedRows,
     restoredDecisions: decisionOutcome.restoredPhysical,
     appendedDecisions: decisionOutcome.appendedDecisions,
-    tablesTouched,
+    tablesTouched: collectTouchedTables(
+      recordedPlans,
+      decisionOutcome.restoredPhysical > 0 ||
+        decisionOutcome.appendedDecisions > 0,
+    ),
   };
 }

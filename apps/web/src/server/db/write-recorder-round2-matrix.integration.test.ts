@@ -38,11 +38,13 @@ import {
 import {
   browserOrderLocator,
   decision,
+  email,
   emailPurchaseLink,
   expense,
   externalSource,
   inventoryEntry,
   location as locationTable,
+  needsYouQuestion,
   product,
   purchase,
   purchaseReadSnapshot,
@@ -67,6 +69,8 @@ import {
 import {
   diffDatabaseSnapshots,
   diffExactWholeDatabase,
+  type ExpectedUndonePair,
+  refreshOracleReadSnapshots,
   snapshotAllPublicTables,
 } from "~/server/generic/merge/operations/write-recorder-oracle.fixtures";
 import { refreshSearchDocuments } from "~/server/generic/search/repo/search-document";
@@ -121,6 +125,50 @@ function assertBlockedInspection(
   return insp;
 }
 
+async function seedOpenMatrixQuestions(
+  ctx: ReturnType<typeof withTestDb>,
+  params: {
+    emailId: string;
+    otherEntity: "vendor" | "product" | "financialTransaction";
+    otherEntityId: string;
+    otherShortcode: string;
+    tag: string;
+  },
+) {
+  const [mailRow] = await getDb(ctx.db)
+    .select({ shortcode: email.shortcode })
+    .from(email)
+    .where(eq(email.id, parseEntityId("email", params.emailId)));
+  if (!mailRow) throw new Error(`Missing seeded email ${params.emailId}`);
+  await getDb(ctx.db)
+    .insert(needsYouQuestion)
+    .values([
+      {
+        kind: "ambiguous_purchaser",
+        urgency: "missing_fact",
+        status: "open",
+        dedupeKey: `purchaser:email:${params.emailId}`,
+        clusterKey: `purchaser:email:${params.emailId}`,
+        prompt: `Synthetic purchaser question (${params.tag})`,
+        primaryEntity: "email",
+        primaryEntityId: params.emailId,
+        primaryShortcode: mailRow.shortcode,
+        actions: [],
+      },
+      {
+        kind: "duplicate_or_conflict",
+        status: "open",
+        dedupeKey: `synthetic:unrelated-ny:${params.tag}:${params.otherEntityId}`,
+        clusterKey: `synthetic:unrelated-ny:${params.tag}:${params.otherEntityId}`,
+        prompt: `Synthetic unrelated open question (${params.tag})`,
+        primaryEntity: params.otherEntity,
+        primaryEntityId: params.otherEntityId,
+        primaryShortcode: params.otherShortcode,
+        actions: [],
+      },
+    ]);
+}
+
 async function evaluateMatrixOutcome(params: {
   db: Parameters<typeof runUndoMerge>[0];
   actor: Parameters<typeof runUndoMerge>[2];
@@ -131,7 +179,9 @@ async function evaluateMatrixOutcome(params: {
   beforeUndo: Awaited<ReturnType<typeof snapshotAllPublicTables>>;
   out: Awaited<ReturnType<typeof runUndoMerge>>;
   secondReceiptId: string | null;
-  ignoredFreshnessTable?: string;
+  expectedUndonePairs: readonly ExpectedUndonePair[];
+  secondUnwindPairs?: readonly ExpectedUndonePair[];
+  exemptColumnsByTable?: ReadonlyMap<string, readonly string[]>;
   readFreshnessIso?: () => Promise<string | null>;
 }) {
   const {
@@ -144,7 +194,9 @@ async function evaluateMatrixOutcome(params: {
     beforeUndo,
     out,
     secondReceiptId,
-    ignoredFreshnessTable,
+    expectedUndonePairs,
+    secondUnwindPairs,
+    exemptColumnsByTable,
     readFreshnessIso,
   } = params;
   if (!expectSuccess) {
@@ -208,6 +260,18 @@ async function evaluateMatrixOutcome(params: {
           freshnessIso: null as string | null,
         };
       }
+      await refreshOracleReadSnapshots(db);
+      const afterBothUndos = await snapshotAllPublicTables(db);
+      const stackedDiff = diffDatabaseSnapshots(beforeMerge, afterBothUndos, {
+        expectedUndonePairs: secondUnwindPairs ?? expectedUndonePairs,
+      });
+      if (stackedDiff.unexplained.length > 0) {
+        return {
+          ok: false,
+          detail: `stacked undo whole-DB diff: ${JSON.stringify(stackedDiff.unexplained)}`,
+          freshnessIso: null as string | null,
+        };
+      }
     }
     return {
       ok: true,
@@ -222,15 +286,17 @@ async function evaluateMatrixOutcome(params: {
       freshnessIso: null as string | null,
     };
   }
-  const afterUndo = await snapshotAllPublicTables(db);
-  const diff = diffDatabaseSnapshots(beforeMerge, afterUndo);
-  const unexplained = ignoredFreshnessTable
-    ? diff.unexplained.filter((u) => u.tableName !== ignoredFreshnessTable)
-    : diff.unexplained;
-  if (unexplained.length > 0) {
+  await refreshOracleReadSnapshots(db);
+  const afterUndo = await snapshotAllPublicTables(db, {
+    exemptColumnsByTable,
+  });
+  const diff = diffDatabaseSnapshots(beforeMerge, afterUndo, {
+    expectedUndonePairs,
+  });
+  if (diff.unexplained.length > 0) {
     return {
       ok: false,
-      detail: `unexplained oracle diff: ${JSON.stringify(unexplained)}`,
+      detail: `unexplained oracle diff: ${JSON.stringify(diff.unexplained)}`,
       freshnessIso: null as string | null,
     };
   }
@@ -302,9 +368,12 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
       notes: null,
       reminders: [],
     });
-    // Clear referenceDigest so checkReceiptUndoState passes and InventoryEntry.afterRestore throws AFTER restoring amountValue=1!
+    // Clear dependentScopes inside a valid v1 referenceDigest so pre-check passes
+    // and InventoryEntry.afterRestore throws AFTER restoring amountValue=1!
     await getDb(ctx.db).execute(
-      sql`UPDATE "WriteReceipt" SET "referenceDigest" = NULL WHERE id = ${receiptId}::uuid`,
+      sql`UPDATE "WriteReceipt"
+        SET "referenceDigest" = jsonb_set("referenceDigest", '{dependentScopes}', '[]'::jsonb)
+        WHERE id = ${receiptId}::uuid`,
     );
 
     const beforeRefused = await snapshotAllPublicTables(ctx.db, {
@@ -535,6 +604,7 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
       linksBefore.some((l) => l.purchaseId === loserPurchase.entityId),
     ).toBe(true);
 
+    await refreshOracleReadSnapshots(ctx.db);
     const before = await snapshotAllPublicTables(ctx.db);
     const previewB3 = await previewVendorMerge(ctx.db, {
       keepId: keeper.output.id,
@@ -578,8 +648,19 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
       .where(eq(purchaseReadSnapshot.purchaseId, loserPurchase.entityId));
     expect(loserSnap?.hasEmail).toBe(true);
 
+    await refreshOracleReadSnapshots(ctx.db);
     const after = await snapshotAllPublicTables(ctx.db);
-    expect(diffDatabaseSnapshots(before, after).unexplained).toEqual([]);
+    expect(
+      diffDatabaseSnapshots(before, after, {
+        expectedUndonePairs: [
+          {
+            entityKind: "vendor",
+            survivorId: keeper.entityId,
+            donorId: loser.entityId,
+          },
+        ],
+      }).unexplained,
+    ).toEqual([]);
   });
 
   it("B4: refuses undo when member confirms merge-filled merchant, records a later 'same' answer, or edits a rekeyed scope", async () => {
@@ -919,6 +1000,7 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
     await seedSearchTombstoneAndLive(ctx, "vendor", keep.entityId);
     await seedSearchTombstoneAndLive(ctx, "vendor", lose.entityId);
 
+    await refreshOracleReadSnapshots(ctx.db);
     const before = await snapshotAllPublicTables(ctx.db);
 
     await mergeVendors(
@@ -948,8 +1030,19 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
     expect(liveDocs).toHaveLength(1);
     expect(liveDocs[0]?.title).toBe("Synthetic S7 Search Lose");
 
+    await refreshOracleReadSnapshots(ctx.db);
     const after = await snapshotAllPublicTables(ctx.db);
-    expect(diffDatabaseSnapshots(before, after).unexplained).toEqual([]);
+    expect(
+      diffDatabaseSnapshots(before, after, {
+        expectedUndonePairs: [
+          {
+            entityKind: "vendor",
+            survivorId: keep.entityId,
+            donorId: lose.entityId,
+          },
+        ],
+      }).unexplained,
+    ).toEqual([]);
   });
 
   it("S8: seals entryCount, refuses tampered counts, refuses unknown tables, and checks recorderVersion before planning", async () => {
@@ -1099,6 +1192,521 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
       .from(browserOrderLocator)
       .where(eq(browserOrderLocator.id, refLocator!.id));
     expect(restoredLoc?.verifiedAt?.toISOString()).toBe(t0.toISOString());
+  });
+
+  // -------------------------------------------------------------------------
+  // Review Round 3 blocker & hardening reproductions
+  // -------------------------------------------------------------------------
+
+  it("R3-1: undo reconciles EmailPurchaseLink via projection-only path without dismissing open purchaser or unrelated NeedsYou questions", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const keeper = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-1 Keep",
+    });
+    const loser = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-1 Lose",
+    });
+    const mailKeep = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: "syn-r3-1-keep",
+      threadId: "syn-r3-1-tk",
+      checksum: "e".repeat(64),
+      receivedAt: new Date("2026-09-10T10:00:00Z"),
+    });
+    const mailLose = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: world.party.id,
+      messageId: "syn-r3-1-lose",
+      threadId: "syn-r3-1-tl",
+      checksum: "f".repeat(64),
+      receivedAt: new Date("2026-09-10T11:00:00Z"),
+    });
+    await memberImport(ctx.db, ctx.actor, {
+      key: "r3-1-keep-order",
+      defaultTrade: "other",
+      orders: [
+        {
+          stableOrderId: "ORD-R3-1",
+          vendorId: keeper.output.id,
+          source: mailSource(mailKeep),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "ORD-R3-1",
+              orderedAt: "2026-09-10T10:00:00Z",
+              merchant: "Synthetic R3-1 Keep",
+              currency: "USD",
+              printedGrandTotal: 25,
+              lines: [
+                {
+                  title: "Synthetic R3-1 line",
+                  amount: 25,
+                  quantity: 1,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+              allShipmentsDelivered: true,
+            },
+          },
+        },
+      ],
+    });
+    const loserPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: loser.output.id,
+      date: "2026-09-10",
+      orderId: "ORD-R3-1",
+      statedTotal: 25,
+    });
+    await createRepoEntity(ctx, "expense", {
+      purchaseId: loserPurchase.output.id,
+      name: "Synthetic R3-1 lump",
+      cost: 25,
+      date: "2026-09-10",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "allocation",
+    });
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: world.party.id,
+        orderKey: `purchaseEvent:order:vendor:${loser.entityId}:ORD-R3-1`,
+        orderScopeKey: `purchaseEvent:order:vendor:${loser.entityId}:ORD-R3-1`,
+        sourceKind: "email",
+        sourceExternalKey: `email:${mailLose.emailId}`,
+        emailId: mailLose.emailId,
+        purchaseId: loserPurchase.entityId,
+        vendorId: loser.entityId,
+        checksum: "f".repeat(64),
+        extraction: {
+          status: "ready",
+        } as typeof sourceOrderObservation.$inferInsert.extraction,
+        productBindings: [],
+        contentFingerprint: "f".repeat(64),
+        factKeys: [],
+      });
+    await reconcileEmail(ctx.db, mailKeep.emailId);
+    await reconcileEmail(ctx.db, mailLose.emailId);
+
+    // Seed an open purchaser question on mailLose AND another open NeedsYou question.
+    const purchaserKey = `purchaser:email:${mailLose.emailId}`;
+    const otherKey = `synthetic:r3-1-other:${keeper.entityId}`;
+    await seedOpenMatrixQuestions(ctx, {
+      emailId: mailLose.emailId,
+      otherEntity: "vendor",
+      otherEntityId: keeper.entityId,
+      otherShortcode: keeper.output.id,
+      tag: "r3-1",
+    });
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({ dedupeKey: otherKey })
+      .where(
+        eq(
+          needsYouQuestion.dedupeKey,
+          `synthetic:unrelated-ny:r3-1:${keeper.entityId}`,
+        ),
+      );
+
+    await refreshOracleReadSnapshots(ctx.db);
+    await refreshOracleReadSnapshots(ctx.db);
+    const before = await snapshotAllPublicTables(ctx.db);
+
+    const preview = await previewVendorMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [loser.output.id],
+    });
+    await mergeVendors(
+      ctx.db,
+      {
+        keepId: keeper.output.id,
+        mergeIds: [loser.output.id],
+        orderChoices: preview.orderChoices.map(({ survivor, absorbed }) => ({
+          survivor,
+          absorbed,
+          choice: "same" as const,
+        })),
+      },
+      ctx.actor,
+    );
+    const receiptId = await getUndoableReceiptId(ctx.db, keeper.output.id);
+    const undone = await runUndoMerge(
+      ctx.db,
+      { id: keeper.output.id, receiptId },
+      ctx.actor,
+    );
+    expect(undone.status).toBe("undone");
+
+    const openQuestions = await getDb(ctx.db)
+      .select({
+        dedupeKey: needsYouQuestion.dedupeKey,
+        status: needsYouQuestion.status,
+      })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, purchaserKey));
+    expect(openQuestions).toEqual([
+      { dedupeKey: purchaserKey, status: "open" },
+    ]);
+
+    await refreshOracleReadSnapshots(ctx.db);
+    const after = await snapshotAllPublicTables(ctx.db);
+    expect(
+      diffDatabaseSnapshots(before, after, {
+        expectedUndonePairs: [
+          {
+            entityKind: "vendor",
+            survivorId: keeper.entityId,
+            donorId: loser.entityId,
+          },
+        ],
+      }).unexplained,
+    ).toEqual([]);
+  });
+
+  it("R3-2: captures sealed decision winners at section close and refuses undo when the same outer tx supersedes them later", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-2 Keep",
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-2 Lose",
+    });
+    const subject = `vendor:${keep.entityId}`;
+    let sectionReceiptId = "";
+
+    await withTransaction(ctx.db, async (tx) => {
+      const res = await withWriteReceipt(
+        tx,
+        {
+          section: "inner-fold",
+          entityKind: "vendor",
+          survivorId: keep.entityId,
+          donorIds: [lose.entityId],
+          actor: ctx.actor,
+        },
+        async () => {
+          await tx
+            .update(vendor)
+            .set({ notes: "from section" })
+            .where(eq(vendor.id, lose.entityId));
+          await tx.execute(
+            sql`UPDATE "Entity" SET "mergedIntoId" = ${keep.entityId}::uuid, "deletedAt" = now() WHERE id = ${lose.entityId}::uuid`,
+          );
+          await tx.insert(decision).values({
+            channel: decisionChannel.enum.assignment,
+            subject,
+            slot: "notes",
+            field: "notes",
+            kind: decisionKind.enum.set,
+            value: "Section Choice",
+            other: null,
+            proposalHash: null,
+            actorKind: decisionActorKind.enum.system,
+            actorId: null,
+          });
+        },
+      );
+      sectionReceiptId = res.receiptId;
+
+      // Later in the SAME outer transaction (after section closed): insert a newer Decision on the same slot!
+      await tx.insert(decision).values({
+        channel: decisionChannel.enum.assignment,
+        subject,
+        slot: "notes",
+        field: "notes",
+        kind: decisionKind.enum.set,
+        value: "Outer Tx Later Choice",
+        other: null,
+        proposalHash: null,
+        actorKind: decisionActorKind.enum.member,
+        actorId: ctx.actor.userId,
+        at: new Date(Date.now() + 5_000),
+      });
+    });
+
+    const insp = assertBlockedInspection(
+      await inspectWriteReceiptUndo(ctx.db, sectionReceiptId),
+    );
+    expect(insp.conflicts.some((c) => c.reason === "decision_superseded")).toBe(
+      true,
+    );
+    const beforeRefused = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    const out = await runUndoMerge(
+      ctx.db,
+      { id: keep.output.id, receiptId: sectionReceiptId },
+      ctx.actor,
+    );
+    expect(out.status).toBe("refused");
+    const afterRefused = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    expect(diffExactWholeDatabase(beforeRefused, afterRefused)).toEqual([]);
+  });
+
+  it("R3-3: refuses Store merge undo when a later receipt was undone on its vacated old scope (preventing release from hiding restored decision)", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-3 Keep",
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-3 Lose",
+    });
+    const oldScope = `purchaseEvent:order:vendor:${lose.entityId}:ORD-R3-3`;
+    const [origDec] = await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: decisionChannel.enum.assignment,
+        subject: oldScope,
+        slot: "merchant",
+        field: "merchant",
+        kind: decisionKind.enum.set,
+        value: "Original Old Scope Choice",
+        other: null,
+        proposalHash: null,
+        actorKind: decisionActorKind.enum.member,
+        actorId: ctx.actor.userId,
+      })
+      .returning();
+    expect(origDec).toBeDefined();
+
+    // Store merge 1 rekeys origDec from oldScope -> newScope, vacating oldScope.
+    await mergeVendors(
+      ctx.db,
+      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      ctx.actor,
+    );
+    const storeReceiptId = await getUndoableReceiptId(ctx.db, keep.output.id);
+
+    // Second receipt writes a Decision onto the vacated oldScope, then is undone (appending a newer `release`!).
+    const { receiptId: r2 } = await withTransaction(ctx.db, (tx) =>
+      withWriteReceipt(tx, async () => {
+        await tx.insert(decision).values({
+          channel: decisionChannel.enum.assignment,
+          subject: oldScope,
+          slot: "merchant",
+          field: "merchant",
+          kind: decisionKind.enum.set,
+          value: "Later Choice On Vacated Old Scope",
+          other: null,
+          proposalHash: null,
+          actorKind: decisionActorKind.enum.system,
+          actorId: null,
+        });
+      }),
+    );
+    await undoWriteReceipt(ctx.db, r2, ctx.actor);
+
+    const beforeRefused = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    const out = await runUndoMerge(
+      ctx.db,
+      { id: keep.output.id, receiptId: storeReceiptId },
+      ctx.actor,
+    );
+    expect(out.status).toBe("refused");
+    const afterRefused = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    expect(diffExactWholeDatabase(beforeRefused, afterRefused)).toEqual([]);
+  });
+
+  it("R3-4: refuses undo when sealedDecisions or referenceDigest is missing or malformed on a sealed receipt", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-4 Keep",
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-4 Lose",
+    });
+    await mergeVendors(
+      ctx.db,
+      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      ctx.actor,
+    );
+    const receiptId = await getUndoableReceiptId(ctx.db, keep.output.id);
+
+    // 4a. Missing sealedDecisions -> MUST refuse!
+    await getDb(ctx.db).execute(
+      sql`UPDATE "WriteReceipt" SET "sealedDecisions" = NULL WHERE id = ${receiptId}::uuid`,
+    );
+    const inspNullDec = assertBlockedInspection(
+      await inspectWriteReceiptUndo(ctx.db, receiptId),
+    );
+    expect(inspNullDec.conflicts[0]?.reason).toBe("receipt_tampered");
+    await expect(
+      undoWriteReceipt(ctx.db, receiptId, ctx.actor),
+    ).rejects.toThrow(WriteReceiptUndoConflictError);
+
+    // 4b. Restore valid sealedDecisions, corrupt referenceDigest version -> MUST refuse!
+    await getDb(ctx.db).execute(
+      sql`UPDATE "WriteReceipt"
+        SET "sealedDecisions" = '[]'::jsonb,
+            "referenceDigest" = '{"version": 99, "targets": [], "dependentScopes": [], "rows": []}'::jsonb
+        WHERE id = ${receiptId}::uuid`,
+    );
+    const inspBadDigest = assertBlockedInspection(
+      await inspectWriteReceiptUndo(ctx.db, receiptId),
+    );
+    expect(inspBadDigest.conflicts[0]?.reason).toBe("receipt_tampered");
+
+    // 4c. Missing referenceDigest -> MUST refuse!
+    await getDb(ctx.db).execute(
+      sql`UPDATE "WriteReceipt" SET "referenceDigest" = NULL WHERE id = ${receiptId}::uuid`,
+    );
+    const inspNullDigest = assertBlockedInspection(
+      await inspectWriteReceiptUndo(ctx.db, receiptId),
+    );
+    expect(inspNullDigest.conflicts[0]?.reason).toBe("receipt_tampered");
+  });
+
+  it("R3-5: checks session_replication_role during undo and verifies DecisionCurrentState winners before marking undone", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-5 Keep",
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-5 Lose",
+    });
+    await mergeVendors(
+      ctx.db,
+      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      ctx.actor,
+    );
+    const receiptId = await getUndoableReceiptId(ctx.db, keep.output.id);
+
+    // 5a. Undo under session_replication_role = 'replica' MUST refuse and roll back!
+    const beforeReplica = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    const outReplica = await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(sql`SET LOCAL session_replication_role = 'replica'`);
+      return runUndoMerge(
+        databaseForTransaction(tx),
+        { id: keep.output.id, receiptId },
+        ctx.actor,
+      );
+    });
+    expect(outReplica.status).toBe("refused");
+    const afterReplica = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    expect(diffExactWholeDatabase(beforeReplica, afterReplica)).toEqual([]);
+
+    // 5b. With DecisionCurrentState trigger disabled, undo MUST detect the wrong
+    // projected winner, roll back its savepoint, and refuse BEFORE setting undoneAt!
+    const trigRes = await getDb(ctx.db).execute<{ tgname: string }>(sql`
+      SELECT t.tgname
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE c.relname = 'Decision' AND NOT t.tgisinternal AND t.tgname <> 'Decision_write_record'
+    `);
+    expect(trigRes.rows.length).toBeGreaterThan(0);
+    const beforeDisabled = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    const outDisabled = await withTransaction(ctx.db, async (tx) => {
+      for (const { tgname } of trigRes.rows) {
+        await tx.execute(
+          sql.raw(`ALTER TABLE "Decision" DISABLE TRIGGER "${tgname}";`),
+        );
+      }
+      try {
+        return await runUndoMerge(
+          databaseForTransaction(tx),
+          { id: keep.output.id, receiptId },
+          ctx.actor,
+        );
+      } finally {
+        for (const { tgname } of trigRes.rows) {
+          await tx.execute(
+            sql.raw(`ALTER TABLE "Decision" ENABLE TRIGGER "${tgname}";`),
+          );
+        }
+      }
+    });
+    expect(outDisabled.status).toBe("refused");
+    const afterDisabled = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    expect(diffExactWholeDatabase(beforeDisabled, afterDisabled)).toEqual([]);
+  });
+
+  it("R3-6: documents that two merges into one survivor in the same transaction undo the second and clearly refuse the first", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-6 Keep",
+    });
+    const lose1 = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-6 Lose 1",
+    });
+    const lose2 = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-6 Lose 2",
+    });
+    await createRepoEntity(ctx, "purchase", {
+      vendorId: lose2.output.id,
+      date: "2026-09-10",
+      orderId: "ORD-R3-6-LOSE2",
+      statedTotal: 15,
+    });
+
+    await withTransaction(ctx.db, async (tx) => {
+      const txDb = databaseForTransaction(tx);
+      await mergeVendors(
+        txDb,
+        { keepId: keep.output.id, mergeIds: [lose1.output.id] },
+        ctx.actor,
+      );
+      await mergeVendors(
+        txDb,
+        { keepId: keep.output.id, mergeIds: [lose2.output.id] },
+        ctx.actor,
+      );
+    });
+
+    const receiptsRes = await getDb(ctx.db).execute<{ id: string }>(sql`
+      SELECT id::text AS id FROM "WriteReceipt"
+      WHERE "entityKind" = ${"vendor"} AND "survivorId" = ${keep.entityId}::uuid
+      ORDER BY seq ASC
+    `);
+    expect(receiptsRes.rows).toHaveLength(2);
+    const [r1, r2] = receiptsRes.rows.map((r) => r.id);
+
+    const undo2 = await runUndoMerge(
+      ctx.db,
+      { id: keep.output.id, receiptId: r2! },
+      ctx.actor,
+    );
+    expect(undo2.status).toBe("undone");
+
+    const beforeRefused1 = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    const undo1 = await runUndoMerge(
+      ctx.db,
+      { id: keep.output.id, receiptId: r1! },
+      ctx.actor,
+    );
+    expect(undo1.status).toBe("refused");
+    const afterRefused1 = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    expect(diffExactWholeDatabase(beforeRefused1, afterRefused1)).toEqual([]);
+  });
+
+  it("R3-7: refuses recording inside a managed savepoint opened under a raw transaction with no root commit boundary", async () => {
+    const v = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-7 Raw Root Vendor",
+    });
+    await expect(
+      getDb(ctx.db).transaction(async (rawTx) => {
+        await withTransaction(databaseForTransaction(rawTx), async (spTx) => {
+          await withWriteReceipt(spTx, async () => {
+            await spTx
+              .update(vendor)
+              .set({ website: "https://raw-root-savepoint.example" })
+              .where(eq(vendor.id, v.entityId));
+          });
+        });
+      }),
+    ).rejects.toThrow(/managed|withTransaction|commit boundary/iu);
   });
 });
 
@@ -1267,10 +1875,30 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
       rawPayload: {},
       lastSyncedAt: new Date("2026-09-05T10:00:00Z"),
     });
+    const thirdStore =
+      mode === "second_merge_then_unwind"
+        ? await createRepoEntity(ctx, "vendor", {
+            name: `Synthetic Store Third ${mode}`,
+          })
+        : null;
+    await seedOpenMatrixQuestions(ctx, {
+      emailId: mailLose.emailId,
+      otherEntity: "vendor",
+      otherEntityId: keeper.entityId,
+      otherShortcode: keeper.output.id,
+      tag: `store-${mode}`,
+    });
     await seedSearchTombstoneAndLive(ctx, "vendor", keeper.entityId);
     await seedSearchTombstoneAndLive(ctx, "vendor", loser.entityId);
 
-    const beforeMerge = await snapshotAllPublicTables(ctx.db);
+    const storeExemptCols =
+      mode === "freshness_update"
+        ? new Map([["ShopOrder", ["lastSyncedAt", "updatedAt"]]])
+        : undefined;
+    await refreshOracleReadSnapshots(ctx.db);
+    const beforeMerge = await snapshotAllPublicTables(ctx.db, {
+      exemptColumnsByTable: storeExemptCols,
+    });
 
     const previewMat = await previewVendorMerge(ctx.db, {
       keepId: keeper.output.id,
@@ -1334,13 +1962,10 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
         date: "2026-09-06",
         orderId: `ORD-NEW-REF-${mode}`,
       });
-    } else if (mode === "second_merge_then_unwind") {
-      const third = await createRepoEntity(ctx, "vendor", {
-        name: `Synthetic Store Third ${mode}`,
-      });
+    } else if (mode === "second_merge_then_unwind" && thirdStore) {
       await mergeVendors(
         ctx.db,
-        { keepId: keeper.output.id, mergeIds: [third.output.id] },
+        { keepId: keeper.output.id, mergeIds: [thirdStore.output.id] },
         ctx.actor,
       );
       secondReceiptId = await getUndoableReceiptId(ctx.db, keeper.output.id);
@@ -1360,6 +1985,11 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
       ctx.actor,
     );
 
+    const storePair: ExpectedUndonePair = {
+      entityKind: "vendor",
+      survivorId: keeper.entityId,
+      donorId: loser.entityId,
+    };
     const outcome = await evaluateMatrixOutcome({
       db: ctx.db,
       actor: ctx.actor,
@@ -1370,8 +2000,18 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
       beforeUndo,
       out,
       secondReceiptId,
-      ignoredFreshnessTable:
-        mode === "freshness_update" ? "ShopOrder" : undefined,
+      expectedUndonePairs: [storePair],
+      secondUnwindPairs: thirdStore
+        ? [
+            storePair,
+            {
+              entityKind: "vendor",
+              survivorId: keeper.entityId,
+              donorId: thirdStore.entityId,
+            },
+          ]
+        : [storePair],
+      exemptColumnsByTable: storeExemptCols,
       readFreshnessIso:
         mode === "freshness_update"
           ? async () => {
@@ -1472,7 +2112,31 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
         });
       await seedSearchTombstoneAndLive(ctx, "product", keeper.id);
       await seedSearchTombstoneAndLive(ctx, "product", loser.id);
+      const prodWorld = await memberImportWorld(ctx.db, ctx.actor);
+      const prodMail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: prodWorld.party.id,
+        messageId: `prod-mat-mail-${mode}`,
+        threadId: `prod-mat-thread-${mode}`,
+        checksum: "a".repeat(64),
+        receivedAt: new Date("2026-09-06T10:00:00Z"),
+      });
+      await seedOpenMatrixQuestions(ctx, {
+        emailId: prodMail.emailId,
+        otherEntity: "product",
+        otherEntityId: keeper.id,
+        otherShortcode: keeper.shortcode,
+        tag: `prod-${mode}`,
+      });
+      const thirdProd =
+        mode === "second_merge_then_unwind"
+          ? await withTransaction(ctx.db, (tx) =>
+              insertPayloadWithIdentity(tx, product, "product", {
+                name: `Synthetic Prod Third ${mode}`,
+              }),
+            )
+          : null;
 
+      await refreshOracleReadSnapshots(ctx.db);
       const beforeMerge = await snapshotAllPublicTables(ctx.db);
 
       await mergeProducts(
@@ -1537,17 +2201,12 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
           },
           ctx.actor,
         );
-      } else if (mode === "second_merge_then_unwind") {
-        const third = await withTransaction(ctx.db, (tx) =>
-          insertPayloadWithIdentity(tx, product, "product", {
-            name: `Synthetic Prod Third ${mode}`,
-          }),
-        );
+      } else if (mode === "second_merge_then_unwind" && thirdProd) {
         await mergeProducts(
           ctx.db,
           {
             keepId: prodCode(keeper.shortcode),
-            mergeIds: [prodCode(third.shortcode)],
+            mergeIds: [prodCode(thirdProd.shortcode)],
           },
           ctx.actor,
         );
@@ -1571,6 +2230,11 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
         ),
       );
 
+      const prodPair: ExpectedUndonePair = {
+        entityKind: "product",
+        survivorId: keeper.id,
+        donorId: loser.id,
+      };
       const outcome = await evaluateMatrixOutcome({
         db: ctx.db,
         actor: ctx.actor,
@@ -1581,6 +2245,17 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
         beforeUndo,
         out,
         secondReceiptId,
+        expectedUndonePairs: [prodPair],
+        secondUnwindPairs: thirdProd
+          ? [
+              prodPair,
+              {
+                entityKind: "product",
+                survivorId: keeper.id,
+                donorId: thirdProd.id,
+              },
+            ]
+          : [prodPair],
       });
       expect(outcome).toEqual({
         ok: true,
@@ -1688,7 +2363,43 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
       ),
     );
 
-    const beforeMerge = await snapshotAllPublicTables(ctx.db);
+    const bankWorld = await memberImportWorld(ctx.db, ctx.actor);
+    const bankMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: bankWorld.party.id,
+      messageId: `bank-mat-mail-${mode}`,
+      threadId: `bank-mat-thread-${mode}`,
+      checksum: "b".repeat(64),
+      receivedAt: new Date("2026-09-07T08:00:00Z"),
+    });
+    await seedOpenMatrixQuestions(ctx, {
+      emailId: bankMail.emailId,
+      otherEntity: "financialTransaction",
+      otherEntityId: keepTx.id,
+      otherShortcode: keepTx.shortcode,
+      tag: `bank-${mode}`,
+    });
+    const thirdTx =
+      mode === "second_merge_then_unwind"
+        ? await seedBankTransaction(ctx.db, {
+            accountId: account.entityId,
+            kind: "purchase",
+            status: "pending",
+            transactionDate: "2026-09-07",
+            amount: 3500n,
+            merchant: "Synthetic Third Bank Tx",
+          })
+        : null;
+
+    const bankExemptCols =
+      mode === "freshness_update"
+        ? new Map([
+            ["SourceTransactionRecord", ["lastObservedAt", "updatedAt"]],
+          ])
+        : undefined;
+    await refreshOracleReadSnapshots(ctx.db);
+    const beforeMerge = await snapshotAllPublicTables(ctx.db, {
+      exemptColumnsByTable: bankExemptCols,
+    });
 
     await mergeFinancialTransactionsCore(
       ctx.db,
@@ -1749,15 +2460,7 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
           bookingTransactionCode: keepTx.shortcode,
         },
       ]);
-    } else if (mode === "second_merge_then_unwind") {
-      const thirdTx = await seedBankTransaction(ctx.db, {
-        accountId: account.entityId,
-        kind: "purchase",
-        status: "pending",
-        transactionDate: "2026-09-07",
-        amount: 3500n,
-        merchant: "Synthetic Third Bank Tx",
-      });
+    } else if (mode === "second_merge_then_unwind" && thirdTx) {
       await mergeFinancialTransactionsCore(
         ctx.db,
         {
@@ -1783,6 +2486,11 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
       ctx.actor,
     );
 
+    const bankPair: ExpectedUndonePair = {
+      entityKind: "financialTransaction",
+      survivorId: keepTx.id,
+      donorId: loseTx.id,
+    };
     const outcome = await evaluateMatrixOutcome({
       db: ctx.db,
       actor: ctx.actor,
@@ -1793,8 +2501,18 @@ describe("write recorder: table-driven later-changes matrix (Store, Product, Ban
       beforeUndo,
       out,
       secondReceiptId,
-      ignoredFreshnessTable:
-        mode === "freshness_update" ? "SourceTransactionRecord" : undefined,
+      expectedUndonePairs: [bankPair],
+      secondUnwindPairs: thirdTx
+        ? [
+            bankPair,
+            {
+              entityKind: "financialTransaction",
+              survivorId: keepTx.id,
+              donorId: thirdTx.id,
+            },
+          ]
+        : [bankPair],
+      exemptColumnsByTable: bankExemptCols,
       readFreshnessIso:
         mode === "freshness_update"
           ? async () => {

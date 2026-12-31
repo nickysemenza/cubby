@@ -31,11 +31,14 @@ type DecisionSlotTuple = { subject: string; channel: string; slot: string };
 export type DecisionUndoPlan = {
   physicalUpdateIds: string[];
   physicalGroups: Array<{ columns: string[]; ids: string[] }>;
+  physicalRows: Array<{
+    id: string;
+    oldSlot: DecisionSlotTuple;
+    newSlot: DecisionSlotTuple;
+  }>;
   sealedSlots: WriteReceiptSealedDecisionSlot[];
   allInsertedIds: string[];
   allLockSlots: DecisionSlotTuple[];
-  /** `rekeyNew` slots that accepted a stacked-undo compensating row and must be released/restored on undo. */
-  stackedRekeyNewSlots: WriteReceiptSealedDecisionSlot[];
 };
 
 export type DecisionUndoConflict = {
@@ -89,6 +92,47 @@ function canonicalIdentityPair(pair: UndoneMergePair) {
 const slotKey = (s: DecisionSlotTuple) =>
   `${s.subject}\0${s.channel}\0${s.slot}`;
 
+const slotsToJson = (slots: readonly DecisionSlotTuple[]) =>
+  JSON.stringify(
+    slots.map(({ subject, channel, slot }) => ({ subject, channel, slot })),
+  );
+
+async function loadDecisionCollapseRows(
+  client: ExecutableTx,
+  receiptId: string,
+) {
+  const [physRes, insRes] = await Promise.all([
+    client.execute<{
+      id: string;
+      changedCols: string[];
+      oldSubject: string | null;
+      oldChannel: string | null;
+      oldSlot: string | null;
+      newSubject: string | null;
+      newChannel: string | null;
+      newSlot: string | null;
+    }>(sql`
+      SELECT (c.pk ->> 'id') AS id, c.changed_cols AS "changedCols",
+        coalesce(c.first_before ->> 'subject', d.subject) AS "oldSubject",
+        coalesce(c.first_before ->> 'channel', d.channel) AS "oldChannel",
+        coalesce(c.first_before ->> 'slot', d.slot) AS "oldSlot",
+        coalesce(c.last_after ->> 'subject', d.subject) AS "newSubject",
+        coalesce(c.last_after ->> 'channel', d.channel) AS "newChannel",
+        coalesce(c.last_after ->> 'slot', d.slot) AS "newSlot"
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision') c
+      LEFT JOIN "Decision" d ON d.id = (c.pk ->> 'id')::uuid
+      WHERE c.first_op = 'UPDATE' AND c.last_op = 'UPDATE' AND cardinality(c.changed_cols) > 0
+      ORDER BY 1
+    `),
+    client.execute<{ id: string }>(sql`
+      SELECT (pk ->> 'id') AS id
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision')
+      WHERE first_op = 'INSERT' ORDER BY 1
+    `),
+  ]);
+  return { physRows: physRes.rows, insertedIds: insRes.rows.map((r) => r.id) };
+}
+
 function decisionColDiffSql(
   jsonCol: "c.first_before" | "c.last_after",
   jnullsCol: "c.before_jnulls" | "c.after_jnulls",
@@ -119,11 +163,9 @@ export async function computeSealedDecisionSlots(
 ): Promise<WriteReceiptSealedDecisionSlot[]> {
   const slotMeta = new Map<
     string,
-    {
-      subject: string;
-      channel: string;
-      slot: string;
+    DecisionSlotTuple & {
       inserted: boolean;
+      rekeyOld: boolean;
       rekeyNew: boolean;
     }
   >();
@@ -131,13 +173,14 @@ export async function computeSealedDecisionSlots(
     subject: string | null,
     channel: string | null,
     slot: string | null,
-    flags: { inserted?: boolean; rekeyNew?: boolean } = {},
+    flags: { inserted?: boolean; rekeyOld?: boolean; rekeyNew?: boolean } = {},
   ) => {
     if (!subject || !channel || slot === null) return;
     const key = `${subject}\0${channel}\0${slot}`;
     const existing = slotMeta.get(key);
     if (existing) {
       if (flags.inserted) existing.inserted = true;
+      if (flags.rekeyOld) existing.rekeyOld = true;
       if (flags.rekeyNew) existing.rekeyNew = true;
     } else {
       slotMeta.set(key, {
@@ -145,59 +188,31 @@ export async function computeSealedDecisionSlots(
         channel,
         slot,
         inserted: Boolean(flags.inserted),
+        rekeyOld: Boolean(flags.rekeyOld),
         rekeyNew: Boolean(flags.rekeyNew),
       });
     }
   };
 
-  // 1. Inserted Decision rows.
-  const insRes = await tx.execute<{ id: string }>(sql`
-    SELECT (pk ->> 'id') AS id
-    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision')
-    WHERE first_op = 'INSERT'
-    ORDER BY 1
-  `);
-  const allInsertedIds = insRes.rows.map((r) => r.id);
+  // 1-2. Inserted & physically updated Decision rows.
+  const { physRows, insertedIds: allInsertedIds } =
+    await loadDecisionCollapseRows(tx, receiptId);
   if (allInsertedIds.length > 0) {
     const slotsRes = await tx.execute<DecisionSlotTuple>(sql`
       SELECT DISTINCT d.subject, d.channel, d.slot
-      FROM "Decision" d
-      WHERE d.id = ANY(${uuidArrayParam(allInsertedIds)})
+      FROM "Decision" d WHERE d.id = ANY(${uuidArrayParam(allInsertedIds)})
     `);
     for (const s of slotsRes.rows) {
       addSlot(s.subject, s.channel, s.slot, { inserted: true });
     }
   }
-
-  // 2. Both old and new scopes of physically updated Decision rows.
-  const physRes = await tx.execute<{
-    id: string;
-    oldSubject: string | null;
-    oldChannel: string | null;
-    oldSlot: string | null;
-    newSubject: string | null;
-    newChannel: string | null;
-    newSlot: string | null;
-  }>(sql`
-    SELECT
-      (c.pk ->> 'id') AS id,
-      coalesce(c.first_before ->> 'subject', d.subject) AS "oldSubject",
-      coalesce(c.first_before ->> 'channel', d.channel) AS "oldChannel",
-      coalesce(c.first_before ->> 'slot', d.slot) AS "oldSlot",
-      coalesce(c.last_after ->> 'subject', d.subject) AS "newSubject",
-      coalesce(c.last_after ->> 'channel', d.channel) AS "newChannel",
-      coalesce(c.last_after ->> 'slot', d.slot) AS "newSlot"
-    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision') c
-    LEFT JOIN "Decision" d ON d.id = (c.pk ->> 'id')::uuid
-    WHERE c.first_op = 'UPDATE' AND c.last_op = 'UPDATE' AND cardinality(c.changed_cols) > 0
-  `);
-  const physicalUpdateIds = physRes.rows.map((r) => r.id);
-  for (const r of physRes.rows) {
-    addSlot(r.oldSubject, r.oldChannel, r.oldSlot);
+  const physicalUpdateIds = physRows.map((r) => r.id);
+  for (const r of physRows) {
     const scopeChanged =
       r.oldSubject !== r.newSubject ||
       r.oldChannel !== r.newChannel ||
       r.oldSlot !== r.newSlot;
+    addSlot(r.oldSubject, r.oldChannel, r.oldSlot, { rekeyOld: scopeChanged });
     addSlot(r.newSubject, r.newChannel, r.newSlot, { rekeyNew: scopeChanged });
   }
 
@@ -268,13 +283,7 @@ export async function computeSealedDecisionSlots(
       a.channel.localeCompare(b.channel) ||
       a.slot.localeCompare(b.slot),
   );
-  const slotsJson = JSON.stringify(
-    allSlots.map((s) => ({
-      subject: s.subject,
-      channel: s.channel,
-      slot: s.slot,
-    })),
-  );
+  const slotsJson = slotsToJson(allSlots);
 
   // Query seal-time effective winners for every slot in one set-based query.
   const winnersRes = await tx.execute<
@@ -299,20 +308,13 @@ export async function computeSealedDecisionSlots(
       DecisionSlotTuple & { priorId: string | null }
     >(sql`
       SELECT s.subject, s.channel, s.slot, prior.id::text AS "priorId"
-      FROM jsonb_to_recordset(${JSON.stringify(
-        needsPrior.map((s) => ({
-          subject: s.subject,
-          channel: s.channel,
-          slot: s.slot,
-        })),
-      )}::jsonb) AS s(subject text, channel text, slot text)
+      FROM jsonb_to_recordset(${slotsToJson(needsPrior)}::jsonb)
+        AS s(subject text, channel text, slot text)
       LEFT JOIN LATERAL (
-        SELECT d.id
-        FROM "Decision" d
+        SELECT d.id FROM "Decision" d
         WHERE d.subject = s.subject AND d.channel = s.channel AND d.slot = s.slot
           ${excludeIds.length > 0 ? sql`AND d.id <> ALL(${uuidArrayParam(excludeIds)})` : sql``}
-        ORDER BY d.at DESC, d.id DESC
-        LIMIT 1
+        ORDER BY d.at DESC, d.id DESC LIMIT 1
       ) prior ON TRUE
     `);
     for (const r of priorRes.rows) priorByKey.set(slotKey(r), r.priorId);
@@ -328,6 +330,7 @@ export async function computeSealedDecisionSlots(
       ...(s.inserted
         ? { inserted: true, priorDecisionId: priorByKey.get(key) ?? null }
         : {}),
+      ...(s.rekeyOld ? { rekeyOld: true } : {}),
       ...(s.rekeyNew
         ? { rekeyNew: true, priorDecisionId: priorByKey.get(key) ?? null }
         : {}),
@@ -339,89 +342,63 @@ export async function computeSealedDecisionSlots(
 export async function loadDecisionUndoPlan(
   client: ExecutableTx,
   receiptId: string,
-  sealedDecisions: readonly WriteReceiptSealedDecisionSlot[] | null,
+  sealedDecisions: readonly WriteReceiptSealedDecisionSlot[],
   undonePairs: readonly UndoneMergePair[] = [],
 ): Promise<DecisionUndoPlan> {
-  const physRes = await client.execute<{
-    id: string;
-    changedCols: string[];
-    oldSubject: string | null;
-    oldChannel: string | null;
-    oldSlot: string | null;
-    newSubject: string | null;
-    newChannel: string | null;
-    newSlot: string | null;
-  }>(sql`
-    SELECT
-      (c.pk ->> 'id') AS id,
-      c.changed_cols AS "changedCols",
-      coalesce(c.first_before ->> 'subject', d.subject) AS "oldSubject",
-      coalesce(c.first_before ->> 'channel', d.channel) AS "oldChannel",
-      coalesce(c.first_before ->> 'slot', d.slot) AS "oldSlot",
-      coalesce(c.last_after ->> 'subject', d.subject) AS "newSubject",
-      coalesce(c.last_after ->> 'channel', d.channel) AS "newChannel",
-      coalesce(c.last_after ->> 'slot', d.slot) AS "newSlot"
-    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision') c
-    LEFT JOIN "Decision" d ON d.id = (c.pk ->> 'id')::uuid
-    WHERE c.first_op = 'UPDATE' AND c.last_op = 'UPDATE' AND cardinality(c.changed_cols) > 0
-    ORDER BY 1
-  `);
-
-  const insRes = await client.execute<{ id: string }>(sql`
-    SELECT (pk ->> 'id') AS id
-    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision')
-    WHERE first_op = 'INSERT'
-    ORDER BY 1
-  `);
-  const allInsertedIds = insRes.rows.map((r) => r.id);
-
-  // Use sealed slots when present; fall back to inserted slots for legacy/unsealed callers.
-  let sealedSlots: WriteReceiptSealedDecisionSlot[];
-  if (sealedDecisions) {
-    sealedSlots = [...sealedDecisions];
-  } else if (allInsertedIds.length > 0) {
-    const fallbackRes = await client.execute<
-      DecisionSlotTuple & { winnerDecisionId: string }
-    >(sql`
-      SELECT DISTINCT ON (d.subject, d.channel, d.slot)
-        d.subject, d.channel, d.slot, d.id::text AS "winnerDecisionId"
-      FROM "Decision" d
-      WHERE d.id = ANY(${uuidArrayParam(allInsertedIds)})
-      ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC
-    `);
-    sealedSlots = fallbackRes.rows.map((r) => ({
-      subject: r.subject,
-      channel: r.channel,
-      slot: r.slot,
-      sealedWinnerId: r.winnerDecisionId,
-      inserted: true,
-    }));
-  } else {
-    sealedSlots = [];
-  }
-
+  const { physRows, insertedIds } = await loadDecisionCollapseRows(
+    client,
+    receiptId,
+  );
+  const sealedSlots = [...sealedDecisions];
   const groupMap = new Map<string, { columns: string[]; ids: string[] }>();
   const lockSlotMap = new Map<string, DecisionSlotTuple>();
   const addLockSlot = (
-    s: string | null,
-    c: string | null,
-    k: string | null,
+    subject: string | null,
+    channel: string | null,
+    slot: string | null,
   ) => {
-    if (s && c && k !== null) {
-      lockSlotMap.set(`${s}\0${c}\0${k}`, { subject: s, channel: c, slot: k });
+    if (subject && channel && slot !== null) {
+      lockSlotMap.set(`${subject}\0${channel}\0${slot}`, {
+        subject,
+        channel,
+        slot,
+      });
     }
   };
 
   const physicalUpdateIds: string[] = [];
-  for (const row of physRes.rows) {
-    physicalUpdateIds.push(row.id);
-    const cols = [...row.changedCols].sort();
+  const physicalRows: DecisionUndoPlan["physicalRows"] = [];
+  for (const r of physRows) {
+    physicalUpdateIds.push(r.id);
+    const cols = [...r.changedCols].sort();
     const key = cols.join(",");
     const group = groupMap.get(key) ?? { columns: cols, ids: [] };
-    group.ids.push(row.id);
+    group.ids.push(r.id);
     groupMap.set(key, group);
-    addLockSlot(row.oldSubject, row.oldChannel, row.oldSlot);
-    addLockSlot(row.newSubject, row.newChannel, row.newSlot);
+    addLockSlot(r.oldSubject, r.oldChannel, r.oldSlot);
+    addLockSlot(r.newSubject, r.newChannel, r.newSlot);
+    if (
+      r.oldSubject &&
+      r.oldChannel &&
+      r.oldSlot !== null &&
+      r.newSubject &&
+      r.newChannel &&
+      r.newSlot !== null
+    ) {
+      physicalRows.push({
+        id: r.id,
+        oldSlot: {
+          subject: r.oldSubject,
+          channel: r.oldChannel,
+          slot: r.oldSlot,
+        },
+        newSlot: {
+          subject: r.newSubject,
+          channel: r.newChannel,
+          slot: r.newSlot,
+        },
+      });
+    }
   }
   for (const s of sealedSlots) addLockSlot(s.subject, s.channel, s.slot);
   for (const pair of undonePairs) {
@@ -432,10 +409,10 @@ export async function loadDecisionUndoPlan(
   return {
     physicalUpdateIds,
     physicalGroups: [...groupMap.values()],
+    physicalRows,
     sealedSlots,
-    allInsertedIds,
+    allInsertedIds: insertedIds,
     allLockSlots: [...lockSlotMap.values()],
-    stackedRekeyNewSlots: [],
   };
 }
 
@@ -616,13 +593,7 @@ export async function checkDecisionUndoPlan(
   }
 
   if (plan.sealedSlots.length > 0) {
-    const slotsJson = JSON.stringify(
-      plan.sealedSlots.map((s) => ({
-        subject: s.subject,
-        channel: s.channel,
-        slot: s.slot,
-      })),
-    );
+    const slotsJson = slotsToJson(plan.sealedSlots);
     if (options.forUpdate) {
       await client.execute(sql`
         SELECT dcs."decisionId"
@@ -657,7 +628,9 @@ export async function checkDecisionUndoPlan(
     for (const slot of plan.sealedSlots) {
       const actualId = actualByKey.get(slotKey(slot)) ?? null;
       if (actualId === slot.sealedWinnerId) continue;
-      if (actualId !== null) {
+      // Refuse stacked compensation on vacated old or rekeyed new scopes so
+      // a newer release on a physical-rekey scope can never hide a restored row.
+      if (actualId !== null && !slot.rekeyOld && !slot.rekeyNew) {
         mismatchedWithActual.push({ slot, actualId });
       } else {
         hardMismatches.push({ slot, actualId });
@@ -669,13 +642,10 @@ export async function checkDecisionUndoPlan(
       receiptSeq,
       mismatchedWithActual,
     );
-    plan.stackedRekeyNewSlots = [];
     for (const { slot, actualId } of mismatchedWithActual) {
-      if (acceptedStacked.has(slotKey(slot))) {
-        if (slot.rekeyNew) plan.stackedRekeyNewSlots.push(slot);
-        continue;
+      if (!acceptedStacked.has(slotKey(slot))) {
+        hardMismatches.push({ slot, actualId });
       }
-      hardMismatches.push({ slot, actualId });
     }
 
     for (const { slot, actualId } of hardMismatches) {
@@ -711,6 +681,9 @@ export async function applyDecisionUndo(
   restoredPhysical: number;
   appendedDecisions: number;
   undoDecisionLinks: WriteReceiptUndoDecisionLink[];
+  appendedDistinctLinks: Array<
+    DecisionSlotTuple & { appendedDecisionId: string }
+  >;
 }> {
   let restoredPhysical = 0;
 
@@ -754,27 +727,18 @@ export async function applyDecisionUndo(
     }),
   );
 
-  // Compensate every slot where this receipt inserted Decisions (plus any
-  // rekeyNew slot whose winner was left behind by a stacked undone receipt).
-  const compMap = new Map<string, WriteReceiptSealedDecisionSlot>();
-  for (const s of plan.sealedSlots) {
-    if (!s.inserted) continue;
-    const key = slotKey(s);
-    if (!distinctMap.has(key)) compMap.set(key, s);
-  }
-  for (const s of plan.stackedRekeyNewSlots) {
-    const key = slotKey(s);
-    if (!distinctMap.has(key) && !compMap.has(key)) compMap.set(key, s);
-  }
-  const compensateSlots = [...compMap.values()];
-
+  const compensateSlots = plan.sealedSlots.filter(
+    (s) => s.inserted && !distinctMap.has(slotKey(s)),
+  );
   const distinctSlots = [...distinctMap.values()].sort(
     (a, b) =>
       a.subject.localeCompare(b.subject) || a.other.localeCompare(b.other),
   );
   const { actorKind, actorId } = actorFields(actor);
-  let appendedDecisions = 0;
-  const undoDecisionLinks: WriteReceiptUndoDecisionLink[] = [];
+  let undoDecisionLinks: WriteReceiptUndoDecisionLink[] = [];
+  let appendedDistinctLinks: Array<
+    DecisionSlotTuple & { appendedDecisionId: string }
+  > = [];
 
   if (compensateSlots.length > 0) {
     const compPayload = compensateSlots.map((s) => ({
@@ -783,21 +747,15 @@ export async function applyDecisionUndo(
       slot: s.slot,
       winnerId: s.sealedWinnerId,
       priorId: s.priorDecisionId ?? null,
-      hasExplicitPrior: s.priorDecisionId !== undefined,
     }));
-    const excludeInserted =
-      plan.allInsertedIds.length > 0 ? plan.allInsertedIds : [];
     const res = await tx.execute<
-      DecisionSlotTuple & {
-        appendedId: string;
-        restoredId: string | null;
-      }
+      DecisionSlotTuple & { appendedId: string; restoredId: string | null }
     >(sql`
       WITH target_slots AS (
-        SELECT s.subject, s.channel, s.slot, s."winnerId"::uuid AS winner_id,
-          s."priorId"::uuid AS explicit_prior_id, s."hasExplicitPrior" AS has_explicit_prior
+        SELECT s.subject, s.channel, s.slot,
+          s."winnerId"::uuid AS winner_id, s."priorId"::uuid AS prior_id
         FROM jsonb_to_recordset(${JSON.stringify(compPayload)}::jsonb)
-          AS s(subject text, channel text, slot text, "winnerId" text, "priorId" text, "hasExplicitPrior" boolean)
+          AS s(subject text, channel text, slot text, "winnerId" text, "priorId" text)
       ),
       per_slot AS (
         SELECT ts.subject, ts.channel, ts.slot,
@@ -812,18 +770,7 @@ export async function applyDecisionUndo(
           winner.field AS w_field, winner.other AS w_other
         FROM target_slots ts
         LEFT JOIN "Decision" winner ON winner.id = ts.winner_id
-        LEFT JOIN LATERAL (
-          SELECT d.id, d.field, d.kind, d.value, d.other, d."proposalHash", d."actorKind", d."actorId"
-          FROM "Decision" d
-          WHERE (
-            ts.has_explicit_prior AND d.id = ts.explicit_prior_id
-          ) OR (
-            NOT ts.has_explicit_prior
-            AND d.subject = ts.subject AND d.channel = ts.channel AND d.slot = ts.slot
-            ${excludeInserted.length > 0 ? sql`AND d.id <> ALL(${uuidArrayParam(excludeInserted)})` : sql``}
-          )
-          ORDER BY d.at DESC, d.id DESC LIMIT 1
-        ) prior ON TRUE
+        LEFT JOIN "Decision" prior ON prior.id = ts.prior_id
       ),
       inserted AS (
         INSERT INTO "Decision" (
@@ -846,20 +793,19 @@ export async function applyDecisionUndo(
       JOIN per_slot ps
         ON ps.subject = ins.subject AND ps.channel = ins.channel AND ps.slot = ins.slot
     `);
-    appendedDecisions += res.rows.length;
-    for (const row of res.rows) {
-      undoDecisionLinks.push({
-        subject: row.subject,
-        channel: row.channel,
-        slot: row.slot,
-        appendedDecisionId: row.appendedId,
-        restoredDecisionId: row.restoredId,
-      });
-    }
+    undoDecisionLinks = res.rows.map((r) => ({
+      subject: r.subject,
+      channel: r.channel,
+      slot: r.slot,
+      appendedDecisionId: r.appendedId,
+      restoredDecisionId: r.restoredId,
+    }));
   }
 
   if (distinctSlots.length > 0) {
-    const res = await tx.execute(sql`
+    const res = await tx.execute<
+      DecisionSlotTuple & { appendedId: string }
+    >(sql`
       INSERT INTO "Decision" (
         channel, subject, slot, field, kind, value, other, "proposalHash", "actorKind", "actorId", at
       )
@@ -871,36 +817,114 @@ export async function applyDecisionUndo(
         ), '-infinity'::timestamp) + interval '1 millisecond')
       FROM jsonb_to_recordset(${JSON.stringify(distinctSlots)}::jsonb)
         AS p(subject text, other text)
+      RETURNING subject, channel, slot, id::text AS "appendedId"
     `);
-    appendedDecisions += affectedRows(res);
+    appendedDistinctLinks = res.rows.map((r) => ({
+      subject: r.subject,
+      channel: r.channel,
+      slot: r.slot,
+      appendedDecisionId: r.appendedId,
+    }));
   }
 
-  return { restoredPhysical, appendedDecisions, undoDecisionLinks };
+  return {
+    restoredPhysical,
+    appendedDecisions: undoDecisionLinks.length + appendedDistinctLinks.length,
+    undoDecisionLinks,
+    appendedDistinctLinks,
+  };
 }
 
-/** Verify physically restored Decision rows match `first_before` natively in Postgres. */
+/**
+ * Verify physically restored `Decision` rows AND confirm `DecisionCurrentState`
+ * holds the exact expected winner for every slot undo touched before marking
+ * the receipt undone (catches disabled triggers and hidden restored rows).
+ */
 export async function verifyRestoredDecisions(
   tx: DrizzleTransaction,
   receiptId: string,
   plan: DecisionUndoPlan,
-): Promise<void> {
-  if (plan.physicalUpdateIds.length === 0) return;
-  const res = await tx.execute<{ badCount: number }>(sql`
-    SELECT count(*)::int AS "badCount"
-    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision') c
-    LEFT JOIN "Decision" d ON d.id = (c.pk ->> 'id')::uuid
-    WHERE (c.pk ->> 'id')::uuid = ANY(${uuidArrayParam(plan.physicalUpdateIds)})
-      AND (
-        d.id IS NULL
-        OR EXISTS (
-          SELECT 1 FROM unnest(c.changed_cols) AS col
-          WHERE ${decisionColDiffSql("c.first_before", "c.before_jnulls")}
+  undoDecisionLinks: readonly WriteReceiptUndoDecisionLink[],
+  appendedDistinctLinks: ReadonlyArray<
+    DecisionSlotTuple & { appendedDecisionId: string }
+  >,
+): Promise<DecisionUndoConflict[]> {
+  if (plan.physicalUpdateIds.length > 0) {
+    const res = await tx.execute<{ badCount: number }>(sql`
+      SELECT count(*)::int AS "badCount"
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision') c
+      LEFT JOIN "Decision" d ON d.id = (c.pk ->> 'id')::uuid
+      WHERE (c.pk ->> 'id')::uuid = ANY(${uuidArrayParam(plan.physicalUpdateIds)})
+        AND (
+          d.id IS NULL
+          OR EXISTS (
+            SELECT 1 FROM unnest(c.changed_cols) AS col
+            WHERE ${decisionColDiffSql("c.first_before", "c.before_jnulls")}
+          )
         )
-      )
-  `);
-  if ((res.rows[0]?.badCount ?? 0) > 0) {
-    throw new Error(
-      `Post-restore verification failed for ${res.rows[0]?.badCount} Decision row(s) in receipt ${receiptId}.`,
-    );
+    `);
+    if ((res.rows[0]?.badCount ?? 0) > 0) {
+      throw new Error(
+        `Post-restore verification failed for ${res.rows[0]?.badCount} Decision row(s) in receipt ${receiptId}.`,
+      );
+    }
   }
+
+  const expected = new Map<
+    string,
+    DecisionSlotTuple & { exact: boolean; expectedId: string | null }
+  >();
+  const setExp = (
+    s: DecisionSlotTuple,
+    exact: boolean,
+    expectedId: string | null,
+  ) =>
+    expected.set(slotKey(s), {
+      subject: s.subject,
+      channel: s.channel,
+      slot: s.slot,
+      exact,
+      expectedId,
+    });
+  const sealedByKey = new Map(plan.sealedSlots.map((s) => [slotKey(s), s]));
+  for (const r of plan.physicalRows) {
+    const oldKey = slotKey(r.oldSlot);
+    const newKey = slotKey(r.newSlot);
+    if (!expected.has(oldKey)) setExp(r.oldSlot, false, null);
+    if (oldKey !== newKey && sealedByKey.get(newKey)?.sealedWinnerId === r.id) {
+      setExp(r.oldSlot, true, r.id);
+    }
+  }
+  for (const s of plan.sealedSlots) {
+    if (s.rekeyNew) setExp(s, true, s.priorDecisionId ?? null);
+  }
+  for (const l of undoDecisionLinks) setExp(l, true, l.appendedDecisionId);
+  for (const l of appendedDistinctLinks) setExp(l, true, l.appendedDecisionId);
+  if (expected.size === 0) return [];
+
+  const checkRes = await tx.execute<
+    DecisionSlotTuple & { actualId: string | null }
+  >(sql`
+    SELECT s.subject, s.channel, s.slot, dcs."decisionId"::text AS "actualId"
+    FROM jsonb_to_recordset(${JSON.stringify([...expected.values()])}::jsonb)
+      AS s(subject text, channel text, slot text, exact boolean, "expectedId" uuid)
+    LEFT JOIN "DecisionCurrentState" dcs
+      ON dcs.subject = s.subject AND dcs.channel = s.channel AND dcs.slot = s.slot
+    LEFT JOIN LATERAL (
+      SELECT d.id FROM "Decision" d
+      WHERE NOT s.exact
+        AND d.subject = s.subject AND d.channel = s.channel AND d.slot = s.slot
+      ORDER BY d.at DESC, d.id DESC LIMIT 1
+    ) latest ON TRUE
+    WHERE dcs."decisionId" IS DISTINCT FROM (CASE WHEN s.exact THEN s."expectedId" ELSE latest.id END)
+    ORDER BY s.subject, s.channel, s.slot
+  `);
+
+  return checkRes.rows.map((r) => ({
+    tableName: "Decision" as const,
+    pkKey: JSON.stringify(r.actualId ? { id: r.actualId } : {}),
+    entityId: r.actualId,
+    reason: "decision_superseded" as const,
+    decisionSlot: { subject: r.subject, channel: r.channel, slot: r.slot },
+  }));
 }

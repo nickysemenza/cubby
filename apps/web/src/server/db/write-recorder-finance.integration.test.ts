@@ -27,6 +27,7 @@ import {
 } from "~/server/generic/merge/operations/merge-undo.server";
 import {
   diffDatabaseSnapshots,
+  refreshOracleReadSnapshots,
   runWiredMergeAndUndo,
   snapshotAllPublicTables,
 } from "~/server/generic/merge/operations/write-recorder-oracle.fixtures";
@@ -214,6 +215,7 @@ describe("write recorder: wired financial-transaction merges, FX escape closure,
       merchant: "Synthetic Euro Merchant",
     });
 
+    await refreshOracleReadSnapshots(ctx.db);
     const before = await snapshotAllPublicTables(ctx.db);
     await mergeTwinFinancialTransactions(
       ctx.db,
@@ -264,8 +266,17 @@ describe("write recorder: wired financial-transaction merges, FX escape closure,
     expect(restoredPurchase?.fxStatus).toBe("estimated");
     expect(restoredPurchase?.statedTotal).toBe(11000n);
 
+    await refreshOracleReadSnapshots(ctx.db);
     const after = await snapshotAllPublicTables(ctx.db);
-    const diff = diffDatabaseSnapshots(before, after);
+    const diff = diffDatabaseSnapshots(before, after, {
+      expectedUndonePairs: [
+        {
+          entityKind: "financialTransaction",
+          survivorId: keeperTx.id,
+          donorId: loserTx.id,
+        },
+      ],
+    });
     expect(diff.unexplained).toEqual([]);
   });
 

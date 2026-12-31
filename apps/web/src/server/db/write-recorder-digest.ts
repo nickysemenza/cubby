@@ -273,26 +273,24 @@ export function diffReferenceDigests(
     actual.rows.map((r) => [`${r.tableName}\0${r.pkKey}`, r]),
   );
   const diffs: ReferenceDigestDiff[] = [];
+  const push = (
+    row: WriteReceiptReferenceDigestRow,
+    reason: ReferenceDigestDiff["reason"],
+  ) =>
+    diffs.push({
+      tableName: row.tableName,
+      pkKey: row.pkKey,
+      entityId: row.entityId ?? null,
+      reason,
+    });
   for (const [k, row] of actMap) {
     const prev = expMap.get(k);
     if (!prev || prev.hash !== row.hash) {
-      diffs.push({
-        tableName: row.tableName,
-        pkKey: row.pkKey,
-        entityId: row.entityId ?? null,
-        reason: prev ? "reference_changed" : "reference_added",
-      });
+      push(row, prev ? "reference_changed" : "reference_added");
     }
   }
   for (const [k, row] of expMap) {
-    if (!actMap.has(k)) {
-      diffs.push({
-        tableName: row.tableName,
-        pkKey: row.pkKey,
-        entityId: row.entityId ?? null,
-        reason: "reference_removed",
-      });
-    }
+    if (!actMap.has(k)) push(row, "reference_removed");
   }
   return diffs;
 }

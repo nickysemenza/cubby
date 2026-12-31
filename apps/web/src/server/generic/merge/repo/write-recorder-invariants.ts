@@ -50,24 +50,11 @@ type TableAfterRestoreCtx = {
   receiptId: string;
 };
 
-const KIND_CATEGORIES = new Set([
-  "vendor",
-  "product",
-  "purchase",
-  "expense",
-  "financialTransaction",
-  "inventory",
-  "location",
-  "project",
-  "task",
-  "ingredient",
-  "recipe",
-  "meal",
-  "shipment",
-  "ledgerParty",
-  "ledgerTransfer",
-  "run",
-]);
+const KIND_CATEGORIES = new Set(
+  "vendor,product,purchase,expense,financialTransaction,inventory,location,project,task,ingredient,recipe,meal,shipment,ledgerParty,ledgerTransfer,run".split(
+    ",",
+  ),
+);
 
 /** Single shared shipment lock handler (deduplicated across Shipment & ShipmentObservation). */
 const acquireShipmentLock: TableLockHandler = async (tx) => {
@@ -117,10 +104,9 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
       const categories = new Set<string>(["search", "relatedData", "problems"]);
       for (const c of summary.entityLiveChanges) {
         if (KIND_CATEGORIES.has(c.kind)) categories.add(c.kind);
-        if (!c.wasLiveBeforeUndo && c.isLiveAfterUndo) {
-          deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) + 1);
-        } else if (c.wasLiveBeforeUndo && !c.isLiveAfterUndo) {
-          deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) - 1);
+        const step = Number(c.isLiveAfterUndo) - Number(c.wasLiveBeforeUndo);
+        if (step !== 0) {
+          deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) + step);
         }
       }
       for (const [kind, delta] of deltaByKind) {
@@ -372,39 +358,36 @@ function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
           ...purchaseSnapshots,
         ]),
       ];
-      if (allPurchaseIds.length > 0) {
-        const linkEmails = await tx.execute<{ emailId: string }>(sql`
-          SELECT DISTINCT "emailId"::text AS "emailId"
-          FROM "EmailPurchaseLink"
-          WHERE "purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)})
-        `);
-        for (const r of linkEmails.rows) affectedEmailIds.add(r.emailId);
-        const obsEmails = await tx.execute<{ emailId: string }>(sql`
-          SELECT DISTINCT "emailId"::text AS "emailId"
-          FROM "SourceOrderObservation"
-          WHERE "purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)}) AND "emailId" IS NOT NULL
-        `);
-        for (const r of obsEmails.rows) affectedEmailIds.add(r.emailId);
-      }
       const touchedObsIds =
         summary.touchedIdsByTable.get("SourceOrderObservation") ?? [];
-      if (touchedObsIds.length > 0) {
-        const obsEmails = await tx.execute<{ emailId: string }>(sql`
-          SELECT DISTINCT "emailId"::text AS "emailId"
-          FROM "SourceOrderObservation"
-          WHERE id = ANY(${uuidArrayParam(touchedObsIds)}) AND "emailId" IS NOT NULL
-        `);
-        for (const r of obsEmails.rows) affectedEmailIds.add(r.emailId);
-      }
       const touchedOrderMailIds =
         summary.touchedIdsByTable.get("OrderMail") ?? [];
-      if (touchedOrderMailIds.length > 0) {
-        const omEmails = await tx.execute<{ id: string }>(sql`
-          SELECT DISTINCT id::text AS id
-          FROM "Email"
-          WHERE "orderMailId" = ANY(${uuidArrayParam(touchedOrderMailIds)})
-        `);
-        for (const r of omEmails.rows) affectedEmailIds.add(r.id);
+      if (
+        allPurchaseIds.length > 0 ||
+        touchedObsIds.length > 0 ||
+        touchedOrderMailIds.length > 0
+      ) {
+        const parts: ReturnType<typeof sql>[] = [];
+        if (allPurchaseIds.length > 0) {
+          parts.push(
+            sql`SELECT "emailId"::text AS id FROM "EmailPurchaseLink" WHERE "purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)})`,
+            sql`SELECT "emailId"::text AS id FROM "SourceOrderObservation" WHERE "purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)}) AND "emailId" IS NOT NULL`,
+          );
+        }
+        if (touchedObsIds.length > 0) {
+          parts.push(
+            sql`SELECT "emailId"::text AS id FROM "SourceOrderObservation" WHERE id = ANY(${uuidArrayParam(touchedObsIds)}) AND "emailId" IS NOT NULL`,
+          );
+        }
+        if (touchedOrderMailIds.length > 0) {
+          parts.push(
+            sql`SELECT id::text AS id FROM "Email" WHERE "orderMailId" = ANY(${uuidArrayParam(touchedOrderMailIds)})`,
+          );
+        }
+        const emailRes = await tx.execute<{ id: string }>(
+          sql`SELECT DISTINCT id FROM (${sql.join(parts, sql` UNION ALL `)}) s`,
+        );
+        for (const r of emailRes.rows) affectedEmailIds.add(r.id);
       }
 
       const hooks =
@@ -414,7 +397,7 @@ function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
       if (affectedEmailIds.size > 0 && hooks) {
         const txDb = databaseForTransaction(tx);
         for (const emailId of [...affectedEmailIds].sort()) {
-          await hooks.reconcileEmail(txDb, emailId);
+          await hooks.reconcileEmailProjection(txDb, emailId);
         }
       }
       if (purchaseSnapshots.size > 0 && hooks) {
@@ -444,14 +427,13 @@ function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
         }
       }
       if (candidateSearchRefs.size > 0) {
-        const candidates = [...candidateSearchRefs.values()];
         const existingRes = await tx.execute<{
           entityKind: SearchableEntity;
           entityId: string;
         }>(sql`
           SELECT DISTINCT sd."entityKind", sd."entityId"::text AS "entityId"
           FROM "SearchDocument" sd
-          JOIN jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
+          JOIN jsonb_to_recordset(${JSON.stringify([...candidateSearchRefs.values()])}::jsonb)
             AS c("entityKind" text, "entityId" uuid)
             ON sd."entityKind" = c."entityKind" AND sd."entityId" = c."entityId"
           ORDER BY sd."entityKind", "entityId"
