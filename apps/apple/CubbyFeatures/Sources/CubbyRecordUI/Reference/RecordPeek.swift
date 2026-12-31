@@ -50,7 +50,7 @@ struct RecordPeek: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            state = .failed(.from(error))
+            state = .failed(ErrorDiagnostic(error: error))
         }
     }
 
@@ -229,7 +229,7 @@ package struct RecordPeekContent: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(SharedCopy.Failure.couldNotLoad(title: descriptor.singular.lowercased()))
                             .font(.caption.weight(.medium))
-                        Text(diagnostic.message)
+                        Text(diagnostic.summary)
                             .font(.caption)
                     }
                 } icon: {
