@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 
+import type { R2Bucket } from "@cloudflare/workers-types";
 import { userId } from "@cubby/schemas/identifiers";
 import { PLOT_METRIC_BY_ID } from "@cubby/schemas/plot";
-import { and, eq } from "drizzle-orm";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { and, asc, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -18,6 +20,7 @@ import {
   readSleepSamples,
   recordedYears,
 } from "~/domains/year-in-review/server/records.server";
+import { setCfEnv } from "~/server/cf-env";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
@@ -2021,5 +2024,177 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
         ),
       );
     expect(sleepDay?.stages?.sleep?.sleepingHrBpm).toBe(54);
+  });
+
+  it("retains rollback deletion outbox on failed R2 cleanup, drains on repeat erase, preserves null legacy bounds, and backfills cold-only streams", async () => {
+    const STEPS = "HKQuantityTypeIdentifierStepCount";
+    const { phone, owner, generation } = await setupMember([STEPS]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    await uploadHealth(phone, {
+      generation,
+      type: STEPS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: randomUUID(),
+          start: "2025-11-10T15:00:00.000Z",
+          end: "2025-11-10T15:10:00.000Z",
+          source: "Watch",
+          unit: "count",
+          value: 1500,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: randomUUID(),
+          start: "2026-01-12T15:00:00.000Z",
+          end: "2026-01-12T15:10:00.000Z",
+          source: "Watch",
+          unit: "count",
+          value: 2500,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const [stepStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, STEPS)),
+      );
+
+    // 1. Simulate legacy NULL coverage bounds + archive only one month (2026-01):
+    // must NOT fabricate incomplete single-month bounds.
+    await client
+      .update(healthCoverage)
+      .set({ earliest: null, latest: null })
+      .where(
+        and(
+          eq(healthCoverage.memberId, owner.id),
+          eq(healthCoverage.type, STEPS),
+        ),
+      );
+    await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: stepStream!.id,
+      monthKey: "2026-01",
+    });
+    const [covAfterOneMonth] = await client
+      .select({
+        earliest: healthCoverage.earliest,
+        latest: healthCoverage.latest,
+      })
+      .from(healthCoverage)
+      .where(
+        and(
+          eq(healthCoverage.memberId, owner.id),
+          eq(healthCoverage.type, STEPS),
+        ),
+      );
+    expect(covAfterOneMonth).toEqual({ earliest: null, latest: null });
+    const statusFull = await healthStatus(phone);
+    expect(statusFull.coverage.find((c) => c.type === STEPS)).toMatchObject({
+      earliest: "2025-11-10T15:00:00.000Z",
+      latest: "2026-01-12T15:00:00.000Z",
+    });
+
+    // 2. Archive remaining month, prune all hot HealthReading & HealthDay rows,
+    // reset daysRolledUp=false, and verify backfillPendingHealthDays rebuilds
+    // HealthDay from cold locators + R2 segments!
+    await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: stepStream!.id,
+      monthKey: "2025-11",
+    });
+    await client.delete(healthReading);
+    await client.delete(healthDay);
+    await client
+      .update(healthStream)
+      .set({ daysRolledUp: false, rollupVersion: 1 })
+      .where(eq(healthStream.id, stepStream!.id));
+
+    setCfEnv(fromPartial({ ARCHIVE_BUCKET: mem.bucket }));
+    try {
+      const bf = await backfillPendingHealthDays(ctx.db);
+      expect(bf.processedStreams).toBe(1);
+    } finally {
+      setCfEnv(undefined);
+    }
+    const rebuiltDays = await client
+      .select({ date: healthDay.date, sum: healthDay.sum })
+      .from(healthDay)
+      .where(eq(healthDay.streamId, stepStream!.id))
+      .orderBy(asc(healthDay.date));
+    expect(rebuiltDays).toEqual([
+      { date: "2025-11-10", sum: 1500 },
+      { date: "2026-01-12", sum: 2500 },
+    ]);
+
+    // 3. Failed verification + failed rollback delete keeps durable outbox row;
+    // repeat disconnectHealth(erase=true) with zero remaining segments drains it.
+    await uploadHealth(phone, {
+      generation,
+      type: STEPS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: randomUUID(),
+          start: "2026-03-10T15:00:00.000Z",
+          end: "2026-03-10T15:10:00.000Z",
+          source: "Watch",
+          unit: "count",
+          value: 400,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+    const corruptAndDeleteFailBucket: R2Bucket = fromPartial({
+      put: async (key: string, value: ArrayBuffer | ArrayBufferView) => {
+        await mem.bucket.put(key, value);
+        return null;
+      },
+      get: async () =>
+        fromPartial({
+          size: 3,
+          arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+        }),
+      delete: async () => {
+        throw new Error("simulated R2 delete outage during rollback");
+      },
+    });
+    await expect(
+      archiveHealthStreamMonth(ctx.db, corruptAndDeleteFailBucket, {
+        streamId: stepStream!.id,
+        monthKey: "2026-03",
+      }),
+    ).rejects.toThrow("failed verification");
+    const outboxAfterRollback = await client
+      .select()
+      .from(healthArchiveDeletion)
+      .where(eq(healthArchiveDeletion.memberId, owner.id));
+    expect(outboxAfterRollback).toHaveLength(1);
+    expect(outboxAfterRollback[0]!.attempts).toBe(1);
+
+    // Erase once without bucket (segments removed, all keys queued in outbox).
+    await disconnectHealth(phone, true, undefined);
+    const queuedBeforeRepeat = await client
+      .select()
+      .from(healthArchiveDeletion)
+      .where(eq(healthArchiveDeletion.memberId, owner.id));
+    expect(queuedBeforeRepeat.length).toBeGreaterThanOrEqual(3);
+
+    // Repeat erase with working bucket even though 0 segments remain -> drains all!
+    await disconnectHealth(phone, true, mem.bucket);
+    const remainingOutbox = await client
+      .select()
+      .from(healthArchiveDeletion)
+      .where(eq(healthArchiveDeletion.memberId, owner.id));
+    expect(remainingOutbox).toEqual([]);
+    expect(mem.store.size).toBe(0);
   });
 });

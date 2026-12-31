@@ -18,6 +18,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  lte,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
@@ -648,22 +649,38 @@ export async function archiveHealthStreamMonth(
   const { streamId, monthKey } = input;
   const { monthStart, nextMonthStart } = monthKeyBounds(monthKey);
 
-  let uploadedObjectKey: string | null = null;
+  // Look up the stream and persist a durable cleanup reservation in
+  // HealthArchiveDeletion BEFORE any bytes touch R2. If the upload,
+  // verification, transaction, or process crashes mid-flight, the reserved key
+  // remains discoverable by disconnectHealth(erase) and background outbox drain.
+  const [initialStream] = await getDb(db)
+    .select({
+      id: healthStream.id,
+      memberId: healthStream.memberId,
+      type: healthStream.type,
+    })
+    .from(healthStream)
+    .where(eq(healthStream.id, streamId))
+    .limit(1);
+  if (!initialStream) {
+    throw new Error(`HealthStream ${streamId} not found.`);
+  }
+
+  const segmentId = crypto.randomUUID();
+  const objectKey = healthArchiveObjectKey(
+    initialStream.memberId,
+    streamId,
+    monthKey,
+    segmentId,
+  );
+  await getDb(db)
+    .insert(healthArchiveDeletion)
+    .values({ objectKey, memberId: initialStream.memberId })
+    .onConflictDoNothing();
+
   try {
     return await withTransactionDatabase(db, async (tx) => {
       const txClient = getDb(tx);
-      const [initialStream] = await txClient
-        .select({
-          id: healthStream.id,
-          memberId: healthStream.memberId,
-          type: healthStream.type,
-        })
-        .from(healthStream)
-        .where(eq(healthStream.id, streamId))
-        .limit(1);
-      if (!initialStream) {
-        throw new Error(`HealthStream ${streamId} not found.`);
-      }
 
       // Acquire member-shared then type-exclusive locks BEFORE reading samples
       // and hold both through R2 upload, pre-publication verification, and
@@ -866,7 +883,13 @@ export async function archiveHealthStreamMonth(
       }
 
       const finalSamples = [...mergedByUuid.values()].sort(compareSamplesDesc);
-      if (finalSamples.length === 0) return null;
+      if (finalSamples.length === 0) {
+        // Nothing was uploaded to R2; release the unused cleanup reservation.
+        await txClient
+          .delete(healthArchiveDeletion)
+          .where(eq(healthArchiveDeletion.objectKey, objectKey));
+        return null;
+      }
 
       let minStartMs = Number.POSITIVE_INFINITY;
       let maxStartMs = Number.NEGATIVE_INFINITY;
@@ -898,14 +921,6 @@ export async function archiveHealthStreamMonth(
         .orderBy(desc(healthArchiveSegment.generation))
         .limit(1);
       const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
-
-      const segmentId = crypto.randomUUID();
-      const objectKey = healthArchiveObjectKey(
-        streamRow.memberId,
-        streamId,
-        monthKey,
-        segmentId,
-      );
       const encoded = await encodeHealthArchiveSegment(finalSamples);
 
       await bucket.put(objectKey, encoded.bytes, {
@@ -921,11 +936,11 @@ export async function archiveHealthStreamMonth(
           sampleCount: String(encoded.sampleCount),
         },
       });
-      uploadedObjectKey = objectKey;
 
       // Verify R2 object integrity BEFORE publishing HealthArchiveSegment or
       // HealthReadingLocator. Any mismatch rolls back without mutating Postgres
-      // and deletes the uploaded R2 object in the outer catch block.
+      // while the pre-committed HealthArchiveDeletion reservation guarantees
+      // durable cleanup even if immediate deletion or the process fails.
       const { verification } = await verifyArchiveObject(bucket, {
         segmentId,
         objectKey,
@@ -982,7 +997,14 @@ export async function archiveHealthStreamMonth(
         `);
       }
 
-      // Opportunistically backfill missing HealthCoverage bounds if present.
+      // Release the pre-upload cleanup reservation atomically with segment publication.
+      await txClient
+        .delete(healthArchiveDeletion)
+        .where(eq(healthArchiveDeletion.objectKey, objectKey));
+
+      // Expand already-initialized HealthCoverage bounds without fabricating
+      // incomplete bounds from a single month on legacy rows where earliest/latest
+      // is still NULL (healthStatus falls back to full-stream bounds until backfill).
       const ignoreBefore =
         streamRow.type === "HKActivitySummaryTypeIdentifier"
           ? new Date("2014-01-01T00:00:00.000Z")
@@ -1000,8 +1022,8 @@ export async function archiveHealthStreamMonth(
         await txClient
           .update(healthCoverage)
           .set({
-            earliest: sql`CASE WHEN ${healthCoverage.earliest} IS NULL THEN ${minValid} ELSE LEAST(${healthCoverage.earliest}, ${minValid}) END`,
-            latest: sql`CASE WHEN ${healthCoverage.latest} IS NULL THEN ${maxValid} ELSE GREATEST(${healthCoverage.latest}, ${maxValid}) END`,
+            earliest: sql`CASE WHEN ${healthCoverage.earliest} IS NULL THEN NULL ELSE LEAST(${healthCoverage.earliest}, ${minValid}) END`,
+            latest: sql`CASE WHEN ${healthCoverage.latest} IS NULL THEN NULL ELSE GREATEST(${healthCoverage.latest}, ${maxValid}) END`,
           })
           .where(
             and(
@@ -1014,17 +1036,20 @@ export async function archiveHealthStreamMonth(
       return { segment: createdSegment!, verification };
     });
   } catch (error) {
-    // Clean up the newly uploaded R2 object if verification or the Postgres
-    // transaction failed so no orphan PHI object is left behind.
-    if (uploadedObjectKey) {
-      await bucket.delete(uploadedObjectKey).catch((cleanupError) => {
-        // SILENT: best-effort cleanup on rollback; original error is rethrown immediately below.
-        log.error("Failed to delete orphaned archive object after rollback", {
-          objectKey: uploadedObjectKey,
-          error: cleanupError,
-        });
+    // Attempt immediate cleanup via the durable HealthArchiveDeletion outbox.
+    // If R2 deletion fails (or if the process crashed before reaching catch),
+    // the pre-committed HealthArchiveDeletion row remains for periodic drain
+    // and future disconnectHealth(erase) retries.
+    await drainPendingHealthArchiveDeletions(db, bucket, {
+      memberId: initialStream.memberId,
+      objectKeys: [objectKey],
+    }).catch((cleanupError) => {
+      // SILENT: durable outbox row remains in Postgres; rethrow original error below.
+      log.error("Failed to drain rollback archive deletion outbox", {
+        objectKey,
+        error: cleanupError,
       });
-    }
+    });
     throw error;
   }
 }
@@ -1326,17 +1351,40 @@ export async function verifyAndRestoreHealthSegment(
 export async function drainPendingHealthArchiveDeletions(
   db: Database,
   bucket: R2Bucket | undefined,
-  options: { memberId?: LedgerPartyId; limit?: number } = {},
+  options: {
+    memberId?: LedgerPartyId;
+    objectKeys?: readonly string[];
+    minAgeMs?: number;
+    limit?: number;
+  } = {},
 ): Promise<DrainPendingHealthArchiveDeletionsResult> {
+  if (options.objectKeys && options.objectKeys.length === 0) {
+    return { deletedCount: 0, failedCount: 0, failedKeys: [] };
+  }
   const client = getDb(db);
+  const cutoff =
+    options.minAgeMs && options.minAgeMs > 0
+      ? new Date(Date.now() - options.minAgeMs)
+      : null;
+  const conditions = [
+    options.memberId
+      ? eq(healthArchiveDeletion.memberId, options.memberId)
+      : undefined,
+    options.objectKeys
+      ? inArray(healthArchiveDeletion.objectKey, [...options.objectKeys])
+      : undefined,
+    cutoff ? lte(healthArchiveDeletion.enqueuedAt, cutoff) : undefined,
+    // Never delete an object that is published as a live HealthArchiveSegment.
+    sql`NOT EXISTS (
+      SELECT 1 FROM "HealthArchiveSegment" s
+      WHERE s."objectKey" = ${healthArchiveDeletion.objectKey}
+        AND s."erasedAt" IS NULL
+    )`,
+  ];
   const baseQuery = client
     .select({ objectKey: healthArchiveDeletion.objectKey })
     .from(healthArchiveDeletion)
-    .where(
-      options.memberId
-        ? eq(healthArchiveDeletion.memberId, options.memberId)
-        : undefined,
-    )
+    .where(and(...conditions))
     .orderBy(asc(healthArchiveDeletion.enqueuedAt));
   const pending =
     options.limit !== undefined

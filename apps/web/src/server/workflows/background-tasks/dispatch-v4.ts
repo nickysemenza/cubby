@@ -1817,17 +1817,27 @@ async function runBackgroundJobV4(
           { USDAClient },
           { requestUsdaRelease },
           { backfillPendingHealthDays },
+          { drainPendingHealthArchiveDeletions },
+          { getArchiveBucket },
         ] = await Promise.all([
           import("~/domains/coaching/server/service/coaching.service"),
           import("~/server/clients/usda"),
           import("~/domains/usda-release/server/service/client"),
           import("~/domains/health/server/repo/archive"),
+          import("~/domains/health/server/repo/health-archive-r2"),
+          import("~/server/cf-env"),
         ]);
         await refreshDirtyCoachingMembers(
           db,
           new USDAClient(requestUsdaRelease()),
         );
         const healthBackfill = await backfillPendingHealthDays(db);
+        // Drain any orphaned or previously failed R2 PHI erasure rows older than
+        // 2 minutes so crashed uploads/erasures converge without waiting for a new erase.
+        await drainPendingHealthArchiveDeletions(db, getArchiveBucket(), {
+          minAgeMs: 120_000,
+          limit: 100,
+        });
         if (healthBackfill.more) {
           await enqueueBackgroundJob({
             version: 4,

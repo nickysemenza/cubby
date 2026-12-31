@@ -430,12 +430,14 @@ export async function disconnectHealth(
           })),
         )
         .onConflictDoNothing();
-      await runAfterCommit(db, async (committedDb) => {
-        await drainPendingHealthArchiveDeletions(committedDb, bucket, {
-          memberId: id,
-        });
-      });
     }
+    // Always drain any pending outbox deletions for this member after commit,
+    // even when segmentRows is empty (retries after prior R2 errors or crashes).
+    await runAfterCommit(db, async (committedDb) => {
+      await drainPendingHealthArchiveDeletions(committedDb, bucket, {
+        memberId: id,
+      });
+    });
     await client
       .delete(healthReadingLocator)
       .where(inArray(healthReadingLocator.streamId, streams));
@@ -1077,8 +1079,28 @@ export async function backfillPendingHealthDays(
   if (!target) return { processedStreams: 0, more: false };
 
   const isSleep = target.type === SLEEP_ANALYSIS;
-  const endpoint = (order: typeof asc) =>
-    client
+  const readStreamRangeBounds = async (
+    queryClient: ReturnType<typeof getDb>,
+  ): Promise<{ minStart: Date | null; maxBound: Date | null }> => {
+    const [hotMin] = await queryClient
+      .select({ start: reading.start })
+      .from(reading)
+      .where(
+        and(
+          eq(reading.streamId, target.id),
+          isNotNull(reading.start),
+          isSleep
+            ? and(
+                isNotNull(reading.end),
+                isNotNull(reading.label),
+                lte(reading.start, reading.end),
+              )
+            : isNotNull(reading.value),
+        ),
+      )
+      .orderBy(asc(reading.start))
+      .limit(1);
+    const [hotMax] = await queryClient
       .select({ start: reading.start, end: reading.end })
       .from(reading)
       .where(
@@ -1094,12 +1116,79 @@ export async function backfillPendingHealthDays(
             : isNotNull(reading.value),
         ),
       )
-      .orderBy(order(reading.start))
+      .orderBy(desc(reading.start))
       .limit(1);
-  const [[minRow], [maxRow]] = await Promise.all([
-    endpoint(asc),
-    endpoint(desc),
-  ]);
+    const [coldMin] = await queryClient
+      .select({ start: healthReadingLocator.start })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, target.id),
+          eq(healthReadingLocator.deleted, false),
+          isNotNull(healthReadingLocator.segmentId),
+          isNotNull(healthReadingLocator.start),
+          notExists(
+            queryClient
+              .select({ uuid: reading.uuid })
+              .from(reading)
+              .where(
+                and(
+                  eq(reading.streamId, healthReadingLocator.streamId),
+                  eq(reading.uuid, healthReadingLocator.uuid),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(healthReadingLocator.start))
+      .limit(1);
+    const [coldMax] = await queryClient
+      .select({
+        start: healthReadingLocator.start,
+        end: healthReadingLocator.end,
+      })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, target.id),
+          eq(healthReadingLocator.deleted, false),
+          isNotNull(healthReadingLocator.segmentId),
+          isNotNull(healthReadingLocator.start),
+          notExists(
+            queryClient
+              .select({ uuid: reading.uuid })
+              .from(reading)
+              .where(
+                and(
+                  eq(reading.streamId, healthReadingLocator.streamId),
+                  eq(reading.uuid, healthReadingLocator.uuid),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(desc(healthReadingLocator.start))
+      .limit(1);
+
+    const starts = [hotMin?.start, coldMin?.start].filter(
+      (d): d is Date => d != null,
+    );
+    const ends = [
+      isSleep ? (hotMax?.end ?? hotMax?.start) : hotMax?.start,
+      isSleep ? (coldMax?.end ?? coldMax?.start) : coldMax?.start,
+    ].filter((d): d is Date => d != null);
+    return {
+      minStart:
+        starts.length > 0
+          ? new Date(Math.min(...starts.map((d) => d.getTime())))
+          : null,
+      maxBound:
+        ends.length > 0
+          ? new Date(Math.max(...ends.map((d) => d.getTime())))
+          : null,
+    };
+  };
+  const { minStart, maxBound } = await readStreamRangeBounds(client);
 
   const finishCoverageBounds = async (tx: Database) => {
     const txClient = getDb(tx);
@@ -1135,7 +1224,7 @@ export async function backfillPendingHealthDays(
     }
   };
 
-  if (!minRow?.start || !maxRow?.start) {
+  if (!minStart || !maxBound) {
     const result = await withTransactionDatabase(db, async (tx) => {
       const txClient = getDb(tx);
       await advisoryXactLock(
@@ -1162,24 +1251,8 @@ export async function backfillPendingHealthDays(
           `${target.memberId}/${target.type}`,
         );
       }
-      const [newEndpoint] = await txClient
-        .select({ start: reading.start })
-        .from(reading)
-        .where(
-          and(
-            eq(reading.streamId, target.id),
-            isNotNull(reading.start),
-            isSleep
-              ? and(
-                  isNotNull(reading.end),
-                  isNotNull(reading.label),
-                  lte(reading.start, reading.end),
-                )
-              : isNotNull(reading.value),
-          ),
-        )
-        .limit(1);
-      if (newEndpoint) return { processedStreams: 0, more: true };
+      const recheckedBounds = await readStreamRangeBounds(txClient);
+      if (recheckedBounds.minStart) return { processedStreams: 0, more: true };
       const completed = await txClient
         .update(stream)
         .set({
@@ -1203,11 +1276,11 @@ export async function backfillPendingHealthDays(
   }
 
   let chunkStart = isSleep
-    ? shiftPlainDate(householdLocalDate(minRow.start), -1)
-    : householdLocalDate(minRow.start);
+    ? shiftPlainDate(householdLocalDate(minStart), -1)
+    : householdLocalDate(minStart);
   const maxDate = isSleep
-    ? shiftPlainDate(householdLocalDate(maxRow.end ?? maxRow.start), 1)
-    : householdLocalDate(maxRow.start);
+    ? shiftPlainDate(householdLocalDate(maxBound), 1)
+    : householdLocalDate(maxBound);
   while (chunkStart <= maxDate) {
     const candidateEnd = shiftPlainDate(
       chunkStart,
