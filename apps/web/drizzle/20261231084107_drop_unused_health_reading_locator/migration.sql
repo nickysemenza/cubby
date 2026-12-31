@@ -1,0 +1,2 @@
+-- cubby:contract HealthReadingLocator has 0 rows and was replaced by HealthReadingTombstone + HealthArchiveSegment.uuidBloom in #6318; drop the unused table alongside removing its last disconnectHealth cleanup call.
+DROP TABLE IF EXISTS "HealthReadingLocator";

@@ -1,0 +1,75 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f32c1daa-717a-4af9-840e-7174cd5d78d0",
+  "prevIds": [
+    "f4b5f475-cf42-40d6-aec1-a0fafc2380a6"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReadingLocator"
+      ],
+      "writes": [
+        "s|tbl|public.HealthReadingLocator",
+        "n|tbl|public.HealthReadingLocator",
+        "e|tbl|public.HealthReadingLocator",
+        "n|rel|public.HealthReadingLocator",
+        "n|type|public.HealthReadingLocator"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"HealthReadingLocator\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthReadingLocator\",\"streamId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthReadingLocator\",\"uuid\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthReadingLocator\",\"segmentId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthReadingLocator\",\"start\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthReadingLocator\",\"end\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"HealthReadingLocator\",\"deleted\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"HealthReadingLocator_stream_live_start_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"HealthReadingLocator\",\"HealthReadingLocator_streamId_HealthStream_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"HealthReadingLocator\",\"HealthReadingLocator_segmentId_HealthArchiveSegment_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"HealthReadingLocator\",\"HealthReadingLocator_pkey\"]"
+    }
+  ]
+}
