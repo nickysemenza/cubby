@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
-import { useMemberToneLookup } from "~/entity/components/member-full-name";
+import { useAvatarToneLookup } from "~/entity/components/member-full-name";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { Button } from "~/ui/primitives/button";
@@ -8,7 +8,7 @@ import { Row } from "~/ui/surfaces/row";
 import { UserAvatarDropdown } from "~/ui/surfaces/user-avatar-dropdown";
 
 export function AuthenticatedShellAccount() {
-  const resolveAvatarId = useMemberToneLookup();
+  const resolveAvatarId = useAvatarToneLookup();
   return <UserAvatarDropdown resolveAvatarId={resolveAvatarId} />;
 }
 
