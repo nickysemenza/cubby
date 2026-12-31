@@ -68,7 +68,13 @@ describe("planRelationSection", () => {
       target: "inventory",
       filterKey: "productIdFilter",
       urlKey: "productId",
-      columns: ["amount", "placement", "ownerLedgerPartyId", "verifiedAt"],
+      columns: [
+        "amount",
+        "placement",
+        "ownerLedgerPartyId",
+        "valuation",
+        "verifiedAt",
+      ],
     });
     // The create button prefills the real field, not the filter alias.
     expect(plan.seed).toMatchObject({ intent: "capture", field: "productId" });
