@@ -16,7 +16,10 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  isPossibleDuplicateQuestionSql,
+  needsYouQuestionStatus,
+} from "~/server/db/tables/needs-you";
 import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
@@ -155,7 +158,7 @@ export async function readCohorts(db: Database) {
    ) f
    GROUP BY f.kind),
  work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member
- FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} AND NOT coalesce(n.metadata ? 'repairAsk' OR n.metadata ? 'repairAsks', false) GROUP BY n."primaryEntity")
+ FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} AND NOT coalesce(n.metadata ? 'repairAsk' OR n.metadata ? 'repairAsks', false) AND NOT ${isPossibleDuplicateQuestionSql("n")} GROUP BY n."primaryEntity")
  SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
    coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
    coalesce(a.excepted, 0)::int AS excepted,

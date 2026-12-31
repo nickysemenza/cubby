@@ -732,6 +732,8 @@ describe("MCP catalog schemas", () => {
       "shipments.reassign.sourcePackageId",
       // A Changes by Cubby row names the field's opaque Answer handle.
       "field_authority.apply.suggestionId",
+      // Likely duplicates rows reuse `NeedsYouQuestion.id` handles (no shortcode).
+      "duplicates.keep_separate.questionIds",
       // OutingSet, RankingComparison and ProductExperience rows have no
       // shortcodes; these mutations and matchmaking selectors take their row
       // UUIDs (or the Recipe or Product shortcode for those rankings).

@@ -271,6 +271,11 @@ export type NeedsYouScope = {
   directMember?: boolean;
   /** Only questions whose primary record belongs to this domain. */
   domain?: NeedsYouDomain | null;
+  /**
+   * Include low-confidence `possible` duplicate rows (only for the Likely
+   * duplicates list and its keep-separate answer path; defaults to `false`).
+   */
+  includePossibleDuplicates?: boolean;
 };
 
 /**
@@ -285,9 +290,12 @@ export const openNeedsYouInScope = ({
   memberPartyId,
   directMember,
   domain,
+  includePossibleDuplicates,
 }: NeedsYouScope) =>
   and(
-    openQuestionForMember(memberPartyId, openRepairAsk(), directMember),
+    openQuestionForMember(memberPartyId, openRepairAsk(), directMember, {
+      includePossibleDuplicates,
+    }),
     domain
       ? inArray(
           needsYouQuestion.primaryEntity,

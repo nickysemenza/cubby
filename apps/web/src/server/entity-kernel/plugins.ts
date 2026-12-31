@@ -242,19 +242,56 @@ export async function loadRecordPartyHooks() {
 export async function loadQuestionHooks() {
   const [
     { openNeedsYouInScope },
+    { answerNeedsYouQuestion },
     { openRepairAsk, readRunAsks },
     { readSignInWait },
   ] = await Promise.all([
     import("~/domains/needs-you/server/repo/needs-you"),
+    import("~/domains/needs-you/server/repo/answer-needs-you"),
     import("~/domains/retailer-capture/server/repo/repair-ask"),
     import("~/domains/retailer-capture/server/repo/sign-in-wait"),
   ]);
   return {
     openNeedsYouInScope,
+    answerNeedsYouQuestion,
     openRepairAsk,
     readRunAsks,
     readSignInWait,
   };
+}
+
+let duplicateTypeRegistryPromise:
+  | Promise<
+      import("~/server/generic/duplicates/registry").DuplicateTypeRegistry
+    >
+  | undefined;
+
+/**
+ * Composition root for the shared Likely duplicates list.
+ * Adding an entity type means registering its entry in this array.
+ */
+export function loadDuplicateTypeRegistry() {
+  duplicateTypeRegistryPromise ??= Promise.all([
+    import("~/server/generic/duplicates/registry"),
+    import("~/domains/vendor/server/repo/duplicates"),
+    import("~/domains/purchase/server/repo/duplicates"),
+  ])
+    .then(
+      ([
+        { createDuplicateTypeRegistry },
+        { vendorDuplicateType },
+        { purchaseDuplicateType },
+      ]) =>
+        createDuplicateTypeRegistry([
+          vendorDuplicateType,
+          purchaseDuplicateType,
+        ]),
+    )
+    .catch((error) => {
+      duplicateTypeRegistryPromise = undefined;
+      throw error;
+    });
+  return duplicateTypeRegistryPromise;
 }
 
 /** Lazy loader for Run work-identity and push subtitle wording. */

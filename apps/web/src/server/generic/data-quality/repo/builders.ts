@@ -10,7 +10,10 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  isPossibleDuplicateQuestionSql,
+  needsYouQuestionStatus,
+} from "~/server/db/tables/needs-you";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 /** Ordinary check loaders share identity, liveness, bounded IDs and image presence.
@@ -59,6 +62,7 @@ export const hasOpenNeedsYouQuestionSql = (
   SELECT 1 FROM "NeedsYouQuestion" dq_nyq
   WHERE dq_nyq."status" = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)}
     AND NOT coalesce(dq_nyq.metadata ? 'repairAsk' OR dq_nyq.metadata ? 'repairAsks', false)
+    AND NOT ${isPossibleDuplicateQuestionSql("dq_nyq")}
     AND (
       (dq_nyq."primaryEntity" = ${entity} AND dq_nyq."primaryEntityId" = ${idExpr})
       OR (dq_nyq."secondaryEntity" = ${entity} AND dq_nyq."secondaryEntityId" = ${idExpr})

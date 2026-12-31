@@ -79,10 +79,17 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // nutrition.log_meal receipts name the rows it created.
   "nutrition.foods[].id",
   "nutrition.preparations[].mealRecipeId",
-  // A Needs you question has no shortcode; machinery.decide takes this row id.
+  // A Needs you question has no shortcode; machinery.decide and
+  // duplicates.keepSeparate take these exact question row ids.
   "machinery_read.items[].id",
   "machinery_read.groups[].sample.id",
   "machinery.questionId",
+  "duplicates_read.groups[].rows[].id",
+  "duplicates_read.groups[].rows[].cause.questionId",
+  "duplicates_read.groups[].possibleRows[].id",
+  "duplicates_read.groups[].possibleRows[].cause.questionId",
+  "duplicates.appliedIds[]",
+  "duplicates.skipped[].questionId",
   // An Ask row has no public shortcode; activity.retry takes this exact handle.
   "activity_read.failures[].target.id",
   // A forwarded-text intake receipt has no shortcode; imports.retryMessageIntake

@@ -7,7 +7,10 @@ import {
   vendorShortcode,
   type SourceTransactionRecordId,
 } from "@cubby/schemas/identifiers";
-import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
+import {
+  isNeedsYouBulkAnswer,
+  shortcodeEntitySchema,
+} from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { vendorEmailSender } from "@cubby/schemas/vendor-import-fields";
@@ -98,6 +101,7 @@ import {
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "~/server/generic/duplicates/storage";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 const accountPayloadSchema = z.object({
@@ -455,12 +459,16 @@ async function applyKeepDistinctAction(
       kind: "distinct",
       other: other!,
     });
-    if (
+    const parsedAuditEntity =
       row.primaryEntity === "purchase" ||
       row.primaryEntity === "financialTransaction"
-    ) {
+        ? shortcodeEntitySchema.safeParse(row.primaryEntity)
+        : row.clusterKey === LIKELY_DUPLICATES_CLUSTER_KEY
+          ? shortcodeEntitySchema.safeParse(row.primaryEntity)
+          : null;
+    if (parsedAuditEntity?.success) {
       await logAuditEntry(tx, actor, {
-        entityKind: row.primaryEntity,
+        entityKind: parsedAuditEntity.data,
         entityId: row.primaryEntityId,
         action: "update",
         changes: {
@@ -1732,6 +1740,8 @@ export async function answerNeedsYouQuestion(
    */
   member?: {
     memberPartyId: string | null;
+    /** Allow answering a stored `possible` row from the Likely duplicates list. */
+    includePossibleDuplicates?: boolean;
     /** Applies answers to a repair question, which is refused without it. */
     answer?: (
       tx: Database,
@@ -1753,6 +1763,7 @@ export async function answerNeedsYouQuestion(
             openNeedsYouInScope({
               memberPartyId: member?.memberPartyId,
               directMember: true,
+              includePossibleDuplicates: member?.includePossibleDuplicates,
             }),
           ),
         )

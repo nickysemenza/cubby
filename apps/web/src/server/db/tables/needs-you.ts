@@ -1,3 +1,4 @@
+import { duplicateListRankSchema } from "@cubby/schemas/duplicates";
 import {
   needsYouActionKindSchema,
   needsYouKindSchema,
@@ -159,6 +160,17 @@ export const needsYouQuestion = pgTable(
 export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsk' OR ${needsYouQuestion.metadata} ? 'repairAsks', false)`;
 
 /**
+ * Low-confidence `possible` rows stored for the shared Likely duplicates list.
+ * Readable via `duplicates.list`, but excluded from every Work / Needs you
+ * count, badge, notification, and "next item" query.
+ */
+const isPossibleDuplicateQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata}->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
+
+/** Raw-SQL form of {@link isPossibleDuplicateQuestion} for aliased queries. */
+export const isPossibleDuplicateQuestionSql = (alias: string): SQL<boolean> =>
+  sql<boolean>`coalesce(${sql.identifier(alias)}.metadata->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
+
+/**
  * Open questions this viewer may see. `directMember` says the member is acting
  * (`isDirectMember`), which opens every ordinary question in the household;
  * without it a viewer gets shared questions and `memberPartyId`'s own. Repair
@@ -169,12 +181,16 @@ export const openQuestionForMember = (
   memberPartyId?: string | null,
   pendingRepair?: SQL,
   directMember = false,
+  options?: { includePossibleDuplicates?: boolean },
 ) => {
   const own = memberPartyId
     ? eq(needsYouQuestion.memberPartyId, memberPartyId)
     : undefined;
   return and(
     eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    options?.includePossibleDuplicates
+      ? undefined
+      : not(isPossibleDuplicateQuestion),
     or(
       and(
         not(isRepairQuestion),

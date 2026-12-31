@@ -1,0 +1,707 @@
+import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import { and, eq, sql } from "drizzle-orm";
+import { createRepoIdentity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
+import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
+import { purchaseDuplicateType } from "~/domains/purchase/server/repo/duplicates";
+import { vendorDuplicateType } from "~/domains/vendor/server/repo/duplicates";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  decision,
+  financialTransactionAllocation,
+  needsYouQuestion,
+  vendor,
+} from "~/server/db/schema";
+import { loadDuplicateTypeRegistry } from "~/server/entity-kernel/plugins";
+import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
+import { keepSeparateDuplicates } from "~/server/generic/duplicates/answer";
+import { canonicalPairKey } from "~/server/generic/duplicates/core";
+import { readLikelyDuplicatesList } from "~/server/generic/duplicates/read";
+import {
+  createDuplicateTypeRegistry,
+  type AnyDuplicateTypeEntry,
+} from "~/server/generic/duplicates/registry";
+import {
+  evaluateDuplicateIds,
+  sweepDuplicateTypePage,
+  sweepRegisteredDuplicatesPage,
+  type DuplicateBudgetHitReport,
+  type DuplicateSweepCursorState,
+} from "~/server/generic/duplicates/runner";
+import {
+  LIKELY_DUPLICATES_CLUSTER_KEY,
+  likelyDuplicateDedupeKey,
+  parseLikelyDuplicateMetadata,
+} from "~/server/generic/duplicates/storage";
+import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+describe("Shared Likely duplicates backend (Postgres integration)", () => {
+  const ctx = withTestDb();
+
+  async function createMemberContext() {
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Household Member",
+      kind: "member",
+    });
+    const actor = ctx.actor;
+    return { party, actor };
+  }
+
+  async function makeBankAccount() {
+    return createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Checking",
+      identity: { kind: "cash" },
+    });
+  }
+
+  async function makeBankOnlyPurchase(input: {
+    accountId: Awaited<ReturnType<typeof makeBankAccount>>["entityId"];
+    vendorId: VendorId;
+    date: string;
+    amountMinor: bigint;
+  }) {
+    const pur = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: input.vendorId,
+      date: input.date,
+      orderId: null,
+      statedTotal: null,
+    });
+    const tx = await insert(ctx.db, "financialTransaction", {
+      accountId: input.accountId,
+      kind: "purchase",
+      status: "posted",
+      postedDate: input.date,
+      amount: input.amountMinor,
+      merchant: "Synthetic Bank Charge",
+    });
+    await getDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: tx.id,
+      purchaseId: pur.id,
+      amountMinor: input.amountMinor,
+      confirmsMerchant: true,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: pur.id,
+      name: "Synthetic Bank Charge",
+      cost: input.amountMinor,
+      date: input.date,
+      costType: "materials",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    return pur;
+  }
+
+  const activeVendorType: AnyDuplicateTypeEntry = {
+    ...vendorDuplicateType,
+    active: true,
+  };
+
+  it("enforces lifecycle: idempotent zero-write re-runs, auto-close, reopen when matching again on the same facts, and permanent member separation", async () => {
+    const { party, actor } = await createMemberContext();
+    const registry = createDuplicateTypeRegistry([activeVendorType]);
+
+    const storeA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Harbor Coffee",
+    });
+    const storeB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Harbor Coffee LLC",
+    });
+    const pairKey = canonicalPairKey("vendor", storeA.id, storeB.id);
+    const dedupeKey = likelyDuplicateDedupeKey(pairKey);
+
+    // 1. First sweep opens the pair as `likely`.
+    const first = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(first.opened).toBe(1);
+    expect(first.closed).toBe(0);
+
+    const [openedRow] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.dedupeKey, dedupeKey));
+    expect(openedRow).toBeDefined();
+    expect(openedRow!.status).toBe("open");
+    expect(openedRow!.clusterKey).toBe(LIKELY_DUPLICATES_CLUSTER_KEY);
+    expect(openedRow!.kind).toBe("duplicate_or_conflict");
+    const openedMeta = parseLikelyDuplicateMetadata(openedRow!.metadata);
+    expect(openedMeta?.rank).toBe("likely");
+    expect(openedMeta?.evidence.map((item) => item.code)).toEqual([
+      "store_same_normalized_name",
+    ]);
+    expect(openedMeta?.aiNote).toBeNull();
+    const firstUpdatedAt = openedRow!.updatedAt.getTime();
+
+    // 2. Re-running with nothing changed writes nothing (`updatedAt` untouched).
+    const second = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(second.opened).toBe(0);
+    expect(second.reopened).toBe(0);
+    expect(second.updated).toBe(0);
+    expect(second.closed).toBe(0);
+    expect(second.unchanged).toBe(1);
+
+    const [afterNoop] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, openedRow!.id));
+    expect(afterNoop!.updatedAt.getTime()).toBe(firstUpdatedAt);
+
+    // 3. When the pair disappears, it auto-closes (distinguishable from a member answer).
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic Unrelated Bakery" })
+      .where(eq(vendor.id, storeB.id));
+    const third = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(third.closed).toBe(1);
+
+    const [autoClosed] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, openedRow!.id));
+    expect(autoClosed!.status).toBe("dismissed");
+    expect(autoClosed!.answeredByUserId).toBeNull();
+    expect(autoClosed!.answeredAt).toBeNull();
+
+    // 4. Matching again on the exact same facts reopens the auto-closed row.
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "The Synthetic Harbor Coffee LLC" })
+      .where(eq(vendor.id, storeB.id));
+    const fourth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(fourth.reopened).toBe(1);
+    expect(fourth.opened).toBe(0);
+
+    const [reopened] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, openedRow!.id));
+    expect(reopened!.status).toBe("open");
+    expect(parseLikelyDuplicateMetadata(reopened!.metadata)?.digest).toBe(
+      openedMeta?.digest,
+    );
+
+    // 5. Member keeps separate -> status `answered` + `Decision(identity, distinct)`; never returns.
+    const answerResult = await keepSeparateDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      { questionIds: [reopened!.id] },
+    );
+    expect(answerResult.appliedIds).toEqual([reopened!.id]);
+    expect(answerResult.skipped).toEqual([]);
+
+    const [answered] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, reopened!.id));
+    expect(answered!.status).toBe("answered");
+    expect(answered!.answeredByUserId).toBe(actor.userId);
+    expect(answered!.answeredAt).not.toBeNull();
+
+    const distinctDecisions = await getDb(ctx.db)
+      .select()
+      .from(decision)
+      .where(
+        and(eq(decision.channel, "identity"), eq(decision.kind, "distinct")),
+      );
+    expect(distinctDecisions.length).toBe(1);
+
+    // Changing store name again still never reopens a member-separated pair.
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic Harbor Coffee Inc." })
+      .where(eq(vendor.id, storeB.id));
+    const fifth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(fifth.opened).toBe(0);
+    expect(fifth.reopened).toBe(0);
+    const [permanentlyAnswered] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, reopened!.id));
+    expect(permanentlyAnswered!.status).toBe("answered");
+  });
+
+  it("enforces an open-row cap across multiple sweeps, logs once per sweep, and keeps closing stale rows", async () => {
+    for (let index = 1; index <= 4; index += 1) {
+      await insertFieldsFixture(ctx.db, "vendor", {
+        name: `Synthetic Cap Merchant ${index}`,
+      });
+      await insertFieldsFixture(ctx.db, "vendor", {
+        name: `The Synthetic Cap Merchant ${index} Inc.`,
+      });
+    }
+
+    const cappedVendorType: AnyDuplicateTypeEntry = {
+      ...activeVendorType,
+      volumeBudget: 2,
+    };
+    const registry = createDuplicateTypeRegistry([cappedVendorType]);
+
+    async function runFullSweep() {
+      const reports: DuplicateBudgetHitReport[] = [];
+      let cursor: DuplicateSweepCursorState | null = null;
+      let opened = 0;
+      let closed = 0;
+      let pages = 0;
+      do {
+        const step = await sweepRegisteredDuplicatesPage(ctx.db, registry, {
+          cursor,
+          limit: 1,
+          onBudgetHit: (report) => reports.push(report),
+        });
+        pages += 1;
+        opened += step.page?.opened ?? 0;
+        closed += step.page?.closed ?? 0;
+        cursor = step.nextCursor;
+      } while (cursor !== null && pages < 25);
+      return { pages, opened, closed, reports };
+    }
+
+    // Sweep 1 opens at most 2 rows across all pages and warns once (not per page).
+    const sweep1 = await runFullSweep();
+    expect(sweep1.pages).toBeGreaterThan(2);
+    expect(sweep1.opened).toBe(2);
+    expect(sweep1.reports).toHaveLength(1);
+    expect(sweep1.reports[0]).toMatchObject({
+      entity: "vendor",
+      volumeBudget: 2,
+      openCount: 2,
+    });
+
+    // Sweep 2 opens 0 more rows (open-row cap holds across sweeps) and warns once.
+    const sweep2 = await runFullSweep();
+    expect(sweep2.opened).toBe(0);
+    expect(sweep2.closed).toBe(0);
+    expect(sweep2.reports).toHaveLength(1);
+
+    const openAfterSweep2 = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+          eq(needsYouQuestion.status, "open"),
+        ),
+      );
+    expect(openAfterSweep2).toHaveLength(2);
+
+    // Make one of the 2 open pairs stop matching while the cap is still full.
+    const staleOpenRow = openAfterSweep2[0]!;
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic Completely Unrelated Name" })
+      .where(
+        eq(vendor.id, parseEntityId("vendor", staleOpenRow.secondaryEntityId!)),
+      );
+
+    // Sweep 3 still closes the stale row and fills only the 1 freed slot, staying at 2 open.
+    const sweep3 = await runFullSweep();
+    expect(sweep3.closed).toBe(1);
+    expect(sweep3.opened).toBe(1);
+
+    const [closedStale] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, staleOpenRow.id));
+    expect(closedStale!.status).toBe("dismissed");
+
+    const openAfterSweep3 = await getDb(ctx.db)
+      .select({ id: needsYouQuestion.id })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+          eq(needsYouQuestion.status, "open"),
+        ),
+      );
+    expect(openAfterSweep3).toHaveLength(2);
+  });
+
+  it("excludes possible rows from every Work/needs-you count and read while exposing them separately in duplicates.list", async () => {
+    const { party, actor } = await createMemberContext();
+    const registry = createDuplicateTypeRegistry([activeVendorType]);
+
+    // 1. `likely` Store pair (same normalized name).
+    const likelyA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Maple Supply",
+    });
+    const likelyB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Maple Supply Co.",
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: likelyA.id,
+      date: "2026-02-01",
+      statedTotal: 1_200n,
+    });
+
+    // 2. `possible` Store pair (`store_name_extends` with live Purchases on both).
+    const possibleA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic River Hardware",
+    });
+    const possibleB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic River Hardware Outlet",
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: possibleA.id,
+      date: "2026-02-02",
+      statedTotal: 1_800n,
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: possibleB.id,
+      date: "2026-02-03",
+      statedTotal: 2_100n,
+    });
+
+    const swept = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(swept.opened).toBe(2);
+
+    // Every NeedsYou / Work count and read MUST exclude `possible`.
+    const counts = await countOpenNeedsYouQuestions(
+      ctx.db,
+      party.id,
+      null,
+      true,
+    );
+    expect(counts.totalCount).toBe(1);
+    expect(counts.missingFactCount).toBe(1);
+    expect(counts.alertCount).toBe(0);
+
+    const needsYou = await readNeedsYouQuestions(ctx.db, {
+      memberPartyId: party.id,
+      directMember: true,
+    });
+    expect(needsYou.totalCount).toBe(1);
+    expect(needsYou.items.length).toBe(1);
+    expect(needsYou.groups.length).toBe(1);
+    expect(needsYou.groups[0]!.count).toBe(1);
+
+    // Data-quality `hasOpenNeedsYouQuestionSql` also excludes `possible`.
+    const dqFlags = await getDb(ctx.db).execute<{
+      id: string;
+      has_open: boolean;
+    }>(sql`
+      SELECT v.id::text AS id, ${hasOpenNeedsYouQuestionSql("vendor", sql`v.id`)} AS has_open
+      FROM "Vendor" v
+      WHERE v.id IN (${likelyA.id}::uuid, ${possibleA.id}::uuid)
+    `);
+    const flagById = new Map(dqFlags.rows.map((r) => [r.id, r.has_open]));
+    expect(flagById.get(likelyA.id)).toBe(true);
+    expect(flagById.get(possibleA.id)).toBe(false);
+
+    // `duplicates.list` returns `likely` in `rows` and `possible` in `possibleRows`.
+    const listed = await readLikelyDuplicatesList(ctx.db, registry);
+    expect(listed.totalCount).toBe(1);
+    expect(listed.possibleCount).toBe(1);
+    expect(listed.groups).toHaveLength(1);
+    const storeGroup = listed.groups[0]!;
+    expect(storeGroup.entity).toBe("vendor");
+    expect(storeGroup.label).toBe("Stores");
+    expect(storeGroup.count).toBe(1);
+    expect(storeGroup.isMergeAvailable).toBe(false);
+    expect(storeGroup.rows).toHaveLength(1);
+    expect(storeGroup.possibleRows).toHaveLength(1);
+    expect(storeGroup.rows[0]!.rank).toBe("likely");
+    expect(storeGroup.rows[0]!.isMergeAvailable).toBe(false);
+    expect(storeGroup.rows[0]!.aiNote).toBeNull();
+    expect(storeGroup.rows[0]!.evidence[0]!.text).toContain(
+      "Same normalized store name",
+    );
+    expect(storeGroup.rows[0]!.members.map((m) => m.id).sort()).toEqual(
+      [likelyA.shortcode, likelyB.shortcode].sort(),
+    );
+    const likelyMemberWithPurchase = storeGroup.rows[0]!.members.find(
+      (m) => m.id === likelyA.shortcode,
+    )!;
+    expect(likelyMemberWithPurchase.facts).toEqual([
+      { key: "name", label: "Store", value: "Synthetic Maple Supply" },
+      { key: "purchaseCount", label: "Purchases", value: "1 purchase" },
+    ]);
+
+    // Member can keep a `possible` row separate via `keepSeparateDuplicates`.
+    const possibleRow = storeGroup.possibleRows[0]!;
+    const kept = await keepSeparateDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      {
+        questionIds: [possibleRow.id],
+      },
+    );
+    expect(kept.appliedIds).toEqual([possibleRow.id]);
+    expect(kept.skipped).toEqual([]);
+  });
+
+  it("bulk keepSeparate applies rows sharing a record, detects once per type under lock, and skips stale or missing rows", async () => {
+    const { party, actor } = await createMemberContext();
+    const detectSpy = vi.spyOn(activeVendorType.detector, "detect");
+    const registry = createDuplicateTypeRegistry([activeVendorType]);
+
+    // 3 stores with identical normalized name -> pairs (A,B), (A,C), (B,C) all share records.
+    const sA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Trio Roasters",
+    });
+    const sB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Trio Roasters LLC",
+    });
+    const sC = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Trio Roasters Inc.",
+    });
+
+    // Separate pair that will go stale before answering.
+    const staleA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Stale Studio",
+    });
+    const staleB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Stale Studio Co.",
+    });
+
+    await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    const listed = await readLikelyDuplicatesList(ctx.db, registry);
+    const rows = listed.groups[0]!.rows;
+    const findRow = (sc1: string, sc2: string) =>
+      rows.find((row) => {
+        const ids = new Set(row.members.map((m) => m.id));
+        return ids.has(sc1) && ids.has(sc2);
+      })!;
+
+    const pairAB = findRow(sA.shortcode, sB.shortcode);
+    const pairAC = findRow(sA.shortcode, sC.shortcode);
+    const stalePair = findRow(staleA.shortcode, staleB.shortcode);
+
+    // Mutate `staleB` after the list was read so live evidence no longer matches.
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic Completely Different Shop" })
+      .where(eq(vendor.id, staleB.id));
+
+    detectSpy.mockClear();
+    const missingId = "00000000-0000-4000-8000-000000000099";
+    const result = await keepSeparateDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      {
+        questionIds: [pairAB.id, pairAC.id, stalePair.id, missingId],
+      },
+    );
+
+    // Live evidence is read ONCE for the vendor type across all requested rows.
+    expect(detectSpy).toHaveBeenCalledTimes(1);
+    detectSpy.mockRestore();
+
+    // Both (A, B) and (A, C) share record A and both apply cleanly.
+    expect(result.appliedIds).toEqual([pairAB.id, pairAC.id]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        questionId: stalePair.id,
+        reason: "stale_evidence",
+      }),
+      expect.objectContaining({
+        questionId: missingId,
+        reason: "not_found",
+      }),
+    ]);
+
+    const dbRows = await getDb(ctx.db)
+      .select({ id: needsYouQuestion.id, status: needsYouQuestion.status })
+      .from(needsYouQuestion);
+    const statusById = new Map(dbRows.map((row) => [row.id, row.status]));
+    expect(statusById.get(pairAB.id)).toBe("answered");
+    expect(statusById.get(pairAC.id)).toBe("answered");
+    expect(statusById.get(stalePair.id)).toBe("open");
+  });
+
+  it("handles group rows, Purchase display facts, upstream cause nesting, inactive production gating, and evaluateDuplicateIds", async () => {
+    const { party, actor } = await createMemberContext();
+    const account = await makeBankAccount();
+
+    // 1. Production registry keeps both Stores and Purchases inactive until UI lands, with no merge hook yet.
+    const prodRegistry = await loadDuplicateTypeRegistry();
+    expect(prodRegistry.get("vendor")?.active).toBe(false);
+    expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(false);
+    expect(prodRegistry.get("vendor")?.merge).toBeUndefined();
+    expect(prodRegistry.get("vendor")?.volumeBudget).toBe(200);
+    expect(prodRegistry.get("purchase")?.active).toBe(false);
+    expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(false);
+    expect(prodRegistry.get("purchase")?.merge).toBeUndefined();
+    expect(prodRegistry.get("purchase")?.volumeBudget).toBe(200);
+
+    // Seed a split-charge Purchase group (1 unpaid order target + 2 same-store bank donors).
+    const splitStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Split Hardware",
+    });
+    const splitTarget = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: splitStore.id,
+      date: "2026-05-10",
+      orderId: "SYN-SPLIT-1",
+      statedTotal: 5_000n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: splitTarget.id,
+      name: "Synthetic Brass Lamp",
+      cost: 5_000n,
+      date: "2026-05-10",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const donorA = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: splitStore.id,
+      date: "2026-05-11",
+      amountMinor: 2_000n,
+    });
+    const donorB = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: splitStore.id,
+      date: "2026-05-12",
+      amountMinor: 3_000n,
+    });
+
+    // Seed a cross-store Purchase pair whose two Stores are themselves a duplicate Store pair.
+    const crossStoreA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic North Bakery",
+    });
+    const crossStoreB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic North Bakery LLC",
+    });
+    const crossOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: crossStoreA.id,
+      date: "2026-05-15",
+      orderId: "SYN-CROSS-1",
+      statedTotal: 3_250n,
+    });
+    const crossBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: crossStoreB.id,
+      date: "2026-05-15",
+      amountMinor: 3_250n,
+    });
+
+    // Production sweep stays completely silent while both types are inactive.
+    const prodSweep = await sweepRegisteredDuplicatesPage(ctx.db, prodRegistry);
+    expect(prodSweep.page).toBeNull();
+    expect(prodSweep.nextCursor).toBeNull();
+
+    const silentEval = await evaluateDuplicateIds(
+      ctx.db,
+      prodRegistry,
+      "purchase",
+      [splitTarget.id],
+    );
+    expect(silentEval.skippedInactive).toBe(true);
+    expect(silentEval.opened).toBe(0);
+
+    // 2. With both types active in a test registry, sweep + evaluateIds open Store and Purchase rows.
+    const activePurchaseType: AnyDuplicateTypeEntry = {
+      ...purchaseDuplicateType,
+      active: true,
+    };
+    const bothRegistry = createDuplicateTypeRegistry([
+      activeVendorType,
+      activePurchaseType,
+    ]);
+
+    const vendorSwept = await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    expect(vendorSwept.opened).toBe(1);
+
+    const evalRes = await evaluateDuplicateIds(
+      ctx.db,
+      bothRegistry,
+      "purchase",
+      [splitTarget.id, crossOrder.id],
+    );
+    expect(evalRes.opened).toBe(2);
+
+    const fullList = await readLikelyDuplicatesList(ctx.db, bothRegistry);
+    const storeGroup = fullList.groups.find((g) => g.entity === "vendor")!;
+    const purchaseGroup = fullList.groups.find((g) => g.entity === "purchase")!;
+    expect(purchaseGroup.label).toBe("Purchases");
+    expect(purchaseGroup.count).toBe(2);
+    expect(purchaseGroup.isMergeAvailable).toBe(false);
+
+    // Verify group row shape, prompt wording, and Purchase display facts.
+    const groupRow = purchaseGroup.rows.find((row) => row.kind === "group")!;
+    expect(groupRow).toBeDefined();
+    expect(groupRow.rank).toBe("likely");
+    expect(groupRow.members).toHaveLength(3);
+    const targetMember = groupRow.members.find((m) => m.role === "target")!;
+    const donorMembers = groupRow.members.filter((m) => m.role === "donor");
+    expect(targetMember.id).toBe(splitTarget.shortcode);
+    expect(donorMembers.map((m) => m.id).sort()).toEqual(
+      [donorA.shortcode, donorB.shortcode].sort(),
+    );
+    expect(targetMember.facts).toEqual([
+      { key: "store", label: "Store", value: "Synthetic Split Hardware" },
+      { key: "date", label: "Date", value: "May 10, 2026" },
+      { key: "total", label: "Total", value: "$50" },
+      { key: "paymentStatus", label: "Payment", value: "Unpaid" },
+      { key: "items", label: "Items", value: "Synthetic Brass Lamp" },
+    ]);
+    expect(
+      donorMembers[0]!.facts.find((f) => f.key === "paymentStatus")?.value,
+    ).toBe("Paid");
+
+    // Verify stored group row uses null secondary + clean prompt wording.
+    const [storedGroup] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, groupRow.id));
+    expect(storedGroup!.secondaryEntityId).toBeNull();
+    expect(storedGroup!.primaryEntityId).toBe(splitTarget.id);
+    expect(storedGroup!.prompt).toBe("Are these 3 Purchase records the same?");
+
+    // Verify cross-store Purchase pair carries `cause` pointing to the open Store duplicate row.
+    const crossRow = purchaseGroup.rows.find((row) => row.kind === "pair")!;
+    const storeRow = storeGroup.rows[0]!;
+    expect(crossRow.members.map((m) => m.id).sort()).toEqual(
+      [crossOrder.shortcode, crossBank.shortcode].sort(),
+    );
+    expect(crossRow.cause).not.toBeNull();
+    expect(crossRow.cause!.entity).toBe("vendor");
+    expect(crossRow.cause!.questionId).toBe(storeRow.id);
+    expect(crossRow.cause!.memberRefs.map((r) => r.id).sort()).toEqual(
+      [crossStoreA.shortcode, crossStoreB.shortcode].sort(),
+    );
+
+    // Keeping the group row separate records distinct decisions for target vs each donor and prevents return.
+    const keptGroup = await keepSeparateDuplicates(
+      ctx.db,
+      bothRegistry,
+      actor,
+      party.id,
+      { questionIds: [groupRow.id] },
+    );
+    expect(keptGroup.appliedIds).toEqual([groupRow.id]);
+    expect(keptGroup.skipped).toEqual([]);
+
+    const reevalAfterDistinct = await evaluateDuplicateIds(
+      ctx.db,
+      bothRegistry,
+      "purchase",
+      [splitTarget.id],
+    );
+    expect(reevalAfterDistinct.opened).toBe(0);
+    expect(reevalAfterDistinct.reopened).toBe(0);
+  });
+});
