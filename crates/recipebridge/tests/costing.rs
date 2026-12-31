@@ -2519,8 +2519,8 @@ fn average_prices_cover_weighting_estimates_ranges_steps_and_legacy_fallback() {
     };
 
     // (1) $4 for a 2 oz pack + $6 for 0.125 lb weighed ($48/lb) -> $2.50/oz across 2 observations;
-    //     ranged amount averages both endpoints; explain steps multiply out to the averaged result.
-    let spice = WProductInput {
+    //     explain steps start from the graph's normalized unit (`g`) and carry the averaged 500c/each rate.
+    let make_spice = || WProductInput {
         id: "p-spice".to_string(),
         price: Some(4.0),
         measured_prices: vec![measured(1.0, "lb", 48.0)],
@@ -2536,7 +2536,7 @@ fn average_prices_cover_weighting_estimates_ranges_steps_and_legacy_fallback() {
             None,
             None,
         )],
-        vec![multi_product("item", vec![spice])],
+        vec![multi_product("item", vec![make_spice()])],
         vec![],
         true,
     );
@@ -2546,12 +2546,134 @@ fn average_prices_cover_weighting_estimates_ranges_steps_and_legacy_fallback() {
         .as_ref()
         .and_then(|p| p.money.as_ref())
         .expect("averaged money explain path");
-    let product_cents: f64 = steps.iter().map(|s| s.factor).product();
+    assert_eq!(steps.first().unwrap().from_unit, "g");
+    assert_eq!(steps.last().unwrap().from_unit, "each");
+    assert_eq!(steps.last().unwrap().to_unit, "cent");
     assert_close(
-        product_cents / 100.0,
+        steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "1 oz average step rate is 500 cents per 2 oz each",
+    );
+    let one_oz_g = 28.349523125;
+    let one_oz_cents: f64 = one_oz_g * steps.iter().map(|s| s.factor).product::<f64>();
+    assert_close(
+        one_oz_cents / 100.0,
         r.price,
         1e-4,
-        "explain steps multiply out to averaged result",
+        "explain steps from first step's from_unit multiply out to $2.50",
+    );
+
+    // Asking for 2 oz (one full pack) yields $5.00 and 500 cents per each.
+    let r_two_oz = cost_with(
+        vec![row(
+            "item",
+            "synthetic spice",
+            Some((2.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(r_two_oz.price, 5.0, 1e-4, "2 oz average is $5.00");
+    let two_oz_steps = r_two_oz.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("2 oz averaged money explain path");
+    assert_eq!(two_oz_steps.first().unwrap().from_unit, "g");
+    assert_eq!(two_oz_steps.last().unwrap().from_unit, "each");
+    assert_eq!(two_oz_steps.last().unwrap().to_unit, "cent");
+    assert_close(
+        two_oz_steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "2 oz average step rate is 500 cents per each",
+    );
+    let two_oz_cents: f64 =
+        (2.0 * one_oz_g) * two_oz_steps.iter().map(|s| s.factor).product::<f64>();
+    assert_close(
+        two_oz_cents / 100.0,
+        r_two_oz.price,
+        1e-4,
+        "2 oz explain steps from g multiply out to $5.00",
+    );
+
+    // A range whose lower bound is zero still averages its upper bound and updates the explain rate.
+    let r_zero_range = cost_with(
+        vec![WRecipeRow {
+            id: "r-zero-range".to_string(),
+            kind: WRowKind::Ingredient,
+            target_id: "item".to_string(),
+            name: "synthetic spice".to_string(),
+            amounts: vec![WAmount {
+                value: 0.0,
+                unit: "oz".to_string(),
+                upper_value: Some(2.0),
+            }],
+            ..Default::default()
+        }],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(
+        r_zero_range.price,
+        0.0,
+        1e-6,
+        "zero-lower range lower bound",
+    );
+    assert_close(
+        r_zero_range
+            .price_upper
+            .expect("zero-lower range upper bound"),
+        5.0,
+        1e-4,
+        "zero-lower range upper bound averaged to $5.00",
+    );
+    let zero_range_steps = r_zero_range.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("zero-lower range explain path");
+    assert_close(
+        zero_range_steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "zero-lower range explain rate is averaged 500 cents per each, not first group's 400",
+    );
+
+    // A $0 real group alongside a $6 real group averages to $3 and keeps a non-zero explain rate.
+    let free_and_paid = WProductInput {
+        id: "p-free-paid".to_string(),
+        average_prices: Some(vec![avg("each", 0.0, 1, false), avg("each", 6.0, 1, false)]),
+        ..Default::default()
+    };
+    let r_free_paid = cost_with(
+        vec![row(
+            "item",
+            "synthetic jar",
+            Some((1.0, "each")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![free_and_paid])],
+        vec![],
+        true,
+    );
+    assert_close(r_free_paid.price, 3.0, 1e-4, "average of $0 and $6 is $3");
+    let free_paid_steps = r_free_paid.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("free + paid explain path");
+    assert_close(
+        free_paid_steps.last().unwrap().factor,
+        300.0,
+        1e-4,
+        "explain rate reflects $3/each average",
     );
 
     // Count-weighted across 3 observations: 1x $2/oz + 2x $3/oz = $8/3 ~= $2.6667/oz.

@@ -11,6 +11,7 @@ interface ConversionCapabilitiesProps {
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
   product?: ProductMappingInput;
+  products?: readonly ProductMappingInput[];
   hideConvertButton?: boolean;
   compact?: boolean;
   showCoverage?: boolean;
@@ -22,6 +23,7 @@ export const ConversionCapabilities = memo(function ConversionCapabilities({
   mappings,
   coverage,
   product,
+  products,
   hideConvertButton = false,
   compact = false,
   showCoverage = false,
@@ -42,6 +44,7 @@ export const ConversionCapabilities = memo(function ConversionCapabilities({
             mappings={mappings}
             coverage={coverage}
             product={product}
+            products={products}
             compact={compact}
             kinds={kinds}
           />

@@ -627,4 +627,59 @@ describe("collapsePriceObservations and summarizeAveragePriceGroups", () => {
     expect(realWins[0]?.estimated).toBe(false);
     expect(realWins[0]?.rowId).toBe("0099");
   });
+
+  it("orders collapsing within one source rank by larger normalizedQuantity, then lower rate, then rowId — independent of shuffled ids", () => {
+    // $100 matches $100.90 (<=1%), $100.90 matches $101.80 (<=1%), but $100 does not match $101.80 (~1.77%).
+    // Ordering by lower rate keeps $100 (dropping $100.90) and keeps $101.80 regardless of rowId permutation.
+    const prices = [100, 100.9, 101.8] as const;
+    const idPerms: readonly [string, string, string][] = [
+      ["a", "b", "c"],
+      ["a", "c", "b"],
+      ["b", "a", "c"],
+      ["b", "c", "a"],
+      ["c", "a", "b"],
+      ["c", "b", "a"],
+    ];
+    for (const ids of idPerms) {
+      const obs = prices.map((price, idx) =>
+        makeObs({
+          rowId: ids[idx]!,
+          price,
+          normalizedUnit: "each",
+          normalizedQuantity: 1,
+          sellerId: sellerA,
+          sellerShortcode: sellerACode,
+          seller: "Synthetic Grocer",
+        }),
+      );
+      const collapsed = collapsePriceObservations(obs);
+      expect(collapsed.map((row) => row.price).sort((a, b) => a - b)).toEqual([
+        100, 101.8,
+      ]);
+    }
+
+    // Within one source rank, larger normalizedQuantity beats smaller normalizedQuantity even with a higher rowId.
+    const small = makeObs({
+      rowId: "0001",
+      price: 5,
+      normalizedUnit: "lb",
+      normalizedQuantity: 1,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const large = makeObs({
+      rowId: "9999",
+      price: 20,
+      normalizedUnit: "lb",
+      normalizedQuantity: 4,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const collapsedQty = collapsePriceObservations([small, large]);
+    expect(collapsedQty).toHaveLength(1);
+    expect(collapsedQty[0]?.normalizedQuantity).toBe(4);
+    expect(collapsedQty[0]?.rowId).toBe("9999");
+  });
 });

@@ -512,6 +512,7 @@ export const RecipeIngredientList: React.FC<{
           gradedKinds(entry.naKinds),
         ),
         prices: ingredientUnitPrices(products),
+        products,
       };
     });
   }, [ingMap]);
@@ -923,6 +924,7 @@ export const RecipeIngredientList: React.FC<{
             <UnitMappingDisplay
               mappings={info?.mappings ?? []}
               coverage={info?.coverage}
+              products={info?.products}
               prices={info?.prices ?? null}
               title=""
               compact

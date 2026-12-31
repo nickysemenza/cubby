@@ -546,17 +546,17 @@ impl ProductGraphs {
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
-    ) -> Option<(f64, ResolvedConversion)> {
+    ) -> Option<ResolvedConversion> {
         let convert_one = |amount: &Measure| {
             if let Some(direct) = convert(amount, qualifier, graph, MeasureKind::Money) {
-                return Some((amount.value(), direct));
+                return Some(direct);
             }
             if !bridge_container || !self.can_bridge_container(amount.unit()) {
                 return None;
             }
             let each = as_each_measure(amount);
             convert(&each, qualifier, graph, MeasureKind::Money)
-                .map(|resolved| (amount.value(), prepend_container_step(amount, resolved)))
+                .map(|resolved| prepend_container_step(amount, resolved))
         };
         canonical_measure(amounts)
             .and_then(convert_one)
@@ -573,21 +573,18 @@ impl ProductGraphs {
     ) -> Option<ResolvedConversion> {
         let graph = self.price_edge_graph(index, edge_index)?;
         self.resolve_on_price_graph(graph, amounts, qualifier, bridge_container)
-            .map(|(_, resolved)| resolved)
     }
 
-    /// Resolve `amounts` against one product's collapsed average-price groups.
-    /// Each group resolves on its own single-edge graph; real groups suppress
-    /// estimated ones only when at least one real group converts. Returns `None`
-    /// when groups are absent or no group converts, letting the caller fall back
-    /// to measured, stored-money, and scalar resolution.
-    fn resolve_average_money(
+    /// Resolve `amounts` against one product's collapsed average-price groups,
+    /// returning both the conversion and whether it came from estimated groups
+    /// (`true` only when no real group converted).
+    pub(crate) fn average_money_with_basis(
         &self,
         index: usize,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
-    ) -> Option<ResolvedConversion> {
+    ) -> Option<(ResolvedConversion, bool)> {
         let groups = self.products.get(index)?.average_groups.as_deref()?;
         if groups.is_empty() {
             return None;
@@ -598,7 +595,7 @@ impl ProductGraphs {
             let Some(graph) = self.average_group_graph(index, group_index) else {
                 continue;
             };
-            let Some((amount_value, resolved)) =
+            let Some(resolved) =
                 self.resolve_on_price_graph(graph, amounts, qualifier, bridge_container)
             else {
                 continue;
@@ -611,36 +608,40 @@ impl ProductGraphs {
             {
                 continue;
             }
-            let entry = (group.count, amount_value, resolved);
+            let entry = (group.count, resolved);
             if group.estimated {
                 estimated.push(entry);
             } else {
                 real.push(entry);
             }
         }
-        let chosen = if !real.is_empty() { real } else { estimated };
+        let from_estimate = real.is_empty();
+        let chosen = if from_estimate { estimated } else { real };
         if chosen.is_empty() {
             return None;
         }
         if chosen.len() == 1 {
-            return chosen.into_iter().next().map(|(_, _, resolved)| resolved);
+            return chosen
+                .into_iter()
+                .next()
+                .map(|(_, resolved)| (resolved, from_estimate));
         }
-        let total_count: f64 = chosen.iter().map(|(count, _, _)| f64::from(*count)).sum();
+        let total_count: f64 = chosen.iter().map(|(count, _)| f64::from(*count)).sum();
         if !total_count.is_finite() || total_count <= 0.0 {
             return None;
         }
         let lower: f64 = chosen
             .iter()
-            .map(|(count, _, resolved)| f64::from(*count) * resolved.measure.value())
+            .map(|(count, resolved)| f64::from(*count) * resolved.measure.value())
             .sum::<f64>()
             / total_count;
         let any_upper = chosen
             .iter()
-            .any(|(_, _, resolved)| resolved.measure.upper_value().is_some());
+            .any(|(_, resolved)| resolved.measure.upper_value().is_some());
         let upper = any_upper.then(|| {
             chosen
                 .iter()
-                .map(|(count, _, resolved)| {
+                .map(|(count, resolved)| {
                     f64::from(*count)
                         * resolved
                             .measure
@@ -657,26 +658,50 @@ impl ProductGraphs {
             Some(bound) if bound > lower => Measure::with_range("dollar", lower, bound),
             _ => Measure::new("dollar", lower),
         };
-        let (_, base_amount_value, base_resolved) = chosen.into_iter().next()?;
+        // Prefer a base resolution with a positive converted price (lower bound,
+        // or upper bound for a zero-lower range) so we can scale its final money
+        // step by the exact ratio of averaged price to base price without
+        // recomputing graph normalization by hand.
+        let base_pos = chosen
+            .iter()
+            .position(|(_, resolved)| {
+                resolved.measure.value() > 0.0
+                    || resolved.measure.upper_value().is_some_and(|u| u > 0.0)
+            })
+            .unwrap_or(0);
+        let (_, base_resolved) = chosen.into_iter().nth(base_pos)?;
         let mut steps = base_resolved.steps;
-        if let Some((last, prefix)) = steps.split_last_mut() {
-            let scale = match last.to_unit {
-                Unit::Cent => Some(100.0),
-                Unit::Dollar => Some(1.0),
-                _ => None,
+        if let Some(last) = steps.last_mut()
+            && matches!(last.to_unit, Unit::Cent | Unit::Dollar)
+        {
+            let ratio = if base_resolved.measure.value() > 0.0 {
+                Some(lower / base_resolved.measure.value())
+            } else {
+                base_resolved
+                    .measure
+                    .upper_value()
+                    .filter(|base_upper| *base_upper > 0.0)
+                    .map(|base_upper| upper.unwrap_or(lower) / base_upper)
             };
-            if let Some(scale) = scale {
-                let prefix_product: f64 = prefix.iter().map(|step| step.factor).product();
-                let denom = base_amount_value * prefix_product;
-                if denom.is_finite() && denom > 0.0 {
-                    let rate = (lower * scale) / denom;
-                    if rate.is_finite() {
-                        last.factor = rate;
-                    }
+            if let Some(ratio) = ratio {
+                let scaled = last.factor * ratio;
+                if scaled.is_finite() {
+                    last.factor = scaled;
                 }
             }
         }
-        Some(ResolvedConversion { measure, steps })
+        Some((ResolvedConversion { measure, steps }, from_estimate))
+    }
+
+    fn resolve_average_money(
+        &self,
+        index: usize,
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+        bridge_container: bool,
+    ) -> Option<ResolvedConversion> {
+        self.average_money_with_basis(index, amounts, qualifier, bridge_container)
+            .map(|(resolved, _)| resolved)
     }
 
     /// Resolve `amounts` to money for one product: convertible average-price

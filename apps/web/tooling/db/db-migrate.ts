@@ -1148,8 +1148,10 @@ export async function refreshOwnershipSnapshots(
 
 // Average product prices added `averagePrices` groups to `product.price`
 // evidence and `product.readFacts.pricing`. Request whole-table sweeps only
-// after the new Worker serves, preserving any already-pending sweep, and stop
-// once every live snapshot carries an `averagePrices` array (including `[]`).
+// after the new Worker serves; bumping `version` on conflict ensures any
+// pre-deploy sweep already past page 1 cannot settle this request, guaranteeing
+// one full pass under new code, while stopping once every live snapshot carries
+// an `averagePrices` array (including `[]`).
 export async function refreshProductAveragePriceSnapshots(
   db: Pick<NodePgDatabase, "execute">,
 ) {
@@ -1178,7 +1180,10 @@ export async function refreshProductAveragePriceSnapshots(
         WHERE p."deletedAt" IS NULL
           AND ${target.missingPredicate}
       )
-      ON CONFLICT (compute, "entityId") DO NOTHING`);
+      ON CONFLICT (compute, "entityId") DO UPDATE SET
+        op = EXCLUDED.op,
+        version = DEFAULT,
+        "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt")`);
   }
 }
 

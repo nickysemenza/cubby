@@ -163,6 +163,7 @@ export const ingredientListOverride = defineListOverride<
             products,
             gradedKinds(ingredient.naKinds),
           ),
+          products,
         };
       },
       [foodByProductId],

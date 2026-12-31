@@ -47,6 +47,8 @@ interface ConversionDialogProps {
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
   product?: ProductMappingInput;
+  /** Linked products (e.g. for an ingredient or recipe row); priced individually so prices never pool. */
+  products?: readonly ProductMappingInput[];
   /** Icon-only, no label — for dense table cells where the coverage icons lead. */
   compact?: boolean;
   /** Restrict the kinds shown (USDA passes USDA_KINDS to drop money). */
@@ -86,6 +88,7 @@ function ConversionDialogContent({
   mappings,
   coverage,
   product,
+  products,
   onClose,
   formId,
   kinds,
@@ -93,6 +96,7 @@ function ConversionDialogContent({
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
   product?: ProductMappingInput;
+  products?: readonly ProductMappingInput[];
   onClose: () => void;
   formId: string;
   kinds?: readonly BaseKind[];
@@ -123,6 +127,11 @@ function ConversionDialogContent({
     },
   });
 
+  const pricingProducts = React.useMemo(
+    () => products ?? (product ? [product] : undefined),
+    [products, product],
+  );
+
   // Function to perform conversions using useCallback for memoization
   const performConversions = React.useCallback(
     (currentAmount: Amount) => {
@@ -131,40 +140,54 @@ function ConversionDialogContent({
         Record<AmountKind, readonly WConversionStep[]>
       > = {};
 
-      // One MeasureGraph build for all target kinds (replaces 16 rebuilds).
+      // One MeasureGraph build for all non-money (or fallback) target kinds.
+      // When product pricing inputs are present, money always comes from the
+      // average-aware per-product engine (`priceProductAmounts`) so sibling
+      // products never pool mappings and measured/averaged prices match labels.
+      const graphKinds =
+        pricingProducts && effectiveKinds.includes("money")
+          ? effectiveKinds.filter((kind) => kind !== "money")
+          : [...effectiveKinds];
       try {
-        const explained = wasm.conv_amount_explain_kinds(
-          mappings,
-          [...effectiveKinds],
-          currentAmount,
-        );
-        for (const entry of explained) {
-          const kind = effectiveKinds.find((k) => k === entry.kind);
-          if (!kind) continue;
-          if (entry.result) {
-            results[kind] = ok(entry.result);
-          } else {
-            results[kind] = err(
-              `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
-            );
-          }
-          if (entry.path && entry.path.length > 0) {
-            resultPaths[kind] = entry.path;
-          }
-        }
-        // Measured prices live outside the MeasureGraph, so resolve money via
-        // `price_product_amounts` when inspecting a single product.
-        if (product && effectiveKinds.includes("money")) {
-          const [dollars] = priceProductAmounts(product, [currentAmount]);
-          if (dollars != null) {
-            results.money = ok({ value: dollars, unit: "dollar" });
-            if (
-              product.measuredPrices.length > 0 ||
-              (product.averagePrices?.length ?? 0) > 0
-            ) {
-              delete resultPaths.money;
+        if (graphKinds.length > 0) {
+          const explained = wasm.conv_amount_explain_kinds(
+            mappings,
+            graphKinds,
+            currentAmount,
+          );
+          for (const entry of explained) {
+            const kind = effectiveKinds.find((k) => k === entry.kind);
+            if (!kind) continue;
+            if (entry.result) {
+              results[kind] = ok(entry.result);
+            } else {
+              results[kind] = err(
+                `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
+              );
+            }
+            if (entry.path && entry.path.length > 0) {
+              resultPaths[kind] = entry.path;
             }
           }
+        }
+        if (pricingProducts && effectiveKinds.includes("money")) {
+          let best: number | null = null;
+          for (const candidate of pricingProducts) {
+            const [dollars] = priceProductAmounts(candidate, [currentAmount]);
+            if (
+              dollars != null &&
+              Number.isFinite(dollars) &&
+              (best === null || dollars < best)
+            ) {
+              best = dollars;
+            }
+          }
+          results.money =
+            best !== null
+              ? ok({ value: best, unit: "dollar" })
+              : err(
+                  `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to 'money'`,
+                );
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -176,7 +199,7 @@ function ConversionDialogContent({
       setConversions(results);
       setPaths(resultPaths);
     },
-    [mappings, effectiveKinds, product],
+    [mappings, effectiveKinds, pricingProducts],
   );
 
   const watchedAmount = useWatch({ control: form.control, name: "amount" });
@@ -299,6 +322,7 @@ export function ConversionDialog({
   mappings,
   coverage,
   product,
+  products,
   compact = false,
   kinds,
 }: ConversionDialogProps) {
@@ -344,6 +368,7 @@ export function ConversionDialog({
           mappings={mappings}
           coverage={coverage}
           product={product}
+          products={products}
           formId={formId}
           onClose={() => setOpen(false)}
           kinds={kinds}

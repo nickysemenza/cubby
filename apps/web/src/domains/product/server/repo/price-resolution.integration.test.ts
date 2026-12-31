@@ -1508,4 +1508,300 @@ describe("Product valuation price resolution on canonical reads", () => {
       price: 4,
     });
   });
+
+  it("collapses equivalent unit spellings via engine parsing while preserving original amount units", async () => {
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Bulk Pantry",
+    });
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic cup-priced grain" }),
+      ctx.actor,
+    );
+
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: seller.output.id,
+        price: 2,
+        amount: { value: 1, unit: "cup" },
+        seenOn: "2026-04-10",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: seller.output.id,
+        price: 2,
+        amount: { value: 1, unit: "cups" },
+        seenOn: "2026-04-10",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: seller.output.id,
+        price: 6,
+        amount: { value: 1, unit: "cup" },
+        seenOn: "2026-04-12",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+
+    const observations =
+      (await loadProductPriceObservations(ctx.db, [product.entityId])).get(
+        product.entityId,
+      ) ?? [];
+    expect(observations).toHaveLength(2);
+    expect(observations.every((obs) => obs.normalizedUnit === "cup")).toBe(
+      true,
+    );
+
+    const groups = (await loadAveragePrices(ctx.db, [product.entityId])).get(
+      product.entityId,
+    );
+    expect(groups).toEqual([
+      { unit: "cup", price: 4, count: 2, estimated: false },
+    ]);
+
+    // Original spelling (`cups`) stays in `amount.unit` while `normalizedUnit` is canonical (`cup`).
+    const pluralOnly = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic plural-unit grain" }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: pluralOnly.id,
+        vendorId: seller.output.id,
+        price: 4,
+        amount: { value: 2, unit: "cups" },
+        seenOn: "2026-04-10",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    const pluralObs =
+      (await loadProductPriceObservations(ctx.db, [pluralOnly.entityId])).get(
+        pluralOnly.entityId,
+      ) ?? [];
+    expect(pluralObs).toHaveLength(1);
+    expect(pluralObs[0]?.amount).toEqual({ value: 2, unit: "cups" });
+    expect(pluralObs[0]?.normalizedUnit).toBe("cup");
+  });
+
+  it("projects nested kits and consolidates converging kit paths into one observation per Expense", async () => {
+    // (1) Nested kit: outerKit -> innerKit -> nestedPart (1/2 * 1/2 = 1/4 share).
+    const nestedPart = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic nested tip" }),
+      ctx.actor,
+    );
+    const innerPeer = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic inner peer" }),
+      ctx.actor,
+    );
+    const outerPeer = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic outer peer" }),
+      ctx.actor,
+    );
+    const innerKit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic inner kit" }),
+      ctx.actor,
+    );
+    const outerKit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic outer kit" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      innerKit.entityId,
+      [
+        { productId: nestedPart.entityId, quantity: 1 },
+        { productId: innerPeer.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      outerKit.entityId,
+      [
+        { productId: innerKit.entityId, quantity: 1 },
+        { productId: outerPeer.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+
+    const outerExp = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic outer kit order",
+        date: "2026-04-01",
+        cost: 40, // 1/2 to innerKit ($20) -> 1/2 to nestedPart ($10 for 1 unit)
+        productId: outerKit.id,
+        productQuantity: 1,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic direct tip",
+        date: "2026-04-05",
+        cost: 6,
+        productId: nestedPart.id,
+        productQuantity: 1,
+      }),
+    );
+
+    const nestedObs =
+      (await loadProductPriceObservations(ctx.db, [nestedPart.entityId])).get(
+        nestedPart.entityId,
+      ) ?? [];
+    expect(nestedObs).toHaveLength(2);
+    const nestedKitObs = nestedObs.find((obs) => obs.source === "kit");
+    expect(nestedKitObs).toMatchObject({
+      basis: "paid",
+      source: "kit",
+      id: outerExp.output.id,
+      price: 10,
+      amount: { value: 1, unit: "each" },
+      normalizedUnit: "each",
+      normalizedQuantity: 1,
+      rate: 10,
+    });
+    expect(
+      (await loadAveragePrices(ctx.db, [nestedPart.entityId])).get(
+        nestedPart.entityId,
+      ),
+    ).toEqual([{ unit: "each", price: 8, count: 2, estimated: false }]);
+
+    // (2) Converging diamond kit paths: diamondOuter -> subA (1x part) + subB (2x part).
+    //     One $24 Expense on diamondOuter reaches diamondPart via subA ($6, qty 1) and
+    //     subB ($6, qty 2) and must consolidate into ONE observation ($12 for 3 units = $4/ea).
+    const diamondPart = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond bit" }),
+      ctx.actor,
+    );
+    const peerA = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond peer A" }),
+      ctx.actor,
+    );
+    const peerB = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond peer B" }),
+      ctx.actor,
+    );
+    const subA = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond sub A" }),
+      ctx.actor,
+    );
+    const subB = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond sub B" }),
+      ctx.actor,
+    );
+    const diamondOuter = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond bundle" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      subA.entityId,
+      [
+        { productId: diamondPart.entityId, quantity: 1 },
+        { productId: peerA.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      subB.entityId,
+      [
+        { productId: diamondPart.entityId, quantity: 2 },
+        { productId: peerB.entityId, quantity: 2 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      diamondOuter.entityId,
+      [
+        { productId: subA.entityId, quantity: 1 },
+        { productId: subB.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+
+    const diamondExp = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic diamond bundle order",
+        date: "2026-04-02",
+        cost: 24,
+        productId: diamondOuter.id,
+        productQuantity: 1,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic direct diamond bit",
+        date: "2026-04-06",
+        cost: 8,
+        productId: diamondPart.id,
+        productQuantity: 1,
+      }),
+    );
+
+    const diamondObs =
+      (await loadProductPriceObservations(ctx.db, [diamondPart.entityId])).get(
+        diamondPart.entityId,
+      ) ?? [];
+    expect(diamondObs).toHaveLength(2);
+    const consolidatedKit = diamondObs.find((obs) => obs.source === "kit");
+    expect(consolidatedKit).toMatchObject({
+      basis: "paid",
+      source: "kit",
+      id: diamondExp.output.id,
+      price: 12,
+      amount: { value: 3, unit: "each" },
+      normalizedUnit: "each",
+      normalizedQuantity: 3,
+      rate: 4,
+    });
+    expect(
+      (await loadAveragePrices(ctx.db, [diamondPart.entityId])).get(
+        diamondPart.entityId,
+      ),
+    ).toEqual([{ unit: "each", price: 6, count: 2, estimated: false }]);
+  });
 });

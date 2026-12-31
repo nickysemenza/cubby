@@ -2,6 +2,7 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
 import type { PerUnitPrices } from "~/lib/price-mapping-utils";
+import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilities } from "./conversion-capabilities";
@@ -11,6 +12,8 @@ interface UnitMappingDisplayProps {
   mappings: UnitMapping[];
   /** Pre-computed coverage (honors measured prices and avoids pooling multi-product prices). */
   coverage?: ConversionCoverage;
+  /** Linked products for average-aware, isolated money conversions in the dialog. */
+  products?: readonly ProductMappingInput[];
   /** Pre-computed unit prices from `product_display_batch` (never pooled across products). */
   prices?: PerUnitPrices | null;
   title?: string;
@@ -35,6 +38,7 @@ interface UnitMappingDisplayProps {
 export const UnitMappingDisplay: React.FC<UnitMappingDisplayProps> = ({
   mappings,
   coverage,
+  products,
   prices,
   title = "Unit Conversions",
   compact = false,
@@ -50,6 +54,7 @@ export const UnitMappingDisplay: React.FC<UnitMappingDisplayProps> = ({
         <ConversionCapabilities
           mappings={mappings}
           coverage={coverage}
+          products={products}
           compact={compact}
           showCoverage={showCoverage}
           showTier={showTier}

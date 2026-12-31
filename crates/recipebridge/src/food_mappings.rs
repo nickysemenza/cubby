@@ -959,6 +959,26 @@ pub fn serving_basis_unit(serving_size_unit: Option<String>) -> String {
     serving_basis(serving_size_unit.as_deref()).to_owned()
 }
 
+/// Canonical comparable unit spelling from the engine's own unit parser
+/// (`"cups"` / `"Cup"` → `"cup"`, `"tablespoons"` → `"tbsp"`, `"bunches"` → `"bunch"`).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn normalize_unit(unit: &str) -> String {
+    let trimmed = unit.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let normalized = Measure::new(trimmed, 1.0)
+        .unit()
+        .normalize()
+        .to_str()
+        .into_owned();
+    if normalized.is_empty() {
+        trimmed.to_lowercase()
+    } else {
+        normalized
+    }
+}
+
 fn serving_basis(unit: Option<&str>) -> &'static str {
     if unit.and_then(usda_serving_size_unit) == Some("ml") {
         "ml"
@@ -1076,20 +1096,69 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
                 let mappings = product_mappings(&product);
                 let graphs = ProductGraphs::new([&product]);
                 let prices = [product.price];
-                let price = |unit| {
+                let legacy_price = |unit| {
                     let measure = Measure::new(unit, 1.0);
                     graphs
                         .cheapest_money(&prices, std::slice::from_ref(&measure), None)
                         .map(|resolved| resolved.measure.value())
                         .filter(|value| value.is_finite())
                 };
-                let natural = ["oz", "fl oz", "each"].into_iter().find_map(|unit| {
-                    price(unit).map(|price| WNaturalUnitPrice {
-                        unit: unit.to_string(),
-                        price,
-                    })
-                });
-                let per_gram = price("g");
+                let legacy_display = || {
+                    let natural = ["oz", "fl oz", "each"].into_iter().find_map(|unit| {
+                        legacy_price(unit).map(|price| WNaturalUnitPrice {
+                            unit: unit.to_string(),
+                            price,
+                        })
+                    });
+                    (natural, legacy_price("g"))
+                };
+                let has_average_groups = product
+                    .average_prices
+                    .as_deref()
+                    .is_some_and(|groups| !groups.is_empty());
+                let (natural, per_gram) = if has_average_groups {
+                    let avg_price = |unit| {
+                        let measure = Measure::new(unit, 1.0);
+                        graphs
+                            .average_money_with_basis(0, std::slice::from_ref(&measure), None, true)
+                            .and_then(|(resolved, estimated)| {
+                                let value = resolved.measure.value();
+                                value.is_finite().then_some((value, estimated))
+                            })
+                    };
+                    let candidates: [(&str, Option<(f64, bool)>); 3] = [
+                        ("oz", avg_price("oz")),
+                        ("fl oz", avg_price("fl oz")),
+                        ("each", avg_price("each")),
+                    ];
+                    let real_natural = candidates.iter().find_map(|(unit, result)| {
+                        result
+                            .filter(|(_, estimated)| !*estimated)
+                            .map(|(price, _)| WNaturalUnitPrice {
+                                unit: (*unit).to_string(),
+                                price,
+                            })
+                    });
+                    if let Some(natural) = real_natural {
+                        // A real price supplied the natural unit: never show an
+                        // estimated per-gram figure beside it.
+                        let per_gram = avg_price("g")
+                            .filter(|(_, estimated)| !*estimated)
+                            .map(|(price, _)| price);
+                        (Some(natural), per_gram)
+                    } else if let Some(natural) = candidates.iter().find_map(|(unit, result)| {
+                        result.map(|(price, _)| WNaturalUnitPrice {
+                            unit: (*unit).to_string(),
+                            price,
+                        })
+                    }) {
+                        (Some(natural), avg_price("g").map(|(price, _)| price))
+                    } else {
+                        legacy_display()
+                    }
+                } else {
+                    legacy_display()
+                };
                 WProductDisplay {
                     id: product.id,
                     mappings,
@@ -1902,6 +1971,145 @@ mod tests {
     }
 
     #[test]
+    fn product_display_batch_prefers_real_unit_over_estimated_and_hides_estimated_per_gram_beside_real()
+     {
+        let avg = |unit: &str, price: f64, count: u32, estimated: bool| WAveragePrice {
+            unit: unit.to_string(),
+            price,
+            count,
+            estimated,
+        };
+        let amount = |value: f64, unit: &str| WAmount {
+            value,
+            unit: unit.to_string(),
+            upper_value: None,
+        };
+
+        // 1. Real $3/each + estimated $16/lb (no weight mapping):
+        //    must pick real `each` ($3) and hide estimated `per_gram`.
+        let real_each_est_oz = WProductInput {
+            id: "p-real-each-est-oz".to_string(),
+            price: Some(3.0),
+            measured_prices: vec![WMeasuredPrice {
+                price: 16.0,
+                amount: amount(1.0, "lb"),
+            }],
+            average_prices: Some(vec![avg("each", 3.0, 1, false), avg("lb", 16.0, 1, true)]),
+            ..Default::default()
+        };
+
+        // 2. Real $3/fl oz + estimated $16/lb (no weight/volume bridge):
+        //    must pick real `fl oz` ($3) and hide estimated `per_gram`.
+        let real_vol_est_oz = WProductInput {
+            id: "p-real-vol-est-oz".to_string(),
+            measured_prices: vec![WMeasuredPrice {
+                price: 16.0,
+                amount: amount(1.0, "lb"),
+            }],
+            average_prices: Some(vec![avg("fl oz", 3.0, 1, false), avg("lb", 16.0, 1, true)]),
+            ..Default::default()
+        };
+
+        // 3. Only estimated prices ($16/lb and $5/each):
+        //    falls back to estimated `oz` ($1/oz) and keeps estimated `per_gram`.
+        let est_only = WProductInput {
+            id: "p-est-only".to_string(),
+            average_prices: Some(vec![avg("each", 5.0, 1, true), avg("lb", 16.0, 1, true)]),
+            ..Default::default()
+        };
+
+        // 4. Unconvertible real price ($4/bunch) + estimated $16/lb:
+        //    no real price reaches oz/fl oz/each, so uses estimated `oz` ($1/oz) and `per_gram`.
+        let unconv_real_est_oz = WProductInput {
+            id: "p-unconv-real-est-oz".to_string(),
+            average_prices: Some(vec![avg("bunch", 4.0, 1, false), avg("lb", 16.0, 1, true)]),
+            ..Default::default()
+        };
+
+        // 5. Real $3/each with 1 each = 100 g + estimated $16/lb:
+        //    real price reaches oz and g (suppressing the estimate on both).
+        let real_reaches_weight = WProductInput {
+            id: "p-real-weight".to_string(),
+            price: Some(3.0),
+            average_prices: Some(vec![avg("each", 3.0, 1, false), avg("lb", 16.0, 1, true)]),
+            unit_mappings: vec![WUnitMapping {
+                a: amount(1.0, "each"),
+                b: amount(100.0, "g"),
+                source: None,
+                source_metadata: None,
+            }],
+            ..Default::default()
+        };
+
+        // 6. Legacy input without average_prices keeps existing behavior.
+        let legacy_absent = WProductInput {
+            id: "p-legacy".to_string(),
+            price: Some(3.0),
+            measured_prices: vec![WMeasuredPrice {
+                price: 16.0,
+                amount: amount(1.0, "lb"),
+            }],
+            average_prices: None,
+            ..Default::default()
+        };
+
+        let displays = product_display_batch(WProductDisplayInputs(vec![
+            real_each_est_oz,
+            real_vol_est_oz,
+            est_only,
+            unconv_real_est_oz,
+            real_reaches_weight,
+            legacy_absent,
+        ]))
+        .0;
+
+        // 1
+        let d0 = displays[0].natural.as_ref().expect("real each natural");
+        assert_eq!(d0.unit, "each");
+        assert!((d0.price - 3.0).abs() < 1e-5);
+        assert!(
+            displays[0].per_gram.is_none(),
+            "must not show estimated per_gram beside real each price"
+        );
+
+        // 2
+        let d1 = displays[1].natural.as_ref().expect("real fl oz natural");
+        assert_eq!(d1.unit, "fl oz");
+        assert!((d1.price - 3.0).abs() < 1e-5);
+        assert!(
+            displays[1].per_gram.is_none(),
+            "must not show estimated per_gram beside real fl oz price"
+        );
+
+        // 3
+        let d2 = displays[2].natural.as_ref().expect("est-only oz natural");
+        assert_eq!(d2.unit, "oz");
+        assert!((d2.price - 1.0).abs() < 1e-5);
+        assert!((displays[2].per_gram.expect("est-only per_gram") - 16.0 / 453.59237).abs() < 1e-6);
+
+        // 4
+        let d3 = displays[3].natural.as_ref().expect("unconv real -> est oz");
+        assert_eq!(d3.unit, "oz");
+        assert!((d3.price - 1.0).abs() < 1e-5);
+        assert!(
+            (displays[3].per_gram.expect("unconv real -> est per_gram") - 16.0 / 453.59237).abs()
+                < 1e-6
+        );
+
+        // 5
+        let d4 = displays[4].natural.as_ref().expect("real weight natural");
+        assert_eq!(d4.unit, "oz");
+        assert!((d4.price - 3.0 * 28.349523125 / 100.0).abs() < 1e-5);
+        assert!((displays[4].per_gram.expect("real weight per_gram") - 0.03).abs() < 1e-6);
+
+        // 6
+        let d5 = displays[5].natural.as_ref().expect("legacy oz natural");
+        assert_eq!(d5.unit, "oz");
+        assert!((d5.price - 1.0).abs() < 1e-5);
+        assert!((displays[5].per_gram.expect("legacy per_gram") - 16.0 / 453.59237).abs() < 1e-6);
+    }
+
+    #[test]
     fn price_product_amounts_resolves_measured_stored_and_each_routes() {
         let product = WProductInput {
             id: "prod-mix".to_string(),
@@ -1965,5 +2173,25 @@ mod tests {
         // negative / NaN -> None
         assert_eq!(out[6], None);
         assert_eq!(out[7], None);
+    }
+
+    #[test]
+    fn normalize_unit_canonicalizes_equivalent_spellings() {
+        for (input, expected) in [
+            ("cup", "cup"),
+            ("cups", "cup"),
+            ("Cups", "cup"),
+            ("tbsp", "tbsp"),
+            ("tablespoons", "tbsp"),
+            ("fl. oz.", "fl oz"),
+            ("fl oz", "fl oz"),
+            ("each", "each"),
+            ("Each", "each"),
+            ("bunches", "bunch"),
+            ("bunch", "bunch"),
+            ("", ""),
+        ] {
+            assert_eq!(normalize_unit(input), expected, "{input}");
+        }
     }
 }

@@ -656,6 +656,10 @@ export function collapsePriceObservations(
     const rankDiff =
       OBSERVATION_SOURCE_RANK[a.source] - OBSERVATION_SOURCE_RANK[b.source];
     if (rankDiff !== 0) return rankDiff;
+    if (b.normalizedQuantity !== a.normalizedQuantity) {
+      return b.normalizedQuantity - a.normalizedQuantity;
+    }
+    if (a.rate !== b.rate) return a.rate - b.rate;
     return a.rowId.localeCompare(b.rowId);
   });
 
@@ -929,7 +933,7 @@ export const loadProductPriceObservations = async (
     const massLb = wasm.mass_to_lb(row.amountValue, unit);
     const isMass =
       massLb !== undefined && Number.isFinite(massLb) && massLb > 0;
-    const normalizedUnit = isMass ? "lb" : unit;
+    const normalizedUnit = isMass ? "lb" : wasm.normalize_unit(unit) || unit;
     const normalizedQuantity = isMass ? massLb : row.amountValue;
     const rate = row.price / normalizedQuantity;
     if (!Number.isFinite(rate) || rate < 0) continue;
