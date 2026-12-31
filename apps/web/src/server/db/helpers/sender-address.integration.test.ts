@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { senderAddress } from "~/lib/vendor/domains";
 
 import { getDb } from "./core";
-import { senderAddressSql, senderHostSql } from "./sender-address";
+import { senderAddressHostSql, senderAddressSql } from "./sender-address";
 
 const SENT = "someone@attacker.example";
 
@@ -42,7 +42,7 @@ describe("sender address", () => {
       address: string | null;
       host: string | null;
     }>(
-      sql`SELECT ${senderAddressSql(sql`${header}::text`)} AS address, ${senderHostSql(sql`${header}::text`)} AS host`,
+      sql`SELECT ${senderAddressSql(sql`${header}::text`)} AS address, ${senderAddressHostSql(senderAddressSql(sql`${header}::text`))} AS host`,
     );
     const tsAddress = senderAddress(header);
     expect({

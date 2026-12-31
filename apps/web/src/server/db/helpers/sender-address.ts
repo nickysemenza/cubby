@@ -10,7 +10,3 @@ export const senderAddressSql = (sender: SQLWrapper) =>
 /** Host part of an already-normalized `senderAddressSql` value, or `NULL`. */
 export const senderAddressHostSql = (address: SQLWrapper) =>
   sql<string | null>`nullif(split_part(${address}, '@', 2), '')`;
-
-/** Host part of a stored From header, derived through `senderAddressSql`. */
-export const senderHostSql = (sender: SQLWrapper) =>
-  senderAddressHostSql(senderAddressSql(sender));

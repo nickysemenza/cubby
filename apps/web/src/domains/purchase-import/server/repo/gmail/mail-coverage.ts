@@ -771,6 +771,17 @@ async function loadCoverageEvidenceAndCounts(
       ) m
       GROUP BY m."mailboxId", m."ledgerPartyId"
     ),
+    -- Few senders repeat across many messages, so each header is parsed once.
+    parsed_senders AS MATERIALIZED (
+      SELECT headers.raw, ${senderAddressSql(sql`headers.raw`)} AS addr
+      FROM (
+        SELECT e.sender AS raw FROM "Email" e
+        WHERE e.sender IS NOT NULL AND ${notDeleted("e")} ${mailboxFilter}
+        UNION
+        SELECT mm."senderAddress" FROM "MailboxMessage" mm
+        WHERE mm."senderAddress" IS NOT NULL AND mm."emailId" IS NULL ${mmMailboxFilter}
+      ) headers
+    ),
     observed_rows AS (
       SELECT
         em."mailboxId" AS "mailboxId",
@@ -796,7 +807,7 @@ async function loadCoverageEvidenceAndCounts(
           om."vendorId" AS "omVendorId",
           ${senderAddressHostSql(sql`parsed.addr`)} AS host
         FROM "Email" e
-        CROSS JOIN LATERAL (SELECT ${senderAddressSql(sql`e.sender`)} AS addr) parsed
+        LEFT JOIN parsed_senders parsed ON parsed.raw = e.sender
         LEFT JOIN "OrderMail" om
           ON om.id = e."orderMailId"
           AND om."ledgerPartyId" = e."ledgerPartyId"
@@ -815,7 +826,7 @@ async function loadCoverageEvidenceAndCounts(
           NULL::uuid AS "omVendorId",
           ${senderAddressHostSql(sql`parsed.addr`)} AS host
         FROM "MailboxMessage" mm
-        CROSS JOIN LATERAL (SELECT ${senderAddressSql(sql`mm."senderAddress"`)} AS addr) parsed
+        LEFT JOIN parsed_senders parsed ON parsed.raw = mm."senderAddress"
         WHERE mm."emailId" IS NULL
           ${mmMailboxFilter}
           AND NOT EXISTS (
