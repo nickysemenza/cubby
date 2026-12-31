@@ -10,6 +10,7 @@ import {
   ARCHIVE_POINTER_KEY,
   archiveBlobKey,
   archiveBlobPointerSchema,
+  deleteArchiveKeys,
   hydrateArchivedJsonFields,
   makeArchivedFieldPointer,
   parseArchivedFieldPointer,
@@ -357,6 +358,7 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
     const getSpy = vi
       .spyOn(bucket, "get")
       .mockImplementation(async () => corruptedBody());
+    const headSpy = vi.spyOn(bucket, "head");
 
     await expect(
       putAndVerifyArchiveJsonBlob(bucket, {
@@ -367,10 +369,34 @@ describe("putAndVerifyArchiveJsonBlob + hydrateArchivedJsonFields", () => {
       }),
     ).rejects.toThrow(/verification/i);
 
+    // Skips redundant `head` when `onlyIf: { etagDoesNotMatch: "*" }` is set.
+    expect(headSpy).not.toHaveBeenCalled();
     // Orphan dropped from R2 before rethrow.
     expect(store.has(key)).toBe(false);
 
     getSpy.mockRestore();
+    headSpy.mockRestore();
+  });
+
+  it("batch-deletes unreferenced keys via deleteArchiveKeys", async () => {
+    const { bucket, store } = createMemoryR2Bucket();
+    const k1 = archiveBlobKey("audit-log-blobs", ["e1", "r1", "aliases", "a1"]);
+    const k2 = archiveBlobKey("audit-log-blobs", ["e1", "r1", "aliases", "a2"]);
+    await putAndVerifyArchiveJsonBlob(bucket, {
+      key: k1,
+      value: { to: 1 },
+      onlyIf: { etagDoesNotMatch: "*" },
+    });
+    await putAndVerifyArchiveJsonBlob(bucket, {
+      key: k2,
+      value: { to: 2 },
+      onlyIf: { etagDoesNotMatch: "*" },
+    });
+    const deleteSpy = vi.spyOn(bucket, "delete");
+    await deleteArchiveKeys(bucket, [k1, k2]);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(store.size).toBe(0);
+    deleteSpy.mockRestore();
   });
 
   it("P2 #3: preserves a pre-existing object on verification failure (only drops fresh orphans)", async () => {

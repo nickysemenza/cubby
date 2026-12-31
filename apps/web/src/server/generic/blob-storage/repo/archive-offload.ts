@@ -448,7 +448,13 @@ export async function putAndVerifyArchiveJsonBlob(
   ]);
 
   return runArchiveIo(releaseDb, async () => {
-    const existedBefore = (await bucket.head(key)) !== null;
+    // When `onlyIf: { etagDoesNotMatch: "*" }` is set (e.g. unique per-attempt
+    // keys), R2 atomically rejects pre-existing keys on `put`, so a prior
+    // `head` is redundant and wastes a full R2 round trip per blob.
+    const existedBefore =
+      onlyIf?.etagDoesNotMatch === "*"
+        ? false
+        : (await bucket.head(key)) !== null;
 
     const putResult = await bucket.put(key, compressed, {
       httpMetadata: {
@@ -506,6 +512,30 @@ export async function putAndVerifyArchiveJsonBlob(
         }
       }
       throw error;
+    }
+  });
+}
+
+/**
+ * Best-effort batch delete of unreferenced archive keys (in R2's 1,000-key
+ * chunks), releasing the invocation DB pool across the R2 call by default.
+ */
+export async function deleteArchiveKeys(
+  bucket: R2Bucket,
+  keys: readonly string[],
+  options: { releaseDb?: boolean } = {},
+): Promise<void> {
+  if (keys.length === 0) return;
+  const releaseDb = options.releaseDb ?? true;
+  const CHUNK_SIZE = 1_000;
+  await runArchiveIo(releaseDb, async () => {
+    for (let offset = 0; offset < keys.length; offset += CHUNK_SIZE) {
+      const chunk = keys.slice(offset, offset + CHUNK_SIZE);
+      try {
+        await bucket.delete(chunk);
+      } catch {
+        // SILENT: Leave unreferenced attempt orphans rather than crash cleanup.
+      }
     }
   });
 }

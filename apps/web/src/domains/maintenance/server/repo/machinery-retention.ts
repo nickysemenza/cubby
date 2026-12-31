@@ -62,7 +62,10 @@ import {
   parseAuditLogBlobPointer,
   uploadAndVerifyAuditLogBlob,
 } from "~/server/generic/audit-log/repo/audit-log-blob-archive";
-import { resolveArchiveBucket } from "~/server/generic/blob-storage/repo/archive-offload";
+import {
+  deleteArchiveKeys,
+  resolveArchiveBucket,
+} from "~/server/generic/blob-storage/repo/archive-offload";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
 
@@ -1719,18 +1722,25 @@ export async function compactOldImageProcessingReceiptDiagnostics(
   return { affected, more: affected >= batchSize };
 }
 
+const AUDIT_LOG_OFFLOAD_CONCURRENCY = 16;
+
 /**
  * Offload bulky `aliases` and `identityProof` diffs on `>30d`
  * `sourceTransactionRecord` `update` `AuditLog` rows to Private R2
  * (`cubby-archive`), replacing only those top-level keys with `{ __r2Archive }`
  * pointers after read-back verification so `audit-log-read` hydrates them
  * transparently and `jsonb_object_keys(changes)` retains their field names.
+ *
+ * Uploads all candidate fields for a batch inside one `withInvocationDbReleased`
+ * window with bounded R2 concurrency, then commits the batch in a single
+ * conditional `UPDATE ... FROM (VALUES ...)` statement.
  */
 export async function offloadOldAuditLogBlobs(
   db: Database,
   options: {
     now?: Date;
     batchSize?: number;
+    concurrency?: number;
     bucket?: R2Bucket | null;
   } = {},
 ): Promise<RetentionBatchOutcome> {
@@ -1739,6 +1749,10 @@ export async function offloadOldAuditLogBlobs(
 
   const now = options.now ?? new Date();
   const batchSize = options.batchSize ?? 50;
+  const concurrency = Math.max(
+    1,
+    options.concurrency ?? AUDIT_LOG_OFFLOAD_CONCURRENCY,
+  );
   const cutoff = new Date(
     now.getTime() - AUDIT_LOG_BLOB_OFFLOAD_RETENTION_DAYS * DAY_MS,
   );
@@ -1777,19 +1791,23 @@ export async function offloadOldAuditLogBlobs(
     LIMIT ${batchSize}
   `);
 
-  // Unique per-attempt keys mean nothing else can ever commit a pointer to our
-  // keys, so dropping them on failure or on a lost UPDATE race is race-free.
-  const dropAttemptKeys = async (keys: readonly string[]) => {
-    for (const key of keys) {
-      try {
-        await withInvocationDbReleased(() => bucket.delete(key));
-      } catch {
-        // SILENT: Leave the attempt orphan rather than crash the retention run.
-      }
-    }
+  type OffloadField = (typeof AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS)[number];
+  type UploadTask = {
+    rowId: string;
+    field: OffloadField;
+    key: string;
+    value: unknown;
+    originalJson: string;
+  };
+  type UploadedField = {
+    field: OffloadField;
+    key: string;
+    pointerJson: string;
+    originalJson: string;
   };
 
-  let affected = 0;
+  const tasks: UploadTask[] = [];
+  const rowOrder: string[] = [];
   for (const row of candidates) {
     if (!row.changes || typeof row.changes !== "object") continue;
     const fieldsToOffload = AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS.filter(
@@ -1798,75 +1816,161 @@ export async function offloadOldAuditLogBlobs(
         parseAuditLogBlobPointer(row.changes[field]) === null,
     );
     if (fieldsToOffload.length === 0) continue;
-
-    const uploaded: Array<{
-      field: (typeof AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS)[number];
-      key: string;
-      pointerJson: string;
-      originalJson: string;
-    }> = [];
-    try {
-      for (const field of fieldsToOffload) {
-        const attemptId = crypto.randomUUID();
-        const key = auditLogAttemptBlobKey(
+    rowOrder.push(row.id);
+    for (const field of fieldsToOffload) {
+      tasks.push({
+        rowId: row.id,
+        field,
+        key: auditLogAttemptBlobKey(
           row.entityId,
           row.id,
           field,
-          attemptId,
-        );
-        const { pointer } = await uploadAndVerifyAuditLogBlob(
-          bucket,
-          key,
-          row.changes[field],
-        );
-        uploaded.push({
-          field,
-          key,
-          pointerJson: JSON.stringify(makeAuditLogArchivedField(pointer)),
-          originalJson: JSON.stringify(row.changes[field]),
-        });
-      }
-    } catch (error) {
-      await dropAttemptKeys(uploaded.map((u) => u.key));
-      throw error;
-    }
-
-    let changesExpr = sql`a.changes`;
-    const fieldGuards = uploaded.map(({ field, pointerJson, originalJson }) => {
-      changesExpr = sql`jsonb_set(${changesExpr}, ARRAY[${field}], ${pointerJson}::jsonb, false)`;
-      // Original-value guard: refuses to swap the field if its current JSONB
-      // value drifted from what this worker uploaded. jsonb equality normalizes
-      // key ordering, so JSON.stringify output matches semantically.
-      return sql`(
-        a.changes ? ${field}
-        AND a.changes->${field} = ${originalJson}::jsonb
-        AND (
-          jsonb_typeof(a.changes->${field}) <> 'object'
-          OR NOT (a.changes->${field} ? ${AUDIT_LOG_ARCHIVE_POINTER_KEY})
-        )
-      )`;
-    });
-
-    // Never delete uploaded attempt keys when the Postgres UPDATE throws: a
-    // dropped connection or timeout after Postgres commits leaves those exact
-    // keys referenced by the committed row. Only delete after a confirmed
-    // zero-row UPDATE (above upload errors already cleaned up before UPDATE).
-    const { rows: updated } = await getDb(db).execute<{ id: string }>(sql`
-      UPDATE "AuditLog" a
-      SET changes = ${changesExpr}
-      WHERE a.id = ${row.id}::uuid
-        AND jsonb_typeof(a.changes) = 'object'
-        AND ${sql.join(fieldGuards, sql` AND `)}
-      RETURNING a.id::text AS id
-    `);
-    if (updated.length > 0) {
-      affected += updated.length;
-    } else {
-      await dropAttemptKeys(uploaded.map((u) => u.key));
+          crypto.randomUUID(),
+        ),
+        value: row.changes[field],
+        originalJson: JSON.stringify(row.changes[field]),
+      });
     }
   }
 
-  return { affected, more: candidates.length >= batchSize };
+  if (tasks.length === 0) {
+    return { affected: 0, more: candidates.length >= batchSize };
+  }
+
+  const uploadedByRow = new Map<string, UploadedField[]>();
+  const uploadedKeys: string[] = [];
+
+  await withInvocationDbReleased(async () => {
+    let cursor = 0;
+    let firstError: unknown = null;
+    let hasError = false;
+    const workerCount = Math.min(concurrency, tasks.length);
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        for (;;) {
+          if (hasError) return;
+          const index = cursor++;
+          const task = tasks[index];
+          if (!task) return;
+          try {
+            const { pointer } = await uploadAndVerifyAuditLogBlob(
+              bucket,
+              task.key,
+              task.value,
+              { releaseDb: false },
+            );
+            uploadedKeys.push(task.key);
+            let list = uploadedByRow.get(task.rowId);
+            if (!list) {
+              list = [];
+              uploadedByRow.set(task.rowId, list);
+            }
+            list.push({
+              field: task.field,
+              key: task.key,
+              pointerJson: JSON.stringify(makeAuditLogArchivedField(pointer)),
+              originalJson: task.originalJson,
+            });
+          } catch (error) {
+            if (!hasError) {
+              hasError = true;
+              firstError = error;
+            }
+            return;
+          }
+        }
+      }),
+    );
+
+    if (hasError) {
+      await deleteArchiveKeys(bucket, uploadedKeys, { releaseDb: false });
+      throw firstError;
+    }
+  });
+
+  const batchPayload = rowOrder.map((rowId) => {
+    const fields = uploadedByRow.get(rowId) ?? [];
+    const aliases = fields.find((f) => f.field === "aliases");
+    const identityProof = fields.find((f) => f.field === "identityProof");
+    return {
+      id: rowId,
+      aliases_orig_json: aliases ? aliases.originalJson : null,
+      aliases_ptr_json: aliases ? aliases.pointerJson : null,
+      idproof_orig_json: identityProof ? identityProof.originalJson : null,
+      idproof_ptr_json: identityProof ? identityProof.pointerJson : null,
+    };
+  });
+
+  // Re-resolve `getDb(db)` afresh after `withInvocationDbReleased` closed the
+  // pre-upload pool. Never delete uploaded attempt keys if the UPDATE throws:
+  // a dropped connection after Postgres commits leaves those exact keys
+  // referenced by the committed rows. Only drop keys for rows confirmed absent
+  // from `RETURNING`.
+  const { rows: updated } = await getDb(db).execute<{ id: string }>(sql`
+    UPDATE "AuditLog" a
+    SET changes = (
+      CASE
+        WHEN v.aliases_ptr_json IS NOT NULL AND v.idproof_ptr_json IS NOT NULL THEN
+          jsonb_set(
+            jsonb_set(a.changes, ARRAY['aliases'], v.aliases_ptr_json::jsonb, false),
+            ARRAY['identityProof'],
+            v.idproof_ptr_json::jsonb,
+            false
+          )
+        WHEN v.aliases_ptr_json IS NOT NULL THEN
+          jsonb_set(a.changes, ARRAY['aliases'], v.aliases_ptr_json::jsonb, false)
+        ELSE
+          jsonb_set(a.changes, ARRAY['identityProof'], v.idproof_ptr_json::jsonb, false)
+      END
+    )
+    FROM jsonb_to_recordset(${JSON.stringify(batchPayload)}::jsonb) AS v(
+      id uuid,
+      aliases_orig_json text,
+      aliases_ptr_json text,
+      idproof_orig_json text,
+      idproof_ptr_json text
+    )
+    WHERE a.id = v.id
+      AND jsonb_typeof(a.changes) = 'object'
+      AND (
+        v.aliases_ptr_json IS NULL
+        OR (
+          a.changes ? 'aliases'
+          AND a.changes->'aliases' = v.aliases_orig_json::jsonb
+          AND (
+            jsonb_typeof(a.changes->'aliases') <> 'object'
+            OR NOT (a.changes->'aliases' ? ${AUDIT_LOG_ARCHIVE_POINTER_KEY})
+          )
+        )
+      )
+      AND (
+        v.idproof_ptr_json IS NULL
+        OR (
+          a.changes ? 'identityProof'
+          AND a.changes->'identityProof' = v.idproof_orig_json::jsonb
+          AND (
+            jsonb_typeof(a.changes->'identityProof') <> 'object'
+            OR NOT (a.changes->'identityProof' ? ${AUDIT_LOG_ARCHIVE_POINTER_KEY})
+          )
+        )
+      )
+    RETURNING a.id::text AS id
+  `);
+
+  const updatedIds = new Set(updated.map((r) => r.id));
+  const losingKeys: string[] = [];
+  for (const rowId of rowOrder) {
+    if (updatedIds.has(rowId)) continue;
+    for (const item of uploadedByRow.get(rowId) ?? []) {
+      losingKeys.push(item.key);
+    }
+  }
+  if (losingKeys.length > 0) {
+    await deleteArchiveKeys(bucket, losingKeys);
+  }
+
+  return { affected: updated.length, more: candidates.length >= batchSize };
 }
 
 type RetentionBatchOptions = {
