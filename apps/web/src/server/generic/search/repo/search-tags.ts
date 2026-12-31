@@ -1,4 +1,4 @@
-import { SEARCH_STOPWORDS } from "@cubby/schemas/sync";
+import { SEARCH_STOPWORDS } from "@cubby/schemas/values/search-stopwords";
 import { type SQL, sql } from "drizzle-orm";
 
 /*

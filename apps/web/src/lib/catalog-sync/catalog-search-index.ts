@@ -5,7 +5,8 @@ import type {
   SearchResultGroup,
   SearchableEntity,
 } from "@cubby/schemas/search";
-import { SEARCH_STOPWORDS, type CatalogSyncEntity } from "@cubby/schemas/sync";
+import type { CatalogSyncEntity } from "@cubby/schemas/sync";
+import { SEARCH_STOPWORDS } from "@cubby/schemas/values/search-stopwords";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 

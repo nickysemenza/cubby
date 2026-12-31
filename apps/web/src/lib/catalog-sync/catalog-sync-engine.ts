@@ -203,13 +203,24 @@ export class CatalogSyncEngine {
   }
 
   /**
-   * Request a catch-up sync pass. Concurrent wake triggers coalesce via
-   * `inFlight` + `dirty` so a doorbell wake arriving mid-sync triggers exactly
-   * one trailing catch-up pass.
+   * Request a catch-up sync pass from an external wake (doorbell, visibility,
+   * online, or caller). Resets the pending-commit retry budget so rapid
+   * external wakes can never exhaust backoff retries before one fires.
    */
   triggerSync(): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    this.resetPendingCommitRetry();
+    return this.enqueueSync();
+  }
+
+  /** Internal sync trigger used by the pending-commit backoff timer. */
+  private triggerPendingCommitRetrySync(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     this.clearPendingCommitRetryTimer();
+    return this.enqueueSync();
+  }
+
+  private enqueueSync(): Promise<void> {
     if (this.inFlight) {
       this.dirty = true;
       return this.inFlight;
@@ -430,7 +441,7 @@ export class CatalogSyncEngine {
     this.pendingCommitRetryTimer = setTimeout(() => {
       this.pendingCommitRetryTimer = null;
       if (!this.disposed) {
-        void this.triggerSync();
+        void this.triggerPendingCommitRetrySync();
       }
     }, delayMs);
   }

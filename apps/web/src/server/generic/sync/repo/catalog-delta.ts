@@ -51,6 +51,14 @@ export type CatalogDeltaCursor =
       readonly envFingerprint: string;
       readonly xid: bigint;
       readonly revision: bigint;
+      /**
+       * Retention watermark (`CatalogDeltaState.minRetainedRevision`) already
+       * satisfied when this cursor was issued. Kept separate from `revision`
+       * so multi-page incremental pagination under elevated retention never
+       * distorts the tuple tiebreaker `(catalogXid, catalogRevision)` or
+       * falsely rejects valid pages.
+       */
+      readonly retainedRevision: bigint;
     }
   | {
       readonly mode: "bootstrap";
@@ -117,7 +125,7 @@ export function encodeCatalogDeltaCursor(cursor: CatalogDeltaCursor): string {
   if (cursor.mode === "bootstrap") {
     return `${prefix}:b:${cursor.ceilingXid.toString()}:${cursor.bootstrapMinRetainedRevision.toString()}:${cursor.xid.toString()}:${cursor.revision.toString()}`;
   }
-  return `${prefix}:i:${cursor.xid.toString()}:${cursor.revision.toString()}`;
+  return `${prefix}:i:${cursor.xid.toString()}:${cursor.revision.toString()}:${cursor.retainedRevision.toString()}`;
 }
 
 /** Parse a structured cursor string; returns null if malformed or out of SQL integer bounds. */
@@ -143,10 +151,14 @@ export function parseCatalogDeltaCursor(
   const schemaVersion = Number(schemaVersionStr);
   if (!Number.isSafeInteger(schemaVersion) || schemaVersion <= 0) return null;
 
-  if (mode === "i" && parts.length === 7) {
+  if (mode === "i" && (parts.length === 7 || parts.length === 8)) {
     const xid = parseBigIntInRange(parts[5]!, MAX_PG_XID8);
     const revision = parseBigIntInRange(parts[6]!, MAX_PG_BIGINT);
-    if (xid === null || revision === null) return null;
+    const retainedRevision =
+      parts.length === 8 ? parseBigIntInRange(parts[7]!, MAX_PG_BIGINT) : 0n;
+    if (xid === null || revision === null || retainedRevision === null) {
+      return null;
+    }
     return {
       mode: "incremental",
       schemaVersion,
@@ -154,6 +166,7 @@ export function parseCatalogDeltaCursor(
       envFingerprint,
       xid,
       revision,
+      retainedRevision,
     };
   }
 
@@ -357,12 +370,12 @@ function isCursorValidForSnapshot(
     return true;
   }
 
-  if (cursor.revision < snapshot.minRetainedRevision) return false;
-  const maxIncrementalRevision = maxBigInt(
-    snapshot.maxSequenceRevision,
-    snapshot.minRetainedRevision,
+  const effectiveRetainedRevision = maxBigInt(
+    cursor.revision,
+    cursor.retainedRevision,
   );
-  if (cursor.revision > maxIncrementalRevision) return false;
+  if (effectiveRetainedRevision < snapshot.minRetainedRevision) return false;
+  if (cursor.revision > snapshot.maxSequenceRevision) return false;
   return true;
 }
 
@@ -431,7 +444,7 @@ export async function readCatalogDelta(
             AND (${liveVisibleSql} OR sd."catalogXid" >= ${parsedCursor.ceilingXid.toString()}::xid8)
           `
         : sql`
-            AND ${parsedCursor.revision.toString()}::bigint >= retention."minRetainedRevision"
+            AND ${maxBigInt(parsedCursor.revision, parsedCursor.retainedRevision).toString()}::bigint >= retention."minRetainedRevision"
             AND (sd."catalogXid", sd."catalogRevision") > (${parsedCursor.xid.toString()}::xid8, ${parsedCursor.revision.toString()}::bigint)
           `;
 
@@ -690,6 +703,13 @@ export async function readCatalogDelta(
         revision: lastRev,
       });
     } else {
+      const retainedRevision =
+        parsedCursor?.mode === "incremental"
+          ? maxBigInt(
+              parsedCursor.retainedRevision,
+              snapshot.minRetainedRevision,
+            )
+          : snapshot.minRetainedRevision;
       nextCursor = encodeCatalogDeltaCursor({
         mode: "incremental",
         schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
@@ -697,6 +717,7 @@ export async function readCatalogDelta(
         envFingerprint: snapshot.envFingerprint,
         xid: lastXid,
         revision: lastRev,
+        retainedRevision,
       });
     }
   } else {
@@ -712,12 +733,10 @@ export async function readCatalogDelta(
       });
     }
     endPos = maxPosition(endPos, snapshot.watermarkPos);
-    // Keep end-of-stream cursor >= minRetainedRevision even on an empty table
-    // or after a retention bump so the subsequent incremental poll never enters
-    // a reset loop.
-    if (endPos.revision < snapshot.minRetainedRevision) {
-      endPos = { xid: endPos.xid, revision: snapshot.minRetainedRevision };
-    }
+    const retainedRevision =
+      parsedCursor?.mode === "incremental"
+        ? maxBigInt(parsedCursor.retainedRevision, snapshot.minRetainedRevision)
+        : snapshot.minRetainedRevision;
     nextCursor = encodeCatalogDeltaCursor({
       mode: "incremental",
       schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
@@ -725,6 +744,7 @@ export async function readCatalogDelta(
       envFingerprint: snapshot.envFingerprint,
       xid: endPos.xid,
       revision: endPos.revision,
+      retainedRevision,
     });
   }
 

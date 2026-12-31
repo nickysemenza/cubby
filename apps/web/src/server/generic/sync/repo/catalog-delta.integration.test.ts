@@ -64,18 +64,15 @@ async function refreshDocs(
 async function waitForClusterXminSettled(db: Database) {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const rows = await getDb(db).execute<{ pending?: boolean }>(
-      sql`
-        SELECT EXISTS (
-          SELECT 1
-          FROM "SearchDocument"
-          WHERE "catalogXid" IS NOT NULL
-            AND "catalogXid" >= pg_snapshot_xmin(pg_current_snapshot())
-        ) AS pending
-      `,
-      "objects",
-    );
-    if (!rows[0]?.pending) return;
+    const res = await getDb(db).execute<{ pending?: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1
+        FROM "SearchDocument"
+        WHERE "catalogXid" IS NOT NULL
+          AND "catalogXid" >= pg_snapshot_xmin(pg_current_snapshot())
+      ) AS pending
+    `);
+    if (!res.rows[0]?.pending) return;
     if (Date.now() >= deadline) {
       throw new Error(
         "Timed out waiting for cluster pg_snapshot_xmin to advance past committed SearchDocument rows",
@@ -88,13 +85,10 @@ async function waitForClusterXminSettled(db: Database) {
 async function waitForXidBelowClusterXmin(db: Database, xid: string) {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const rows = await getDb(db).execute<{ settled?: boolean }>(
-      sql`
-        SELECT (${xid}::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AS settled
-      `,
-      "objects",
-    );
-    if (rows[0]?.settled) return;
+    const res = await getDb(db).execute<{ settled?: boolean }>(sql`
+      SELECT (${xid}::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AS settled
+    `);
+    if (res.rows[0]?.settled) return;
     if (Date.now() >= deadline) {
       throw new Error(
         `Timed out waiting for cluster pg_snapshot_xmin to advance past xid ${xid}`,
@@ -1372,5 +1366,79 @@ describe("sync.catalogDelta", () => {
       entityId: product.entityId,
       title: "Synthetic Bounds Item V2",
     });
+  });
+
+  it("paginates multi-page incremental deltas cleanly under elevated minRetainedRevision", async () => {
+    const seedProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Retention Seed" }),
+      ctx.actor,
+    );
+    await refreshDocs(ctx.db, [
+      { entityKind: "product", entityId: seedProduct.entityId },
+    ]);
+
+    // Elevate minRetainedRevision well above the current sequence value (e.g. +100).
+    const stateRowId = "default";
+    await getDb(ctx.db).execute(sql`
+      UPDATE "CatalogDeltaState"
+      SET "minRetainedRevision" = (
+        SELECT COALESCE(MAX("catalogRevision"), 0) + 100 FROM "SearchDocument"
+      )
+      WHERE id = ${stateRowId}
+    `);
+
+    const boot = await readSettledCatalogDelta(ctx.db, {
+      cursor: null,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(boot.resetRequired).toBe(false);
+    expect(boot.nextCursor).toBeTruthy();
+
+    // Commit three subsequent writes whose raw catalogRevisions are still below
+    // minRetainedRevision, then paginate incrementally with limit: 2.
+    const createdIds: string[] = [];
+    for (let i = 1; i <= 3; i += 1) {
+      const p = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: `Synthetic Elevated Retention Item ${i}` }),
+        ctx.actor,
+      );
+      await refreshDocs(ctx.db, [
+        { entityKind: "product", entityId: p.entityId },
+      ]);
+      createdIds.push(p.entityId);
+    }
+
+    const page1 = await readSettledCatalogDelta(ctx.db, {
+      cursor: boot.nextCursor,
+      limit: 2,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(page1.resetRequired).toBe(false);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.items).toHaveLength(2);
+    expect(page1.nextCursor).toBeTruthy();
+
+    const page2 = await readSettledCatalogDelta(ctx.db, {
+      cursor: page1.nextCursor,
+      limit: 2,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(page2.resetRequired).toBe(false);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.items).toHaveLength(1);
+
+    const receivedIds = [...page1.items, ...page2.items].map(
+      (item) => item.entityId,
+    );
+    expect(receivedIds.sort()).toEqual([...createdIds].sort());
   });
 });

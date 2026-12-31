@@ -29,7 +29,7 @@ import { savedCategorySuggestionsSql } from "../../src/domains/expense/server/re
 import lexicalSearch from "../../lexical-search.json" with { type: "json" };
 import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
-import { isLockContention } from "./lock-contention";
+import { isLockContention, retryingLockContention } from "./lock-contention";
 import { assertSearchReady, ensureSearchIndexes } from "./search-indexes";
 
 /** The committed, ordered migration series (`apps/web/drizzle`). */
@@ -624,6 +624,11 @@ export async function migrateDatabase(
             .filter((statement) =>
               statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
             );
+          const postTxIndexes = pending
+            .flatMap((entry) => entry.sql)
+            .filter((statement) =>
+              statement.trimStart().startsWith("-- cubby:post-tx-index\n"),
+            );
           for (const statement of lateIndexDrops) {
             if (
               !new RegExp(
@@ -633,6 +638,16 @@ export async function migrateDatabase(
             )
               throw new Error(
                 "A late index drop must contain one DROP INDEX statement.",
+              );
+          }
+          for (const statement of postTxIndexes) {
+            if (
+              !/^\s*-- cubby:post-tx-index\s+CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+/i.test(
+                statement,
+              )
+            )
+              throw new Error(
+                "A post-tx index statement must contain CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS.",
               );
           }
           // Background work touches these tables continuously, so a short wait
@@ -657,11 +672,19 @@ export async function migrateDatabase(
             tx,
             pending
               .flatMap((migration) => migration.sql)
-              .filter((statement) => !lateIndexDrops.includes(statement)),
+              .filter(
+                (statement) =>
+                  !lateIndexDrops.includes(statement) &&
+                  !postTxIndexes.includes(statement),
+              ),
           );
           for (const migration of pending) {
             for (const source of migration.sql) {
-              if (lateIndexDrops.includes(source)) continue;
+              if (
+                lateIndexDrops.includes(source) ||
+                postTxIndexes.includes(source)
+              )
+                continue;
               remainingBudgetMs();
               const statement = transactionalIndexStatement(source);
               if (source.includes("-- cubby:outside-transaction")) {
@@ -720,6 +743,45 @@ export async function migrateDatabase(
       },
     },
   );
+  // Build any `-- cubby:post-tx-index` statements outside the DDL transaction
+  // with `CREATE INDEX CONCURRENTLY IF NOT EXISTS` so live reads and writes on
+  // large tables are never blocked behind index builds, and self-heal any
+  // missing or invalid index left behind by an earlier interrupted build.
+  const allPostTxIndexes = migrations
+    .slice(0, boundary + 1)
+    .flatMap((entry) => entry.sql)
+    .filter((statement) =>
+      statement.trimStart().startsWith("-- cubby:post-tx-index\n"),
+    );
+  for (const source of allPostTxIndexes) {
+    const match = source.match(
+      /CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(?:"([^"]+)"|([A-Za-z_][\w$]*))/i,
+    );
+    const indexName = match?.[1] ?? match?.[2];
+    if (!indexName) {
+      throw new Error(
+        "Could not parse index name from -- cubby:post-tx-index statement.",
+      );
+    }
+    remainingBudgetMs();
+    await retryingLockContention(async () => {
+      remainingBudgetMs();
+      const status = await db.execute<{ valid: boolean }>(sql`
+        SELECT i.indisvalid AS valid
+        FROM pg_index i
+        WHERE i.indexrelid = to_regclass(${`"${indexName.replaceAll('"', '""')}"`})
+      `);
+      if (status.rows[0]?.valid) return;
+      if (status.rows.length > 0) {
+        await db.execute(
+          sql.raw(
+            `DROP INDEX CONCURRENTLY IF EXISTS "${indexName.replaceAll('"', '""')}"`,
+          ),
+        );
+      }
+      await db.execute(sql.raw(source));
+    });
+  }
 }
 
 const PRODUCTION_URL_ENV = "PRODUCTION_DIRECT_DATABASE_URL";

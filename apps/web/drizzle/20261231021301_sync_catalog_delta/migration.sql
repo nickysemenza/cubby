@@ -12,9 +12,12 @@ ON CONFLICT ("id") DO NOTHING;
 --> statement-breakpoint
 ALTER TABLE "SearchDocument" ADD COLUMN "catalogRevision" bigint;--> statement-breakpoint
 ALTER TABLE "SearchDocument" ADD COLUMN "catalogXid" xid8;--> statement-breakpoint
-CREATE INDEX "SearchDocument_catalog_revision_idx" ON "SearchDocument" ("catalogRevision") WHERE "catalogRevision" IS NOT NULL;--> statement-breakpoint
-CREATE INDEX "SearchDocument_catalog_xid_revision_idx" ON "SearchDocument" ("catalogXid","catalogRevision") WHERE "catalogXid" IS NOT NULL AND "catalogRevision" IS NOT NULL;--> statement-breakpoint
-CREATE INDEX "SearchDocument_catalog_uninitialized_idx" ON "SearchDocument" ("updatedAt","id") WHERE ("catalogRevision" IS NULL OR "catalogXid" IS NULL) AND "entityKind" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal');--> statement-breakpoint
+-- cubby:post-tx-index
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "SearchDocument_catalog_revision_idx" ON "SearchDocument" ("catalogRevision") WHERE "catalogRevision" IS NOT NULL;--> statement-breakpoint
+-- cubby:post-tx-index
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "SearchDocument_catalog_xid_revision_idx" ON "SearchDocument" ("catalogXid","catalogRevision") WHERE "catalogXid" IS NOT NULL AND "catalogRevision" IS NOT NULL;--> statement-breakpoint
+-- cubby:post-tx-index
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "SearchDocument_catalog_uninitialized_idx" ON "SearchDocument" ("updatedAt","id") WHERE ("catalogRevision" IS NULL OR "catalogXid" IS NULL) AND "entityKind" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal');--> statement-breakpoint
 CREATE OR REPLACE FUNCTION search_document_stamp_catalog_revision() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN

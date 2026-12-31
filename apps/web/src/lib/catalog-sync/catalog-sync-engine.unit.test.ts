@@ -901,4 +901,67 @@ describe("CatalogSyncEngine", () => {
       vi.useRealTimers();
     }
   });
+
+  it("resets pending-commit retry budget on external wakes so rapid wakes cannot exhaust retries before one fires", async () => {
+    vi.useFakeTimers();
+    let callCount = 0;
+    const itemCode = testShortcode("product", "PRD-WAKE6");
+
+    const fetchDelta: CatalogDeltaFetcher = vi.fn(async () => {
+      callCount += 1;
+      if (callCount <= 6) {
+        return {
+          resetRequired: false,
+          schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+          serverRevision: "1",
+          items: [],
+          hasMore: false,
+          hasPendingCommits: true,
+          nextCursor: "cur-1",
+        };
+      }
+      return {
+        resetRequired: false,
+        schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+        serverRevision: "2",
+        items: [
+          makeUpsert({
+            entityId: "uuid-wake-6",
+            id: itemCode,
+            title: "Recovered After Rapid Wakes",
+            revision: "2",
+          }),
+        ],
+        hasMore: false,
+        hasPendingCommits: false,
+        nextCursor: "cur-2",
+      };
+    });
+
+    const engine = new CatalogSyncEngine({
+      scopeKey: "https://cubby.test\0member-1\0v1",
+      collectionId: "pending_commits_rapid_wakes_test",
+      backend: "memory",
+      fetchDelta,
+      pendingCommitRetryDelaysMs: [20, 40, 80, 160, 320],
+      autoSync: false,
+    });
+
+    try {
+      // Six rapid external wakes while hasPendingCommits stays true must NOT
+      // exhaust the 5-attempt retry budget before the first backoff timer fires.
+      for (let i = 0; i < 6; i += 1) {
+        await engine.triggerSync();
+      }
+      expect(callCount).toBe(6);
+
+      // The backoff timer should still be armed at delay[0] (20ms) and fire.
+      await vi.advanceTimersByTimeAsync(20);
+      expect(callCount).toBe(7);
+      expect(engine.search("recovered").groups).toHaveLength(1);
+    } finally {
+      await engine.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
