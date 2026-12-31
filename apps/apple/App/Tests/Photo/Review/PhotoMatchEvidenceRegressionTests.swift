@@ -50,7 +50,7 @@ struct PhotoMatchEvidenceRegressionTests {
         #expect(matches.hasKnownResult(for: first.id))
     }
 
-    @Test func timestampCaptureWindowIncludesTheLastMillisecond() throws {
+    @Test func timestampCaptureWindowSendsPlainDays() throws {
         let descriptor = EntityCatalog[.inventory]
         let key = try #require(PhotoEntityChooserModel.semanticDateKey(for: descriptor))
         var calendar = Calendar(identifier: .gregorian)
@@ -59,6 +59,6 @@ struct PhotoMatchEvidenceRegressionTests {
         let filters = PhotoEntityChooserModel.captureWindowFilters(
             descriptor: descriptor, key: key, first: day, last: day,
             before: 0, after: 0, calendar: calendar)
-        #expect(filters["verifiedTo"]?.first == "1970-01-01T23:59:59.999Z")
+        #expect(filters["verifiedTo"]?.first == "1970-01-01")
     }
 }

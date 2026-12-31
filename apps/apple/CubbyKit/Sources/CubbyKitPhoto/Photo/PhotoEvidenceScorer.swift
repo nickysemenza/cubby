@@ -535,17 +535,19 @@ public enum PhotoEvidenceScorer {
             guard delta == 0 else {
                 return TimeScore(score: 0, days: delta)
             }
-            let slot = PhotoMealSlot(hour: calendar.component(.hour, from: capturedAt))
-            let recorded = row.raw.recordValue("mealType")?.stringValue.flatMap(PhotoMealSlot.init(mealType:))
+            let recorded = row.raw.recordValue("mealType")?.stringValue
+            let gap = PhotoMealTiming.gap(
+                fromMinute: PhotoMealTiming.minute(of: capturedAt, calendar: calendar), toSlot: recorded)
             let factor: Double =
-                switch recorded {
-                case nil: 0.9
-                case slot?: 1
-                default: 0.62
+                switch gap {
+                case 0?: 1
+                case _ where recorded == nil: 0.9
+                case .some: 0.8
+                case nil: 0.62
                 }
             return TimeScore(
                 score: temporalWeight * factor, days: 0,
-                reason: recorded == slot ? .matchingMealSlot : .sameDayMeal)
+                reason: gap == 0 ? .matchingMealSlot : .sameDayMeal)
         case .gardenEntry?, .expense?:
             let field = entity == .gardenEntry ? "observedOn" : "date"
             guard let delta = days(field) else { return TimeScore(score: 0) }
@@ -821,32 +823,5 @@ public struct PhotoCalendarDay: Sendable, Hashable, Comparable {
 
     public static func < (lhs: Self, rhs: Self) -> Bool {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
-    }
-}
-
-/// The meal a capture hour most likely belongs to.
-public enum PhotoMealSlot: String, Sendable, Hashable {
-    case breakfast
-    case lunch
-    case dinner
-    case snack
-
-    public init(hour: Int) {
-        switch hour {
-        case 5..<11: self = .breakfast
-        case 11..<15: self = .lunch
-        case 17..<22: self = .dinner
-        default: self = .snack
-        }
-    }
-
-    public init?(mealType: String) {
-        switch mealType.lowercased() {
-        case "breakfast": self = .breakfast
-        case "brunch", "lunch": self = .lunch
-        case "dinner", "supper": self = .dinner
-        case "snack", "dessert": self = .snack
-        default: return nil
-        }
     }
 }

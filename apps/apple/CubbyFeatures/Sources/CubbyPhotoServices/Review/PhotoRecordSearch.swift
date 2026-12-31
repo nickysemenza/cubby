@@ -46,6 +46,7 @@ package enum PhotoRecordSearch {
     }
 
     static let maximumConcurrentRequests = 4
+    private nonisolated static let maximumLineQueries = 6
 
     package static func page(
         query: String, descriptor: EntityDescriptor, client: CubbyClient, page: Int, pageSize: Int
@@ -104,16 +105,29 @@ package enum PhotoRecordSearch {
             }
         }
 
-        let toHydrate = order.compactMap { id -> (String, EntityKey, String)? in
+        let missing = order.compactMap { id -> (key: EntityKey, id: String)? in
             guard let entry = best[id], hydrated[id] == nil else { return nil }
-            return (id, entry.key, entry.hit.id)
+            return (entry.key, entry.hit.id)
         }
-        let fetched = try await toHydrate.concurrentMap(limit: maximumConcurrentRequests) { id, key, rowID in
-            (id, try await client.row(EntityCatalog[key], id: rowID))
+        // One list read per type, not one detail read per hit; only a type without batch reads
+        // is still read row by row.
+        let requests = Dictionary(grouping: missing, by: \.key)
+            .sorted { $0.key.rawValue < $1.key.rawValue }
+            .flatMap { key, hits -> [(EntityKey, [String])] in
+                hits.map(\.id).chunked(into: EntityCatalog[key].readsRowsInBatches ? SearchHit.maxLimit : 1)
+                    .map { (key, $0) }
+            }
+        let fetched = try await requests.concurrentMap(limit: maximumConcurrentRequests) { key, ids in
+            let descriptor = EntityCatalog[key]
+            let rows =
+                descriptor.readsRowsInBatches
+                ? try await client.rows(descriptor, ids: ids)
+                : [try await client.row(descriptor, id: ids[0])].compactMap(\.self)
+            return rows.map { ("\(key.rawValue):\($0.id)", $0) }
         }
         try Task.checkCancellation()
         var rows = hydrated
-        for (id, row) in fetched { if let row { rows[id] = row } }
+        for (id, row) in fetched.joined() { rows[id] = row }
         return order.compactMap { id in
             guard let entry = best[id], let row = rows[id] else { return nil }
             return Match(key: entry.key, row: row, hit: entry.hit, hitsByQuery: entry.perQuery)
@@ -128,7 +142,8 @@ package enum PhotoRecordSearch {
     /// Whole OCR snippets are searched before their individual lines. This preserves useful label
     /// phrases such as a product name while still allowing a precise shortcode to stand alone.
     /// Barcode payloads are searched as their own queries: an identifier hit is the strongest
-    /// text evidence there is.
+    /// text evidence there is. A menu or a book page has dozens of lines, so only the clearest
+    /// few are searched, printed shortcodes first.
     package static func queries(for analysis: PhotoLocalAnalysis) -> [String] {
         let text = analysis.recognizedText
             .sorted { lhs, rhs in
@@ -138,7 +153,9 @@ package enum PhotoRecordSearch {
             .filter { $0.count >= 3 }
         let barcodes = analysis.barcodes.filter { $0.count >= 6 }
         let combined = text.isEmpty ? [] : [text.prefix(4).joined(separator: " ")]
+        let shortcodes = text.filter { EntityCatalog.descriptor(forShortcode: $0) != nil }
+        let lines = (shortcodes + text.filter { !shortcodes.contains($0) }).prefix(maximumLineQueries)
         var seen = Set<String>()
-        return (barcodes + combined + text).filter { seen.insert($0.lowercased()).inserted }
+        return (barcodes + combined + lines).filter { seen.insert($0.lowercased()).inserted }
     }
 }

@@ -72,7 +72,7 @@ package final class PhotoEntityChooserModel {
             if dateMatchIDs.contains(row.id) { return false }
             return !Self.isInCaptureScope(
                 row, key: key, isTimestamp: descriptor.field(key)?.kind == .timestamp,
-                captureDate: captureDate, captureDay: captureDay)
+                captureDay: captureDay, calendar: calendar)
         }
     }
     package var hasMoreDateMatches: Bool { hasDateMatches && dateLane.hasMore }
@@ -90,7 +90,7 @@ package final class PhotoEntityChooserModel {
         descriptor: EntityDescriptor,
         client: CubbyClient,
         captureDates: [Date?],
-        calendar: Calendar = Calendar(identifier: .gregorian),
+        calendar: Calendar = HouseholdDay.calendar,
         searchDebounceNanoseconds: UInt64 = EntityListSearchModel.defaultDebounceNanoseconds,
         loader: @escaping Loader
     ) {
@@ -278,7 +278,7 @@ package final class PhotoEntityChooserModel {
     }
 
     private nonisolated static func isInCaptureScope(
-        _ row: EntityRow, key: String, isTimestamp: Bool, captureDate: Date, captureDay: String
+        _ row: EntityRow, key: String, isTimestamp: Bool, captureDay: String, calendar: Calendar
     ) -> Bool {
         guard let raw = row.raw[key]?.stringValue else { return false }
         guard isTimestamp else { return raw == captureDay }
@@ -287,10 +287,8 @@ package final class PhotoEntityChooserModel {
         guard let parsed = formatter.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else {
             return false
         }
-        return abs(parsed.timeIntervalSince(captureDate)) <= captureTimestampRadius
+        return plainDate(parsed, calendar: calendar) == captureDay
     }
-
-    nonisolated private static let captureTimestampRadius: TimeInterval = 3_600
 
     private nonisolated static func isIntervalCaptureDayFilter(for descriptor: EntityDescriptor) -> Bool {
         guard let filterKey = PhotoImportCatalog.routingPolicies[descriptor.key]?.captureDayFilter,
@@ -332,38 +330,36 @@ package final class PhotoEntityChooserModel {
         }
     }
 
-    /// A capture-date range filter for `key` (from `semanticDateKey(for:)`): same-day for a
-    /// `.date` field, ±1 hour for a `.timestamp` field (an inventory entry's `verifiedAt`, say, is
-    /// rarely stamped exactly at the photo's capture instant). Empty when `key` is `nil` or the
+    /// Newest first by `key` when the list can sort by it. A capture-day filter that is not itself
+    /// a field (Planting's `activeSpan`, Project's `dateRange`) cannot.
+    package static func newestFirst(_ key: String?, for descriptor: EntityDescriptor) -> String {
+        guard let key, descriptor.field(key) != nil else { return "-updatedAt" }
+        return "-\(key)"
+    }
+
+    /// A capture-date range filter for `key` (from `semanticDateKey(for:)`): the capture day,
+    /// for a timestamp field too, since every range filter takes days. Empty when `key` is `nil` or the
     /// descriptor has no matching `.range` filter.
     package static func captureDateFilters(
-        descriptor: EntityDescriptor, key: String?, captureDate: Date, calendar: Calendar = .current
+        descriptor: EntityDescriptor, key: String?, captureDate: Date,
+        calendar: Calendar = HouseholdDay.calendar
     ) -> EntityFilterState {
         guard let key, let dateFilter = descriptor.filter(key),
             case .range(let from, let to, _) = dateFilter.wire
         else { return EntityFilterState() }
         var result = EntityFilterState()
-        if descriptor.field(key)?.kind == .timestamp {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            result.set(
-                [formatter.string(from: captureDate.addingTimeInterval(-captureTimestampRadius))], for: from)
-            result.set(
-                [formatter.string(from: captureDate.addingTimeInterval(captureTimestampRadius))], for: to)
-        } else {
-            let day = plainDate(captureDate, calendar: calendar)
-            result.set([day], for: from)
-            result.set([day], for: to)
-        }
+        let day = plainDate(captureDate, calendar: calendar)
+        result.set([day], for: from)
+        result.set([day], for: to)
         return result
     }
 
     /// A date-window range filter for `key`: every day from `first` back `before` days through
-    /// `last` plus `after` days (a `.timestamp` key spans those days' full extent). Empty when the
+    /// `last` plus `after` days. Empty when the
     /// descriptor has no matching `.range` filter.
     package static func captureWindowFilters(
         descriptor: EntityDescriptor, key: String?, first: Date, last: Date, before: Int, after: Int,
-        calendar: Calendar = .current
+        calendar: Calendar = HouseholdDay.calendar
     ) -> EntityFilterState {
         guard let key, let dateFilter = descriptor.filter(key),
             case .range(let from, let to, _) = dateFilter.wire
@@ -372,17 +368,8 @@ package final class PhotoEntityChooserModel {
             calendar.date(byAdding: .day, value: -before, to: calendar.startOfDay(for: first)) ?? first
         let endDay = calendar.date(byAdding: .day, value: after, to: calendar.startOfDay(for: last)) ?? last
         var result = EntityFilterState()
-        if descriptor.field(key)?.kind == .timestamp {
-            let nextDay = calendar.date(byAdding: .day, value: 1, to: endDay)
-            let end = nextDay?.addingTimeInterval(-0.001) ?? endDay
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            result.set([formatter.string(from: start)], for: from)
-            result.set([formatter.string(from: end)], for: to)
-        } else {
-            result.set([plainDate(start, calendar: calendar)], for: from)
-            result.set([plainDate(endDay, calendar: calendar)], for: to)
-        }
+        result.set([plainDate(start, calendar: calendar)], for: from)
+        result.set([plainDate(endDay, calendar: calendar)], for: to)
         return result
     }
 

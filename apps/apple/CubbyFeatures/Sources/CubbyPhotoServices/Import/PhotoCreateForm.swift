@@ -55,7 +55,7 @@ package enum PhotoCreateForm {
                 result[binding.field] = value
             case .captureDate:
                 if let captureDate {
-                    result[binding.field] = .string(PlainDate(captureDate).rawValue)
+                    result[binding.field] = .string(HouseholdDay.string(for: captureDate))
                 }
             case .constant:
                 if let json = binding.constantJSON,

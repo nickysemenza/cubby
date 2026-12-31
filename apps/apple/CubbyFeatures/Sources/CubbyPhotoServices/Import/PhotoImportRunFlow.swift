@@ -104,7 +104,7 @@ package final class PhotoImportRunFlow {
                     PhotoImportConditions.shared.waitingReason(for: policy.current) == nil
                 },
                 cancelUploads: { await PhotoImportBackgroundUpload.shared.cancel(files: $0) },
-                put: { file, url, contentType in
+                put: { file, url, contentType, _ in
                     if policy.current.allowsCellular {
                         try await PresignedUpload.putFile(file, to: url, contentType: contentType)
                     } else {

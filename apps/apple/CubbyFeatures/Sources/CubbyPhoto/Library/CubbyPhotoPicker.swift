@@ -508,7 +508,7 @@ package struct CubbyPhotoPicker: View {
             manifest: decision.manifest, seed: decision.seed, tasks: decision.tasks,
             onAssigned: { ids, destination in
                 appModel.photoCommits.handOff(
-                    manifest: decision.manifest, photoIDs: ids, title: "Added to \(destination)",
+                    manifest: decision.manifest, photoIDs: ids, title: destination,
                     onReturned: { [model] returned in model.restoreSelection(Array(returned)) },
                     onConfirmed: onAttachConfirmed)
                 model.removeFromSelection(ids)
@@ -636,9 +636,36 @@ private struct PhotoPickerPresentations: ViewModifier {
     let onCamera: (Data) -> Void
     let onFiles: ([URL]) -> Void
     let onOpenRecord: (String) -> Void
+    /// Photos only this view still holds, waiting for the open sheet to close.
+    @State private var returned: [PhotoSelectionItem] = []
+
+    /// Photos that came back uncommitted. The grid can select its own again; a camera shot or an
+    /// imported file lives nowhere else, so its sheet reopens, after whatever is open now.
+    private func restore(_ items: [PhotoSelectionItem]) {
+        guard items.allSatisfy({ appModel.photoLibrary.asset(for: $0.id) != nil }) else {
+            // Its own sheet is still open and has them back already.
+            let open = Set(assignBatch?.manifest.items.map(\.id) ?? [])
+            returned += items.filter { !open.contains($0.id) }
+            reopenReturned()
+            return
+        }
+        model.restoreSelection(items.map(\.id))
+    }
+
+    private func reopenReturned() {
+        guard !returned.isEmpty, !isPresenting else { return }
+        assignBatch = PhotoSelectionBatch(items: returned, appModel: appModel)
+        returned = []
+    }
+
+    private var isPresenting: Bool {
+        preview != nil || inspecting != nil || assignBatch != nil || pendingRun != nil || runBatch != nil
+            || showsCamera || showsCameraDenied || showsFiles
+    }
 
     func body(content: Content) -> some View {
         content
+            .onChange(of: isPresenting) { _, _ in reopenReturned() }
             .photoPreviewPresentation(item: $preview) { target in
                 PhotoPickerPreview(
                     start: target.id, ids: model.actions.orderedIDs, model: model, onOpenRecord: onOpenRecord)
@@ -666,7 +693,9 @@ private struct PhotoPickerPresentations: ViewModifier {
                 PhotoAssignSheet(
                     manifest: batch.manifest,
                     onAssigned: { ids in model.removeFromSelection(ids) },
-                    onReturned: { ids in model.restoreSelection(Array(ids)) },
+                    onReturned: { [items = batch.manifest.items] ids in
+                        restore(items.filter { ids.contains($0.id) })
+                    },
                     onSortWithCubby: { run in pendingRun = run })
             }
             .sheet(item: $runBatch) { batch in

@@ -199,7 +199,7 @@ struct PhotoUploaderTests {
         let original = try ImageEncoding.encode(
             TestImages.canvas(width: 120, height: 80, subject: true), as: .png)
         let uploadedURL = Mutex<URL?>(nil)
-        let pending = PendingImageUpload(service: StubPhotoService()) { fileURL, _, _ throws in
+        let pending = PendingImageUpload(service: StubPhotoService()) { fileURL, _, _, _ throws in
             uploadedURL.withLock { $0 = fileURL }
             // Suspend once, as a real transfer does, before reading the file.
             await Task.yield()
@@ -215,7 +215,7 @@ struct PhotoUploaderTests {
 
     @Test func uploadsInTheServerOrderAndOrdersTheCoverSecond() async throws {
         let service = StubPhotoService(existing: [ImageCode("IMG-0001"), ImageCode("IMG-2345")])
-        let uploader = PhotoUploader(service: service) { fileURL, url, contentType in
+        let uploader = PhotoUploader(service: service) { fileURL, url, contentType, _ in
             service.record(.put(url, contentType, try Data(contentsOf: fileURL).count))
         }
         let steps = Mutex<[PhotoUploader.Step]>([])
@@ -253,7 +253,7 @@ struct PhotoUploaderTests {
 
     @Test func withoutMakeCoverThereIsOnePatch() async throws {
         let service = StubPhotoService()
-        let uploader = PhotoUploader(service: service) { _, _, _ in }
+        let uploader = PhotoUploader(service: service) { _, _, _, _ in }
         _ = try await uploader.upload(.init(image: image, entity: .purchase, entityID: "PUR-2345"))
         let calls = service.calls.withLock { $0 }
         try #require(calls.count == 3)
@@ -263,7 +263,7 @@ struct PhotoUploaderTests {
 
     @Test func existingImageAttachesAndOrdersWithoutUploadingOrMarking() async throws {
         let service = StubPhotoService(existing: [ImageCode("IMG-0001"), ImageCode("IMG-2345")])
-        let uploader = PhotoUploader(service: service) { _, _, _ in
+        let uploader = PhotoUploader(service: service) { _, _, _, _ in
             Issue.record("existing image should not PUT bytes")
         }
         try await uploader.attachExisting(
@@ -281,7 +281,7 @@ struct PhotoUploaderTests {
     /// `imageOrder` gets the same read-then-reorder pair, keyed by the request's own entity.
     @Test func setImageOrderSendsImageOrderForAnyEntity() async throws {
         let service = StubPhotoService(existing: [ImageCode("IMG-0001")])
-        let uploader = PhotoUploader(service: service) { _, _, _ in }
+        let uploader = PhotoUploader(service: service) { _, _, _, _ in }
         try await uploader.attachExisting(
             ImageCode("IMG-2345"), entity: .location, entityID: "LOC-2345", makeCover: true)
 
@@ -300,7 +300,7 @@ struct PhotoUploaderTests {
         let file = try PhotoFile.materialize(
             data: original, filename: "original.png", contentType: "image/png")
         let uploaded = Mutex<Data?>(nil)
-        let uploader = PhotoUploader(service: service) { fileURL, _, _ in
+        let uploader = PhotoUploader(service: service) { fileURL, _, _, _ in
             let data = try Data(contentsOf: fileURL)
             uploaded.withLock { $0 = data }
         }
@@ -322,7 +322,7 @@ struct PhotoUploaderTests {
 
     @Test func aFailedPutStopsBeforeMarking() async throws {
         let service = StubPhotoService()
-        let uploader = PhotoUploader(service: service) { _, _, _ in
+        let uploader = PhotoUploader(service: service) { _, _, _, _ in
             throw CubbyAPIError(status: 403, operationID: "presigned.put", detail: nil)
         }
         await #expect(throws: PhotoUploader.Failure.self) {
@@ -333,7 +333,7 @@ struct PhotoUploaderTests {
 
     @Test func retriesMarkingWithoutUploadingTheSuccessfulPhotoAgain() async throws {
         let service = StubPhotoService(markFailures: 1)
-        let uploader = PhotoUploader(service: service) { fileURL, url, contentType in
+        let uploader = PhotoUploader(service: service) { fileURL, url, contentType, _ in
             service.record(.put(url, contentType, try Data(contentsOf: fileURL).count))
         }
         let request = PhotoUploader.Request(image: image, entity: .product, entityID: "PRD-2345")
@@ -382,7 +382,7 @@ struct PendingImageUploaderTests {
                 url: try #require(URL(string: "https://images.example/second.jpg"))),
         ])
         let uploader = PendingImageUploader(entity: .gardenEntry, service: service) {
-            fileURL, url, contentType in
+            fileURL, url, contentType, _ in
             service.record(.put(url, contentType, try Data(contentsOf: fileURL).count))
         }
         let first = TestImages.canvas(width: 1200, height: 800, subject: true)

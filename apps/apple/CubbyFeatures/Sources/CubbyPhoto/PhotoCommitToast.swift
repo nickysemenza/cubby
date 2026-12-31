@@ -5,17 +5,21 @@ import CubbyPhotoServices
 import SwiftUI
 
 extension View {
-    /// The app-wide photo commit status: Undo for the newest commit still inside its Undo
-    /// window, then a failure or a job that needs attention (Retry, Continue, Check status),
-    /// then a quiet bar while assigned photos upload. Mount it at the app root and inside every
+    /// The app-wide photo commit status, one bar that follows a hand-off through uploading, its
+    /// Undo window and saving, with Undo in the same place until the save starts, and says
+    /// "Added" only once the server confirms it. A failure or a job that needs attention (Retry,
+    /// Continue, Check status) shows as soon as no Undo is running. Mount it at the app root and inside every
     /// full-screen cover or sheet that hands photos off: only the frontmost mounted host draws
     /// it, so Undo is never hidden behind a presentation and never shows twice.
-    package func photoCommitToast() -> some View {
-        modifier(PhotoCommitToastModifier())
+    ///
+    /// `belowBar` keeps it off the toolbar of a sheet that stays open after handing photos off.
+    package func photoCommitToast(belowBar: Bool = false) -> some View {
+        modifier(PhotoCommitToastModifier(belowBar: belowBar))
     }
 }
 
 private struct PhotoCommitToastModifier: ViewModifier {
+    let belowBar: Bool
     @Environment(AppModel.self) private var appModel
     @State private var detection: LocationDetectionModel?
     @State private var hostID = UUID()
@@ -31,6 +35,7 @@ private struct PhotoCommitToastModifier: ViewModifier {
             .overlay(alignment: .top) {
                 if coordinator.toastHosts.last == hostID {
                     toast(coordinator)
+                        .padding(.top, belowBar ? CubbyTokens.touchTarget + CubbyTokens.Space.lg : 0)
                 }
             }
             .sheet(item: $detection) { model in
@@ -66,31 +71,48 @@ private struct PhotoCommitToast: View {
         case undo(PendingPhotoCommitQueue.Job)
         case failure(PhotoCommitCoordinator.Failure)
         case attention(PendingPhotoCommitQueue.Job)
+        case saving(PendingPhotoCommitQueue.Job)
+        case added(PhotoCommitCoordinator.Added)
         case attached(PhotoCommitCoordinator.Attached)
     }
 
     /// An expiring Undo always wins: older failures and attention notices wait until its window
-    /// closes, so Undo is never masked.
-    private var content: Content? {
-        if let job = coordinator.queue.activeUndo { return .undo(job) }
+    /// closes, and a second hand-off adds its own bar, so no Undo is ever masked.
+    private var contents: [Content] {
+        let undoable = coordinator.queue.undoableJobs.map(Content.undo)
+        guard undoable.isEmpty else {
+            return coordinator.uploads.reversed().map(Content.uploading) + undoable
+        }
+        return notice.map { [$0] } ?? []
+    }
+
+    private var notice: Content? {
         if let failure = coordinator.failure { return .failure(failure) }
         if let job = coordinator.queue.jobsNeedingAttention.last { return .attention(job) }
         if let upload = coordinator.uploads.last { return .uploading(upload) }
+        if let job = coordinator.queue.jobs.last(where: { $0.phase == .committing }) { return .saving(job) }
         if let attached = coordinator.lastAttached, attached.entity == .location, attached.imageID != nil {
             return .attached(attached)
         }
-        return nil
+        return coordinator.added.map(Content.added)
+    }
+
+    /// Bars keep their position as identity, so one hand-off moving from uploading to saved
+    /// updates in place rather than sliding out and in again.
+    private struct Slot: Identifiable {
+        let id: Int
+        let content: Content
     }
 
     var body: some View {
-        let content = content
-        Group {
-            if let content {
-                bar(content)
+        let slots = contents.enumerated().map { Slot(id: $0.offset, content: $0.element) }
+        VStack(spacing: CubbyTokens.Space.xs) {
+            ForEach(slots) { slot in
+                bar(slot.content)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .snappy, value: content)
+        .animation(reduceMotion ? nil : .snappy, value: slots.count)
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.top, CubbyTokens.Space.xs)
     }
@@ -99,22 +121,37 @@ private struct PhotoCommitToast: View {
         HStack(spacing: CubbyTokens.Space.sm) {
             switch content {
             case .uploading(let upload):
-                if let progress = upload.progress {
-                    ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
-                } else {
-                    LoadingIndicator.spinner(label: "Uploading", hiddenFromAccessibility: true)
-                }
-                Text(upload.title).lineLimit(1)
+                PhotoUploadStatus(title: upload.title, progress: coordinator.progress(of: upload))
                 Spacer(minLength: 0)
-                Button("Cancel") { coordinator.cancelUpload(upload.id) }
+                Button("Undo") { coordinator.cancelUpload(upload.id) }
+                    .fontWeight(.semibold)
                     .accessibilityIdentifier("photos.toast.cancelUpload")
             case .undo(let job):
-                Image(.success).foregroundStyle(CubbyTokens.positive)
-                Text(job.title).lineLimit(1)
+                Image(.upload).foregroundStyle(CubbyTokens.interaction).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Adding to \(job.title)").lineLimit(1)
+                    if case .undoWindow(let deadline) = job.phase {
+                        Text(
+                            "Saves in \(Text(timerInterval: Date.now...max(.now, deadline), showsHours: false))"
+                        )
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Uploaded, saving soon")
+                    }
+                }
                 Spacer(minLength: 0)
                 Button("Undo") { coordinator.undo(jobID: job.id) }
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("photos.toast.undo")
+            case .saving(let job):
+                LoadingIndicator.spinner(label: "Saving", hiddenFromAccessibility: true)
+                Text("Adding to \(job.title)").lineLimit(1)
+                Spacer(minLength: 0)
+            case .added(let added):
+                Image(.success).foregroundStyle(CubbyTokens.positive).accessibilityHidden(true)
+                Text("Added to \(added.title)").lineLimit(1)
+                Spacer(minLength: 0)
             case .failure(let failure):
                 Image(.warning).foregroundStyle(CubbyTokens.destructive)
                 VStack(alignment: .leading, spacing: 0) {
@@ -133,7 +170,7 @@ private struct PhotoCommitToast: View {
                 attentionActions(job)
             case .attached(let attached):
                 Image(.success).foregroundStyle(CubbyTokens.positive)
-                Text(attached.title).lineLimit(1)
+                Text("Added to \(attached.title)").lineLimit(1)
                 Spacer(minLength: 0)
                 Button("Find items") {
                     onFindItems(attached); coordinator.lastAttached = nil
@@ -177,6 +214,23 @@ private struct PhotoCommitToast: View {
             Button("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
         default:
             EmptyView()
+        }
+    }
+}
+
+/// "Adding to …" with the upload's share under it. Its own view, so only it redraws per event.
+private struct PhotoUploadStatus: View {
+    let title: String
+    let progress: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text("Adding to \(title)").lineLimit(1)
+            ProgressView(value: progress ?? 0)
+                .progressViewStyle(.linear)
+                .tint(CubbyTokens.interaction)
+                .animation(.linear(duration: 0.2), value: progress)
+                .accessibilityLabel(progress == nil ? "Preparing photos" : "Uploading")
         }
     }
 }

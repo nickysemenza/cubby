@@ -273,11 +273,7 @@ public struct LocalPhotoAnalyzer: Sendable {
     }
 
     @concurrent private func classify(_ image: CGImage) async throws -> [PhotoClassification] {
-        var request = ClassifyImageRequest(.revision2)
-        request.cropAndScaleAction = .scaleToFit
-        return try await request.perform(on: image)
-            .prefix(limits.maximumClassifications)
-            .map { PhotoClassification(identifier: $0.identifier, confidence: Double($0.confidence)) }
+        Array(try await PhotoClassifier.classify(image).prefix(limits.maximumClassifications))
     }
 
     @concurrent private func recognizeText(_ image: CGImage) async throws -> [PhotoRecognizedText] {

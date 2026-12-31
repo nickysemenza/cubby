@@ -41,7 +41,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     package private(set) var loadingStep = "Idle"
     package private(set) var completedLoadingSteps: [String] = []
     package private(set) var scannedCount = 0
-    package private(set) var selectionProgress: Double = 0
     package var selectedIDs: [String] = []
     package var scrollID: String?
     /// What the grid draws from. A filter over the whole-library index: switching it never
@@ -951,21 +950,13 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     package func selection(_ ids: [String]) async throws -> [PhotoSelectionItem] {
-        var items: [PhotoSelectionItem] = []
-        selectionProgress = 0
-        for (offset, id) in ids.enumerated() {
-            try Task.checkCancellation()
-            guard let asset = index.asset(for: id)?.asset else { continue }
-            // Explicit selection may retrieve iCloud data; the grid and scan never do.
-            let image = try await PhotoLibraryIO.shared.thumbnail(for: asset, network: true) {
-                [weak self] fraction in
-                Task { @MainActor in
-                    self?.selectionProgress = (Double(offset) + fraction) / Double(ids.count)
-                }
-            }
-            selectionProgress = Double(offset + 1) / Double(ids.count)
-            items.append(PhotoSelectionItem(asset: asset, preview: image))
+        let assets = ids.compactMap { index.asset(for: $0)?.asset }
+        // Explicit selection may retrieve iCloud data; the grid and scan never do.
+        let items = try await assets.concurrentMap(limit: 6) { asset in
+            PhotoSelectionItem(
+                asset: asset, preview: try await PhotoLibraryIO.shared.thumbnail(for: asset, network: true))
         }
+        try Task.checkCancellation()
         return items
     }
 

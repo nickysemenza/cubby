@@ -208,7 +208,7 @@ public actor PhotoImportRunUploader {
         },
         cancelUploads: @escaping @Sendable ([URL]) async -> Void = { _ in },
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         },
         analyze: @escaping @Sendable (PhotoAnalysisInput) async throws -> PhotoLocalAnalysis = {
             try await LocalPhotoAnalyzer(lane: .background).analyze($0)
@@ -1015,7 +1015,7 @@ public actor PhotoImportRunUploader {
 }
 
 extension Array {
-    func chunked(into size: Int) -> [[Element]] {
+    public func chunked(into size: Int) -> [[Element]] {
         stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
     }
 }

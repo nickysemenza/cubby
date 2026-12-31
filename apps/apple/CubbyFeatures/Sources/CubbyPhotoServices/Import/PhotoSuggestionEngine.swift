@@ -54,13 +54,15 @@ package enum PhotoSuggestionEngine {
     /// photo id → candidate id → score.
     package static func scores(
         photos: [String: PhotoEvidence], candidates: [PhotoImportManifest.Candidate],
-        context: PhotoEvidenceScorer.Context, bias: (PhotoImportManifest.Candidate) -> Double = { _ in 0 }
+        context: PhotoEvidenceScorer.Context, bias: (PhotoImportManifest.Candidate) -> Double = { _ in 0 },
+        allows: (PhotoImportManifest.Candidate, String) -> Bool = { _, _ in true }
     ) -> [String: [String: PhotoEvidenceScorer.Score]] {
         let biases = Dictionary(
             candidates.map { ($0.routing.id, bias($0)) }, uniquingKeysWith: max)
-        return photos.mapValues { photo in
-            Dictionary(
-                candidates.map { candidate in
+        return photos.reduce(into: [:]) { result, entry in
+            let (photoID, photo) = entry
+            result[photoID] = Dictionary(
+                candidates.filter { allows($0, photoID) }.map { candidate in
                     let id = candidate.routing.id
                     let source = candidate.option.route.source
                     let signals = PhotoEvidenceScorer.Signals(

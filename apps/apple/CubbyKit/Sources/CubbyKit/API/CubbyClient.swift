@@ -242,9 +242,9 @@ public actor CubbyClient {
         }
     }
 
-    /// The rows for `ids` in one read, each carrying only `fields`; empty for an entity without
-    /// a kernel read.
-    public func rows(_ descriptor: EntityDescriptor, ids: [String], fields: [String]) async throws
+    /// The rows for `ids` in one read, each carrying only `fields` (default: a list row's
+    /// fields); empty for an entity without a kernel read.
+    public func rows(_ descriptor: EntityDescriptor, ids: [String], fields: [String]? = nil) async throws
         -> [EntityRow]
     {
         guard descriptor.key.nativeReadKind == .kernel, !ids.isEmpty else { return [] }

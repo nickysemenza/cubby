@@ -162,25 +162,50 @@ Choose from Files.
   selection it shows clear, the count, any wait or reason, and the mode's one
   action. A tap past the limit pulses it.
 
-Assign is one sheet. It shows a strip of the selected photos, then up to five
-Suggested records ranked across types (one tap each), with the rest under
-More suggestions. Each candidate is the shared `EntityRowView`: photo, title and
-facts, a `note` line with the type and why it matched, and "Assign" at the
-trailing edge. An `accessory` takes that edge, so rail values move onto line 2.
-Pickers, the chooser's suggested record, recent searches and the Mac command
-palette use the same row. More offers Browse by type,
-Let Cubby sort (the bulk photo run) and Upload without attaching. Search covers
-every record and offers a quick create. Choosing a related record, a route or a
-create form pushes inside the same sheet. A replacement asks first, and a record
-that holds one photo says so inline. Staging starts as soon as the sheet opens.
-Each assignment commits its group and the sheet continues with what remains.
-Image detail reopens Assign on the original bytes and reruns matching. It reuses
-the image ID and skips staging. Image detail shows the most recent saved ranking.
+Assign is one sheet, and it opens on a plan (`PhotoPlanView`): one section per
+destination with its photos, its record and why it was chosen. Nothing saves
+until the one Assign at the bottom, which hands over every placed photo together
+with one Undo. Photos without a place stay in the sheet.
 
-Commits go through `PendingPhotoCommitQueue`. A global toast at the app root
-shows upload progress, then Undo for the newest commit inside its window, then
-Retry, Discard or Check status for a commit that needs attention. A confirmed
-Location attach offers Find items.
+- **Meals.** Food photos go to a recorded meal by capture time
+  (`PhotoMealPlanner`), before text and image matching finish. Two meals that
+  fit equally well are left to the member. When every meal on that day is known
+  and none fits, the plan proposes a new meal, marked New and created only by
+  Assign.
+- **Type.** Match photos as sets the type for the whole selection; a group's type
+  menu and a photo's Match as set it for that group or photo. A chosen type is a
+  hard filter and reruns matching. Automatic goes back to Cubby's guess and Any
+  type drops the filter.
+- **Corrections.** Tapping a photo moves it to another group, a new meal or
+  another record, or leaves it out. A group's menu does the same for all its
+  photos. A member's placement is never replaced by later matching.
+- **Needs a place.** Photos facing the same decision share one section, with the
+  best suggestions, Choose a record and New meal.
+- **More** holds Let Cubby sort (the bulk photo run) and Upload without
+  attaching.
+
+Choose a record pushes `PhotoAssignContent`: a strip of the photos it applies
+to, Suggested records ranked for those photos, Browse by type and a search over
+every record with a quick create. Each candidate is the shared `EntityRowView`:
+photo, title and facts, a `note` line with the type and why it matched, and
+"Assign" at the trailing edge. An `accessory` takes that edge, so rail values
+move onto line 2. Pickers, the chooser's suggested record, recent searches and
+the Mac command palette use the same row. Choosing a related record, a route or a
+create form pushes inside the same sheet. A replacement asks first, and a record
+that holds one photo says so inline. The attach picker pushes the same screen
+when a record needs a decision, and there it commits at once.
+
+Staging starts as soon as the sheet opens. Image detail reopens Assign on the
+original bytes and reruns matching. It reuses the image ID and skips staging.
+Image detail shows the most recent saved ranking.
+
+Commits go through `PendingPhotoCommitQueue`. One upload meter
+(`PhotoUploadMeter`) counts bytes for the Assign sheet and the toast, so progress
+carries over and never moves back. The global toast says "Adding to" while photos
+upload, wait out Undo and save, with Undo in one place until the save starts. It
+says "Added to" only after the server confirms. Retry, Discard or Check status
+follow for a commit that needs attention. A confirmed Location attach offers Find
+items.
 
 Confident record matches propose safe destinations before the member taps;
 analysis never blocks manual choices or overwrites them. Type-only and uncertain

@@ -11,6 +11,30 @@ package struct PhotoImportGroup: Identifiable, Equatable {
     package let sourceRow: EntityRow?
     /// Developer overlays: the reason this group's photos landed here.
     package let decision: PhotoRouteDecision
+    /// The type the photos land on; `nil` for an unattached upload.
+    package let target: EntityKey?
+    /// Saving creates this record.
+    package let isNew: Bool
+    /// The day a new record would be dated, as `yyyy-MM-dd`.
+    package let newDay: String?
+    /// False for a cover or logo, which holds exactly one photo.
+    package let holdsMany: Bool
+}
+
+/// What the member said a photo is.
+package enum PhotoTypeScope: Hashable, Sendable {
+    /// Only records of this type may match.
+    case type(EntityKey)
+    /// Every type, even when Cubby has a guess.
+    case any
+}
+
+/// The recorded meals around the selection's capture days.
+package enum PhotoMealWindow: Equatable {
+    case idle
+    case loading
+    case loaded([EntityRow])
+    case failed
 }
 
 package enum PhotoDuplicateDecision: Equatable {

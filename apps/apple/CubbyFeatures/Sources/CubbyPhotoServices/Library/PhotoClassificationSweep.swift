@@ -3,7 +3,6 @@ import CubbyKit
 import Foundation
 import Observation
 import Photos
-import Vision
 
 /// How far back the sweep classifies. Persisted at `@AppStorage("photoAnalysisWindow")` in
 /// Settings; `bound(now:)` is nil for `.all` (no lower bound at all).
@@ -412,15 +411,10 @@ package extension PhotoClassificationSweep {
                 let fetchMs = Date().timeIntervalSince(start) * 1000
                 // Background lane: an open review sheet's analysis takes the next free Vision
                 // permit ahead of this. The wait is left out of `classifyMs`.
-                let (observations, visionMs) = try await PhotoVisionGate.shared.withPermit(.background) {
+                let (classifications, visionMs) = try await PhotoVisionGate.shared.withPermit(.background) {
                     let visionStart = Date()
-                    var request = ClassifyImageRequest(.revision2)
-                    request.cropAndScaleAction = .scaleToFit
-                    let observations = try await request.perform(on: thumbnail)
-                    return (observations, Date().timeIntervalSince(visionStart) * 1000)
-                }
-                let classifications = observations.map {
-                    PhotoClassification(identifier: $0.identifier, confidence: Double($0.confidence))
+                    let classifications = try await PhotoClassifier.classify(thumbnail)
+                    return (classifications, Date().timeIntervalSince(visionStart) * 1000)
                 }
                 let classifyMs = fetchMs + visionMs
                 return Outcome(
