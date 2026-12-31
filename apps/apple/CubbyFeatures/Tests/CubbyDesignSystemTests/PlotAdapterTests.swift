@@ -127,6 +127,18 @@ struct PlotAdapterTests {
         }
     }
 
+    @Test func aTotalOverMonthsAddsOnlyTheMonthsThatHoldSuggestions() {
+        let points = { (suggested: [Int?]) in
+            suggested.enumerated().map {
+                PeriodPoint(
+                    id: "\($0.offset)", label: "", value: 1, valueText: "", suggestedCents: $0.element)
+            }
+        }
+        #expect(PlotAdapter.suggestedNote(points([nil, nil])) == nil)
+        #expect(PlotAdapter.suggestedNote(points([nil, 2500, 4100])) == "includes $66 suggested")
+        #expect(PlotAdapter.suggestedNote(points([500, -500])) == "includes suggested spending")
+    }
+
     @Test func lanesKeepTheirBucketsStyleAndPartialTail() throws {
         let frame = try frame()
         #expect(frame.bucketIDs == ["2026-10", "2026-11", "2026-12"])

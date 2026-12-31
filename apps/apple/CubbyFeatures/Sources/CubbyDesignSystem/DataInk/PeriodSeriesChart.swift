@@ -11,12 +11,17 @@ nonisolated package struct PeriodPoint: Identifiable, Hashable, Sendable {
     /// Nil when nothing was observed: drawn as a gap. Zero is a real value.
     package let value: Double?
     package let valueText: String
+    /// The part of a category's `value` whose category is only a suggestion; nil when none is.
+    package let suggestedCents: Int?
 
-    package nonisolated init(id: String, label: String, value: Double?, valueText: String) {
+    package nonisolated init(
+        id: String, label: String, value: Double?, valueText: String, suggestedCents: Int? = nil
+    ) {
         self.id = id
         self.label = label
         self.value = value
         self.valueText = valueText
+        self.suggestedCents = suggestedCents
     }
 
     package var spoken: String { "\(label), \(valueText)" }

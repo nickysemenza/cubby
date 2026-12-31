@@ -29,7 +29,8 @@ enum SpendMonth {
             id: item.month,
             label: days(item.month).flatMap { DatePresentation.format(day: $0.first, as: .monthShortYear) }
                 ?? item.month,
-            value: amount, valueText: ValueFormat.currency(amount))
+            value: amount, valueText: ValueFormat.currency(amount),
+            suggestedCents: item.suggestedCents)
     }
 }
 
@@ -83,6 +84,10 @@ struct GlanceSpendCell: View {
         GlanceCell(label: label, icon: .money) {
             if let points = shared.points {
                 GlanceFigure(figure: ValueFormat.currency(points.reduce(0) { $0 + ($1.value ?? 0) }))
+                if let note = PlotAdapter.suggestedNote(points) {
+                    Text(note).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
                 PeriodSeriesChart(points: points, mark: .bar, label: label, selection: $selection)
                     .frame(maxWidth: 240, alignment: .leading)
                 footer(points)
@@ -206,6 +211,10 @@ private struct SpendTrendView: View {
                         .font(.cubbyFigure)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     Text(Self.average(shown)).font(.callout.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if let note = PlotAdapter.suggestedNote(shown) {
+                    Text(note).font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 SparkStrip(

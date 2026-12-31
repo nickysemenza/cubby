@@ -452,6 +452,10 @@ struct RecordPageFiguresView: View {
                         LoadingIndicator(label: "Loading \(figure.title)")
                     }
                 }
+                if let note = PlotAdapter.suggestedNote(chart?.value ?? []) {
+                    Text(note).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
                 if let points = chart?.value, !points.isEmpty {
                     let avg = PeriodSeries.settledAverage(points, excludeLast: true)
                     let peak = PeriodSeries.peak(points)

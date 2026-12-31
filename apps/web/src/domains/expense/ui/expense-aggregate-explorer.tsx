@@ -23,6 +23,7 @@ import {
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
+import { addSuggested } from "~/lib/suggested-spend";
 import { RelationalMatrix } from "~/ui/data-ink/matrix/relational-matrix";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
@@ -59,11 +60,7 @@ import {
   expenseAnalyzeCsv,
   expenseAnalyzeCsvFilename,
 } from "./expense-analyze-csv";
-import {
-  addSuggested,
-  type SuggestedBasis,
-  SuggestedSpendNote,
-} from "./suggested-spend";
+import { type SuggestedBasis, SuggestedSpendNote } from "./suggested-spend";
 
 const METRICS: readonly { value: ExpenseAnalyzeMetric; label: string }[] = [
   { value: "net", label: "Net" },

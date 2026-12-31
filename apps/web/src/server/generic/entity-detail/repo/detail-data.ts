@@ -127,13 +127,27 @@ export async function getMonthlyExpenseSpend(
     });
     // Category charts group the same scoped shares as the Ledger, including
     // inherited purposes and shared charges; direct override edges are incomplete.
-    const { expenseMonthlySummary } = await loadExpenseAnalyticsHooks();
-    const period = await expenseMonthlySummary(db, filters);
-    const cents = new Map(
-      period.map((row) => [row.month, Math.round(row.net * 100)]),
-    );
+    const { expenseMonthlySummary, expenseMonthlyCategorySpend } =
+      await loadExpenseAnalyticsHooks();
+    // Only a spending category's total rests on suggested categories.
+    const period =
+      filters.spendingCategoryId === undefined
+        ? (await expenseMonthlySummary(db, filters)).map((row) => ({
+            month: row.month,
+            cents: Math.round(row.net * 100),
+            suggestedCents: null,
+          }))
+        : await expenseMonthlyCategorySpend(db, filters);
+    const byMonth = new Map(period.map((row) => [row.month, row]));
     return monthlyExpenseSpendOutputSchema.parse(
-      months.map((month) => ({ month, cents: cents.get(month) ?? 0 })),
+      months.map((month) => {
+        const row = byMonth.get(month);
+        return {
+          month,
+          cents: row?.cents ?? 0,
+          suggestedCents: row?.suggestedCents ?? undefined,
+        };
+      }),
     );
   }
   const source = root(entityKind, entityId);

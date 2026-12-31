@@ -318,9 +318,9 @@ export async function loadImageReadHooks() {
 
 /** Lazy loader for generic server-core domain hooks (detail, removal, list, search, reporting, activity). */
 export async function loadExpenseAnalyticsHooks() {
-  const { expenseMonthlySummary } =
+  const { expenseMonthlyCategorySpend, expenseMonthlySummary } =
     await import("~/domains/expense/server/repo/analytics");
-  return { expenseMonthlySummary };
+  return { expenseMonthlyCategorySpend, expenseMonthlySummary };
 }
 
 export async function loadRemovalDomainHooks() {

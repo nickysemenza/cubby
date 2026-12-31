@@ -143,6 +143,45 @@ export async function expenseMonthlySummary(
 }
 
 /**
+ * Net spend per month in cents, with the part whose category nobody confirmed.
+ * For a total that claims a category; `suggestedCents` is null when no share of
+ * the month rests on a suggestion.
+ */
+export async function expenseMonthlyCategorySpend(
+  db: Database,
+  filters: ExpenseFilters,
+): Promise<{ month: string; cents: number; suggestedCents: number | null }[]> {
+  const [context, guestBeneficiaryWeightsSql] = await Promise.all([
+    prepareExpenseDerivedRead(db, filters),
+    prepareGuestBeneficiaryExclusionWeightsSql(db),
+  ]);
+  const cents = sql`sum(allocation."attributedCents"::bigint)`;
+  const { rows } = await executeExpenseDerivedBatch(
+    db,
+    context,
+    (read) => ({
+      rows: getDb(db)
+        .select({
+          month: MONTH_BUCKET,
+          cents: sql<number>`coalesce(${cents}, 0)::float`,
+          suggestedCents: sql<
+            number | null
+          >`(${cents} filter (where allocation.suggested))::float`,
+        })
+        .from(expense)
+        .innerJoin(
+          read.allocations,
+          sql`allocation."expenseId" = ${expense.id}`,
+        )
+        .where(and(context.where, isNotNull(expense.date)))
+        .groupBy(MONTH_BUCKET),
+    }),
+    { guestBeneficiaryWeightsSql, suggested: true },
+  );
+  return rows;
+}
+
+/**
  * Actual / committed / credits / net under a filter set: `expenseAnalytics`'s
  * `summary`, without its other eight queries. The project budget reads this so
  * its figures cannot drift from the analytics view's totals.
