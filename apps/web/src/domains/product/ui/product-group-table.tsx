@@ -56,6 +56,7 @@ import {
 import { Image } from "~/ui/domain/image";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { AddIcon } from "~/ui/icons/add.gen";
+import { RemoveIcon } from "~/ui/icons/remove.gen";
 import { Button } from "~/ui/primitives/button";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -147,6 +148,7 @@ function MemberActionsMenu({
       stopPropagation
       items={() => (
         <DropdownMenuItem onClick={() => onRemove(member)}>
+          <RemoveIcon aria-hidden />
           Not the same item
         </DropdownMenuItem>
       )}

@@ -129,7 +129,7 @@ const productGroupMember = z.object({
       quantity: z.number(),
     })
     .nullable(),
-  /** Present only when the group states comparable amounts. */
+  /** Each Product's average unit price in the group's comparison unit; present only when at least two members compare. */
   unitPrice: productGroupUnitPrice.nullable(),
   purchased: productPurchased.optional(),
 });

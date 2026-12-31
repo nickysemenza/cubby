@@ -9,7 +9,8 @@ import SwiftUI
 
 /// `product.product-group`: renders sibling sizes/versions on a Product detail page using the
 /// server-computed title (`Sizes` / `Versions`), differing facts, individual stock/last paid
-/// prices, and comparable unit prices (never summed or averaged). Hidden when `< 2` members.
+/// prices, and each member's comparable average unit price (never combined across members).
+/// Hidden when `< 2` members.
 package struct ProductGroupDetailSlot: View {
     package let productID: ProductCode
     package let productName: String
@@ -84,7 +85,7 @@ package struct ProductGroupDetailSlot: View {
                 // A pull changes only the token, so the group stays up while it is read again.
                 if sameProduct { await refresh() } else { await reload() }
             }
-            .reloadsForEntityChanges(of: [.product]) {
+            .reloadsForEntityChanges(of: [.product, .price, .expense]) {
                 if preloadedGroup == nil, loadedKey == loadKey { await refresh() }
             }
             .reloadsForImageChanges {
@@ -263,6 +264,7 @@ package struct ProductGroupDetailSlot: View {
                             RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
                                 .fill(CubbyTokens.positiveSurface)
                         )
+                        .accessibilityLabel("Unit price \(unitPrice.label)")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

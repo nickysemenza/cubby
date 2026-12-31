@@ -213,6 +213,17 @@ it("renders Product Sizes table cleanly", async () => {
   });
   expect(within(first).getByText("Low", { exact: false })).toBeVisible();
   expect(within(first).getByText("High", { exact: false })).toBeVisible();
+
+  await userEvent.click(
+    within(first).getByRole("button", {
+      name: "Actions for Bramble Cold-Pressed Olive Oil 16 oz",
+    }),
+  );
+  const removeItem = await screen.findByRole("menuitem", {
+    name: "Not the same item",
+  });
+  expect(removeItem.querySelector("svg")).not.toBeNull();
+  await userEvent.keyboard("{Escape}");
 });
 
 it("renders folded and opened Products list with leading diffs and selection state", async () => {

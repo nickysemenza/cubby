@@ -694,7 +694,8 @@ private struct CatalogTableSectionView: View {
             for: table, row: row, filters: filters, sort: sort, limit: 3)
         let hasExpandableDetails =
             !table.specColumns.isEmpty || table.showSizeColumn || row.color != nil || row.finish != nil
-            || row.lastPrice != nil || (row.onHandUnitsLabel.valueIfPresent ?? nil) != nil
+            || row.lastPrice != nil || row.unitPrice != nil
+            || (row.onHandUnitsLabel.valueIfPresent ?? nil) != nil
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
@@ -721,6 +722,10 @@ private struct CatalogTableSectionView: View {
                                     Text(ValueFormat.currency(price))
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(CubbyTokens.foreground)
+                                } else if let unitPrice = row.unitPrice {
+                                    Text(unitPrice.label)
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(CubbyTokens.foreground)
                                 }
                             } else {
                                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -732,6 +737,11 @@ private struct CatalogTableSectionView: View {
                                     Spacer(minLength: CubbyTokens.Space.xs)
                                     if let price = row.lastPrice {
                                         Text(ValueFormat.currency(price))
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(CubbyTokens.foreground)
+                                            .lineLimit(1)
+                                    } else if let unitPrice = row.unitPrice {
+                                        Text(unitPrice.label)
                                             .font(.subheadline.weight(.semibold).monospacedDigit())
                                             .foregroundStyle(CubbyTokens.foreground)
                                             .lineLimit(1)
@@ -942,6 +952,9 @@ private struct CatalogTableSectionView: View {
                 priceText += " · \(formatted)"
             }
             items.append(SpecDetailItem(id: "lastPrice", label: "Last price", value: priceText))
+        }
+        if let unitPrice = row.unitPrice {
+            items.append(SpecDetailItem(id: "unitPrice", label: "Unit price", value: unitPrice.label))
         }
         return items
     }

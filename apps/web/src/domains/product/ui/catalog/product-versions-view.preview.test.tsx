@@ -97,6 +97,8 @@ const VERSIONS: ProductVersionsOut = {
           onHandUnits: 1.5,
           onHandUnitsLabel: "1.5",
           lastPaid: paid(18),
+          // Average unit price is lower than Rust even though lastPaid ($18) is higher than Rust ($16.50).
+          unitPrice: { price: 7, unit: "each", label: "$7.00/ea" },
         }),
         version("mug-rust", {
           name: "Bramble Stoneware Mug, Rust",
@@ -115,6 +117,7 @@ const VERSIONS: ProductVersionsOut = {
           specs: { Material: "Stoneware", Color: "Rust" },
           imageUrl: swatch("#a4492c"),
           lastPaid: paid(16.5),
+          unitPrice: { price: 9, unit: "each", label: "$9.00/ea" },
         }),
       ],
     },
@@ -258,7 +261,15 @@ it("shows every group open with stock and price, and narrows by stock, gaps and 
   expect(within(mugs).getByText("Bramble Stoneware Mug")).toBeVisible();
   expect(within(mugs).getByText("2 versions · 1.5 on hand")).toBeVisible();
   expect(within(mugs).getByText("$16.50")).toBeVisible();
-  expect(within(mugs).getByText("Low", { exact: false })).toBeVisible();
+  expect(within(mugs).getAllByText("Low", { exact: false })).toHaveLength(2);
+  expect(within(mugs).getAllByText("High", { exact: false })).toHaveLength(2);
+  // Blue is High on Last paid ($18) and Low on Unit price ($7/ea); Rust is the reverse.
+  const blueRow = within(mugs).getByRole("row", {
+    name: /Bramble Stoneware Mug, Blue/u,
+  });
+  expect(within(blueRow).getByText("$7.00/ea")).toBeVisible();
+  expect(within(blueRow).getByText("Low", { exact: false })).toBeVisible();
+  expect(within(blueRow).getByText("High", { exact: false })).toBeVisible();
   expect(
     within(mugs).getByRole("columnheader", { name: "Material" }),
   ).toBeVisible();
@@ -322,6 +333,16 @@ it("shows every group open with stock and price, and narrows by stock, gaps and 
   expect(
     within(mugs).getAllByRole("link", { name: /Bramble Stoneware Mug,/u })[0],
   ).toHaveTextContent("Rust");
+
+  await userEvent.click(
+    screen.getByRole("combobox", { name: "Sort versions" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Unit price ↑" }),
+  );
+  expect(
+    within(mugs).getAllByRole("link", { name: /Bramble Stoneware Mug,/u })[0],
+  ).toHaveTextContent("Blue");
 
   const show = screen.getByRole("group", { name: "Show versions" });
   await userEvent.click(within(show).getByRole("button", { name: "On hand" }));

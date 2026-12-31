@@ -12,6 +12,7 @@ import {
   type ProductId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   differingGroupFactKeys,
   formatGroupMemberDiff,
@@ -19,25 +20,33 @@ import {
   productGroupFacts,
   productGroupTitle,
   type ProductGroupOut,
+  type ProductGroupUnitPrice,
   type ProductVersionsOut,
 } from "@cubby/schemas/product-group";
 import {
   productRatingProfileKey,
   ratingProfileFor,
 } from "@cubby/schemas/product-rating-profiles";
+import { foodSummary } from "@cubby/schemas/usda-food";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { loadColorBook } from "~/domains/color/server/repo/color";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
-import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
+import {
+  loadAveragePrices,
+  loadLatestProductPaidPrices,
+} from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
+import { serviceCategorySql } from "~/domains/product/server/repo/service-category";
+import { getProductUnitMappingsByProductIds } from "~/domains/product/server/repo/unit-mappings";
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
+import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 
 import {
   catalogColumnsWithAttributes,
@@ -52,7 +61,7 @@ import {
 import { isColorColumn } from "./catalog-table-finalize";
 import { productGroupSlot } from "./catalog-tables-plan";
 import {
-  comparableUnitPrices,
+  comparableUnitPricesBatch,
   readProductGroupFacts,
   sortProductGroupMembers,
 } from "./product-group-facts";
@@ -66,28 +75,97 @@ const factRow = z.object({
   size: z.string().nullable(),
   color: z.string().nullable(),
   facts: productGroupFacts,
+  labelNutrition: productLabelNutrition.nullable(),
+  service: z.boolean(),
   categoryName: z.string().nullish(),
   catalogTableTitle: z.string().nullish(),
 });
 const memberRow = factRow.extend(productShade.shape);
 type MemberRow = z.infer<typeof memberRow>;
 
-/** Photo, color, own stock and last paid price for each Product; nothing is summed or averaged. */
-async function loadMemberDetails(db: Database, ids: ProductId[]) {
-  const [colors, covers, quantities, lastPaid, purchased] = await Promise.all([
-    loadColorBook(db),
-    getProductCoverImageUrlsByProductIds(db, ids),
-    loadProductQuantitySummaries(db, ids),
-    loadLatestProductPaidPrices(db, ids),
-    loadProductPurchased(db, ids),
+/**
+ * Load live average prices, stored mappings and published food in one batch,
+ * then quote every group's comparable unit prices in a single engine call.
+ */
+export async function loadGroupComparisonUnitPrices<
+  T extends Pick<
+    MemberRow,
+    | "id"
+    | "shortcode"
+    | "name"
+    | "size"
+    | "color"
+    | "facts"
+    | "labelNutrition"
+    | "service"
+    | "categoryName"
+    | "catalogTableTitle"
+  >,
+>(
+  db: Database,
+  groups: readonly (readonly T[])[],
+): Promise<Map<ProductId, ProductGroupUnitPrice>[]> {
+  const uniqueIds = [
+    ...new Set(
+      groups.flatMap((members) =>
+        members.length < 2 ? [] : members.map((member) => member.id),
+      ),
+    ),
+  ];
+  if (uniqueIds.length === 0) return groups.map(() => new Map());
+
+  const [averages, mappings, storedFood] = await Promise.all([
+    loadAveragePrices(db, uniqueIds),
+    getProductUnitMappingsByProductIds(db, uniqueIds),
+    loadStoredDerived(db, "product", uniqueIds, ["food"]),
   ]);
-  return (members: readonly (MemberRow & { specColor?: string })[]) => {
-    const unitPrices = comparableUnitPrices(
+
+  const foodById = new Map<ProductId, z.output<typeof foodSummary> | null>();
+  for (const id of uniqueIds) {
+    const read = storedFood.get(id)?.get("food");
+    foodById.set(
+      id,
+      read?.resultExists && read.value != null
+        ? foodSummary.nullable().parse(read.value)
+        : null,
+    );
+  }
+
+  return comparableUnitPricesBatch(
+    groups.map((members) =>
       members.map((member) => ({
         ...member,
-        price: lastPaid.get(member.shortcode)?.price ?? null,
+        averagePrices: averages.get(member.id) ?? [],
+        unitMappings: mappings[member.id] ?? [],
+        food: foodById.get(member.id) ?? null,
       })),
-    );
+    ),
+  );
+}
+
+/**
+ * Photo, color, own stock, last paid price and comparable average unit price
+ * for each Product; nothing is combined across members.
+ */
+async function loadMemberDetails(
+  db: Database,
+  groups: readonly (readonly (MemberRow & { specColor?: string })[])[],
+) {
+  const ids = [
+    ...new Set(groups.flatMap((members) => members.map((member) => member.id))),
+  ];
+  const [colors, covers, quantities, lastPaid, purchased, unitPricesByGroup] =
+    await Promise.all([
+      loadColorBook(db),
+      getProductCoverImageUrlsByProductIds(db, ids),
+      loadProductQuantitySummaries(db, ids),
+      loadLatestProductPaidPrices(db, ids),
+      loadProductPurchased(db, ids),
+      loadGroupComparisonUnitPrices(db, groups),
+    ]);
+  return (groupIndex: number) => {
+    const members = groups[groupIndex] ?? [];
+    const unitPrices = unitPricesByGroup[groupIndex] ?? new Map();
     return members.map(({ id, shortcode, name, facts, ...member }) => ({
       id: shortcode,
       name,
@@ -138,7 +216,8 @@ export async function loadProductGroupFamilies(
   const { rows: rawPeerRows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.name, p.size, p.color,
+    SELECT p.id, p.shortcode, p.name, p.size, p.color, p."labelNutrition",
+      ${serviceCategorySql(sql`p."categoryId"`)} AS service,
       p."brandId", peer."groupKey", ${productShadeSql},
       cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
       coalesce(peer.facts, '{}'::jsonb) AS facts
@@ -216,27 +295,26 @@ export async function readProductGroups(
 
   const membersByBucket = await loadProductGroupFamilies(db, ownById.values());
 
-  const sortedByBucket = new Map<string, MemberRow[]>();
-  const detailMemberIds = new Set<ProductId>();
+  const sortedBuckets: [string, MemberRow[]][] = [];
   for (const [bucket, bucketMembers] of membersByBucket) {
     if (bucketMembers.length < 2) continue;
-    const sorted = sortProductGroupMembers(bucketMembers);
-    sortedByBucket.set(bucket, sorted);
-    for (const member of sorted) {
-      detailMemberIds.add(member.id);
-    }
+    sortedBuckets.push([bucket, sortProductGroupMembers(bucketMembers)]);
   }
 
-  if (sortedByBucket.size === 0) {
+  if (sortedBuckets.length === 0) {
     return ids.map((id) => emptyProductGroup(ownById.get(id)!.shortcode));
   }
 
-  const details = await loadMemberDetails(db, [...detailMemberIds]);
+  const details = await loadMemberDetails(
+    db,
+    sortedBuckets.map(([, members]) => members),
+  );
   const builtByBucket = new Map<
     string,
     Pick<ProductGroupOut, "title" | "differingFacts" | "members">
   >();
-  for (const [bucket, members] of sortedByBucket) {
+  for (let index = 0; index < sortedBuckets.length; index++) {
+    const [bucket, members] = sortedBuckets[index]!;
     const differingKeys = differingGroupFactKeys(
       members.map((member) => member.facts),
     );
@@ -246,7 +324,7 @@ export async function readProductGroups(
         key,
         label: PRODUCT_GROUP_FACT_LABELS[key],
       })),
-      members: details(members),
+      members: details(index),
     });
   }
 
@@ -317,7 +395,8 @@ export async function readProductVersions(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.name, p.size, p.color,
+    SELECT p.id, p.shortcode, p.name, p.size, p.color, p."labelNutrition",
+      ${serviceCategorySql(sql`p."categoryId"`)} AS service,
       coalesce(entry.facts, '{}'::jsonb) AS facts, entry."groupKey", ${productShadeSql},
       brand.shortcode AS "brandCode", brand.name AS "brandName",
       cat.shortcode AS "categoryCode", cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
@@ -362,13 +441,10 @@ export async function readProductVersions(
   const groups = [...byGroup.values()]
     .filter((members) => members.length > 1)
     .map((members) => sortProductGroupMembers(members));
-  const details = await loadMemberDetails(
-    db,
-    groups.flat().map((member) => member.id),
-  );
+  const details = await loadMemberDetails(db, groups);
   return {
     groups: groups
-      .map((members) => {
+      .map((members, groupIndex) => {
         const keys = differingGroupFactKeys(members.map(({ facts }) => facts));
         const [first] = members;
         return {
@@ -376,7 +452,7 @@ export async function readProductVersions(
           title: groupDisplayTitle(members),
           brand: { id: first!.brandCode, name: first!.brandName },
           category: sharedCategory(members),
-          versions: details(members).map((version) => ({
+          versions: details(groupIndex).map((version) => ({
             ...version,
             specs: specsByShortcode.get(version.id),
             label: formatGroupMemberDiff(version.facts, keys),
