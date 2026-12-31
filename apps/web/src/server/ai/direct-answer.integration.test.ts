@@ -1,3 +1,4 @@
+import type { RunId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -85,5 +86,38 @@ describe("withDirectAnswer", () => {
     expect(stored).toEqual(
       expect.arrayContaining([{ text: "rejected" }, { text: "accepted" }]),
     );
+  });
+
+  it("persists Answer.runId when options.runId is supplied and null otherwise", async () => {
+    const runId = crypto.randomUUID() as RunId;
+    await withDirectAnswer(
+      ctx.db,
+      {
+        ...spec("synthetic-run-id-set"),
+        produce: async () => ({ output: { text: "with-run" } }),
+      },
+      question,
+      { runId },
+    );
+    await withDirectAnswer(
+      ctx.db,
+      {
+        ...spec("synthetic-run-id-null"),
+        produce: async () => ({ output: { text: "without-run" } }),
+      },
+      question,
+    );
+
+    const [withRun] = await getDb(ctx.db)
+      .select({ runId: answer.runId })
+      .from(answer)
+      .where(eq(answer.feature, "synthetic-run-id-set"));
+    const [withoutRun] = await getDb(ctx.db)
+      .select({ runId: answer.runId })
+      .from(answer)
+      .where(eq(answer.feature, "synthetic-run-id-null"));
+
+    expect(withRun?.runId).toBe(runId);
+    expect(withoutRun?.runId).toBeNull();
   });
 });

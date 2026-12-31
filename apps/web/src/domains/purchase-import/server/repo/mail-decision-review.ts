@@ -280,6 +280,32 @@ async function applicationReceipt(
 
 type Outcome = z.infer<typeof reviewEmailEvidenceOut>;
 
+/**
+ * Re-verify the target handle inside the serialized write boundary so concurrent
+ * unrelated-Email compaction cannot retire evidence between initial lookup and
+ * review persistence.
+ */
+async function revalidateMailDecisionHandle(
+  db: Database,
+  handle: MailDecisionHandle,
+  input: Review,
+) {
+  const live = await resolveMailDecisionHandle(db, input.id);
+  if (!live || live.family !== handle.family || live.id !== handle.id)
+    throw new Error("Email evidence not found");
+  if (live.checksum !== input.checksum)
+    throw new Error("Email evidence checksum changed");
+  if (live.family === "email_relevance") {
+    if (!live.emailId) throw new Error("Email evidence not found");
+    const [existingEmail] = await getDb(db)
+      .select({ id: email.id })
+      .from(email)
+      .where(eq(email.id, parseEntityId("email", live.emailId)))
+      .limit(1);
+    if (!existingEmail) throw new Error("Email evidence not found");
+  }
+}
+
 /** Domain mutation, then its receipt, in the caller's one transaction. */
 async function applyReview(
   db: Database,
@@ -305,6 +331,7 @@ async function applyReview(
     );
     return reviewEmailEvidenceOut.parse({ ...legacy, id: suggestionId });
   }
+  await revalidateMailDecisionHandle(db, handle, input);
   if (handle.family === "email_link") {
     const links = emailLinkDecisionsReadForDecision(sql`${handle.id}`);
     const [current] = await getDb(db)
@@ -540,6 +567,7 @@ export async function reviewEmailEvidence(
     handle,
     (scopedDb) =>
       withTransactionDatabase(scopedDb, async (transactionDb) => {
+        await revalidateMailDecisionHandle(transactionDb, handle, input);
         const { event, inserted } = await writeReview(transactionDb);
         const next =
           input.verdict === "uncertain"

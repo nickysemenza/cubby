@@ -79,6 +79,7 @@ export async function withDirectAnswer<I, O>(
     feature: spec.feature,
     producer: spec.producer,
     promptVersion: spec.promptVersion,
+    runId: options?.runId ?? null,
     requestIdentity: answerRequestIdentityOf(envelope),
     outputRevision: envelope.outputRevision,
     recordKey,

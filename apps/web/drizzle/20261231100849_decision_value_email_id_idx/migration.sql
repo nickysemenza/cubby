@@ -1,0 +1,1 @@
+CREATE INDEX "Decision_value_emailId_idx" ON "Decision" (("value" ->> 'emailId')) WHERE ("value" ->> 'emailId') IS NOT NULL;
