@@ -18,8 +18,14 @@ import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.bou
 import { vendor } from "~/server/db/retained-tables";
 type Db = Database | DrizzleTransaction;
 export const SENDER_EVIDENCE_PREVIEW_LIMIT = 20;
-/** Above this many senders, reading their mail costs more than every order email. */
-const OBSERVED_EMAILS_FIRST_ABOVE = 25;
+/**
+ * Above this many senders, probing each one's receipts costs more than joining
+ * every observation once. Email-first cost grows with each sender's receipts
+ * (about 550 buffers per 60 in the integration fixture) while the join is
+ * fixed, so ten keeps short lookups on the sender index without letting a page
+ * of busy senders outrun a statement timeout.
+ */
+const OBSERVED_EMAILS_FIRST_ABOVE = 10;
 
 const senderEvidencePreviewRowSchema = z.object({
   emailId: z.string(),
@@ -199,30 +205,22 @@ const REIMPORT_FILTER_SQL = sql`reimport.channel = ${sql.raw("'assignment'")}
  * Materialized CTEs for `distinct_evidence` (each accepted receipt's sender,
  * Email, live Purchase and Vendor).
  *
- * - Scoped reads collect the senders' Emails first, then their observations.
- *   A few senders start from `Email_sender_address_idx`. A large batch also
- *   narrows to Emails with an observation: a fixed cost that beats fetching
- *   every newsletter from every busy sender, but not a single sender's mail.
- * - Unscoped reads (`requested` omitted): materialize merged `Entity` rows via
- *   `Entity_mergedIntoId_idx`, join observations to `Purchase`/`VendorAccount`/
- *   `Vendor` with hash joins before probing only the observed `Email` PKs.
+ * - A few senders: collect their Emails from `Email_sender_address_idx`, then
+ *   probe each Email's observations, Purchase and Vendor.
+ * - Large batches and unscoped reads (`requested` omitted): materialize merged
+ *   `Entity` rows via `Entity_mergedIntoId_idx`, join every observation to
+ *   `Purchase`/`VendorAccount`/`Vendor` with hash joins, then probe only the
+ *   observed `Email` PKs and keep the requested senders. The cost is fixed by
+ *   the observation count, so a misjudged busy sender cannot multiply probes.
  */
 function distinctEvidenceCtesSql(requested?: readonly string[]) {
-  if (requested) {
-    const observedOnly =
-      requested.length > OBSERVED_EMAILS_FIRST_ABOVE
-        ? sql`AND e.id = ANY(ARRAY(
-            SELECT DISTINCT "emailId" FROM "SourceOrderObservation"
-            WHERE "emailId" IS NOT NULL
-          ))`
-        : sql``;
+  if (requested && requested.length <= OBSERVED_EMAILS_FIRST_ABOVE) {
     return sql`
       scoped_emails AS MATERIALIZED (
         SELECT e.id, e."ledgerPartyId", e.shortcode, e.checksum, e."orderMailId",
           ${senderAddressSql(sql`e.sender`)} AS sender
         FROM "Email" e
         WHERE ${notDeleted("e")}
-          ${observedOnly}
           AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})
       ),
       distinct_evidence AS (
@@ -263,6 +261,10 @@ function distinctEvidenceCtesSql(requested?: readonly string[]) {
       )`;
   }
 
+  // `= ANY` also rejects the NULL senders the unscoped read filters out.
+  const senderScope = requested
+    ? sql`= ANY(${textArrayParam(requested)})`
+    : sql`IS NOT NULL`;
   return sql`
     merged_entities AS MATERIALIZED (
       SELECT id, "mergedIntoId" FROM "Entity" WHERE "mergedIntoId" IS NOT NULL
@@ -305,7 +307,7 @@ function distinctEvidenceCtesSql(requested?: readonly string[]) {
       FROM "Email" e
       WHERE e.id = ANY(ARRAY(SELECT DISTINCT "emailId" FROM obs))
         AND ${notDeleted("e")}
-        AND ${senderAddressSql(sql`e.sender`)} IS NOT NULL
+        AND ${senderAddressSql(sql`e.sender`)} ${senderScope}
     ),
     distinct_evidence AS (
       SELECT DISTINCT e.sender,
