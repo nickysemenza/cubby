@@ -30,7 +30,7 @@ type SectionRow = {
 };
 
 /** What the finance detail slots compose: rows, notes, and an optional list with its verbs. */
-export interface Section {
+interface Section {
   rows: SectionRow[];
   notes: string[];
   /** Null when the section draws no list. */

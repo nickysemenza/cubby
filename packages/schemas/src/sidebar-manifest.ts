@@ -53,7 +53,7 @@ export type NavDestination = {
   | { readonly entity: BrowserRoutedEntity; readonly icon?: never }
   | { readonly entity?: never; readonly icon: NavIconName }
 );
-export type SidebarSection = {
+type SidebarSection = {
   readonly id: string;
   /** Empty only for the unheaded top block. */
   readonly label: string;

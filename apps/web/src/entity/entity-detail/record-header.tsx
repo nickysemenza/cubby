@@ -58,7 +58,7 @@ function optionOf(field: Field, raw: unknown) {
 }
 
 /** What `StateBadge` draws for the record's declared `presentation.state`. */
-export interface RecordState {
+interface RecordState {
   option: { label: string; stage?: KernelStage };
   phase: EntityPhase;
   reason: string | null;

@@ -303,7 +303,7 @@ interface ListOrderByOpts {
 }
 
 /** The already-built clauses a list's row query applies. */
-export interface ListPage {
+interface ListPage {
   where: SQL | undefined;
   orderBy: SQL[];
   limit: number;

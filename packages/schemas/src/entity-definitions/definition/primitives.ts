@@ -206,7 +206,7 @@ export type EntityPhase = (typeof ENTITY_PHASES)[number];
  * outside `presentation.state.recentDays`; the default view filters it out.
  */
 export const LIST_PHASES = [...ENTITY_PHASES, "older"] as const;
-export type ListPhase = (typeof LIST_PHASES)[number];
+type ListPhase = (typeof LIST_PHASES)[number];
 /** Each phase's group and filter label. */
 export const LIST_PHASE_LABELS = {
   needs: "Exceptions and reviews",

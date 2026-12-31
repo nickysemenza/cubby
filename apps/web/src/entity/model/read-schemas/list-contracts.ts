@@ -2,7 +2,7 @@ import { readDefinitions } from "~/entity/generated/entity-read-data.gen";
 import { listEntities } from "~/entity/generated/entity-read-keys.gen";
 import { defineEntityReadContracts } from "~/entity/model/read-schemas/define";
 
-export type ListEntity = (typeof listEntities)[number];
+type ListEntity = (typeof listEntities)[number];
 type ContractsByEntity = {
   [E in ListEntity]: ReturnType<
     typeof defineEntityReadContracts<(typeof readDefinitions)[E]>

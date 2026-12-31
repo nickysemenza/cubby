@@ -8,7 +8,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 
-export type MemberLoginUser = {
+type MemberLoginUser = {
   id: string;
   name: string;
   email: string;

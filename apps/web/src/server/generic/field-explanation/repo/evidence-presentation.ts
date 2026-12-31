@@ -20,7 +20,7 @@ import { shortcodeLabels } from "~/server/generic/shortcode/repo/shortcode-label
 export type Evidence = NonNullable<
   FieldExplanationOutput["resolutionEvidence"]
 >;
-export type Json = z.infer<ReturnType<typeof z.json>>;
+type Json = z.infer<ReturnType<typeof z.json>>;
 type Ref = Pick<
   NonNullable<Evidence["fallbackSource"]>,
   "entityKind" | "entityId"

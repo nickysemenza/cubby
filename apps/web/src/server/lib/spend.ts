@@ -18,7 +18,7 @@ interface SpendableExpense {
   future: boolean;
 }
 
-export interface SpendSplit {
+interface SpendSplit {
   /** cost > 0 && !future — money already spent. */
   actual: number;
   /** cost > 0 && future — planned/committed, not yet spent. */

@@ -62,7 +62,7 @@ export function readForwardedMcpClient(headers: Headers): string | undefined {
 }
 
 /** A credential as the request presents it; exactly one is read per request. */
-export type Credential = "cookie" | "bearer" | "api-key" | "mcp-token";
+type Credential = "cookie" | "bearer" | "api-key" | "mcp-token";
 
 /** The client family a principal speaks for. */
 export type Channel = "browser" | "native" | "cli" | "mcp" | "system";
@@ -203,7 +203,7 @@ export type Principal = {
 };
 
 /** A refusal before any operation runs; the adapter renders it in its protocol. */
-export type Challenge = {
+type Challenge = {
   readonly status: 401 | 403;
   readonly code: "UNAUTHORIZED" | "FORBIDDEN";
   readonly message: string;

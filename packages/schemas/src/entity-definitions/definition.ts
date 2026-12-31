@@ -652,7 +652,7 @@ const modeFieldSchemas = <
  * back the declaration's own Zod instances (the field-map-drift test relies
  * on that identity).
  */
-export type FieldSchemas<D extends MutableDeclaration & ReadableDeclaration> = {
+type FieldSchemas<D extends MutableDeclaration & ReadableDeclaration> = {
   create: ModeFieldSchemas<D, "create">;
   update: ModeFieldSchemas<D, "update">;
   read: ReadFieldSchemas<D> &

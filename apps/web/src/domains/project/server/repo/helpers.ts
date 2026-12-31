@@ -12,7 +12,7 @@ import { constraintViolation } from "~/server/errors/app-error";
 import type { ProjectParentRow } from "./subtree";
 
 /** Shape of a `project` row as returned by a plain (no relations) select. */
-export type ProjectRow = {
+type ProjectRow = {
   id: ProjectId;
   shortcode: string;
   name: string;

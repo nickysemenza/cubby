@@ -165,7 +165,7 @@ export const productQuantityVarianceState = z.enum(["matched", "mismatched"]);
  */
 export const productKindValues = ["consumable", "durable"] as const;
 export const productKindSchema = z.enum(productKindValues);
-export type ProductKind = z.infer<typeof productKindSchema>;
+type ProductKind = z.infer<typeof productKindSchema>;
 
 export const PRODUCT_KIND_LABELS = {
   consumable: "Consumable",

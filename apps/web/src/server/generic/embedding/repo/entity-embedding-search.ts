@@ -27,7 +27,7 @@ export interface EntityEmbeddingCandidate extends SearchDocumentContext {
   similarity: number;
 }
 
-export interface SearchDocumentContext extends SearchableEntityRef {
+interface SearchDocumentContext extends SearchableEntityRef {
   title: string;
   subtitle: string | null;
   body: string;

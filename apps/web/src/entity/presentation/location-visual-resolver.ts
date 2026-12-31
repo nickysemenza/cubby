@@ -15,7 +15,7 @@ interface LocationChildVisual {
   image: ImageOut;
 }
 
-export interface ResolvedLocationVisual {
+interface ResolvedLocationVisual {
   primaryImage: ImageUrlSummary | null;
   primarySource: LocationPrimaryVisualSource;
   childVisuals: LocationChildVisual[];

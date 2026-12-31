@@ -53,7 +53,7 @@ const OTHER_BUCKET = "__other__";
 const ROLLUP_BUCKET = "__rollup__";
 const DIRECT_PARENT_BUCKET = "__direct__";
 
-export type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
+type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
 
 const EXPENSE_METRIC_IDS = new Set<string>(expensePlotMetricIdSchema.options);
 const EXPENSE_DIMENSIONS = new Set<string>(expensePlotDimensionSchema.options);

@@ -42,7 +42,7 @@ type IngredientSurvivorChanges = {
  * marks stale + dispatches for recompute (never serialized — superset of the
  * moved set, see the read in `resolve`).
  */
-export type MergeSummary = MergeSummaryOut & {
+type MergeSummary = MergeSummaryOut & {
   affectedRecipeIds: RecipeId[];
 };
 

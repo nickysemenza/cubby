@@ -12,9 +12,7 @@ import { createEntityReadMedia } from "./entity-read-media-factory";
 import type { EntityAttachmentRole } from "./entity-attachment";
 import type { ParseableSchema } from "./parseable-schema";
 
-export type EntityAttachmentRead = z.output<
-  typeof imageAttachmentReadSchema
-> & {
+type EntityAttachmentRead = z.output<typeof imageAttachmentReadSchema> & {
   role: EntityAttachmentRole;
   position: number;
 };

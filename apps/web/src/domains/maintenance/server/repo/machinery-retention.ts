@@ -196,7 +196,7 @@ type RetentionBatchOutcome = {
   more: boolean;
 };
 
-export type ImageEventPruneCursor = {
+type ImageEventPruneCursor = {
   occurredAt: string;
   id: string;
 };

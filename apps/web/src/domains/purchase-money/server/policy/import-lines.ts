@@ -204,7 +204,7 @@ export const decideLineWrite = (
   return { kind: "conflict", reason: "duplicate_lines" };
 };
 
-export type SettlementCandidate = {
+type SettlementCandidate = {
   id: string;
   amount: number;
   occurredAt: Date;

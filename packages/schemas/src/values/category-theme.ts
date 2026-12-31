@@ -1,5 +1,5 @@
 /** Compact category projection carried by Product reads. */
-export type ProductCategory = {
+type ProductCategory = {
   id: string;
   name: string;
   path: readonly { id: string; name: string }[];

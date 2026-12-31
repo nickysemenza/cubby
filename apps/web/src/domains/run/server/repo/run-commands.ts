@@ -374,7 +374,7 @@ export async function loadRunCommandStates(
   );
 }
 
-export type RunCommands = {
+type RunCommands = {
   availableCommands: RunCommand[];
   commandRefusals: RunCommandRefusals;
 };

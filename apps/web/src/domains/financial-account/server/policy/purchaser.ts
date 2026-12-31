@@ -5,7 +5,7 @@ import type {
   financialAccount,
   ledgerParty,
 } from "~/server/db/retained-tables";
-export type PurchaserProof =
+type PurchaserProof =
   | {
       soleAccess: boolean;
       primaryCardholder: Pick<

@@ -26,7 +26,7 @@ import { Stack } from "~/ui/surfaces/stack";
 import type { PendingImage } from "./pending-image-upload";
 
 /** A document row — the PendingImage shape plus the file size for display. */
-export interface PendingDocument extends PendingImage {
+interface PendingDocument extends PendingImage {
   size?: number;
 }
 

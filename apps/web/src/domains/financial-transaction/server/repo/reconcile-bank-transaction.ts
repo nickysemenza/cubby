@@ -644,7 +644,7 @@ type BankReconcilePageHead = {
  * page prefetched and otherwise falls back to the database, and every write
  * the page makes to a cached row is mirrored here before the next head reads.
  */
-export type BankReconcilePageCache = {
+type BankReconcilePageCache = {
   /** Head observations and events and every observation of those events, deleted included. */
   recordsById: Map<string, SourceRecordRow>;
   /** Every observation of each head's event, deleted included. */

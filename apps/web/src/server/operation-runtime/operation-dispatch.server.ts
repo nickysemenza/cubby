@@ -82,7 +82,7 @@ type DispatchResult = OperationResult<OperationWireValue>;
 /** One settled batch item, in settle order. */
 type BatchLine = { i: number; r: BatchResult<DispatchResult> };
 
-export type DispatchedOperation =
+type DispatchedOperation =
   | { readonly result: DispatchResult }
   | { readonly stream: WorkflowStream };
 

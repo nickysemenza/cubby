@@ -12,7 +12,7 @@ import { TimeIcon } from "~/ui/icons/time.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { Badge } from "~/ui/primitives/badge";
 
-export type GoalState = BackgroundGoalEntry["state"];
+type GoalState = BackgroundGoalEntry["state"];
 
 /**
  * Render a goal, source, or account state using glyph + label (never colour alone).
