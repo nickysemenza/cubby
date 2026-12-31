@@ -39,15 +39,19 @@ import {
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 let restore: (() => void) | undefined;
 
-afterEach(() => {
+/** Each harness overrides dispatch for the whole worker, so none may outlive its render. */
+function tearDown() {
   vi.useRealTimers();
   restore?.();
   harness?.dispose();
   restore = undefined;
   harness = undefined;
-});
+}
+
+afterEach(tearDown);
 
 function renderOverview(overview: BackgroundOverview) {
+  tearDown();
   vi.useFakeTimers({ now: PINNED_NOW_MS, toFake: ["Date"] });
   const overviewCalls: unknown[] = [];
   harness = createBrowserTestHarness();
@@ -487,9 +491,7 @@ describe("BackgroundOverviewView", () => {
   });
 
   it("never shows unknown goals under Caught up and surfaces an Unknown filter only when present", async () => {
-    const first = renderOverview(
-      buildSyntheticBackgroundOverview({ includeUnknown: false }),
-    );
+    renderOverview(buildSyntheticBackgroundOverview({ includeUnknown: false }));
     await screen.findByTestId("goal-ledger");
     const filters = screen.getByRole("group", {
       name: "Filter goals by state",
@@ -497,9 +499,6 @@ describe("BackgroundOverviewView", () => {
     expect(
       within(filters).queryByRole("button", { name: /^Unknown/ }),
     ).toBeNull();
-    first.unmount();
-    restore?.();
-    harness?.dispose();
 
     renderOverview(buildSyntheticBackgroundOverview({ includeUnknown: true }));
     await screen.findByTestId("goal-ledger");
