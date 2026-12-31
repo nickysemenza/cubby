@@ -107,6 +107,12 @@ struct ValueFormatTests {
         try check(\.currency) { ValueFormat.columnCurrency($0.value) }
     }
 
+    @Test func aChangeSaysWhichWayMoneyMoved() {
+        #expect(Decimal(12).usdChange == "+$12.00")
+        #expect(Decimal(-3.5).usdChange == "−$3.50")
+        #expect(Decimal(0).usdChange == "$0.00")
+    }
+
     @Test func signedCurrencyMatchesTheSharedVectors() throws {
         try check(\.signedCurrency) { ValueFormat.currency($0.value, minFractionDigits: 2) }
     }

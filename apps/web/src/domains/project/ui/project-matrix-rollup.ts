@@ -1,4 +1,4 @@
-import { addSuggested } from "~/domains/expense/ui/suggested-spend";
+import { addSuggested } from "~/lib/suggested-spend";
 
 export const UNASSIGNED_COLUMN_KEY = "__unassigned__";
 

@@ -33,6 +33,12 @@ export const financialReconciliationSummary = z.object({
   status: financialReconciliationStatus,
   /** Unallocated bank evidence included within the remainder. */
   pendingShipmentAmount: money.finite().positive().optional(),
+  /**
+   * Set only when a linked transaction's allocations conflict with it: the part
+   * of `postedTotal` that `delta` and `expectedRemainder` leave out. 0 when the
+   * conflicting transaction has not posted.
+   */
+  unverifiedPostedTotal: money.finite().optional(),
   ...financialReconciliationFields,
   /** Difference against linked bank evidence, when comparable. */
   delta: money.finite().nullable(),

@@ -440,8 +440,7 @@ struct RecordPageFiguresView: View {
                     figureHeading(figure, subtext: figure.qualifier)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     if let points = chart?.value {
-                        let total = points.reduce(0.0) { $0 + ($1.value ?? 0) }
-                        Text(ValueFormat.currency(total))
+                        Text(ValueFormat.currency(PeriodSeries.total(points)))
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(CubbyTokens.foreground)
                     } else if chart?.error != nil {
@@ -451,6 +450,10 @@ struct RecordPageFiguresView: View {
                     } else {
                         LoadingIndicator(label: "Loading \(figure.title)")
                     }
+                }
+                if let note = PlotAdapter.suggestedNote(chart?.value ?? []) {
+                    Text(note).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 if let points = chart?.value, !points.isEmpty {
                     let avg = PeriodSeries.settledAverage(points, excludeLast: true)

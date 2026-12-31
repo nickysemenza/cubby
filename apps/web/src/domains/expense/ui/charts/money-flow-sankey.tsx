@@ -19,16 +19,14 @@ import {
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
+import { suggestedSpendText } from "~/lib/suggested-spend";
 import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { FlowIcon } from "~/ui/icons/flow.gen";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
-import {
-  SuggestedCategoriesNote,
-  suggestedSpendText,
-} from "../suggested-spend";
+import { SuggestedCategoriesNote } from "../suggested-spend";
 
 const COLUMN_COLOR = {
   funder: "var(--chart-6)",

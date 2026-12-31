@@ -455,7 +455,13 @@ struct CalendarAgenda: View {
     }
 
     private func earlierRow(_ days: [EpochDay]) -> some View {
-        let totals = window.totals(DayRange(start: days.first ?? 0, end: (days.last ?? 0) + 1))
+        let range = DayRange(start: days.first ?? 0, end: (days.last ?? 0) + 1)
+        let done = window.completedTaskCount(range, where: model.isVisible)
+        let spent = window.totals(range).actualSpend
+        let facts = [
+            done > 0 ? "\(done) done" : nil,
+            spent != 0 ? CalendarStyle.money(spent) : nil,
+        ].compactMap { $0 }
         return Button {
             showsEarlier.toggle()
         } label: {
@@ -467,11 +473,9 @@ struct CalendarAgenda: View {
                 Text(CalendarStyle.dayRange(days.first ?? 0, days.last ?? 0))
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                 Spacer()
-                Text(
-                    "\(totals.taskCount - totals.openTaskCount) done · \(CalendarStyle.money(totals.actualSpend))"
-                )
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                Text(facts.joined(separator: " · "))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             .frame(minHeight: CubbyTokens.touchTarget)
             .contentShape(Rectangle())

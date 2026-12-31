@@ -633,6 +633,9 @@ export function calculateFinancialReconciliation(
     postedTotal,
     projectedTotal,
     postedRefundTotal,
+    ...(broken && {
+      unverifiedPostedTotal: (cents(postedTotal) - postedMinor) / 100,
+    }),
     delta: delta === 0 ? 0 : delta,
   };
 }

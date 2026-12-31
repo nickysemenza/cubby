@@ -12,6 +12,7 @@ import { financialTransactionScaffold } from "~/domains/financial-transaction/se
 import { listPurchasePaymentAccounts } from "~/domains/purchase/server/repo/purchase-payment-accounts";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
+import { settlementSummary } from "~/lib/settlement-summary";
 import type { Database } from "~/server/db";
 import {
   controlOptionLabel,
@@ -66,8 +67,6 @@ const linkedItem = (
 
 type Settlement = RawPurchaseOut["financialReconciliation"];
 
-const cents = (amount: number) => Math.round(amount * 100);
-
 /** Where payment stands, when there is an answer. A mismatch is the notice's to say. */
 const statusRow = ({ status }: Settlement) => {
   if (status === "unknown" || status === "mismatch") return [];
@@ -86,27 +85,6 @@ const statusRow = ({ status }: Settlement) => {
   ];
 };
 
-/** What the expenses still leave to settle, unless the notice has just said the same amount. */
-const remainderRow = (settlement: Settlement) => {
-  const { expectedRemainder: remainder, delta, status } = settlement;
-  if (remainder === 0) return [];
-  if (remainder === null)
-    return [
-      {
-        label: "Still to settle",
-        value: { type: "text" as const, text: "An expense has no price yet" },
-      },
-    ];
-  if (status === "mismatch" && delta !== null && cents(remainder + delta) === 0)
-    return [];
-  return [
-    {
-      label: remainder > 0 ? "Still to settle" : "Over the expenses",
-      value: { type: "money" as const, amount: Math.abs(remainder) },
-    },
-  ];
-};
-
 /**
  * The transaction evidence behind a computed settlement. Evidence only: nothing here moves spend,
  * and the one verb opens a review that allocates only on an explicit, validated save.
@@ -116,29 +94,19 @@ const composeFinancialSettlementSection = (
   linked: readonly RawFinancialTransactionOut[],
 ) => {
   const settlement = purchase.financialReconciliation;
+  const { figures, notes } = settlementSummary(settlement);
   return sectionOut({
     rows: [
       ...statusRow(settlement),
-      {
-        label: "Posted",
-        value: { type: "money", amount: settlement.postedTotal },
-      },
-      ...(cents(settlement.projectedTotal) === cents(settlement.postedTotal)
-        ? []
-        : [
-            {
-              label: "Including pending",
-              value: {
-                type: "money" as const,
-                amount: settlement.projectedTotal,
-              },
-            },
-          ]),
-      ...remainderRow(settlement),
+      ...figures.map((figure) => ({
+        label: figure.label,
+        value:
+          figure.amount === null
+            ? { type: "text" as const, text: figure.text }
+            : { type: "money" as const, amount: figure.amount },
+      })),
     ],
-    notes: [
-      "Only posted transactions confirm payment. Expense lines determine spend.",
-    ],
+    notes,
     items: linked.map((transaction) => linkedItem(purchase.id, transaction)),
     emptyText:
       "No linked transactions. An unmatched amount does not establish a balance due or identify who paid.",
@@ -154,20 +122,11 @@ const composeFinancialSettlementSection = (
 };
 
 /** The bank activity and the expenses disagree, said once with the amount. */
-const mismatchNote = ({ status, delta }: Settlement): ReportBlock[] => {
-  if (status !== "mismatch") return [];
-  const fact =
-    delta === null || delta === 0
-      ? "The linked bank transactions don't match the expenses."
-      : `The linked bank transactions come to ${formatCurrency(Math.abs(delta))} ${delta > 0 ? "more" : "less"} than the expenses.`;
-  return [
-    {
-      kind: "note",
-      strong: true,
-      tone: "warning",
-      text: `${fact} Check for a missing expense, payment or refund.`,
-    },
-  ];
+const mismatchNote = (settlement: Settlement): ReportBlock[] => {
+  const { mismatch } = settlementSummary(settlement);
+  return mismatch === null
+    ? []
+    : [{ kind: "note", strong: true, tone: "warning", text: mismatch }];
 };
 
 /**

@@ -289,8 +289,23 @@ function ExpenseSummaryStripSpecimen() {
       <Demo label="Ledger basis" stack>
         <ExpenseSummaryStrip summary={sample} basis="ledger" />
       </Demo>
+      <Demo label="Allocation basis" stack>
+        <ExpenseSummaryStrip summary={sample} basis="allocation" />
+      </Demo>
       <Demo label="Project basis" stack>
         <ExpenseSummaryStrip summary={sample} basis="project" />
+      </Demo>
+      <Demo label="No expense has an amount" stack>
+        <ExpenseSummaryStrip
+          summary={{
+            actual: 0,
+            committed: 0,
+            credits: 0,
+            net: 0,
+            count: f.count,
+            unpricedCount: f.count,
+          }}
+        />
       </Demo>
       <Demo label="Loading" stack>
         <ExpenseSummaryStrip loading />

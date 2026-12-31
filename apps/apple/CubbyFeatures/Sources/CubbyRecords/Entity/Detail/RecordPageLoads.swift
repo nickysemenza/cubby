@@ -860,8 +860,13 @@ final class RecordPageLoadStore {
                 .load { .ready(count: $0.totalCount) } ?? .pending
         }
         if output.hasPrefix("chart:") {
+            // As on web: months that all come to $0 are nothing to draw, unless suggested spend
+            // cancelled out, which the chart still says.
             return charts[String(output.dropFirst("chart:".count))]?
-                .load { $0.isEmpty ? .empty : .ready() } ?? .pending
+                .load { points in
+                    points.contains { ($0.value ?? 0) != 0 || $0.suggestedCents != nil }
+                        ? .ready() : .empty
+                } ?? .pending
         }
         if output.hasPrefix("report:") {
             let rawSlot = String(output.dropFirst("report:".count))

@@ -71,6 +71,29 @@ export const SHARED_COPY = {
     copyMatches: "Copy matches",
     copyLines: "Copy lines",
   },
+  spending: {
+    /** No category resolved. A line whose receipt role is unknown is "Unclassified". */
+    uncategorized: "Uncategorized",
+    reviewCategory: "Review spending category",
+    change: "Change",
+    unassigned: "Unassigned",
+    unpriced: "Unpriced",
+    incompleteSplit:
+      "Some items are unpriced and provide no allocation weight.",
+    includesAmountSuggested: "includes {amount} suggested",
+    /** Suggested charges and refunds that cancel out still say so. */
+    includesSuggested: "includes suggested spending",
+  },
+  calendarRange: {
+    spent: "{amount} spent",
+    planned: "{amount} planned",
+    mealsLogged: "{meals} logged",
+    completedTasks: "Completed tasks shown on {days}",
+    noCompletedTasks: "No completed tasks shown",
+  },
+  receiving: {
+    deliveredNotPutAway: "Delivered, not put away yet",
+  },
 } as const satisfies Record<string, Record<string, string>>;
 
 type Slots<Template extends string> =

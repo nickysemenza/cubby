@@ -143,12 +143,6 @@ struct CalendarRangeSummary: View {
     let onOpenWeeks: () -> Void
 
     var body: some View {
-        let totals = window.totals(range)
-        // A planned meal is not yet cooked: count only days up to today, as the web range bar does.
-        let cookedEnd = min(range.end, model.today + 1)
-        let cooked =
-            cookedEnd > range.start
-            ? window.totals(DayRange(start: range.start, end: cookedEnd)).mealCount : 0
         let entries = Set(
             (range.start..<range.end).flatMap { window.entries(on: $0, where: model.isVisible) })
         let projects = entries.filter {
@@ -157,21 +151,14 @@ struct CalendarRangeSummary: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text("\(CalendarStyle.monthDay(range.start)) → \(CalendarStyle.monthDay(range.end - 1))")
+                    Text(CalendarStyle.dayRange(range.start, range.end - 1))
                         .font(.cubbyHeadline)
                         .foregroundStyle(CubbyTokens.foreground)
                         .accessibilityAddTraits(.isHeader)
-                    Text("\(range.count) days · looking back")
-                        .font(.subheadline).foregroundStyle(CubbyTokens.foregroundSecondary)
-                    Text(
-                        [
-                            "\(CalendarStyle.money(totals.actualSpend)) spent",
-                            "\(cooked) cooked",
-                            "\(totals.taskCount - totals.openTaskCount) tasks done",
-                        ].joined(separator: " · ")
-                    )
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    Text(window.rangeTotals(range, today: model.today).summary)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
                 .listRowSeparator(.hidden)

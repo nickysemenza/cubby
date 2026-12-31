@@ -417,7 +417,10 @@
   },
   {
     "web": ["ui/primitives/alert"],
-    "apple": ["CubbyRecords/Entity/Detail/RecordPageNotice"]
+    "apple": [
+      "CubbyRecords/Entity/Detail/RecordPageNotice",
+      "CubbyDesignSystem/Surfaces/NoticeSurface"
+    ]
   },
   {
     "web": ["ui/primitives/avatar"],
