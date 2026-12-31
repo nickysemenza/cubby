@@ -15,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import {
+  hasAllocatedPantryStock,
   inStockOrder,
   shoppingMembership,
   shoppingPurchaseCostInputs,
@@ -901,6 +902,69 @@ describe("shopping membership and totals", () => {
       checkoutTotal: 6,
       pricedCount: 3,
       totalCount: 3,
+    });
+  });
+
+  it("attributes pantry stock only when stock was actually allocated", () => {
+    const exact = (value: number) => ({ least: value, most: value });
+    const zeroAllocated = item({
+      haveValue: 100,
+      shortfall: 200,
+      estimatedCost: 10,
+      checkoutCost: 8,
+      perMeal: [
+        shoppingListContribution.parse({
+          mealId: "MEL-4K7M",
+          mealName: "Synthetic dinner",
+          date: "2026-06-15",
+          mealRecipeId: "00000000-0000-4000-8000-000000000001",
+          recipeId: "RCP-4K7M",
+          recipeName: "Synthetic pasta",
+          scale: 1,
+          needValue: 200,
+          amount: { value: 200, unit: "g" },
+          lineIndex: 0,
+          via: [],
+          allocation: {
+            demand: exact(200),
+            opening: exact(0),
+            used: exact(0),
+            left: exact(0),
+            unmet: exact(200),
+          },
+        }),
+      ],
+    });
+    const usedAllocated = {
+      ...zeroAllocated,
+      perMeal: [
+        {
+          ...zeroAllocated.perMeal[0]!,
+          allocation: {
+            demand: exact(200),
+            opening: exact(100),
+            used: exact(100),
+            left: exact(0),
+            unmet: exact(100),
+          },
+        },
+      ],
+    };
+    expect(hasAllocatedPantryStock(zeroAllocated)).toBe(false);
+    expect(hasAllocatedPantryStock(usedAllocated)).toBe(true);
+    expect(
+      computeDualCost(shoppingPurchaseCostInputs([zeroAllocated])),
+    ).toMatchObject({
+      hasOverages: true,
+      overageDelta: -2,
+      hasAllocatedStock: false,
+    });
+    expect(
+      computeDualCost(shoppingPurchaseCostInputs([usedAllocated])),
+    ).toMatchObject({
+      hasOverages: true,
+      overageDelta: -2,
+      hasAllocatedStock: true,
     });
   });
 

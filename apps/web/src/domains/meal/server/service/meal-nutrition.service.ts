@@ -68,6 +68,8 @@ import {
 
 const nutritionProduct = rawProductDetail.pick({
   id: true,
+  name: true,
+  packageForm: true,
   brandName: true,
   price: true,
   // Costing prefers the retained effective price over the manual assignment.
@@ -104,7 +106,16 @@ async function loadFoodSources(
           )
           .then(({ data }) =>
             batchEnrichWithFood(
-              data.map((row) => nutritionProduct.parse(row)),
+              data.map((row) => {
+                const parsed = nutritionProduct.parse(row);
+                return {
+                  ...parsed,
+                  measuredPrices: parsed.pricing.measuredPrices ?? [],
+                  ...(parsed.pricing.averagePrices !== undefined
+                    ? { averagePrices: parsed.pricing.averagePrices }
+                    : {}),
+                };
+              }),
               foodLookupParamFromProduct,
               usdaClient,
             ),

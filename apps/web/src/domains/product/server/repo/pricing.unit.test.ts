@@ -183,7 +183,7 @@ describe("resolveProductPricing", () => {
     expect(resolveProductPriceField(bought)).toMatchObject({
       value: 10,
       fallbackValue: 10,
-      source: "expense-derived unit price",
+      source: "average paid per item",
       sourceEntity: null,
       fallbackSource: null,
     });

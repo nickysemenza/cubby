@@ -800,8 +800,13 @@ export function ShoppingTable({
             helper.accessor(
               (item) => {
                 if (item.kind === "category") {
-                  return computeDualCost(shoppingCostInputs(item.rows))
-                    .usedTotal;
+                  const summary = computeDualCost(
+                    shoppingCostInputs(item.rows),
+                  );
+                  return summary.pricedCount > 0 &&
+                    summary.usedUnknownCount === 0
+                    ? summary.usedTotal
+                    : null;
                 }
                 return item.kind === "ingredient"
                   ? item.row.item.estimatedCost
@@ -821,7 +826,12 @@ export function ShoppingTable({
                     const summary = computeDualCost(
                       shoppingCostInputs(item.rows),
                     );
-                    if (summary.pricedCount === 0) return <NoneValue />;
+                    if (
+                      summary.pricedCount === 0 ||
+                      summary.usedUnknownCount > 0
+                    ) {
+                      return <NoneValue />;
+                    }
                     return (
                       <CurrencyValue
                         value={summary.usedTotal}

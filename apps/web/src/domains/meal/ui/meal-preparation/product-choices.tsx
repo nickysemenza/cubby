@@ -246,7 +246,7 @@ function productDetail(product: LinkedProduct) {
       : product.food && `USDA · ${product.food.foodInfo.description}`,
     nutrients ? `${nutrients} per ${basis}` : "Nutrition unavailable",
     serving != null && `1 serving · ${formatDisplayQuantity(serving, "g")}`,
-    product.price != null && formatCurrency(product.price),
+    product.price != null && `Valuation price ${formatCurrency(product.price)}`,
     product.primaryGtin && `GTIN ${product.primaryGtin}`,
   ]
     .filter(Boolean)

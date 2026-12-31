@@ -122,9 +122,28 @@ export async function recipeAvailabilityReport(
       checkoutCost: entry.checkoutCost,
       shortfall: shortfallOf(entry),
       presentation: entry.presentation,
+      hasAllocatedStock: (entry.haveValue ?? 0) > 0,
     })),
   );
+  const anyCheckout =
+    shortfallDualCost.checkoutUnknownCount < shortfallDualCost.pricedCount;
   const checkoutKnown = shortfallDualCost.checkoutUnknownCount === 0;
+  const usedKnown = shortfallDualCost.usedUnknownCount === 0;
+  const usedText =
+    shortfallDualCost.usedUnknownCount === shortfallDualCost.pricedCount
+      ? "Unknown"
+      : `~${formatCurrency(shortfallDualCost.usedTotal)}${shortfallDualCost.usedUnknownCount > 0 ? " (partial)" : ""}`;
+  const estToBuyText = !anyCheckout
+    ? `${usedText} used · checkout unknown`
+    : !checkoutKnown
+      ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ${usedText} used (${shortfallDualCost.checkoutUnknownCount} without a package price)`
+      : !usedKnown
+        ? shortfallDualCost.usedUnknownCount === shortfallDualCost.pricedCount
+          ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy`
+          : `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ${usedText} used`
+        : shortfallDualCost.hasOverages
+          ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ~${formatCurrency(shortfallDualCost.usedTotal)} used`
+          : `~${formatCurrency(shortfallDualCost.usedTotal)} est.`;
   const row = (entry: IngredientAvailability): Records["rows"][number] => {
     const shortfall = entry.covered ? 0 : (shortfallOf(entry) ?? 0);
     const buy =
@@ -191,11 +210,7 @@ export async function recipeAvailabilityReport(
                   ? shortfallDualCost.checkoutTotal
                   : shortfallDualCost.usedTotal,
                 format: "text" as const,
-                text: !checkoutKnown
-                  ? `~${formatCurrency(shortfallDualCost.usedTotal)} used · checkout unknown`
-                  : shortfallDualCost.hasOverages
-                    ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ~${formatCurrency(shortfallDualCost.usedTotal)} used`
-                    : `~${formatCurrency(shortfallDualCost.usedTotal)} est.`,
+                text: estToBuyText,
                 tone: "muted" as const,
               },
             ]

@@ -22,6 +22,7 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { sumBy } from "es-toolkit";
 
+import { hasAllocatedPantryStock } from "~/lib/meal-shopping-rules";
 import {
   formatDisplayQuantity,
   resolveQuantityDisplay,
@@ -49,6 +50,7 @@ export type MealTreeRow =
       ingredientCount: number;
       usedCost: number | null;
       checkoutCost: number | null;
+      hasAllocatedStock?: boolean;
       subRows: MealTreeRow[];
     }
   | {
@@ -66,6 +68,7 @@ export type MealTreeRow =
       buyCount: number;
       usedCost: number | null;
       checkoutCost: number | null;
+      hasAllocatedStock?: boolean;
       subRows: MealTreeRow[];
     }
   | {
@@ -84,6 +87,7 @@ export type MealTreeRow =
       buyCount: number;
       usedCost: number | null;
       checkoutCost: number | null;
+      hasAllocatedStock?: boolean;
       subRows: MealTreeRow[];
     }
   | {
@@ -116,6 +120,8 @@ export type MealTreeRow =
       estimatedCost: number | null;
       /** Prorated whole-package checkout cost. Null when no package price is known. */
       checkoutCost: number | null;
+      /** True when recorded pantry stock covered part of this ingredient's need. */
+      hasAllocatedStock?: boolean;
       presentation: QuantityPresentation | null;
       shoppingKey: string;
       isChecked: boolean;
@@ -163,6 +169,7 @@ function rollupBranch(branch: MealTreeRow): {
   buyCount: number;
   usedCost: number | null;
   checkoutCost: number | null;
+  hasAllocatedStock: boolean;
 } {
   if (branch.kind === "ingredient") {
     const isActionableBuy =
@@ -174,6 +181,7 @@ function rollupBranch(branch: MealTreeRow): {
       buyCount: isActionableBuy ? 1 : 0,
       usedCost: branch.estimatedCost,
       checkoutCost: branch.checkoutCost,
+      hasAllocatedStock: Boolean(branch.hasAllocatedStock),
     };
   }
   let ingredientCount = 0;
@@ -183,10 +191,12 @@ function rollupBranch(branch: MealTreeRow): {
   let hasUsed = false;
   let hasCheckout = false;
   let checkoutComplete = true;
+  let hasAllocatedStock = false;
   for (const child of branch.subRows) {
     const counts = rollupBranch(child);
     ingredientCount += counts.ingredientCount;
     buyCount += counts.buyCount;
+    if (counts.hasAllocatedStock) hasAllocatedStock = true;
     if (counts.usedCost != null) {
       usedSum += counts.usedCost;
       hasUsed = true;
@@ -210,8 +220,15 @@ function rollupBranch(branch: MealTreeRow): {
     branch.buyCount = buyCount;
     branch.usedCost = usedCost;
     branch.checkoutCost = checkoutCost;
+    branch.hasAllocatedStock = hasAllocatedStock;
   }
-  return { ingredientCount, buyCount, usedCost, checkoutCost };
+  return {
+    ingredientCount,
+    buyCount,
+    usedCost,
+    checkoutCost,
+    hasAllocatedStock,
+  };
 }
 
 function populateRecipeSubRows({
@@ -382,6 +399,7 @@ function populateRecipeSubRows({
         shortfallUpper: item.shortfallUpper ?? null,
         estimatedCost: proratedUsedCost,
         checkoutCost: proratedCheckoutCost,
+        hasAllocatedStock: hasAllocatedPantryStock(item),
         presentation: item.presentation,
         shoppingKey,
         isChecked: syntheticRow.isChecked,

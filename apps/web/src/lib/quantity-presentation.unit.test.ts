@@ -125,12 +125,20 @@ describe("computeDualCost", () => {
     expect(summary.hasOverages).toBe(false);
   });
 
-  it("retains dual cost when pantry stock reduces checkout meaningfully below used cost", () => {
-    const summary = computeDualCost([
+  it("retains dual cost when checkout is materially lower than used, and tracks stock allocation", () => {
+    const withoutStock = computeDualCost([
       { estimatedCost: 10.0, checkoutCost: 5.0 },
     ]);
-    expect(summary.hasOverages).toBe(true);
-    expect(summary.overageDelta).toBeCloseTo(-5.0);
+    expect(withoutStock.hasOverages).toBe(true);
+    expect(withoutStock.overageDelta).toBeCloseTo(-5.0);
+    expect(withoutStock.hasAllocatedStock).toBe(false);
+
+    const withStock = computeDualCost([
+      { estimatedCost: 10.0, checkoutCost: 5.0, hasAllocatedStock: true },
+    ]);
+    expect(withStock.hasOverages).toBe(true);
+    expect(withStock.overageDelta).toBeCloseTo(-5.0);
+    expect(withStock.hasAllocatedStock).toBe(true);
   });
 
   it("keeps a known checkout when the portion has no price", () => {

@@ -3,7 +3,11 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { AvailabilityService } from "~/domains/recipe/server/service/availability.service";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { buildEntityReports } from "~/server/generic/entity-report/repo";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   createIngredientFixture,
   createInventoryFixture,
@@ -11,10 +15,12 @@ import {
   createProductFixture,
   createRecipeFixture,
   ingredientRef,
+  makeExpenseInput,
   makeLocationInput,
   makeProductInput,
   makeRecipeInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { RecipeCostingService } from "./recipe-costing";
 
@@ -116,5 +122,99 @@ describe("recipe reports at the member's scale", () => {
       covered: "0 of 1 covered",
       weight: "500 g",
     });
+  });
+
+  it("keeps both buy and used figures visible when average used exceeds package checkout with no pantry stock", async () => {
+    const pasta = await createIngredientFixture(
+      ctx.db,
+      { name: "Synthetic pasta" },
+      ctx.actor,
+    );
+    const box = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic pasta box",
+        ingredientId: pasta.id,
+        unitMappings: [
+          {
+            a: { value: 1, unit: "each" },
+            b: { value: 500, unit: "g" },
+            source: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const kernel = (command: unknown) =>
+      executeEntity(
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        entityCommandSchema.parse(command),
+      );
+    // $4 paid (package price at checkout) + $8 saved -> $6 average (used).
+    await kernel({
+      action: "create",
+      entity: "expense",
+      data: makeExpenseInput({
+        name: "Synthetic pasta box receipt",
+        productId: box.id,
+        date: "2026-04-01",
+        cost: 4,
+        productQuantity: 1,
+      }),
+    });
+    await kernel({
+      action: "create",
+      entity: "price",
+      data: {
+        productId: box.id,
+        vendorId: null,
+        seenOn: "2026-04-02",
+        price: 8,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+      },
+    });
+    const recipe = await createRecipeFixture(
+      ctx.db,
+      makeRecipeInput({
+        name: "Synthetic pasta bake",
+        sections: [
+          {
+            name: "Main",
+            ingredients: [
+              ingredientRef(pasta.id, { amounts: [{ value: 500, unit: "g" }] }),
+            ],
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    await drainFixtureDerivedWrites(ctx.db);
+    const usda = {
+      findFoodsBatch: async (lookups: readonly unknown[]) =>
+        lookups.map(() => null),
+    };
+    const { reports } = await buildEntityReports(
+      ctx.db,
+      { id: recipe.id, slots: ["recipe.availability"] },
+      async () => null,
+      ctx.actor,
+      {
+        availability: new AvailabilityService(
+          ctx.db,
+          usda as unknown as ConstructorParameters<
+            typeof AvailabilityService
+          >[1],
+        ),
+        recipeCosting: new RecipeCostingService(ctx.db, usda),
+      },
+    );
+    const estToBuy = figure(reports[0]?.report, "Est. to buy");
+    expect(estToBuy).toBe("~$4 to buy · ~$6 used");
   });
 });

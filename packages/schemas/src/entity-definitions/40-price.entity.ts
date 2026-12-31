@@ -35,7 +35,7 @@ const { definition, readSchemas } = defineEntityModel({
     emptyState: {
       title: "No prices yet",
       description:
-        "Record what a store asks for a Product to compare stores and split a kit's cost across its parts.",
+        "Record what a Seller asks for a Product to contribute to its unit price, compare stores, and split a kit's cost across its parts.",
       actionLabel: "Add Price",
     },
     sections: [

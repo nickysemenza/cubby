@@ -744,6 +744,7 @@ export function MealDependencyTree({
                       <DualCostCell
                         usedCost={row.usedCost}
                         checkoutCost={row.checkoutCost}
+                        hasAllocatedStock={row.hasAllocatedStock}
                         emphasize="used"
                         className="text-xs"
                       />
@@ -766,6 +767,7 @@ export function MealDependencyTree({
                     <DualCostCell
                       usedCost={row.usedCost}
                       checkoutCost={row.checkoutCost}
+                      hasAllocatedStock={row.hasAllocatedStock}
                       emphasize="used"
                       className="text-xs text-muted-foreground"
                     />
@@ -780,6 +782,7 @@ export function MealDependencyTree({
                     <DualCostCell
                       usedCost={row.estimatedCost}
                       checkoutCost={row.checkoutCost}
+                      hasAllocatedStock={row.hasAllocatedStock}
                       emphasize="used"
                       className="text-xs text-muted-foreground"
                     />

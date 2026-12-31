@@ -1658,7 +1658,10 @@ Rules:
           },
           provenance: {
             kind: "derived",
-            sources: [{ entity: "expense", relation: "expenses" }],
+            sources: [
+              { entity: "expense", relation: "expenses" },
+              { entity: "price", relation: "prices" },
+            ],
           },
           validation: {
             read: productCost.nullish(),
@@ -1993,7 +1996,7 @@ Rules:
           },
           provenance: {
             kind: "derived",
-            sources: [{ label: "Product price and unit mappings" }],
+            sources: [{ label: "Purchases, saved Prices, and unit mappings" }],
           },
           explanation: {
             ruleId: "product.unit-price",
@@ -2418,13 +2421,16 @@ Rules:
           output: false,
         },
         {
-          ...labelField("unitPriceLabel", "Product price and unit mappings"),
+          ...labelField(
+            "unitPriceLabel",
+            "Purchases, saved Prices, and unit mappings",
+          ),
           output: false,
         },
         {
           ...labelField(
             "unitPriceDetailLabel",
-            "Product accounting and unit mappings",
+            "Purchases, saved Prices, and unit mappings",
           ),
           output: false,
         },

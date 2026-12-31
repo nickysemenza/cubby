@@ -4,8 +4,9 @@ Brand pages are authoritative for marketed brand, model, concise canonical
 name, and evidence for an existing taxonomy choice. Do not silently add categories. Exact retailer pages are authoritative for UPC, retailer
 SKU, exact image, and current direct offer. Record a current direct offer by
 creating a `price` entity (`entity.create` with `entity: "price"`); Products
-have no writable `price` field, and saved Prices only stand in when the Product
-has no purchase. Never infer a price from a marketplace, crossed-out
+have no writable `price` field. Saved Prices enter the Product's unit price
+average alongside purchases, and stand in for valuation when the Product has no
+purchase. Never infer a price from a marketplace, crossed-out
 price, aggregator, or receipt quantity. Nutrition decisions (`fdc_id` or
 `labelNutrition`) belong to meal logging.
 

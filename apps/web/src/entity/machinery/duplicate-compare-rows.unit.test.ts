@@ -559,6 +559,9 @@ describe("buildProductCompareRows and buildVendorCompareRows", () => {
       conflict: true,
       differs: true,
     });
+    expect(productRows.find((row) => row.id === "price")).toMatchObject({
+      label: "Valuation price",
+    });
 
     const vendor = (id: string, aliases: string[]): VendorCompareRecord =>
       ({

@@ -63,6 +63,25 @@ export const isOptionalPurchase = (item: ShoppingNeed): boolean =>
   item.shortfallUpper > 0 &&
   item.quantityIssues.length === 0;
 
+/** True when recorded inventory was allocated toward this item's need. */
+export const hasAllocatedPantryStock = (
+  item: Pick<ShoppingListItem, "haveValue" | "perMeal" | "stock">,
+): boolean => {
+  const turns = item.perMeal.flatMap((c) =>
+    c.allocation ? [c.allocation] : [],
+  );
+  if (turns.length > 0) {
+    return turns.some((turn) => turn.used.most > 0);
+  }
+  const drawn = (item.stock ?? []).flatMap((s) =>
+    s.quantities ? [s.quantities.used] : [],
+  );
+  if (drawn.length > 0) {
+    return drawn.some((used) => used.most > 0);
+  }
+  return (item.haveValue ?? 0) > 0;
+};
+
 export const shoppingPurchaseCostInputs = (
   items: readonly ShoppingListItem[],
 ): DualCostItemInput[] =>
@@ -78,4 +97,5 @@ export const shoppingPurchaseCostInputs = (
       checkoutCost: item.checkoutCost,
       shortfall: item.shortfallUpper ?? item.shortfall,
       presentation: item.presentation,
+      hasAllocatedStock: hasAllocatedPantryStock(item),
     }));

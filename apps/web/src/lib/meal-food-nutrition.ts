@@ -14,6 +14,7 @@ import type {
   MeasureEstimate,
   NutritionTotals,
 } from "@cubby/schemas/nutrition";
+import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
 import { isNutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
 
@@ -26,10 +27,15 @@ import {
 import { nutrientTargets, toWAmount, toWProductInput } from "./recipe-costing";
 import { wasm } from "./wasm";
 
-type NutritionProduct = Omit<
-  Parameters<typeof toWProductInput>[0],
-  "measuredPrices"
->;
+type WProductParams = Parameters<typeof toWProductInput>[0];
+
+type NutritionProduct = Omit<WProductParams, "measuredPrices" | "pricing"> & {
+  measuredPrices?: readonly ProductMeasuredPrice[] | null;
+  pricing?: Pick<NonNullable<WProductParams["pricing"]>, "effectivePrice"> & {
+    measuredPrices?: readonly ProductMeasuredPrice[] | null;
+    averagePrices?: WProductParams["averagePrices"];
+  };
+};
 
 export type FoodAmountSource =
   | { kind: "product"; product: NutritionProduct }
@@ -69,10 +75,22 @@ export type FoodAmountCalculation = {
   batchShare: MeasureEstimate;
 };
 
+const toWProduct = (product: NutritionProduct): WProductInput => {
+  const averagePrices =
+    product.averagePrices !== undefined
+      ? product.averagePrices
+      : product.pricing?.averagePrices;
+  const measuredPrices =
+    product.measuredPrices ?? product.pricing?.measuredPrices ?? [];
+  return toWProductInput({
+    ...product,
+    measuredPrices,
+    ...(averagePrices !== undefined ? { averagePrices } : {}),
+  });
+};
+
 const toMappedProducts = (products: NutritionProduct[]): WProductInput[] =>
-  products.map((product) =>
-    toWProductInput({ ...product, measuredPrices: [] }),
-  );
+  products.map(toWProduct);
 
 const mappedSource = (
   products: NutritionProduct[],
@@ -189,7 +207,7 @@ export function productFoodTotals(
 export function productServingGrams(product: NutritionProduct): number | null {
   return (
     wasm.product_serving_grams(
-      toWProductInput({ ...product, measuredPrices: [] }),
+      toWProduct(product),
       product.labelNutrition?.servingGrams,
     ) ?? null
   );

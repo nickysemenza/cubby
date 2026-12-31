@@ -387,8 +387,9 @@ function CompareLoadedProducts() {
         onChange={setTerm}
       />
       <p className="text-xs text-muted-foreground">
-        Select a reference. Unit prices use current valuations. Paid is the
-        latest receipt per stock unit (a pack for packaged items).{" "}
+        Select a reference. Unit prices average purchases, kit shares, and saved
+        Prices. Valuation is what was paid per item (else the best saved Price).
+        Paid is the latest receipt per stock unit (a pack for packaged items).{" "}
         {basis === "each" && "Pack sizes may differ."}
       </p>
       <div className="max-h-[50vh] overflow-auto text-xs tabular-nums">

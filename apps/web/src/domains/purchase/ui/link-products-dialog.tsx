@@ -149,7 +149,7 @@ export function LinkProductsDialog({
         add(
           helper.accessor((row) => fieldValueOf(row.fields.price), {
             id: "price",
-            header: "Price",
+            header: "Valuation price",
             meta: { numeric: true },
             cell: (info) => {
               const value = info.getValue();

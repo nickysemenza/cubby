@@ -174,7 +174,7 @@ export const resolveProductPricing = (
             : null,
       explanation: firstMeasured
         ? formatMeasuredPriceExplanation(firstMeasured)
-        : "Item cost uses the Expense-derived unit price (including kit shares), then the best saved Price.",
+        : "Item cost uses the average paid per item from Expenses (including kit shares), then the best saved Price.",
       chargeCount: 0,
       latestCharge: null,
     },
@@ -218,7 +218,7 @@ export const resolveProductPriceField = (
     source: service
       ? "not applicable to services"
       : pricing.derivedPrice !== null
-        ? "expense-derived unit price"
+        ? "average paid per item"
         : recorded
           ? recorded.estimated
             ? "saved price estimate"
