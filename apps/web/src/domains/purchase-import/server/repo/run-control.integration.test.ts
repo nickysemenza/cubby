@@ -43,11 +43,9 @@ import {
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { startControlledMailImport } from "../operations/gmail/controlled-import";
-import { waitForActiveMailboxImports } from "./controlled-mail-import";
 import { admitMailImport } from "./mail-import-run";
 import {
   readMailImportSettings,
-  resumeControlledMailImport,
   setHouseholdReceiptLookup,
   setMailImport,
 } from "./mail-import-settings";
@@ -221,19 +219,9 @@ describe("purchase import run admission", () => {
       }),
     ).toBe(false);
   });
-  it("retains queued automatic imports while a controlled Vendor waits for active work, until manual resume", async () => {
+  it("dispatches queued automatic imports while a controlled Vendor import exists", async () => {
     const party = await createMember();
     const queued = await startAgentRun(party);
-    const active = await startAgentRun(
-      party,
-      (await retainMail(party, ["Synthetic active receipt"])).map(
-        (source) => source.id,
-      ),
-    );
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({ coordinatorStartedAt: new Date() })
-      .where(eq(runTable.id, active.id));
     await getDb(ctx.db).insert(account).values({
       id: crypto.randomUUID(),
       accountId: "synthetic-restart-mailbox",
@@ -265,6 +253,7 @@ describe("purchase import run admission", () => {
       vendorId: seller.id,
       ledgerPartyId: party.id,
     });
+    const settings = await readMailImportSettings(ctx.db);
     const request = await startControlledMailImport(ctx.db, ctx.actor, {
       mailboxId: "synthetic-restart-mailbox",
       vendorAccountId: vendorAccountShortcode.parse(scopedAccount.shortcode),
@@ -276,58 +265,17 @@ describe("purchase import run admission", () => {
     if (!control) throw new Error("Controlled import was not persisted");
     expect(control).toMatchObject({
       vendorId: seller.id,
-      vendorAccountId: scopedAccount.id,
+      vendorAccountId: null,
+      input: { controlled: { vendorAccountId: scopedAccount.id } },
     });
-    const wait = () =>
-      waitForActiveMailboxImports(ctx.db, {
-        mailboxId: "synthetic-restart-mailbox",
-        memberId: party.id,
-        controlRunId: control.id,
-      });
-    await expect(wait()).rejects.toThrow("active Mail import to finish");
-    await expect(
-      canDispatchRunCoordinator(ctx.db, {
-        runId: queued.id,
-        eventId: queued.dispatchEventId,
-      }),
-    ).rejects.toThrow("Automatic Mail import is paused");
-    expect(
-      await canDispatchRunCoordinator(ctx.db, {
-        runId: active.id,
-        eventId: active.dispatchEventId,
-      }),
-    ).toBe(false);
-    // Finishing active work does not dispose the queued Run or its source ownership.
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({ status: "completed" })
-      .where(eq(runTable.id, active.id));
-    await expect(wait()).resolves.toBeUndefined();
-    await getDb(ctx.db)
-      .update(runTable)
-      .set({ status: "completed" })
-      .where(eq(runTable.id, control.id));
-    await expect(
-      canDispatchRunCoordinator(ctx.db, {
-        runId: queued.id,
-        eventId: queued.dispatchEventId,
-      }),
-    ).rejects.toThrow("Automatic Mail import is paused");
-    await resumeControlledMailImport(ctx.db, "synthetic-restart-mailbox");
-    expect(await readMailImportSettings(ctx.db)).toEqual({
-      enabledMailboxes: [],
-      historyEnabledAt: null,
-      controlledPauses: [],
-      householdReceiptLookupConnections: [],
-    });
+    expect(await readMailImportSettings(ctx.db)).toEqual(settings);
     expect(
       await canDispatchRunCoordinator(ctx.db, {
         runId: queued.id,
         eventId: queued.dispatchEventId,
       }),
     ).toBe(true);
-    // A later ordinary switch-off only stops new admission; the completed
-    // control no longer creates an implicit permanent queued-work pause.
+    // Switching the mailbox off stops new admission, never queued work.
     await setMailImport(ctx.db, {
       mailboxId: "synthetic-restart-mailbox",
       enabled: false,
@@ -338,23 +286,6 @@ describe("purchase import run admission", () => {
         eventId: queued.dispatchEventId,
       }),
     ).toBe(true);
-    await setMailImport(ctx.db, {
-      mailboxId: "synthetic-restart-mailbox",
-      enabled: true,
-    });
-    await setMailImport(
-      ctx.db,
-      { mailboxId: "synthetic-restart-mailbox", enabled: false },
-      { kind: "controlled_pause" },
-    );
-    await setMailImport(ctx.db, {
-      mailboxId: "synthetic-restart-mailbox",
-      enabled: false,
-    });
-    await resumeControlledMailImport(ctx.db, "synthetic-restart-mailbox");
-    expect(
-      (await readMailImportSettings(ctx.db)).enabledMailboxes,
-    ).not.toContain("synthetic-restart-mailbox");
   });
 
   const startFileRun = async () => {

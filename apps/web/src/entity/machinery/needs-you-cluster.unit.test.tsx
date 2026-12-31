@@ -448,6 +448,51 @@ describe("ClusterRecords", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
+  it("never selects vendor_sender questions, requiring per-card confirmation", async () => {
+    const vendorSender: NeedsYouQuestionWire = {
+      id: makeId(99),
+      kind: "vendor_sender",
+      clusterKey: "vendor_sender",
+      clusterCount: 2,
+      prompt:
+        "Confirm from@notifications.synth-sport.example as a sender for Synthetic Sporting Goods?",
+      createdAt: NOW,
+      urgency: "missing_fact",
+      primaryRef: {
+        entity: "email",
+        id: makeCode("EML", 1),
+        label: "Your order #1001",
+      },
+      secondaryRef: {
+        entity: "vendor",
+        id: makeCode("VEN", 1),
+        label: "Synthetic Sporting Goods",
+      },
+      senderAddress: "from@notifications.synth-sport.example",
+      actions: [
+        {
+          id: "confirm_vendor_sender:v1",
+          kind: "confirm_vendor_sender",
+          label: "Confirm sender for Synthetic Sporting Goods",
+          standing: true,
+        },
+        {
+          id: "dismiss_vendor_sender:v1",
+          kind: "dismiss",
+          label: "Not this vendor",
+          standing: false,
+        },
+      ],
+    };
+    serve(() => [vendorSender]);
+    expect(
+      await screen.findByText(
+        "Confirm from@notifications.synth-sport.example as a sender for Synthetic Sporting Goods?",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("refuses to call decideCluster when questionIds is empty", () => {
     const writes: OperationWireValue[] = [];
     harness = createBrowserTestHarness();

@@ -14,7 +14,7 @@ import {
   AGENT_AUTHORIZATION_REQUIRED,
   AGENT_AUTHORIZATION_WAIT,
 } from "@cubby/schemas/import-run-agent";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -23,6 +23,7 @@ import {
   loadRunController,
   workflowRunControlledBy,
 } from "~/domains/run/server/repo/control-scope";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import { parkedMailDiscoveryPredicate } from "~/domains/run/server/repo/work-attention";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import { quietHoursEnd } from "~/lib/household-date";
@@ -32,6 +33,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { parseInput } from "~/server/errors/parse-input";
 import { jsonCursor } from "~/server/lib/json-cursor";
+import { isDirectMember } from "~/server/lib/member-actor";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 
 import { readCronGate } from "./read-cron-gate";
@@ -51,6 +53,9 @@ const ACTIVE_RUN_STATUSES = [
   runStatus.enum.paused_auth,
   runStatus.enum.paused_offline,
 ];
+const HOUSEHOLD_CONTROLLED_PURPOSES = runPurpose.options.filter(
+  (purpose) => runPurposePolicy(purpose).control === "household",
+);
 
 const md5 = (value: string) => createHash("md5").update(value).digest("hex");
 const stateRank = (state: Item["state"]) =>
@@ -66,6 +71,9 @@ type ActiveRunRow = {
   failureCode: string | null;
   waitingUntil: string | null;
   routine: boolean;
+  /** Narrow owner check so only the Run's member sees the OAuth authorization wait prompt. */
+  ownedByViewer: boolean;
+  /** Household-wide control check (ADR 0044) for direct members triggering Run now. */
   controlledByViewer: boolean;
 };
 
@@ -85,10 +93,7 @@ function runReason(
     case runStatus.enum.running:
       return "In progress";
     case runStatus.enum.paused_auth:
-      if (
-        row.failureCode === AGENT_AUTHORIZATION_REQUIRED &&
-        row.controlledByViewer
-      )
+      if (row.failureCode === AGENT_AUTHORIZATION_REQUIRED && row.ownedByViewer)
         return AGENT_AUTHORIZATION_WAIT;
       return "Waiting for sign-in to be renewed";
     case runStatus.enum.paused_offline:
@@ -115,6 +120,12 @@ function runItem(
   // A routine Run admitted before quiet hours yields until daylight; a member may promote it.
   const quietHold = !rateLimited && row.routine && quietHoursUntil !== null;
   const running = row.status === runStatus.enum.running;
+  const parsedPurpose = runPurpose.safeParse(row.purpose);
+  const canControl =
+    row.ownedByViewer ||
+    (row.controlledByViewer &&
+      parsedPurpose.success &&
+      runPurposePolicy(parsedPurpose.data).control === "household");
   return {
     id: md5(`run:${row.purpose}:${row.id}`),
     kind: "run",
@@ -129,7 +140,7 @@ function runItem(
     reason: runReason(row, quietHold, rateLimited, eligibleAt !== null),
     canRunNow:
       viewerCanRunNow &&
-      row.controlledByViewer &&
+      canControl &&
       running &&
       quietHold &&
       eligibleAt === null &&
@@ -276,12 +287,19 @@ export async function readBackgroundWork(
     q.execute<ActiveRunRow>(sql`
       SELECT r.id::text AS id, r.shortcode, r.status, r.purpose, r."failureCode",
         r.progress->>'waitingUntil' AS "waitingUntil", r.routine,
-        ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)} AS "controlledByViewer"
+        ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)} AS "ownedByViewer",
+        ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer)} AS "controlledByViewer"
       FROM "Run" r
       LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
       WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
         AND r.status = ANY(${textArrayParam(ACTIVE_RUN_STATUSES)})
-        AND ${workRunVisibleTo(sql`r`, viewer.userId)}
+        AND (
+          ${workRunVisibleTo(sql`r`, viewer.userId)}
+          OR (
+            ${isDirectMember(viewer) ? workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer) : sql`false`}
+            AND r.purpose = ANY(${textArrayParam(HOUSEHOLD_CONTROLLED_PURPOSES)})
+          )
+        )
         AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)
       ORDER BY r."createdAt", r.id
       LIMIT ${ACTIVE_RUN_LIMIT + 1}`),

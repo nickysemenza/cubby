@@ -10,6 +10,7 @@ import {
 import {
   EMAIL_RECLASSIFY_LIMIT,
   MAIL_HISTORY_FALLBACK_LIMIT,
+  hostedRunExecutionProgress,
   mailboxClassification,
   mailboxClassificationStage,
 } from "./mailbox-research.js";
@@ -162,7 +163,7 @@ export const rerunEmailPreviewOut = z
 export type RerunEmailPreviewOut = z.infer<typeof rerunEmailPreviewOut>;
 
 /** Exact publication receipts; an observation alone cannot establish an outcome. */
-export const mailReclassificationCheckpoint = z.strictObject({
+const mailReclassificationReceipts = z.strictObject({
   kind: z.literal("mail_reclassification"),
   version: z.literal(1),
   attempt: z.number().int().nonnegative().optional(),
@@ -170,6 +171,9 @@ export const mailReclassificationCheckpoint = z.strictObject({
   complete: z.boolean(),
   results: emailReclassifyResults,
 });
+/** The receipts as the Run stores them, beside its execution metadata. */
+export const mailReclassificationCheckpoint =
+  mailReclassificationReceipts.extend(hostedRunExecutionProgress.shape);
 export type MailReclassificationCheckpoint = z.infer<
   typeof mailReclassificationCheckpoint
 >;
@@ -177,7 +181,7 @@ export const mailReclassificationRead = z.strictObject({
   selectedEmails: z.array(
     z.strictObject({ id: emailShortcode.nullable(), checksum: z.string() }),
   ),
-  receipts: mailReclassificationCheckpoint.nullable(),
+  receipts: mailReclassificationReceipts.nullable(),
   /** Linked historical or changing-evidence recovery stays navigable after the original Run completes. */
   continuationRuns: z.array(runShortcode),
   /** Historical Run notes may have been truncated; they are not receipts. */

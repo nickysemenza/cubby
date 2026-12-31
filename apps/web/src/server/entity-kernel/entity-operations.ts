@@ -232,37 +232,6 @@ const mutationReadFields = (entity: EntityKernelEntity, fields: unknown) => {
   return requested;
 };
 
-/** The submitted fields a mutation echoes, narrowed to the response fields asked for. */
-const mutationOutput = async <E extends EntityKernelEntity>(
-  context: EntityKernelContext,
-  binding: Pick<
-    EntityKernelCoreBinding<E, EntityBindingSchemas>,
-    "entity" | "repository"
-  >,
-  result: {
-    entityId: EntityInternalId<E>;
-    output: { id: string };
-    savedColumns?: Readonly<Record<string, unknown>>;
-  },
-  submittedFields: readonly string[],
-  responseFields: readonly string[] | undefined,
-) => {
-  const receipt = await readMutationReceiptFields(
-    context.db,
-    binding.entity,
-    result.entityId,
-    submittedFields.filter(
-      (key) =>
-        key !== "id" && (!responseFields || responseFields.includes(key)),
-    ),
-    {
-      scaffold: binding.repository.scaffold,
-      saved: { id: result.output.id, columns: result.savedColumns },
-    },
-  );
-  return receipt.item;
-};
-
 type SavedFields = Readonly<Record<string, unknown>>;
 
 /** The stored values of submitted fields, in the representation a receipt echoes. */
@@ -427,9 +396,106 @@ const buildUpdateOperation =
     const authoredInput = repositoryRecordInput(binding.entity, validatedData);
     const repositoryData = parseSchema(updateSchema, authoredInput);
     const validatedRecord = record.safeParse(validatedData).data;
+    const repositoryPatch = record.safeParse(repositoryData).data;
     const hasCollectionPatches =
       validatedRecord !== undefined &&
       Object.values(validatedRecord).some((value) => isCollectionPatch(value));
+    const requestedFields = submittedFields.filter((key) => key !== "id");
+    // Single-record scalar column edits on entities with a declared `updatePolicy`
+    // share the audited `updateColumns` + `afterColumnUpdates` path used by bulk
+    // and batch updates, avoiding redundant pre-reads and full-record hydration.
+    if (
+      binding.repository.updatePolicy &&
+      !hasCollectionPatches &&
+      !context.productIngredientLinkOnly &&
+      validatedRecord !== undefined &&
+      !writesRecordEmoji(binding.entity, validatedRecord) &&
+      !galleryEditKeys.some((key) => submitted[key] !== undefined) &&
+      repositoryPatch !== undefined &&
+      Object.values(repositoryPatch).some((value) => value !== undefined) &&
+      requestedFields.every((key) => Object.hasOwn(repositoryPatch, key)) &&
+      planUpdateRoute({
+        entity: binding.entity,
+        patches: [repositoryPatch],
+        updatePolicy: binding.repository.updatePolicy,
+        updateMany: false,
+      }) === "columns"
+    ) {
+      const runColumnUpdate = async (
+        transactionDb: EntityKernelContext["db"],
+      ) => {
+        const writeContext = bindEntityKernelContext(context, transactionDb);
+        if (
+          !canUpdateColumns(
+            binding.entity,
+            repositoryPatch,
+            binding.repository.updatePolicy,
+          )
+        ) {
+          throw new Error(`${binding.entity} patch is not column-patchable`);
+        }
+        const { updatedIds, updatedShortcodes, changedFields, beforeById } =
+          await updateColumns(
+            writeContext,
+            binding.entity,
+            [idString],
+            repositoryPatch,
+          );
+        const entityId = updatedIds[0]!;
+        const shortcode = updatedShortcodes[0]!;
+        await binding.repository.afterColumnUpdates?.(writeContext, [
+          {
+            id: entityId,
+            patch: repositoryPatch,
+            changedFields: changedFields.get(entityId) ?? [],
+            before: beforeById.get(entityId),
+          },
+        ]);
+        const savedColumns = Object.fromEntries(
+          Object.entries(repositoryPatch).filter(
+            ([, value]) => value !== undefined,
+          ),
+        );
+        const afterReceipt = await readMutationReceiptFields(
+          writeContext.db,
+          binding.entity,
+          entityId,
+          requestedFields,
+          {
+            scaffold: binding.repository.scaffold,
+            saved: { id: shortcode, columns: savedColumns },
+          },
+        );
+        const output = responseFields
+          ? {
+              id: afterReceipt.item.id,
+              ...Object.fromEntries(
+                Object.entries(afterReceipt.item).filter(
+                  ([key]) => key !== "id" && responseFields.includes(key),
+                ),
+              ),
+            }
+          : afterReceipt.item;
+        return { output };
+      };
+      try {
+        const fastUpdated = alreadyGated
+          ? await runColumnUpdate(context.db)
+          : await withEntityWrite(context.db, binding.entity, runColumnUpdate);
+        const item = entityMutationItem.parse(fastUpdated.output);
+        return {
+          action: "update" as const,
+          entity: binding.entity,
+          item,
+          ...appliedMutation(binding.entity, submittedFields, [], undefined),
+        };
+      } catch (error) {
+        // Unique-constraint conflicts fall back to the domain writer so
+        // entity-specific conflict translation (e.g. PRODUCT_ALREADY_EXISTS)
+        // stays identical on error paths.
+        if (findPgError(error)?.code !== "23505") throw error;
+      }
+    }
     let preflightId: EntityInternalId<E> | null = null;
     let moneyScopes: readonly string[] | undefined;
     if (
@@ -454,8 +520,9 @@ const buildUpdateOperation =
       }
     }
     const canDeferBefore =
-      Boolean(binding.repository.returnsBeforeColumns) &&
-      canCarryReceiptFields(binding.entity, submittedFields);
+      requestedFields.length === 0 ||
+      (Boolean(binding.repository.returnsBeforeColumns) &&
+        canCarryReceiptFields(binding.entity, submittedFields));
     const updated = await withGalleryUploads(
       context,
       binding.entity,
@@ -801,7 +868,7 @@ const buildEntityOperations = <
         )
       )
         throw new Error(`${binding.entity} patch is not column-patchable`);
-      const { updatedIds, updatedShortcodes, changedFields } =
+      const { updatedIds, updatedShortcodes, changedFields, beforeById } =
         await updateColumns(
           context,
           binding.entity,
@@ -810,7 +877,12 @@ const buildEntityOperations = <
         );
       if (binding.repository.afterColumnUpdates)
         for (const id of updatedIds)
-          edits.push({ id, patch, changedFields: changedFields.get(id) ?? [] });
+          edits.push({
+            id,
+            patch,
+            changedFields: changedFields.get(id) ?? [],
+            before: beforeById.get(id),
+          });
       const written = new Map(
         updatedShortcodes.map((shortcode, index) => [
           canonicalCode(shortcode),
@@ -946,26 +1018,41 @@ const buildEntityOperations = <
               result.entityId,
               validatedData,
             );
+            const requestedFields = submittedFields.filter(
+              (key) => key !== "id",
+            );
+            const afterReceipt = await readMutationReceiptFields(
+              writeContext.db,
+              binding.entity,
+              result.entityId,
+              requestedFields,
+              {
+                scaffold: binding.repository.scaffold,
+                saved: {
+                  id: result.output.id,
+                  columns: result.savedColumns,
+                },
+              },
+            );
+            const output = responseFields
+              ? {
+                  id: afterReceipt.item.id,
+                  ...Object.fromEntries(
+                    Object.entries(afterReceipt.item).filter(
+                      ([key]) => key !== "id" && responseFields.includes(key),
+                    ),
+                  ),
+                }
+              : afterReceipt.item;
             return {
               ...result,
               unapplied: unappliedFields(
                 binding.entity,
                 submitted,
                 null,
-                await savedFields(
-                  writeContext,
-                  binding,
-                  result.entityId,
-                  submittedFields,
-                ),
+                afterReceipt.item,
               ),
-              output: await mutationOutput(
-                writeContext,
-                binding,
-                result,
-                submittedFields,
-                responseFields,
-              ),
+              output,
             };
           }),
       );

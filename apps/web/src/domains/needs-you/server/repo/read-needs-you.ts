@@ -143,6 +143,43 @@ function toWireQuestion(
     return parsed.success ? parsed.data : null;
   }
 
+  if (row.kind === "vendor_sender") {
+    const secondaryRef =
+      row.secondaryEntity && row.secondaryShortcode
+        ? parseEntityRef(row.secondaryEntity, row.secondaryShortcode)
+        : null;
+    const senderAddress =
+      typeof row.metadata?.senderAddress === "string" &&
+      row.metadata.senderAddress.length > 0
+        ? row.metadata.senderAddress
+        : null;
+    if (!secondaryRef || !senderAddress) return null;
+    const vendorName =
+      typeof row.metadata?.vendorName === "string" &&
+      row.metadata.vendorName.length > 0
+        ? row.metadata.vendorName
+        : null;
+    const emailSubject =
+      typeof row.metadata?.emailSubject === "string" &&
+      row.metadata.emailSubject.length > 0
+        ? row.metadata.emailSubject
+        : null;
+    const parsed = needsYouQuestionWireSchema.safeParse({
+      ...base,
+      kind: "vendor_sender",
+      primaryRef: {
+        ...base.primaryRef,
+        ...(emailSubject ? { label: emailSubject } : {}),
+      },
+      secondaryRef: {
+        ...secondaryRef,
+        ...(vendorName ? { label: vendorName } : {}),
+      },
+      senderAddress,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+
   const parsed = needsYouQuestionWireSchema.safeParse({
     ...base,
     kind: row.kind,

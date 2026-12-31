@@ -75,18 +75,18 @@ describe("search source selection", () => {
     const readLexical = async () => {
       const result = await unwrapDb(ctx.db).execute<{
         normalizedText: string;
-        searchVector: string;
+        nameTags: string | null;
         sourceHash: string;
         embeddingTextHash: string | null;
-      }>(sql`SELECT "normalizedText", "searchVector"::text, "sourceHash", "embeddingTextHash"
+      }>(sql`SELECT "normalizedText", "nameTags"::text, "sourceHash", "embeddingTextHash"
         FROM "SearchDocument" WHERE "entityKind" = ${entitySchema.enum.product} AND "entityId" = ${item.entityId}`);
       return result.rows[0];
     };
     const expected = await readLexical();
     expect(expected?.normalizedText).toBe("synthetic search repair");
-    expect(expected?.searchVector).toContain("synthetic");
+    expect(expected?.nameTags).toContain("zproductzsynthetic");
     await unwrapDb(ctx.db).execute(sql`UPDATE "SearchDocument"
-      SET "normalizedText" = ${"stale"}, "searchVector" = ''::tsvector
+      SET "normalizedText" = ${"stale"}, "nameTags" = ''::tsvector
       WHERE "entityKind" = ${entitySchema.enum.product} AND "entityId" = ${item.entityId}`);
     expect((await refresh()).status).toBe("upserted");
     expect(await readLexical()).toEqual(expected);

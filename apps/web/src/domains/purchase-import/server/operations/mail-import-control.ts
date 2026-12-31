@@ -1,4 +1,3 @@
-import { buildActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type LedgerPartyShortcode,
@@ -26,7 +25,6 @@ import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail
 import {
   readMailImportSettings,
   receiptLookupConnections,
-  resumeControlledMailImport,
   setHistoricalMailImport,
   setHouseholdReceiptLookup,
   setMailImport,
@@ -106,28 +104,15 @@ async function resolveMailboxTargetMember(
 
 export async function changeMailImport(
   context: AuthenticatedRequestContext,
-  change:
-    | ({ kind: "switch" } & SetMailImportInput)
-    | ({ kind: "resume" } & Pick<SetMailImportInput, "mailboxId" | "member">),
+  change: SetMailImportInput,
 ): Promise<MailImportStatus> {
-  const targetMember =
-    change.kind === "resume"
-      ? (
-          await resolveMailboxTargetMember(
-            context,
-            change.mailboxId,
-            change.member,
-          )
-        ).party.shortcode
-      : change.member;
-  const { mailboxes } = await mailImportStatusFor(context, targetMember);
+  const { mailboxes } = await mailImportStatusFor(context, change.member);
   if (!mailboxes.some((mailbox) => mailbox.mailboxId === change.mailboxId))
     throw new Error(
       `Mailbox ${change.mailboxId} is not connected to this member.`,
     );
   await withTransactionDatabase(context.db, async (tx) => {
-    if (change.kind === "switch") await setMailImport(tx, change);
-    else await resumeControlledMailImport(tx, change.mailboxId);
+    await setMailImport(tx, change);
     await publishBackgroundTasks(tx, [
       {
         kind: "maintenance.purchase-discovery",
@@ -141,7 +126,7 @@ export async function changeMailImport(
       },
     ]);
   });
-  return mailImportStatusFor(context, targetMember);
+  return mailImportStatusFor(context, change.member);
 }
 
 /** Preview matching Gmail messages for a Vendor/VendorAccount under the Settings member rule. */
@@ -150,11 +135,11 @@ export async function previewMemberControlledMailMatches(
   input: ControlledMailImportInput,
 ) {
   const target = await resolveMailboxTargetMember(context, input.mailboxId);
-  const targetActor =
-    target.userId !== context.actorContext.userId
-      ? buildActorContext(target.userId, context.actorContext.channel)
-      : context.actorContext;
-  return previewControlledMailMatches(context.db, targetActor, input);
+  return previewControlledMailMatches(
+    context.db,
+    { ...context.actorContext, userId: target.userId },
+    input,
+  );
 }
 
 /** Start a Vendor-scoped controlled mail import; Run and actor belong to the mailbox owner. */
@@ -164,11 +149,12 @@ export async function startMemberControlledMailImport(
 ) {
   requireMemberControl(context.actorContext);
   const target = await resolveMailboxTargetMember(context, input.mailboxId);
-  const runActor =
-    target.userId !== context.actorContext.userId
-      ? buildActorContext(target.userId, context.actorContext.channel)
-      : { ...context.actorContext, runId: null };
-  return startControlledMailImport(context.db, runActor, input);
+  // The owner's Run keeps the agent, client and device that asked for it.
+  return startControlledMailImport(
+    context.db,
+    { ...context.actorContext, userId: target.userId, runId: null },
+    input,
+  );
 }
 
 export async function changeHouseholdReceiptLookup(
@@ -240,11 +226,11 @@ export async function promoteMemberMailDiscovery(
   context: AuthenticatedRequestContext,
   runId: z.infer<typeof runShortcode>,
 ) {
-  const party = await memberParty(context);
+  await memberParty(context);
   const promoted = await promoteMailDiscovery(
     context.db,
     context.actorContext,
-    { runPublicId: runId, ledgerPartyId: party.id },
+    { runPublicId: runId },
   );
   return {
     runId,

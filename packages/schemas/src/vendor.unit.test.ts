@@ -3,6 +3,7 @@ import {
   isSyntheticOrderId,
   purchaseOrderUrl,
   setVendorSenderInput,
+  undoVendorSenderInput,
   vendorFiltersSchema,
 } from "./vendor";
 import { vendorEmailSenderList } from "./vendor-import-fields";
@@ -138,5 +139,61 @@ describe("purchaseOrderUrl", () => {
         purchaseOrderUrl({ orderUrlTemplate: template, orderId: "AB12" }),
       ).toBeNull();
     }
+  });
+});
+
+describe("undoVendorSenderInput", () => {
+  const questionId = "00000000-0000-4000-8000-000000000001";
+  const operationId = "00000000-0000-4000-8000-000000000002";
+  const sender = "orders@synth-undo.example";
+  const auditEntryKeys = ["v1.synthetic-entry-1"];
+
+  it("accepts each valid mutually exclusive undo receipt shape", () => {
+    expect(undoVendorSenderInput.safeParse({ questionId }).success).toBe(true);
+    expect(undoVendorSenderInput.safeParse({ operationId }).success).toBe(true);
+    expect(
+      undoVendorSenderInput.safeParse({ operationId, sender }).success,
+    ).toBe(true);
+    expect(
+      undoVendorSenderInput.safeParse({ operationId, auditEntryKeys }).success,
+    ).toBe(true);
+    expect(
+      undoVendorSenderInput.safeParse({
+        operationId,
+        sender,
+        auditEntryKeys,
+      }).success,
+    ).toBe(true);
+    expect(
+      undoVendorSenderInput.safeParse({ sender, auditEntryKeys }).success,
+    ).toBe(true);
+  });
+
+  it("rejects mixing questionId with operationId, sender, or auditEntryKeys", () => {
+    expect(
+      undoVendorSenderInput.safeParse({ questionId, operationId }).success,
+    ).toBe(false);
+    expect(
+      undoVendorSenderInput.safeParse({ questionId, sender }).success,
+    ).toBe(false);
+    expect(
+      undoVendorSenderInput.safeParse({ questionId, auditEntryKeys }).success,
+    ).toBe(false);
+    expect(
+      undoVendorSenderInput.safeParse({
+        questionId,
+        operationId,
+        sender,
+        auditEntryKeys,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects incomplete or empty undo receipts", () => {
+    expect(undoVendorSenderInput.safeParse({}).success).toBe(false);
+    expect(undoVendorSenderInput.safeParse({ sender }).success).toBe(false);
+    expect(undoVendorSenderInput.safeParse({ auditEntryKeys }).success).toBe(
+      false,
+    );
   });
 });

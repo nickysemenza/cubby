@@ -7,7 +7,6 @@ import { mailResearchRunInput, runCause } from "@cubby/schemas/run-fields";
 import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { eq, inArray } from "drizzle-orm";
 
-import { waitForMailImportPermission } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import { reconcileReleasedMail } from "~/domains/purchase-import/server/repo/mail-run-kernel";
 import {
   holdCancelledMailRunSources,
@@ -323,6 +322,5 @@ export const mailRunLifecycle: RunPurposeLifecycle = {
   },
   beforeCoordinatorAdmission: async (db, runId, eventId) => {
     await finishEmptyMailRun(db, runId, eventId);
-    await waitForMailImportPermission(db, runId);
   },
 };

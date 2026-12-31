@@ -302,7 +302,6 @@ const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
     ],
     Decision: "*",
     PhotoInventoryEvidence: "*",
-    ImageEvidence: "*",
     SourceTransactionRecord: [
       "factFingerprint",
       "batchId",

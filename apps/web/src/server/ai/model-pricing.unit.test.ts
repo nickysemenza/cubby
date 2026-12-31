@@ -3,6 +3,8 @@ import {
   AI_MODELS,
   CHAT_CLASSIFIER_MODEL,
   CHAT_PROVIDERS,
+  DEFAULT_EMBEDDING_MODEL,
+  DEFAULT_RERANKER_MODEL,
   FAST_MODEL,
   INCLUDED_DECISION_MODEL,
   QUALITY_MODEL,
@@ -86,6 +88,22 @@ describe("ai.modelPricing", () => {
       inputPerMillion: 0.1,
       outputPerMillion: 0,
       pricingSource: "provider_list",
+    });
+    expect(byModel.get(DEFAULT_EMBEDDING_MODEL)).toMatchObject({
+      provider: "cloudflare",
+      role: "embedding",
+      inputPerMillion: 0.001694,
+      outputPerMillion: 0,
+      pricingSource: "provider_list",
+      neuronsPerMillionInputTokens: 154,
+    });
+    expect(byModel.get(DEFAULT_RERANKER_MODEL)).toMatchObject({
+      provider: "cloudflare",
+      role: "reranker",
+      inputPerMillion: 0.003113,
+      outputPerMillion: 0,
+      pricingSource: "provider_list",
+      neuronsPerMillionInputTokens: 283,
     });
   });
 

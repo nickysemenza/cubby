@@ -24,6 +24,8 @@ import {
   ledgerPartyShortcode,
   runShortcode,
   sha256HexSchema,
+  vendorAccountId,
+  vendorId,
 } from "./identifier-fields";
 import {
   importSourceIdentity,
@@ -276,8 +278,17 @@ export const mailboxDiscoveryInput = z.object({
     .default("classification_only"),
   mailboxId: z.string().min(1),
   scopedQueries: z.array(mailboxScopedQuery),
-  /** A member-selected Vendor uses only its searches and never the history lane. */
-  controlled: controlledMailDateRange.optional(),
+  /** Member-selected Vendors use only their searches and never the history lane. */
+  controlled: controlledMailDateRange
+    .extend({
+      /** Absent on older requests, whose Run names their one Vendor. */
+      vendorIds: z.array(vendorId).min(1).optional(),
+      /** Every selected Vendor each search key serves. */
+      queryVendors: z.record(z.string(), z.array(vendorId).min(1)).optional(),
+      /** The selection only. The Run holds no account slot, so requests can queue. */
+      vendorAccountId: vendorAccountId.optional(),
+    })
+    .optional(),
   /** A bounded member-triggered backfill step runs even when continuous history crawl is off. */
   backfillStep: z.literal(true).optional(),
 });
@@ -298,8 +309,40 @@ const mailboxDiscoveryScope = z.discriminatedUnion("kind", [
   }),
 ]);
 export type MailboxDiscoveryScope = z.infer<typeof mailboxDiscoveryScope>;
+/**
+ * Execution metadata any hosted Run may carry beside its own checkpoint. The
+ * step executor, orphan recovery and member promotion own these keys, so every
+ * checkpoint schema admits them and every checkpoint write keeps them.
+ */
+export const hostedRunExecutionProgress = z.object({
+  /** When a member promoted this Run past quiet hours. */
+  memberRequestedAt: z.string().nullish(),
+  /** When the delayed continuation already queued for this Run runs. */
+  deferredUntil: z.iso.datetime().optional(),
+  orphanRecoveryAttemptedAt: z.iso.datetime().optional(),
+  /** The stale `updatedAt` the last orphan recovery was sent for. */
+  orphanRecoveryForUpdatedAt: z.string().optional(),
+  orphanRecoveryGraceUntil: z.iso.datetime().optional(),
+});
+const hostedRunExecutionKeys = {
+  memberRequestedAt: true,
+  deferredUntil: true,
+  orphanRecoveryAttemptedAt: true,
+  orphanRecoveryForUpdatedAt: true,
+  orphanRecoveryGraceUntil: true,
+} as const satisfies Record<
+  keyof typeof hostedRunExecutionProgress.shape,
+  true
+>;
+
 export const mailboxDiscoveryProgress = z.object({
+  ...hostedRunExecutionProgress.shape,
   attempt: z.number().int().nonnegative(),
+  /** The next page's position, saved in step order by `discoveryStepSeq`. */
+  discoveryStepCursor: z.json().nullable().optional(),
+  discoveryStepSeq: z.number().int().nonnegative().optional(),
+  /** The attempt whose completed handoff and cleanup finished. */
+  hostedDiscoveryFinalizedAttempt: z.number().int().positive().optional(),
   /** Stable across page removal; the frozen query roster remains in Run input. */
   discoveryScope: mailboxDiscoveryScope.optional(),
   admissionClass: z.enum(["automatic", "recovery"]).optional(),
@@ -1113,6 +1156,10 @@ export const mailboxCoverageSummary = mailboxCoverage
   });
 export const mailboxDiscoveryProgressSummary = mailboxDiscoveryProgress
   .omit({
+    ...hostedRunExecutionKeys,
+    discoveryStepCursor: true,
+    discoveryStepSeq: true,
+    hostedDiscoveryFinalizedAttempt: true,
     page: true,
     fundingReleasedAt: true,
     discoveryScope: true,

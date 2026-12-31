@@ -16,7 +16,7 @@ import {
 import type { RelationshipProvenance } from "@cubby/schemas/entity-integrity";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
@@ -33,6 +33,7 @@ import {
 } from "~/server/generic/relatedness/repo/traversal";
 
 const rowSchema = z.object({
+  rootEntity: z.string(),
   rootId: z.string(),
   rootShortcode: z.string(),
   rootLabel: z.string(),
@@ -163,11 +164,11 @@ export async function readEntityGraph(
   const edges = new Map<string, EntityGraphEdge>();
   const branches: EntityGraphOutput["branches"] = [];
   const rootsByEntity = groupBy(input.roots, (root) => root.entityKind);
-  for (const rootEntity of allEntities) {
+  const activeEntities = allEntities.flatMap((rootEntity) => {
     const requestedRoots = rootsByEntity[rootEntity];
-    if (!requestedRoots) continue;
+    if (!requestedRoots) return [];
     const rootTable = entityManifest[rootEntity].dbTable;
-    if (!rootTable) continue;
+    if (!rootTable) return [];
     const relationships = connectionCatalog
       .relationships(rootEntity)
       .filter(
@@ -192,130 +193,161 @@ export async function readEntityGraph(
           : [],
       ),
     );
-    const requestedCodes = requestedRoots.map((root) => root.entityId);
-    if (relationSources.length === 0) {
-      if (countOnly) continue;
-      await options.beforeQuery?.();
-      // Append-only roots have no deletedAt column; liveness belongs to the manifest.
-      const rootRows = await unwrapDb(db).execute(
-        sql`
-        SELECT "id" AS "dbId", "shortcode" AS "id", ${await labelSql(rootEntity, "")} AS "label",
-          ${await metadataFor(rootEntity, "")} AS "metadata"
-        FROM ${sql.raw(`"${rootTable}"`)}
-        WHERE "shortcode" = ANY(${textArrayParam(requestedCodes)})
-          ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted(rootTable)}` : sql``}
-      `,
-        "objects",
-      );
-      const liveRoots = z
-        .object({
-          id: z.string(),
-          dbId: z.string(),
-          label: z.string(),
-          metadata: z.record(z.string(), z.string()),
-        })
-        .array()
-        .parse(rootRows);
-      for (const root of liveRoots) {
-        imageRefs.set(entityRefKey(rootEntity, root.id), {
-          entityKind: rootEntity,
-          entityId: root.dbId,
-        });
-        nodes.set(entityRefKey(rootEntity, root.id), {
-          entityKind: rootEntity,
-          entityId: root.id,
-          label: root.label,
-          metadata: root.metadata,
-        });
-      }
-      continue;
-    }
-
-    const scope = createTraversalScope("graph_source");
-    const compiled = relationSources.map(({ relationship, source }) => ({
-      relationship,
-      source,
-      traversal: compileTraversal(
+    if (relationSources.length === 0 && countOnly) return [];
+    return [
+      {
         rootEntity,
-        source.provenance.steps,
-        `graph_${source.key.replaceAll(/[^a-zA-Z0-9]/g, "_")}`,
-        { root: "s", leaf: "t", to: relationship.target, scopedRoots: true },
-      ),
-    }));
-    const needsAllRootColumns = compiled.some(
-      ({ traversal }) => traversal.rootColumns === "all",
-    );
-    const rootSelectColumns = needsAllRootColumns
-      ? sql`s.*`
-      : sql.join(
-          [
-            ...new Set([
-              "id",
-              "shortcode",
-              ...compiled.flatMap(({ traversal }) =>
-                traversal.rootColumns === "all" ? [] : traversal.rootColumns,
-              ),
-            ]),
-          ].map((col) => sql`s.${sql.identifier(col)}`),
-          sql`, `,
-        );
-    const graphSource = sql`graph_source AS MATERIALIZED (
-      SELECT ${rootSelectColumns},
-        ${countOnly ? sql`''` : await labelSql(rootEntity, "s")} AS "_rootLabel",
-        ${countOnly ? sql`'{}'::jsonb` : await metadataFor(rootEntity, "s")} AS "_rootMetadata"
-      FROM ${sql.identifier(rootTable)} s
-      WHERE s."shortcode" = ANY(${textArrayParam(requestedCodes)})
-        ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}
-    )`;
-    const sourceRows = await Promise.all(
-      compiled.map(
-        async ({ relationship, source, traversal }) => sql`
-            SELECT s."shortcode" AS "rootShortcode", ${relationship.key}::text AS "relationshipKey", ${relationship.target}::text AS "targetEntity",
-              t."id"::text AS "targetId", t."shortcode" AS "targetShortcode",
-              ${countOnly ? sql`''` : await labelSql(relationship.target, "t")} AS "label",
-              ${countOnly ? sql`'{}'::jsonb` : await metadataFor(relationship.target, "t")} AS "metadata", ${source.key}::text AS "sourceKey"
+        rootTable,
+        requestedCodes: requestedRoots.map((root) => root.entityId),
+        relationships,
+        relationSources,
+      },
+    ];
+  });
+
+  // Compile every requested root entity's SQL branch in parallel and execute
+  // them as a single UNION ALL query so multi-kind frontiers and explore
+  // connection-count passes pay 1 SQL round trip instead of 1 per entity kind.
+  const compiledBranches: Array<{
+    plan: (typeof activeEntities)[number];
+    query: SQL;
+  }> = await Promise.all(
+    activeEntities.map(async (plan, entityOrder) => {
+      const {
+        rootEntity,
+        rootTable,
+        requestedCodes,
+        relationships,
+        relationSources,
+      } = plan;
+      if (relationSources.length === 0) {
+        const [rootLabelSql, rootMetadataSql] = await Promise.all([
+          labelSql(rootEntity, ""),
+          metadataFor(rootEntity, ""),
+        ]);
+        // Append-only roots have no deletedAt column; liveness belongs to the manifest.
+        return {
+          plan,
+          query: sql`
+            SELECT ${entityOrder}::int AS "_entityOrder",
+              ${rootEntity}::text AS "rootEntity",
+              "id"::text AS "rootId",
+              "shortcode" AS "rootShortcode",
+              ${rootLabelSql} AS "rootLabel",
+              ${rootMetadataSql} AS "rootMetadata",
+              ''::text AS "relationshipKey",
+              NULL::text AS "targetEntity",
+              NULL::text AS "targetId",
+              NULL::text AS "targetShortcode",
+              NULL::text AS "label",
+              NULL::jsonb AS "metadata",
+              NULL::text[] AS "sourceKeys",
+              0::int AS "totalCount"
+            FROM ${sql.raw(`"${rootTable}"`)}
+            WHERE "shortcode" = ANY(${textArrayParam(requestedCodes)})
+              ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted(rootTable)}` : sql``}
+          `,
+        };
+      }
+
+      const scope = createTraversalScope("graph_source");
+      const compiled = relationSources.map(({ relationship, source }) => ({
+        relationship,
+        source,
+        traversal: compileTraversal(
+          rootEntity,
+          source.provenance.steps,
+          `graph_${source.key.replaceAll(/[^a-zA-Z0-9]/g, "_")}`,
+          { root: "s", leaf: "t", to: relationship.target, scopedRoots: true },
+        ),
+      }));
+      const needsAllRootColumns = compiled.some(
+        ({ traversal }) => traversal.rootColumns === "all",
+      );
+      const rootSelectColumns = needsAllRootColumns
+        ? sql`s.*`
+        : sql.join(
+            [
+              ...new Set([
+                "id",
+                "shortcode",
+                ...compiled.flatMap(({ traversal }) =>
+                  traversal.rootColumns === "all" ? [] : traversal.rootColumns,
+                ),
+              ]),
+            ].map((col) => sql`s.${sql.identifier(col)}`),
+            sql`, `,
+          );
+      const [rootLabelSql, rootMetadataSql, sourceRows] = await Promise.all([
+        countOnly ? Promise.resolve(sql`''`) : labelSql(rootEntity, "s"),
+        countOnly
+          ? Promise.resolve(sql`'{}'::jsonb`)
+          : metadataFor(rootEntity, "s"),
+        Promise.all(
+          compiled.map(async ({ relationship, source, traversal }) => {
+            const [targetLabelSql, targetMetadataSql] = countOnly
+              ? [sql`''`, sql`'{}'::jsonb`]
+              : await Promise.all([
+                  labelSql(relationship.target, "t"),
+                  metadataFor(relationship.target, "t"),
+                ]);
+            return sql`
+              SELECT s."shortcode" AS "rootShortcode", ${relationship.key}::text AS "relationshipKey", ${relationship.target}::text AS "targetEntity",
+                t."id"::text AS "targetId", t."shortcode" AS "targetShortcode",
+                ${targetLabelSql} AS "label",
+                ${targetMetadataSql} AS "metadata", ${source.key}::text AS "sourceKey"
+              FROM graph_source s
+              ${scope.joins(traversal)}
+            `;
+          }),
+        ),
+      ]);
+      const graphSource = sql`graph_source AS MATERIALIZED (
+        SELECT ${rootSelectColumns},
+          ${rootLabelSql} AS "_rootLabel",
+          ${rootMetadataSql} AS "_rootMetadata"
+        FROM ${sql.identifier(rootTable)} s
+        WHERE s."shortcode" = ANY(${textArrayParam(requestedCodes)})
+          ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}
+      )`;
+      const relKeys = sql.join(
+        relationships.map((relationship) => sql`(${relationship.key}::text)`),
+        sql`, `,
+      );
+      const relatedCtes = sql.join(
+        [
+          graphSource,
+          ...scope.ctes(),
+          sql`raw_related AS (${sql.join(sourceRows, sql` UNION ALL `)})`,
+          sql`branches AS (
+            SELECT s."id"::text AS "rootId", s."shortcode" AS "rootShortcode",
+              s."_rootLabel" AS "rootLabel", s."_rootMetadata" AS "rootMetadata",
+              rel."relationshipKey"
             FROM graph_source s
-            ${scope.joins(traversal)}
-        `,
-      ),
-    );
-    const relKeys = sql.join(
-      relationships.map((relationship) => sql`(${relationship.key}::text)`),
-      sql`, `,
-    );
-    const relatedCtes = sql.join(
-      [
-        graphSource,
-        ...scope.ctes(),
-        sql`raw_related AS (${sql.join(sourceRows, sql` UNION ALL `)})`,
-        sql`branches AS (
-          SELECT s."id"::text AS "rootId", s."shortcode" AS "rootShortcode",
-            s."_rootLabel" AS "rootLabel", s."_rootMetadata" AS "rootMetadata",
-            rel."relationshipKey"
-          FROM graph_source s
-          CROSS JOIN (VALUES ${relKeys}) AS rel("relationshipKey")
-        )`,
-      ],
-      sql`, `,
-    );
-    await options.beforeQuery?.();
-    const result = await unwrapDb(db).execute(
-      countOnly
-        ? sql`
-        WITH ${relatedCtes}, totals AS (
-          SELECT "rootShortcode", "relationshipKey",
-            count(DISTINCT ("targetEntity", "targetId"))::int AS "totalCount"
-          FROM raw_related GROUP BY "rootShortcode", "relationshipKey"
-        )
-        SELECT branches."rootId", branches."rootShortcode", branches."rootLabel", branches."rootMetadata",
-          branches."relationshipKey",
-          NULL::text AS "targetEntity", NULL::text AS "targetId", NULL::text AS "targetShortcode",
-          NULL::text AS "label", NULL::jsonb AS "metadata", NULL::text[] AS "sourceKeys",
-          COALESCE(totals."totalCount", 0)::int AS "totalCount"
-        FROM branches LEFT JOIN totals USING ("rootShortcode", "relationshipKey")
-        ORDER BY branches."rootShortcode", branches."relationshipKey"
-      `
-        : sql`
+            CROSS JOIN (VALUES ${relKeys}) AS rel("relationshipKey")
+          )`,
+        ],
+        sql`, `,
+      );
+      return {
+        plan,
+        query: countOnly
+          ? sql`
+          WITH ${relatedCtes}, totals AS (
+            SELECT "rootShortcode", "relationshipKey",
+              count(DISTINCT ("targetEntity", "targetId"))::int AS "totalCount"
+            FROM raw_related GROUP BY "rootShortcode", "relationshipKey"
+          )
+          SELECT ${entityOrder}::int AS "_entityOrder",
+            ${rootEntity}::text AS "rootEntity",
+            branches."rootId", branches."rootShortcode", branches."rootLabel", branches."rootMetadata",
+            branches."relationshipKey",
+            NULL::text AS "targetEntity", NULL::text AS "targetId", NULL::text AS "targetShortcode",
+            NULL::text AS "label", NULL::jsonb AS "metadata", NULL::text[] AS "sourceKeys",
+            COALESCE(totals."totalCount", 0)::int AS "totalCount"
+          FROM branches LEFT JOIN totals USING ("rootShortcode", "relationshipKey")
+        `
+          : sql`
           WITH ${relatedCtes}, related AS (
             SELECT "rootShortcode", "relationshipKey", "targetEntity", "targetId", "targetShortcode", "label", "metadata",
               array_agg(DISTINCT "sourceKey") AS "sourceKeys"
@@ -329,17 +361,61 @@ export async function readEntityGraph(
             SELECT "rootShortcode", "relationshipKey", max("totalCount")::int AS "totalCount"
             FROM ranked GROUP BY "rootShortcode", "relationshipKey"
           )
-          SELECT branches."rootId", branches."rootShortcode", branches."rootLabel", branches."rootMetadata",
+          SELECT ${entityOrder}::int AS "_entityOrder",
+            ${rootEntity}::text AS "rootEntity",
+            branches."rootId", branches."rootShortcode", branches."rootLabel", branches."rootMetadata",
             branches."relationshipKey", ranked."targetEntity", ranked."targetId", ranked."targetShortcode", ranked."label", ranked."metadata", ranked."sourceKeys",
             COALESCE(totals."totalCount", 0)::int AS "totalCount"
           FROM branches LEFT JOIN totals USING ("rootShortcode", "relationshipKey")
           LEFT JOIN ranked ON ranked."rootShortcode" = branches."rootShortcode" AND ranked."relationshipKey" = branches."relationshipKey"
             AND ranked."rowNumber" > ${offset} AND ranked."rowNumber" <= ${offset + limit}
-          ORDER BY branches."rootShortcode", branches."relationshipKey", ranked."label", ranked."targetShortcode"
-      `,
-      "objects",
-    );
-    const rows = rowSchema.array().parse(result);
+        `,
+      };
+    }),
+  );
+
+  const allRows =
+    compiledBranches.length === 0
+      ? []
+      : await (async () => {
+          await options.beforeQuery?.();
+          const combinedSql =
+            compiledBranches.length === 1
+              ? sql`${compiledBranches[0]!.query}
+                  ORDER BY "rootShortcode", "relationshipKey", "label" NULLS LAST, "targetShortcode" NULLS LAST`
+              : sql`
+                  SELECT * FROM (
+                    ${sql.join(
+                      compiledBranches.map(({ query }) => sql`(${query})`),
+                      sql` UNION ALL `,
+                    )}
+                  ) graph_union
+                  ORDER BY "_entityOrder", "rootShortcode", "relationshipKey", "label" NULLS LAST, "targetShortcode" NULLS LAST
+                `;
+          return rowSchema
+            .array()
+            .parse(await unwrapDb(db).execute(combinedSql, "objects"));
+        })();
+
+  const rowsByRootEntity = groupBy(allRows, (row) => row.rootEntity);
+  for (const { plan } of compiledBranches) {
+    const { rootEntity, relationships, relationSources } = plan;
+    const rows = rowsByRootEntity[rootEntity] ?? [];
+    if (relationSources.length === 0) {
+      for (const row of rows) {
+        imageRefs.set(entityRefKey(rootEntity, row.rootShortcode), {
+          entityKind: rootEntity,
+          entityId: row.rootId,
+        });
+        nodes.set(entityRefKey(rootEntity, row.rootShortcode), {
+          entityKind: rootEntity,
+          entityId: row.rootShortcode,
+          label: row.rootLabel,
+          metadata: row.rootMetadata,
+        });
+      }
+      continue;
+    }
     const liveRootsMap = new Map<
       string,
       {

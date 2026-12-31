@@ -784,4 +784,106 @@ describe("createCubbyGatewayFetch", () => {
       });
     },
   );
+
+  it("forwards modelTurn's AbortSignal into routedFetch so a pre-header abort cancels the underlying fetch immediately", async () => {
+    const started = Promise.withResolvers<void>();
+    let observedSignal: AbortSignal | undefined;
+    let sendError: unknown;
+    const turnAbort = new AbortController();
+    const models = createModels();
+    for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
+      gateway: () =>
+        gateway(async (_provider, request) => {
+          observedSignal = request.signal;
+          started.resolve();
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal?.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  request.signal?.reason instanceof Error
+                    ? request.signal.reason
+                    : new Error("aborted"),
+                ),
+              { once: true },
+            );
+          });
+        }),
+      recorder: createContextRecorder(),
+      modelTurn: async (_request, send, callerSignal) => {
+        expect(callerSignal.aborted).toBe(false);
+        try {
+          return await send(turnAbort.signal);
+        } catch (error) {
+          sendError = error;
+          throw error;
+        }
+      },
+    }))
+      models.setProvider(provider);
+    const model = models.getModel("openai", QUALITY_MODEL);
+    if (!model) throw new Error("Missing test model");
+
+    const pending = models.complete(model, { messages: [] }, { maxRetries: 0 });
+    await started.promise;
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal?.aborted).toBe(false);
+
+    const timeoutReason = new Error("first-byte timeout before headers");
+    turnAbort.abort(timeoutReason);
+
+    const result = await pending;
+    expect(observedSignal?.aborted).toBe(true);
+    expect(observedSignal?.reason).toBe(timeoutReason);
+    expect(sendError).toBe(timeoutReason);
+    expect(result.stopReason).toBe("error");
+  });
+
+  it("combines wire.signal and modelTurn's AbortSignal so a caller abort also cancels the underlying fetch", async () => {
+    const started = Promise.withResolvers<void>();
+    let observedSignal: AbortSignal | undefined;
+    const turnAbort = new AbortController();
+    const callerAbort = new AbortController();
+    const models = createModels();
+    for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
+      gateway: () =>
+        gateway(async (_provider, request) => {
+          observedSignal = request.signal;
+          started.resolve();
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal?.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  request.signal?.reason instanceof Error
+                    ? request.signal.reason
+                    : new Error("aborted"),
+                ),
+              { once: true },
+            );
+          });
+        }),
+      recorder: createContextRecorder(),
+      modelTurn: async (_request, send) => send(turnAbort.signal),
+    }))
+      models.setProvider(provider);
+    const model = models.getModel("openai", QUALITY_MODEL);
+    if (!model) throw new Error("Missing test model");
+
+    const pending = models.complete(
+      model,
+      { messages: [] },
+      { maxRetries: 0, signal: callerAbort.signal },
+    );
+    await started.promise;
+    expect(observedSignal?.aborted).toBe(false);
+    expect(turnAbort.signal.aborted).toBe(false);
+
+    callerAbort.abort(new Error("caller cancelled"));
+    const result = await pending;
+    expect(observedSignal?.aborted).toBe(true);
+    expect(result.stopReason).toBe("aborted");
+  });
 });

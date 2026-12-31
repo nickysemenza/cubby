@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "7f4e7164-a016-47f2-9668-7c85f079816c",
+  "prevIds": [
+    "bd9be0b1-64f0-45d6-9152-076c049fccf2"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|ck|public.NeedsYouQuestion.NeedsYouQuestion_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.kind",
+        "e|col|public.NeedsYouQuestion.kind"
+      ],
+      "sqlHash": "2e92115ca800f108"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"NeedsYouQuestion\",\"NeedsYouQuestion_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('unmapped_account', 'duplicate_or_conflict', 'ambiguous_purchaser', 'triage_decision', 'world_anomaly', 'vendor_sender')"
+      }
+    }
+  ]
+}

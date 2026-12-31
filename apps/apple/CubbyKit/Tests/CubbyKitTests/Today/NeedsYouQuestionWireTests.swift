@@ -253,4 +253,44 @@ struct NeedsYouQuestionWireTests {
         #expect(page.groups[0].kind == .worldAnomaly)
         #expect(!page.groups[1].isAlert)
     }
+
+    @Test func vendorSenderDecodesAndRequiresPerCardConfirmation() throws {
+        let question = try Self.decode(
+            """
+            {"kind":"vendor_sender","id":"NYQ-0020",
+             "prompt":"Confirm from@notifications.synth-sport.example as a sender for Synthetic Sporting Goods?",
+             "clusterKey":"vendor_sender","clusterCount":2,"urgency":"missing_fact",
+             "createdAt":"2027-01-15T08:00:00.000Z",
+             "primaryRef":{"entity":"email","id":"EML-0001","label":"Order #1001"},
+             "secondaryRef":{"entity":"vendor","id":"VEN-0001","label":"Synthetic Sporting Goods"},
+             "senderAddress":"from@notifications.synth-sport.example",
+             "actions":[
+               {"id":"confirm_vendor_sender:v1","kind":"confirm_vendor_sender","label":"Confirm sender for Synthetic Sporting Goods","standing":true},
+               {"id":"dismiss_vendor_sender:v1","kind":"dismiss","label":"Not this vendor","standing":false}]}
+            """)
+        #expect(question.id == "NYQ-0020")
+        #expect(question.kindLabel == "Confirm sender")
+        #expect(!question.isDuplicateOrConflict)
+        #expect(question.primaryRef?.id == "EML-0001")
+        #expect(question.secondaryRef?.id == "VEN-0001")
+        #expect(question.secondaryRef?.displayLabel == "Synthetic Sporting Goods")
+        #expect(question.senderAddress == "from@notifications.synth-sport.example")
+        #expect(question.actions.map(\.kind) == [.confirmVendorSender, .dismiss])
+        #expect(question.clusterActions.isEmpty)
+
+        let differentSender = try Self.decode(
+            """
+            {"kind":"vendor_sender","id":"NYQ-0020",
+             "prompt":"Confirm from@notifications.synth-sport.example as a sender for Synthetic Sporting Goods?",
+             "clusterKey":"vendor_sender","clusterCount":2,"urgency":"missing_fact",
+             "createdAt":"2027-01-15T08:00:00.000Z",
+             "primaryRef":{"entity":"email","id":"EML-0001","label":"Order #1001"},
+             "secondaryRef":{"entity":"vendor","id":"VEN-0001","label":"Synthetic Sporting Goods"},
+             "senderAddress":"other@notifications.synth-sport.example",
+             "actions":[
+               {"id":"confirm_vendor_sender:v1","kind":"confirm_vendor_sender","label":"Confirm sender for Synthetic Sporting Goods","standing":true},
+               {"id":"dismiss_vendor_sender:v1","kind":"dismiss","label":"Not this vendor","standing":false}]}
+            """)
+        #expect(!question.asksTheSame(as: differentSender))
+    }
 }

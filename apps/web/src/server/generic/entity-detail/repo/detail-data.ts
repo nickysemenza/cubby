@@ -172,30 +172,46 @@ export async function getDetailActivity(
   const input = detailActivityInputSchema.parse(rawInput);
   const { entityKind, entityId } = input.source;
   const source = root(entityKind, entityId);
-  const queries: SQL[] = [];
-  for (const entry of entitySummary[entityKind].detail.activityRelations) {
+  const activeRelations = entitySummary[
+    entityKind
+  ].detail.activityRelations.flatMap((entry) => {
     const target = viewTarget(entityKind, `relation:${entry.relation}`);
-    if (input.entity && input.entity !== target) continue;
-    const date = sql`t.${sql.identifier(entry.dateField)}`;
-    const amountColumn = (
-      await loadKernelScaffold(target)
-    )?.activityAmountColumn();
-    const amount = amountColumn
-      ? sql`t.${sql.identifier(amountColumn)}::float`
-      : sql`NULL::float`;
-    // A calendar-date field reads back as UTC midnight; flag it so clients
-    // format the day without a zone shift.
-    const fields: readonly { key: string; kind: string }[] =
-      entityFieldModels[target].fields;
-    const allDay =
-      fields.find((field) => field.key === entry.dateField)?.kind === "date";
-    for (const route of await compiledConnectedRoutes(
-      entityKind,
-      `relation:${entry.relation}`,
-    )) {
+    return input.entity && input.entity !== target ? [] : [{ entry, target }];
+  });
+  const compiledRelations = await Promise.all(
+    activeRelations.map(async ({ entry, target }) => {
+      const [scaffold, routes, targetLabel] = await Promise.all([
+        loadKernelScaffold(target),
+        compiledConnectedRoutes(entityKind, `relation:${entry.relation}`),
+        labelSql(target, "t"),
+      ]);
+      const date = sql`t.${sql.identifier(entry.dateField)}`;
+      const amountColumn = scaffold?.activityAmountColumn();
+      const amount = amountColumn
+        ? sql`t.${sql.identifier(amountColumn)}::float`
+        : sql`NULL::float`;
+      // A calendar-date field reads back as UTC midnight; flag it so clients
+      // format the day without a zone shift.
+      const fields: readonly { key: string; kind: string }[] =
+        entityFieldModels[target].fields;
+      const allDay =
+        fields.find((field) => field.key === entry.dateField)?.kind === "date";
+      return { target, date, amount, allDay, routes, targetLabel };
+    }),
+  );
+  const queries: SQL[] = [];
+  for (const {
+    target,
+    date,
+    amount,
+    allDay,
+    routes,
+    targetLabel,
+  } of compiledRelations) {
+    for (const route of routes) {
       queries.push(sql`
         SELECT DISTINCT ${`record:${target}:`} || t."shortcode" AS id, ${detailActivityEventSchema.shape.kind.enum.record}::text AS kind,
-          ${target}::text AS entity, t."shortcode", ${await labelSql(target, "t")} AS title,
+          ${target}::text AS entity, t."shortcode", ${targetLabel} AS title,
           NULL::text AS subtitle, ${date}::timestamp AS date,
           ${allDay}::boolean AS "allDay",
           ${amount} AS "amountCents", NULL::text AS actor

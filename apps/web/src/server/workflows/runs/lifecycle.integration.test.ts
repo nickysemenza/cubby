@@ -334,7 +334,7 @@ describe("Run admission and lifecycle", () => {
     expect(owner?.liveProgress?.phase).toBe("working");
   });
 
-  it("promotes only the member's own waiting discovery", async () => {
+  it("promotes a waiting discovery for any member, as its mailbox's owner", async () => {
     const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic promoting member",
       kind: "member",
@@ -374,29 +374,39 @@ describe("Run admission and lifecycle", () => {
       .from(run)
       .where(eq(run.id, id));
     const shortcode = created!.shortcode;
-    const promote = (actor: typeof ctx.actor, ledgerPartyId: string) =>
-      promoteMailDiscovery(ctx.db, actor, {
-        runPublicId: shortcode,
-        ledgerPartyId,
-      });
+    const promote = (actor: typeof ctx.actor) =>
+      promoteMailDiscovery(ctx.db, actor, { runPublicId: shortcode });
 
-    await expect(
-      promote({ ...ctx.actor, runId: id }, party.id),
-    ).rejects.toMatchObject({ reason: "HOUSEHOLD_MEMBER_REQUIRED" });
+    await expect(promote({ ...ctx.actor, runId: id })).rejects.toMatchObject({
+      reason: "HOUSEHOLD_MEMBER_REQUIRED",
+    });
     const foreignUserId = userId.parse("synthetic-foreign-promoter");
     await getDb(ctx.db).insert(user).values({
       id: foreignUserId,
       name: "Synthetic other member",
       email: "foreign-promoter@example.test",
     });
-    const foreign = await insertFieldsFixture(ctx.db, "ledgerParty", {
+    const other = { ...ctx.actor, userId: foreignUserId };
+    const refused = { reason: "RUN_CONTROL_REFUSED" };
+    // A login no member holds, then an agent acting for the other member.
+    await expect(promote(other)).rejects.toMatchObject(refused);
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic other member",
       kind: "member",
       userId: foreignUserId,
     });
     await expect(
-      promote({ ...ctx.actor, userId: foreignUserId }, foreign.id),
-    ).rejects.toThrow(/connected mailbox/);
+      promote({ ...other, agentId: "member-pi:synthetic" }),
+    ).rejects.toMatchObject(refused);
+    // The same mailbox connected to the caller does not stand in for the owner's.
+    const connectTo = (userId: typeof foreignUserId) =>
+      getDb(ctx.db)
+        .update(account)
+        .set({ userId })
+        .where(eq(account.accountId, mailboxId));
+    await connectTo(foreignUserId);
+    await expect(promote(other)).rejects.toThrow(/no longer connected/);
+    await connectTo(ctx.actor.userId);
     const waiting = (
       await getDb(ctx.db).select().from(run).where(eq(run.id, id))
     )[0]!;
@@ -408,13 +418,17 @@ describe("Run admission and lifecycle", () => {
       mailboxDiscoveryProgress.parse(waiting.progress).admissionClass,
     ).toBe("automatic");
 
-    await expect(promote(ctx.actor, party.id)).resolves.toEqual({
+    await expect(promote(other)).resolves.toEqual({
       status: "running",
       failureCode: null,
     });
     const promoted = (
       await getDb(ctx.db).select().from(run).where(eq(run.id, id))
     )[0]!;
+    expect(promoted).toMatchObject({
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: party.id,
+    });
     expect(mailboxDiscoveryProgress.parse(promoted.progress)).toMatchObject({
       admissionClass: "recovery",
       discoveryScope: { kind: "mailbox" },
@@ -425,7 +439,7 @@ describe("Run admission and lifecycle", () => {
         .from(runControlEvent)
         .where(eq(runControlEvent.runId, id)),
     ).toEqual([]);
-    await expect(promote(ctx.actor, party.id)).rejects.toMatchObject({
+    await expect(promote(ctx.actor)).rejects.toMatchObject({
       reason: "RUN_CONTROL_REFUSED",
     });
   });

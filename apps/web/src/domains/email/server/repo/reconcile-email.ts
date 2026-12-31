@@ -34,6 +34,7 @@ import {
   importAttemptsExhausted,
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
 } from "~/domains/purchase-import/server/repo/mail-run-membership";
+import { syncVendorSenderNeedsYouForEmail } from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { emailOrderObservations } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { parcelPurchasesOfEmail } from "~/domains/purchase-money/server/repo/parcel-order-conflict";
@@ -1380,12 +1381,14 @@ async function reconcileEmailLocked(
   const hasPurchaserDecision =
     latestBySlot.get("assignment:purchaser")?.kind === "set";
 
+  const emailSettled =
+    nextStatus === emailStatus.enum.completed ||
+    nextStatus === emailStatus.enum.excluded ||
+    nextStatus === emailStatus.enum.deleted ||
+    linked;
+
   const needsYouPlan = await resolveEmailNeedsYouPlan(db, row, {
-    settled:
-      nextStatus === emailStatus.enum.completed ||
-      nextStatus === emailStatus.enum.excluded ||
-      nextStatus === emailStatus.enum.deleted ||
-      linked,
+    settled: emailSettled,
     askPurchaser: Boolean(options?.askPurchaser),
     hasPurchaserDecision,
     orderAmountMinor: emailOrderAmountMinor(
@@ -1397,6 +1400,15 @@ async function reconcileEmailLocked(
 
   // 4. Compute outcome and relational projection / funnel fields.
   const nextFunnelAccepted = links.some((l) => l.accepted);
+  await syncVendorSenderNeedsYouForEmail(db, row, {
+    settled: emailSettled,
+    classification: nextClassification,
+    linked,
+    accepted: nextFunnelAccepted,
+    hasSuggestedLink: links.some((l) => l.state === "suggested"),
+    judgment: decision.judgment,
+    attributedVendorId: nextAttributedVendorId,
+  });
   const outcomeDetail = emailOutcomeDetail({
     decision,
     row,

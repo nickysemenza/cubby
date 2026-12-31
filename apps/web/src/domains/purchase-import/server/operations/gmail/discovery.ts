@@ -15,6 +15,7 @@ import {
   mailboxDiscoveryProgress,
   type MailboxDiscoveryProgress,
   type MailboxCoverage,
+  type MailboxPage,
   type MailboxDiscoveryScope,
   type MailboxDiscoveryStartOutput,
   MAIL_DISCOVERY_ADMISSION_WAIT,
@@ -40,14 +41,16 @@ import { z } from "zod";
 
 import { recordDiscoveryEmailReceipt } from "~/domains/email/server/repo/discovery-email-audit";
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
-import { launchQueuedControlledMailImport } from "~/domains/purchase-import/server/operations/gmail/controlled-import";
+import {
+  adoptLegacyControlledMailImports,
+  launchNextControlledMailImport,
+} from "~/domains/purchase-import/server/operations/gmail/controlled-import";
 import { settleDiscoveredCarrierNotice } from "~/domains/purchase-import/server/operations/mail-import-claim";
 import {
-  findControlledMailImport,
   controlledDeferredMailIds,
+  liveControlledQueryKeys,
   retainedControlledMailIds,
   CONTROLLED_MAIL_SOURCE_STATUSES,
-  waitForActiveMailboxImports,
 } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import {
   historicalMailDiscoverySql,
@@ -91,6 +94,7 @@ import {
   WorkDeferredError,
   WorkPausedError,
 } from "~/server/errors/work-errors";
+import { canonicalJson } from "~/server/lib/canonical-json";
 import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
@@ -410,9 +414,17 @@ async function createDiscoveryPasses(
       (input.planning || input.frozen.backfillStep) &&
       allowHistoryQueries
     ) {
+      // A roster merge prunes unfinished searches it does not name, which
+      // would restart a controlled request already part-way through its pages.
+      const controlledKeys = await liveControlledQueryKeys(tx, identity);
       const merged = mergeMailboxQueries(
         coverage,
-        input.frozen.scopedQueries,
+        [
+          ...input.frozen.scopedQueries,
+          ...coverage.scoped.flatMap(({ key, query }) =>
+            controlledKeys.has(key) ? [{ key, query }] : [],
+          ),
+        ],
         input.frozen.backfillStep ? "selection" : "roster",
       );
       // Slim catch-up Runs carry no roster. Their successor reads this order.
@@ -571,9 +583,9 @@ const attemptIs = (attempt: number) => {
 };
 const patchProgress = (
   patch: Partial<MailboxDiscoveryProgress>,
-  advances = false,
+  clear: readonly (keyof MailboxDiscoveryProgress)[] = [],
 ) =>
-  sql`(coalesce(${runTable.progress}, '{}'::jsonb) ${advances ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(patch)}::jsonb`;
+  sql`(coalesce(${runTable.progress}, '{}'::jsonb) - ${textArrayParam(clear)}::text[]) || ${JSON.stringify(patch)}::jsonb`;
 const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
   let row;
   try {
@@ -643,7 +655,6 @@ async function trySkipZeroWorkNewMail(
     mailboxId: target.mailboxId,
   };
   const precheck = await transaction(async (tx) => {
-    if (await findControlledMailImport(tx, target.mailboxId)) return null;
     const { historyEnabledAt } = await readMailImportSettings(tx);
     const { coverage } = await loadGmailCursor(tx, identity);
     if (!coverage || coverage.history.pageToken) return null;
@@ -728,16 +739,14 @@ export async function startMailDiscovery(
   let started = 0;
   let running = 0;
   const requested = options.target;
+  // Until adopted, an older request holds its mailbox's line without a Pass.
+  if (!options.broad) await adoptLegacyControlledMailImports(transaction);
   const targets = await transaction(async (tx): Promise<GmailSyncTarget[]> => {
     if (!options.broad) {
       const settings = await readMailImportSettings(tx);
       // A scheduled sweep reads only mailboxes whose member switched Mail
-      // import on (or that hold a queued controlled import). Connecting Google
-      // alone never starts reading a mailbox.
-      const swept = new Set([
-        ...settings.enabledMailboxes,
-        ...settings.controlledPauses.map((pause) => pause.mailboxId),
-      ]);
+      // import on. Connecting Google alone never starts reading a mailbox.
+      const swept = new Set(settings.enabledMailboxes);
       const sweeps = (target: { mailboxId: string }) =>
         requested !== undefined || swept.has(target.mailboxId);
       if (settings.historyEnabledAt)
@@ -786,22 +795,17 @@ export async function startMailDiscovery(
       if (skipped) continue;
     }
     const count = await transaction(async (db) => {
-      if (await findControlledMailImport(db, target.mailboxId)) {
-        if (!options.broad)
-          await launchQueuedControlledMailImport(db, target.mailboxId);
-        return 0;
-      }
       const runIds = await createDiscoveryPasses(db, {
         ledgerPartyId: target.ledgerPartyId,
         // An inherited `runId` would make `ensureRun` return the caller's Run,
-        // and cross-member starts must run under the mailbox owner's userId.
+        // and cross-member starts must run under the mailbox owner's userId
+        // while keeping the caller's agent, client, device, and channel.
         actor: options.requestedBy
-          ? options.requestedBy.userId === target.userId
-            ? { ...options.requestedBy, runId: null }
-            : buildActorContext(
-                userId.parse(target.userId),
-                options.requestedBy.channel,
-              )
+          ? {
+              ...options.requestedBy,
+              userId: userId.parse(target.userId),
+              runId: null,
+            }
           : buildActorContext(userId.parse(target.userId), "system"),
         trigger: options.requestedBy ? "manual" : "scheduled",
         cause: options.requestedBy ? "member_request" : "scheduled",
@@ -884,23 +888,13 @@ export async function advanceMailBackfill(
   if (chosen.length === 0) {
     return { started: 0, running: 0, selectedQueries: [] };
   }
-  if (await findControlledMailImport(db, target.mailboxId)) {
-    await launchQueuedControlledMailImport(db, target.mailboxId);
-    return {
-      started: 0,
-      running: 1,
-      selectedQueries: chosen.map((q) => q.query),
-    };
-  }
   const runIds = await createDiscoveryPasses(db, {
     ledgerPartyId: target.ledgerPartyId,
-    actor:
-      options.requestedBy.userId === target.userId
-        ? { ...options.requestedBy, runId: null }
-        : buildActorContext(
-            userId.parse(target.userId),
-            options.requestedBy.channel,
-          ),
+    actor: {
+      ...options.requestedBy,
+      userId: userId.parse(target.userId),
+      runId: null,
+    },
     trigger: "manual",
     cause: "member_request",
     notes: "Member-requested Gmail backfill step",
@@ -1003,21 +997,6 @@ export async function reconcileHistoricalMailDiscovery(
     });
   }
   return null;
-}
-
-/** The page's one read of its Run; the list or save step reuses it. */
-async function beginMailDiscovery(
-  db: Database,
-  params: WorkflowRunParams,
-): Promise<ClaimedDiscovery | null> {
-  const claimed = await claimDiscovery(db, params);
-  if (claimed?.input.controlled && claimed.progress.pagesDone === 0)
-    await waitForActiveMailboxImports(db, {
-      mailboxId: claimed.input.mailboxId,
-      memberId: claimed.ledgerPartyId,
-      controlRunId: claimed.row.id,
-    });
-  return claimed;
 }
 
 /** Freeze only the next provider page; the mailbox baseline is already durable. */
@@ -1159,15 +1138,65 @@ export async function listMailDiscovery(
             phase: "fetching",
             page: frozenMailboxPage(page, more),
           },
-          true,
+          ["databaseRetry"],
         ),
       },
+      // A slower listing never replaces a page another delivery already froze.
+      sql`(coalesce((${runTable.progress}->>'pagesDone')::int, 0) = ${claimed.progress.pagesDone}
+        AND ${runTable.progress}->'page' IS NULL)`,
     );
     return frozen ? { kind: "listed", more } : { kind: "stopped" };
   } catch (error) {
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }
+}
+
+/**
+ * What a delivery claimed: the listing its page froze and the batch it is on.
+ * The rest of the page is what its batches accumulate.
+ */
+const claimedBatchIdentity = (page: MailboxPage) =>
+  canonicalJson({
+    ...page,
+    messageOffset: page.messageOffset ?? 0,
+    retainedOrderMailIds: null,
+    unrelatedCount: null,
+  });
+
+/**
+ * Locks the Run for a write to the batch this delivery claimed. Queue delivery
+ * is at least once: a twin of this attempt may have saved the batch, or relisted
+ * its page under the same index and offset, while this delivery fetched it.
+ */
+async function lockClaimedBatch(
+  tx: Database,
+  params: WorkflowRunParams,
+  index: number,
+  page: MailboxPage,
+) {
+  const [locked] = await getDb(tx)
+    .select({ id: runTable.id, progress: runTable.progress })
+    .from(runTable)
+    .where(
+      and(
+        eligibleAttempt(params),
+        isNull(runTable.deletedAt),
+        isNull(runTable.retiredAt),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (!locked) return null;
+  await assertWorkflowEffect(tx);
+  const current = mailboxDiscoveryProgress.parse(locked.progress);
+  if (
+    current.pagesDone !== index ||
+    !current.page ||
+    claimedBatchIdentity(current.page) !== claimedBatchIdentity(page)
+  )
+    return null;
+  return { id: locked.id, current };
 }
 
 /** Bound acquisition per Pass claim; coverage moves only after the entire frozen page. */
@@ -1312,60 +1341,52 @@ export async function saveMailDiscoveryBatch(
       ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
     ];
     if (retained.length !== (page.retainedOrderMailIds?.length ?? 0)) {
-      const [saved] = await getDb(db)
-        .update(runTable)
-        .set({
-          progress: patchProgress({
-            page: { ...page, retainedOrderMailIds: retained },
-          }),
-        })
-        .where(eligibleAttempt(params))
-        .returning({ id: runTable.id });
+      const saved = await withTransactionDatabase(db, async (tx) => {
+        const locked = await lockClaimedBatch(tx, params, index, page);
+        if (!locked) return false;
+        await getDb(tx)
+          .update(runTable)
+          .set({
+            progress: patchProgress({
+              page: { ...page, retainedOrderMailIds: retained },
+            }),
+          })
+          .where(eq(runTable.id, locked.id));
+        return true;
+      });
       if (!saved) return { kind: "stopped" };
     }
     const importing = claimed.input.executionPolicy === "import";
     if (importing && !more)
       await admitDiscoveryOriginals(db, params, claimed, retained, ports);
     checkpoint = withTransactionDatabase(db, async (tx) => {
-      const [locked] = await getDb(tx)
-        .select({ id: runTable.id, progress: runTable.progress })
-        .from(runTable)
-        .where(
-          and(
-            eligibleAttempt(params),
-            isNull(runTable.deletedAt),
-            isNull(runTable.retiredAt),
-          ),
-        )
-        .for("update")
-        .limit(1);
+      const locked = await lockClaimedBatch(tx, params, index, page);
       if (!locked) return { kind: "stopped" as const };
-      await assertWorkflowEffect(tx);
-      const current = mailboxDiscoveryProgress.parse(locked.progress);
-      if (current.pagesDone !== index) return { kind: "stopped" as const };
-      const batchProgress = {
-        ...current,
+      const { current } = locked;
+      const counted = {
         saved: current.saved + ingested.saved.length,
         deleted: current.deleted + ingested.deleted.length,
         excluded: current.excluded + ingested.excluded.length,
       };
-      delete batchProgress.databaseRetry;
       const unrelatedCount =
         (page.unrelatedCount ?? 0) + ingested.unrelated.length;
       if (more) {
         await getDb(tx)
           .update(runTable)
           .set({
-            progress: {
-              ...batchProgress,
-              page: {
-                ...page,
-                messageIds: scheduled,
-                messageOffset,
-                unrelatedCount,
-                retainedOrderMailIds: retained,
+            progress: patchProgress(
+              {
+                ...counted,
+                page: {
+                  ...page,
+                  messageIds: scheduled,
+                  messageOffset,
+                  unrelatedCount,
+                  retainedOrderMailIds: retained,
+                },
               },
-            },
+              ["databaseRetry"],
+            ),
           })
           .where(eq(runTable.id, locked.id));
         return { kind: "more" as const };
@@ -1399,19 +1420,18 @@ export async function saveMailDiscoveryBatch(
         },
       );
       const progress = {
-        ...batchProgress,
+        ...counted,
         phase: "listing" as const,
         pagesDone: checkpointed ? index + 1 : index,
-        deleted: batchProgress.deleted + removed.size,
+        deleted: counted.deleted + removed.size,
         unrelated: current.unrelated + (checkpointed ? unrelatedCount : 0),
         events: current.events + (checkpointed ? events.saved : 0),
         droppedEvents:
           current.droppedEvents + (checkpointed ? events.dropped : 0),
       };
-      delete progress.page;
       await getDb(tx)
         .update(runTable)
-        .set({ progress })
+        .set({ progress: patchProgress(progress, ["databaseRetry", "page"]) })
         .where(eq(runTable.id, locked.id));
       if (!checkpointed) return { kind: "relist" as const };
       await recordRunProgress(tx, {
@@ -1616,17 +1636,13 @@ async function continueMailDiscoveryFrom(
   previous: CompletedDiscovery & { ledgerPartyId: string },
   input: z.output<typeof mailboxDiscoveryInput>,
 ): Promise<boolean> {
-  const control = await findControlledMailImport(db, input.mailboxId);
-  if (control) {
-    await launchQueuedControlledMailImport(db, input.mailboxId);
-    return false;
-  }
-  // A selected Vendor finishes in this Run; it never fans out to the history lane.
-  if (input.controlled) return false;
   const target = {
     ledgerPartyId: previous.ledgerPartyId,
     mailboxId: input.mailboxId,
   };
+  await launchNextControlledMailImport(db, target);
+  // A selected Vendor finishes in this Run; it never fans out to the history lane.
+  if (input.controlled) return false;
   const scope = mailboxDiscoveryProgress.parse(
     previous.progress,
   ).discoveryScope;
@@ -1634,6 +1650,7 @@ async function continueMailDiscoveryFrom(
   const clientKey = `mailbox-continuation:${previous.id}`;
   const { coverage } = await loadGmailCursor(db, target);
   const { historyEnabledAt } = await readMailImportSettings(db);
+  const controlledKeys = await liveControlledQueryKeys(db, target);
   // A bounded step retains at most five exact queries. It never continues
   // into mailbox history or any other saved position, even when history is on.
   const scopedQueries = input.backfillStep
@@ -1647,7 +1664,7 @@ async function continueMailDiscoveryFrom(
       )
     : historyEnabledAt && coverage
       ? coverage.scoped
-          .filter((q) => !q.completed)
+          .filter((q) => !q.completed && !controlledKeys.has(q.key))
           .map(({ key, query }) => ({ key, query }))
       : [];
   if (
@@ -1727,7 +1744,8 @@ export async function advanceMailDiscoveryPage(
   claimed: Json | null,
   ports: DiscoveryPorts = {},
 ): Promise<{ done: boolean; cursor?: Json }> {
-  const begun = await beginMailDiscovery(db, params);
+  // The page's one read of its Run; the list or save step reuses it.
+  const begun = await claimDiscovery(db, params);
   if (!begun) return stopDiscoveryPage(db, params);
   const cursor = discoveryCursor.parse(
     claimed ?? {

@@ -1,4 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import {
+  expenseLineBasisSchema,
+  expenseLineKindSchema,
+} from "@cubby/schemas/expense-line-kind";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -17,6 +22,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   notExists,
   or,
   sql,
@@ -52,6 +58,7 @@ import {
   shopOrder,
   vendorAccount,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
@@ -291,10 +298,43 @@ export async function resolveEmailShopPurchase(
   );
 }
 
+/**
+ * An active, numbered Purchase with no stated total whose own itemized vendor
+ * charges account for all of `total`. One unpriced, planned, reimbursed,
+ * refunded or unitemized line leaves its total unproven.
+ */
+export const linesAccountForTotal = (total: bigint) =>
+  and(
+    notDeleted(purchase),
+    eq(purchase.lifecycleDisposition, "active"),
+    isNotNull(purchase.orderId),
+    isNull(purchase.statedTotal),
+    sql`${total}::bigint > 0`,
+    sql`(
+      SELECT sum(e."costMinor") = ${total}::bigint AND bool_and(coalesce(
+        e."costMinor" IS NOT NULL AND NOT e.future AND e."economicRole" = ${sqlEnumConstant(expenseEconomicRoleSchema, "vendor")}
+        AND e."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, "item_line")}
+        AND (e."costMinor" >= 0 OR e."lineKind" IN (
+          ${sqlEnumConstant(expenseLineKindSchema, "discount")},
+          ${sqlEnumConstant(expenseLineKindSchema, "other_adjustment")}
+        )),
+        false
+      ))
+      FROM "Expense" e
+      WHERE e."purchaseId" = ${purchase.id} AND ${notDeleted("e")}
+    )`,
+  )!;
+
+/** The merchant's own order number, when the Shop payload prints one. */
+export const printedNumber = (row: { rawPayload: unknown }) => {
+  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
+  return payload ? shopPrintedOrderNumber(payload) : null;
+};
+
 /** Find the legacy Purchase after the caller rules out held order aliases. */
 export async function legacyMailPurchase(
   db: Database,
-  row: Pick<ShopOrderRow, "placedAt" | "total" | "currency"> & {
+  row: Pick<ShopOrderRow, "shopOrderId" | "placedAt" | "total" | "currency"> & {
     rawPayload: unknown;
   },
   vendorId: VendorId,
@@ -340,8 +380,7 @@ export async function legacyMailPurchase(
 
   // The merchant's printed order number is the identity its mail cites; one
   // unbridged Purchase of this Vendor printing it is the same order.
-  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
-  const printed = payload ? shopPrintedOrderNumber(payload) : null;
+  const printed = printedNumber(row);
   if (printed) {
     const byNumber = await queryLegacyCandidates(
       vendorOrderIdsSql(purchase.orderId, [printed]),
@@ -354,17 +393,41 @@ export async function legacyMailPurchase(
   if (!row.placedAt || row.total === null || row.currency !== "USD")
     return null;
   const day = householdLocalDate(row.placedAt);
-  const matches = await queryLegacyCandidates(
+  const near = sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`;
+  const stated = await queryLegacyCandidates(
     isNotNull(purchase.orderId),
     eq(purchase.statedTotal, row.total),
-    sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
+    near,
   );
+  const matches = stated.length
+    ? stated
+    : await queryLegacyCandidates(
+        linesAccountForTotal(row.total),
+        near,
+        notExists(
+          getDb(db)
+            .select({ id: shopOrder.id })
+            .from(shopOrder)
+            .where(
+              and(
+                notDeleted(shopOrder),
+                eq(shopOrder.source, "shopify"),
+                eq(shopOrder.linkedPurchaseId, purchase.id),
+                or(
+                  ne(shopOrder.ledgerPartyId, member),
+                  ne(shopOrder.shopOrderId, row.shopOrderId),
+                ),
+              ),
+            ),
+        ),
+      );
   if (matches.length !== 1 || !matches[0]!.orderId) return null;
   return { id: matches[0]!.id, orderId: matches[0]!.orderId };
 }
 
 const shopOrderRelinkFields = {
   id: shopOrder.id,
+  shopOrderId: shopOrder.shopOrderId,
   shopifyOrderId: shopOrder.shopifyOrderId,
   ledgerPartyId: shopOrder.ledgerPartyId,
   vendorId: shopOrder.vendorId,

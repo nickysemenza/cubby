@@ -32,6 +32,48 @@ export const setVendorSenderInput = z.strictObject({
 export const setVendorSenderOut = z.object({
   sender: z.string(),
   vendorId: vendorShortcode.nullable(),
+  operationId: z.uuid().optional(),
+  auditEntryKeys: z.array(z.string().min(1)).optional(),
+});
+const undoVendorSenderAuditEntryKeys = z
+  .array(z.string().min(1))
+  .min(1)
+  .max(50)
+  .describe(
+    "Complete set of AuditLog entry keys created by one sender attribution operation.",
+  );
+
+export const undoVendorSenderInput = z.union([
+  z.strictObject({
+    questionId: z
+      .uuid()
+      .describe(
+        "Answered vendor_sender Needs you question ID to undo using its stored receipt.",
+      ),
+  }),
+  z.strictObject({
+    operationId: z
+      .uuid()
+      .describe(
+        "Operation ID returned by vendor.setSender or recorded on the sender attribution AuditLog entries.",
+      ),
+    sender: vendorEmailSender
+      .optional()
+      .describe("Normalized sender email address whose attribution changed."),
+    auditEntryKeys: undoVendorSenderAuditEntryKeys.optional(),
+  }),
+  z.strictObject({
+    sender: vendorEmailSender.describe(
+      "Normalized sender email address whose attribution changed.",
+    ),
+    auditEntryKeys: undoVendorSenderAuditEntryKeys,
+  }),
+]);
+export const undoVendorSenderOut = z.object({
+  operationId: z.uuid(),
+  sender: vendorEmailSender,
+  restoredVendorIds: z.array(vendorShortcode),
+  replayed: z.boolean(),
 });
 
 export const vendorFilterFields = {

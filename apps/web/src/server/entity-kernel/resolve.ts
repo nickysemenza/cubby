@@ -34,6 +34,7 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { findPgError } from "~/server/errors/db-errors";
@@ -43,8 +44,13 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import {
+  anyTokenNameTsQuerySql,
+  anyTokenNoteTsQuerySql,
   buildAnyPrefixTsQuery,
+  buildAnyTokenTagSpec,
   fuzzyEntityKindSql,
+  searchDocumentNotesSimpleVectorSql,
+  searchDocumentVectorSql,
 } from "~/server/generic/search/repo/search-lexical";
 import {
   SHORTCODE_TABLE,
@@ -162,16 +168,6 @@ const resolvePlan = (entity: ResolvableEntity) => {
   };
 };
 type ResolvePlan = ReturnType<typeof resolvePlan>;
-
-/**
- * Text literals bound one parameter each: a JS array interpolated into `sql`
- * renders as a row constructor, which `IN`/`ARRAY[...]` would misread.
- */
-const textList = (values: readonly string[]): SQL =>
-  sql.join(
-    values.map((value) => sql`${value}`),
-    sql`, `,
-  );
 
 const keyOf = (
   normalizedName: string,
@@ -445,11 +441,18 @@ const candidatesFor = async <E extends ResolvableEntity>(
     docs AS MATERIALIZED (
       SELECT
         u.id,
-        sd."searchVector" AS search_vector,
+        ${searchDocumentVectorSql("sd")} AS search_vector,
         sd."normalizedText" AS normalized_text
       FROM unique_ids u
       JOIN LATERAL (
-        SELECT sd."searchVector", sd."normalizedText"
+        SELECT
+          sd.title,
+          sd.subtitle,
+          sd.aliases,
+          sd.keywords,
+          sd.body,
+          sd."imageText",
+          sd."normalizedText"
         FROM "SearchDocument" sd
         WHERE sd."entityKind" = ${entityKind}
           AND sd."entityId" = u.id
@@ -459,24 +462,31 @@ const candidatesFor = async <E extends ResolvableEntity>(
     )`;
 
   // Pass 1: single scan of the entity table + targeted SearchDocument lookups.
+  // Binds all request rows in one JSONB parameter so 200-name batches stay O(1)
+  // in bind parameters regardless of token count.
+  const pass1Reqs = lowered.map((key) => ({
+    key,
+    pattern: ilikeContains(key),
+    any_prefix_tsq: buildAnyPrefixTsQuery(key),
+  }));
   const probeResult = await unwrapDb(db).execute(
     sql`
     WITH reqs AS MATERIALIZED (
       SELECT
-        m.key,
-        to_tsquery('simple', NULLIF(m.tsq, '')) AS tsquery,
-        m.pattern
-      FROM unnest(
-        ARRAY[${textList(lowered)}]::text[],
-        ARRAY[${textList(lowered.map(buildAnyPrefixTsQuery))}]::text[],
-        ARRAY[${textList(lowered.map(ilikeContains))}]::text[]
-      ) AS m(key, tsq, pattern)
+        r.key,
+        to_tsquery('simple', NULLIF(r.any_prefix_tsq, '')) AS simple_tsq,
+        r.pattern
+      FROM jsonb_to_recordset(${JSON.stringify(pass1Reqs)}::jsonb) AS r(
+        key text,
+        pattern text,
+        any_prefix_tsq text
+      )
     ),
     pool AS MATERIALIZED (${poolCte}),
     shortlist AS MATERIALIZED (
       SELECT
         m.key,
-        m.tsquery,
+        m.simple_tsq,
         s.id,
         s.shortcode,
         s.name,
@@ -553,11 +563,11 @@ const candidatesFor = async <E extends ResolvableEntity>(
         s.rest_overflow,
         CASE
           WHEN s.stored_tier < 2 THEN s.stored_tier
-          WHEN d.search_vector @@ s.tsquery THEN 2
+          WHEN d.search_vector @@ s.simple_tsq THEN 2
           WHEN char_length(s.key) >= 3 AND d.normalized_text % s.key THEN 3
           ELSE NULL
         END AS final_tier,
-        COALESCE(ts_rank_cd(d.search_vector, s.tsquery), 0) AS ts_rank,
+        COALESCE(ts_rank_cd(d.search_vector, s.simple_tsq), 0) AS ts_rank,
         COALESCE(similarity(d.normalized_text, s.key), 0) AS norm_sim
       FROM shortlist s
       LEFT JOIN docs d ON d.id = s.id
@@ -630,44 +640,62 @@ const candidatesFor = async <E extends ResolvableEntity>(
   const incomplete = lowered.filter((key) => incompleteSet.has(key));
   if (incomplete.length === 0) return byKey;
 
-  // Pass 2a: Tiers 0-2 for incomplete keys. Each non-empty token query runs as
-  // its own UNION ALL branch so Postgres can plan BitmapAnd against
-  // SearchDocument without touching non-matching kinds or TOASTed vectors,
-  // then `rank() <= limit` prunes before loading SearchDocument for tie-breaks.
-  const incompleteTsQueries = incomplete.map(buildAnyPrefixTsQuery);
-  const tier2Arms = incomplete.flatMap((key, index) => {
-    const tsq = incompleteTsQueries[index];
-    return tsq
-      ? [
-          sql`
-            SELECT ${key}::text AS key, ts."entityId" AS id
-            FROM "SearchDocument" ts
-            WHERE ts."entityKind" = ${entityKind}
-              AND ${notDeleted("ts")}
-              AND ts."searchVector" @@ to_tsquery('simple', ${tsq})`,
-        ]
-      : [];
+  // Pass 2a: Tiers 0-2 for incomplete keys. Request inputs bind as one JSONB
+  // recordset (`O(1)` bind parameters), lateral joins scan kind-scoped
+  // `nameTags`/`noteTags` GIN indexes (plus simple-text notes only for
+  // stopword prefixes), and each candidate is verified against
+  // `searchDocumentVectorSql` before ranking so >12-char prefixes and stem
+  // expansions never leak false positives.
+  const pass2Reqs = incomplete.map((key) => {
+    const spec = buildAnyTokenTagSpec(key);
+    return {
+      key,
+      pattern: ilikeContains(key),
+      any_prefix_tsq: spec?.anyPrefixTsQuery ?? "",
+      stopword_tsq: spec?.stopwordTsQuery ?? null,
+      words: spec?.words ?? [],
+      name_prefixes: spec?.namePrefixes ?? [],
+      note_words: spec?.noteWords ?? [],
+      stem_candidates: spec?.stemCandidates ?? [],
+    };
   });
-  const tier2Union =
-    tier2Arms.length > 0
-      ? sql`
-        UNION ALL
-        SELECT key, id, 2 AS tier
-        FROM (${sql.join(tier2Arms, sql` UNION ALL `)}) t2`
-      : sql``;
+  const hasStopwordPrefix = pass2Reqs.some((req) => req.stopword_tsq !== null);
 
   const fallback012Result = await unwrapDb(db).execute(
     sql`
     WITH reqs AS MATERIALIZED (
       SELECT
-        m.key,
-        to_tsquery('simple', NULLIF(m.tsq, '')) AS tsquery,
-        m.pattern
-      FROM unnest(
-        ARRAY[${textList(incomplete)}]::text[],
-        ARRAY[${textList(incompleteTsQueries)}]::text[],
-        ARRAY[${textList(incomplete.map(ilikeContains))}]::text[]
-      ) AS m(key, tsq, pattern)
+        r.key,
+        r.pattern,
+        to_tsquery('simple', NULLIF(r.any_prefix_tsq, '')) AS simple_tsq,
+        to_tsquery('simple', NULLIF(r.stopword_tsq, '')) AS stopword_tsq,
+        CASE
+          WHEN cardinality(r.words) > 0
+          THEN ${anyTokenNameTsQuerySql(entityKind, {
+            words: sql`r.words`,
+            namePrefixes: sql`r.name_prefixes`,
+            stemCandidates: sql`r.stem_candidates`,
+          })}
+          ELSE NULL::tsquery
+        END AS name_tsq,
+        CASE
+          WHEN cardinality(r.note_words) > 0
+          THEN ${anyTokenNoteTsQuerySql(entityKind, {
+            noteWords: sql`r.note_words`,
+            stemCandidates: sql`r.stem_candidates`,
+          })}
+          ELSE NULL::tsquery
+        END AS note_tsq
+      FROM jsonb_to_recordset(${JSON.stringify(pass2Reqs)}::jsonb) AS r(
+        key text,
+        pattern text,
+        any_prefix_tsq text,
+        stopword_tsq text,
+        words text[],
+        name_prefixes text[],
+        note_words text[],
+        stem_candidates text[]
+      )
     ),
     pool AS MATERIALIZED (${poolCte}),
     tier01 AS (
@@ -678,10 +706,53 @@ const candidatesFor = async <E extends ResolvableEntity>(
       FROM reqs m
       JOIN pool p ON ${containsOn("p")} OR ${containedOn("p")}
     ),
+    tier2 AS (
+      SELECT r.key, ts."entityId" AS id
+      FROM reqs r
+      CROSS JOIN LATERAL (
+        SELECT ts."entityId"
+        FROM "SearchDocument" ts
+        WHERE ts."entityKind" = ${entityKind}
+          AND ${notDeleted("ts")}
+          AND ts."nameTags" @@ r.name_tsq
+          AND ${searchDocumentVectorSql("ts")} @@ r.simple_tsq
+      ) ts
+      WHERE r.name_tsq IS NOT NULL
+      UNION
+      SELECT r.key, ts."entityId" AS id
+      FROM reqs r
+      CROSS JOIN LATERAL (
+        SELECT ts."entityId"
+        FROM "SearchDocument" ts
+        WHERE ts."entityKind" = ${entityKind}
+          AND ${notDeleted("ts")}
+          AND ts."noteTags" @@ r.note_tsq
+          AND ${searchDocumentVectorSql("ts")} @@ r.simple_tsq
+      ) ts
+      WHERE r.note_tsq IS NOT NULL${
+        hasStopwordPrefix
+          ? sql`
+      UNION
+      SELECT r.key, ts."entityId" AS id
+      FROM reqs r
+      CROSS JOIN LATERAL (
+        SELECT ts."entityId"
+        FROM "SearchDocument" ts
+        WHERE ts."entityKind" = ${entityKind}
+          AND ${notDeleted("ts")}
+          AND ${searchDocumentNotesSimpleVectorSql("ts")} @@ r.stopword_tsq
+          AND ${searchDocumentVectorSql("ts")} @@ r.simple_tsq
+      ) ts
+      WHERE r.stopword_tsq IS NOT NULL`
+          : sql``
+      }
+    ),
     combined AS (
       SELECT key, id, min(tier) AS tier
       FROM (
-        SELECT key, id, tier FROM tier01${tier2Union}
+        SELECT key, id, tier FROM tier01
+        UNION ALL
+        SELECT key, id, 2 AS tier FROM tier2
       ) raw_hits
       GROUP BY key, id
     ),
@@ -717,7 +788,7 @@ const candidatesFor = async <E extends ResolvableEntity>(
           ORDER BY
             s.tier ASC,
             s.name_sim DESC,
-            COALESCE(ts_rank_cd(d.search_vector, r.tsquery), 0) DESC,
+            COALESCE(ts_rank_cd(d.search_vector, r.simple_tsq), 0) DESC,
             COALESCE(similarity(d.normalized_text, s.key), 0) DESC,
             s.name ASC,
             s.shortcode ASC,
@@ -741,8 +812,8 @@ const candidatesFor = async <E extends ResolvableEntity>(
   // Pass 2b: Tier 3 (`normalizedText % key`) only for incomplete keys that
   // still have fewer than `limit` hits and at least 3 characters. Because
   // every tier 0-2 hit sorts strictly ahead of tier 3 (and tier 3 rows have
-  // `ts_rank_cd = 0` since `searchVector @@ tsquery` is false), we fetch the
-  // top `limit` trigram matches per key and append the first non-duplicate
+  // `ts_rank_cd = 0` since `search_vector @@ simple_tsq` is false), we fetch
+  // the top `limit` trigram matches per key and append the first non-duplicate
   // ones until `limit` is filled.
   const trigramKeys = incomplete.filter(
     (key) =>
@@ -782,7 +853,7 @@ const candidatesFor = async <E extends ResolvableEntity>(
         ),
         hits AS MATERIALIZED (
           SELECT k.key AS key, d.id AS id, d.normalized_text AS normalized_text
-          FROM unnest(ARRAY[${textList(trigramKeys)}]::text[]) AS k(key)
+          FROM unnest(${textArrayParam(trigramKeys)}) AS k(key)
           JOIN entity_docs d ON d.normalized_text % k.key
         )`;
 

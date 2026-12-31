@@ -27,6 +27,7 @@ import {
 } from "~/domains/image/server/service/image-metadata-extraction.service";
 import {
   machineryRetentionCursor,
+  nextMachineryRetentionPhase,
   runMachineryRetentionPage,
   type MachineryRetentionPhase,
 } from "~/domains/maintenance/server/repo/machinery-retention";
@@ -407,8 +408,8 @@ const RETENTION_ACTIONS = {
   runLiveProgress: "Clearing old Run live progress",
   runOperations: "Compacting ended Run operations",
   mailHandlingReceipts: "Pruning old mail handling receipts",
-  emailClassificationObservations:
-    "Pruning superseded classification observations",
+  emailClassificationObservations: "Pruning old classification observations",
+  imageProcessingEvents: "Pruning old image processing events",
   shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
 } as const satisfies Record<MachineryRetentionPhase, string>;
 
@@ -428,6 +429,7 @@ const runsStepCursor = z.object({
   runOperationsCompacted: z.number().int().nonnegative().default(0),
   mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
   classificationObservationsPruned: z.number().int().nonnegative().default(0),
+  imageProcessingEventsPruned: z.number().int().nonnegative().default(0),
   shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
   gateRetries: z.number().int().nonnegative().default(0),
 });
@@ -444,6 +446,7 @@ const RETENTION_COUNT_KEYS = [
   "runOperationsCompacted",
   "mailHandlingReceiptsPruned",
   "classificationObservationsPruned",
+  "imageProcessingEventsPruned",
   "shipmentCapturesOffloaded",
 ] as const satisfies readonly (keyof RunsStepState)[];
 
@@ -461,6 +464,7 @@ function runsStepMeta(state: RunsStepState) {
     runOperationsCompacted: state.runOperationsCompacted,
     mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
     classificationObservationsPruned: state.classificationObservationsPruned,
+    imageProcessingEventsPruned: state.imageProcessingEventsPruned,
     shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
   });
 }
@@ -480,77 +484,74 @@ async function maintainRunHistory(
   nextState: RunsStepState;
   waitSeconds?: number;
 }> {
-  if (state.phase === "expire") {
+  if (state.phase === "reconcile") {
     try {
-      const expirePage = await expireStaleRunsPageForMaintenance(
-        db,
-        new Date(),
-        { after: state.expireAfter },
-      );
-      const errors = expirePage.failures.map((entry) =>
-        failure(
-          `Stale Run could not be moved to review: ${entry.error}`,
-          `run:${entry.runId}`,
-        ),
-      );
+      const count = await reconcileOrphanedHostedRuns(db);
       return {
-        done: expirePage.expired,
-        errors,
+        done: count,
+        errors: [],
         nextState: {
           ...state,
-          phase: expirePage.more ? "expire" : "reconcile",
-          expireAfter: expirePage.more ? expirePage.nextAfter : null,
-          expired: state.expired + expirePage.expired,
-          gateRetries: 0,
+          phase: "expire",
+          expireAfter: null,
+          reconciled: state.reconciled + count,
         },
       };
     } catch (error) {
-      if (isHouseholdGateRefusal(error)) {
-        if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
-          return {
-            done: 0,
-            errors: [],
-            waitSeconds: GATE_BUSY_WAIT_SECONDS,
-            nextState: { ...state, gateRetries: state.gateRetries + 1 },
-          };
-        }
-        return {
-          done: 0,
-          skipped: 1,
-          errors: [],
-          nextState: {
-            ...state,
-            phase: "reconcile",
-            expireAfter: null,
-            gateRetries: 0,
-          },
-        };
-      }
       return {
         done: 0,
         errors: failuresOf(error),
         nextState: {
           ...state,
-          phase: "reconcile",
+          phase: "expire",
           expireAfter: null,
-          gateRetries: 0,
         },
       };
     }
   }
   try {
-    const count = await reconcileOrphanedHostedRuns(db);
+    const expirePage = await expireStaleRunsPageForMaintenance(db, new Date(), {
+      after: state.expireAfter,
+    });
+    const errors = expirePage.failures.map((entry) =>
+      failure(
+        `Stale Run could not be moved to review: ${entry.error}`,
+        `run:${entry.runId}`,
+      ),
+    );
     return {
-      done: count,
-      errors: [],
+      done: expirePage.expired,
+      errors,
       nextState: {
         ...state,
-        phase: "retention",
-        expireAfter: null,
-        reconciled: state.reconciled + count,
+        phase: expirePage.more ? "expire" : "retention",
+        expireAfter: expirePage.more ? expirePage.nextAfter : null,
+        expired: state.expired + expirePage.expired,
+        gateRetries: 0,
       },
     };
   } catch (error) {
+    if (isHouseholdGateRefusal(error)) {
+      if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
+        return {
+          done: 0,
+          errors: [],
+          waitSeconds: GATE_BUSY_WAIT_SECONDS,
+          nextState: { ...state, gateRetries: state.gateRetries + 1 },
+        };
+      }
+      return {
+        done: 0,
+        skipped: 1,
+        errors: [],
+        nextState: {
+          ...state,
+          phase: "retention",
+          expireAfter: null,
+          gateRetries: 0,
+        },
+      };
+    }
     return {
       done: 0,
       errors: failuresOf(error),
@@ -558,6 +559,7 @@ async function maintainRunHistory(
         ...state,
         phase: "retention",
         expireAfter: null,
+        gateRetries: 0,
       },
     };
   }
@@ -567,7 +569,7 @@ function runsStep(): StepDriver {
   return {
     page: async ({ db, step }) => {
       const state: RunsStepState = runsStepCursor.parse(
-        step.cursor ?? { phase: "expire" },
+        step.cursor ?? { phase: "reconcile" },
       );
       if (state.phase === "expire" || state.phase === "reconcile") {
         const history = await maintainRunHistory(db, state);
@@ -590,20 +592,26 @@ function runsStep(): StepDriver {
       try {
         const retention = await runMachineryRetentionPage(db, {
           cursor: state.retention,
+          continueOnError: true,
         });
         const nextState: RunsStepState = {
           ...state,
           phase: "retention",
           retention: retention.cursor,
+          gateRetries: 0,
         };
         let done = 0;
         for (const key of RETENTION_COUNT_KEYS) {
           nextState[key] = state[key] + retention[key];
           done += retention[key];
         }
+        const errors = retention.failures.map((entry) =>
+          failure(`Retention ${entry.phase} failed: ${entry.error}`),
+        );
         return {
           kind: "progress",
-          delta: { done },
+          delta: { done, failed: errors.length },
+          ...(errors.length && { errors }),
           cursor: retention.more ? nextState : null,
           meta: runsStepMeta(nextState),
           ...(retention.cursor && {
@@ -612,13 +620,51 @@ function runsStep(): StepDriver {
           done: !retention.more,
         };
       } catch (error) {
+        if (isHouseholdGateRefusal(error)) {
+          if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
+            const nextState: RunsStepState = {
+              ...state,
+              gateRetries: state.gateRetries + 1,
+            };
+            return {
+              kind: "progress",
+              delta: { done: 0 },
+              waitSeconds: GATE_BUSY_WAIT_SECONDS,
+              cursor: nextState,
+              meta: runsStepMeta(nextState),
+              done: false,
+            };
+          }
+          const nextPhase = nextMachineryRetentionPhase(state.retention?.phase);
+          const nextState: RunsStepState = {
+            ...state,
+            retention: nextPhase ? { phase: nextPhase } : null,
+            gateRetries: 0,
+          };
+          return {
+            kind: "progress",
+            delta: { done: 0, skipped: 1 },
+            cursor: nextPhase ? nextState : null,
+            meta: runsStepMeta(nextState),
+            ...(nextPhase && { action: RETENTION_ACTIONS[nextPhase] }),
+            done: nextPhase === null,
+          };
+        }
         const errors = failuresOf(error);
+        const nextPhase = nextMachineryRetentionPhase(state.retention?.phase);
+        const nextState: RunsStepState = {
+          ...state,
+          retention: nextPhase ? { phase: nextPhase } : null,
+          gateRetries: 0,
+        };
         return {
           kind: "progress",
           delta: { failed: errors.length },
           errors,
-          meta: runsStepMeta(state),
-          done: true,
+          cursor: nextPhase ? nextState : null,
+          meta: runsStepMeta(nextState),
+          ...(nextPhase && { action: RETENTION_ACTIONS[nextPhase] }),
+          done: nextPhase === null,
         };
       }
     },

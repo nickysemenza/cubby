@@ -23,7 +23,11 @@ import {
 import { mapRecord, recordKeys } from "@cubby/schemas/values/record";
 import { groupBy } from "es-toolkit";
 
-import { formatAiCostSubtotal, formatCurrency } from "~/lib/number-format";
+import {
+  formatAiCost,
+  formatAiCostSubtotal,
+  formatCurrency,
+} from "~/lib/number-format";
 
 export type PivotGroupMode = "ladder" | "provider" | "channel";
 export type SparkMeasure = "calls" | "cost" | "errors";
@@ -892,7 +896,25 @@ export function buildLivelineLatencyPoints(
   return points;
 }
 
-export function savingsBreakdownText(totals: UsageTotals): string {
+/** Compact USD/1M rate label for dense tables (`$1`, `$0.10`, `$0.042`, `$0.0017`, `$0`, `unpriced`). */
+export function formatCompactRate(value: number | null): string {
+  if (value === null) return "unpriced";
+  if (value === 0) return "$0";
+  if (value >= 1) {
+    return Number.isInteger(value)
+      ? formatCurrency(value, 0)
+      : formatCurrency(value, 2, { fixedCents: true });
+  }
+  if (value >= 0.01) {
+    return formatCurrency(value, 3).replace(/(\.\d{2})0$/, "$1");
+  }
+  return formatCurrency(value, 4);
+}
+
+export function savingsBreakdownText(
+  totals: UsageTotals,
+  exact = false,
+): string {
   const labels: Record<keyof UsageTotals["savingsByReason"], string> = {
     plan: "plan",
     subscriberCredit: "credits",
@@ -903,7 +925,13 @@ export function savingsBreakdownText(totals: UsageTotals): string {
     .filter((reason) => totals.savingsByReason[reason] !== 0)
     .map(
       (reason) =>
-        `${labels[reason]} ${formatAiCostSubtotal(totals.savingsByReason[reason], 0)}`,
+        `${labels[reason]} ${
+          exact
+            ? formatAiCost(totals.savingsByReason[reason])
+            : formatCurrency(totals.savingsByReason[reason], 2, {
+                fixedCents: true,
+              })
+        }`,
     );
   return parts.join(" · ");
 }

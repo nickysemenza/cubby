@@ -1,7 +1,8 @@
 import { z } from "zod";
 
-/** How a job is started: every 2 daytime hours, twice daily, daily upkeep, weekly upkeep, or an event. */
+/** How a job is started: every 15 daytime minutes, every 2 daytime hours, twice daily, daily upkeep, weekly upkeep, or an event. */
 const scheduledJobCadence = z.enum([
+  "every_fifteen_minutes",
   "every_two_hours",
   "twice_daily",
   "daily_upkeep",

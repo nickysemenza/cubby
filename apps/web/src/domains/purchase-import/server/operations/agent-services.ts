@@ -85,7 +85,11 @@ import {
   coordinatorRetired,
   assertRetirableRun,
 } from "../repo/run-retirement";
-import { runAgentTurn, turnRefused } from "./agent-turn-ask";
+import {
+  type AgentTurnTimeoutOptions,
+  runAgentTurn,
+  turnRefused,
+} from "./agent-turn-ask";
 import { loadBrowserRepair } from "./browser-repair-loader";
 
 /** The MCP endpoint the delegation bearer's audience names. */
@@ -338,8 +342,9 @@ export function agentModelTurn(
   ctx: HostContext,
   rawRunId: string,
   input: { generation: string; request: z.JSONType; recovery?: "unknown" },
-  send: (warm: () => boolean) => Promise<Response>,
+  send: (warm: () => boolean, signal: AbortSignal) => Promise<Response>,
   fence: (db: Database) => Promise<void>,
+  options?: AgentTurnTimeoutOptions,
 ): Promise<Response> {
   return withHostDatabase(env, ctx, async (db, service) => {
     const scope = await service.loadRunScope(db, runEntityId.parse(rawRunId));
@@ -359,7 +364,7 @@ export function agentModelTurn(
         runAgentTurn(
           db,
           { runId: rawRunId, ...input },
-          () => send(warmPrivateCapture),
+          (signal) => send(warmPrivateCapture, signal),
           async () => {
             await fence(db);
             // Its request carries the pages the Run already read.
@@ -372,6 +377,7 @@ export function agentModelTurn(
             )
               throw turnRefused("This repair Run may not continue.");
           },
+          options,
         ),
     );
   });

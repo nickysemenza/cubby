@@ -1,0 +1,1 @@
+ALTER TABLE "NeedsYouQuestion" DROP CONSTRAINT "NeedsYouQuestion_kind_check", ADD CONSTRAINT "NeedsYouQuestion_kind_check" CHECK ("kind" IN ('unmapped_account', 'duplicate_or_conflict', 'ambiguous_purchaser', 'triage_decision', 'world_anomaly', 'vendor_sender'));

@@ -621,6 +621,8 @@ describe("MCP catalog schemas", () => {
       // Email feedback names retained observations and uses replay-safe operation IDs.
       "purchase_import.review_email_evidence.id",
       "purchase_import.review_email_evidence.operationId",
+      "purchase_import.undo_sender_attribution.questionId",
+      "purchase_import.undo_sender_attribution.operationId",
       "purchase_import.review_import_evidence.id",
       "ai.apply_finance_category_suggestion.entityId",
       "ai_read.suggest_fields.entityId",
@@ -724,7 +726,6 @@ describe("MCP catalog schemas", () => {
       "purchase_import.controlled_mail_import.mailboxId",
       "purchase_import_read.mail_coverage.mailboxId",
       "purchase_import_read.mail_match_preview.mailboxId",
-      "purchase_import.resume_controlled_mail_import.mailboxId",
       "purchase_import.set_household_receipt_lookup.mailboxId",
       "purchase_import.set_mail_import.mailboxId",
       "shipments.edit_observation.observationId",

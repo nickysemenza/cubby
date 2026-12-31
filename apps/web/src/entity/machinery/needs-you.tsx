@@ -41,6 +41,8 @@ const askedBy = (item: NeedsYouQuestionWire) =>
   JSON.stringify([
     item.prompt,
     item.primaryRef,
+    item.kind === "vendor_sender" ? item.secondaryRef : null,
+    item.kind === "vendor_sender" ? item.senderAddress : null,
     comparedRefs(item),
     item.actions,
     item.missingFact,

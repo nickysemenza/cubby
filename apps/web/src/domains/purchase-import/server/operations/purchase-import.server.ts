@@ -1,3 +1,4 @@
+import { undoVendorSenderQuestionAnswer } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import {
   commitPurchaseImport,
@@ -37,6 +38,7 @@ import {
   readHistoricalReconciliation,
   prepareSourceOrderReconciliation,
 } from "~/domains/purchase-import/server/repo/reconciliation";
+import { undoSenderAttribution } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
   previewMailTriage,
   reclassifyEmails,
@@ -44,9 +46,14 @@ import {
 } from "~/domains/purchase-import/server/service/gmail/reclassify";
 import { sweepImportedProductCategories } from "~/domains/purchase-import/server/service/import-category-sweep";
 import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
-import { runAfterCommit } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import { createAppError } from "~/server/errors/app-error";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import { classifySessionMail } from "./gmail/session-classification";
 
@@ -146,11 +153,8 @@ export const purchaseImportHandlers = implementOperationDomain(
       previewMemberControlledMailMatches(context, input),
     controlledMailImport: (context, input) =>
       startMemberControlledMailImport(context, input),
-    resumeControlledMailImport: (context, input) =>
-      changeMailImport(context, { kind: "resume", ...input }),
     mailImport: (context, input) => mailImportStatusFor(context, input.member),
-    setMailImport: (context, input) =>
-      changeMailImport(context, { kind: "switch", ...input }),
+    setMailImport: (context, input) => changeMailImport(context, input),
     setHouseholdReceiptLookup: (context, input) =>
       changeHouseholdReceiptLookup(context, input),
     setMailHistory: (context, { enabled }) => setMailHistory(context, enabled),
@@ -170,5 +174,61 @@ export const purchaseImportHandlers = implementOperationDomain(
       startMemberMailDiscovery(context, input.mailboxId, { broad: true }),
     promoteMailDiscovery: (context, input) =>
       promoteMemberMailDiscovery(context, input.runId),
+    undoSenderAttribution: async (context, input) => {
+      const party = isDirectMember(context.actorContext)
+        ? await context.currentParty()
+        : null;
+      if (!party) {
+        throw createAppError(
+          "HOUSEHOLD_MEMBER_REQUIRED",
+          "A household member must undo a sender attribution.",
+        );
+      }
+      if ("questionId" in input) {
+        const undone = await undoVendorSenderQuestionAnswer(
+          context.db,
+          context.actorContext,
+          { questionId: input.questionId, memberPartyId: party.id },
+        );
+        return {
+          operationId: undone.operationId,
+          sender: undone.sender,
+          restoredVendorIds: undone.restoredVendorShortcodes,
+          replayed: undone.replayed,
+        };
+      }
+      const undone = await withTransactionDatabase(context.db, async (db) => {
+        const result = await undoSenderAttribution(
+          db,
+          "operationId" in input
+            ? {
+                operationId: input.operationId,
+                sender: input.sender,
+                auditEntryKeys: input.auditEntryKeys,
+              }
+            : {
+                sender: input.sender,
+                auditEntryKeys: input.auditEntryKeys,
+              },
+          context.actorContext,
+        );
+        if (!result.replayed) {
+          await publishBackgroundTasks(db, [
+            {
+              kind: "maintenance.purchase-discovery",
+              wake: "repair",
+              requestedAt: new Date().toISOString(),
+            },
+          ]);
+        }
+        return result;
+      });
+      return {
+        operationId: undone.operationId,
+        sender: undone.sender,
+        restoredVendorIds: undone.restoredVendorShortcodes,
+        replayed: undone.replayed,
+      };
+    },
   },
 );

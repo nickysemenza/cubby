@@ -39,11 +39,7 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
       open={open}
       onOpenChange={changeOpen}
       title="Import mail history"
-      description={
-        scope.vendorAccountId
-          ? "Uses the Vendor’s search in your selected mailbox and assigns the import to this Vendor Account. Other automatic imports on that mailbox pause until you resume them. Paid AI uses the household budget."
-          : "Searches this Vendor’s history in the selected mailbox. Other automatic imports on that mailbox pause until you resume them. Paid AI uses the household budget."
-      }
+      description={`Searches this ${scope.vendorAccountId ? "account’s Vendor" : "Vendor’s history"} in the selected mailbox, after any search already running there. Automatic imports keep running. Paid AI uses the household budget.`}
       trigger={
         <Button variant="outline" size="sm" onClick={() => changeOpen(true)}>
           Import mail history

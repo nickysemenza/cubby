@@ -6,6 +6,7 @@ import { workQueueRecordInput } from "@cubby/schemas/work-queue";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
   AiSuggestionNote,
@@ -75,6 +76,33 @@ export function RecordNeedsYouQuestion({
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <UrgencyBadge item={item} />
         <span className="min-w-0 text-foreground">{item.prompt}</span>
+        {item.kind === "vendor_sender" ? (
+          <>
+            <span
+              data-testid="needs-you-sender-address"
+              className="font-mono text-xs text-foreground"
+            >
+              {item.senderAddress}
+            </span>
+            <EntityRefLink
+              entity={
+                item.primaryRef.id === recordId
+                  ? item.secondaryRef.entity
+                  : item.primaryRef.entity
+              }
+              id={
+                item.primaryRef.id === recordId
+                  ? item.secondaryRef.id
+                  : item.primaryRef.id
+              }
+              name={
+                (item.primaryRef.id === recordId
+                  ? item.secondaryRef.label
+                  : item.primaryRef.label) ?? undefined
+              }
+            />
+          </>
+        ) : null}
         <ComparedRefs refs={others} />
         <Link
           to="/work"

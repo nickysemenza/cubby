@@ -3946,6 +3946,11 @@ export async function searchMail(
   const controlled = actor.runId
     ? await controlledMailScopeForRun(db, actor.runId)
     : null;
+  if (controlled && !controlled.scopedQueries.length)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "This Mail import has no search left for its Vendor. Work from the Emails it already holds.",
+    );
   const openDefect = controlled ? openMailSearchDefect(input.query) : null;
   if (openDefect)
     throw createAppError(

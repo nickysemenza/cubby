@@ -74,7 +74,7 @@ extension CubbyClient {
 public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         case mapAccount, mergeSame, keepDistinct, setPurchaser, classifyKind
-        case acknowledgeAlert, uploadEvidence, repairChoice, dismiss
+        case acknowledgeAlert, uploadEvidence, repairChoice, confirmVendorSender, dismiss
         case other(String)
 
         public init(wire: String) {
@@ -87,6 +87,7 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
             case "acknowledge_alert": self = .acknowledgeAlert
             case "upload_evidence": self = .uploadEvidence
             case "repair_choice": self = .repairChoice
+            case "confirm_vendor_sender": self = .confirmVendorSender
             case "dismiss": self = .dismiss
             default: self = .other(wire)
             }
@@ -159,6 +160,17 @@ extension NeedsYouQuestionWire {
                         id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
                         standing: $0.standing)
                 })
+        case .vendorSender(let q):
+            Common(
+                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+                clusterCount: q.clusterCount,
+                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
+                missingFact: q.missingFact, anomaly: q.anomaly,
+                actions: q.actions.map {
+                    NeedsYouAction(
+                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
+                        standing: $0.standing)
+                })
         case .unrecognized: nil
         }
     }
@@ -190,9 +202,19 @@ extension NeedsYouQuestionWire {
 
     public var primaryRef: NeedsYouEntityRef? { common?.primaryRef }
 
-    /// The second compared record; only a duplicate or conflict carries one.
+    /// The second record: the compared record on a duplicate or conflict, or the candidate Vendor
+    /// on a sender-verification question.
     public var secondaryRef: NeedsYouEntityRef? {
-        if case .duplicateOrConflict(let question) = self { return question.secondaryRef }
+        switch self {
+        case .duplicateOrConflict(let question): question.secondaryRef
+        case .vendorSender(let question): question.secondaryRef
+        default: nil
+        }
+    }
+
+    /// The normalized sender address on a `vendor_sender` confirmation card.
+    public var senderAddress: String? {
+        if case .vendorSender(let question) = self { return question.senderAddress }
         return nil
     }
 
@@ -233,24 +255,25 @@ extension NeedsYouQuestionWire {
         case .ambiguousPurchaser: "Who bought this"
         case .triageDecision: "Triage"
         case .worldAnomaly: "Alert"
+        case .vendorSender: "Confirm sender"
         case .unrecognized: "Question"
         }
     }
 
     /// The actions one answer can apply across the whole cluster, as the server accepts them
     /// (`isNeedsYouBulkAnswer`): only the uniform `keep_distinct` / `dismiss` on duplicate cards,
-    /// and never a merge or a repair question, which stay per card. World anomalies offer only
-    /// `acknowledge_alert` / `dismiss`.
+    /// and never a merge, a repair question, or a sender-to-vendor confirmation, which always
+    /// stay per card. World anomalies offer only `acknowledge_alert` / `dismiss`.
     public var clusterActions: [NeedsYouAction] {
         switch self {
-        case .unrecognized: []
+        case .unrecognized, .vendorSender: []
         case .duplicateOrConflict:
             actions.filter { $0.kind == .keepDistinct || $0.kind == .dismiss }
         case .worldAnomaly:
             actions.filter { $0.kind == .acknowledgeAlert || $0.kind == .dismiss }
         default:
-            actions.contains { $0.kind == .repairChoice }
-                ? [] : actions.filter { $0.kind != .mergeSame }
+            actions.contains { $0.kind == .repairChoice || $0.kind == .confirmVendorSender }
+                ? [] : actions.filter { $0.kind != .mergeSame && $0.kind != .confirmVendorSender }
         }
     }
 
@@ -258,6 +281,7 @@ extension NeedsYouQuestionWire {
     /// Cluster counts move with every answer and don't count as a change.
     public func asksTheSame(as other: NeedsYouQuestionWire) -> Bool {
         prompt == other.prompt && actions == other.actions && primaryRef == other.primaryRef
+            && secondaryRef == other.secondaryRef && senderAddress == other.senderAddress
             && candidateRefs == other.candidateRefs && missingFact == other.missingFact
             && anomaly == other.anomaly
     }
@@ -268,7 +292,7 @@ extension NeedsYouQuestionWire {
     /// it ("Matches PUR-0001" reads "Matches Corner Cafe"). The server writes the label with
     /// codes; a code stays while its name is unknown, and beside a name two records share.
     public func label(for action: NeedsYouAction, naming name: (NeedsYouEntityRef) -> String?) -> String {
-        let named = ([primaryRef].compactMap { $0 } + candidateRefs)
+        let named = ([primaryRef, secondaryRef].compactMap { $0 } + candidateRefs)
             .compactMap { ref in name(ref).map { (id: ref.id, name: $0) } }
         let replacements = named.map { ref in
             let shared = named.contains { $0.id != ref.id && $0.name == ref.name }

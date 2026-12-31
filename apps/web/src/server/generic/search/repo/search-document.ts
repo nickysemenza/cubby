@@ -60,7 +60,6 @@ import {
   searchEntitySql,
   searchResultRole,
 } from "~/server/generic/search/repo/search-document-read";
-import { weightedSearchVector } from "~/server/generic/search/repo/search-lexical";
 import type {
   SearchFactLoader,
   SearchHitRef,
@@ -872,7 +871,7 @@ async function upsertSearchDocumentBatch(
         d.aliases, d.keywords, d.body, d."imageText", d."normalizedText",
         d."groupProductId", d."groupRole", d.emoji, d."coverImageKey",
         d.facts, d."fieldFacts", d."placementSummary",
-        d."sourceHash", d."embeddingTextHash", d."searchVector",
+        d."sourceHash", d."embeddingTextHash",
         d."nameTags", d."noteTags"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
@@ -885,7 +884,7 @@ async function upsertSearchDocumentBatch(
       aliases, keywords, body, "imageText", "normalizedText",
       "groupProductId", "groupRole", emoji, "coverImageKey",
       facts, "fieldFacts", "placementSummary",
-      "searchVector", "nameTags", "noteTags",
+      "nameTags", "noteTags",
       "sourceHash", "embeddingTextHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
@@ -893,19 +892,13 @@ async function upsertSearchDocumentBatch(
       input.body, input."imageText", input."normalizedText",
       input."groupProductId", input."groupRole", input.emoji, input."coverImageKey",
       coalesce(input.facts, ARRAY[]::text[]), input."fieldFacts", input."placementSummary",
-      input."searchVector",
       input."nameTags",
       input."noteTags",
       input."sourceHash",
       input."embeddingTextHash"
     -- Stream the live-row check and each conflict in the same lock order.
     FROM (
-      SELECT i.*, (
-        ${weightedSearchVector(sql`i.title`, "A")} ||
-        ${weightedSearchVector(sql`concat_ws(' ', i.subtitle, array_to_string(i.aliases, ' '), array_to_string(i.keywords, ' '))`, "B")} ||
-        ${weightedSearchVector(sql`i.body`, "C")} ||
-        ${weightedSearchVector(sql`i."imageText"`, "D")}
-      ) AS "searchVector", name_tags."nameTags", note_tags."noteTags", false AS missing
+      SELECT i.*, name_tags."nameTags", note_tags."noteTags", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
         title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text, "imageText" text,
         "normalizedText" text, "groupProductId" uuid, "groupRole" text, emoji text, "coverImageKey" text,
@@ -926,7 +919,6 @@ async function upsertSearchDocumentBatch(
         AND current_document."imageText" = input."imageText"
         AND current_document.title = input.title
         AND current_document."normalizedText" IS NOT DISTINCT FROM input."normalizedText"
-        AND current_document."searchVector" IS NOT DISTINCT FROM input."searchVector"
         AND current_document."groupProductId" IS NOT DISTINCT FROM input."groupProductId"
         AND current_document."groupRole" IS NOT DISTINCT FROM input."groupRole"
         AND current_document.emoji IS NOT DISTINCT FROM input.emoji
@@ -952,7 +944,6 @@ async function upsertSearchDocumentBatch(
       facts = EXCLUDED.facts,
       "fieldFacts" = EXCLUDED."fieldFacts",
       "placementSummary" = EXCLUDED."placementSummary",
-      "searchVector" = EXCLUDED."searchVector",
       "nameTags" = EXCLUDED."nameTags",
       "noteTags" = EXCLUDED."noteTags",
       "sourceHash" = EXCLUDED."sourceHash",
@@ -965,7 +956,6 @@ async function upsertSearchDocumentBatch(
       OR "SearchDocument"."imageText" IS DISTINCT FROM EXCLUDED."imageText"
       OR "SearchDocument".title IS DISTINCT FROM EXCLUDED.title
       OR "SearchDocument"."normalizedText" IS DISTINCT FROM EXCLUDED."normalizedText"
-      OR "SearchDocument"."searchVector" IS DISTINCT FROM EXCLUDED."searchVector"
       OR "SearchDocument"."groupProductId" IS DISTINCT FROM EXCLUDED."groupProductId"
       OR "SearchDocument"."groupRole" IS DISTINCT FROM EXCLUDED."groupRole"
       OR "SearchDocument".emoji IS DISTINCT FROM EXCLUDED.emoji

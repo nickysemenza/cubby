@@ -6,7 +6,10 @@ import {
   readReclassificationReceiptsByKeys,
   reclassificationReceiptKey,
 } from "~/domains/purchase-import/server/repo/gmail/reclassification-receipt";
-import { writeRunningAttemptProgress } from "~/domains/run/server/repo/ai-work-state";
+import {
+  replaceRunCheckpointSql,
+  writeRunningAttemptProgress,
+} from "~/domains/run/server/repo/ai-work-state";
 import type { Database } from "~/server/db";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import { claimWorkflowRun } from "~/server/workflows/runs/lifecycle";
@@ -66,14 +69,15 @@ export async function advanceReclassificationRun(
     results.push(await executeReclassificationTarget(db, owner, target, ports));
   const complete = results.length === input.emails.length;
   const failed = results.some((result) => result.outcome === "failed");
+  const checkpoint = mailReclassificationCheckpoint.parse({
+    kind: "mail_reclassification",
+    version: 1,
+    attempt: params.attempt,
+    complete,
+    results,
+  });
   await writeRunningAttemptProgress(db, owner.id, params.attempt, {
-    progress: mailReclassificationCheckpoint.parse({
-      kind: "mail_reclassification",
-      version: 1,
-      attempt: params.attempt,
-      complete,
-      results,
-    }),
+    progress: replaceRunCheckpointSql(checkpoint),
     ...(complete
       ? {
           status: failed ? "failed" : "completed",

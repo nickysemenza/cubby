@@ -59,6 +59,7 @@ import {
   and,
   asc,
   desc,
+  eq,
   getTableColumns,
   getTableName,
   inArray,
@@ -197,6 +198,83 @@ const totalFlagsSchema = z.record(
   z.string(),
   z.union([z.number(), z.boolean(), z.null()]),
 );
+const FACET_ROW_RANGE = 0;
+const FACET_ROW_VALUE = 1;
+const FACET_ROW_UNRESOLVED = 2;
+const facetUnionRowSchema = z.object({
+  position: z.coerce.number().int(),
+  rowKind: z.coerce.number().int(),
+  value: z.string().nullable(),
+  count: z.coerce.number().int().nullable(),
+  minVal: z.string().nullable(),
+  maxVal: z.string().nullable(),
+});
+
+type PlannedFacet = {
+  position: number;
+  descriptorId: string;
+  descriptor: DeclaredFilterDescriptor;
+  kind: "range" | "values";
+  hasUnknown: boolean;
+};
+
+function assembleFacetResults(
+  planned: readonly PlannedFacet[],
+  parsedRows: readonly z.infer<typeof facetUnionRowSchema>[],
+): ListFacet[] {
+  const rangesByPos = new Map<
+    number,
+    { min: string | null; max: string | null }
+  >();
+  const valuesByPos = new Map<
+    number,
+    Array<{ value: string | null; count: number }>
+  >();
+  const unresolvedByPos = new Map<number, number>();
+  for (const row of parsedRows) {
+    if (row.rowKind === FACET_ROW_RANGE) {
+      rangesByPos.set(row.position, {
+        min: row.minVal,
+        max: row.maxVal,
+      });
+    } else if (row.rowKind === FACET_ROW_UNRESOLVED) {
+      unresolvedByPos.set(row.position, row.count ?? 0);
+    } else {
+      const list = valuesByPos.get(row.position);
+      const entry = { value: row.value, count: row.count ?? 0 };
+      if (list) list.push(entry);
+      else valuesByPos.set(row.position, [entry]);
+    }
+  }
+  return planned.map((entry): ListFacet => {
+    const unresolvedCount = entry.hasUnknown
+      ? (unresolvedByPos.get(entry.position) ?? 0)
+      : undefined;
+    if (entry.kind === "range") {
+      const bounds = rangesByPos.get(entry.position);
+      return {
+        id: entry.descriptorId,
+        kind: "range",
+        min: bounds?.min ?? null,
+        max: bounds?.max ?? null,
+        ...(unresolvedCount === undefined ? {} : { unresolvedCount }),
+      };
+    }
+    const rows = valuesByPos.get(entry.position) ?? [];
+    return {
+      id: entry.descriptorId,
+      kind: "values",
+      ...(unresolvedCount === undefined ? {} : { unresolvedCount }),
+      options: rows.flatMap(({ value: key, count }) =>
+        key !== null
+          ? [{ value: key, count }]
+          : entry.descriptor.nullable
+            ? [{ value: FILTER_NONE, count }]
+            : [],
+      ),
+    };
+  });
+}
 
 export {
   declaredFilterPredicates,
@@ -298,12 +376,19 @@ type ListSelection<Row> =
        * stored columns. Relational queries belong in `load`, never here.
        */
       select?: (page: ListPage, projection: ListProjection) => Promise<Row[]>;
+      /** Internal: embeds `countExpr` into the same statement as `select`. */
+      selectWithCount?: (
+        page: ListPage,
+        projection: ListProjection,
+        countExpr: SQL<number>,
+      ) => Promise<{ rows: Row[]; total: number | undefined }>;
       /** Internal: true when `select` was built by `readRows` and honors `page.limit`/`page.offset`. */
       scaffoldPagination?: true;
       load?: never;
     }
   | {
       select?: never;
+      selectWithCount?: never;
       scaffoldPagination?: never;
       /**
        * Enrich only the selected IDs. The scaffold owns filtering, sorting and
@@ -1026,6 +1111,7 @@ export function listScaffold<
           Extract<ListSelection<Row>, { load: unknown }>["load"]
         >;
         select?: never;
+        selectWithCount?: never;
         scaffoldPagination?: never;
         physicalColumns?: never;
       }
@@ -1037,6 +1123,12 @@ export function listScaffold<
             ListSelection<Row>,
             { select?: unknown; load?: never }
           >["select"]
+        >;
+        selectWithCount: NonNullable<
+          Extract<
+            ListSelection<Row>,
+            { select?: unknown; load?: never }
+          >["selectWithCount"]
         >;
         load?: never;
       } => {
@@ -1050,6 +1142,10 @@ export function listScaffold<
     const physicalColumns = new Set(
       Object.keys(columns).filter((key) => columns[key] === physical[key]),
     );
+    const needsPageIds = (page: ListPage) =>
+      scope === "list" &&
+      page.orderBy.length > 0 &&
+      Object.keys(columns).length > physicalColumns.size;
     return {
       physicalColumns,
       scaffoldPagination: true,
@@ -1057,18 +1153,15 @@ export function listScaffold<
         const query = unwrapDb(db);
         // Counts and page eligibility never need the calculated display fields.
         // Sort the bounded result again after fetching the selected rows by ID.
-        const pageIds =
-          scope === "list" &&
-          page.orderBy.length > 0 &&
-          Object.keys(columns).length > physicalColumns.size
-            ? query
-                .select({ id: sql<string>`${table.id}` })
-                .from(listTable)
-                .where(page.where)
-                .orderBy(...page.orderBy)
-                .limit(page.limit)
-                .offset(page.offset)
-            : null;
+        const pageIds = needsPageIds(page)
+          ? query
+              .select({ id: sql<string>`${table.id}` })
+              .from(listTable)
+              .where(page.where)
+              .orderBy(...page.orderBy)
+              .limit(page.limit)
+              .offset(page.offset)
+          : null;
         const rows = query
           .select(columns)
           .from(listTable)
@@ -1081,6 +1174,56 @@ export function listScaffold<
             ? await rows.limit(page.limit).offset(page.offset)
             : await rows
         ) as Row[];
+      },
+      selectWithCount: async (page, _projection, countExpr) => {
+        const query = unwrapDb(db);
+        let rawRows: Array<Record<string, unknown>>;
+        if (needsPageIds(page)) {
+          const pageIdsCte = query.$with("_page_ids").as(
+            query
+              .select({
+                _pageId: sql<string>`${table.id}`.as("_page_id"),
+                _pageTotal: sql<number>`${countExpr}`.as("_page_total"),
+              })
+              .from(listTable)
+              .where(page.where)
+              .orderBy(...page.orderBy)
+              .limit(page.limit)
+              .offset(page.offset),
+          );
+          rawRows = await query
+            .with(pageIdsCte)
+            .select({
+              ...columns,
+              __listTotal: pageIdsCte._pageTotal,
+            })
+            .from(listTable)
+            .innerJoin(pageIdsCte, eq(table.id, pageIdsCte._pageId))
+            .orderBy(...page.orderBy);
+        } else {
+          rawRows = await query
+            .select({
+              ...columns,
+              __listTotal: countExpr,
+            })
+            .from(listTable)
+            .where(page.where)
+            .orderBy(...page.orderBy)
+            .limit(page.limit)
+            .offset(page.offset);
+        }
+        const firstTotal = rawRows[0]?.__listTotal;
+        const total =
+          typeof firstTotal === "number"
+            ? firstTotal
+            : typeof firstTotal === "string"
+              ? Number(firstTotal)
+              : undefined;
+        const rows = rawRows.map((row) => {
+          const { __listTotal: _, ...rest } = row;
+          return rest as Row;
+        });
+        return { rows, total };
       },
     };
   };
@@ -1336,6 +1479,276 @@ export function listScaffold<
       )
       .groupBy(sql`${parent}`);
     return new Map(rows.map((row) => [row.code, row.count]));
+  };
+  const selectFacetCandidates = (
+    uniqueIds: readonly string[],
+    parsedFilters: ListFilterValues,
+  ) => {
+    const allDescriptors = descriptorsFor(entity);
+    const candidates: Array<{
+      descriptorId: string;
+      descriptor: DeclaredFilterDescriptor;
+      derived: (typeof derivedFields)[string] | undefined;
+      base: FilterColumn | undefined;
+      model: NonNullable<typeof fieldModel>["fields"][number] | undefined;
+      restKey: string;
+      rest: ListFilterValues;
+    }> = [];
+    for (const descriptorId of uniqueIds) {
+      const descriptor = allDescriptors.find(
+        (candidate) => candidate.columnId === descriptorId,
+      );
+      const [columnKey] = descriptor?.stored?.columns ?? [];
+      if (!descriptor || descriptor.anyOf !== null) continue;
+      const derived = descriptor.derived
+        ? derivedFields[descriptor.derived]
+        : undefined;
+      if (
+        derived &&
+        (derived.shape !== "value" || derived.type === "dateInterval")
+      )
+        continue;
+      if (columnKey === undefined && !derived) continue;
+      const base =
+        columnKey === undefined
+          ? undefined
+          : storedColumn(entity, table, descriptor, columnKey);
+      const model = fieldModel?.fields.find(
+        (field) => field.key === descriptor.derived,
+      );
+      // Picking a hierarchy node matches its descendants too; a direct count
+      // would show a parent with child-only rows as 0.
+      if (
+        descriptor.kind === "idMulti" &&
+        isHierarchyEntity(String(base?.reference ?? model?.reference?.entity))
+      )
+        continue;
+      const own = new Set([
+        descriptor.field ?? descriptor.columnId,
+        ...descriptorValueKeys(descriptor),
+      ]);
+      const removedKeys = Object.keys(parsedFilters)
+        .filter((key) => parsedFilters[key] !== undefined && own.has(key))
+        .sort();
+      const restKey = JSON.stringify(removedKeys);
+      const rest =
+        removedKeys.length === 0
+          ? parsedFilters
+          : Object.fromEntries(
+              Object.entries(parsedFilters).filter(([key]) => !own.has(key)),
+            );
+      candidates.push({
+        descriptorId,
+        descriptor,
+        derived,
+        base,
+        model,
+        restKey,
+        rest,
+      });
+    }
+    return candidates;
+  };
+  const compileFacetBranch = (
+    db: Database | DrizzleTransaction,
+    candidate: ReturnType<typeof selectFacetCandidates>[number],
+    context: ListContext,
+    position: number,
+  ): { planned: PlannedFacet; branches: SQL[] } | null => {
+    const { descriptorId, descriptor, derived, base, model, rest } = candidate;
+    const available = descriptorAvailabilitySql(entity, table, descriptor, {
+      derived: derivedSql,
+      rows: rowsSql,
+      context,
+    });
+    const certain = scaffold.where(rest, { context, membership: "certain" });
+    const where = and(certain, available ?? undefined);
+    const hasUnknown = available !== null || scaffold.hasResultFilters(rest);
+    const value = descriptor.derived
+      ? derivedValueSql(entity, derivedSql, descriptor.derived, context)
+      : base?.value;
+    if (!value) return null;
+    const stored = {
+      value,
+      kind:
+        derived?.shape === "value"
+          ? model?.kind === "timestamp"
+            ? "timestamp"
+            : derived.type
+          : (base?.kind ?? "text"),
+      reference: model?.reference?.entity ?? base?.reference ?? null,
+    };
+    const branches: SQL[] = [];
+    let planned: PlannedFacet;
+    if (descriptor.kind === "range") {
+      const bound = (aggregate: "min" | "max") =>
+        stored.kind === "timestamp"
+          ? sql<
+              string | null
+            >`${householdDaySql(sql`${sql.raw(aggregate)}(${value})`)}::text`
+          : sql<string | null>`${sql.raw(aggregate)}(${value})::text`;
+      const rangeQuery = unwrapDb(db)
+        .select({
+          position: sql<number>`${position}::int`.as("position"),
+          rowKind: sql<number>`${FACET_ROW_RANGE}::int`.as("rowKind"),
+          value: sql<string | null>`NULL::text`.as("value"),
+          count: sql<number | null>`NULL::int`.as("count"),
+          minVal: bound("min").as("minVal"),
+          maxVal: bound("max").as("maxVal"),
+        })
+        .from(listTable)
+        .where(where);
+      planned = {
+        position,
+        descriptorId,
+        descriptor,
+        kind: "range",
+        hasUnknown,
+      };
+      branches.push(sql`(${rangeQuery})`);
+    } else {
+      const keyed = facetValueSql(entity, descriptor, stored);
+      if (keyed === null) return null;
+      const valuesQuery = unwrapDb(db)
+        .select({
+          value: sql<string | null>`(${keyed})::text`.as("value"),
+          count: sql<number>`count(*)::int`.as("count"),
+        })
+        .from(listTable)
+        .where(where)
+        .groupBy(sql`1`);
+      planned = {
+        position,
+        descriptorId,
+        descriptor,
+        kind: "values",
+        hasUnknown,
+      };
+      branches.push(sql`(
+        SELECT ${position}::int AS position,
+               ${FACET_ROW_VALUE}::int AS "rowKind",
+               _facet_v.value AS value,
+               _facet_v.count AS count,
+               NULL::text AS "minVal",
+               NULL::text AS "maxVal"
+        FROM (${valuesQuery}) _facet_v
+      )`);
+    }
+    if (hasUnknown) {
+      const unresolvedWhere = and(
+        scaffold.where(rest, { context, membership: "possible" }),
+        sql`(${where ?? sql`true`}) IS NOT TRUE`,
+      );
+      const unresolvedQuery = countWhereQuery(db, listTable, unresolvedWhere);
+      branches.push(sql`(
+        SELECT ${position}::int AS position,
+               ${FACET_ROW_UNRESOLVED}::int AS "rowKind",
+               NULL::text AS value,
+               (${unresolvedQuery})::int AS count,
+               NULL::text AS "minVal",
+               NULL::text AS "maxVal"
+      )`);
+    }
+    return { planned, branches };
+  };
+  const readSelectedWithEmbeddedCount = <OutRow>(
+    db: Database | DrizzleTransaction,
+    selectWithCount: NonNullable<ListSelection<OutRow>["selectWithCount"]>,
+    page: ListPage,
+    projection: ListProjection,
+    useEntityKindCount: boolean,
+    entityKindCountSql: SQL<number>,
+    readEntityKindCount: () => Promise<number>,
+    where: SQL | undefined,
+  ) =>
+    traceListPageWithCount(async (span) => {
+      const countExpr = useEntityKindCount
+        ? entityKindCountSql
+        : sql<number>`count(*) OVER ()::int`;
+      const { rows: data, total } = await selectWithCount(
+        page,
+        projection,
+        countExpr,
+      );
+      // With a positive LIMIT, an empty first page proves the total is zero.
+      // Later empty pages need a count because OFFSET may hide matches.
+      const count =
+        total ??
+        (page.offset === 0 && page.limit > 0
+          ? 0
+          : useEntityKindCount
+            ? await readEntityKindCount()
+            : await countWhere(db, table, where, listTable));
+      const hasNextPage = page.offset + page.limit < count;
+      span.setAttributes({
+        "db.result_count": data.length,
+        "db.total_count": count,
+        "list.rows": data.length,
+      });
+      return { data, count, hasNextPage };
+    });
+  const readFlatSelectedPage = async <OutRow>(opts: {
+    db: Database | DrizzleTransaction;
+    readIntent: ListReadIntent;
+    includeCount: boolean;
+    take: number;
+    page: ListPage;
+    projection: ListProjection;
+    selectRows: (
+      page: ListPage,
+      projection: ListProjection,
+    ) => Promise<OutRow[]>;
+    selectWithCount?: ListSelection<OutRow>["selectWithCount"];
+    customCount?: () => Promise<number>;
+    useEntityKindCount: boolean;
+    entityKindCountSql: SQL<number>;
+    readEntityKindCount: () => Promise<number>;
+    where: SQL | undefined;
+  }): Promise<{
+    data: OutRow[];
+    count: number | undefined;
+    hasNextPage: boolean;
+  }> => {
+    if (!opts.includeCount) {
+      return executeListQueryWithoutCount({
+        rows: () =>
+          opts.selectRows(
+            { ...opts.page, limit: opts.take + 1 },
+            opts.projection,
+          ),
+        pageSize: opts.take,
+      });
+    }
+    if (
+      opts.readIntent !== "count" &&
+      !opts.customCount &&
+      opts.selectWithCount
+    ) {
+      return readSelectedWithEmbeddedCount(
+        opts.db,
+        opts.selectWithCount,
+        opts.page,
+        opts.projection,
+        opts.useEntityKindCount,
+        opts.entityKindCountSql,
+        opts.readEntityKindCount,
+        opts.where,
+      );
+    }
+    const res = await executeListQueryWithCount({
+      kind: opts.readIntent,
+      rows: () => opts.selectRows(opts.page, opts.projection),
+      count:
+        opts.customCount ??
+        (opts.useEntityKindCount
+          ? opts.readEntityKindCount
+          : () => countWhere(opts.db, table, opts.where, listTable)),
+    });
+    return {
+      ...res,
+      hasNextPage:
+        res.count !== undefined && opts.page.offset + opts.take < res.count,
+    };
   };
   const scaffold = {
     entity,
@@ -1946,128 +2359,87 @@ export function listScaffold<
       filters: ListFilterValues,
       descriptorId: string,
     ): Promise<ListFacet | null> {
-      const descriptor = descriptorsFor(entity).find(
-        (candidate) => candidate.columnId === descriptorId,
-      );
-      const [columnKey] = descriptor?.stored?.columns ?? [];
-      if (!descriptor || descriptor.anyOf !== null) return null;
-      const derived = descriptor.derived
-        ? derivedFields[descriptor.derived]
-        : undefined;
-      if (
-        derived &&
-        (derived.shape !== "value" || derived.type === "dateInterval")
-      )
-        return null;
-      if (columnKey === undefined && !derived) return null;
-      const own = new Set([
-        descriptor.field ?? descriptor.columnId,
-        ...descriptorValueKeys(descriptor),
-      ]);
-      const rest = Object.fromEntries(
-        Object.entries(listFilterValues.parse(filters)).filter(
-          ([key]) => !own.has(key),
-        ),
-      );
-      const base =
-        columnKey === undefined
-          ? undefined
-          : storedColumn(entity, table, descriptor, columnKey);
-      const model = fieldModel?.fields.find(
-        (field) => field.key === descriptor.derived,
-      );
-      // Picking a hierarchy node matches its descendants too; a direct count
-      // would show a parent with child-only rows as 0.
-      if (
-        descriptor.kind === "idMulti" &&
-        isHierarchyEntity(String(base?.reference ?? model?.reference?.entity))
-      )
-        return null;
-      const context = await scaffold.context(
-        db,
-        {
-          filters: rest,
-          sorts: descriptor.derived
-            ? [{ orderBy: descriptor.derived, direction: "asc" }]
-            : [],
-        },
-        [],
-        { projection: false },
-      );
-      const available = descriptorAvailabilitySql(entity, table, descriptor, {
-        derived: derivedSql,
-        rows: rowsSql,
-        context,
-      });
-      const certain = scaffold.where(rest, { context, membership: "certain" });
-      const where = and(certain, available ?? undefined);
-      const hasUnknown = available !== null || scaffold.hasResultFilters(rest);
-      const unresolvedCount = hasUnknown
-        ? await countWhere(
-            db,
-            table,
-            and(
-              scaffold.where(rest, { context, membership: "possible" }),
-              sql`(${and(certain, available ?? undefined) ?? sql`true`}) IS NOT TRUE`,
-            ),
-            listTable,
-          )
-        : undefined;
-      const value = descriptor.derived
-        ? derivedValueSql(entity, derivedSql, descriptor.derived, context)
-        : base?.value;
-      if (!value) return null;
-      const stored = {
-        value,
-        kind:
-          derived?.shape === "value"
-            ? model?.kind === "timestamp"
-              ? "timestamp"
-              : derived.type
-            : (base?.kind ?? "text"),
-        reference: model?.reference?.entity ?? base?.reference ?? null,
-      };
-      if (descriptor.kind === "range") {
-        const bound = (aggregate: "min" | "max") =>
-          stored.kind === "timestamp"
-            ? sql<
-                string | null
-              >`${householdDaySql(sql`${sql.raw(aggregate)}(${value})`)}::text`
-            : sql<string | null>`${sql.raw(aggregate)}(${value})::text`;
-        const [row] = await unwrapDb(db)
-          .select({ min: bound("min"), max: bound("max") })
-          .from(listTable)
-          .where(where);
-        return {
-          id: descriptorId,
-          kind: "range",
-          min: row?.min ?? null,
-          max: row?.max ?? null,
-          ...(unresolvedCount === undefined ? {} : { unresolvedCount }),
-        };
+      const [facet] = await scaffold.countByMany(db, filters, [descriptorId]);
+      return facet ?? null;
+    },
+
+    /**
+     * Batched facets for multiple declared filters in one `UNION ALL` SQL
+     * statement, sharing filter-preparation contexts across facets with
+     * identical excluded-filter bases while preserving self-filter exclusion,
+     * `unresolvedCount`, range bounds, and option semantics.
+     */
+    async countByMany(
+      db: Database | DrizzleTransaction,
+      filters: ListFilterValues,
+      descriptorIds: readonly string[],
+    ): Promise<ListFacet[]> {
+      const uniqueIds = uniq(descriptorIds);
+      if (uniqueIds.length === 0) return [];
+      const parsedFilters = listFilterValues.parse(filters);
+      const candidates = selectFacetCandidates(uniqueIds, parsedFilters);
+      if (candidates.length === 0) return [];
+
+      // Share preparation and context across facets whose filtered base `rest`
+      // is identical (for example, every facet not currently filtered).
+      const preparation = new ListPreparationScope(db);
+      const restGroups = new Map<
+        string,
+        { rest: ListFilterValues; derivedKeys: Set<string> }
+      >();
+      for (const candidate of candidates) {
+        let group = restGroups.get(candidate.restKey);
+        if (!group) {
+          group = { rest: candidate.rest, derivedKeys: new Set() };
+          restGroups.set(candidate.restKey, group);
+        }
+        if (candidate.descriptor.derived) {
+          group.derivedKeys.add(candidate.descriptor.derived);
+        }
       }
-      const keyed = facetValueSql(entity, descriptor, stored);
-      if (keyed === null) return null;
-      const rows = await unwrapDb(db)
-        .select({
-          value: sql<string | null>`(${keyed})::text`,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(listTable)
-        .where(where)
-        .groupBy(sql`1`);
-      return {
-        id: descriptorId,
-        kind: "values",
-        ...(unresolvedCount === undefined ? {} : { unresolvedCount }),
-        options: rows.flatMap(({ value: key, count }) =>
-          key !== null
-            ? [{ value: key, count }]
-            : descriptor.nullable
-              ? [{ value: FILTER_NONE, count }]
-              : [],
-        ),
-      };
+      const contextByRestKey = new Map<string, ListContext>();
+      await Promise.all(
+        [...restGroups].map(async ([restKey, group]) => {
+          const context = await scaffold.context(
+            db,
+            {
+              filters: group.rest,
+              sorts: [...group.derivedKeys].map((orderBy) => ({
+                orderBy,
+                direction: "asc" as const,
+              })),
+              preparation,
+            },
+            [],
+            { projection: false },
+          );
+          contextByRestKey.set(restKey, context);
+        }),
+      );
+
+      const planned: PlannedFacet[] = [];
+      const branches: SQL[] = [];
+      for (const candidate of candidates) {
+        const context = contextByRestKey.get(candidate.restKey)!;
+        const compiled = compileFacetBranch(
+          db,
+          candidate,
+          context,
+          planned.length,
+        );
+        if (!compiled) continue;
+        planned.push(compiled.planned);
+        branches.push(...compiled.branches);
+      }
+      if (branches.length === 0) return [];
+      const rawRows = await unwrapDb(db).execute(
+        sql.join(branches, sql` UNION ALL `),
+        "objects",
+      );
+      return assembleFacetResults(
+        planned,
+        z.array(facetUnionRowSchema).parse(rawRows),
+      );
     },
 
     /**
@@ -3044,24 +3416,21 @@ export function listScaffold<
                       })
                     : readIntent !== "count" && readLoadedPage
                       ? await readLoadedPage()
-                      : !includeCount
-                        ? await executeListQueryWithoutCount({
-                            rows: () =>
-                              selectRows(
-                                { ...page, limit: take + 1 },
-                                projection,
-                              ),
-                            pageSize: take,
-                          })
-                        : await executeListQueryWithCount({
-                            kind: readIntent,
-                            rows: () => selectRows(page, projection),
-                            count:
-                              spec.count ??
-                              (useEntityKindCount
-                                ? readEntityKindCount
-                                : () => countWhere(db, table, where, source)),
-                          });
+                      : await readFlatSelectedPage({
+                          db,
+                          readIntent,
+                          includeCount,
+                          take,
+                          page,
+                          projection,
+                          selectRows,
+                          selectWithCount: spec.selectWithCount,
+                          customCount: spec.count,
+                          useEntityKindCount,
+                          entityKindCountSql,
+                          readEntityKindCount,
+                          where,
+                        });
               const { data, count } = result;
               const hasNextPage =
                 "hasNextPage" in result

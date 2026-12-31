@@ -6,6 +6,7 @@ import {
   type VendorId,
   type VendorAccountId,
   runEntityId,
+  vendorAccountId,
 } from "@cubby/schemas/identifiers";
 import {
   importSourceIdentity,
@@ -34,6 +35,7 @@ import {
   orderMail,
   orderMailAttachment,
   run as runTable,
+  vendorAccount,
 } from "~/server/db/retained-tables";
 
 import { assertMailRunMembership } from "./mail-run-membership";
@@ -56,6 +58,71 @@ export type ImportScope = {
 
 export class ImportSourceUnavailable extends Error {}
 
+/**
+ * Controlled discovery Runs store their selected `vendorAccountId` in
+ * `input.controlled.vendorAccountId` rather than `Run.vendorAccountId` so
+ * queued requests and sibling child imports never collide on
+ * `Run_one_active_vendor_account_key`. Earlier releases stored that selection
+ * on the parent discovery Run's `Run.vendorAccountId` column, so child
+ * `mail_import` Runs inherit `input.controlled.vendorAccountId` first and fall
+ * back to `parent.vendorAccountId` when absent, always verified live and owned
+ * by the mailbox owner's ledger party.
+ */
+export async function resolveImportScopeVendorAccountId(
+  db: Database,
+  row: {
+    purpose: RunPurpose;
+    ledgerPartyId: LedgerPartyId;
+    vendorId: VendorId | null;
+    vendorAccountId: VendorAccountId | null;
+    parentRunId: RunId | null;
+  },
+  lock = false,
+): Promise<VendorAccountId | null> {
+  if (row.vendorAccountId) return row.vendorAccountId;
+  if (row.purpose !== "mail_import" || !row.parentRunId) return null;
+  const [parent] = await getDb(db)
+    .select({
+      controlledAccountId: sql<unknown>`${runTable.input}->'controlled'->>'vendorAccountId'`,
+      vendorAccountId: runTable.vendorAccountId,
+    })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.id, row.parentRunId),
+        eq(runTable.purpose, "mail_discovery"),
+        eq(runTable.ledgerPartyId, row.ledgerPartyId),
+        notDeleted(runTable),
+      ),
+    )
+    .limit(1);
+  const rawAccountId = parent?.controlledAccountId ?? parent?.vendorAccountId;
+  if (rawAccountId == null) return null;
+  const parsed = vendorAccountId.safeParse(rawAccountId);
+  if (!parsed.success)
+    throw new ImportSourceUnavailable(
+      "Controlled mail import VendorAccount scope is invalid",
+    );
+  const accountQuery = getDb(db)
+    .select({ id: vendorAccount.id })
+    .from(vendorAccount)
+    .where(
+      and(
+        eq(vendorAccount.id, parsed.data),
+        eq(vendorAccount.ledgerPartyId, row.ledgerPartyId),
+        row.vendorId ? eq(vendorAccount.vendorId, row.vendorId) : undefined,
+        notDeleted(vendorAccount),
+      ),
+    )
+    .limit(1);
+  const [owned] = lock ? await accountQuery.for("share") : await accountQuery;
+  if (!owned)
+    throw new ImportSourceUnavailable(
+      "Controlled mail import VendorAccount is not owned by this mailbox member",
+    );
+  return owned.id;
+}
+
 export async function loadImportScope(
   db: Database,
   runId: RunId,
@@ -67,6 +134,7 @@ export async function loadImportScope(
       receiptRepairParentId: sql<RunId | null>`CASE
         WHEN ${runTable.purpose} = ${"mail_import"} AND ${runTable.input} ? 'receiptRepair'
         THEN ${runTable.parentRunId} END`,
+      parentRunId: runTable.parentRunId,
       shortcode: runTable.shortcode,
       purpose: runTable.purpose,
       status: runTable.status,
@@ -84,15 +152,23 @@ export async function loadImportScope(
     throw new ImportSourceUnavailable(
       "Purchase import run is not owned by this member",
     );
+  const purpose = runPurpose.parse(row.purpose);
+  const resolvedVendorAccountId = await resolveImportScopeVendorAccountId(db, {
+    purpose,
+    ledgerPartyId: row.ledgerPartyId,
+    vendorId: row.vendorId,
+    vendorAccountId: row.vendorAccountId,
+    parentRunId: row.parentRunId,
+  });
   return {
     runId: row.runId,
     receiptRepairParentId: row.receiptRepairParentId,
     shortcode: row.shortcode,
-    purpose: runPurpose.parse(row.purpose),
+    purpose,
     status: row.status,
     ledgerPartyId: row.ledgerPartyId,
     vendorId: row.vendorId,
-    vendorAccountId: row.vendorAccountId,
+    vendorAccountId: resolvedVendorAccountId,
   };
 }
 

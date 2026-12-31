@@ -13,7 +13,6 @@ import { z } from "zod";
 
 import type { ListEntity } from "~/entity/model/list-contracts";
 import { listReadRowSchema } from "~/entity/model/list-read-fields";
-import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { withListEntityMedia } from "~/server/entity-kernel/repo/entity-display-image";
 import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
 import {
@@ -60,8 +59,6 @@ export const listPageMeta = (
   metrics: page.metrics,
   batches: page.batches,
 });
-
-const FACET_CONCURRENCY = 4;
 
 const facetInputSchema = z.object({
   filters: z.record(z.string(), z.unknown()),
@@ -253,7 +250,7 @@ export function defineListOperations<
     },
     /**
      * Facets for the requested declared filters under the request's other
-     * filters (`listScaffold.countBy`); a filter without one is omitted.
+     * filters (`listScaffold.countByMany`); a filter without one is omitted.
      */
     async facets(context: EntityKernelContext, value: unknown) {
       const input = facetInputSchema.parse(value);
@@ -261,17 +258,12 @@ export function defineListOperations<
       const counter = binding.repository.scaffold;
       const facets = await withTrace(
         "entity.list.facets",
-        () =>
-          mapConcurrently(
-            [...new Set(input.facetIds)],
-            FACET_CONCURRENCY,
-            (id) => counter.countBy(context.db, filters, id),
-          ),
+        () => counter.countByMany(context.db, filters, input.facetIds),
         { "entity.kind": binding.entity },
       );
       return {
         entity: binding.entity,
-        facets: facets.filter((facet) => facet !== null),
+        facets,
       };
     },
     /**

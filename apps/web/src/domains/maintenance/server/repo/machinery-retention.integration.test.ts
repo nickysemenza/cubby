@@ -2,14 +2,21 @@ import { answerProducer } from "@cubby/schemas/field-provenance";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   mailboxDiscoveryProgress,
+  retainedMailClassificationWait,
   retainedMailContent,
 } from "@cubby/schemas/mailbox-research";
+import { preparePurchaseImportOut } from "@cubby/schemas/purchase-import";
+import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import {
   listAiUsageFilterOptions,
   summarizeAiUsage,
@@ -19,13 +26,18 @@ import {
   aiUsage,
   aiUsageDailyRollup,
   answer,
+  auditLog,
   decision,
   email,
   emailClassificationObservation,
+  image,
+  imageProcessingEvent,
+  imageProcessingJob,
   ledgerParty,
   mailHandlingReceipt,
   orderMail,
   run,
+  runOperation,
   shipmentSourceCapture,
 } from "~/server/db/schema";
 import {
@@ -35,7 +47,11 @@ import {
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 import {
+  compactEndedRunOperations,
   compactFinishedMailDiscoveryProgress,
+  pruneEndedMailHandlingReceipts,
+  pruneOldClassificationObservations,
+  pruneOldImageProcessingEvents,
   pruneRetiredAndEphemeralAnswers,
   rollupOldAiUsage,
   runMachineryRetentionPage,
@@ -65,17 +81,21 @@ describe("machinery retention", () => {
     return { id: party!.id, shortcode };
   };
 
-  it("prunes retired and expired semantic-query Answers while keeping live cache rows", async () => {
+  it("prunes retired, expired semantic-query, and >24h purchase.agent-turn Answers while preserving AuditLog provenance and image raw costs", async () => {
     const db = getDb(ctx.db);
+    const hoursAgo = (hours: number) =>
+      new Date(now.getTime() - hours * 60 * 60 * 1000);
+    const party = await makeParty();
+    const provenanceInputHash = "syn-ans-field-provenance";
     await db.insert(answer).values([
       {
-        inputHash: "syn-ans-turn",
+        inputHash: "syn-ans-turn-old",
         feature: "purchase.agent-turn",
         producer: "model",
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
-        createdAt: daysAgo(8),
+        createdAt: hoursAgo(26),
       },
       {
         inputHash: "syn-ans-turn-live",
@@ -84,7 +104,7 @@ describe("machinery retention", () => {
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
-        createdAt: daysAgo(2),
+        createdAt: hoursAgo(12),
       },
       {
         inputHash: "syn-ans-legacy",
@@ -122,19 +142,97 @@ describe("machinery retention", () => {
         output: { ok: true },
         createdAt: daysAgo(60),
       },
+      {
+        inputHash: provenanceInputHash,
+        feature: "field-suggestion",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        recordKey: `ledgerParty:${party.id}`,
+        field: "name",
+        output: {
+          proposal: {
+            value: "Synthetic Member",
+            label: "Synthetic Member",
+            confidence: 0.95,
+            runnerUp: null,
+          },
+        },
+        createdAt: daysAgo(90),
+      },
+      {
+        inputHash: "syn-ans-image-cost",
+        feature: "image.process",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        costMicros: 1_200,
+        raw: JSON.stringify({ standardCostMicros: 4_500 }),
+        output: { ok: true },
+        createdAt: daysAgo(90),
+      },
     ]);
+    const [auditRow] = await db
+      .insert(auditLog)
+      .values({
+        entityKind: "ledgerParty",
+        entityId: party.id,
+        action: "update",
+        userId: ctx.actor.userId,
+        changes: { name: { from: null, to: "Synthetic Member" } },
+        provenance: {
+          scope: { kind: "fields", key: `ledgerParty:${party.id}` },
+          version: 1,
+          inputs: [{ kind: "answer", inputHash: provenanceInputHash }],
+        },
+      })
+      .returning({ id: auditLog.id });
 
     const outcome = await pruneRetiredAndEphemeralAnswers(ctx.db, { now });
     expect(outcome).toEqual({ affected: 3, more: false });
+
+    // Run a full retention page too and confirm AuditLog -> Answer join and image standardCostMicros survive.
+    const page = await runMachineryRetentionPage(ctx.db, { now });
+    expect(page.more).toBe(false);
 
     const remaining = (
       await db.select({ inputHash: answer.inputHash }).from(answer)
     ).map((r) => r.inputHash);
     expect(remaining.sort()).toEqual([
+      provenanceInputHash,
+      "syn-ans-image-cost",
       "syn-ans-live",
       "syn-ans-semantic-fresh",
       "syn-ans-turn-live",
     ]);
+
+    const joined = await db.execute<{
+      auditId: string;
+      inputHash: string;
+    }>(sql`
+      SELECT l.id::text AS "auditId", a."inputHash"
+      FROM "AuditLog" l
+      CROSS JOIN LATERAL jsonb_array_elements(l.provenance->'inputs') used
+      JOIN "Answer" a ON a."inputHash" = used->>'inputHash'
+      WHERE l.id = ${auditRow!.id}::uuid
+    `);
+    expect(joined.rows).toEqual([
+      { auditId: auditRow!.id, inputHash: provenanceInputHash },
+    ]);
+
+    const imageAnswer = (
+      await db.execute<{
+        costMicros: string;
+        raw: string | null;
+      }>(sql`
+      SELECT "costMicros"::text AS "costMicros", raw
+      FROM "Answer" WHERE "inputHash" = 'syn-ans-image-cost'
+    `)
+    ).rows[0];
+    expect(Number(imageAnswer?.costMicros)).toBe(1_200);
+    expect(JSON.parse(imageAnswer!.raw!)).toEqual({
+      standardCostMicros: 4_500,
+    });
   });
 
   it("rolls up old AiUsage losslessly into AiUsageDailyRollup and clears observation FK", async () => {
@@ -1097,7 +1195,7 @@ describe("machinery retention", () => {
     expect(second.shipmentCapturesOffloaded).toBe(0);
   });
 
-  it("clears unread Answer.raw and prunes superseded EmailClassificationObservations on Sundays with exact eligibility", async () => {
+  it("clears unread Answer.raw and prunes superseded EmailClassificationObservations on every day with exact eligibility", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
 
@@ -1522,20 +1620,25 @@ describe("machinery retention", () => {
       ),
     ).toBe(true);
 
-    // Observations wait for Sunday; `now` is a Saturday.
+    // Observations drain on every day (not Sunday-only); `now` is a Saturday.
+    // Expected deletions on Saturday:
+    // - prunableEndedId, prunableNullId (stale checksum superseded)
+    // - keptSameChkId (superseded same-checksum 'observed' row on sameChecksumMail)
     const saturday = await runMachineryRetentionPage(ctx.db, {
       now,
       cursor: { phase: "answerRaw" },
       budgetMs: 30_000,
     });
     expect(saturday.answerRawCleared).toBe(1);
-    expect(saturday.classificationObservationsPruned).toBe(0);
-    const sunday = await runMachineryRetentionPage(ctx.db, {
-      now: new Date(now.getTime() + DAY_MS),
+    expect(saturday.classificationObservationsPruned).toBe(3);
+
+    // Second pass is strictly idempotent.
+    const second = await runMachineryRetentionPage(ctx.db, {
+      now,
       cursor: { phase: "emailClassificationObservations" },
       budgetMs: 30_000,
     });
-    expect(sunday.classificationObservationsPruned).toBe(2);
+    expect(second.classificationObservationsPruned).toBe(0);
 
     const answerRawRows = new Map(
       (
@@ -1564,10 +1667,10 @@ describe("machinery retention", () => {
     );
     expect(remainingIds.has(prunableEndedId!)).toBe(false);
     expect(remainingIds.has(prunableNullId!)).toBe(false);
+    expect(remainingIds.has(keptSameChkId!)).toBe(false);
     for (const keptId of [
       keptLatestPrunableId,
       keptSingleId,
-      keptSameChkId,
       keptFreshId,
       keptActiveRunId,
       keptDecisionSubjectId,
@@ -1576,5 +1679,1378 @@ describe("machinery retention", () => {
     ]) {
       expect(remainingIds.has(keptId!)).toBe(true);
     }
+  });
+
+  it("preserves latest applied/automated observations, reviewable completed-mail evidence, and publication payloads across every pruning branch", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const currentChecksum = "3".repeat(64);
+    const staleChecksum = "9".repeat(64);
+    const syntheticPublication = {
+      originalCapture: {
+        version: "gmail-original-v1" as const,
+        status: "complete" as const,
+        binding: {
+          provider: "gmail" as const,
+          ledgerPartyId: party.id,
+          mailboxId: "syn-mailbox",
+          messageId: "syn-msg-pub",
+          threadId: null,
+          internalDate: null,
+        },
+        parts: [
+          {
+            path: "0",
+            metadataDigest: "4".repeat(64),
+            bodyDigest: "5".repeat(64),
+            bodyBytes: 128,
+          },
+        ],
+        contentDigest: "6".repeat(64),
+      },
+    };
+
+    const [endedRun] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_discovery",
+        status: "completed",
+        trigger: "scheduled",
+        endedAt: daysAgo(25),
+      },
+    ]);
+
+    const [
+      settledUnrelatedMail,
+      excludedMail,
+      pendingMail,
+      uncertainMail,
+      memberResolvedModelMail,
+      memberResolvedDecisionMail,
+      newerUnverifiedSameChkMail,
+      newerUnverifiedStaleChkMail,
+      olderDecisionNewerAppliedMail,
+      heldUnrelatedMail,
+      carrierFeedMail,
+      retryExceptionMail,
+      decisionRetainedPubMail,
+    ] = await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-settled-unrelated",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "unrelated",
+        classificationStage: "model",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-excluded",
+        checksum: currentChecksum,
+        status: "excluded",
+        classification: "unrelated",
+        classificationStage: "rule",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-pending",
+        checksum: currentChecksum,
+        status: "pending",
+        classification: "related",
+        classificationStage: "model",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-uncertain",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "uncertain",
+        classificationStage: "model",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-member-resolved-model",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "related",
+        classificationStage: "resolution",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-member-resolved-decision",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "related",
+        classificationStage: "resolution",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-unverified-same-chk",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "related",
+        classificationStage: "model",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-unverified-stale-chk",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "related",
+        classificationStage: "model",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-decision-older-applied",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "related",
+        classificationStage: "model",
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-held-unrelated",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "unrelated",
+        classificationStage: "model",
+        runId: endedRun!.id,
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-carrier-feed",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "unrelated",
+        classificationStage: "rule",
+        structuredSignals: {
+          version: 1,
+          carrierFeed: "usps_informed_delivery",
+          letterOnly: false,
+          parcels: [],
+          orders: [],
+          trackingLinks: [],
+        },
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-retry-exception",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "unrelated",
+        classificationStage: "model",
+        classificationReason: retainedMailClassificationWait.invalid_evidence,
+      },
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-eco-decision-pub",
+        checksum: currentChecksum,
+        status: "completed",
+        classification: "related",
+        classificationStage: "model",
+      },
+    ]);
+
+    const inserted = await db
+      .insert(emailClassificationObservation)
+      .values([
+        // Kept (including publication): unreviewed applied observation on completed email (ADR 0011 / email-decisions.ts).
+        {
+          emailId: settledUnrelatedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          publication: syntheticPublication,
+          createdAt: daysAgo(25),
+        },
+        // Pruned: non-latest superseded observation on excluded email.
+        {
+          emailId: excludedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          application: "observed",
+          createdAt: daysAgo(26),
+        },
+        // Kept uniformly: latest applied & automated observation even on excluded email.
+        {
+          emailId: excludedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          application: "applied",
+          createdAt: daysAgo(25),
+        },
+        // Pruned: non-automated observed row on excluded email (soft-deleted/excluded branch).
+        {
+          emailId: excludedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: null,
+          application: "observed",
+          createdAt: daysAgo(24),
+        },
+        // Pruned: superseded same-checksum applied observation on active pending email.
+        {
+          emailId: pendingMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          application: "applied",
+          createdAt: daysAgo(25),
+        },
+        // Kept (including publication): latest applied observation on active pending email.
+        {
+          emailId: pendingMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          application: "applied",
+          publication: syntheticPublication,
+          createdAt: daysAgo(20),
+        },
+        // Kept: uncertain classification stays open for review.
+        {
+          emailId: uncertainMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "uncertain",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+        // Pruned: older automated prediction behind a newer automated prediction and resolution.
+        {
+          emailId: memberResolvedModelMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          application: "applied",
+          createdAt: daysAgo(25),
+        },
+        // Kept (including publication): latest automated (model) prediction behind a newer applied resolution (emailReviewConflictSql).
+        {
+          emailId: memberResolvedModelMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          publication: syntheticPublication,
+          createdAt: daysAgo(20),
+        },
+        // Kept: newer applied resolution row on memberResolvedModelMail.
+        {
+          emailId: memberResolvedModelMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "resolution",
+          application: "applied",
+          createdAt: daysAgo(18),
+        },
+        // Kept: latest automated (decision) prediction behind a newer applied resolution (emailReviewConflictSql).
+        {
+          emailId: memberResolvedDecisionMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "decision",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+        // Kept: newer applied resolution row on memberResolvedDecisionMail.
+        {
+          emailId: memberResolvedDecisionMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "resolution",
+          application: "applied",
+          createdAt: daysAgo(18),
+        },
+        // Kept: latest applied observation is NEVER superseded by a newer unverified row (same checksum).
+        {
+          emailId: newerUnverifiedSameChkMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(22),
+        },
+        // Kept: latest overall (unverified) row on active email.
+        {
+          emailId: newerUnverifiedSameChkMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "unverified",
+          createdAt: daysAgo(20),
+        },
+        // Kept: latest applied observation is NEVER deleted even with stale checksum when only a newer unverified row exists.
+        {
+          emailId: newerUnverifiedStaleChkMail!.id,
+          runId: endedRun!.id,
+          checksum: staleChecksum,
+          classification: "related",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(22),
+        },
+        // Kept: newer unverified row on active email.
+        {
+          emailId: newerUnverifiedStaleChkMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "unverified",
+          createdAt: daysAgo(20),
+        },
+        // Kept: older applied prediction referenced by Decision.
+        {
+          emailId: olderDecisionNewerAppliedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          application: "applied",
+          createdAt: daysAgo(25),
+        },
+        // Kept: latest applied prediction must survive so reconcileEmail does not fall back to the older Decision-referenced row.
+        {
+          emailId: olderDecisionNewerAppliedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+        // Kept: latest applied unrelated observation on email with holding runId (reconcile-email).
+        {
+          emailId: heldUnrelatedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+        // Kept: carrier-feed release guard even when superseded by a newer observation (mail-tracking-recovery).
+        {
+          emailId: carrierFeedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          reason: "A carrier feed lists the household's packages.",
+          application: "applied",
+          createdAt: daysAgo(22),
+        },
+        {
+          emailId: carrierFeedMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+        // Kept: exception retry counter even when superseded (session-classification-read).
+        {
+          emailId: retryExceptionMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(22),
+        },
+        {
+          emailId: retryExceptionMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+        // Kept (including publication): referenced by assignment Decision on completed email.
+        {
+          emailId: decisionRetainedPubMail!.id,
+          runId: endedRun!.id,
+          checksum: currentChecksum,
+          classification: "related",
+          stage: "model",
+          application: "applied",
+          publication: syntheticPublication,
+          createdAt: daysAgo(20),
+        },
+      ])
+      .returning({ id: emailClassificationObservation.id });
+
+    const [
+      settledUnrelatedId,
+      excludedOlderObservedId,
+      excludedLatestAppliedId,
+      excludedNullStageObservedId,
+      pendingSupersededId,
+      pendingLatestId,
+      uncertainId,
+      resolvedOlderAutoId,
+      resolvedLatestModelAutoId,
+      resolvedModelResolutionId,
+      resolvedLatestDecisionAutoId,
+      resolvedDecisionResolutionId,
+      unverifiedSameChkAppliedId,
+      unverifiedSameChkLatestId,
+      unverifiedStaleChkAppliedId,
+      unverifiedStaleChkLatestId,
+      olderDecisionAppliedId,
+      newerAppliedOverDecisionId,
+      heldUnrelatedId,
+      carrierFeedGuardId,
+      carrierFeedLatestId,
+      retryExceptionOlderId,
+      retryExceptionLatestId,
+      decisionRetainedPubId,
+    ] = inserted.map((row) => row.id);
+
+    await db.insert(decision).values([
+      {
+        channel: "assignment",
+        subject: `email:${decisionRetainedPubMail!.id}`,
+        slot: "review:syn-pub",
+        field: "review:syn-pub",
+        kind: "set",
+        value: { subjectId: decisionRetainedPubId! },
+        actorKind: "member",
+      },
+      {
+        channel: "assignment",
+        subject: `email:${olderDecisionNewerAppliedMail!.id}`,
+        slot: "review:syn-older-applied",
+        field: "review:syn-older-applied",
+        kind: "set",
+        value: { subjectId: olderDecisionAppliedId! },
+        actorKind: "member",
+      },
+    ]);
+
+    const outcome = await pruneOldClassificationObservations(ctx.db, { now });
+    // 4 deleted (excludedOlderObservedId, excludedNullStageObservedId, pendingSupersededId, resolvedOlderAutoId);
+    // zero publication payloads stripped.
+    expect(outcome).toEqual({ affected: 4, more: false });
+
+    const rows = new Map(
+      (
+        await db.execute<{ id: string; publication: unknown }>(
+          sql`SELECT id, publication FROM "EmailClassificationObservation"`,
+        )
+      ).rows.map((row) => [row.id, row.publication]),
+    );
+    for (const prunedId of [
+      excludedOlderObservedId,
+      excludedNullStageObservedId,
+      pendingSupersededId,
+      resolvedOlderAutoId,
+    ]) {
+      expect(rows.has(prunedId!)).toBe(false);
+    }
+    for (const keptId of [
+      settledUnrelatedId,
+      excludedLatestAppliedId,
+      pendingLatestId,
+      uncertainId,
+      resolvedLatestModelAutoId,
+      resolvedModelResolutionId,
+      resolvedLatestDecisionAutoId,
+      resolvedDecisionResolutionId,
+      unverifiedSameChkAppliedId,
+      unverifiedSameChkLatestId,
+      unverifiedStaleChkAppliedId,
+      unverifiedStaleChkLatestId,
+      olderDecisionAppliedId,
+      newerAppliedOverDecisionId,
+      heldUnrelatedId,
+      carrierFeedGuardId,
+      carrierFeedLatestId,
+      retryExceptionOlderId,
+      retryExceptionLatestId,
+      decisionRetainedPubId,
+    ]) {
+      expect(rows.has(keptId!)).toBe(true);
+    }
+
+    // Publication payloads remain 100% intact across active, completed, and resolved emails.
+    expect(rows.get(settledUnrelatedId!)).toEqual(syntheticPublication);
+    expect(rows.get(pendingLatestId!)).toEqual(syntheticPublication);
+    expect(rows.get(resolvedLatestModelAutoId!)).toEqual(syntheticPublication);
+    expect(rows.get(decisionRetainedPubId!)).toEqual(syntheticPublication);
+
+    // emailReviewConflictSql still detects conflicts for both model and decision stages behind resolutions.
+    const conflicts = new Map(
+      (
+        await db.execute<{ id: string; conflict: boolean }>(sql`
+          SELECT "Email".id::text AS id, ${emailReviewConflictSql()} AS conflict
+          FROM "Email"
+          WHERE "Email".id IN (
+            ${memberResolvedModelMail!.id}::uuid,
+            ${memberResolvedDecisionMail!.id}::uuid
+          )
+        `)
+      ).rows.map((row) => [row.id, row.conflict]),
+    );
+    expect(conflicts.get(memberResolvedModelMail!.id)).toBe(true);
+    expect(conflicts.get(memberResolvedDecisionMail!.id)).toBe(true);
+
+    // reconcileEmail keeps the newer applied classification ("related") instead of regressing to the older Decision-referenced row ("unrelated").
+    await reconcileEmail(ctx.db, olderDecisionNewerAppliedMail!.id);
+    const [reconciledEmail] = (
+      await db.execute<{ classification: string | null }>(sql`
+        SELECT classification FROM "Email"
+        WHERE id = ${olderDecisionNewerAppliedMail!.id}::uuid
+      `)
+    ).rows;
+    expect(reconciledEmail?.classification).toBe("related");
+
+    // Strictly idempotent on second pass.
+    expect(await pruneOldClassificationObservations(ctx.db, { now })).toEqual({
+      affected: 0,
+      more: false,
+    });
+  });
+
+  it("compacts ended RunOperation payloads across claim_next_work, target_outcome, and transient kinds while preserving protected kinds and FKs", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const targetEmailId = crypto.randomUUID();
+    const mailOutcomeId = crypto.randomUUID();
+
+    const [
+      oldCompletedRun,
+      oldNeedsReviewRun,
+      veryOldNeedsReviewRun,
+      freshCompletedRun,
+      activeRun,
+    ] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "completed",
+        trigger: "manual",
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "needs_review",
+        trigger: "manual",
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "needs_review",
+        trigger: "manual",
+        endedAt: daysAgo(35),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "completed",
+        trigger: "manual",
+        endedAt: daysAgo(3),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_import",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        status: "running",
+        trigger: "manual",
+        createdAt: daysAgo(30),
+      },
+    ]);
+
+    const mailOutcomePayload = {
+      id: mailOutcomeId,
+      judgment: { kind: "unrelated", reason: "newsletter" },
+      producer: {
+        kind: "agent",
+        model: null,
+        revision: null,
+        runId: oldCompletedRun!.id,
+        evaluationId: null,
+      },
+      checksum: "7".repeat(64),
+      fingerprint: "8".repeat(64),
+      createdAt: daysAgo(20).toISOString(),
+    };
+    const commitReceipt = {
+      runId: oldCompletedRun!.shortcode,
+      operationId: "commit-1",
+      items: [{ outcome: "created", purchaseId: "PUR-SYN1" }],
+      auditIds: [crypto.randomUUID()],
+      undoDigest: "9".repeat(64),
+    };
+    const preparePayload = [{ syntheticOrder: 1 }];
+    const prepareFingerprint = await sha256Hex(JSON.stringify(preparePayload));
+    const prepareResult = preparePurchaseImportOut.parse({
+      runId: oldCompletedRun!.shortcode,
+      operationId: "prepare-1",
+      status: "running",
+      orders: [],
+    });
+    const prepareReviewOldResult = preparePurchaseImportOut.parse({
+      runId: veryOldNeedsReviewRun!.shortcode,
+      operationId: "prepare-review-old",
+      status: "running",
+      orders: [],
+    });
+    const orderReadingPayload = { order: { lines: [{ title: "Synthetic" }] } };
+
+    const insertedOps = await db
+      .insert(runOperation)
+      .values([
+        // Deleted: legacy execution_authorization.
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "legacy-auth",
+          kind: "execution_authorization",
+          inputFingerprint: "fp-1",
+          state: "completed",
+          result: { legacy: true },
+        },
+        // Compacted: email claim_next_work drops bulky body/catalog while keeping routing keys.
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "claim-email",
+          kind: "claim_next_work",
+          inputFingerprint: "fp-2",
+          state: "completed",
+          result: {
+            kind: "email",
+            evidenceVersion: "v1",
+            runId: oldCompletedRun!.shortcode,
+            remaining: 0,
+            email: {
+              mailboxId: "mb-1",
+              messageId: "msg-1",
+              checksum: "a".repeat(64),
+              bodyText: "Huge synthetic email body",
+            },
+            known: {
+              senderVendor: { id: "vnd-1", name: "Synthetic Store" },
+              catalogProducts: [{ id: "prd-1", title: "Huge catalog copy" }],
+            },
+          },
+        },
+        // Compacted: target_outcome strips bulky target.diff and extra keys, preserves target + mailOutcome.
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "target-outcome-1",
+          kind: "target_outcome",
+          inputFingerprint: "fp-3",
+          state: "completed",
+          result: {
+            target: {
+              entityKind: "email",
+              entityId: targetEmailId,
+              workKey: "wk-1",
+              state: "completed",
+              outcome: "verified",
+              warning: null,
+              diff: { bulkySnapshot: "x".repeat(512) },
+              completedAt: daysAgo(20).toISOString(),
+              targetFingerprint: "7".repeat(64),
+            },
+            mailOutcome: mailOutcomePayload,
+            transientSnapshot: { rawHtml: "<html>bulky</html>" },
+          },
+        },
+        // Protected: prepare_purchase_import is NEVER nulled so replay stays valid (import-orders.ts / operation.ts).
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "prepare-1",
+          kind: "prepare_purchase_import",
+          inputFingerprint: prepareFingerprint,
+          state: "completed",
+          result: prepareResult,
+        },
+        // Cleared to NULL: research_mail_page and product_capture_evidence on >14d completed Run.
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "research-page-1",
+          kind: "research_mail_page",
+          inputFingerprint: "fp-5",
+          state: "completed",
+          result: { messages: ["a", "b"] },
+        },
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "capture-evidence-1",
+          kind: "product_capture_evidence",
+          inputFingerprint: "fp-6",
+          state: "completed",
+          result: { facts: [{ field: "brand", quote: "Synthetic" }] },
+        },
+        // Protected: commit_purchase_import (undo-import.ts) & browser.order_reading (printedCounts).
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "commit-1",
+          kind: "commit_purchase_import",
+          inputFingerprint: "fp-7",
+          state: "completed",
+          result: commitReceipt,
+        },
+        {
+          runId: oldCompletedRun!.id,
+          operationId: "order-reading-1",
+          kind: "browser.order_reading",
+          inputFingerprint: "fp-8",
+          state: "completed",
+          result: orderReadingPayload,
+        },
+        // Kept: needs_review Run within 30d keeps clearable research_mail_page.
+        {
+          runId: oldNeedsReviewRun!.id,
+          operationId: "research-review-recent",
+          kind: "research_mail_page",
+          inputFingerprint: "fp-9",
+          state: "completed",
+          result: { messages: ["keep-for-review"] },
+        },
+        // Cleared: needs_review Run >30d clears clearable research_mail_page.
+        {
+          runId: veryOldNeedsReviewRun!.id,
+          operationId: "research-review-old",
+          kind: "research_mail_page",
+          inputFingerprint: "fp-10",
+          state: "completed",
+          result: { messages: ["old-review"] },
+        },
+        // Protected: needs_review Run >30d still preserves prepare_purchase_import.
+        {
+          runId: veryOldNeedsReviewRun!.id,
+          operationId: "prepare-review-old",
+          kind: "prepare_purchase_import",
+          inputFingerprint: prepareFingerprint,
+          state: "completed",
+          result: prepareReviewOldResult,
+        },
+        // Kept: fresh completed Run (<14d) and active Run keep everything.
+        {
+          runId: freshCompletedRun!.id,
+          operationId: "research-fresh",
+          kind: "research_mail_page",
+          inputFingerprint: "fp-11",
+          state: "completed",
+          result: { messages: ["fresh"] },
+        },
+        {
+          runId: activeRun!.id,
+          operationId: "research-active",
+          kind: "research_mail_page",
+          inputFingerprint: "fp-12",
+          state: "completed",
+          result: { messages: ["active"] },
+        },
+      ])
+      .returning({
+        id: runOperation.id,
+        operationId: runOperation.operationId,
+      });
+
+    const idByOp = new Map(insertedOps.map((r) => [r.operationId, r.id]));
+    const outcome = await compactEndedRunOperations(ctx.db, { now });
+    // 1 deleted + 1 claim + 1 target_outcome + 3 cleared = 6.
+    expect(outcome).toEqual({ affected: 6, more: false });
+
+    const rows = new Map(
+      (
+        await db.execute<{
+          id: string;
+          result: unknown;
+          targetEntityId: string | null;
+          targetEntityKind: string | null;
+          hasMailOutcome: boolean;
+        }>(sql`
+          SELECT id, result, "targetEntityId"::text AS "targetEntityId",
+            "targetEntityKind", "hasMailOutcome"
+          FROM "RunOperation"
+        `)
+      ).rows.map((row) => [row.id, row]),
+    );
+    expect(rows.has(idByOp.get("legacy-auth")!)).toBe(false);
+    expect(rows.get(idByOp.get("claim-email")!)?.result).toEqual({
+      kind: "email",
+      evidenceVersion: "v1",
+      runId: oldCompletedRun!.shortcode,
+      remaining: 0,
+      email: {
+        mailboxId: "mb-1",
+        messageId: "msg-1",
+        checksum: "a".repeat(64),
+      },
+      known: { senderVendor: { id: "vnd-1" } },
+    });
+
+    const compactedTarget = rows.get(idByOp.get("target-outcome-1")!);
+    expect(
+      runTargetOutcomeReceipt.safeParse(compactedTarget?.result).success,
+    ).toBe(true);
+    expect(compactedTarget?.result).toEqual({
+      target: {
+        entityKind: "email",
+        entityId: targetEmailId,
+        workKey: "wk-1",
+        state: "completed",
+        outcome: "verified",
+        warning: null,
+        diff: null,
+        completedAt: daysAgo(20).toISOString(),
+        targetFingerprint: "7".repeat(64),
+      },
+      mailOutcome: mailOutcomePayload,
+    });
+    expect(compactedTarget?.targetEntityId).toBe(targetEmailId);
+    expect(compactedTarget?.targetEntityKind).toBe("email");
+    expect(compactedTarget?.hasMailOutcome).toBe(true);
+
+    expect(rows.get(idByOp.get("research-page-1")!)?.result).toBeNull();
+    expect(rows.get(idByOp.get("capture-evidence-1")!)?.result).toBeNull();
+    expect(rows.get(idByOp.get("research-review-old")!)?.result).toBeNull();
+
+    // Protected and active/recent payloads remain intact.
+    expect(rows.get(idByOp.get("prepare-1")!)?.result).toEqual(prepareResult);
+    expect(rows.get(idByOp.get("prepare-review-old")!)?.result).toEqual(
+      prepareReviewOldResult,
+    );
+    expect(rows.get(idByOp.get("commit-1")!)?.result).toEqual(commitReceipt);
+    expect(rows.get(idByOp.get("order-reading-1")!)?.result).toEqual(
+      orderReadingPayload,
+    );
+    expect(rows.get(idByOp.get("research-review-recent")!)?.result).toEqual({
+      messages: ["keep-for-review"],
+    });
+    expect(rows.get(idByOp.get("research-fresh")!)?.result).toEqual({
+      messages: ["fresh"],
+    });
+    expect(rows.get(idByOp.get("research-active")!)?.result).toEqual({
+      messages: ["active"],
+    });
+
+    // Replay prepare_purchase_import through executeAtomicOperation to prove schema validation still passes.
+    const replayedCompleted = await executeAtomicOperation(
+      ctx.db,
+      {
+        runId: oldCompletedRun!.id,
+        operationId: "prepare-1",
+        kind: "prepare_purchase_import",
+        payload: preparePayload,
+        subject: "Preparation",
+      },
+      async (ledger) => ledger.replay(getDb(ctx.db), preparePurchaseImportOut),
+    );
+    expect(replayedCompleted).toEqual(prepareResult);
+
+    const replayedReview = await executeAtomicOperation(
+      ctx.db,
+      {
+        runId: veryOldNeedsReviewRun!.id,
+        operationId: "prepare-review-old",
+        kind: "prepare_purchase_import",
+        payload: preparePayload,
+        subject: "Preparation",
+      },
+      async (ledger) => ledger.replay(getDb(ctx.db), preparePurchaseImportOut),
+    );
+    expect(replayedReview).toEqual(prepareReviewOldResult);
+
+    // Strictly idempotent.
+    expect(await compactEndedRunOperations(ctx.db, { now })).toEqual({
+      affected: 0,
+      more: false,
+    });
+  });
+
+  it("prunes ended MailHandlingReceipts before observations so released observations drain in the same pass", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const checksum = "d".repeat(64);
+    const [
+      oldCompleted,
+      recentCompleted,
+      oldFailed,
+      recentFailed,
+      softDeletedRun,
+      activeRun,
+    ] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_reclassify",
+        status: "completed",
+        trigger: "manual",
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_reclassify",
+        status: "completed",
+        trigger: "manual",
+        endedAt: daysAgo(5),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_reclassify",
+        status: "failed",
+        trigger: "manual",
+        endedAt: daysAgo(35),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_reclassify",
+        status: "failed",
+        trigger: "manual",
+        endedAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_reclassify",
+        status: "running",
+        trigger: "manual",
+        deletedAt: daysAgo(35),
+        createdAt: daysAgo(40),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        ledgerPartyId: party.id,
+        actorLedgerPartyShortcode: party.shortcode,
+        actorName: "Synthetic",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic@example.test",
+        purpose: "mail_reclassify",
+        status: "running",
+        trigger: "manual",
+        createdAt: daysAgo(40),
+      },
+    ]);
+
+    const [mail] = await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-mailbox",
+        messageId: "syn-mhr-1",
+        checksum,
+        status: "completed",
+        classification: "unrelated",
+        classificationStage: "model",
+      },
+    ]);
+
+    const [releasedObs, latestKeptObs] = await db
+      .insert(emailClassificationObservation)
+      .values([
+        // Superseded older observation initially protected by MailHandlingReceipt.
+        {
+          emailId: mail!.id,
+          runId: oldCompleted!.id,
+          checksum,
+          classification: "unrelated",
+          stage: "rule",
+          application: "applied",
+          createdAt: daysAgo(22),
+        },
+        // Newer latest applied automated observation that survives after the older one drains.
+        {
+          emailId: mail!.id,
+          runId: oldCompleted!.id,
+          checksum,
+          classification: "unrelated",
+          stage: "model",
+          application: "applied",
+          createdAt: daysAgo(20),
+        },
+      ])
+      .returning({ id: emailClassificationObservation.id });
+
+    await db.insert(mailHandlingReceipt).values([
+      {
+        runId: oldCompleted!.id,
+        emailId: mail!.id,
+        key: "syn-mhr-old-completed",
+        receipt: { observationId: releasedObs!.id },
+      },
+      {
+        runId: recentCompleted!.id,
+        emailId: mail!.id,
+        key: "syn-mhr-recent-completed",
+        receipt: { ok: true },
+      },
+      {
+        runId: oldFailed!.id,
+        emailId: mail!.id,
+        key: "syn-mhr-old-failed",
+        receipt: { ok: true },
+      },
+      {
+        runId: recentFailed!.id,
+        emailId: mail!.id,
+        key: "syn-mhr-recent-failed",
+        receipt: { ok: true },
+      },
+      {
+        runId: softDeletedRun!.id,
+        emailId: mail!.id,
+        key: "syn-mhr-soft-deleted",
+        receipt: { ok: true },
+      },
+      {
+        runId: activeRun!.id,
+        emailId: mail!.id,
+        key: "syn-mhr-active",
+        receipt: { ok: true },
+      },
+    ]);
+
+    const page = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: { phase: "mailHandlingReceipts" },
+      budgetMs: 30_000,
+    });
+    expect(page.mailHandlingReceiptsPruned).toBe(3);
+    expect(page.classificationObservationsPruned).toBe(1);
+    expect(page.more).toBe(false);
+
+    const remainingKeys = (
+      await db
+        .select({ key: mailHandlingReceipt.key })
+        .from(mailHandlingReceipt)
+    )
+      .map((r) => r.key)
+      .sort();
+    expect(remainingKeys).toEqual([
+      "syn-mhr-active",
+      "syn-mhr-recent-completed",
+      "syn-mhr-recent-failed",
+    ]);
+    const remainingObs = await db
+      .select({ id: emailClassificationObservation.id })
+      .from(emailClassificationObservation);
+    expect(remainingObs).toEqual([{ id: latestKeptObs!.id }]);
+    expect(await pruneEndedMailHandlingReceipts(ctx.db, { now })).toEqual({
+      affected: 0,
+      more: false,
+    });
+  });
+
+  it("prunes >30d ImageProcessingEvent telemetry across keyset pages while preserving latest execution.receipt, image.answer, recent events, and active jobs", async () => {
+    const db = getDb(ctx.db);
+    const [img] = await insertEntityFixtures(ctx.db, image, "image", [
+      {
+        shortcode: generateShortcode("image"),
+        key: `tests/retention/${crypto.randomUUID()}.jpg`,
+        filename: "synthetic.jpg",
+        contentType: "image/jpeg",
+        size: 128,
+        status: "UPLOADED",
+      },
+    ]);
+    const [terminalJob, activeJob] = await insertEntityFixtures(
+      ctx.db,
+      imageProcessingJob,
+      "imageJob",
+      [
+        {
+          shortcode: generateShortcode("imageJob"),
+          imageId: img!.id,
+          kind: "describe_image",
+          state: "ready",
+          processorRevision: 1,
+          sourceContentHash: "e".repeat(64),
+          lane: "cloud",
+        },
+        {
+          shortcode: generateShortcode("imageJob"),
+          imageId: img!.id,
+          kind: "identify_image",
+          state: "pending",
+          processorRevision: 1,
+          sourceContentHash: "f".repeat(64),
+          lane: "cloud",
+        },
+      ],
+    );
+
+    const attemptA = crypto.randomUUID();
+    const attemptB = crypto.randomUUID();
+    const insertedEvents = await db
+      .insert(imageProcessingEvent)
+      .values([
+        // Kept: latest (only) execution.receipt for attemptB sits FIRST in index order,
+        // proving the keyset cursor advances past kept receipts without stalling.
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptB}:receipt:1`,
+          event: "execution.receipt",
+          details: { id: attemptB, state: "ready" },
+          occurredAt: daysAgo(60),
+        },
+        // Pruned: older superseded execution.receipt for attemptA.
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptA}:receipt:1`,
+          event: "execution.receipt",
+          details: { id: attemptA, state: "running" },
+          occurredAt: daysAgo(50),
+        },
+        // Kept: latest execution.receipt for attemptA.
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptA}:receipt:2`,
+          event: "execution.receipt",
+          details: { id: attemptA, state: "ready" },
+          occurredAt: daysAgo(49),
+        },
+        // Pruned: old telemetry events on terminal job.
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptA}:assigned`,
+          event: "execution.assigned",
+          details: { lane: "cloud" },
+          occurredAt: daysAgo(45),
+        },
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptA}:deferred`,
+          event: "dispatch.deferred",
+          details: { reason: "rate_limit" },
+          occurredAt: daysAgo(40),
+        },
+        // Kept: image.answer is never deleted regardless of age.
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptA}:answer`,
+          event: "image.answer",
+          details: { summary: "retained answer" },
+          occurredAt: daysAgo(90),
+        },
+        // Kept: event within 30-day window.
+        {
+          jobId: terminalJob!.id,
+          eventKey: `${attemptA}:recent`,
+          event: "execution.assigned",
+          details: { recent: true },
+          occurredAt: daysAgo(10),
+        },
+        // Kept: event older than 30d on non-terminal (running) job.
+        {
+          jobId: activeJob!.id,
+          eventKey: "active:assigned",
+          event: "execution.assigned",
+          details: { active: true },
+          occurredAt: daysAgo(45),
+        },
+      ])
+      .returning({
+        id: imageProcessingEvent.id,
+        eventKey: imageProcessingEvent.eventKey,
+      });
+
+    // Walk in tiny batchSize=2 pages to prove keyset paging drains past kept receipts.
+    let after: { occurredAt: string; id: string } | null = null;
+    let totalPruned = 0;
+    let pages = 0;
+    for (;;) {
+      const batch = await pruneOldImageProcessingEvents(ctx.db, {
+        now,
+        batchSize: 2,
+        after,
+      });
+      totalPruned += batch.affected;
+      pages += 1;
+      if (!batch.more) break;
+      after = batch.nextAfter;
+    }
+    expect(totalPruned).toBe(3);
+    expect(pages).toBeGreaterThanOrEqual(2);
+
+    const remainingKeys = (
+      await db
+        .select({ eventKey: imageProcessingEvent.eventKey })
+        .from(imageProcessingEvent)
+    )
+      .map((r) => r.eventKey)
+      .sort();
+    expect(remainingKeys).toEqual(
+      [
+        `${attemptB}:receipt:1`,
+        `${attemptA}:receipt:2`,
+        `${attemptA}:answer`,
+        `${attemptA}:recent`,
+        "active:assigned",
+      ].sort(),
+    );
+    expect(insertedEvents).toHaveLength(8);
+
+    // Also verify draining via runMachineryRetentionPage is strictly idempotent.
+    const page = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: { phase: "imageProcessingEvents" },
+      budgetMs: 30_000,
+    });
+    expect(page.imageProcessingEventsPruned).toBe(0);
+    expect(page.more).toBe(false);
+    expect(page.failures).toEqual([]);
+  });
+
+  it("pages cleanly through all retention phases when wall-clock budget expires mid-run", async () => {
+    const db = getDb(ctx.db);
+    await db.insert(answer).values({
+      inputHash: "syn-paged-turn",
+      feature: "purchase.agent-turn",
+      producer: "model",
+      model: "synthetic",
+      promptVersion: "1",
+      output: { ok: true },
+      createdAt: daysAgo(2),
+    });
+
+    const visitedPhases: string[] = [];
+    let cursor: NonNullable<
+      Parameters<typeof runMachineryRetentionPage>[1]
+    >["cursor"] = null;
+    let totalAnswersPruned = 0;
+    for (let i = 0; i < 20; i++) {
+      const page = await runMachineryRetentionPage(ctx.db, {
+        now,
+        cursor,
+        budgetMs: 0,
+      });
+      totalAnswersPruned += page.answersPruned;
+      if (page.cursor) visitedPhases.push(page.cursor.phase);
+      if (!page.more) {
+        cursor = page.cursor;
+        break;
+      }
+      cursor = page.cursor;
+    }
+    expect(totalAnswersPruned).toBe(1);
+    expect(cursor).toBeNull();
+    expect(visitedPhases).toContain("mailHandlingReceipts");
+    expect(visitedPhases).toContain("emailClassificationObservations");
+    expect(visitedPhases).toContain("imageProcessingEvents");
+    expect(visitedPhases).toContain("shipmentSourceCaptures");
   });
 });

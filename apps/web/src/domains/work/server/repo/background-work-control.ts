@@ -1,12 +1,19 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runStatus, type RunPurpose } from "@cubby/schemas/run-fields";
-import { sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
+import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
 import type { Database } from "~/server/db/database";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAfterCommit,
+  repositoryQueries,
+} from "~/server/db/repository-access.boundary";
+import { run as runTable } from "~/server/db/schema";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -14,8 +21,10 @@ import {
 } from "~/server/worker/background-jobs";
 
 /**
- * Promote just the observed Run held for quiet hours. Provider gates clear on
- * their own backoff, so only Run items offer Run now.
+ * Promote just the observed Run held for quiet hours. The promotion is saved on
+ * the Run, which keeps its owner, so this step and every later page run
+ * overnight as member work. Provider gates clear on their own backoff, so only
+ * Run items offer Run now.
  */
 export async function runBackgroundWorkNow(
   db: Database,
@@ -38,8 +47,10 @@ export async function runBackgroundWorkNow(
   const { rows } = await repositoryQueries(db).execute<{
     id: string;
     purpose: RunPurpose;
+    ownedByViewer: boolean;
   }>(sql`
-    SELECT r.id::text AS id, r.purpose::text AS purpose
+    SELECT r.id::text AS id, r.purpose::text AS purpose,
+      ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor.userId)} AS "ownedByViewer"
     FROM "Run" r
     LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
     WHERE r.shortcode = ${item.run.id}
@@ -47,18 +58,49 @@ export async function runBackgroundWorkNow(
       AND r."retiredAt" IS NULL
       AND r."failureCode" IS NULL
       AND ${notDeleted("r")}
-      AND ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor.userId)}
+      AND ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor)}
     LIMIT 1`);
   const target = rows[0];
   if (!target) return refused;
   const purpose = hostedRunStepPurposeSchema.safeParse(target.purpose);
   if (!purpose.success) return refused;
-  const started = await enqueueBackgroundJob({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "run_step",
-    runId: target.id,
-    purpose: purpose.data,
-    reason: "member_run_now",
+  if (
+    !target.ownedByViewer &&
+    runPurposePolicy(purpose.data).control !== "household"
+  ) {
+    return refused;
+  }
+  const [promoted] = await getDb(db)
+    .update(runTable)
+    .set({
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'deferredUntil') || ${JSON.stringify(
+        { [PASS_MEMBER_KEY]: new Date().toISOString() },
+      )}::jsonb`,
+    })
+    .where(
+      and(
+        eq(runTable.shortcode, item.run.id),
+        eq(runTable.status, runStatus.enum.running),
+        isNull(runTable.retiredAt),
+        isNull(runTable.failureCode),
+        notDeleted(runTable),
+      ),
+    )
+    .returning({ id: runTable.id });
+  if (!promoted) return refused;
+  // With an operation key this runs inside the receipt's transaction. A step
+  // delivered before that commits would read the Run as still routine and park
+  // it again. There the send comes after this returns; if it is lost, orphan
+  // recovery wakes the promoted Run.
+  let started = true;
+  await repositoryAfterCommit(db, async () => {
+    started = await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "run_step",
+      runId: promoted.id,
+      purpose: purpose.data,
+      reason: "member_run_now",
+    });
   });
   return { started };
 }

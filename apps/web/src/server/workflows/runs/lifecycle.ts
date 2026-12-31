@@ -29,6 +29,7 @@ import {
   historyDisabledForRun,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryActiveConflict,
+  LEGACY_CONTROLLED_MAIL_WAIT,
   mailDiscoveryAdmission,
   retainedMailDiscoveryScope,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
@@ -56,6 +57,7 @@ import {
   WorkPausedError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { canonicalJson } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -224,7 +226,9 @@ async function canLaunchMailDiscovery(
     owner.status !== "running" &&
     !(
       owner.status === "paused" &&
-      (owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT || historyParked)
+      (owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT ||
+        owner.failureCode === LEGACY_CONTROLLED_MAIL_WAIT ||
+        historyParked)
     )
   )
     return false;
@@ -286,13 +290,7 @@ async function launchMailDiscoveryRunActor(
     (owner.status === "running" ||
       (owner.status === "paused" &&
         owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT));
-  if (
-    input.automatic &&
-    !actorLive &&
-    !historyParked &&
-    currentAttempt > 0 &&
-    owner.failureCode !== "controlled_mail_queued"
-  )
+  if (input.automatic && !actorLive && !historyParked && currentAttempt > 0)
     return null;
   if (owner.status === "completed" && !(await runOwesWork(tx, input.runId))) {
     if (input.automatic) return null;
@@ -305,12 +303,18 @@ async function launchMailDiscoveryRunActor(
   const memberProgress = effectiveMemberRequested
     ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
     : {};
+  // An automatic relaunch of work that is already waiting leaves its delayed
+  // continuation in charge. Any other launch runs now.
+  const keepsDeferral =
+    !effectiveMemberRequested &&
+    actorLive &&
+    (owner.status === "running" || !admitted);
   await getDb(tx)
     .update(runTable)
     .set({
       ...mailDiscoveryLaunchState(admitted, historyPause),
       endedAt: null,
-      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${keepsDeferral ? sql`` : sql`- 'deferredUntil'`} ${effectiveMemberRequested || actorLive ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
   // Always enqueue an idempotent run_step job after commit so a previously
@@ -399,7 +403,12 @@ export async function launchWorkflowRun(
             ? {
                 admissionRequestedAt:
                   mailboxDiscoveryProgress.parse(owner.progress)
-                    .admissionRequestedAt ?? new Date().toISOString(),
+                    .admissionRequestedAt ??
+                  // An earlier release kept no place in line for this request.
+                  (owner.failureCode === LEGACY_CONTROLLED_MAIL_WAIT
+                    ? owner.createdAt
+                    : new Date()
+                  ).toISOString(),
               }
             : {}),
         }
@@ -508,11 +517,9 @@ async function launchHostedPassRunActor(
       throw new Error("Completed Run cannot be relaunched; create a new Run");
   }
   const generation = actorLive ? currentAttempt : currentAttempt + 1;
-  // `mailReclassificationCheckpoint` is a strict Zod object, so never stamp extra keys onto it.
-  const memberProgress =
-    effectiveMemberRequested && input.purpose !== "mail_reclassify"
-      ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
-      : {};
+  const memberProgress = effectiveMemberRequested
+    ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
+    : {};
   await getDb(tx)
     .update(runTable)
     .set({
@@ -520,10 +527,7 @@ async function launchHostedPassRunActor(
       endedAt: null,
       failureCode: null,
       dispatchError: null,
-      progress:
-        input.purpose === "mail_reclassify"
-          ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingWaitUntil' - 'fundingReleasedAt') || jsonb_build_object('attempt', ${generation}::int)`
-          : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' - 'deferredUntil' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
   await repositoryAfterCommit(tx, async () => {
@@ -1121,4 +1125,148 @@ export async function claimWorkflowRun(
     )
     .limit(1);
   return row ?? null;
+}
+
+const discoveryStepSnapshotSchema = z.object({
+  attempt: z.number().int().nonnegative().optional(),
+  pagesDone: z.number().int().nonnegative().optional(),
+  discoveryStepCursor: z.json().nullable().optional(),
+  discoveryStepSeq: z.number().int().nonnegative().optional(),
+});
+
+const discoveryCursorPositionSchema = z.object({
+  phase: z.enum(["retained", "deferred", "list", "save"]),
+  after: z.string().optional(),
+  index: z.number().int().nonnegative(),
+});
+
+const DISCOVERY_PHASE_ORDER = {
+  retained: 0,
+  deferred: 1,
+  list: 2,
+  save: 3,
+} as const;
+
+export function mailDiscoveryCheckpointSnapshot(progress: unknown): {
+  cursor: z.JSONType | null;
+  pagesDone: number;
+  stepSeq: number;
+} {
+  const parsed = discoveryStepSnapshotSchema.safeParse(progress).data;
+  return {
+    cursor: parsed?.discoveryStepCursor ?? null,
+    pagesDone: parsed?.pagesDone ?? 0,
+    stepSeq: parsed?.discoveryStepSeq ?? 0,
+  };
+}
+
+/**
+ * Compares two mail discovery step cursors in forward progress order:
+ * negative if `next` is behind `current`, 0 if equivalent, positive if ahead.
+ */
+function compareMailDiscoveryCursor(
+  next: z.JSONType | null,
+  current: z.JSONType | null,
+): number {
+  if (current === null) return next === null ? 0 : 1;
+  if (next === null) return -1;
+  const parsedNext = discoveryCursorPositionSchema.safeParse(next).data;
+  const parsedCurrent = discoveryCursorPositionSchema.safeParse(current).data;
+  if (!parsedNext || !parsedCurrent) return 0;
+  if (parsedNext.index !== parsedCurrent.index) {
+    return parsedNext.index - parsedCurrent.index;
+  }
+  const phaseDiff =
+    DISCOVERY_PHASE_ORDER[parsedNext.phase] -
+    DISCOVERY_PHASE_ORDER[parsedCurrent.phase];
+  if (phaseDiff !== 0) return phaseDiff;
+  const nextAfter = parsedNext.after ?? "";
+  const currentAfter = parsedCurrent.after ?? "";
+  return nextAfter.localeCompare(currentAfter);
+}
+
+/**
+ * Atomically saves the next `mail_discovery` step cursor only if the Run is
+ * still live on `generation`, no simultaneous delivery of the same attempt has
+ * already advanced `discoveryStepSeq` or `discoveryStepCursor`, and the new
+ * cursor does not regress behind live `pagesDone`.
+ */
+export async function saveMonotonicMailDiscoveryCursor(
+  db: Database,
+  input: {
+    runId: RunId;
+    generation: number;
+    observedCursor: z.JSONType | null;
+    observedPagesDone: number;
+    observedStepSeq: number;
+    nextCursor: z.JSONType | null;
+  },
+): Promise<{ saved: true } | { saved: false; reason: string }> {
+  return withTransactionDatabase(db, async (tx) => {
+    const [locked] = await getDb(tx)
+      .select({
+        id: runTable.id,
+        status: runTable.status,
+        purpose: runTable.purpose,
+        deletedAt: runTable.deletedAt,
+        retiredAt: runTable.retiredAt,
+        progress: runTable.progress,
+      })
+      .from(runTable)
+      .where(eq(runTable.id, input.runId))
+      .for("update");
+    if (
+      !locked ||
+      locked.deletedAt ||
+      locked.retiredAt ||
+      locked.purpose !== "mail_discovery" ||
+      locked.status !== "running"
+    ) {
+      return { saved: false, reason: "interrupted" };
+    }
+    const liveAttempt =
+      progressAttempt.safeParse(locked.progress).data?.attempt || 1;
+    if (liveAttempt !== input.generation) {
+      return { saved: false, reason: "interrupted" };
+    }
+    const live = mailDiscoveryCheckpointSnapshot(locked.progress);
+    if (
+      live.stepSeq !== input.observedStepSeq ||
+      canonicalJson(live.cursor) !== canonicalJson(input.observedCursor)
+    ) {
+      return { saved: false, reason: "checkpoint_advanced" };
+    }
+    const nextPos = discoveryCursorPositionSchema.safeParse(
+      input.nextCursor,
+    ).data;
+    if (
+      nextPos &&
+      live.pagesDone > input.observedPagesDone &&
+      nextPos.index < live.pagesDone
+    ) {
+      return { saved: false, reason: "pages_advanced" };
+    }
+    if (
+      input.observedCursor !== null &&
+      compareMailDiscoveryCursor(input.nextCursor, live.cursor) < 0
+    ) {
+      const livePos = discoveryCursorPositionSchema.safeParse(live.cursor).data;
+      const sameIndexRelist =
+        nextPos?.phase === "list" &&
+        livePos?.phase === "save" &&
+        nextPos.index === livePos.index;
+      if (!sameIndexRelist) {
+        return { saved: false, reason: "cursor_regressed" };
+      }
+    }
+    const nextSeq = input.observedStepSeq + 1;
+    await getDb(tx)
+      .update(runTable)
+      .set({
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(input.nextCursor)}::jsonb, 'discoveryStepSeq', ${nextSeq}::int)`,
+        heartbeatAt: new Date(),
+      })
+      .where(eq(runTable.id, input.runId));
+    return { saved: true };
+  });
 }

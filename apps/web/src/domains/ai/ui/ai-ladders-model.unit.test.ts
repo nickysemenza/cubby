@@ -14,7 +14,9 @@ import {
   buildLadderPivot,
   buildLivelineLatencyPoints,
   buildRungRecentFilter,
+  formatCompactRate,
   formatCoveredCostCell,
+  savingsBreakdownText,
 } from "./ai-ladders-model";
 
 function makeSummaryRow(
@@ -288,6 +290,37 @@ describe("buildLadderPivot", () => {
     expect(extractionLeaf.dailyCost).toEqual([0, 0, null, 0.12]);
     expect(extractionGroup.dailyCost).toEqual([0, 0, null, 0.12]);
     expect(pivot.dailyCost).toEqual([0, 0, null, 0.12]);
+
+    expect(formatCompactRate(null)).toBe("unpriced");
+    expect(formatCompactRate(0)).toBe("$0");
+    expect(formatCompactRate(1)).toBe("$1");
+    expect(formatCompactRate(0.1)).toBe("$0.10");
+    expect(formatCompactRate(0.042)).toBe("$0.042");
+    expect(formatCompactRate(0.001694)).toBe("$0.0017");
+
+    expect(
+      savingsBreakdownText({
+        calls: 10,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        chargedCost: 0,
+        standardCost: 4.38,
+        chargedUnpricedCount: 0,
+        standardUnpricedCount: 0,
+        failedWithoutUsageCount: 0,
+        savings: 4.38,
+        savingsByReason: {
+          plan: 0.0002,
+          subscriberCredit: 4.126,
+          cache: 0.254,
+          discount: 0,
+        },
+        comparedCalls: 10,
+        durationMs: 0,
+      }),
+    ).toBe("plan <$0.01 · credits $4.13 · cache $0.25");
 
     expect(
       formatCoveredCostCell(0, 3, { calls: 3, failedWithoutUsageCount: 0 }),

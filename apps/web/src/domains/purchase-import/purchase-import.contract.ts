@@ -66,6 +66,10 @@ import {
   reviewImportEvidenceOut,
 } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
+import {
+  undoVendorSenderInput,
+  undoVendorSenderOut,
+} from "@cubby/schemas/vendor";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -265,22 +269,15 @@ export const purchaseImportContract = defineContract(
     }),
     mailMatchPreview: query({
       description:
-        "Preview matching Gmail message counts for one Vendor or owned VendorAccount and the connected member mailbox, using the same inclusive date bounds and verified sender/domain search as controlled import. Larger results are estimates; no messages are ingested and automation is unchanged.",
+        "Preview matching Gmail message counts for the selected Vendors (vendorId or vendorIds) or owned VendorAccount and the connected member mailbox, using the same inclusive date bounds and verified sender/domain search as controlled import. Larger results are estimates; no messages are ingested and automation is unchanged.",
       input: controlledMailImportInput,
       output: mailMatchPreview,
     }),
     controlledMailImport: mutation({
       description:
-        "Import mail scoped to one Vendor or your VendorAccount from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Pauses other automatic imports for that mailbox until explicitly resumed; active work finishes before this scope starts. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
+        "Import mail scoped to one Vendor (vendorId), several (vendorIds) or your VendorAccount from a connected member mailbox, optionally within inclusive received-date bounds (omitted means all history). Requests queue in order behind the mailbox's active search, and automatic imports keep running. With several Vendors, shared searches run once and each import stays limited to one Vendor; mail whose sender fits more than one stays unresolved. Sender/domain search is candidate retrieval; normal attribution and purchase-evidence rules still apply.",
       input: controlledMailImportInput,
       output: controlledMailImportOutput,
-      invalidates: ["runOnly"],
-    }),
-    resumeControlledMailImport: mutation({
-      description:
-        "Release a mailbox's controlled-import pause and restore its previous automatic-import setting. A mailbox that was off stays off; already queued work may continue after the active controlled scope finishes.",
-      input: setMailImportInput.pick({ mailboxId: true, member: true }),
-      output: mailImportStatus,
       invalidates: ["runOnly"],
     }),
     mailImport: query({
@@ -350,6 +347,14 @@ export const purchaseImportContract = defineContract(
         failureCode: z.string().nullable(),
       }),
       invalidates: ["runOnly"],
+    }),
+    undoSenderAttribution: mutation({
+      description:
+        "Undo one sender-to-Vendor attribution change atomically across every affected Vendor using either the answered vendor_sender Needs you questionId or the attribution receipt (operationId and/or the complete auditEntryKeys for that operation). Refuses partial receipts, unrelated audit entries, or any affected Vendor edited afterward. Member sessions only.",
+      command: { label: "Undo sender attribution", confirmation: null },
+      input: undoVendorSenderInput,
+      output: undoVendorSenderOut,
+      invalidates: ["vendor", "email", "runOnly"],
     }),
   },
   { exposure: "capability" },

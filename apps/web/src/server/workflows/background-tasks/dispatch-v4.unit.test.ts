@@ -1,7 +1,14 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { householdDateTime } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
+import {
+  WorkDeferredError,
+  WorkRetainedOriginalPendingError,
+} from "~/server/errors/work-errors";
+import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
+import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import type { CronGateRpc } from "~/server/machinery/cron-gate/rpc";
 import { mockWhereDatabase } from "~/server/testing/mock-db";
 import { backgroundJobMessageSchema } from "~/server/worker/background-jobs";
@@ -25,6 +32,7 @@ const {
   recoverStrandedSweeps,
   compactEntityKindCounts,
   runDirectProductCoverLookup,
+  detectInventoryItems,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
   flagExpensiveQueries: vi.fn(async () => {}),
@@ -59,6 +67,13 @@ const {
       nextAt: Date | null;
     }> => ({ claimed: 0, failures: [], nextAt: null }),
   ),
+  detectInventoryItems: vi.fn(async () => {}),
+}));
+class LocationHasNoImagesToAnalyzeError extends Error {}
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- drives WorkDeferredError handling in location_inventory without model calls.
+vi.mock("~/server/ai/enrichment/location-vision", () => ({
+  detectInventoryItems,
+  LocationHasNoImagesToAnalyzeError,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports each job directly; the spies prove bounds and multi-page looping.
 vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
@@ -813,4 +828,138 @@ describe("multi-page singleton sweep loop", () => {
       { delaySeconds: 2 },
     );
   });
+
+  it("requeues WorkDeferredError (wrapped causes, epoch-0 floor, ADR 0030 quiet hours) and rethrows when enqueue fails", async () => {
+    const noonPt = householdDateTime("2026-12-08", 12 * 60);
+    vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+    const locationId = crypto.randomUUID();
+    const job = {
+      version: 4 as const,
+      kind: "location_inventory" as const,
+      locationId,
+    };
+
+    // Wrapped WorkRetainedOriginalPendingError (new Date(0)) clamps to >= 15s.
+    detectInventoryItems.mockRejectedValueOnce(
+      new Error("wrapped", { cause: new WorkRetainedOriginalPendingError() }),
+    );
+    const { env, send } = makeCronGateEnv();
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), job),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(job, { delaySeconds: 15 });
+
+    // Enqueue returning false (no BACKGROUND_QUEUE binding) MUST rethrow instead of acking.
+    const deferred = new WorkDeferredError(
+      "capacity wait",
+      new Date(noonPt.getTime() + 45_000),
+      "provider_capacity",
+    );
+    detectInventoryItems.mockRejectedValueOnce(deferred);
+    await expect(
+      withCfEnv(fromPartial<Env>({}), () =>
+        executeBackgroundJobV4(mockWhereDatabase(), job),
+      ),
+    ).rejects.toBe(deferred);
+
+    // ADR 0030: provider deferral during quiet hours (01:00 PT) defers to 07:00 PT.
+    const oneAmPt = householdDateTime("2026-12-08", 1 * 60);
+    const sevenAmPt = householdDateTime("2026-12-08", 7 * 60);
+    vi.setSystemTime(oneAmPt);
+    detectInventoryItems.mockRejectedValueOnce(
+      new WorkDeferredError(
+        "rate limited",
+        new Date(oneAmPt.getTime() + 30_000),
+        "rate_limit",
+      ),
+    );
+    const nightEnv = makeCronGateEnv();
+    await withCfEnv(nightEnv.env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), job),
+    );
+    expect(nightEnv.send).toHaveBeenCalledExactlyOnceWith(job, {
+      delaySeconds: Math.ceil(
+        (sevenAmPt.getTime() - oneAmPt.getTime()) / 1_000,
+      ),
+    });
+  });
+
+  it("defers singleton sweeps cleanly on WorkDeferredError while preserving slot lease handoff", async () => {
+    const noonPt = householdDateTime("2026-12-08", 12 * 60);
+    vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+    rebuildSnapshotPage.mockRejectedValueOnce(
+      new WorkDeferredError(
+        "provider busy",
+        new Date(noonPt.getTime() + 120_000),
+        "provider_capacity",
+      ),
+    );
+    const { env, send, acquireSlot, releaseSlot } = makeCronGateEnv();
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "derived_snapshot",
+        cursor: { phase: "products" },
+      }),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      {
+        version: 4,
+        kind: "derived_snapshot",
+        cursor: { phase: "products" },
+      },
+      { delaySeconds: 120 },
+    );
+    expect(acquireSlot).toHaveBeenCalledTimes(2);
+    expect(releaseSlot).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { phase: "products" }])(
+    "runs a deferred sweep's second delivery against a stateful gate (cursor %j)",
+    async (cursor) => {
+      const noonPt = householdDateTime("2026-12-08", 12 * 60);
+      vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+      const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+      const queued: { message: unknown; delaySeconds: number }[] = [];
+      const env = fromPartial<Env>({
+        CRON_GATE: { idFromName: () => fromPartial({}), get: () => gate },
+        BACKGROUND_QUEUE: {
+          send: async (
+            message: unknown,
+            options?: { delaySeconds?: number },
+          ) => {
+            queued.push({ message, delaySeconds: options?.delaySeconds ?? 0 });
+          },
+        },
+      });
+      const deliver = (message: unknown) =>
+        withCfEnv(env, () =>
+          executeBackgroundJobV4(
+            mockWhereDatabase(),
+            backgroundJobMessageSchema.parse(message),
+          ),
+        );
+      rebuildSnapshotPage
+        .mockRejectedValueOnce(
+          new WorkDeferredError(
+            "provider busy",
+            new Date(noonPt.getTime() + 120_000),
+            "provider_capacity",
+          ),
+        )
+        .mockResolvedValueOnce({ cursor: null, done: true });
+
+      await deliver({ version: 4, kind: "derived_snapshot", cursor });
+      expect(rebuildSnapshotPage).toHaveBeenCalledOnce();
+      expect(queued).toHaveLength(1);
+      const [continuation] = queued.splice(0);
+      expect(continuation?.delaySeconds).toBe(120);
+
+      vi.setSystemTime(noonPt.getTime() + 120_000);
+      await deliver(continuation?.message);
+      expect(rebuildSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(queued).toEqual([]);
+      expect(await gate.activeSlotCount("derived_snapshot")).toBe(0);
+    },
+  );
 });

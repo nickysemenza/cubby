@@ -100,6 +100,7 @@ import {
   type ImportScope,
   ImportSourceUnavailable,
   loadImportScope,
+  resolveImportScopeVendorAccountId,
   canonicalMailSourceKey,
   retainedMailSource,
   readUnchangedMailSource,
@@ -1456,6 +1457,7 @@ async function lockImportRunRow(
       actorUserId: runTable.actorUserId,
       vendorId: runTable.vendorId,
       vendorAccountId: runTable.vendorAccountId,
+      parentRunId: runTable.parentRunId,
       deletedAt: runTable.deletedAt,
     })
     .from(runTable)
@@ -1465,7 +1467,8 @@ async function lockImportRunRow(
 }
 
 /** Called under the Run lock, after completed-operation replay and before any business writes. */
-function assertLockedImportScope(
+async function assertLockedImportScope(
+  db: Database,
   row: Awaited<ReturnType<typeof lockImportRunRow>>,
   actor: ActorContext,
   expected: ImportScope,
@@ -1482,9 +1485,20 @@ function assertLockedImportScope(
       "RUN_CONTROL_REFUSED",
       `Purchase import run is fenced in ${row.status}`,
     );
+  const liveVendorAccountId = await resolveImportScopeVendorAccountId(
+    db,
+    {
+      purpose: livePurpose,
+      ledgerPartyId: row.ledgerPartyId,
+      vendorId: row.vendorId,
+      vendorAccountId: row.vendorAccountId,
+      parentRunId: row.parentRunId,
+    },
+    true,
+  );
   if (
     row.ledgerPartyId !== expected.ledgerPartyId ||
-    row.vendorAccountId !== expected.vendorAccountId ||
+    liveVendorAccountId !== expected.vendorAccountId ||
     row.vendorId !== expected.vendorId ||
     livePurpose !== expected.purpose
   )
@@ -1873,7 +1887,7 @@ async function prepareInRun(
         );
         if (currentPrior) return currentPrior;
         await checkPiWriteScope(transactionDb);
-        assertLockedImportScope(lockedRun, actor, scope);
+        await assertLockedImportScope(transactionDb, lockedRun, actor, scope);
         const repair = await receiptRepairForImport(
           transactionDb,
           scope,
@@ -2718,7 +2732,7 @@ async function commitInRun(
         });
         if (replay) return replayCommittedImport(replay);
         await checkPiWriteScope(database);
-        assertLockedImportScope(lockedRun, actor, scope);
+        await assertLockedImportScope(database, lockedRun, actor, scope);
         const repair = await receiptRepairForImport(
           database,
           scope,
