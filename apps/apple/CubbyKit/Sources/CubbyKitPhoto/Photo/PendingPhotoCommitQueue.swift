@@ -362,7 +362,7 @@ public final class PendingPhotoCommitQueue {
     public typealias AttachFollowUp =
         @Sendable (PhotoRecordAttachPayload, PhotoImportCommitResult) async throws -> Void
 
-    public static let defaultUndoWindow: Duration = .seconds(4)
+    public static let defaultUndoWindow: Duration = .seconds(10)
 
     public private(set) var jobs: [Job] = []
     public let undoWindow: Duration

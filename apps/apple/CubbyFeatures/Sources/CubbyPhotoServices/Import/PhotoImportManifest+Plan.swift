@@ -1,0 +1,393 @@
+import CoreGraphics
+import CubbyAppServices
+import CubbyKit
+import Foundation
+import Synchronization
+
+/// The Assign sheet's plan: a guess at where every photo goes, for the member to review before
+/// anything is saved. Food photos are placed on meals by capture time as soon as the meals load
+/// (`PhotoMealPlanner`); everything else waits for the full comparison. A member's own placement
+/// is never replaced.
+extension PhotoImportManifest {
+    // MARK: Reading the plan
+
+    /// Pending photos' destinations, oldest photo first.
+    package var planGroups: [PhotoImportGroup] {
+        let pending = Set(pendingPhotoIDs)
+        let order = Dictionary(
+            items.enumerated().map { ($0.element.id, ($0.element.capturedAt ?? .distantFuture, $0.offset)) },
+            uniquingKeysWith: { first, _ in first })
+        func start(_ group: PhotoImportGroup) -> (Date, Int) {
+            group.photoIDs.compactMap { order[$0] }.min { $0 < $1 } ?? (.distantFuture, 0)
+        }
+        return groups.filter { !pending.isDisjoint(with: $0.photoIDs) }.sorted { start($0) < start($1) }
+    }
+
+    /// Pending photos without a destination, in the selection's order.
+    package var unplacedPhotoIDs: [String] {
+        let pending = Set(pendingPhotoIDs)
+        return needsDestination.filter(pending.contains)
+    }
+
+    /// Whether a photo without a destination may still get one by itself.
+    package func isStillMatching(_ photoID: String) -> Bool {
+        guard !manuallyAssignedIDs.contains(photoID) else { return false }
+        if isMealPhoto(photoID) { return mealWindow == .loading || mealWindow == .idle }
+        return analysisState.isRunning
+    }
+
+    /// The type a photo is being matched as: the member's choice, else Cubby's guess.
+    package func matchedType(of photoID: String) -> EntityKey? {
+        switch typeScopes[photoID] {
+        case .type(let type): type
+        case .any: nil
+        case nil: suggestedSourceTypes[photoID]
+        }
+    }
+
+    /// The best records for these photos alone, inside their type scope.
+    package func suggestions(for photoIDs: Set<String>) -> [RankedPhotoSuggestion] {
+        PhotoSuggestionEngine.rank(
+            publishedScores.reduce(into: [:]) { result, entry in
+                guard photoIDs.contains(entry.key) else { return }
+                // A type chosen since these were scored applies at once.
+                result[entry.key] = entry.value.filter { id, _ in
+                    guard let source = publishedSources[id] else { return false }
+                    return allows(source, for: entry.key)
+                }
+            }, candidates: publishedCandidates)
+    }
+
+    private var publishedSources: [String: EntityKey] {
+        Dictionary(
+            publishedCandidates.map { ($0.routing.id, $0.option.route.source) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Why `row` can't take all of `photoIDs`, for a record that holds a single photo.
+    package func photoLimit(
+        for type: PhotoSourceTypeOption, row: EntityRow, photoIDs: Set<String>
+    ) -> String? {
+        let primary = type.options.first { $0.route.choice == .primary } ?? type.options.first
+        guard let primary else { return nil }
+        for requirement in ingressRequirements(for: primary, row: row, photoIDs: photoIDs) {
+            if case .singleImageOnly(let selected) = requirement {
+                return "\(row.title) holds one photo and \(selected) are selected. Pick one."
+            }
+        }
+        return nil
+    }
+
+    // MARK: Type scope
+
+    /// Whether `photoID` may match a record of `source`: only an explicit type rules others out.
+    func allows(_ source: EntityKey, for photoID: String) -> Bool {
+        guard case .type(let type) = typeScopes[photoID] else { return true }
+        return type == source
+    }
+
+    /// The only types worth fetching, when every pending photo has one the member chose.
+    var scopedSources: Set<EntityKey>? {
+        var sources: Set<EntityKey> = []
+        for id in pendingPhotoIDs {
+            guard case .type(let type) = typeScopes[id] else { return nil }
+            sources.insert(type)
+        }
+        return sources.isEmpty ? nil : sources
+    }
+
+    /// Tells Cubby what these photos are (`nil` returns to its own guess) and matches them again.
+    /// Their current destinations are dropped, including the member's own: a new type is a new
+    /// question.
+    package func setTypeScope(
+        _ scope: PhotoTypeScope?, for photoIDs: Set<String>, client: CubbyClient, matches: PhotoMatchStore
+    ) {
+        let ids = editable(photoIDs)
+        guard !ids.isEmpty, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
+        assignmentRevision += 1
+        undoSnapshot = []
+        undoManager?.removeAllActions(withTarget: self)
+        for id in ids {
+            typeScopes[id] = scope
+            assignments[id] = nil
+            manuallyAssignedIDs.remove(id)
+            automaticMealIDs.remove(id)
+            suggestedSourceTypes[id] = if case .type(let type) = scope { type } else { nil }
+            suggestedSourceRecords[id] = nil
+        }
+        placeMeals()
+        startAnalysis(client: client, matches: matches)
+    }
+
+    // MARK: Moving photos
+
+    /// Puts `photoIDs` with another photo's destination.
+    package func movePhotos(_ photoIDs: Set<String>, toGroup groupID: String) {
+        let ids = editable(photoIDs)
+        guard !ids.isEmpty, !isCommitting, !hasCommitted, !commitRequiresReview,
+            let assignment = assignments.values.first(where: { $0.id == groupID }),
+            assignment.route?.append ?? true
+        else { return }
+        rememberMove(photoIDs: ids)
+        automaticMealIDs.subtract(ids)
+        for id in ids { assignments[id] = assignment }
+    }
+
+    /// Starts one new meal for `photoIDs`, dated by their earliest photo. Returns `false` when
+    /// none has a date, so the member must enter one.
+    package func placeInNewMeal(_ photoIDs: Set<String>) -> Bool {
+        let photos = items.filter { editable(photoIDs).contains($0.id) }
+        guard let first = photos.compactMap(\.capturedAt).min(),
+            let option = Self.createSelfOption(for: .meal)
+        else { return false }
+        let slot = MealSlotPresentation.defaultForLogging(
+            hour: HouseholdDay.calendar.component(.hour, from: first))
+        let assignment = newMeal(
+            option: option, day: HouseholdDay.string(for: first), slot: slot, capturedAt: first,
+            key: UUID().uuidString, decision: .user)
+        let ids = Set(photos.map(\.id))
+        rememberMove(photoIDs: ids)
+        automaticMealIDs.subtract(ids)
+        for id in ids { assignments[id] = assignment }
+        return true
+    }
+
+    /// Takes `photoIDs` out of the plan: they stay behind unless the member places them.
+    package func removeFromPlan(_ photoIDs: Set<String>) {
+        let ids = editable(photoIDs)
+        guard !ids.isEmpty, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
+        rememberMove(photoIDs: ids)
+        automaticMealIDs.subtract(ids)
+        for id in ids { assignments[id] = nil }
+    }
+
+    // MARK: Meals
+
+    /// Whether meal times decide where this photo goes: the member said Meal, or it looks like
+    /// food and nothing says otherwise.
+    func isMealPhoto(_ photoID: String) -> Bool {
+        guard plansMeals else { return false }
+        switch typeScopes[photoID] {
+        case .type(let type): return type == .meal
+        case .any: return false
+        case nil:
+            // A barcode means packaged goods, however edible.
+            return foodConfidence[photoID] != nil && prepared[photoID]?.1.barcodes.isEmpty ?? true
+        }
+    }
+
+    func planMeals(client: CubbyClient, generation: UUID) async {
+        async let classified: Void = classifyPreviews(generation: generation)
+        await loadMealWindow(client: client, generation: generation)
+        await classified
+    }
+
+    /// Reads "looks like food" off the grid thumbnails, long before the originals are ready.
+    private func classifyPreviews(generation: UUID) async {
+        let photos = items.filter { !classifiedIDs.contains($0.id) && prepared[$0.id] == nil }
+            .map { PreviewPhoto(id: $0.id, image: $0.preview) }
+        // A photo that can't be read here is read again with its original.
+        let readings = await photos.concurrentMap(limit: PhotoVisionGate.shared.permits) { photo in
+            (
+                photo.id,
+                try? await PhotoVisionGate.shared.withPermit(.interactive) {
+                    try await PhotoClassifier.classify(photo.image)
+                }
+            )
+        }
+        guard analysisGeneration == generation, !Task.isCancelled else { return }
+        for (id, labels) in readings {
+            guard let labels else { continue }
+            classifiedIDs.insert(id)
+            noteFood(PhotoFoodGuess.confidence(in: labels), for: id)
+        }
+        placeMeals()
+    }
+
+    private struct PreviewPhoto: Sendable {
+        let id: String
+        let image: CGImage
+    }
+
+    private func noteFood(_ confidence: Double?, for photoID: String) {
+        guard let confidence else { return }
+        foodConfidence[photoID] = max(foodConfidence[photoID] ?? 0, confidence)
+    }
+
+    /// Every recorded meal on the selection's capture days. A failed or cut-short read is not
+    /// "no meals": nothing new is proposed from it.
+    private func loadMealWindow(client: CubbyClient, generation: UUID) async {
+        if case .loaded = mealWindow { return placeMeals() }
+        let runs = Self.captureRuns(items.compactMap(\.capturedAt))
+        mealWindow = .loading
+        do {
+            let descriptor = EntityCatalog[.meal]
+            let pages = try await runs.concurrentMap(limit: 4) { run in
+                try await Self.meals(
+                    from: run.lowerBound, through: run.upperBound, descriptor, client: client)
+            }
+            guard analysisGeneration == generation, !Task.isCancelled else { return }
+            mealWindow = .loaded(pages.flatMap(\.self))
+        } catch {
+            guard analysisGeneration == generation, !Task.isCancelled, !error.isCancellation else { return }
+            Diagnostics.report(error, context: "photos.manifest.mealWindow")
+            mealWindow = .failed
+        }
+        placeMeals()
+    }
+
+    private nonisolated static func meals(
+        from first: Date, through last: Date, _ descriptor: EntityDescriptor, client: CubbyClient
+    ) async throws -> [EntityRow] {
+        let filters = await PhotoEntityChooserModel.captureWindowFilters(
+            descriptor: descriptor, key: "date", first: first, last: last, before: 0, after: 0)
+        var rows: [EntityRow] = []
+        var page = 1
+        while true {
+            let result = try await client.list(
+                descriptor, page: page, pageSize: 50, sort: "date", filters: filters)
+            rows += result.items
+            guard result.meta.hasNextPage, !result.items.isEmpty else { return rows }
+            page += 1
+        }
+    }
+
+    /// The capture days, joined into runs so photos months apart don't fetch everything between.
+    package nonisolated static func captureRuns(_ dates: [Date]) -> [ClosedRange<Date>] {
+        let calendar = HouseholdDay.calendar
+        let days = dates.flatMap { date -> [Date] in
+            // Past midnight the meal may be the evening before's.
+            let isLate = calendar.component(.hour, from: date) < PhotoMealTiming.dayStartHour
+            let before = isLate ? calendar.date(byAdding: .day, value: -1, to: date) : nil
+            return [before, date].compactMap(\.self).map(calendar.startOfDay(for:))
+        }
+        return Set(days).sorted().reduce(into: []) { runs, day in
+            if let last = runs.last,
+                (calendar.dateComponents([.day], from: last.upperBound, to: day).day ?? .max) <= 7
+            {
+                runs[runs.count - 1] = last.lowerBound...day
+            } else {
+                runs.append(day...day)
+            }
+        }
+    }
+
+    /// Re-plans every meal photo the member hasn't placed from what is known right now. Cheap and
+    /// repeatable: call it whenever a photo's food guess, its type or the meals change.
+    func placeMeals() {
+        guard plansMeals, !isCommitting, !hasCommitted, !commitRequiresReview,
+            let existing = destinationOptions.first(where: {
+                $0.route.source == .meal && $0.route.kind == .`self`
+            }),
+            let create = Self.createSelfOption(for: .meal)
+        else { return }
+        for (id, value) in prepared {
+            noteFood(PhotoFoodGuess.confidence(in: value.1.classifications), for: id)
+        }
+
+        let photos = items.filter {
+            !isLocked($0.id) && !manuallyAssignedIDs.contains($0.id) && isMealPhoto($0.id)
+                && (assignments[$0.id] == nil || automaticMealIDs.contains($0.id))
+        }
+        // Recomputed from scratch, so a photo that stopped looking like a meal lets go of it.
+        for id in automaticMealIDs where !isLocked(id) && !manuallyAssignedIDs.contains(id) {
+            assignments[id] = nil
+        }
+        automaticMealIDs = automaticMealIDs.filter { isLocked($0) }
+        mealChoices = [:]
+
+        var rows: [EntityRow] = []
+        if case .loaded(let loaded) = mealWindow { rows = loaded }
+        let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let plan = PhotoMealPlanner.plan(
+            photos: photos.map { photo in
+                PhotoMealPlanner.Photo(
+                    id: photo.id, capturedAt: photo.capturedAt,
+                    canStartMeal: typeScopes[photo.id] == .type(.meal)
+                        || PhotoFoodGuess.canStartMeal(foodConfidence[photo.id] ?? 0))
+            },
+            meals: rows.compactMap { row in
+                row.raw.recordValue("date")?.stringValue.map {
+                    PhotoMealPlanner.Meal(
+                        id: row.id, day: String($0.prefix(10)),
+                        slot: row.raw.recordValue("mealType")?.stringValue)
+                }
+            },
+            isComplete: { if case .loaded = mealWindow { true } else { false } }())
+
+        for photo in photos {
+            if typeScopes[photo.id] == nil { suggestedSourceTypes[photo.id] = .meal }
+            switch plan[photo.id] {
+            case .existing(let mealID, let matchesSlot):
+                guard let row = rowsByID[mealID] else { continue }
+                assignments[photo.id] = PhotoDestinationAssignment(
+                    route: existing.route, source: EntityRef(entity: .meal, id: row.id), sourceRow: row,
+                    recordID: row.id, title: row.title, replaceConfirmed: false,
+                    evidence: (matchesSlot ? PhotoEvidenceScorer.Reason.matchingMealSlot : .sameDayMeal)
+                        .label,
+                    decision: .automaticPrimary)
+                automaticMealIDs.insert(photo.id)
+            case .new(let day, let slot):
+                assignments[photo.id] = newMeal(
+                    option: create, day: day, slot: slot, capturedAt: photo.capturedAt,
+                    key: "\(planID):\(day):\(slot)", decision: .automaticPrimary)
+                automaticMealIDs.insert(photo.id)
+            case .choose(let mealIDs):
+                mealChoices[photo.id] = mealIDs.compactMap { rowsByID[$0] }
+            case .undated, nil:
+                break
+            }
+        }
+        analysisRevision += 1
+    }
+
+    private func newMeal(
+        option: PhotoDestinationOption, day: String, slot: String, capturedAt: Date?, key: String,
+        decision: PhotoRouteDecision
+    ) -> PhotoDestinationAssignment {
+        let label = MealSlotPresentation.byID[slot]?.label ?? option.descriptor.singular
+        var body = PhotoCreateForm.createPrefill(option: option, source: nil, captureDate: capturedAt)
+        body["date"] = .string(day)
+        body["mealType"] = .string(slot)
+        return PhotoDestinationAssignment(
+            route: option.route, source: nil, sourceRow: nil, recordID: nil,
+            title: "New \(label.lowercased())", replaceConfirmed: false,
+            evidence: "No meal recorded then",
+            createDraft: PhotoCreateDraft(
+                id: "\(option.id):new:\(key)", route: option.route, source: nil, body: body,
+                title: "New \(label.lowercased())", captureDate: capturedAt),
+            decision: decision)
+    }
+}
+
+/// Gathers upload events off the main actor and hands the newest totals over at most once per
+/// main-actor turn, so a fast upload never floods the UI.
+nonisolated final class PhotoUploadEvents: Sendable {
+    private struct State {
+        var meter = PhotoUploadMeter()
+        var isPublishing = false
+        var onChange: (@MainActor @Sendable (PhotoUploadMeter) -> Void)?
+    }
+
+    private let state = Mutex(State())
+
+    func publish(to onChange: @escaping @MainActor @Sendable (PhotoUploadMeter) -> Void) {
+        state.withLock { $0.onChange = onChange }
+    }
+
+    func receive(_ event: PhotoUploadEvent) {
+        let startsPublishing = state.withLock { state in
+            state.meter.apply(event)
+            defer { state.isPublishing = true }
+            return !state.isPublishing
+        }
+        guard startsPublishing else { return }
+        Task { @MainActor in
+            let (meter, onChange) = state.withLock { state in
+                state.isPublishing = false
+                return (state.meter, state.onChange)
+            }
+            onChange?(meter)
+        }
+    }
+}

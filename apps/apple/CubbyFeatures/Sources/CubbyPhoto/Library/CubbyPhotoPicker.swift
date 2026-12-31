@@ -508,7 +508,7 @@ package struct CubbyPhotoPicker: View {
             manifest: decision.manifest, seed: decision.seed, tasks: decision.tasks,
             onAssigned: { ids, destination in
                 appModel.photoCommits.handOff(
-                    manifest: decision.manifest, photoIDs: ids, title: "Added to \(destination)",
+                    manifest: decision.manifest, photoIDs: ids, title: destination,
                     onReturned: { [model] returned in model.restoreSelection(Array(returned)) },
                     onConfirmed: onAttachConfirmed)
                 model.removeFromSelection(ids)

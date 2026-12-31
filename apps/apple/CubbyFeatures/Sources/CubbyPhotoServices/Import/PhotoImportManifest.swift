@@ -11,17 +11,37 @@ package final class PhotoImportManifest {
     package var selectedIDs: Set<String>
     /// The hero's current item. Preview focus is independent of the batch assignment selection.
     package var focusedItemID: String?
-    private var assignments: [String: PhotoDestinationAssignment] = [:]
-    private var manuallyAssignedIDs: Set<String> = []
-    private var assignmentRevision = 0
+    var assignments: [String: PhotoDestinationAssignment] = [:]
+    var manuallyAssignedIDs: Set<String> = []
+    var assignmentRevision = 0
+    /// What the member said a photo is. Matching for it then stays inside that scope; a photo
+    /// without an entry follows Cubby's guess, which never rules a type out.
+    package internal(set) var typeScopes: [String: PhotoTypeScope] = [:]
+    /// Meal placement (`PhotoImportManifest+Plan`), on only where the member reviews a plan
+    /// before anything is saved.
+    var plansMeals = false
+    package internal(set) var mealWindow = PhotoMealWindow.idle
+    var foodConfidence: [String: Double] = [:]
+    var classifiedIDs: Set<String> = []
+    var automaticMealIDs: Set<String> = []
+    /// Photos that fit several recorded meals equally well, for the member to settle.
+    package internal(set) var mealChoices: [String: [EntityRow]] = [:]
+    /// Keeps a proposed new meal's identity across re-plans, and distinct from other batches'.
+    let planID = UUID().uuidString
+    private var planTask: Task<Void, Never>?
+    private var hasCheckedIdentity = false
+    /// Bytes sent for this selection, whichever caller started the upload.
+    package private(set) var uploads = PhotoUploadMeter()
+    @ObservationIgnored private let uploadEvents = PhotoUploadEvents()
+    private var handsOffUploads = false
     package private(set) var isCommitting = false
     package private(set) var isResolvingSourceRecord = false
     package private(set) var analysisState: PhotoImportAnalysisState = .idle
     package private(set) var progress = "Preparing…"
     package private(set) var errorMessage: String?
     package private(set) var hasCommitted = false
-    package private(set) var suggestedSourceTypes: [String: EntityKey] = [:]
-    package private(set) var suggestedSourceRecords: [String: EntityRow] = [:]
+    package internal(set) var suggestedSourceTypes: [String: EntityKey] = [:]
+    package internal(set) var suggestedSourceRecords: [String: EntityRow] = [:]
     package private(set) var foundationModelSummary: String?
     package private(set) var analysisLog: [PhotoAnalysisLogEntry] = []
     package private(set) var commitRequiresReview = false
@@ -30,7 +50,7 @@ package final class PhotoImportManifest {
     package private(set) var rankedSuggestions: [RankedPhotoSuggestion] = []
     /// Bumped whenever analysis republishes suggestions (types, ranked destinations, automatic
     /// assignments), so a view can key re-reads of derived state off one value.
-    package private(set) var analysisRevision = 0
+    package internal(set) var analysisRevision = 0
     /// Camera-supplied context. It only biases suggestions; it never assigns on its own.
     package var captureContext = PhotoCaptureContext()
     /// Photos whose commit the server confirmed. Locked from further edits.
@@ -38,7 +58,7 @@ package final class PhotoImportManifest {
     /// Photos frozen into a `PendingPhotoCommitQueue` job (`makePendingCommit`). Locked until the
     /// queue confirms (`markCommitted`) or the member undoes (`restoreHandedOff`).
     package private(set) var handedOffPhotoIDs: Set<String> = []
-    private var photoEvidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
+    var photoEvidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
     private var staging: PhotoStagingSession?
     private var eagerStagingTask: Task<Void, Never>?
     private var eagerStagingGeneration = UUID()
@@ -46,10 +66,10 @@ package final class PhotoImportManifest {
     /// The photo ids of the commit `checkCommitStatus` reconciles.
     private var lastCommitScope: Set<String> = []
     private var duplicateDecisions: [String: PhotoDuplicateDecision] = [:]
-    private var analysisGeneration = UUID()
-    private var undoSnapshot: [PhotoUndoAssignment] = []
+    var analysisGeneration = UUID()
+    var undoSnapshot: [PhotoUndoAssignment] = []
     package weak var undoManager: UndoManager?
-    private var prepared: [String: (PhotoFile, PhotoLocalAnalysis)] = [:]
+    var prepared: [String: (PhotoFile, PhotoLocalAnalysis)] = [:]
     private var transaction: PhotoImportTransaction?
     private var analysisTask: Task<Void, Never>?
     private var nextAnalysisLogID = 0
@@ -90,11 +110,18 @@ package final class PhotoImportManifest {
         focusedItemID = items.first(where: { selectedIDs.contains($0.id) })?.id
     }
 
-    package func startAnalysis(client: CubbyClient, matches: PhotoMatchStore) {
+    /// `plansMeals` places food photos on meals as soon as the meals load, ahead of the slower
+    /// text and image comparison. It stays on for later runs of the same manifest.
+    package func startAnalysis(client: CubbyClient, matches: PhotoMatchStore, plansMeals: Bool = false) {
         analysisTask?.cancel()
+        planTask?.cancel()
         let generation = UUID()
         analysisGeneration = generation
         analysisState = .idle
+        if plansMeals { self.plansMeals = true }
+        planTask =
+            self.plansMeals
+            ? Task { [weak self] in await self?.planMeals(client: client, generation: generation) } : nil
         analysisTask = Task { [weak self] in
             await self?.analyze(client: client, matches: matches, generation: generation)
         }
@@ -103,6 +130,8 @@ package final class PhotoImportManifest {
     package func cancelAnalysis() {
         analysisTask?.cancel()
         analysisTask = nil
+        planTask?.cancel()
+        planTask = nil
         analysisGeneration = UUID()
         if analysisState.isRunning { analysisState = .idle }
     }
@@ -228,7 +257,11 @@ package final class PhotoImportManifest {
                 photoIDs: values.map { $0.0.id },
                 source: first.1.source?.entity,
                 sourceRow: first.1.sourceRow,
-                decision: first.1.decision)
+                decision: first.1.decision,
+                target: first.1.route?.target,
+                isNew: first.1.createDraft != nil,
+                newDay: first.1.createDraft?.body["date"]?.stringValue,
+                holdsMany: first.1.route?.append ?? true)
         }.sorted { $0.title < $1.title }
     }
 
@@ -248,7 +281,7 @@ package final class PhotoImportManifest {
         committedPhotoIDs.contains(photoID) || handedOffPhotoIDs.contains(photoID)
     }
 
-    private func editable(_ ids: Set<String>) -> Set<String> {
+    func editable(_ ids: Set<String>) -> Set<String> {
         ids.filter { !isLocked($0) }
     }
 
@@ -304,7 +337,7 @@ package final class PhotoImportManifest {
         }
         return try await client.list(
             descriptor, page: page, pageSize: pageSize,
-            sort: semanticDateKey.map { "-\($0)" } ?? "-updatedAt", filters: filters)
+            sort: PhotoEntityChooserModel.newestFirst(semanticDateKey, for: descriptor), filters: filters)
     }
 
     /// What sending photos of this type somewhere needs from the member before it can commit, so
@@ -375,7 +408,7 @@ package final class PhotoImportManifest {
             isResolvingSourceRecord = true
             defer { isResolvingSourceRecord = false }
             let days = Dictionary(grouping: scope) {
-                $0.capturedAt.map { PlainDate($0).rawValue } ?? "undated"
+                $0.capturedAt.map(HouseholdDay.string(for:)) ?? "undated"
             }
             var resolved: [(ids: Set<String>, date: Date?, destination: EntityRow?)] = []
             var pending: [(ids: Set<String>, resolution: PhotoSourceRecordResolution)] = []
@@ -548,6 +581,7 @@ package final class PhotoImportManifest {
                 appendAnalysisLog(
                     "Vision finished for \(photoLabel(item.id))",
                     detail: analysisLogSummary(analysis), photoID: item.id, kind: .progress)
+                guard typeScopes[item.id] == nil else { continue }
                 if let suggestion = suggestedSource(for: analysis) {
                     suggestedSourceTypes[item.id] = suggestion.source
                     appendAnalysisLog(
@@ -561,19 +595,22 @@ package final class PhotoImportManifest {
                 }
             }
             analysisRevision += 1
-            analysisState = .running("Checking for duplicates…")
+            // Full analysis can rule a meal out (a barcode) or find food the thumbnail missed.
+            placeMeals()
+            if !hasCheckedIdentity { analysisState = .running("Checking for duplicates…") }
             let queries = preparedHashQueries
             // A recent run can have added images since this store was last loaded. A failed
             // refresh still lets the existing matcher use the index already on this device.
-            if matches.hasIndex {
+            if matches.hasIndex, !hasCheckedIdentity {
                 analysisState = .running("Refreshing Cubby photos…")
                 await matches.refresh(
                     client: client, priorityIDs: Set(items.map(\.id)), scheduleRepair: false)
                 guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             }
             do {
+                // A type change reruns matching, but the photos' bytes haven't changed.
                 try await matches.check(
-                    items,
+                    hasCheckedIdentity ? [] : items,
                     client: client,
                     preparedQueries: queries,
                     refreshIndex: false
@@ -595,13 +632,18 @@ package final class PhotoImportManifest {
                             photoID: item.id, kind: .decision)
                     }
                 }
+                hasCheckedIdentity = true
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 Diagnostics.report(error, context: "photos.manifest.identity")
             }
             analysisState = .running("Searching Cubby records…")
-            var candidates = await loadCandidates(client: client, matches: matches)
+            // Photos the meal plan settles need no text search or image comparison.
+            await planTask?.value
+            guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
+            let unsettled = Set(needsDestination).intersection(pendingPhotoIDs)
+            var candidates = await loadCandidates(client: client, matches: matches, searching: unsettled)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             guard !candidates.isEmpty else {
                 publishSuggestions([:], candidates: [])
@@ -622,15 +664,20 @@ package final class PhotoImportManifest {
             // Score without visual evidence first: related-record lookups and the visual matcher
             // both spend network on the best-scored candidates only, never insertion order.
             var scores = scoreCandidates(candidates)
-            var order = PhotoSuggestionEngine.rank(scores, candidates: candidates).map(\.candidate)
+            func bestFirst() -> [Candidate] {
+                PhotoSuggestionEngine.rank(
+                    scores.filter { unsettled.contains($0.key) }, candidates: candidates
+                ).map(\.candidate)
+            }
+            var order = bestFirst()
             if await addRelatedEvidence(to: &candidates, order: order, client: client) {
                 guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
                 scores = scoreCandidates(candidates)
-                order = PhotoSuggestionEngine.rank(scores, candidates: candidates).map(\.candidate)
+                order = bestFirst()
             }
             analysisState = .running("Comparing with existing photos…")
             let visual = await PhotoVisualEvidenceMatcher().evaluate(
-                analyses: prepared.mapValues(\.1),
+                analyses: prepared.filter { unsettled.contains($0.key) }.mapValues(\.1),
                 candidates: order.compactMap { candidate in
                     guard let source = candidate.routing.sourceEntity,
                         let sourceID = candidate.routing.sourceID
@@ -673,13 +720,15 @@ package final class PhotoImportManifest {
             await apply(
                 decisions: deterministic, candidates: byID, generation: generation, client: client)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
+            // The model only settles what evidence couldn't, never a meal the member must pick.
+            let open = evidence.filter { assignments[$0.photoID] == nil && !isMealPhoto($0.photoID) }
             analysisState = .running("Refining suggestions on this device…")
             appendAnalysisLog(
                 "Foundation Models refinement started",
                 detail:
-                    "\(evidence.filter(\.isAmbiguous).count) ambiguous photos · \(routingCandidates.count) allowed candidates",
+                    "\(open.filter(\.isAmbiguous).count) ambiguous photos · \(routingCandidates.count) allowed candidates",
                 kind: .progress)
-            let result = try await reranker.rerank(evidence: evidence, candidates: routingCandidates)
+            let result = try await reranker.rerank(evidence: open, candidates: routingCandidates)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             foundationModelSummary = Self.foundationModelSummary(result.modelStatus)
             appendAnalysisLog(
@@ -718,11 +767,19 @@ package final class PhotoImportManifest {
     ) async {
         for decision in decisions {
             guard analysisGeneration == generation, !Task.isCancelled else { return }
-            guard assignments[decision.photoID] == nil,
-                let candidateID = decision.candidateID,
+            guard let candidateID = decision.candidateID,
                 let candidate = candidates[candidateID],
                 candidate.option.id == decision.routeID
             else { continue }
+            if isMealPhoto(decision.photoID) {
+                // Meal times place these. Only proof of another record (its own barcode, or an
+                // image already attached there) outranks that.
+                guard publishedScores[decision.photoID]?[candidateID]?.isIdentityTier == true else {
+                    continue
+                }
+                if automaticMealIDs.remove(decision.photoID) != nil { assignments[decision.photoID] = nil }
+            }
+            guard assignments[decision.photoID] == nil else { continue }
             suggestedSourceTypes[decision.photoID] = candidate.option.route.source
             suggestedSourceRecords[decision.photoID] = candidate.row
             await stageAutomaticSuggestion(
@@ -871,7 +928,7 @@ package final class PhotoImportManifest {
         let scope = photoIDs ?? selectedIDs
         if recordUndo { rememberMove(photoIDs: scope) }
         let evidence =
-            captureDate.map { "Existing \(option.descriptor.singular) · \(PlainDate($0).rawValue)" }
+            captureDate.map { "Existing \(option.descriptor.singular) · \(HouseholdDay.string(for: $0))" }
             ?? "Related to \(source.title)"
         let assignment = PhotoDestinationAssignment(
             route: option.route,
@@ -906,13 +963,13 @@ package final class PhotoImportManifest {
         }
         guard let source else { return }
         let grouped = Dictionary(grouping: itemsToStage) { item in
-            item.capturedAt.map { PlainDate($0).rawValue } ?? "undated"
+            item.capturedAt.map(HouseholdDay.string(for:)) ?? "undated"
         }
         // Days a caller could have prefilled from dated photos (`scopedCaptureDate`). The editor
         // hides a capture-date field whenever one exists, so such a day in the body was never
         // entered by the member for the undated photos.
         let borrowedDays = Set(
-            (itemsToStage + scopedHeroItems).compactMap(\.capturedAt).map { PlainDate($0).rawValue })
+            (itemsToStage + scopedHeroItems).compactMap(\.capturedAt).map(HouseholdDay.string(for:)))
         for (day, group) in grouped {
             var dayBody = body
             let dateField = option.route.bindings.first(where: { $0.source == .captureDate })?.field
@@ -968,7 +1025,7 @@ package final class PhotoImportManifest {
         let captureDate = itemsToStage.compactMap(\.capturedAt).min()
         if let binding = option.route.bindings.first(where: { $0.source == .captureDate }) {
             if let captureDate {
-                body[binding.field] = .string(PlainDate(captureDate).rawValue)
+                body[binding.field] = .string(HouseholdDay.string(for: captureDate))
             }
         }
         let enteredTitle = body[option.descriptor.titleField]?.stringValue?
@@ -1094,7 +1151,8 @@ package final class PhotoImportManifest {
     /// share its uploads, so a photo is uploaded at most once.
     private func stagingSession(client: CubbyClient) -> PhotoStagingSession {
         if let staging { return staging }
-        let session = PhotoStagingSession(client: client)
+        uploadEvents.publish { [weak self] meter in self?.uploads = meter }
+        let session = PhotoStagingSession(client: client, onUpload: uploadEvents.receive)
         staging = session
         return session
     }
@@ -1173,11 +1231,16 @@ package final class PhotoImportManifest {
 
     package var isEagerStaging: Bool { eagerStagingTask != nil }
 
-    /// Stops background staging for unassigned photos (the Assign sheet closed). Any handed-off
-    /// photo keeps any already-staged result in the session and finishes inside its own hand-off
-    /// task, so unassigned photos never keep uploading in the background.
+    /// The commit queue now depends on this selection's uploads, so closing the sheet must not
+    /// stop them. Call before the sheet can close.
+    package func keepUploadsForHandOff() {
+        handsOffUploads = true
+    }
+
+    /// Stops background staging (the Assign sheet closed) unless a hand-off is using it: one
+    /// request uploads the whole selection, so stopping it would restart the handed-off photos.
     package func cancelEagerStaging() {
-        guard !isCommitting else { return }
+        guard !isCommitting, !handsOffUploads else { return }
         eagerStagingGeneration = UUID()
         eagerStagingTask?.cancel()
         eagerStagingTask = nil
@@ -1404,11 +1467,8 @@ package final class PhotoImportManifest {
     private func prepareMissing(photoIDs: Set<String>) async throws {
         let missing = items.filter { photoIDs.contains($0.id) && prepared[$0.id] == nil }
         guard !missing.isEmpty else { return }
-        var files: [PhotoFile] = []
-        for (index, item) in missing.enumerated() {
-            progress = "Preparing photo \(index + 1) of \(missing.count)…"
-            files.append(try await item.materialize())
-        }
+        progress = "Preparing photos…"
+        let files = try await missing.concurrentMap(limit: 4) { try await $0.materialize() }
         progress = "Analyzing on device…"
         let libraryMetadata = await libraryMetadata(for: missing, files: files)
         let generation = analysisGeneration
@@ -1537,7 +1597,7 @@ package final class PhotoImportManifest {
         }
     }
 
-    private func rememberMove(photoIDs: Set<String>? = nil) {
+    func rememberMove(photoIDs: Set<String>? = nil) {
         assignmentRevision += 1
         let scope = photoIDs ?? selectedIDs
         manuallyAssignedIDs.formUnion(scope)
@@ -1639,9 +1699,12 @@ package final class PhotoImportManifest {
     /// window, destinations already assigned in this batch, and the server's search over every
     /// photo's OCR and barcode queries. No lane depends on OCR, so a photo with no text still
     /// gets candidates. Also records each photo's per-candidate signals in `photoEvidence`.
-    private func loadCandidates(client: CubbyClient, matches: PhotoMatchStore) async -> [Candidate] {
+    private func loadCandidates(
+        client: CubbyClient, matches: PhotoMatchStore, searching: Set<String>
+    ) async -> [Candidate] {
         let optionsBySource = primaryOptionsBySource
-        let allowedSources = Set(optionsBySource.keys)
+        let allowedSources = Set(optionsBySource.keys).intersection(
+            scopedSources ?? Set(optionsBySource.keys))
         var evidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
         for item in items {
             guard let analysis = prepared[item.id]?.1 else { continue }
@@ -1681,14 +1744,16 @@ package final class PhotoImportManifest {
             last.timeIntervalSince(first) <= 14 * 86_400
         {
             for source in allowedSources.sorted(by: { $0.rawValue < $1.rawValue }) {
+                if source == .meal, case .loaded = mealWindow { continue }
                 let descriptor = EntityCatalog[source]
                 guard let key = PhotoEntityChooserModel.semanticDateKey(for: descriptor) else { continue }
                 let window = PhotoSuggestionEngine.captureWindow(for: source)
                 let filters = PhotoEntityChooserModel.captureWindowFilters(
                     descriptor: descriptor, key: key, first: first, last: last, before: window.before,
-                    after: window.after)
+                    after: window.after, calendar: HouseholdDay.calendar)
                 guard !filters.names.isEmpty else { continue }
-                windows.append((source, filters, key))
+                windows.append(
+                    (source, filters, PhotoEntityChooserModel.newestFirst(key, for: descriptor)))
             }
         }
 
@@ -1696,7 +1761,7 @@ package final class PhotoImportManifest {
         // the key `PhotoRecordSearch.Match.hitsByQuery` attributes hits by).
         var queryPhotos: [String: Set<String>] = [:]
         var queries: [String] = []
-        for item in items {
+        for item in items where searching.contains(item.id) {
             guard let analysis = evidence[item.id]?.analysis else { continue }
             for query in PhotoRecordSearch.queries(for: analysis) {
                 let normalized = PhotoRecordSearch.normalizedQuery(query)
@@ -1772,6 +1837,9 @@ package final class PhotoImportManifest {
             Self.attributeServerHits(match, candidateID: id, queryPhotos: queryPhotos, to: &evidence)
         }
         for (key, row) in windowed { add(row, source: key) }
+        if allowedSources.contains(.meal), case .loaded(let meals) = mealWindow {
+            for row in meals { add(row, source: .meal) }
+        }
 
         photoEvidence = evidence
         return order.compactMap { candidates[$0] }
@@ -1820,11 +1888,11 @@ package final class PhotoImportManifest {
         _ windows: [(EntityKey, EntityFilterState, String)], client: CubbyClient
     ) async -> [(EntityKey, EntityRow)] {
         await withTaskGroup(of: (Int, [(EntityKey, EntityRow)]).self) { group in
-            for (index, (key, filters, dateKey)) in windows.enumerated() {
+            for (index, (key, filters, sort)) in windows.enumerated() {
                 group.addTask {
                     do {
                         let page = try await client.list(
-                            EntityCatalog[key], page: 1, pageSize: 25, sort: "-\(dateKey)", filters: filters)
+                            EntityCatalog[key], page: 1, pageSize: 25, sort: sort, filters: filters)
                         return (index, page.items.map { (key, $0) })
                     } catch is CancellationError {
                         return (index, [])
@@ -1872,22 +1940,24 @@ package final class PhotoImportManifest {
 
     private func scoreCandidates(_ candidates: [Candidate]) -> [String: [String: PhotoEvidenceScorer.Score]] {
         let context = PhotoEvidenceScorer.Context(
+            calendar: HouseholdDay.calendar,
             corpus: PhotoTextCorpus(
                 rows: candidates.map { ($0.row, PhotoImportCatalog.routingPolicies[$0.option.route.source]) })
         )
         let captureContext = captureContext
-        return PhotoSuggestionEngine.scores(photos: photoEvidence, candidates: candidates, context: context) {
-            captureContext.bias(for: $0.option.route.source, row: $0.row)
-        }
+        return PhotoSuggestionEngine.scores(
+            photos: photoEvidence, candidates: candidates, context: context,
+            bias: { captureContext.bias(for: $0.option.route.source, row: $0.row) },
+            allows: { self.allows($0.option.route.source, for: $1) })
     }
 
     /// The last published per-photo scores and candidates, over every analyzed photo.
     /// `rankedSuggestions` is ranked from the pending photos' share of these
     /// (`refreshRankedSuggestions`).
-    @ObservationIgnored private var publishedScores: [String: [String: PhotoEvidenceScorer.Score]] = [:]
-    @ObservationIgnored private var publishedCandidates: [Candidate] = []
+    @ObservationIgnored var publishedScores: [String: [String: PhotoEvidenceScorer.Score]] = [:]
+    @ObservationIgnored var publishedCandidates: [Candidate] = []
     /// Each photo's own full ranking from the same pass; `nil` until a pass publishes.
-    @ObservationIgnored private var publishedRankings: [String: PhotoSuggestionSnapshotCapture.Ranking]?
+    @ObservationIgnored var publishedRankings: [String: PhotoSuggestionSnapshotCapture.Ranking]?
 
     /// Re-ranks the published suggestions over pending photos only: a photo handed off or
     /// committed no longer votes, and one restored by Undo votes again. Call whenever the
@@ -1944,7 +2014,8 @@ package final class PhotoImportManifest {
         guard !rows.isEmpty, !photos.isEmpty else { return rows.map { RankedRow(row: $0, score: .zero) } }
         try Task.checkCancellation()
         let policy = PhotoImportCatalog.routingPolicies[source]
-        let context = PhotoEvidenceScorer.Context(corpus: PhotoTextCorpus(rows: rows.map { ($0, policy) }))
+        let context = PhotoEvidenceScorer.Context(
+            calendar: HouseholdDay.calendar, corpus: PhotoTextCorpus(rows: rows.map { ($0, policy) }))
         let optionID = primaryOptionsBySource[source]?.id
         let captureContext = captureContext
 

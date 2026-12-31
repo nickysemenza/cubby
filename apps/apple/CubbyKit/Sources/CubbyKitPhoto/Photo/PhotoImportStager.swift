@@ -213,6 +213,9 @@ public actor PhotoStagingSession {
     private let client: CubbyClient
     private let put: PresignedUpload.FilePut
     private let maximumConcurrentUploads: Int
+    /// Every upload this session makes, whichever caller started it: a commit that joins eager
+    /// staging sees the same bytes the eager pass sent.
+    private let onUpload: (@Sendable (PhotoUploadEvent) -> Void)?
     private var staged: [String: PhotoStagedImage] = [:]
     private var parkedFresh: [String: PhotoStagedImage] = [:]
     private var inFlight: [String: Task<Void, Never>] = [:]
@@ -221,12 +224,14 @@ public actor PhotoStagingSession {
     public init(
         client: CubbyClient,
         maximumConcurrentUploads: Int = 4,
+        onUpload: (@Sendable (PhotoUploadEvent) -> Void)? = nil,
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         }
     ) {
         self.client = client
         self.maximumConcurrentUploads = max(1, maximumConcurrentUploads)
+        self.onUpload = onUpload
         self.put = put
     }
 
@@ -237,6 +242,7 @@ public actor PhotoStagingSession {
     /// recovered from disk).
     public func seed(_ image: PhotoStagedImage, for clientID: String) {
         staged[clientID] = image
+        onUpload?(.reused(clientID))
     }
 
     /// Drops staged entries the server no longer has, so the next stage uploads fresh copies.
@@ -275,7 +281,10 @@ public actor PhotoStagingSession {
         let unstaged = items.filter { staged[$0.clientID] == nil && inFlight[$0.clientID] == nil }
         if !unstaged.isEmpty {
             progress?(.staging)
-            for id in unstaged.map(\.clientID) { lastFailure.removeValue(forKey: id) }
+            for item in unstaged {
+                lastFailure.removeValue(forKey: item.clientID)
+                onUpload?(.began(item.clientID, total: item.file.size))
+            }
             let chunks = unstaged.chunked(into: PhotoImportLimits.maximumItemsPerRequest)
             let total = unstaged.count
             let completed = Mutex(0)
@@ -330,13 +339,14 @@ public actor PhotoStagingSession {
                     parkedFresh[item.clientID] = current
                 }
                 staged[item.clientID] = PhotoStagedImage(imageID: imageID, reusedExisting: true)
+                onUpload?(.reused(item.clientID))
             case .automatic:
                 break
             }
         }
     }
 
-    private func stageChunk(_ items: [Item], onUpload: @escaping @Sendable () -> Void) async {
+    private func stageChunk(_ items: [Item], onFileDone: @escaping @Sendable () -> Void) async {
         let stageItems: [PhotoImportStageInputItemsItem] = items.compactMap { item in
             guard let contentType = PhotoImportStaging.contentType(for: item.file.contentType) else {
                 lastFailure[item.clientID] = .unsupportedContentType(item.file.contentType)
@@ -365,10 +375,16 @@ public actor PhotoStagingSession {
                 response, filesByID: files, invalidItemError: PhotoImportCommitFailure.invalidStageResponse)
             for existing in partitioned.existing {
                 staged[existing.id] = PhotoStagedImage(imageID: existing.imageID, reusedExisting: true)
+                onUpload?(.reused(existing.id))
             }
+            let onUpload = onUpload
             let results = await PresignedUpload.putFiles(
-                partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put
-            ) { _ in onUpload() }
+                partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put,
+                onSent: { transfer, sent in onUpload?(.sent(transfer.id, sent)) },
+                onResult: { result in
+                    if case .success = result.outcome { onUpload?(.finished(result.id)) }
+                    onFileDone()
+                })
             for result in results {
                 if case .success = result.outcome {
                     staged[result.id] = PhotoStagedImage(imageID: result.imageID, reusedExisting: false)
@@ -1118,7 +1134,7 @@ public actor PhotoImportTransaction {
         deviceID: String? = nil,
         staging: PhotoStagingSession? = nil,
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         }
     ) {
         self.client = client

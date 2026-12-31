@@ -218,9 +218,12 @@ extension EntityDescriptor {
         return try ListPage(items: response["items"]?.arrayValue ?? [], wireMeta: meta)
     }
 
+    /// Whether `CubbyClient.rows` can read this type.
+    public var readsRowsInBatches: Bool { key.nativeReadKind == .kernel }
+
     /// The rows for `ids` in one read, each carrying only `fields`. An id the server does not
     /// have is simply absent.
-    func rows(client: CubbyClient, ids: [String], fields: [String]) async throws -> [JSONValue] {
+    func rows(client: CubbyClient, ids: [String], fields: [String]?) async throws -> [JSONValue] {
         try require(.list)
         var body = try listInput(
             page: 1, pageSize: ids.count, sort: nil, filters: EntityFilterState(), fields: fields)

@@ -229,7 +229,7 @@ struct PhotoImportRunUploaderTests {
         PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
         defer { PhotoImportRunUploaderStub.handler.withLock { $0 = nil } }
         let duplicate = try photo("duplicate")
-        let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _ in })
+        let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _, _ in })
         await #expect(throws: PhotoImportRunUploader.Failure.duplicatePhotoID) {
             try await uploader.upload([duplicate, duplicate], runID: "RUN-TEST")
         }
@@ -280,7 +280,7 @@ struct PhotoImportRunUploaderTests {
                     for: "unrelated", perceptualHash: cachedHash, sourceFingerprint: fingerprint,
                     sha256: try unrelated.sha256())),
         ]
-        let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _ in })
+        let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _, _ in })
         _ = try await uploader.upload(photos, runID: "RUN-TEST", performLocalAnalysis: false)
 
         let request = try #require(script.requests(matching: "/photoImport/stage").first)
@@ -330,7 +330,7 @@ struct PhotoImportRunUploaderTests {
         let calls = Mutex<Int>(0)
         let uploader = PhotoImportRunUploader(
             client: try makeClient(), maximumConcurrentUploads: 1,
-            put: { _, _, _ in
+            put: { _, _, _, _ in
                 let count = calls.withLock {
                     $0 += 1; return $0
                 }
@@ -362,7 +362,7 @@ struct PhotoImportRunUploaderTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let checkpoint = directory.appendingPathComponent("import.json")
         let puts = Mutex<Int>(0)
-        let put: PresignedUpload.FilePut = { _, _, _ in puts.withLock { $0 += 1 } }
+        let put: PresignedUpload.FilePut = { _, _, _, _ in puts.withLock { $0 += 1 } }
         let first = PhotoImportRunUploader(client: try makeClient(), checkpointURL: checkpoint, put: put)
         await #expect(throws: CubbyAPIError.self) {
             _ = try await first.upload(
@@ -386,7 +386,8 @@ struct PhotoImportRunUploaderTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let checkpoint = directory.appendingPathComponent("import.json")
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in throw URLError(.timedOut) }
+            client: try makeClient(), checkpointURL: checkpoint,
+            put: { _, _, _, _ in throw URLError(.timedOut) }
         )
         await #expect(throws: PhotoImportRunUploader.Failure.self) {
             _ = try await uploader.upload(
@@ -418,7 +419,7 @@ struct PhotoImportRunUploaderTests {
         let uploader = PhotoImportRunUploader(
             client: try makeClient(), waitForConditions: { _ in try await gate.pass() },
             waitingReason: { "Waiting for Wi-Fi" },
-            put: { _, _, _ in puts.withLock { $0 += 1 } })
+            put: { _, _, _, _ in puts.withLock { $0 += 1 } })
         let photos = [try photo("waiting")]
         let task = Task { try await uploader.upload(photos, runID: "RUN-TEST", performLocalAnalysis: false) }
         await gate.arrivals()
@@ -441,7 +442,7 @@ struct PhotoImportRunUploaderTests {
         let puts = Mutex<Int>(0)
         let uploader = PhotoImportRunUploader(
             client: try makeClient(),
-            put: { file, _, _ in
+            put: { file, _, _, _ in
                 puts.withLock { $0 += 1 }
                 if file == failedURL,
                     fail.withLock({ pending in
@@ -481,7 +482,7 @@ struct PhotoImportRunUploaderTests {
         let failedURL = failedPhoto.file.url
         let uploader = PhotoImportRunUploader(
             client: try makeClient(),
-            put: { file, _, _ in
+            put: { file, _, _, _ in
                 if file == failedURL { throw URLError(.networkConnectionLost) }
             }, analyze: { input in fakeAnalysis(for: input.id) })
         let photos = try [failedPhoto] + (0..<104).map { try photo("later-\($0)") }
@@ -505,7 +506,8 @@ struct PhotoImportRunUploaderTests {
         let missing = try photo("missing")
         try FileManager.default.removeItem(at: missing.file.url)
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
+            client: try makeClient(), put: { _, _, _, _ in },
+            analyze: { input in fakeAnalysis(for: input.id) })
         await #expect(throws: PhotoImportRunUploader.Failure.self) {
             _ = try await uploader.upload(
                 [missing, try photo("present")], runID: "RUN-TEST", performLocalAnalysis: false)
@@ -528,7 +530,7 @@ struct PhotoImportRunUploaderTests {
         let checkpoint = directory.appendingPathComponent("import.json")
         let first = PhotoImportRunUploader(
             client: try makeClient(), checkpointURL: checkpoint,
-            put: { file, _, _ in
+            put: { file, _, _, _ in
                 if file.lastPathComponent == "0" { throw CancellationError() }
             })
         await #expect(throws: PhotoImportRunUploader.Failure.self) {
@@ -546,7 +548,7 @@ struct PhotoImportRunUploaderTests {
         try journal.save(at: checkpoint)
         let renewed = PhotoImportRunUploader(
             client: try makeClient(), checkpointURL: checkpoint,
-            put: { _, url, _ in
+            put: { _, url, _, _ in
                 if url.query != nil {
                     throw CubbyAPIError(status: 403, operationID: "presigned.put", detail: nil)
                 }
@@ -575,7 +577,7 @@ struct PhotoImportRunUploaderTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let checkpoint = directory.appendingPathComponent("import.json")
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in })
+            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _, _ in })
         let create = PhotoImportCreateRunInput(
             processor: .cubby, clientBatchId: UUID().uuidString, imageCount: 1)
         await #expect {
@@ -589,7 +591,7 @@ struct PhotoImportRunUploaderTests {
             PhotoImportRunCheckpoint.self, from: Data(contentsOf: checkpoint))
         #expect(state.needsCancellationSettlement)
         let recovered = PhotoImportRunUploader(
-            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in })
+            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _, _ in })
         try await recovered.settleCancellation()
         #expect(script.requests(matching: "/photoImport/sealBatch").count == 1)
         #expect(!FileManager.default.fileExists(atPath: checkpoint.path))
@@ -612,7 +614,7 @@ struct PhotoImportRunUploaderTests {
         let session = PhotoImportRunSession(
             uploader: PhotoImportRunUploader(
                 client: try makeClient(), checkpointURL: checkpoint, maximumConcurrentUploads: 1,
-                put: { _, _, _ in
+                put: { _, _, _, _ in
                     let next = puts.withLock {
                         $0 += 1; return $0
                     }
@@ -644,7 +646,7 @@ struct PhotoImportRunUploaderTests {
             waitForConditions: { changed in
                 await changed("Waiting for Low Power Mode to turn off")
                 try await gate.pass()
-            }, waitingReason: { "Waiting for unmetered Wi-Fi or Ethernet" }, put: { _, _, _ in })
+            }, waitingReason: { "Waiting for unmetered Wi-Fi or Ethernet" }, put: { _, _, _, _ in })
         let task = Task {
             try await uploader.upload([try photo("waiting")], runID: "RUN-TEST", performLocalAnalysis: false)
         }
@@ -677,13 +679,13 @@ struct PhotoImportRunUploaderTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let checkpoint = directory.appendingPathComponent("import.json")
         let first = PhotoImportRunUploader(
-            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in })
+            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _, _ in })
         await #expect(throws: CubbyAPIError.self) {
             _ = try await first.upload([selected], runID: "RUN-TEST", performLocalAnalysis: false)
         }
         let second = PhotoImportRunUploader(
             client: try makeClient(), checkpointURL: checkpoint,
-            put: { _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
+            put: { _, _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
         _ = try await second.recover()
         let finalizeRequests = script.requests(matching: "/photoImport/finalize")
         try #require(finalizeRequests.count == 2)
@@ -706,13 +708,13 @@ struct PhotoImportRunUploaderTests {
         let checkpoint = directory.appendingPathComponent("import.json")
         let photos = try [photo("first"), photo("second")]
         let first = PhotoImportRunUploader(
-            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in })
+            client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _, _ in })
         await #expect(throws: CubbyAPIError.self) {
             _ = try await first.upload(photos, runID: "RUN-TEST", performLocalAnalysis: false)
         }
         let restored = PhotoImportRunUploader(
             client: try makeClient(), checkpointURL: checkpoint,
-            put: { _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
+            put: { _, _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
         _ = try await restored.recover()
         let positions = script.requests(matching: "/photoImport/finalize").flatMap {
             ($0.fields["images"]?.arrayValue ?? []).compactMap { $0["position"]?.doubleValue }
@@ -729,7 +731,8 @@ struct PhotoImportRunUploaderTests {
         PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
         let batchID = UUID().uuidString
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
+            client: try makeClient(), put: { _, _, _, _ in },
+            analyze: { input in fakeAnalysis(for: input.id) })
         _ = try await uploader.upload(
             [try photo("headless")],
             createRun: .init(processor: .cubby, clientBatchId: batchID, imageCount: 1),
@@ -747,7 +750,7 @@ struct PhotoImportRunUploaderTests {
         let photos = try [photo("retry")]
         let session = PhotoImportRunSession(
             uploader: PhotoImportRunUploader(
-                client: try makeClient(), put: { _, _, _ in },
+                client: try makeClient(), put: { _, _, _, _ in },
                 analyze: { input in fakeAnalysis(for: input.id) }))
 
         session.start(
@@ -776,7 +779,7 @@ struct PhotoImportRunUploaderTests {
         let gate = Gate()
         let session = PhotoImportRunSession(
             uploader: PhotoImportRunUploader(
-                client: try makeClient(), put: { _, _, _ in },
+                client: try makeClient(), put: { _, _, _, _ in },
                 analyze: { input in
                     await gate.hold()
                     return fakeAnalysis(for: input.id)
@@ -805,7 +808,7 @@ struct PhotoImportRunUploaderTests {
 
         let photos = try (0..<130).map { try photo("p\($0)") }
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in },
+            client: try makeClient(), put: { _, _, _, _ in },
             analyze: { input in fakeAnalysis(for: input.id) })
 
         let runID = try await uploader.upload(photos, runID: "RUN-TEST")
@@ -848,7 +851,7 @@ struct PhotoImportRunUploaderTests {
         let putsByFile = Mutex<[URL: Int]>([:])
         let uploader = PhotoImportRunUploader(
             client: try makeClient(),
-            put: { file, _, _ in putsByFile.withLock { $0[file, default: 0] += 1 } },
+            put: { file, _, _, _ in putsByFile.withLock { $0[file, default: 0] += 1 } },
             analyze: { input in fakeAnalysis(for: input.id) })
 
         await #expect(throws: CubbyAPIError.self) {
@@ -886,7 +889,7 @@ struct PhotoImportRunUploaderTests {
         let photos = try [photo("x"), photo("y"), photo("z")]
         let counter = Mutex<Int>(0)
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in },
+            client: try makeClient(), put: { _, _, _, _ in },
             analyze: { input in
                 counter.withLock { $0 += 1 }
                 return fakeAnalysis(for: input.id)
@@ -916,7 +919,7 @@ struct PhotoImportRunUploaderTests {
         PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
 
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in },
+            client: try makeClient(), put: { _, _, _, _ in },
             analyze: { input in fakeAnalysis(for: input.id) })
 
         _ = try await uploader.upload([try photo("ok")], runID: "RUN-TEST")
@@ -938,7 +941,7 @@ struct PhotoImportRunUploaderTests {
         enum TestFailure: Error { case boom }
 
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in },
+            client: try makeClient(), put: { _, _, _, _ in },
             analyze: { _ in throw TestFailure.boom })
 
         let runID = try await uploader.upload([try photo("bad")], runID: "RUN-TEST")
@@ -966,7 +969,7 @@ struct PhotoImportRunUploaderTests {
         PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
 
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in },
+            client: try makeClient(), put: { _, _, _, _ in },
             analyze: { input in fakeAnalysis(for: input.id) })
 
         let runID = try await uploader.upload([try photo("resilient")], runID: "RUN-TEST")
