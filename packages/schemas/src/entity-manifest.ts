@@ -39,7 +39,7 @@ export {
 type ImageIngressRouteId =
   (typeof imagePolicyCatalog)[Entity]["ingress"][number]["routeId"];
 /** Every entity's photo ingress routes by `routeId`, which the compiler keeps unique. */
-export type ImageIngressRouteIndex = {
+type ImageIngressRouteIndex = {
   [RouteId in ImageIngressRouteId]: ImageIngressRoute;
 };
 const routesById: Partial<ImageIngressRouteIndex> = {};
@@ -179,7 +179,7 @@ export type EntityDescriptor = z.infer<typeof entityDescriptor>;
 export const entityManifest = generatedEntityManifest;
 export type EntityManifest = typeof entityManifest;
 
-export type LocalPathRelationship = EntityRelationship & {
+type LocalPathRelationship = EntityRelationship & {
   provenance: { kind: "local-path"; steps: readonly RelationshipPathStep[] };
 };
 

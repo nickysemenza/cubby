@@ -2,7 +2,7 @@ import { addSuggested } from "~/lib/suggested-spend";
 
 export const UNASSIGNED_COLUMN_KEY = "__unassigned__";
 
-export interface ProjectMatrixMetric {
+interface ProjectMatrixMetric {
   netCents: number;
   count: number;
   unpricedCount: number;
@@ -10,12 +10,12 @@ export interface ProjectMatrixMetric {
   suggestedCents?: number;
 }
 
-export interface ProjectMatrixNode<Id extends string = string> {
+interface ProjectMatrixNode<Id extends string = string> {
   id: Id;
   parentProjectId?: Id | null;
 }
 
-export interface ProjectAnalyzeCell {
+interface ProjectAnalyzeCell {
   rowKey: string;
   columnKey?: string | null;
   current: {

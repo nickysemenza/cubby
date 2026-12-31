@@ -137,7 +137,7 @@ interface EncodedHealthArchiveSegment {
   sampleCount: number;
 }
 
-export interface HealthArchiveSegmentVerification {
+interface HealthArchiveSegmentVerification {
   ok: boolean;
   segmentId: string;
   objectKey: string;
@@ -147,14 +147,14 @@ export interface HealthArchiveSegmentVerification {
   errors: string[];
 }
 
-export interface ArchiveHealthStreamMonthResult {
+interface ArchiveHealthStreamMonthResult {
   segment: HealthArchiveSegmentRow;
   verification: HealthArchiveSegmentVerification;
   prunedReadings: number;
   prunedParts: number;
 }
 
-export interface ArchivePendingHealthReadingsResult {
+interface ArchivePendingHealthReadingsResult {
   archivedMonths: number;
   archivedSamples: number;
   prunedReadings: number;
@@ -164,12 +164,12 @@ export interface ArchivePendingHealthReadingsResult {
   more: boolean;
 }
 
-export interface SyncHealthTombstonesResult {
+interface SyncHealthTombstonesResult {
   syncedCount: number;
   prunedCount: number;
 }
 
-export interface RestoreHealthSegmentResult {
+interface RestoreHealthSegmentResult {
   segmentId: string;
   verified: boolean;
   totalInSegment: number;
@@ -180,7 +180,7 @@ export interface RestoreHealthSegmentResult {
   restoredParts: number;
 }
 
-export interface DrainPendingHealthArchiveDeletionsResult {
+interface DrainPendingHealthArchiveDeletionsResult {
   deletedCount: number;
   failedCount: number;
   failedKeys: string[];
@@ -334,7 +334,7 @@ export function buildUuidBloomFilter(uuids: Iterable<string>): Uint8Array {
   return buf;
 }
 
-export interface CandidateLiveSegment {
+interface CandidateLiveSegment {
   id: string;
   monthKey: string;
   objectKey: string;

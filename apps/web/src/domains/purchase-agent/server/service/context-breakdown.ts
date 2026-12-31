@@ -20,7 +20,7 @@ const UNKNOWN_TOOL = "unknown";
 const MAX_CALLS = 256;
 const CHARS_PER_ESTIMATED_TOKEN = 4;
 
-export type ReportedUsage = { inputTokens: number; cachedTokens: number };
+type ReportedUsage = { inputTokens: number; cachedTokens: number };
 
 const emptySections = (): ContextSections => ({
   instructions: 0,

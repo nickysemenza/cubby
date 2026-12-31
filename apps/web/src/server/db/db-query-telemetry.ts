@@ -1,6 +1,6 @@
 const MAX_DATABASE_STATEMENT_LENGTH = 1000;
 
-export type DatabaseStatementInput = string | { readonly text: string };
+type DatabaseStatementInput = string | { readonly text: string };
 
 const isStatementText = (
   statement: DatabaseStatementInput,

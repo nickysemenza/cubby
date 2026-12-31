@@ -48,7 +48,7 @@ import type {
   GraphLensMode,
 } from "./graph-flow-types";
 
-export interface GraphCanvasDockProps {
+interface GraphCanvasDockProps {
   toolMode: FlowToolMode;
   onToolModeChange: (mode: FlowToolMode) => void;
   layoutMode: GraphLayoutMode;

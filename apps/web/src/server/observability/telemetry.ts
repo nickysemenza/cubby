@@ -11,7 +11,7 @@ import { persistTelemetryMessages } from "~/server/observability/telemetry-repo"
 
 const log = createLogger("telemetry");
 
-export interface TelemetryPorts {
+interface TelemetryPorts {
   readonly getTelemetryQueue: typeof getTelemetryQueue;
   readonly getExecutionCtx: typeof getExecutionCtx;
   readonly persistTelemetryMessages: typeof persistTelemetryMessages;

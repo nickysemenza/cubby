@@ -83,7 +83,7 @@ export const MODEL_FOR_TIER = {
   | SupportedRerankerModel
 >;
 
-export interface AiFeatureShared {
+interface AiFeatureShared {
   /** False retains usage metadata without archiving source prompts or replies. */
   collectPayload?: boolean;
   /** AI Gateway dashboard label, and the `AiUsage`/`Answer` feature key. */

@@ -47,7 +47,7 @@ function parseJson(raw: string | null): unknown {
   }
 }
 
-export type ExternalAccountWrite = {
+type ExternalAccountWrite = {
   provider: ExternalAccountProvider;
   connected?: boolean;
   /** `undefined` keeps the stored credentials; `null` clears them. */

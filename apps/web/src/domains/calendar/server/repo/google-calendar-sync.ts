@@ -680,7 +680,7 @@ async function syncOneSource(
 
 // --- Sync entry point ---------------------------------------------------------
 
-export type SyncGoogleCalendarsOptions = {
+type SyncGoogleCalendarsOptions = {
   trigger: GoogleCalendarSyncTrigger;
   /** Discard sync tokens and resync from scratch. */
   full?: boolean;
@@ -695,7 +695,7 @@ export type SyncGoogleCalendarsOptions = {
   clientFor?: (accountId: string) => Promise<GoogleCalendarClient>;
 };
 
-export type SyncGoogleCalendarsResult = SyncGoogleCalendarsOut & {
+type SyncGoogleCalendarsResult = SyncGoogleCalendarsOut & {
   /** At least one source published a change. */
   changed: boolean;
 };

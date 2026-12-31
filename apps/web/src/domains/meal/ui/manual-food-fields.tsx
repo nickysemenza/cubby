@@ -23,7 +23,7 @@ export const QUICK_MACROS = [
   { key: "fiber", label: "Fiber (g)", placeholder: "Optional" },
 ] as const;
 
-export type MacroKey = (typeof QUICK_MACROS)[number]["key"];
+type MacroKey = (typeof QUICK_MACROS)[number]["key"];
 
 export function FoodNameField({
   label,

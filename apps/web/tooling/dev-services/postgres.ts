@@ -144,7 +144,7 @@ async function seedPreMigratedCluster(adminUrl: string): Promise<void> {
   );
 }
 
-export interface TemporaryPostgresOptions {
+interface TemporaryPostgresOptions {
   cacheRoot?: string;
   env?: NodeJS.ProcessEnv;
   key?: string;

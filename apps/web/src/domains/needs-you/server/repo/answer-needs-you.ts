@@ -170,7 +170,7 @@ type ClassifyKindPayload = z.infer<typeof classifyKindPayloadSchema>;
 
 const DEFAULT_IGNORE_NOTE = "Ignored from Needs you.";
 
-export type AnswerNeedsYouResult = {
+type AnswerNeedsYouResult = {
   questionId: string;
   actionId: string;
   kind: NeedsYouQuestionAction["kind"];

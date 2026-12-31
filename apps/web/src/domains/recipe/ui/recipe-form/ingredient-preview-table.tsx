@@ -393,7 +393,7 @@ export function useIngredientImport(ingredientLines: string[]) {
   };
 }
 
-export type IngredientResolveGroup =
+type IngredientResolveGroup =
   | readonly string[]
   | {
       ingredients: readonly string[];

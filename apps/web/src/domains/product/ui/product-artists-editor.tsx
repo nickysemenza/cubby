@@ -32,7 +32,7 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-export interface ProductArtistRef {
+interface ProductArtistRef {
   id: ArtistShortcode;
   name: string;
 }

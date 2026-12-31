@@ -19,7 +19,7 @@ export const preparedQuestion = z.object({
   policy: z.record(z.string(), z.json()).optional(),
   input: z.json(),
 });
-export type CapturedInput = z.infer<typeof capturedFieldInput>;
+type CapturedInput = z.infer<typeof capturedFieldInput>;
 const scope = new AsyncLocalStorage<{
   prepareOnly: boolean;
   providerFree: boolean;

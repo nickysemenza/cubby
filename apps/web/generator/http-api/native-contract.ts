@@ -147,7 +147,7 @@ const registerRecordSchemas = (
   return projectedRecords;
 };
 
-export interface CollectNativeContractOptions {
+interface CollectNativeContractOptions {
   /**
    * When true (default), only operations declaring `native` on their contract
    * are projected into `operations` and `models`; all HTTP operations remain in

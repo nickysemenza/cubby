@@ -15,7 +15,7 @@ import { FIELD_SUGGEST_DEBOUNCE_MS } from "./field-suggestion";
 /** Placeholder key for a row that is not askable yet (see `opts`); never fetched. */
 const IDLE_QUERY_KEY = ["row-enum-suggestion", "idle"] as const;
 
-export interface UseRowEnumSuggestionResult {
+interface UseRowEnumSuggestionResult {
   suggestion: FieldSuggestion | null;
   isPending: boolean;
   questionKey: string;

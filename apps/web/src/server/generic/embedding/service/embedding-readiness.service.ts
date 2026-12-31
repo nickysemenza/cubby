@@ -6,7 +6,7 @@ import { getEntityEmbeddingReadiness } from "~/server/generic/embedding/repo/ent
 import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import { semanticEmbeddingsConfigured } from "~/server/generic/embedding/service/semantic/embeddings";
 
-export interface EmbeddingReadinessPort {
+interface EmbeddingReadinessPort {
   readonly configured: () => boolean;
   readonly config: typeof getSemanticEmbeddingConfig;
   readonly read: typeof getEntityEmbeddingReadiness;

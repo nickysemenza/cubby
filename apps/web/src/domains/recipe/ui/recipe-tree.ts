@@ -477,7 +477,7 @@ export const batchYieldGrams = (node: RecipeTreeNode): number | null =>
   node.batchGrams ?? node.costing?.totals.weight ?? null;
 
 /** A component's full-batch leaf cost, carrying the engine's range. */
-export type ComponentCost = { price: number; priceUpper: number };
+type ComponentCost = { price: number; priceUpper: number };
 
 /** Shopping needs by ingredient for each distinct component batch. */
 export const fullBatchNeeds = (root: RecipeTreeNode): CombinedNeed[] =>

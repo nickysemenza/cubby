@@ -22,7 +22,7 @@ export type IntakeClock = {
   today: string;
 };
 
-export type MealIntakeResolutionInput = {
+type MealIntakeResolutionInput = {
   mealDate: string;
   mealType: MealType | null | undefined;
   intakeIntent: MealIntakeIntent | null | undefined;
@@ -33,7 +33,7 @@ export type MealIntakeResolutionInput = {
   today?: string;
 };
 
-export type ResolvedMealIntake = {
+type ResolvedMealIntake = {
   /** Effective intake state at `asOf`. */
   state: MealIntakeState;
   /** Stored explicit intent, or `null` for legacy pre-intent rows. */

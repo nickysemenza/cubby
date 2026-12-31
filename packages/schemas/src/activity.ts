@@ -119,7 +119,7 @@ const activityRun = z.object({
   hasDiagnostics: z.boolean(),
   canRetry: z.boolean(),
 });
-export type ActivityRun = z.infer<typeof activityRun>;
+type ActivityRun = z.infer<typeof activityRun>;
 
 export const imageAnalysisHistoryInput = z.object({
   id: imageShortcode,

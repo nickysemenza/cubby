@@ -56,7 +56,7 @@ export const giftCardRefundKey = (input: {
 }) =>
   `gift-card-refund:${input.ledgerPartyId}:${input.orderKey}:${input.reference}`;
 
-export type SoleStoredValueAccount =
+type SoleStoredValueAccount =
   | {
       kind: "one";
       account: Pick<

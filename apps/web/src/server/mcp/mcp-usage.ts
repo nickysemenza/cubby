@@ -167,7 +167,7 @@ interface DirectoryMaps {
   clientNamesById: Map<string, string | null>;
 }
 
-export interface McpUsageReadOptions extends AnalyticsEngineSqlOptions {
+interface McpUsageReadOptions extends AnalyticsEngineSqlOptions {
   loadDirectory?: () => Promise<{
     users: readonly { id: string; name: string | null; email: string }[];
     clients: readonly { clientId: string; name: string | null }[];
@@ -264,7 +264,7 @@ const hasAnalyticsToken = (options?: AnalyticsEngineSqlOptions): boolean => {
   return Boolean(token);
 };
 
-export interface McpUsageAggregateFilter {
+interface McpUsageAggregateFilter {
   window: McpUsageWindow;
   /** Count only this surface's calls, lifetime rows included. */
   surface?: McpToolCallSurface;

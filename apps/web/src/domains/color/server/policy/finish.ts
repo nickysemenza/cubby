@@ -12,7 +12,7 @@ const FINISHES = [
   ...SURFACE_FINISHES,
   ["Translucent", "translucent|transparent|clear"],
 ] as const;
-export type ProductFinish = (typeof FINISHES)[number][0];
+type ProductFinish = (typeof FINISHES)[number][0];
 
 const whole = (words: string, flags = "iu") =>
   new RegExp(`(?<![\\p{L}\\p{N}])(?:${words})(?![\\p{L}\\p{N}])`, flags);

@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/cookbook";
 
 /** A recipe item with the chapter it sits in. */
-export type FlatRecipe = {
+type FlatRecipe = {
   recipe: CookbookRecipe;
   chapter: string | null;
 };

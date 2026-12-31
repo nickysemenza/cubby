@@ -47,7 +47,7 @@ export async function createReceiptImportVendor(
   return id;
 }
 
-export type ImportVendorInput = {
+type ImportVendorInput = {
   name: string;
   sender: string | null;
   /** The order Email's external key, retained in research notes. */

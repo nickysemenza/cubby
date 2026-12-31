@@ -46,7 +46,7 @@ export class CatalogSyncResetLoopError extends Error {
   }
 }
 
-export interface CatalogSyncEngineOptions {
+interface CatalogSyncEngineOptions {
   readonly scopeKey: string;
   readonly collectionId: string;
   readonly backend: CatalogStorageBackend;

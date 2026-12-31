@@ -87,7 +87,7 @@ export type GatewayFetchFor = (
   onTransport?: (transport: ChatTransportKind) => void,
 ) => typeof fetch;
 
-export type ClassifierGatewayFetchFor = (
+type ClassifierGatewayFetchFor = (
   provider: DecisionGatewayProvider,
   /** Marks the call unbilled: e.g. a gateway cache HIT pi-ai must not price. */
   onUnbilledResponse?: () => void,

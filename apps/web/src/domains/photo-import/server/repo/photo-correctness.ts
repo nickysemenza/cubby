@@ -65,7 +65,7 @@ export function withoutLabelNumbers(value: string): string {
     .join("");
 }
 
-export type SizeReading = ReturnType<typeof normalizeSizeValue>;
+type SizeReading = ReturnType<typeof normalizeSizeValue>;
 const ALPHA_SIZE = /^(?:x{0,3}[sl]|m|os)$/;
 const ALPHA_TOKEN =
   "(?:extra[ -]){0,2}(?:small|large)|x{1,3}-?(?:small|large)|medium|one[ -]size|osfa|[2-3]x[sl]|x{0,3}[sl]|med|sm|lg|m|os";
@@ -222,7 +222,7 @@ export type SavedSize = {
   size?: string | null;
   sizeSystem?: string | null;
 };
-export type PrintedPhoto = { purpose: ProductImagePurpose; text: string };
+type PrintedPhoto = { purpose: ProductImagePurpose; text: string };
 
 /**
  * Why the size approval would save cannot be right, or null. Reads the saved

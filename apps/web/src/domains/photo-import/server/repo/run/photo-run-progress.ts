@@ -58,7 +58,7 @@ export type ProgressRun = {
   liveProgress: (typeof runTable.$inferSelect)["liveProgress"];
 };
 
-export type ProgressImage = {
+type ProgressImage = {
   imageId: ImageId;
   shortcode: string;
   state: (typeof photoRunImage.$inferSelect)["state"];

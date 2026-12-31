@@ -41,7 +41,7 @@ const GAP_GUIDANCE: Record<HouseholdContributionGapCode, string> = {
     "Scheduled future commitments not yet paid by any party.",
 };
 
-export interface ContributionGapGroup {
+interface ContributionGapGroup {
   code: HouseholdContributionGapCode;
   label: string;
   guidance: string;

@@ -2,7 +2,7 @@ import type { AuditLogListOut } from "@cubby/schemas/audit";
 
 type AuditLogEntry = AuditLogListOut["entries"][number];
 
-export type FoldableAuditEntry = Pick<
+type FoldableAuditEntry = Pick<
   AuditLogEntry,
   | "provenance"
   | "entryKey"

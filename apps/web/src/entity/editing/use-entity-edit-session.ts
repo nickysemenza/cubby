@@ -55,7 +55,7 @@ export interface EntityEditSession<E extends EditableEntity> {
   submit(): Promise<EntityEditResult<E>>;
 }
 
-export interface EntityEditSessionOptions {
+interface EntityEditSessionOptions {
   /** A browser-local command adapter for a surface whose remote transport is unavailable. */
   readonly mutationPort?: EntityMutationPort;
 }

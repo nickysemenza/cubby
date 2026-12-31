@@ -110,7 +110,7 @@ interface SearchDocumentSource {
   keywords: string[];
 }
 
-export interface SearchDocumentProjection {
+interface SearchDocumentProjection {
   groupProductId: string | null;
   groupRole: "anchor" | "activity" | null;
   emoji: string | null;
@@ -411,7 +411,7 @@ async function loadSearchDocumentProjections(
   return result;
 }
 
-export interface SearchDocumentRefreshResult {
+interface SearchDocumentRefreshResult {
   status: "upserted" | "unchanged" | "softDeleted" | "missing";
   entityKind: SearchableEntity;
   entityId: string;
@@ -1196,7 +1196,7 @@ export async function countUnembeddedSearchDocuments(
   return result.rows[0]?.count ?? 0;
 }
 
-export interface PendingEmbeddingRow {
+interface PendingEmbeddingRow {
   id: string;
   entityKind: SearchableEntity;
   entityId: string;
@@ -1256,7 +1256,7 @@ export async function markSearchDocumentsEmbedded(
   return rows.rows.length;
 }
 
-export interface RetiredVectorTombstone {
+interface RetiredVectorTombstone {
   id: string;
   entityKind: SearchableEntity;
   entityId: string;

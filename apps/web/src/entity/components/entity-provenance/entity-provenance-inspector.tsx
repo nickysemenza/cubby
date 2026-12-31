@@ -42,7 +42,7 @@ type ExplainInput = Parameters<typeof fieldExplanation.explain.queryOptions>[0];
 
 export type CompositionLens = "overview" | "layers" | "sources" | "trace";
 
-export interface EntityProvenanceInspectorProps {
+interface EntityProvenanceInspectorProps {
   entity: Entity;
   id: string;
   /** The record's own `dataQuality`, drawn at once without any fetch. */

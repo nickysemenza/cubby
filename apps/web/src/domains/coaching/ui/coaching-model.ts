@@ -31,7 +31,7 @@ export function formatGrams(grams: number | null | undefined): string {
   return `${formatCount(Math.round(grams), 0)} g`;
 }
 
-export type ConfidenceTone = "positive" | "secondary" | "warning" | "outline";
+type ConfidenceTone = "positive" | "secondary" | "warning" | "outline";
 
 export function confidenceBadgeVariant(
   confidence: CoachingConfidence,

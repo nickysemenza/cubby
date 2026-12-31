@@ -6,7 +6,7 @@ import { StageGlyph } from "./state-badge";
 
 import "./decision-steps.css";
 
-export interface DecisionStepsProps {
+interface DecisionStepsProps {
   steps: readonly DecisionStep[];
   renderBody: (step: DecisionStep) => ReactNode;
   media?: ReactNode;

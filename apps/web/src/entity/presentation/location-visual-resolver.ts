@@ -23,7 +23,7 @@ export interface ResolvedLocationVisual {
   hiddenChildCount: number;
 }
 
-export interface ResolvedLocationPrimaryVisual {
+interface ResolvedLocationPrimaryVisual {
   image: ImageUrlSummary | null;
   source: LocationPrimaryVisualSource;
 }

@@ -6,12 +6,12 @@ export interface LocationCategoryMetric {
   unvalued: number;
 }
 
-export interface HierarchyNodeLike {
+interface HierarchyNodeLike {
   id: string;
   parentId?: string | null;
 }
 
-export interface LocationCategoryCellInput {
+interface LocationCategoryCellInput {
   locationId: string;
   productCategoryId: string | null;
   entries: number;

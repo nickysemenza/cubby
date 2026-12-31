@@ -28,7 +28,7 @@ export function domainIconClass(
 /** The stable wayfinding families used by the Field Guide shell. */
 export type { WayfindingDomain };
 
-export type DomainWayfinding = {
+type DomainWayfinding = {
   id: WayfindingDomain;
   label: string;
   /** Route roots are kept here so shell and page identity share one taxonomy. */

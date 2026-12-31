@@ -21,7 +21,7 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
 import { streamCoordinator } from "~/server/lib/bulk-stream";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-export type ProblemsWorkflowContext = Pick<
+type ProblemsWorkflowContext = Pick<
   AuthenticatedOperationContext,
   "db" | "upcLookupClient" | "usdaClient" | "actorContext" | "services"
 >;

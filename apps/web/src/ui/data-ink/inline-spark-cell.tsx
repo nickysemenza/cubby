@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { EChartSparkBars } from "./spark-echarts";
 import type { ValuePolarity } from "./spark-options";
 
-export interface InlineSparkCellProps {
+interface InlineSparkCellProps {
   /** Right-aligned primary figure or label (kept on one line). */
   value: ReactNode;
   /** Accessible name for the sparkbar when rendering `values`. */

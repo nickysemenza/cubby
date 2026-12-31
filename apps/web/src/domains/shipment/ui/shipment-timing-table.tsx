@@ -154,7 +154,7 @@ function TimingRangePill({
 
 const DEFAULT_VISIBLE_NAMED_CARRIERS = 8;
 
-export interface CarrierBreakdownTableProps {
+interface CarrierBreakdownTableProps {
   rows: readonly RankedCarrierRow[];
   timingSpec: ShipmentTimingViewSpec;
   timingScale: number;
@@ -512,7 +512,7 @@ export function CarrierBreakdownTable({
   );
 }
 
-export interface ShipmentContributingTableProps {
+interface ShipmentContributingTableProps {
   timingSpec: ShipmentTimingViewSpec;
   dateFrom: string;
   dateTo: string;

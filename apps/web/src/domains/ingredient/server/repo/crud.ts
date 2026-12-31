@@ -393,7 +393,7 @@ const appendIngredientAliasInTransaction = async (
   return true;
 };
 
-export interface UnlinkedProductCandidate {
+interface UnlinkedProductCandidate {
   id: ProductShortcode;
   name: string;
   brandName: string | null;

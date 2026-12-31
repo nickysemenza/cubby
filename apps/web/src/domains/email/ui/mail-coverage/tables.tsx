@@ -441,7 +441,7 @@ function VendorSelectCell({
   );
 }
 
-export type VendorBatchSelectionProps = {
+type VendorBatchSelectionProps = {
   rowSelection: RowSelectionState;
   onRowSelectionChange: OnChangeFn<RowSelectionState>;
   anchoredMailbox: MailCoverageMailbox | undefined;

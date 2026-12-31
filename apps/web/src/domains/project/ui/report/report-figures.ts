@@ -158,7 +158,7 @@ export const uncoveredSpend = (
 };
 
 /** One trade on the paid against hired-out chart, or every trade left over. */
-export interface HireOutRow {
+interface HireOutRow {
   key: string;
   label: string;
   paid: number;

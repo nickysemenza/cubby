@@ -12,7 +12,7 @@ export const describeInputSchema = z.object({
   includeOutputSchema: z.boolean().optional(),
 });
 
-export type DescribeMcpOptions = {
+type DescribeMcpOptions = {
   entity?: string;
   includeOutputSchema?: boolean;
 };

@@ -36,7 +36,7 @@ import { Row } from "~/ui/surfaces/row";
 
 import type { SpendingPartySummary } from "./spending-attribution-bar";
 
-export type MatrixViewMode = "matrix" | "heat" | "mosaic" | "clustered";
+type MatrixViewMode = "matrix" | "heat" | "mosaic" | "clustered";
 type MatrixCellUnit = "dollars" | "row_pct" | "party_pct";
 
 interface MatrixRow {

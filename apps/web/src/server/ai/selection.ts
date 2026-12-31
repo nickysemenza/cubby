@@ -53,7 +53,7 @@ const productionAiSelectionPort: AiSelectionPort = {
     ),
 };
 
-export interface AiSelectionOutcome<C> {
+interface AiSelectionOutcome<C> {
   selected: C | null;
   confidence: Confidence;
   /** The decision model's calibrated probability, unavailable for overflow chat picks. */

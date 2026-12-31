@@ -24,7 +24,7 @@ export type PdfTextItem = {
 };
 
 /** One reconstructed visual text line on a PDF page. */
-export type PdfTextLine = {
+type PdfTextLine = {
   text: string;
   x: number;
   y: number;
@@ -44,7 +44,7 @@ export type PdfDocumentLike = {
 };
 
 /** Result of extracting a text-layer PDF into `open_pages` inputs. */
-export type ExtractedTextLayerPdf = {
+type ExtractedTextLayerPdf = {
   pages: PageInput[];
   metadata: BookMetadataInput;
 };

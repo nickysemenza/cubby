@@ -49,7 +49,7 @@ function sellerStem(name: string): string | null {
   );
 }
 
-export type ToastVendorCandidate = { id: string; shortcode: string };
+type ToastVendorCandidate = { id: string; shortcode: string };
 
 /**
  * Vendors already holding the bank's side of this receipt: an orderless,

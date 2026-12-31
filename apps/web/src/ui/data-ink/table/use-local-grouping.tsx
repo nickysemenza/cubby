@@ -39,7 +39,7 @@ export interface LocalGroupOption<T> {
   ) => ReturnType<NonNullable<GroupConfig["header"]>>;
 }
 
-export interface LocalGroupingResult {
+interface LocalGroupingResult {
   /** Pass straight to `<RTable groupConfig={grouping.groupConfig} />`. */
   groupConfig: GroupConfig | undefined;
   /** Current grouping key, or `"none"` when ungrouped. */

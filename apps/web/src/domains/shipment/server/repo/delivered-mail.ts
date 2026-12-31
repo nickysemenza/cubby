@@ -213,7 +213,7 @@ async function siblingDelivered(
   return Boolean(row?.found);
 }
 
-export type DeliveredOrderMailResolution = {
+type DeliveredOrderMailResolution = {
   evidence: RecordShipmentEvidenceInput;
   preloadedMail: RetainedMail;
 };

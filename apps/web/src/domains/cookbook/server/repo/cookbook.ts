@@ -783,7 +783,7 @@ export const deleteCookbook = async (
   };
 };
 
-export type CookbookReprocessSelection = {
+type CookbookReprocessSelection = {
   readonly recipes: readonly {
     readonly recipe: CookbookRecipe;
     readonly chapter: string | null;

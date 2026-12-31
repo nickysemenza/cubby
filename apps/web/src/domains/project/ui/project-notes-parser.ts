@@ -16,7 +16,7 @@ interface ProjectDecision {
   costDelta: number | null;
 }
 
-export interface ParsedProjectNotes {
+interface ParsedProjectNotes {
   /** The notes with decision blockquotes removed, otherwise untouched. */
   body: string;
   decisions: ProjectDecision[];

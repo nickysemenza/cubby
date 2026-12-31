@@ -39,7 +39,7 @@ interface RelatedPreviewColumnMeta {
   filterConfig?: FilterConfig;
 }
 
-export interface RelatedPreviewOperations {
+interface RelatedPreviewOperations {
   previews: typeof relatedData.previews;
 }
 

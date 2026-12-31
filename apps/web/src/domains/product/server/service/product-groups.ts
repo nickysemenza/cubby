@@ -407,7 +407,7 @@ function regroup(
   );
 }
 
-export type RegroupPage = {
+type RegroupPage = {
   runId: RunId | null;
   scanned: number;
   changed: number;

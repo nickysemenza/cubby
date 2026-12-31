@@ -17,7 +17,7 @@ function formatCoords(lat: number, lng: number, precision = 3): string {
   return `${formatDecimal(Math.abs(lat), precision)}°${ns}, ${formatDecimal(Math.abs(lng), precision)}°${ew}`;
 }
 
-export interface VenueMapChartProps {
+interface VenueMapChartProps {
   clusters: PlacesReport["clusters"];
   unmappedCount: number;
   title?: ReactNode;

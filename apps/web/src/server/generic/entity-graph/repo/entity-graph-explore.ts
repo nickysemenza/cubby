@@ -17,7 +17,7 @@ import { isStatementTimeout } from "~/server/errors/db-errors";
 
 import { readEntityGraph } from "./entity-graph";
 
-export type GraphExploreLimits = {
+type GraphExploreLimits = {
   maxNodes: number;
   maxEdges: number;
   maxReads: number;

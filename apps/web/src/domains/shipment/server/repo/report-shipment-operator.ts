@@ -229,7 +229,7 @@ function trackingRegistrationRow(
   };
 }
 
-export type ShipmentOperatorPorts = {
+type ShipmentOperatorPorts = {
   /** Members whose Parcel account is connected right now. */
   connectedParcelMembers?: (db: Database) => Promise<ReadonlySet<string>>;
 };

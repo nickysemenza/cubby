@@ -224,7 +224,7 @@ function publicAuditChanges(
   return remapped;
 }
 
-export type GetAuditLogParams = {
+type GetAuditLogParams = {
   entityKind?: AuditEntityKind;
   entityKinds?: readonly AuditEntityKind[];
   entityKindsExclude?: readonly AuditEntityKind[];

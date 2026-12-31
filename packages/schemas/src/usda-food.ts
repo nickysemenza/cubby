@@ -281,7 +281,7 @@ export const TIER1_NUTRIENTS = {
 export type NutrientKey = keyof typeof TIER1_NUTRIENTS;
 
 type NutrientInfo = (typeof TIER1_NUTRIENTS)[NutrientKey];
-export type NutrientCode = NutrientInfo["code"];
+type NutrientCode = NutrientInfo["code"];
 
 export const TIER1_CODES: readonly string[] = Object.values(
   TIER1_NUTRIENTS,

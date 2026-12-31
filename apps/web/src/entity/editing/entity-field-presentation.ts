@@ -6,7 +6,7 @@ import { entityMetadata } from "~/entity/metadata";
 
 export type EditMode = "create" | "edit";
 
-export type EntityFieldPresentation = {
+type EntityFieldPresentation = {
   key: string;
   label: string;
   description: string | null;

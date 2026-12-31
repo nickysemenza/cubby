@@ -39,7 +39,7 @@ const grantPayloadSchema = z.discriminatedUnion("purpose", [
   downloadGrantPayloadSchema,
 ]);
 
-export type R2GrantPayload = z.infer<typeof grantPayloadSchema>;
+type R2GrantPayload = z.infer<typeof grantPayloadSchema>;
 
 function toBase64Url(bytes: Uint8Array): string {
   return encodeBase64Url(bytes);
@@ -136,7 +136,7 @@ async function signGrantPayload(
   return `${payloadB64}.${toBase64Url(signature)}`;
 }
 
-export type VerifyGrantResult<T extends R2GrantPayload> =
+type VerifyGrantResult<T extends R2GrantPayload> =
   | { ok: true; payload: T }
   | { ok: false; reason: "expired" | "invalid" };
 

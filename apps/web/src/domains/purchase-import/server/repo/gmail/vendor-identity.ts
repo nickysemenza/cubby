@@ -6,7 +6,7 @@ import {
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 
-export type VendorMailIdentity = {
+type VendorMailIdentity = {
   website: string | null;
   orderEmailSenders: readonly string[];
 };

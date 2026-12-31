@@ -330,7 +330,7 @@ function LineDefaultActionsMenu({
   );
 }
 
-export interface RecipeLineChoiceControlsProps {
+interface RecipeLineChoiceControlsProps {
   row: ChoiceLineRow;
   linePath: string;
   ownerRecipeId?: RecipeShortcode;

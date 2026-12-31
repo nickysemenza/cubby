@@ -39,7 +39,7 @@ export const knownTarget = (
 ): ProductTarget => ({ productId, categoryId: scope.categoryId });
 
 /** Typed facts; blank text means the member doesn't know. */
-export interface FactsDraft {
+interface FactsDraft {
   name: string;
   brand: string;
   size: string;

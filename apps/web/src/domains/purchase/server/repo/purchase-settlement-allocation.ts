@@ -89,7 +89,7 @@ export function proposeSettlementAllocations(
   return rows;
 }
 
-export interface SettlementAllocationCheck {
+interface SettlementAllocationCheck {
   /** The typed rows to save, or null while the draft cannot be saved. */
   allocations: { purchaseId: PurchaseShortcode; amount: number }[] | null;
   /** Dollars the valid rows add up to. */

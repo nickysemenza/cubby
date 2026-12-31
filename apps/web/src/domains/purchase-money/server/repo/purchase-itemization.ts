@@ -464,7 +464,7 @@ const receiptSchema = z.object({
     .nullable()
     .default(null),
 });
-export type ItemizationReceipt = z.output<typeof receiptSchema>;
+type ItemizationReceipt = z.output<typeof receiptSchema>;
 
 export const newItemizationRef = () =>
   `itemization_${crypto.randomUUID().replaceAll("-", "")}`;

@@ -291,7 +291,7 @@ function DecisionOptionsInline({
   );
 }
 
-export interface MealDependencyTreeProps {
+interface MealDependencyTreeProps {
   mode: "meal" | "shopping";
   rows: readonly MealTreeRow[];
   /** Unit-system preference shared across Shopping & Meal views. */

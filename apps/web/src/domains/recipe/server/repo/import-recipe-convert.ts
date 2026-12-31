@@ -913,7 +913,7 @@ type BatchIngredientLineParser = (
   rawLines: readonly string[],
 ) => Promise<readonly ParsedLineLike[]> | readonly ParsedLineLike[];
 
-export type ImportRecipeConvertOptions = {
+type ImportRecipeConvertOptions = {
   /** Optional batch hybrid parser used when sections lack pre-parsed lines. */
   parseLines?: BatchIngredientLineParser;
   /** Optional full 4-stage service-layer batch resolver. */

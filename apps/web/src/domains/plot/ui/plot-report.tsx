@@ -46,7 +46,7 @@ const Wellness = lazy(async () => ({
 
 const MAX_INLINE_EVIDENCE_DRILLS = 8;
 
-export interface PlotReportProps {
+interface PlotReportProps {
   state: PlotReportState;
   dateFrom: string;
   dateTo: string;

@@ -64,8 +64,7 @@ import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 
 import { shipmentTrackingComparisonKeySql } from "./shipment-identity-sql";
 
-export type TrackingRegistrationRow =
-  typeof shipmentTrackingRegistration.$inferSelect;
+type TrackingRegistrationRow = typeof shipmentTrackingRegistration.$inferSelect;
 
 /**
  * Registrations auto-registration may (re)try: none yet, waiting, paused on

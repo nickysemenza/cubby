@@ -27,7 +27,7 @@ export interface AnalyticsWindowValue {
   to?: string;
 }
 
-export interface ResolvedAnalyticsWindow {
+interface ResolvedAnalyticsWindow {
   today: string;
   /** Matched preset id, or `""` for a custom span. */
   range: AnalyticsRangeId | "";

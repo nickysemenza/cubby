@@ -464,7 +464,7 @@ export function selectSellerHistoryEvidenceSql(
     LEFT JOIN live_spending_categories sc ON sc.id = ap."categoryId"`;
 }
 
-export type HistorySuggestionPageResult = {
+type HistorySuggestionPageResult = {
   scanned: number;
   evaluated: number;
   saved: number;

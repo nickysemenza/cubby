@@ -32,7 +32,7 @@ const WRITER_LABELS = {
   agents: "Agents",
 } as const satisfies Record<ActivityWriter, string>;
 
-export type ActivityFilter = {
+type ActivityFilter = {
   actions: ReadonlySet<AuditAction>;
   writers: ReadonlySet<ActivityWriter>;
 };
@@ -104,7 +104,7 @@ export function ActivityFilterChips({
 }
 
 /** What a record's own timeline shows: who wrote, and its dated records. */
-export type RecordActivityShow = "people" | "agents" | "records";
+type RecordActivityShow = "people" | "agents" | "records";
 
 const RECORD_SHOWS: readonly RecordActivityShow[] = [
   "people",

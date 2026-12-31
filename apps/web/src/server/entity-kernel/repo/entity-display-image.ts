@@ -1022,7 +1022,7 @@ const coverRowsSchema = z.array(
 );
 
 /** One displayable image with full provenance, evidence class, and curation flags. */
-export interface RankedDisplayImage {
+interface RankedDisplayImage {
   readonly image: DisplayImageSummary;
   /** 0 for the record's own images; explicit non-transitive rules follow in declared order. */
   readonly priority: number;
@@ -1042,7 +1042,7 @@ export interface RankedDisplayImage {
   readonly hidden: boolean;
 }
 
-export interface EntityDisplayImageChainResult {
+interface EntityDisplayImageChainResult {
   readonly coverMode: EntityImageCoverMode;
   readonly images: readonly RankedDisplayImage[];
 }

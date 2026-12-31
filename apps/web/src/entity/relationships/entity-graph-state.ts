@@ -13,7 +13,7 @@ export const graphRefKey = (ref: EntityRef) =>
 export const graphBranchKey = (root: EntityRef, relationshipKey: string) =>
   `${graphRefKey(root)}:${relationshipKey}`;
 
-export interface GraphVisitHistory {
+interface GraphVisitHistory {
   trail: string[];
   cursor: number;
 }

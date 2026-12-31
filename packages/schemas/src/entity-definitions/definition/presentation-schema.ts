@@ -840,7 +840,7 @@ export type CompiledSection = DeclaredSection & {
   plan?: import("../relation-plan").CompiledRelationSectionPlan;
 };
 export type EntityListView = EntityPresentation["list"]["views"][number];
-export type EntitySlotListView = Extract<EntityListView, { kind: "slot" }>;
+type EntitySlotListView = Extract<EntityListView, { kind: "slot" }>;
 export type EntityBoardListView = Extract<EntityListView, { kind: "board" }>;
 
 export const isSlotListView = (

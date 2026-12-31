@@ -43,7 +43,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { mealEstimateText } from "./meal-measurement";
 
-export type FoodAmountSourceKind =
+type FoodAmountSourceKind =
   | "product"
   | "ingredient"
   | "recipe"
@@ -148,7 +148,7 @@ function formatFoodAmountEstimate(
   return "Current conversion unavailable; this amount can still be saved.";
 }
 
-export type FoodAmountEstimate = {
+type FoodAmountEstimate = {
   grams: number | null;
   weight: MeasureEstimate;
   batchShare: MeasureEstimate;
@@ -190,7 +190,7 @@ export function FoodAmountReadout({
   );
 }
 
-export type FoodNutritionFix =
+type FoodNutritionFix =
   | { kind: "batch"; mealId: MealShortcode }
   | { kind: "recipe"; recipeId: RecipeShortcode }
   | { kind: "product"; productId: ProductShortcode }

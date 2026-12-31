@@ -192,14 +192,14 @@ export type RowChip = {
   want: number;
 };
 
-export type StackRowOptions = {
+type StackRowOptions = {
   /** Columns a label may not spill into, such as `out` cells. Indexed by column. */
   blocked?: readonly boolean[];
   /** Move a chip whose label is still cut short to a deeper lane with room for more of it. */
   relocate?: boolean;
 };
 
-export type StackedRow = {
+type StackedRow = {
   /** Lanes in use, counting from the top. */
   used: number;
   /** Items that found no lane under the cap, counted on their first column. */
@@ -327,9 +327,9 @@ export function stackRow(
 }
 
 /** What one row asks for: `lanes` it would use uncapped, over a `fixed` height for its header. */
-export type RowNeed = { lanes: number; fixed: number };
+type RowNeed = { lanes: number; fixed: number };
 
-export type RowSpace = {
+type RowSpace = {
   /** Height to share between every row. */
   height: number;
   /** Height of one lane. */
@@ -338,7 +338,7 @@ export type RowSpace = {
   minLanes?: number;
 };
 
-export type FittedRows = {
+type FittedRows = {
   /** Lanes every row may use. */
   cap: number;
   /** One per row; spare height is shared equally. */
@@ -369,7 +369,7 @@ export function fitRows(
 }
 
 /** An interval on a continuous axis, such as pixels: `start` up to but not including `end`. */
-export type LaneInterval = { id: string; start: number; end: number };
+type LaneInterval = { id: string; start: number; end: number };
 
 /**
  * First-fit lanes for intervals on one axis, for the Schedule's packed lanes.

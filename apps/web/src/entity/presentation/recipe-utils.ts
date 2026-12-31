@@ -51,7 +51,7 @@ export const formatMakes = (
  * have no noun, so they read "each" (e.g. "$0.29 each"). Returns null when
  * there's nothing meaningful to divide by (no servings/yield, or a count of one
  * — where the per-unit figure would just equal the total). */
-export type ServingBasis = {
+type ServingBasis = {
   divisor: number;
   divisorUpper?: number;
   noun: string;

@@ -81,7 +81,7 @@ type EdgeSource =
       sourceKind: ShortcodeEntity;
     };
 
-export interface EntityEdgeSpec {
+interface EntityEdgeSpec {
   edgeKey: string;
   targetKind: ShortcodeEntity;
   table: string;
@@ -389,7 +389,7 @@ const countedEdgeRow = edgeRow.extend({ count: z.number().int().positive() });
 
 /** Connections opt in independently of the physical graph and lifecycle policy. */
 /** Each entity's list scaffold, from the kernel bindings the caller holds. */
-export type ScaffoldOf = (
+type ScaffoldOf = (
   entity: ShortcodeEntity,
 ) => EntityListScaffold | undefined | Promise<EntityListScaffold | undefined>;
 

@@ -139,7 +139,7 @@ export type RunDelegation = {
 };
 
 /** `ClientIdentity.userAgent` in CubbyKit: `<product>/<version> (...)`. */
-export type ClientBuild = {
+type ClientBuild = {
   readonly product: string;
   readonly version: string;
   /** Set for an Apple app build older than the server's minimum. */
@@ -221,7 +221,7 @@ export const challengeError = (challenge: Challenge) =>
     message: challenge.message,
   });
 
-export interface AuthPorts {
+interface AuthPorts {
   getSession: HttpSessionReader;
   verifyApiKey(options: {
     body: { key: string; configId: "http-api" };
@@ -243,7 +243,7 @@ export interface AuthPorts {
   ): Promise<boolean>;
 }
 
-export type AuthHooks = {
+type AuthHooks = {
   /** The credential verified; a later failure may show the caller its cause. */
   onVerified?: () => void;
 };

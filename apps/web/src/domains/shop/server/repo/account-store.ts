@@ -51,7 +51,7 @@ const PREFETCHED_PREFIX = "shop:prefetched:";
 export const PREFETCH_TTL_MS = 30 * 60_000;
 export const PREFETCH_WAKE_RETRY_MS = 60_000;
 
-export type PendingShopFetch = ShopPendingFetchInput;
+type PendingShopFetch = ShopPendingFetchInput;
 export type PrefetchedShopFetch = {
   runId: string;
   generation: number;

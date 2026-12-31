@@ -64,7 +64,7 @@ const FAMILY_NOUN = {
 } satisfies Record<SweepStartInput["families"][number]["family"], string>;
 
 /** The dialog's starting scope; an entity list presets its own fields. */
-export type FindSuggestionsPreset = {
+type FindSuggestionsPreset = {
   field?: {
     entity: ShortcodeEntity;
     /** The list's current filters, so the Sweep covers what is shown. */

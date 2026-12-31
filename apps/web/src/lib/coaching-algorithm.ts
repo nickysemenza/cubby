@@ -1618,7 +1618,7 @@ function projectGoalWeight(
   });
 }
 
-export interface CoachingDiagnostics {
+interface CoachingDiagnostics {
   expenditureStatus: CoachingExpenditureStatus;
   lastExpenditureUpdateDate: string | null;
   latestUpdateBreakdown: CoachingUpdateBreakdown | null;

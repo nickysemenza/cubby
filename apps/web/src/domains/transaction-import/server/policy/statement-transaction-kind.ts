@@ -20,7 +20,7 @@ type KindRule = {
 };
 
 /** A statement charge's kind and whether a rule chose it. */
-export type StatementTransactionKind = {
+type StatementTransactionKind = {
   kind: FinancialTransactionKind;
   kindSource: "rule" | "sign";
 };
@@ -299,7 +299,7 @@ type KindDecision = {
   votes: StatementKindVotes;
   counterparty: StatementCounterparty;
 };
-export type StatementDescriptor = {
+type StatementDescriptor = {
   rawDescription: string | null;
   merchant: string | null;
 };

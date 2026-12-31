@@ -5,7 +5,7 @@ import { mediaWasm } from "~/server/wasm-media";
  * only an empty page. The answer is conservative; any byte shape this cannot
  * read is reported as `unknown` and keeps counting as a document.
  */
-export type CaptureContent = "blank" | "content" | "unknown";
+type CaptureContent = "blank" | "content" | "unknown";
 
 /** Captures above this size carry content; a blank page is a few KiB. */
 export const BLANK_CAPTURE_MAX_BYTES = 512 * 1024;

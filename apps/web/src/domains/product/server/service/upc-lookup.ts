@@ -36,7 +36,7 @@ const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  */
 const BATCH_UPSTREAM_LIMIT = 25;
 
-export type UpcUpstream = (
+type UpcUpstream = (
   upc: string,
   decideComparability: DecideOfferComparability,
 ) => Promise<ExternalLookupResult>;

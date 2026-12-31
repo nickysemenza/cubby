@@ -23,7 +23,7 @@ interface TrackTimelineEvent {
   onSelect?: () => void;
 }
 
-export interface TrackTimelineProps {
+interface TrackTimelineProps {
   lanes: readonly TrackTimelineLane[];
   events: readonly TrackTimelineEvent[];
   title?: ReactNode;

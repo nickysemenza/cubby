@@ -837,7 +837,7 @@ type DeleteOutcome = {
   deletedImageShortcodes?: readonly string[];
 } | void;
 
-export type RepositorySpec<
+type RepositorySpec<
   E extends KernelEntity,
   SMergeInput extends ZodSchema = z.ZodNever,
   SMergeOutput extends ZodSchema = z.ZodNever,

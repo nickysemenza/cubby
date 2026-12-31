@@ -37,7 +37,7 @@ type CarrierFeedPackage = {
   expectedDay: string | null;
 };
 
-export type CarrierFeedParse = {
+type CarrierFeedParse = {
   feed: EmailCarrierFeed;
   carrierName: "USPS" | "UPS" | "FedEx" | "DHL";
   packages: CarrierFeedPackage[];

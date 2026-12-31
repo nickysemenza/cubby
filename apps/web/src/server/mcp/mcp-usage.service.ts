@@ -11,7 +11,7 @@ import { mcpUsageSince } from "~/server/mcp/mcp-usage";
 import type { getMcpUsageAggregateData } from "~/server/mcp/mcp-usage";
 import type { listMcpToolCatalog } from "~/server/mcp/server";
 
-export interface McpUsageDashboardPort {
+interface McpUsageDashboardPort {
   listCatalog: typeof listMcpToolCatalog;
   loadAggregate: typeof getMcpUsageAggregateData;
 }

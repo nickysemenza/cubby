@@ -35,7 +35,7 @@ import {
 } from "./plot-facets-model";
 import type { PlotFacetDisplayMode, PlotFacetState } from "./plot-facets-state";
 
-export interface PlotFacetsProps {
+interface PlotFacetsProps {
   canvas: PlotCanvasProps;
   state?: PlotFacetState;
   onChange: (next: PlotFacetState) => void;

@@ -283,7 +283,7 @@ export async function settleFieldEdits(
  * all columns directly and recording field Decisions + async `field_fill`
  * enqueues on settle (ADR 0036).
  */
-export type HeldFieldsValues<V> = {
+type HeldFieldsValues<V> = {
   values: V;
   settle(
     db: Database | DrizzleTransaction,

@@ -41,7 +41,7 @@ const DAY_DOT_PX = 6;
 /** The presence mark that stands in for a figure that does not fit. */
 export const DAY_MARK_PX = 5;
 
-export type DayHeaderParts = {
+type DayHeaderParts = {
   /** Bold month name on a month's first day, or the range's first; 0 for none. */
   month: number;
   /** The date itself, today's badge padding included. */
@@ -56,7 +56,7 @@ export type DayHeaderParts = {
   figure: number;
 };
 
-export type DayHeaderFit = {
+type DayHeaderFit = {
   month: boolean;
   date: boolean;
   weekday: boolean;

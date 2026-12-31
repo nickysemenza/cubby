@@ -257,7 +257,7 @@ async function readLearnedIdentifiers(
   return { owners, primaries };
 }
 
-export type ProductApparelFields = {
+type ProductApparelFields = {
   size?: string | null;
   /** Legacy retained-evidence input; folded into `size` before writing. */
   sizeSystem?: string | null;
@@ -374,7 +374,7 @@ const identityColumns = {
   attributes: product.attributes,
 };
 
-export type ResolverDecision = Omit<
+type ResolverDecision = Omit<
   LineIdentityDecision,
   "probability" | "variantDoubt" | "kitKind" | "reversalKind"
 >;

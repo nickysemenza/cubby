@@ -24,7 +24,7 @@ export type ProjectBudgetRow = {
   estimateMode: ProjectEstimateMode;
 };
 
-export type ProjectBudgetTree<Row extends ProjectBudgetRow> = {
+type ProjectBudgetTree<Row extends ProjectBudgetRow> = {
   rowsById: ReadonlyMap<ProjectId, Row>;
   childrenByParent: ReadonlyMap<ProjectId, ProjectId[]>;
 };
@@ -103,7 +103,7 @@ export const budgetRootIds = (
       : [],
   );
 
-export type ProjectEstimateCoverage = {
+type ProjectEstimateCoverage = {
   estimate: number | null;
   /** Null unless a counted project has an upper estimate. */
   estimateUpper: number | null;

@@ -25,7 +25,7 @@ const FUTURE_DAYS = 305;
 // metadata stored alongside the rendered body.
 const MAX_CALENDAR_DOCUMENT_BYTES = 2 * 1024 * 1024 - 4 * 1024;
 
-export interface CalendarSnapshot extends CalendarRefreshResult {
+interface CalendarSnapshot extends CalendarRefreshResult {
   documents: Record<IcsFeed, StoredCalendarDocument>;
 }
 

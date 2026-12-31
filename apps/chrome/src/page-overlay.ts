@@ -34,7 +34,7 @@ const loadStyles = () =>
     // The brand's shared tokens hang on `:root`, which a shadow tree lacks.
   ).then((sheets) => sheets.join("\n").replaceAll(":root,", ":host,")));
 
-export type ReadContext = {
+type ReadContext = {
   why: string;
   runUrl?: string;
   storeName?: string;

@@ -26,7 +26,7 @@ export type PlotGapMode = z.infer<typeof plotGapModeSchema>;
 
 export const DEFAULT_PLOT_GAP_MODE: PlotGapMode = "bridge_all";
 
-export interface InternalGap {
+interface InternalGap {
   /** First missing bucket index inside the gap. */
   gapIndex: number;
   /** Number of consecutive missing buckets inside the gap (`1` for a single-bucket gap). */
@@ -37,9 +37,9 @@ export interface InternalGap {
   nextValue: number;
 }
 
-export type SingleInternalGap = InternalGap;
+type SingleInternalGap = InternalGap;
 
-export interface TrendGapBridge {
+interface TrendGapBridge {
   prevIndex: number;
   prevValue: number;
   nextIndex: number;
@@ -245,7 +245,7 @@ export function isLonePoint(
   return !hasPrev && !hasNext;
 }
 
-export interface IsolatedReadingMarksOptions {
+interface IsolatedReadingMarksOptions {
   opacity?: number;
   haloColor?: string;
   symbolSize?: number;

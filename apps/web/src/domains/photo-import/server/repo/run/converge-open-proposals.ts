@@ -87,9 +87,7 @@ const OPEN_RUN_STATUSES = ["running", "needs_review"] as const;
 const DEFAULT_BATCH_SIZE = 100;
 
 type ProposalRow = typeof photoGroupProposal.$inferSelect;
-export type PhotoObservedIdentity = NonNullable<
-  PhotoGroupReview["observedIdentity"]
->;
+type PhotoObservedIdentity = NonNullable<PhotoGroupReview["observedIdentity"]>;
 export type PhotoProductChanges = NonNullable<
   PhotoGroupReview["productChanges"]
 >;
@@ -725,7 +723,7 @@ export async function reproveBoundPhotoGroup(
 // Open-proposal convergence
 // ---------------------------------------------------------------------------
 
-export type ConvergeOpenPhotoProposalsResult = {
+type ConvergeOpenPhotoProposalsResult = {
   scanned: number;
   preBound: number;
   restaged: number;

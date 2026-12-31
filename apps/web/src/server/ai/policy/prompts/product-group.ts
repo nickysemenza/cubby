@@ -18,7 +18,7 @@ export const productGroupSplit = z.object({
 });
 export type ProductGroupSplit = z.infer<typeof productGroupSplit>;
 
-export type ProductGroupCandidate = {
+type ProductGroupCandidate = {
   name: string;
   category: string | null;
   size: string | null;

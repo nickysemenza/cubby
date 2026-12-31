@@ -153,7 +153,7 @@ export function runStalledSql({
   return sql<boolean>`(${col(run.purpose)} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: col(run.purpose), status: col(run.status), failureCode: col(run.failureCode) })} AND ${staleRunning})`;
 }
 
-export type RunRollup = {
+type RunRollup = {
   runId: string;
   waitingOn: RunWaitingOn | null;
   stalled: boolean;

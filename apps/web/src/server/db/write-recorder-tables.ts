@@ -9,7 +9,7 @@ import { entityStoredDerivedDeclarations } from "~/server/db/derived-declaration
 import { drizzleSchema } from "~/server/db/drizzle-schema";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
-export type WriteRecorderTableClass =
+type WriteRecorderTableClass =
   | "recorded"
   | "derived"
   | "append-only"

@@ -42,7 +42,7 @@ import {
 } from "./formula-tokens";
 import { formatPlotValue, plotUnitLabel } from "./plot-format";
 
-export interface FormulaEditorProps {
+interface FormulaEditorProps {
   /** Available series in the current Explore query (for searchable ref tokens & unit checks). */
   readonly series: readonly PlotFormulaSeriesDescriptor[];
   /** Optional aligned query series for live evaluated value & coverage preview. */

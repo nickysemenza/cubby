@@ -53,7 +53,7 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 
-export type SettleCapturedReceiptInput = {
+type SettleCapturedReceiptInput = {
   vendorId: VendorId;
   vendorAccountId: VendorAccountId;
   ledgerPartyId: LedgerPartyId;
@@ -87,7 +87,7 @@ type ReceiptMovementResult =
   | Exclude<StoredValueMovementOutcome, { status: "held" }>
   | { status: "held"; reason: ReceiptSettlementHold; detail: string };
 
-export type SettleCapturedReceiptResult = {
+type SettleCapturedReceiptResult = {
   /**
    * `settled`: the order and every requested movement are settled.
    * `held`: the order settled but a movement is held for review.

@@ -28,7 +28,7 @@ export interface ImagePreviewMeta {
   photoCount?: number;
 }
 
-export type ImageProps = Omit<
+type ImageProps = Omit<
   ComponentProps<"img">,
   "loading" | "onError" | "onLoad" | "ref"
 > &

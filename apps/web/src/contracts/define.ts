@@ -50,7 +50,7 @@ interface OperationObservability {
  */
 type OperationExposure = "capability" | "view" | "internal";
 
-export interface OperationContractDefaults {
+interface OperationContractDefaults {
   /** Default audience for query and mutation members in this contract. */
   readonly exposure?: OperationExposure;
   /** MCP action group; defaults to the contract's domain converted to snake_case. */

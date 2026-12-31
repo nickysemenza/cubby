@@ -13,7 +13,7 @@ interface MatrixHeatmapCell {
   detail?: string;
 }
 
-export interface MatrixHeatmapChartProps {
+interface MatrixHeatmapChartProps {
   title: ReactNode;
   meta?: ReactNode;
   controls?: ReactNode;

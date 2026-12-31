@@ -108,7 +108,7 @@ function mealKindFromPicker(value: string | null): MealKind {
   return result.success ? result.data : "cooked";
 }
 
-export interface AddToMealProps {
+interface AddToMealProps {
   recipeId: RecipeShortcode;
   recipeName: string;
   scale?: number;

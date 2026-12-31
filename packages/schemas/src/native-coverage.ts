@@ -53,7 +53,7 @@ import type {
  * list route `query` — named by `label`; `reason` says why it stays on web. The
  * unit test pins the roster, so adding a handoff is a deliberate declaration change.
  */
-export type NativeWebHandoff = {
+type NativeWebHandoff = {
   /** A detail section id the entity declares; the web hash. */
   readonly section?: string;
   /** List-route query parameters, for a list-level handoff. */

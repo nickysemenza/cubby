@@ -316,7 +316,7 @@ export const openNeedsYouInScope = ({
       : undefined,
   );
 
-export type OpenNeedsYouCounts = {
+type OpenNeedsYouCounts = {
   /** Badge count: open `alert` rows only. */
   count: number;
   alertCount: number;

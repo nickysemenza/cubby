@@ -576,7 +576,7 @@ export const SIDEBAR_SECTIONS = [
 ] as const satisfies readonly SidebarSection[];
 
 type CatalogueRow = (typeof SIDEBAR_SECTIONS)[number]["destinations"][number];
-export type NavDestinationId = CatalogueRow["id"];
+type NavDestinationId = CatalogueRow["id"];
 /** A row read back from the catalogue; the web router checks its route. */
 export type CatalogueDestination = NavDestination & {
   readonly id: NavDestinationId;

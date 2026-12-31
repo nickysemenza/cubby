@@ -29,7 +29,7 @@ async function chatGptPlan() {
     : undefined;
 }
 
-export interface ChatGptCallOptions {
+interface ChatGptCallOptions {
   signal?: AbortSignal;
   requestTimeoutMs?: number;
   /**

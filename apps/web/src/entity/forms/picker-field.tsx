@@ -85,7 +85,7 @@ interface PickerFieldBase<TFieldValues extends FieldValues> {
  *   empty is `""`. The server resolves names through `findOrCreateVendor`.
  * - `ids`: a set of shortcodes, shown as linked record rows; empty is `[]`.
  */
-export type PickerFieldProps<TFieldValues extends FieldValues> =
+type PickerFieldProps<TFieldValues extends FieldValues> =
   PickerFieldBase<TFieldValues> &
     (
       | {

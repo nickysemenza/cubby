@@ -57,7 +57,7 @@ export interface RelatedSearchPort {
   readonly rerank?: typeof rerankContexts;
 }
 
-export type InternalRelatedSearchCandidates = {
+type InternalRelatedSearchCandidates = {
   diagnostics: SearchDiagnostics;
 } & (
   | {

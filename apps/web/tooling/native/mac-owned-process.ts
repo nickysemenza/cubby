@@ -3,8 +3,8 @@ import { pollUntil } from "../../src/lib/retry.ts";
 import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
 
-export type MacProcessExpectation = { executable: string; arguments: string[] };
-export type OwnedMacProcess = { pid: number; command: string };
+type MacProcessExpectation = { executable: string; arguments: string[] };
+type OwnedMacProcess = { pid: number; command: string };
 function processes(pid?: number) {
   let output: string;
   try {

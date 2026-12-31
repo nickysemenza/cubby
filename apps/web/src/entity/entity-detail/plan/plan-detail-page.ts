@@ -41,7 +41,7 @@ export type ReadLoad =
       error?: boolean;
     };
 
-export interface DetailPageInput {
+interface DetailPageInput {
   page: ResolvedRecordPage;
   surface: PageSurface;
   /** `undefined` counts as pending. A `view:` output its component loads itself can stay so. */

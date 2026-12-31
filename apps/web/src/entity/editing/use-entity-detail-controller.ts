@@ -15,12 +15,12 @@ import type {
 } from "./types";
 import { useEntityCommands } from "./use-entity-commands";
 
-export interface EntityDetailUpdateInput<E extends EditableEntity> {
+interface EntityDetailUpdateInput<E extends EditableEntity> {
   id?: string;
   data: EntityEditMutationData<E, "update">;
 }
 
-export interface EntityDetailController<TData> {
+interface EntityDetailController<TData> {
   error: string | undefined;
   isPending: boolean;
   submit(data: TData): void;

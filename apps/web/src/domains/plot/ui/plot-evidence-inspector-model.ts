@@ -117,7 +117,7 @@ export interface EvidencePageSummary {
   hasNext: boolean;
 }
 
-export interface EvidenceTimeBasis {
+interface EvidenceTimeBasis {
   label: string;
   detail?: string;
 }
@@ -250,7 +250,7 @@ export type PlotEvidencePlan =
       reason: string;
     };
 
-export interface ResolvePlotEvidencePlanInput {
+interface ResolvePlotEvidencePlanInput {
   series: PlotSeriesOut;
   bucket: PlotBucket | null;
   range: PlotDrillRange;
@@ -418,7 +418,7 @@ function isCoachingPlotMetric(
   return COACHING_METRIC_IDS.has(metric);
 }
 
-export interface CoachingEvidenceObservation {
+interface CoachingEvidenceObservation {
   value: number | null;
   provenance: string;
   excludedReason: string | null;

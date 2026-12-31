@@ -54,7 +54,7 @@ export function useRecordEmojiById(
   return { emojiById, isLoading };
 }
 
-export type RecordChartIdentity = {
+type RecordChartIdentity = {
   name: string;
   emoji: string | null | undefined;
 };

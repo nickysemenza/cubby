@@ -91,7 +91,7 @@ export type ProductCoverLookupClaim = {
   sourceUrl: string | null;
 };
 
-export type ProductCoverLookupRefusal =
+type ProductCoverLookupRefusal =
   | "product_deleted"
   | "code_changed"
   | "gallery_changed"

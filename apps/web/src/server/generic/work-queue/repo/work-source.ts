@@ -52,7 +52,7 @@ export interface WorkScope {
   readonly reasonExclude?: readonly string[];
 }
 
-export interface WorkReason {
+interface WorkReason {
   readonly key: string;
   readonly label: string;
   /** The data check a gap reason stands for, when it is one. */

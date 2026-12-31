@@ -26,7 +26,7 @@ export interface WaterfallStep {
   total?: boolean;
 }
 
-export interface WaterfallBar {
+interface WaterfallBar {
   key: string;
   label: string;
   kind: "up" | "down" | "total";

@@ -22,7 +22,7 @@ export const utilityStreamSchema = z.enum([
 export type UtilityStream = z.infer<typeof utilityStreamSchema>;
 
 const utilityServiceSchema = z.enum(["electricity", "gas", "water", "sewer"]);
-export type UtilityService = z.infer<typeof utilityServiceSchema>;
+type UtilityService = z.infer<typeof utilityServiceSchema>;
 
 /** Water is billed in units of a hundred cubic feet. */
 const GALLONS_PER_WATER_UNIT = 748;

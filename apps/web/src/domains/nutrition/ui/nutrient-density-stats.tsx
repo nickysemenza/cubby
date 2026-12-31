@@ -50,7 +50,7 @@ export function resolveBasisAmountPerEach(
   return null;
 }
 
-export interface NutrientDensityFigures {
+interface NutrientDensityFigures {
   proteinDensity: number | null;
   costPerGramProtein: number | null;
   /** Price exists but the quote engine could not reach the per-100 basis yet. */

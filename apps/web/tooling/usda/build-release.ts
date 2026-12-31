@@ -19,7 +19,7 @@ import { stageRelease } from "./staging";
 
 const FOODS_PER_SHARD = 2000;
 
-export interface BuildReleaseOptions {
+interface BuildReleaseOptions {
   csvDir: string;
   release: ReleaseId;
   outDir: string;
@@ -30,7 +30,7 @@ export interface BuildReleaseOptions {
   log?: (message: string) => void;
 }
 
-export interface BuildReleaseResult {
+interface BuildReleaseResult {
   manifest: ReleaseManifest;
   lineCount: number;
   uncompressedBytes: number;

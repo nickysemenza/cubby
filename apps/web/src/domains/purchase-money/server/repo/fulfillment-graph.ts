@@ -121,7 +121,7 @@ export const extractShopPayloadOrderId = (
   );
 };
 
-export interface ShopOrderBridgeCandidate {
+interface ShopOrderBridgeCandidate {
   shipmentId: ShipmentId;
   purchaseId: PurchaseId;
   purchaseVendorId: VendorId | null;
@@ -616,14 +616,14 @@ async function findUniquePurchasesForShipmentOrdersBatch(
   return resolved;
 }
 
-export interface ResolvedShipmentPurchase {
+interface ResolvedShipmentPurchase {
   outgoingLabel?: boolean;
   purchaseId: PurchaseId;
   orderId: string | null;
 }
 
 /** A live Purchase an Email printing the Shipment's tracking number is linked to. */
-export interface TrackingLinkedPurchase {
+interface TrackingLinkedPurchase {
   purchaseId: PurchaseId;
   vendorId: VendorId | null;
   purchaserOverrideId: string | null;

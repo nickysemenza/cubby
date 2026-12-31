@@ -65,7 +65,7 @@ type FieldResearch = z.output<typeof fieldResearchInput>;
 type ResearchOutcome = z.output<typeof fieldResearchOut>;
 
 /** Appends text to the record's notes through the entity's own writer. */
-export type NotesWriter = (tx: Database, notes: string) => Promise<void>;
+type NotesWriter = (tx: Database, notes: string) => Promise<void>;
 
 const refused = (message: string) =>
   createAppError("FIELD_RESEARCH_REFUSED", message);

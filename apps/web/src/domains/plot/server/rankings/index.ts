@@ -173,7 +173,7 @@ async function loadRecipeDataForMember(
   return { targets, portions, costFacts, firstEatenDateByFitId };
 }
 
-export interface ExecutePlotRankingsOptions {
+interface ExecutePlotRankingsOptions {
   /** Injectable clock for deterministic tests; defaults to now. */
   now?: Date;
 }

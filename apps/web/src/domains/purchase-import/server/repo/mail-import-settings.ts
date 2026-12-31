@@ -119,7 +119,7 @@ export async function setHistoricalMailImport(db: Database, enabled: boolean) {
   });
 }
 
-export type ReceiptLookupConnectionsOptions = {
+type ReceiptLookupConnectionsOptions = {
   lock?: boolean;
   lockParty?: boolean;
 };

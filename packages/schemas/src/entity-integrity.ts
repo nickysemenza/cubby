@@ -263,7 +263,7 @@ export type PublicImpactItem = z.infer<typeof publicImpactItemSchema>;
  * dropping a blocked id would report fewer blockers than actually blocked, so
  * those callers pass `"throw"` and find out.
  */
-export type UnmappedTargetPolicy = "drop" | "throw";
+type UnmappedTargetPolicy = "drop" | "throw";
 
 export const toPublicImpact = (
   item: ImpactItem,

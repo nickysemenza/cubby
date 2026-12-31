@@ -16,7 +16,7 @@ export interface UploadedImage {
   filename: string;
 }
 
-export type ImageUploadResult =
+type ImageUploadResult =
   | { state: "complete"; image: UploadedImage }
   | { state: "failed"; uploadedImage?: UploadedImage }
   | { state: "in-flight" };

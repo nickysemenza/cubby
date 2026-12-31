@@ -6,7 +6,7 @@ import { CollapseAllIcon } from "~/ui/icons/collapse-all.gen";
 import { ExpandAllIcon } from "~/ui/icons/expand-all.gen";
 import { Button } from "~/ui/primitives/button";
 
-export interface TreeNodeCellProps {
+interface TreeNodeCellProps {
   /** Zero-based nesting depth (`row.depth`). */
   depth: number;
   /** Whether this node has child rows that can be expanded. */

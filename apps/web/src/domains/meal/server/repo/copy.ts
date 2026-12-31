@@ -36,7 +36,7 @@ import { repeatedEvidence } from "./evidence";
 /** A copy that must stay a plan-sized write: a couple of months of meals. */
 const MAX_COPY_RANGE_DAYS = 62;
 
-export type CopiedMeals = {
+type CopiedMeals = {
   mealIds: MealId[];
   mealShortcodes: MealShortcode[];
   /** Portions dropped because their source or target meal was not copied. */

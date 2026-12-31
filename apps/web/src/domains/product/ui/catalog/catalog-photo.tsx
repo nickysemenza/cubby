@@ -18,7 +18,7 @@ const DIMENSION_PX: Record<CatalogPhotoSize, number> = {
   large: 64,
 };
 
-export interface CatalogPhotoProps {
+interface CatalogPhotoProps {
   readonly src: string | null | undefined;
   readonly alt: string;
   readonly size: CatalogPhotoSize;

@@ -45,7 +45,7 @@ import {
 } from "./formula-starters-panel";
 import { formatPlotDelta, formatPlotValue, plotUnitLabel } from "./plot-format";
 
-export interface FormulaWorkspaceProps {
+interface FormulaWorkspaceProps {
   readonly metrics: readonly PlotMetricDescriptor[];
   readonly series: PlotSeriesRequest[];
   readonly formulas: PlotFormulaRequest[];

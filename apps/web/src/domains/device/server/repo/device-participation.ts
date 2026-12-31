@@ -51,7 +51,7 @@ const MAX_REGISTRATION_ATTEMPTS = 10;
 
 type DeviceParticipation = { automaticWork: boolean; remotePaused: boolean };
 
-export type RegisterDeviceInstallInput = {
+type RegisterDeviceInstallInput = {
   installationId: string;
   name: string;
   platform: "ios" | "macos";
@@ -67,7 +67,7 @@ export type RegisterDeviceInstallInput = {
   throttleUnchangedRefresh?: boolean;
 };
 
-export type RegisterDeviceInstallResult = DeviceParticipation & {
+type RegisterDeviceInstallResult = DeviceParticipation & {
   deviceId: DeviceId;
   deviceShortcode: string;
   deviceInstallId: DeviceInstallId;

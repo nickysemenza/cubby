@@ -30,7 +30,7 @@ import "../graph-map.css";
 
 export type FlowToolMode = "select" | "pan";
 
-export type FlowZoomTier = "macro" | "standard" | "detail";
+type FlowZoomTier = "macro" | "standard" | "detail";
 
 const selectZoomTier = (state: ViewportStore): FlowZoomTier =>
   state.transform[2] < 0.45
@@ -136,10 +136,7 @@ export function useFlowStudioKeyboard({
   };
 }
 
-export interface FlowStudioShellProps<
-  N extends Node,
-  E extends Edge,
-> extends Omit<
+interface FlowStudioShellProps<N extends Node, E extends Edge> extends Omit<
   ReactFlowProps<N, E>,
   "children" | "className" | "forceColorMode"
 > {

@@ -286,7 +286,7 @@ export function loadStoredTokenTweaks(): TokenTweaks {
   }
 }
 
-export interface TokenPreset {
+interface TokenPreset {
   readonly id: string;
   readonly label: string;
   readonly tweaks: TokenTweaks;

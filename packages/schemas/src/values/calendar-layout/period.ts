@@ -41,7 +41,7 @@ export const CALENDAR_PERIOD_MONTHS: Readonly<
  * Padding beyond `visible` is render-only: `placeWeeks` marks the days a
  * weeks-aligned grid adds around the range as `out`, and no read covers them.
  */
-export type CalendarPeriodRange = {
+type CalendarPeriodRange = {
   activeStart: EpochDay;
   activeEnd: EpochDay;
   visibleStart: EpochDay;

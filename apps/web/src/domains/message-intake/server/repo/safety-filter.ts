@@ -99,7 +99,7 @@ const UNTRACKABLE_DELIVERY = [
   /^\s*your amazon order has been delivered\b/iu,
 ];
 
-export type MessageClassification =
+type MessageClassification =
   | { kind: "verification_code" }
   | { kind: "receipt" }
   | { kind: "shipment" }

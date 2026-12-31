@@ -13,7 +13,7 @@
 
 // Structural input — anything with a nullable cost and a future flag. Accepting a
 // minimal shape (rather than ExpenseOut) keeps this trivially testable.
-export interface SpendableExpense {
+interface SpendableExpense {
   cost: number | null;
   future: boolean;
 }

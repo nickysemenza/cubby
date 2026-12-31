@@ -180,7 +180,7 @@ const shopSyncModeInput = z.object({
 });
 
 /** The subset of a Run row needed to derive its goal, subject and reason. */
-export type WorkIdentityRow = Pick<
+type WorkIdentityRow = Pick<
   RunPhraseRow,
   | "purpose"
   | "trigger"
@@ -193,7 +193,7 @@ export type WorkIdentityRow = Pick<
 >;
 
 /** Optional loaded labels and lineage used by `deriveWorkIdentity`. */
-export type WorkIdentityContext = Partial<
+type WorkIdentityContext = Partial<
   Pick<
     RunPhraseContext,
     | "viewerUserId"
@@ -209,7 +209,7 @@ export type WorkIdentityContext = Partial<
 >;
 
 /** A Run's household goal, what it works on, and why it ran. */
-export type WorkIdentity = {
+type WorkIdentity = {
   goalId: WorkGoalId;
   goalLabel: string;
   subject: string;

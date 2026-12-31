@@ -10,7 +10,7 @@ export const SIZE_SCALE_CHIPS = [
   "IT",
   "UK",
 ] as const;
-export type SizeScaleChip = (typeof SIZE_SCALE_CHIPS)[number];
+type SizeScaleChip = (typeof SIZE_SCALE_CHIPS)[number];
 
 /** Prefix for exact-label InventoryShelf size facet values so free text can never collide with `@unknown`/`@all`. */
 const SIZE_FACET_VALUE_PREFIX = "size:";
@@ -243,7 +243,7 @@ const SCALE_ORDER: Readonly<Record<string, number>> = {
   bra: 17,
 };
 
-export type SizeSortKey = {
+type SizeSortKey = {
   readonly group: string;
   readonly groupOrder: number;
   readonly primary: number;

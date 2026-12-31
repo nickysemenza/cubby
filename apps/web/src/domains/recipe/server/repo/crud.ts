@@ -621,7 +621,7 @@ export const getSubRecipeClosure = async (
   );
 };
 
-export type CookbookRecipeCoverageRef = {
+type CookbookRecipeCoverageRef = {
   name: string;
   cookbookSourceRecipeId: string | null;
 };

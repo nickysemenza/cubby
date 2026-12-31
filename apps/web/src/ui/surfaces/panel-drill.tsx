@@ -99,7 +99,7 @@ export function buildPanelDrillCrumbs(
   ];
 }
 
-export interface PanelCrumb {
+interface PanelCrumb {
   key: string;
   label: ReactNode;
   /** Absent on the current level. */

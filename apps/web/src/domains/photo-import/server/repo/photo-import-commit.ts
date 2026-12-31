@@ -42,14 +42,14 @@ import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
 /** A staged image's bytes/dimensions checked against its row, independent of any caller-specific payload. */
-export interface StagedImageIntegrityItem {
+interface StagedImageIntegrityItem {
   imageId: string;
   sha256: string;
   width: number;
   height: number;
 }
 
-export interface VerifiedStagedImage {
+interface VerifiedStagedImage {
   row: ImportImageRow;
   integrity: Awaited<ReturnType<typeof inspectImageFile>>;
   /** A fresh PENDING row's inspected bytes, copied to a server-owned key.

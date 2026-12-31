@@ -65,7 +65,7 @@ const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
 export const DEFAULT_TRIAGE_CONCURRENCY = 5;
 
 /** A slot pool every funnel of one caller draws its paid questions from. */
-export type TriageCallLimiter = {
+type TriageCallLimiter = {
   run<T>(work: () => Promise<T>): Promise<T>;
 };
 

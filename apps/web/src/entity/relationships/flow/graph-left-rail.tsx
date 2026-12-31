@@ -53,7 +53,7 @@ export interface GraphRelationshipTypeStat {
   count: number;
 }
 
-export interface GraphLeftRailProps {
+interface GraphLeftRailProps {
   open: boolean;
   onToggleOpen: () => void;
   searchQuery: string;

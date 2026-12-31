@@ -3,12 +3,12 @@
 // diverges the moment a kind is added on one side.
 import type { ProductMovementKind } from "@cubby/schemas/product";
 
-export type ProductMovementClassification = {
+type ProductMovementClassification = {
   kind: ProductMovementKind;
   signedQuantity: number | null;
 };
 
-export type ProductMovementMarker = {
+type ProductMovementMarker = {
   date: string | null;
   signedQuantity: number | null;
 };

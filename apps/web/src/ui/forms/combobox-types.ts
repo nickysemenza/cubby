@@ -24,7 +24,7 @@ export interface PickerChip {
   node?: React.ReactNode;
 }
 
-export interface PickerPresentation {
+interface PickerPresentation {
   /** A declared enum subtitle keeps its semantic color and its own column. */
   status?: { text: string; color: string };
   /** Optional result section. Providers control its order; rows stay stable inside it. */

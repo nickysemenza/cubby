@@ -15,12 +15,12 @@ import { relationalSchema } from "~/server/db/relations";
  * schema-less Drizzle client or transaction. Exposes only `.query` so callers
  * cannot start a nested `.transaction()` from the relational wrapper.
  */
-export type RelationalDatabaseClient = Pick<
+type RelationalDatabaseClient = Pick<
   PgAsyncDatabase<NodePgQueryResultHKT, typeof relationalSchema>,
   "query"
 >;
 
-export type RelationalDbInput = Database | DrizzleClient | DrizzleTransaction;
+type RelationalDbInput = Database | DrizzleClient | DrizzleTransaction;
 
 type InternalPgDatabase = {
   readonly dialect: PgDialect;

@@ -208,7 +208,7 @@ async function productIdentifierSource(
   return registered.slug;
 }
 
-export type IdentifierSourceLookup =
+type IdentifierSourceLookup =
   | { source: string | null; error: null }
   | { source: null; error: string };
 

@@ -39,7 +39,7 @@ const bundlePath = z
         .some((part) => part === ".." || part === "." || part === ""),
     "Unsafe bundle path",
   );
-export const cookbookBundleImageSchema = z.object({
+const cookbookBundleImageSchema = z.object({
   source_path: bundlePath,
   path: bundlePath,
   mime: z.enum(ALLOWED_IMAGE_TYPES),

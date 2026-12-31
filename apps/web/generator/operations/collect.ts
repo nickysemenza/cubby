@@ -438,7 +438,7 @@ const implementerForKind = (kind: Kind): ImplementerName =>
 const isImplementer = (name: string | undefined): name is ImplementerName =>
   IMPLEMENTERS.some((candidate) => candidate === name);
 
-export type CollectedHandlers = {
+type CollectedHandlers = {
   /** `query` | `mutation` members, dispatched by `dispatchOperation`. */
   operations: Map<string, HandlerDefinition>;
   /** `subscription` members, dispatched by `dispatchWorkflowStream`. */

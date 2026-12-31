@@ -52,8 +52,8 @@ export type GraphMapRect = z.infer<typeof graphMapRectSchema>;
 export type GraphMapLayoutMode = z.infer<typeof graphMapLayoutModeSchema>;
 type GraphMapLayoutNode = z.infer<typeof graphMapLayoutNodeSchema>;
 type GraphMapLayoutEdge = z.infer<typeof graphMapLayoutEdgeSchema>;
-export type GraphMapLayoutInput = z.infer<typeof graphMapLayoutInputSchema>;
-export type GraphMapLayoutOutput = z.infer<typeof graphMapLayoutOutputSchema>;
+type GraphMapLayoutInput = z.infer<typeof graphMapLayoutInputSchema>;
+type GraphMapLayoutOutput = z.infer<typeof graphMapLayoutOutputSchema>;
 
 export const GRAPH_CARD_WIDTH = 248;
 export const GRAPH_CARD_HEIGHT = 320;

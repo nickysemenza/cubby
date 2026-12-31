@@ -17,7 +17,7 @@ export { originalLoggedError } from "./log-diagnostics";
 type LogLevel = "debug" | "info" | "warn" | "error";
 
 // Free-form diagnostic fields are consumed only by the serialization sink.
-export type LogFields = Record<string, unknown>;
+type LogFields = Record<string, unknown>;
 type LogSink = Pick<Console, LogLevel>;
 
 export interface ObservedLogEntry {
@@ -28,9 +28,9 @@ export interface ObservedLogEntry {
   readonly fields: LogFields;
 }
 
-export type LogObserver = (entry: ObservedLogEntry) => void;
+type LogObserver = (entry: ObservedLogEntry) => void;
 
-export interface Logger {
+interface Logger {
   debug(message: string, fields?: LogFields): void;
   info(message: string, fields?: LogFields): void;
   warn(message: string, fields?: LogFields): void;
@@ -144,7 +144,7 @@ const emit = (
   }
 };
 
-export interface CreateLoggerOptions {
+interface CreateLoggerOptions {
   /** Merge implicit `withLogContext` fields into emitted records (default `true`). */
   inheritContext?: boolean;
 }

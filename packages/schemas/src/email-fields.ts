@@ -164,7 +164,7 @@ export const emailPurchaseLinkState = z.enum([
   "dismissed",
   "distinct",
 ]);
-export type EmailPurchaseLinkState = z.infer<typeof emailPurchaseLinkState>;
+type EmailPurchaseLinkState = z.infer<typeof emailPurchaseLinkState>;
 
 /** What one row of an Email's Purchase evidence is (server SQL vocabulary). */
 export const emailLinkEvidenceKind = z.enum([
@@ -299,7 +299,7 @@ export const emailImportOutcomeLabel = (
  * An Evidence wait reopens by itself when its `waitingOn` evidence is accepted.
  */
 const mailImportGapExecutor = z.enum(["automatic", "agent", "human"]);
-export type MailImportGapExecutor = z.infer<typeof mailImportGapExecutor>;
+type MailImportGapExecutor = z.infer<typeof mailImportGapExecutor>;
 export const MAIL_IMPORT_GAP_EXECUTOR = {
   source_held: "automatic",
   transient_failure: "automatic",

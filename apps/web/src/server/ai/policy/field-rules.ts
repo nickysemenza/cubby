@@ -27,7 +27,7 @@ type FieldProposal = {
   } | null;
 };
 
-export type FieldInputs = {
+type FieldInputs = {
   apply: SuggestApplyPolicy;
   fillOnly: boolean;
   /** The stored value. */
@@ -47,7 +47,7 @@ export type FieldInputs = {
   proposal: FieldProposal | null;
 };
 
-export type FieldVerdict =
+type FieldVerdict =
   | { kind: "keep"; reason: string }
   | { kind: "write"; value: FieldValue; reason: string }
   | { kind: "review"; proposal: FieldProposal };

@@ -18,7 +18,7 @@ const canonical = (value: string) =>
  */
 const SEPARATOR = "\u0000";
 
-export type SourceTransactionRecordIdentityInput = {
+type SourceTransactionRecordIdentityInput = {
   /** Provider slug. Namespaces the hash — see the note on collisions below. */
   source: string;
   /** The export's own account label, verbatim. */

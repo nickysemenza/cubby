@@ -25,7 +25,7 @@ export type FundingSourceId = (typeof FUNDING_SOURCE_IDS)[number];
 export type InferenceFunding =
   (typeof AI_FUNDING_SOURCES)[FundingSourceId]["funding"];
 
-export type CreditSourceId = {
+type CreditSourceId = {
   [K in FundingSourceId]: (typeof AI_FUNDING_SOURCES)[K] extends {
     provider: string;
   }

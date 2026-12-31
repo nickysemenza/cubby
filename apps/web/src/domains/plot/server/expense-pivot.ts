@@ -25,7 +25,7 @@ export const MAX_EXPENSE_PIVOT_SQL_ROWS = 50_000;
 const MAX_EXPENSE_PIVOT_INPUT_GROUPS = 20_000;
 export const EXACT_PIVOT_TOP_N = 10_000;
 
-export interface ExpensePivotBounds {
+interface ExpensePivotBounds {
   readonly maxCells?: number;
   readonly maxOtherLookups?: number;
   readonly maxInputRows?: number;
@@ -128,7 +128,7 @@ interface PlannedPivotEntry {
   /** True when this Other node folds >= 2 groups and needs exact SQL count lookup. */
 }
 
-export interface PlannedExpensePivot {
+interface PlannedExpensePivot {
   dimensions: readonly ExpensePlotDimension[];
   metric: ExpensePlotMetricId;
   entries: PlannedPivotEntry[];

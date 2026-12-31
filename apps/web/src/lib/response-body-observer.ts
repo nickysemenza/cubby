@@ -1,6 +1,6 @@
 type ResponseBodyOutcome = "complete" | "cancelled" | "error" | "empty";
 
-export type ResponseBodyObservation = {
+type ResponseBodyObservation = {
   outcome: ResponseBodyOutcome;
   durationMs: number;
 };

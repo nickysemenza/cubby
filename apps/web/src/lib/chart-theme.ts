@@ -896,7 +896,7 @@ export function splitPartialLineSeries<S extends Record<string, unknown>>(
   ];
 }
 
-export interface TooltipRow {
+interface TooltipRow {
   label: string;
   value: string;
   color?: string;

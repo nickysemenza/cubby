@@ -18,7 +18,7 @@ import {
   type SeriesDisplayEntry,
 } from "./series-display";
 
-export interface SeriesDisplayControlsProps {
+interface SeriesDisplayControlsProps {
   requestId: string;
   display?: SeriesDisplay;
   onChange: (next: SeriesDisplay) => void;

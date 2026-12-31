@@ -1607,7 +1607,7 @@ export type PacketState = {
   repeatedObservations: number;
 };
 
-export type PacketContext = {
+type PacketContext = {
   input: ShipmentWriterInput;
   actor: ActorContext;
   capture: typeof shipmentSourceCapture.$inferSelect;

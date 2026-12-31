@@ -91,9 +91,7 @@ export type LikelyDuplicateMetadata = z.infer<
   typeof likelyDuplicateMetadataSchema
 >;
 
-export type StoredDuplicateMembers = z.infer<
-  typeof storedDuplicateMembersSchema
->;
+type StoredDuplicateMembers = z.infer<typeof storedDuplicateMembersSchema>;
 
 const byCodeUnit = (left: string, right: string) =>
   left < right ? -1 : left > right ? 1 : 0;

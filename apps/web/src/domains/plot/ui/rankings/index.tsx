@@ -25,7 +25,7 @@ import {
 } from "./forgotten-favorites-view";
 import { MethodComparisonView } from "./method-comparison-view";
 
-export interface RankingReportDescriptor {
+interface RankingReportDescriptor {
   id: string;
   title: string;
   subtitle: string;

@@ -199,7 +199,7 @@ type SuggestPickerProps = {
   "data-photo-unsaved"?: boolean;
 };
 
-export type PickerProps<TId extends string = string> =
+type PickerProps<TId extends string = string> =
   | ChoicePickerProps<TId>
   | SuggestPickerProps;
 

@@ -11,7 +11,7 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { ErrorDetails } from "./error-details";
 
-export interface InlineLoadFailureProps {
+interface InlineLoadFailureProps {
   error: unknown;
   className?: string;
   /**

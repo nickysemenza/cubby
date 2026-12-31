@@ -108,7 +108,7 @@ type DetectDuplicatesResult<
   readonly nextCursor: DuplicateSweepCursor<Id> | null;
 };
 
-export type DuplicateDetectorDefinition<
+type DuplicateDetectorDefinition<
   E extends Entity,
   Candidate extends DuplicateCandidateBase<Id>,
   Evidence extends DuplicateEvidenceItem = DuplicateEvidenceItem,

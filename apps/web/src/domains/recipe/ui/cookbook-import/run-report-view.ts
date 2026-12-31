@@ -42,7 +42,7 @@ const callRow = z.object({
   truncated: z.boolean().optional(),
   outcome: z.looseObject({ outcome: z.string() }).optional(),
 });
-export type CallRow = z.output<typeof callRow>;
+type CallRow = z.output<typeof callRow>;
 
 const escalation = z.object({
   reason: z.string().default(""),
@@ -56,7 +56,7 @@ const unresolvedRef = z.object({
   line: z.number().optional(),
   text: z.string().default(""),
 });
-export type UnresolvedRefRow = z.output<typeof unresolvedRef>;
+type UnresolvedRefRow = z.output<typeof unresolvedRef>;
 
 /**
  * Parse each row on its own. A row the schema cannot read is dropped rather

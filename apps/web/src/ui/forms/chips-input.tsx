@@ -22,7 +22,7 @@ import { Input } from "~/ui/primitives/input";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-export interface ChipsInputProps {
+interface ChipsInputProps {
   id?: string;
   value: string[] | null;
   onChange: (values: string[]) => void;

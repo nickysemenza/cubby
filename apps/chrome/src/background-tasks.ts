@@ -769,7 +769,7 @@ async function stillShowsOrder(tabId: number, orderId: string) {
   return Boolean(bundle && showsOrder(await inspectBundle(bundle), orderId));
 }
 
-export type DirectCaptureResult =
+type DirectCaptureResult =
   | {
       ok: true;
       opened?: true;

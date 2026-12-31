@@ -19,7 +19,7 @@ type ResolvedScanCode =
       code: Exclude<ProductFindOrCreateByCodeInput, { kind: "scan" }>;
     };
 
-export type ScanCodeResolution =
+type ScanCodeResolution =
   | { ok: true; value: ResolvedScanCode }
   | { ok: false; error: string };
 
@@ -101,7 +101,7 @@ export function resolveScanCode(raw: string): ScanCodeResolution {
 /** A product scan resolved to one concrete code: never the raw `scan` arm. */
 export type ResolvedProductCode = Exclude<ScanAtLocationCode, { kind: "scan" }>;
 
-export type ScopedScan<T> =
+type ScopedScan<T> =
   | { ok: true; value: T }
   /**
    * `reason` separates "that is not a code at all" from "that is a code for the

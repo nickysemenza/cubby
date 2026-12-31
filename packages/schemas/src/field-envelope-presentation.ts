@@ -188,12 +188,7 @@ export function kernelActorLabel(actor: KernelActor): string {
 }
 
 /** A machinery panel row's status: always a visible word, never a colour alone. */
-export type MachineryRowStatus =
-  | "used"
-  | "skipped"
-  | "gap"
-  | "blocked"
-  | "failed";
+type MachineryRowStatus = "used" | "skipped" | "gap" | "blocked" | "failed";
 
 const MACHINERY_ROW_STATUS_LABEL = {
   used: "Used",

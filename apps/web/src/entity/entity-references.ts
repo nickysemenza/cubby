@@ -29,7 +29,7 @@ export interface ReferenceItem {
   suggested?: true;
 }
 
-export interface ReferenceFieldValue {
+interface ReferenceFieldValue {
   entity: string;
   items: ReferenceItem[];
 }

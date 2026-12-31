@@ -101,14 +101,14 @@ export const CALENDAR_KIND_SPECS = {
 } as const satisfies Record<CalendarItemKind, CalendarKindSpec>;
 
 /** The facts about one item that the table's rules read. */
-export type CalendarKindFacts = {
+type CalendarKindFacts = {
   planned: CalendarPlannedState | null;
   /** A delivery estimate rather than a delivery. */
   eta: boolean;
   cost: number | null;
 };
 
-export type CalendarKindEvent = {
+type CalendarKindEvent = {
   colorToken: CalendarColorToken;
   dashed: boolean;
   priority: number;

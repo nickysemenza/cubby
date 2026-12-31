@@ -23,7 +23,7 @@ export interface TrackingProvider {
   registerShipment(input: RegisterShipmentInput): Promise<ParcelAddResult>;
 }
 
-export type RegisterShipmentInput = {
+type RegisterShipmentInput = {
   trackingNumber: string;
   carrierCode: string;
   description: string;

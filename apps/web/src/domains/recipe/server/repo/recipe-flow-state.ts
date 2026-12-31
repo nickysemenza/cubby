@@ -115,7 +115,7 @@ export const productionRecipeFlowReadPorts: RecipeFlowReadPorts = {
   },
 };
 
-export interface RecipeFlowPromptInput {
+interface RecipeFlowPromptInput {
   title: string;
   sections: Array<{
     sectionId: string;

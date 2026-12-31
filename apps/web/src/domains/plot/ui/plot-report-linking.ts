@@ -32,7 +32,7 @@ import { reportTitles, type PlotReportState } from "./plot-report-state";
 const OTHER_KEY = "__other__";
 const NONE_KEY = "__none__";
 
-export interface ReportDateBasisInfo {
+interface ReportDateBasisInfo {
   basis: ExploreDateBasis;
   label: string;
 }
@@ -77,7 +77,7 @@ export interface ReportHighlightResolution {
   summary: string | null;
 }
 
-export interface ReportDataBundle {
+interface ReportDataBundle {
   outings?: PlotOutingsOutput;
   rankings?: PlotRankingsOutput;
   events?: PlotEventsOutput;

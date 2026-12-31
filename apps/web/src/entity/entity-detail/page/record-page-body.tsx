@@ -98,7 +98,7 @@ function allotPhoneFacts(recorded: readonly number[]): number[] {
   });
 }
 
-export interface RecordPageBodyProps<E extends GenericDetailEntity> {
+interface RecordPageBodyProps<E extends GenericDetailEntity> {
   entity: E;
   record: DetailRecordOf<E>;
   operations?: PageOperations;

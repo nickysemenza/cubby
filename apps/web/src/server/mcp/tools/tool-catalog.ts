@@ -12,7 +12,7 @@ import { advertisedJsonSchema } from "./tool-json-schema";
 
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
-export type SdkRegisteredTool = {
+type SdkRegisteredTool = {
   title?: string;
   description?: string;
   inputSchema?: ParseableSchema;

@@ -443,7 +443,7 @@ export async function assertPurchasesLive(
     );
 }
 
-export type PersistedAllocation = {
+type PersistedAllocation = {
   id: string;
   purchaseId: PurchaseId;
   amountMinor: bigint;
@@ -576,7 +576,7 @@ export async function writeAllocationSets(
   return persisted;
 }
 
-export type SettlementAllocationSetInput = {
+type SettlementAllocationSetInput = {
   transactionId: FinancialTransactionId;
   next: readonly AllocationMinorInput[];
   /**
@@ -597,7 +597,7 @@ export type SettlementAllocationSetInput = {
   chargeChanged?: boolean;
 };
 
-export type CommitSettlementAllocationsOptions = {
+type CommitSettlementAllocationsOptions = {
   /**
    * - `"policy"` (default): evaluate every slice through
    *   `resolveAllocationConfirmsMerchant` so automated/unreviewed callers
@@ -617,7 +617,7 @@ export type CommitSettlementAllocationsOptions = {
   assertBefore?: (before: StoredAllocations) => void;
 };
 
-export type CommitSettlementAllocationsResult = {
+type CommitSettlementAllocationsResult = {
   allocationsByTransaction: Map<FinancialTransactionId, PersistedAllocation[]>;
   changedTransactionIds: FinancialTransactionId[];
   affectedPurchaseIds: PurchaseId[];
@@ -798,7 +798,7 @@ export async function commitSettlementAllocations(
   return withExclusiveMoneyTx(dbOrTx, run);
 }
 
-export type FoldPurchaseSettlementAllocationsResult = {
+type FoldPurchaseSettlementAllocationsResult = {
   changedTransactionIds: FinancialTransactionId[];
   affectedPurchaseIds: PurchaseId[];
 };
@@ -946,7 +946,7 @@ export async function foldPurchaseSettlementAllocations(
   });
 }
 
-export type ClearTransactionSettlementAllocationsResult = {
+type ClearTransactionSettlementAllocationsResult = {
   clearedAllocationIds: string[];
   changedTransactionIds: FinancialTransactionId[];
   affectedPurchaseIds: PurchaseId[];
@@ -1031,7 +1031,7 @@ export async function clearTransactionSettlementAllocations(
   });
 }
 
-export type RepointTransactionAllocationsResult = {
+type RepointTransactionAllocationsResult = {
   movedAllocationIds: string[];
   changedTransactionIds: FinancialTransactionId[];
   affectedPurchaseIds: PurchaseId[];
@@ -1159,7 +1159,7 @@ type RestoreSettlementAllocationsInput = {
   removeAllocationIds?: readonly string[];
 };
 
-export type RestoreSettlementAllocationsResult = {
+type RestoreSettlementAllocationsResult = {
   changedTransactionIds: FinancialTransactionId[];
   affectedPurchaseIds: PurchaseId[];
 };

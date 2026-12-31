@@ -38,7 +38,7 @@ export type ProductSearchGroup = Extract<
   { kind: "product" }
 >;
 
-export interface ProductFamilyChild {
+interface ProductFamilyChild {
   /** Stable and unique within the family; the menu prefixes it with the family's. */
   key: string;
   /** Inventory children open the placement record, kit contents included. */

@@ -73,7 +73,7 @@ export type WholeMappingProduct = {
   hasLabelNutrition: boolean;
 };
 
-export type WholeMappingVerdict = "none" | "fresh" | "package";
+type WholeMappingVerdict = "none" | "fresh" | "package";
 
 /**
  * `whole` is one shared count unit across every Product of an Ingredient, so a

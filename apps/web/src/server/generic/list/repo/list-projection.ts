@@ -156,7 +156,7 @@ export type ListPagePrefetch = {
   abandon: () => Promise<void>;
 };
 
-export type ListReadValueContext = {
+type ListReadValueContext = {
   projection: ListProjection;
   context: ListContext;
   quality: DataQuality | undefined;

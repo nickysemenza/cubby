@@ -207,9 +207,9 @@ type DerivedReach = {
 };
 
 /** A declaration left to its sweep chain, and why. */
-export type DerivedHandoff = DerivedReach & { readonly target: string };
+type DerivedHandoff = DerivedReach & { readonly target: string };
 
-export type DerivedRefreshOutcome = {
+type DerivedRefreshOutcome = {
   /** Records refreshed, summed across declarations. */
   refreshed: number;
   /** Declarations with too many dependents to refresh inline, and the records each owes. */

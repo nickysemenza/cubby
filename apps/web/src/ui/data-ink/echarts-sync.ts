@@ -1,5 +1,5 @@
 /** The slice of an ECharts instance the cursor sync drives. */
-export interface SyncableChart {
+interface SyncableChart {
   dispatchAction(action: { type: string } & Record<string, unknown>): void;
   isDisposed(): boolean;
   getHeight(): number;

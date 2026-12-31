@@ -11,7 +11,7 @@ const frankfurterResponseSchema = z.object({
   rates: z.record(z.string(), z.number().finite().positive()),
 });
 
-export interface FrankfurterRateResult {
+interface FrankfurterRateResult {
   /** Calendar date the ECB published this reference rate (prior business day on weekends/holidays). */
   rateDate: string;
   baseCurrency: string;

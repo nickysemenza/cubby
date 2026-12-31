@@ -102,7 +102,7 @@ interface SchemaGraphEntry {
   }>;
 }
 
-export interface EntityReferenceFlowCanvasProps {
+interface EntityReferenceFlowCanvasProps {
   graph: readonly SchemaGraphEntry[];
   selected: Entity | null;
   onSelect?: (entity: Entity) => void;

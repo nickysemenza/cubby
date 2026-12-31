@@ -175,7 +175,7 @@ export const extractFromPdfWorkflow = (
     { ai: recipeImportAiContext(context, "recipe.extractFromPdf") },
   );
 
-export interface RecipeImportWorkflowPorts {
+interface RecipeImportWorkflowPorts {
   importImageFromUrl: ImageUrlImportPort;
 }
 
@@ -388,7 +388,7 @@ export async function getCookbookSourceWorkflow(
 
 type CookbookRecipePhotoInput = z.output<typeof attachCookbookRecipePhotoInput>;
 
-export interface CookbookRecipePhotoPorts {
+interface CookbookRecipePhotoPorts {
   attachFile: typeof attachFileToEntity;
 }
 

@@ -33,7 +33,7 @@ export function contextCallsFromMessages(
 
 type ContextSegment = { key: string; label: string };
 
-export type ContextSummary = {
+type ContextSummary = {
   segments: ContextSegment[];
   rows: Array<{
     call: number;

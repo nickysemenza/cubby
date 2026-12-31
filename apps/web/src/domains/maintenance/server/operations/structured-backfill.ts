@@ -132,7 +132,7 @@ export function agreedStructuredIdentity(
   };
 }
 
-export type BackfillPlan = {
+type BackfillPlan = {
   patch: Partial<{
     brandId: VendorId;
     model: string;

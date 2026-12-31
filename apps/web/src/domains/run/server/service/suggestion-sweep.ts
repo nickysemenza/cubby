@@ -27,7 +27,7 @@ const sweepRunInputSchema = sweepFieldTargets.element.extend({
   entity: fieldSuggestionsInput.shape.entity,
 });
 
-export type RosterSuggestionTargetsPageResult = {
+type RosterSuggestionTargetsPageResult = {
   queued: number;
   rowsSeen: number;
   totalCount: number;

@@ -397,7 +397,7 @@ export const countReferentialLivenessViolations = async (
   return Number(result.rows[0]?.count ?? 0);
 };
 
-export type ReferentialLivenessRepairPlan = {
+type ReferentialLivenessRepairPlan = {
   totalViolations: number;
   eligibleTotal: number;
   eligibleBatch: Array<{
@@ -1423,7 +1423,7 @@ export async function findUnappliedOrderCancellations(
   });
 }
 
-export type CookbookSourceCoverageSummary = {
+type CookbookSourceCoverageSummary = {
   totalSourceRecipes: number;
   missingSourceIdCount: number;
   duplicateSourceIds: string[];

@@ -9,7 +9,7 @@ export interface UsdaShortlistEntry {
   food: UsdaFoodListRow;
 }
 
-export interface MergeShortlistEntry {
+interface MergeShortlistEntry {
   id: IngredientId;
   shortcode: string;
   name: string;

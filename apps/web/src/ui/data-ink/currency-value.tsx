@@ -116,7 +116,7 @@ const sourceMoneyRowSchema = z.object({
   fxRate: z.number().nullable().optional(),
 });
 
-export interface SourceMoneyMeta {
+interface SourceMoneyMeta {
   sourceCurrency?: string | null;
   sourceMinor?: number | null;
   fxStatus?: "estimated" | "settled" | "manual" | null;

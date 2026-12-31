@@ -67,7 +67,7 @@ function readJson(request: Request): Promise<unknown> {
   ).json();
 }
 
-export type OperationCall = {
+type OperationCall = {
   operation: string;
   input: OperationWireValue;
   /** Correlation only (request id, ray); never authority. */
@@ -86,7 +86,7 @@ export type DispatchedOperation =
   | { readonly result: DispatchResult }
   | { readonly stream: WorkflowStream };
 
-export interface OperationDispatchPorts {
+interface OperationDispatchPorts {
   authenticate: Authenticate;
   loadOperationHandler: typeof loadOperationHandler;
   loadWorkflowStreamHandler: typeof loadWorkflowStreamHandler;

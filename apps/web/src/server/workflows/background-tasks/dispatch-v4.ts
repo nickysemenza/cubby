@@ -61,7 +61,7 @@ import type {
 const log = createLogger("background-v4");
 
 /** The message's work is running elsewhere; deliver it again after a wait. */
-export type BackgroundJobDeferral = { retryInSeconds: number };
+type BackgroundJobDeferral = { retryInSeconds: number };
 
 /**
  * Each job family loads when a message of its kind arrives. A queue isolate
@@ -436,7 +436,7 @@ const RECIPE_TOTALS_IMPACT_TABLES = new Set([
 
 const FENCED_DRAIN_RETRY_DELAY_SECONDS = 2;
 
-export type DerivedDrainObligationHooks = {
+type DerivedDrainObligationHooks = {
   markMealStale?: typeof markMealRecipeDecisionTotalsStaleForWrite;
   markCoachingDirty?: (
     db: Database,

@@ -72,7 +72,7 @@ export const searchTermsSql = (query: string): SQL =>
 
 const isStopword = (term: string) => SEARCH_STOPWORDS.has(term);
 
-export interface LexicalQuery {
+interface LexicalQuery {
   normalized: string;
   /** The words a match must hold. */
   words: readonly string[];
@@ -665,7 +665,7 @@ function noteStemCandidates(word: string): string[] {
   return [...out];
 }
 
-export interface AnyTokenTagSpec {
+interface AnyTokenTagSpec {
   anyPrefixTsQuery: string;
   stopwordTsQuery: string | null;
   words: string[];

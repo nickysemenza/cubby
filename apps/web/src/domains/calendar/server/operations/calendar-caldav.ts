@@ -107,7 +107,7 @@ export async function hasCalDavCommitReceipt(
 /** Suggests a new reminder's trade from its title; null when the model has no answer. */
 type TradeClassifier = (summary: string) => Promise<Trade | null>;
 
-export interface CalDavWritePorts {
+interface CalDavWritePorts {
   prepareReceipt?: (receipt: CalDavCommitReceipt) => Promise<void>;
   classifyTrade?: TradeClassifier;
 }

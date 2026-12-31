@@ -79,7 +79,7 @@ interface GraphInspectorPathSearchState {
   onClearPath: () => void;
 }
 
-export interface GraphInspectorDockProps {
+interface GraphInspectorDockProps {
   open: boolean;
   onClose?: () => void;
   /** True when mounted inside a mobile Sheet wrapper in graph-explorer.tsx. */

@@ -1,6 +1,6 @@
 import type { RecordKey } from "./record.ts";
 
-export interface EntityIdentitySpec {
+interface EntityIdentitySpec {
   readonly key: string;
   readonly shortcode: string | null;
   readonly basePath: string;

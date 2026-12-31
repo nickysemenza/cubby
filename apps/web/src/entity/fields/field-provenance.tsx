@@ -89,7 +89,7 @@ export function formatFieldProvenance(
   }
 }
 
-export interface FieldProvenanceProps extends Omit<
+interface FieldProvenanceProps extends Omit<
   React.HTMLAttributes<HTMLSpanElement>,
   "children"
 > {

@@ -954,7 +954,7 @@ export const calendarScheduleOut = z.object({
  * The long period a compact overview window draws, from its length: about a
  * quarter, half a year, or a year. Thresholds leave room for week padding.
  */
-export type CalendarOverviewScale = "quarter" | "half-year" | "year";
+type CalendarOverviewScale = "quarter" | "half-year" | "year";
 export function calendarOverviewScale(value: {
   startDate: string;
   endDateExclusive: string;

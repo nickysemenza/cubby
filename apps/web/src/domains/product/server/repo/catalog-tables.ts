@@ -102,7 +102,7 @@ const storedTableSchema = z.object({
   position: z.number().int(),
   runId: runEntityId.nullable(),
 });
-export type StoredCatalogTable = z.infer<typeof storedTableSchema>;
+type StoredCatalogTable = z.infer<typeof storedTableSchema>;
 
 const tableShape = (tables: readonly StoredCatalogTable[]) =>
   canonicalJson(

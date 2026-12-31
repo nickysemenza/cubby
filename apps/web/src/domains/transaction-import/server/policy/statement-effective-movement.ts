@@ -15,7 +15,7 @@ export type StatementEffectiveMovement = {
   reviewReason: string | null;
 };
 
-export type StatementMovementInput = {
+type StatementMovementInput = {
   providerAmountMinor: bigint;
   description: string | null;
   merchant: string | null;

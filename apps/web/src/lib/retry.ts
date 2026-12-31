@@ -41,7 +41,7 @@ export function retryAfterMs(
 /** What one attempt produced, handed to `delayFor` to decide on a retry. */
 type RetryOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
-export interface RetryOptions<T> {
+interface RetryOptions<T> {
   /**
    * Milliseconds to wait before the next attempt, or `null` to stop: a stopped
    * success is returned and a stopped failure is rethrown. `attempt` is the
@@ -82,7 +82,7 @@ export async function retryWithBackoff<T>(
   }
 }
 
-export interface PollUntilOptions {
+interface PollUntilOptions {
   /** Names the wait in the timeout error. */
   label: string;
   timeoutMs?: number;

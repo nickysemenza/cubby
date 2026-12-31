@@ -104,7 +104,7 @@ async function discoverHtmlIcons(origin: string): Promise<string[]> {
   return page?.format === "html" ? htmlIconHrefs(page.body, page.finalUrl) : [];
 }
 
-export interface VendorLogoWriteOptions<TDatabase = Database> {
+interface VendorLogoWriteOptions<TDatabase = Database> {
   /** Run inside the logo write transaction before inserting or attaching the image. */
   beforeWrite?: (tx: TDatabase) => Promise<void>;
   /** Skip replacing the logo when the Vendor already has one by write time. */
@@ -140,7 +140,7 @@ interface VendorLogoPorts<
   upload: typeof uploadToS3;
 }
 
-export interface NormalizedVendorWebsite {
+interface NormalizedVendorWebsite {
   hostname: string;
   origin: string;
 }

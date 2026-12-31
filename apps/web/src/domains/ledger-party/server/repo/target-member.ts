@@ -18,19 +18,19 @@ import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
 import { isDirectMember } from "~/server/lib/member-actor";
 
-export type ResolvedTargetMemberParty = {
+type ResolvedTargetMemberParty = {
   party: CurrentParty;
   userId: UserId | null;
   isSelf: boolean;
 };
 
-export type ResolvedTargetMemberLogin = {
+type ResolvedTargetMemberLogin = {
   party: CurrentParty;
   userId: UserId;
   isSelf: boolean;
 };
 
-export type TargetMemberContext = Pick<
+type TargetMemberContext = Pick<
   AuthenticatedRequestContext,
   "db" | "auth" | "actorContext" | "currentParty"
 >;

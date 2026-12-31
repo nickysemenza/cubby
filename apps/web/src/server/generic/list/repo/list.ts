@@ -327,7 +327,7 @@ interface ListRequest<Filters extends object> {
 }
 
 /** What a list request reads, so `scaffold.context` prepares only that. */
-export interface ListContextRequest<Filters extends object> {
+interface ListContextRequest<Filters extends object> {
   includeMetrics?: boolean;
   includeTotals?: boolean;
   preparation?: ListPreparationScope;

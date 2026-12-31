@@ -119,12 +119,7 @@ export function FieldValueMark({
  * Where a value came from, as one of four inline provenance chips:
  * `Inherited`, `Cubby`, `Direct` and `Stale` (`conflict` aliases `stale`).
  */
-export type ProvenanceKind =
-  | "inherited"
-  | "ai"
-  | "direct"
-  | "stale"
-  | "conflict";
+type ProvenanceKind = "inherited" | "ai" | "direct" | "stale" | "conflict";
 
 type GlyphKind = Exclude<ProvenanceKind, "conflict">;
 

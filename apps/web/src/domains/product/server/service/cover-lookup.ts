@@ -71,7 +71,7 @@ const productCoverLookupPorts = (db: Database): ProductCoverLookupPorts => {
 
 type Fenced = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 
-export interface ProductCoverLookupPage {
+interface ProductCoverLookupPage {
   claimed: number;
   retired: number;
   failures: Error[];

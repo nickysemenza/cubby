@@ -47,10 +47,7 @@ export type OperationTransportOptions = {
 };
 
 /** How a request reaches `/api/operations`; SSR answers it in process. */
-export type OperationFetch = (
-  url: string,
-  init: RequestInit,
-) => Promise<Response>;
+type OperationFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const browserFetch =
   (skipEarlyRead = false): OperationFetch =>

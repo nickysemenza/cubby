@@ -41,7 +41,7 @@ type SourceRef = {
 
 type LedgerRowStatus = FieldDecisionStep["effect"] | "skipped";
 
-export type RenderFieldWhy = (props: {
+type RenderFieldWhy = (props: {
   entity: Entity;
   id: string;
   field: string;

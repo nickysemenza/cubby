@@ -28,7 +28,7 @@ type ExecutableTx = Pick<DrizzleTransaction, "execute">;
 
 type DecisionSlotTuple = { subject: string; channel: string; slot: string };
 
-export type DecisionUndoPlan = {
+type DecisionUndoPlan = {
   physicalUpdateIds: string[];
   physicalGroups: Array<{ columns: string[]; ids: string[] }>;
   physicalRows: Array<{
@@ -41,7 +41,7 @@ export type DecisionUndoPlan = {
   allLockSlots: DecisionSlotTuple[];
 };
 
-export type DecisionUndoConflict = {
+type DecisionUndoConflict = {
   tableName: "Decision";
   pkKey: string;
   entityId: string | null;

@@ -567,7 +567,7 @@ async function readSourceDaysByMember(db: Database, now = new Date()) {
   );
 }
 
-export type SourcesOverviewPorts = {
+type SourcesOverviewPorts = {
   shopGate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>;
   parcelAccount: (id: string) => Promise<ParcelAccountSnapshot | null>;
   readProviderGates?: () => Promise<ProviderGateState[]>;

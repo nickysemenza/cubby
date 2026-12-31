@@ -135,7 +135,7 @@ function normalizeLinkProposer(
   return raw;
 }
 
-export type ReconcileEmailResult =
+type ReconcileEmailResult =
   | { kind: "missing" }
   | {
       kind: "reconciled";
@@ -526,7 +526,7 @@ export const EMAIL_PURCHASER_SEARCHES = [
 ] as const;
 
 /** What `reconcileEmail` asks the member about one Email, if anything. */
-export type EmailNeedsYouPlan =
+type EmailNeedsYouPlan =
   | { kind: "none" }
   | { kind: "ask_purchaser"; missingFact: NeedsYouMissingFact };
 

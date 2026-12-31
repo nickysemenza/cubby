@@ -38,7 +38,7 @@ export function recordProducedCost(cost: Promise<number | null>): void {
   ledgers.getStore()?.costs.push(cost.catch(() => null));
 }
 
-export type ProduceOutcome<T> =
+type ProduceOutcome<T> =
   | { status: "produced"; value: T; costMicros: number | null }
   | { status: "failed"; error: UnparsedError };
 

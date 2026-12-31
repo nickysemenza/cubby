@@ -253,7 +253,7 @@ const productionOperations: ExpenseAggregateExplorerOperations = {
   browser: { copyText, downloadCsv: downloadExpenseAnalysisCsv },
 };
 
-export interface ExpenseAnalyzeTableRow {
+interface ExpenseAnalyzeTableRow {
   id: string;
   label: string;
   emoji: string | null;

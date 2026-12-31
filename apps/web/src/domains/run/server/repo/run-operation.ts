@@ -21,7 +21,7 @@ export const INVESTIGATION_GMAIL_CANDIDATE = "investigation_gmail_candidate";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
-export type OperationKey = { runId: RunId; operationId: string };
+type OperationKey = { runId: RunId; operationId: string };
 
 type OperationState = "started" | "completed" | "failed";
 

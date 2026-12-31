@@ -59,7 +59,7 @@ export interface EntityPivotPeriodSnapshot {
   readonly childrenByParent: ReadonlyMap<string, readonly string[]>;
 }
 
-export interface EntityPivotBounds {
+interface EntityPivotBounds {
   readonly maxSeries?: number;
   readonly maxCells?: number;
 }

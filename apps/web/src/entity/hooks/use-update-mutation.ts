@@ -46,7 +46,7 @@ export function useUpdateMutation<E extends StandardEntity>({
 }
 
 /** A generic column set's manifest-backed scalar write. */
-export type EntityFieldSave = (
+type EntityFieldSave = (
   row: { id: string },
   field: string,
   value: EditableFieldValue,

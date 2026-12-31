@@ -81,7 +81,7 @@ const browserRunErrorSchema = z.object({
 
 export type BrowserRunBinding = Pick<BrowserRun, "quickAction">;
 
-export interface BrowserQuickActionResult {
+interface BrowserQuickActionResult {
   content: string;
   finalUrl: string;
   title: string | null;

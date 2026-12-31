@@ -10,7 +10,7 @@ import type {
  * metadata and the server's inspector metadata both carry them; only the
  * brand and named expand rule differ, so callers supply those.
  */
-export interface FilterDescriptorFacets {
+interface FilterDescriptorFacets {
   readonly columnId: string;
   readonly field: string | null;
   readonly urlKey: string;

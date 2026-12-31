@@ -9,7 +9,7 @@ import {
 } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 
-export interface CubbyDndSensorOptions {
+interface CubbyDndSensorOptions {
   pointerDistance?: number;
   touchDelay?: number;
   touchTolerance?: number;

@@ -231,7 +231,7 @@ export function stackedPeriodOption({
   };
 }
 
-export interface PeriodChartProps {
+interface PeriodChartProps {
   /** Single-grid ECharts option. Ignored when `panels` is provided. */
   option?: EChartProps["option"];
   /** Stacked synchronized sub-panels sharing one X-axis/cursor (no dual Y-axes). */

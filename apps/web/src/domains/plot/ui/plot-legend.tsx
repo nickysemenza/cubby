@@ -129,7 +129,7 @@ export function buildPlotSummaryRows(opts: {
   });
 }
 
-export interface PlotLegendProps {
+interface PlotLegendProps {
   series: readonly PlotSeriesOut[];
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   layout: EffectivePlotLayout;

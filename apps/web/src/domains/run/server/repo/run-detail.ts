@@ -428,7 +428,7 @@ export async function loadRunTimeline(
   return serializeRunOperations(await loadRawRunOperations(getDb(db), runId));
 }
 
-export type RunExternalGateResolver = (input: {
+type RunExternalGateResolver = (input: {
   purpose: string;
   actorLedgerPartyShortcode: string | null;
   actorLedgerPartyName: string | null;

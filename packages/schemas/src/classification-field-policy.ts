@@ -23,7 +23,7 @@ export type { FieldPolicyValue } from "./field-policy-fields";
 
 type Declared = typeof declaredClassificationPolicies;
 export type DeclaredClassificationPolicyId = keyof Declared;
-export type ClassificationValue<Id extends DeclaredClassificationPolicyId> =
+type ClassificationValue<Id extends DeclaredClassificationPolicyId> =
   Declared[Id]["values"][number];
 export type ClassifiedField<Id extends DeclaredClassificationPolicyId> =
   Declared[Id]["fields"][number]["field"];

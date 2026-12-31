@@ -76,8 +76,8 @@ export const entityPreviewOutputSchema = z.object({
   canCommit: z.boolean(),
 });
 
-export type EntityPreviewInput = z.input<typeof entityPreviewInputSchema>;
-export type EntityPreviewOutput = z.output<typeof entityPreviewOutputSchema>;
+type EntityPreviewInput = z.input<typeof entityPreviewInputSchema>;
+type EntityPreviewOutput = z.output<typeof entityPreviewOutputSchema>;
 
 const issueOutput = (issue: z.ZodIssue) => ({
   path: issue.path.filter(

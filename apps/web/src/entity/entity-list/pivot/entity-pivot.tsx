@@ -67,7 +67,7 @@ interface Entry {
   parent: PivotRow | undefined;
 }
 
-export interface EntityPivotProps {
+interface EntityPivotProps {
   metricDefinitions?: readonly {
     key: string;
     label: string;

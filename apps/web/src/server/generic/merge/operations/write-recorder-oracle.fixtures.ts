@@ -139,7 +139,7 @@ type DecisionStateDiff = {
   expectedDistinctSlots: string[];
 };
 
-export type DatabaseDiffReport = {
+type DatabaseDiffReport = {
   unexplained: TableDiff[];
   explained: TableDiff[];
   decisionDiff: DecisionStateDiff;
@@ -152,7 +152,7 @@ type ReceiptStats = {
   tablesRecorded: string[];
 };
 
-export type RecordedMergeOracleReport<T> = {
+type RecordedMergeOracleReport<T> = {
   mergeResult: T;
   receiptStats: ReceiptStats;
   undoResult: UndoWriteReceiptResult;
@@ -160,7 +160,7 @@ export type RecordedMergeOracleReport<T> = {
   entityKindCountDiff: Record<string, { before: number; after: number }>;
 };
 
-export type NativeDatabaseSnapshot = {
+type NativeDatabaseSnapshot = {
   tables: Map<string, string[]>;
   decisions: Map<string, EffectiveDecisionSlot>;
   emailEffective: string[];

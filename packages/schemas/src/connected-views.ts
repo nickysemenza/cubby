@@ -19,7 +19,7 @@ const relationshipCatalog: RelationshipCatalog = allEntities.map((key) => ({
 }));
 export const connectionCatalog = createConnectionCatalog(relationshipCatalog);
 
-export interface ConnectedPathVariant {
+interface ConnectedPathVariant {
   steps: readonly RelationshipPathStep[];
   target: Entity;
   witnesses: readonly { stepCount: number; witness: RelationshipWitness }[];

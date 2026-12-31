@@ -19,7 +19,7 @@ export type MemberLoginUser = {
   } | null;
 };
 
-export type MemberLoginParty = {
+type MemberLoginParty = {
   shortcode: LedgerPartyShortcode;
   name: string;
   userId: string | null;

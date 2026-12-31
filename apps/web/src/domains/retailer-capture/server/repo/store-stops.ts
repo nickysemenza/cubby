@@ -49,7 +49,7 @@ export const memberStartedSince = (at: SQL, member: SQL, store: SQL) =>
       AND own."ledgerPartyId" = ${member}
       AND own."vendorId" = ${store} AND own."createdAt" > ${at})`;
 
-export type StoppedAccountScope = {
+type StoppedAccountScope = {
   accountId?: SQL | string;
   vendorId?: SQL | string;
   ledgerPartyId?: SQL | string;

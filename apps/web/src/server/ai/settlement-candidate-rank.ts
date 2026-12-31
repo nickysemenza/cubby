@@ -26,7 +26,7 @@ export interface SettlementRank {
   conflicts: readonly SettlementConflictKind[];
 }
 
-export interface SettlementSubject {
+interface SettlementSubject {
   vendorName: string | null;
   date: string | null;
   statedTotal: number | null;

@@ -19,7 +19,7 @@ import {
   useSeriesCursor,
 } from "./series-cursor";
 
-export interface WaterfallChartProps {
+interface WaterfallChartProps {
   steps: readonly WaterfallStep[];
   /** Eyebrow, such as "Cash flow bridge · Nov". */
   title?: ReactNode;

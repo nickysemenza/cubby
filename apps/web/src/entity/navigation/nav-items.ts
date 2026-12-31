@@ -44,7 +44,7 @@ export type NavItem = {
 };
 /** A list in the Records chooser, with the actions that belong to it. */
 type RecordList = { item: NavItem; actions: NavItem[] };
-export type RecordTopic = {
+type RecordTopic = {
   id: string;
   label: string;
   domain: WayfindingDomain | null;
@@ -237,7 +237,7 @@ export function useCurrentSidebarItem(): NavItem | undefined {
  * where the sidebar is not spelled out (phones, narrow and collapsed desktop):
  * the full sidebar already lists every one of their tabs.
  */
-export type HubRowVisibility = "always" | "unlabelled" | "never";
+type HubRowVisibility = "always" | "unlabelled" | "never";
 
 function listsEveryTab({ root, visible, more }: NavSection, hub: Hub) {
   const paths = new Set([root, ...visible, ...more].map((item) => item.to));

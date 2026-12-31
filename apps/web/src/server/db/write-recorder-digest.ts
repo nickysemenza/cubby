@@ -255,7 +255,7 @@ export async function computeReferenceDigest(
   };
 }
 
-export type ReferenceDigestDiff = {
+type ReferenceDigestDiff = {
   tableName: string;
   pkKey: string;
   entityId: string | null;

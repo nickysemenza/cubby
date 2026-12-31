@@ -45,7 +45,7 @@ export interface ScanStray {
   ambiguousQuantity: boolean;
 }
 
-export type ScanPlan<TRow extends ScanStockRow = ScanStockRow> =
+type ScanPlan<TRow extends ScanStockRow = ScanStockRow> =
   /** Nothing of this product is stocked anywhere. Create a row here. */
   | { kind: "add"; strays: readonly [] }
   /**

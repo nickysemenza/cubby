@@ -12,7 +12,7 @@ export type DayRange = { start: EpochDay; end: EpochDay };
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 
-export type CivilDate = { year: number; month: number; day: number };
+type CivilDate = { year: number; month: number; day: number };
 
 /** `month` is 1-12. Out-of-range months and days carry, as `Date.UTC` does. */
 export function epochDayOfCivil(

@@ -101,7 +101,7 @@ function dimensionLabel(dim: PlotGroupBy): string {
   return DIMENSION_LABELS[dim] ?? humanize(dim);
 }
 
-export interface PlotLedgerProps {
+interface PlotLedgerProps {
   data: PlotQueryOutput;
   onInspect?: (target: PlotInspectTarget) => void;
   /** Optional controlled state (partial or full) for URL or panel sharing. */

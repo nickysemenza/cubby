@@ -11,7 +11,7 @@ interface AiProposal<T> {
   at: Date;
 }
 
-export interface UseAiProposalResult<T> {
+interface UseAiProposalResult<T> {
   proposal: AiProposal<T> | null;
   isLoading: boolean;
   request: () => Promise<void>;

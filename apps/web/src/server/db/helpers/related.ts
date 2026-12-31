@@ -47,7 +47,7 @@ export class OuterColumnSql extends SQL {
 export const outer = (column: AnyColumn): SQL => new OuterColumnSql(column);
 
 /** A related step's columns as qualified fragments, keyed like the table. */
-export type RelatedColumns<T extends PgTable> = {
+type RelatedColumns<T extends PgTable> = {
   readonly [K in keyof T["_"]["columns"]]: SQL;
 };
 

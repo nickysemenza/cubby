@@ -371,7 +371,7 @@ const externalIdentity = (hit: UPCLookupHit) => ({
 type UsdaFoodByUpc = Awaited<ReturnType<UsdaFoodLookupPort["findFood"]>>;
 type UPCLookupHit = NonNullable<Awaited<ReturnType<UpcLookupPort["lookup"]>>>;
 
-export interface LookupUPCResult {
+interface LookupUPCResult {
   upc: string;
   localProduct: RawProductOutput | null;
   usdaFood: (ReturnType<typeof usdaIdentity> & { fdc_id: number }) | null;
@@ -689,18 +689,18 @@ export async function findOrCreateByCode(
   }
 }
 
-export interface UpcImageBackfillCandidate {
+interface UpcImageBackfillCandidate {
   readonly productId: ProductId;
   readonly productName: string;
   readonly upc: string;
 }
 
-export interface UpcImageBackfillResult extends UpcImageBackfillCandidate {
+interface UpcImageBackfillResult extends UpcImageBackfillCandidate {
   status: "imported" | "failed" | "skipped";
   readonly error?: string;
 }
 
-export interface UpcImageBackfillSummary {
+interface UpcImageBackfillSummary {
   readonly found: number;
   readonly imported: number;
   readonly failed: number;

@@ -106,7 +106,7 @@ export async function loadSiblingVendorIds(
     .toSorted();
 }
 
-export type ResolvedSiblingVendor = {
+type ResolvedSiblingVendor = {
   id: VendorId;
   shortcode: string;
   name: string;

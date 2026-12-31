@@ -123,14 +123,14 @@ export interface PlotEvidenceSelection {
 }
 
 /** Query output shape accepted by `usePlotEvidence().inspect`. */
-export interface PlotEvidencePlottedInput {
+interface PlotEvidencePlottedInput {
   dateFrom: string;
   dateTo: string;
   granularity?: PlotGranularity;
   series?: readonly PlotSeriesOut[];
 }
 
-export interface PlotEvidenceInspectOptions {
+interface PlotEvidenceInspectOptions {
   requestFilters?: ResolvedSeriesRequestFilters;
   requests?: readonly PlotSeriesRequest[];
 }

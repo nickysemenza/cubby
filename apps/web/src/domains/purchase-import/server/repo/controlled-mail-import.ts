@@ -83,7 +83,7 @@ export const controlledRunSelectsVendorSql = (vendorIds: readonly VendorId[]) =>
     ),
   );
 
-export type ControlledSeller = { id: VendorId; terms: string[] };
+type ControlledSeller = { id: VendorId; terms: string[] };
 
 export async function readControlledSellers(
   db: Database,

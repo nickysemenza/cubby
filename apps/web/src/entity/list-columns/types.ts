@@ -127,7 +127,7 @@ export interface EntityListOverrideResult<
   wrap?: (children: ReactNode, context: { data: TRow[] }) => ReactNode;
 }
 
-export interface EntityListOverride<
+interface EntityListOverride<
   TData extends BaseListRow,
   TFilters extends object,
   TRow extends BaseListRow = TData,

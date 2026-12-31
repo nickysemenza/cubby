@@ -337,7 +337,7 @@ type RelatedSenderRow = {
   ledgerPartyId: string;
 };
 
-export type GmailSyncTargetPreload = {
+type GmailSyncTargetPreload = {
   members?: readonly MemberMailboxRow[];
   vendors?: readonly SyncTargetVendorRow[];
   receiptSenders?: readonly RelatedSenderRow[];

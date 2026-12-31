@@ -16,7 +16,7 @@ import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/se
 
 type ExpenseEconomicRole = (typeof expenseEconomicRoleSchema.options)[number];
 
-export type PurchaseSpendingPurchaseInput = {
+type PurchaseSpendingPurchaseInput = {
   date: string | null;
   statedTotal: number | null;
   sourceCurrency?: string | null;

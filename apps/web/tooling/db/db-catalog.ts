@@ -12,7 +12,7 @@ import { Client } from "pg";
  * application schema and differ by host. The `drizzle` bookkeeping schema is
  * out of scope because only `public` is read.
  */
-export interface SchemaCatalog {
+interface SchemaCatalog {
   relations: Record<string, string>;
   columns: Record<string, string>;
   constraints: Record<string, string>;

@@ -257,7 +257,7 @@ interface ResolvedIngredientAtom {
 const isFullDatabase = (db: Database | DrizzleTransaction): db is Database =>
   "transaction" in db && !("rollback" in db);
 
-export type ResolvableItemLike = {
+type ResolvableItemLike = {
   readonly name: string;
   readonly canonical_name: string;
   readonly form?: string | null;

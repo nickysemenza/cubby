@@ -77,7 +77,7 @@ export function trendColor(
   return good ? tokens.positive : tokens.destructive;
 }
 
-export interface SparkLineOptionInput {
+interface SparkLineOptionInput {
   values: readonly (number | null)[];
   tokens: ChartTokens;
   /** CSS color for the line; defaults to `--chart-1`. */
@@ -229,7 +229,7 @@ export function sparkLineOption({
   };
 }
 
-export interface SparseSparkLineOptionInput {
+interface SparseSparkLineOptionInput {
   points: readonly { date: string; x: number; value: number }[];
   date: string;
   cursorX?: number;
@@ -286,7 +286,7 @@ export function sparseSparkLineOption({
   };
 }
 
-export interface SparkBarsOptionInput {
+interface SparkBarsOptionInput {
   values: readonly (number | null)[];
   tokens: ChartTokens;
   /** How a negative bucket reads; defaults to a spend series. */
@@ -377,7 +377,7 @@ export function sparkBarsOption({
   };
 }
 
-export interface BulletOptionInput {
+interface BulletOptionInput {
   /** Settled actual. */
   actual: number;
   /** Committed (projected) amount stacked after the actual, hatched. */
@@ -478,7 +478,7 @@ export function bulletBarOption(input: BulletOptionInput): EChartsCoreOption {
   };
 }
 
-export interface RangePillOptionInput {
+interface RangePillOptionInput {
   min: number;
   max: number;
   /** Normal band or IQR low edge. */

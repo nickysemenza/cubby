@@ -39,7 +39,7 @@ interface ConsensusMemberInput {
   comparisons: readonly RankingComparison[];
 }
 
-export interface ConsensusInput {
+interface ConsensusInput {
   members: readonly ConsensusMemberInput[];
   /** Per-member comparisons an item needs from every participant to count as sufficient. Defaults to 2. */
   minComparisonsPerMember?: number;

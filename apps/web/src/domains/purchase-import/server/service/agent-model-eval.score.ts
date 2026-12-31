@@ -5,9 +5,9 @@ export type ExpectedMatch =
   | { kind: "notExisting"; products: string[] };
 
 /** One proposed group, by fixture photo key; `product` is the fixture key of an existing match. */
-export type ScoredProposal = { photos: string[]; product: string | null };
+type ScoredProposal = { photos: string[]; product: string | null };
 
-export type ProposalScore = {
+type ProposalScore = {
   /** Same partition and every match acceptable. */
   exact: boolean;
   /** F1 over photo pairs placed in the same group. */

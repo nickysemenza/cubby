@@ -107,7 +107,7 @@ interface FlatPair {
  * otherwise the two dimension tokens sort lexicographically (volume before weight
  * ⇒ "1 cup ≈ 200 g"). `ratio` is always `unitB` per 1 `unitA`.
  */
-export type HarvestedCandidate = CandidateEquivalence & {
+type HarvestedCandidate = CandidateEquivalence & {
   ingredientEntityId: IngredientId;
 };
 

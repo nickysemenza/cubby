@@ -48,7 +48,7 @@ export interface ReportBudget {
   remaining: number | null;
 }
 
-export interface ProjectReportProps {
+interface ProjectReportProps {
   projectId: ProjectShortcode;
   name: string;
   /** Status, dates and progress, drawn on the cover. */

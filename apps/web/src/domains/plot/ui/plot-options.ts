@@ -1277,7 +1277,7 @@ function splitOverlayBands(
   };
 }
 
-export interface OverlayLegendState {
+interface OverlayLegendState {
   hasCompare: boolean;
   trendlines: readonly ("rolling" | "linear")[];
 }

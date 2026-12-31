@@ -32,7 +32,7 @@ const EMBEDDED_TABLE_STATE = {
   syncPaginationToUrl: false,
 } as const;
 
-export interface LinkedTransactionsOperations {
+interface LinkedTransactionsOperations {
   list: ListQueryOptionsFn<
     FinancialTransactionFilters,
     FinancialTransactionOut

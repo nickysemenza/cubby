@@ -65,7 +65,7 @@ export type DuplicateBudgetHitReport = {
   readonly suppressed: number;
 };
 
-export type SweepDuplicateTypePageOptions = {
+type SweepDuplicateTypePageOptions = {
   readonly afterId?: string | null;
   readonly limit?: number;
   /** True once a previous page of the same sweep already logged the cap warning. */
@@ -76,7 +76,7 @@ export type SweepDuplicateTypePageOptions = {
   readonly onBudgetHit?: (report: DuplicateBudgetHitReport) => void;
 };
 
-export type SweepDuplicateTypePageResult = {
+type SweepDuplicateTypePageResult = {
   readonly entity: ShortcodeEntity;
   readonly skippedInactive: boolean;
   readonly scannedCandidates: number;
@@ -91,24 +91,24 @@ export type SweepDuplicateTypePageResult = {
   readonly nextAfterId: string | null;
 };
 
-export type SweepRegisteredDuplicatesPageOptions = {
+type SweepRegisteredDuplicatesPageOptions = {
   readonly cursor?: DuplicateSweepCursorState | null;
   readonly limit?: number;
   readonly onBudgetHit?: (report: DuplicateBudgetHitReport) => void;
 };
 
-export type SweepRegisteredDuplicatesPageResult = {
+type SweepRegisteredDuplicatesPageResult = {
   readonly page: SweepDuplicateTypePageResult | null;
   readonly nextCursor: DuplicateSweepCursorState | null;
 };
 
-export type EvaluateDuplicateIdsOptions = {
+type EvaluateDuplicateIdsOptions = {
   /** Run even when `entry.active` is false (defaults to false so inactive types stay silent). */
   readonly allowInactive?: boolean;
   readonly onBudgetHit?: (report: DuplicateBudgetHitReport) => void;
 };
 
-export type EvaluateDuplicateIdsResult = {
+type EvaluateDuplicateIdsResult = {
   readonly entity: ShortcodeEntity;
   readonly skippedInactive: boolean;
   readonly scannedCandidates: number;

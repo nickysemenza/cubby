@@ -33,7 +33,7 @@ export const seriesDisplaySchema = z.record(
 
 export type SeriesDisplay = z.infer<typeof seriesDisplaySchema>;
 
-export interface PanelDisplayDefaults {
+interface PanelDisplayDefaults {
   trendline: PlotTrendlineMode;
   gapMode: PlotGapMode;
   scaleMode: PlotScaleMode;
@@ -148,7 +148,7 @@ export function seriesHasCompareBaseline(
   );
 }
 
-export interface SeriesDisplayNotes {
+interface SeriesDisplayNotes {
   scaleNote: string | null;
   compareNote: string | null;
   gapNote: string | null;

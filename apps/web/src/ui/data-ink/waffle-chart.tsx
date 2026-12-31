@@ -16,7 +16,7 @@ export interface WaffleSegment {
   color?: string;
 }
 
-export interface WaffleChartProps {
+interface WaffleChartProps {
   segments: readonly WaffleSegment[];
   /** Capacity represented by all 100 cells; defaults to the sum of segment values. */
   total?: number;

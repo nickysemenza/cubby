@@ -838,7 +838,7 @@ export async function listPhotoGroupProposals(
   return buildList(db, await loadRun(db, runShortcode, "proposals"), options);
 }
 
-export type PhotoRunContextImageRow = Pick<
+type PhotoRunContextImageRow = Pick<
   PhotoRunImage,
   | "id"
   | "position"

@@ -609,7 +609,7 @@ function buildConvergenceReasons(
   return reasons;
 }
 
-export type ProductConvergenceOptions = {
+type ProductConvergenceOptions = {
   /** A shared identifier token found by the caller: ranking signal, never proof. */
   exactIdentifierMatch?: boolean;
   exactNameMatch?: boolean;
@@ -842,7 +842,7 @@ type EvaluatedConvergenceCandidate<T extends ProductIdentityInput> = {
   evaluation: ProductConvergenceEvaluation;
 };
 
-export type ConvergenceCandidateDecision<T extends ProductIdentityInput> =
+type ConvergenceCandidateDecision<T extends ProductIdentityInput> =
   | {
       decision: "auto_bind";
       target: EvaluatedConvergenceCandidate<T>;
@@ -980,7 +980,7 @@ export type VisualDuplicateCursor = {
   purchaseProductId: ProductId;
 };
 
-export type FindPhotoPurchaseDuplicatePairsOptions = {
+type FindPhotoPurchaseDuplicatePairsOptions = {
   brandId?: string;
   categoryId?: string;
   /** Optional precomputed visual similarities keyed by sorted `${idA}:${idB}`. */

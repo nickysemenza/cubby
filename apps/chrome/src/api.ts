@@ -52,7 +52,7 @@ export type CaptureConfig = BrowserCompanionConfig;
 export type ClipDestination = BrowserClipDestination;
 export type ClipIntent = BrowserClipIntent;
 export type ClipTrigger = BrowserClipTrigger;
-export type EnrichmentOutcome = BrowserEnrichmentOutcome;
+type EnrichmentOutcome = BrowserEnrichmentOutcome;
 export type ClipPayload = WireInput<typeof browserClipInput>;
 export type ClipResponse = BrowserClipOut;
 export type ContextRequest = WireInput<typeof browserContextInput>;
@@ -197,7 +197,7 @@ export function bareUrl(value: string | null | undefined): string | null {
 const REQUEST_TIMEOUT = 25_000;
 const TERMINAL_REFUSALS = new Set(["grant_revoked", "binding_invalid"]);
 
-export type ApiResult<T> = {
+type ApiResult<T> = {
   ok: boolean;
   status: number;
   body: T & { error?: string; message?: string };

@@ -45,7 +45,7 @@ export type DirectAnswerProduceSpec<
   }>;
 };
 
-export type DirectAnswerEnvelope = {
+type DirectAnswerEnvelope = {
   feature: string;
   producer: string;
   tier: string | null;

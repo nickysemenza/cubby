@@ -27,7 +27,7 @@ import { z } from "zod";
 import { columnArrayParam } from "~/server/db/helpers/array-param";
 
 /** The row an effective value reads: a table alias in scope, or its id. */
-export type InheritedRow = string | { readonly id: SQL };
+type InheritedRow = string | { readonly id: SQL };
 
 type Source = GeneratedInherit["from"][number];
 type Hop = Extract<Source, { kind: "effective" }>["hops"][number];
@@ -383,9 +383,7 @@ export const inheritedFieldDecisionSchema = z.discriminatedUnion("kind", [
     source: inheritedDecisionSource.nullable(),
   }),
 ]);
-export type InheritedFieldDecision = z.output<
-  typeof inheritedFieldDecisionSchema
->;
+type InheritedFieldDecision = z.output<typeof inheritedFieldDecisionSchema>;
 
 /**
  * On-demand counterfactual after clearing only this field's local assignment.

@@ -127,7 +127,7 @@ interface EmbeddingFetchOptions {
   readonly priority?: GatewayPriority;
 }
 
-export interface EmbeddingPorts {
+interface EmbeddingPorts {
   /**
    * One fetch per call: the gateway's request metadata is fixed when the
    * transport is built, so it cannot be hoisted to a shared client.
@@ -157,7 +157,7 @@ const productionEmbeddingPorts: EmbeddingPorts = {
   config: getSemanticEmbeddingConfig,
 };
 
-export type QueryEmbeddingResult = {
+type QueryEmbeddingResult = {
   vector: number[];
   cacheStatus: "memory" | "edge" | "ask" | "provider";
 };

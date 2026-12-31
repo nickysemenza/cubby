@@ -37,7 +37,7 @@ import {
   mailJudgmentEvidence,
 } from "./mail-source-judgment";
 
-export type MailFinancialEventPorts = {
+type MailFinancialEventPorts = {
   decide?: DecisionPort;
   extract?: (
     request: AiChatRequest,

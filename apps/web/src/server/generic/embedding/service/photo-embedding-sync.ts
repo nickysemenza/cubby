@@ -52,7 +52,7 @@ const PHOTO_DELETE_BATCH = 100;
 const PHOTO_EMBED_MAX_EDGE = 512;
 const PHOTO_EMBED_MAX_BYTES = 1_500_000;
 
-export interface PhotoEmbeddingSyncPort {
+interface PhotoEmbeddingSyncPort {
   readonly configured: () => boolean;
   readonly config: typeof getSemanticEmbeddingConfig;
   readonly vectorStore: VectorStorePort;
@@ -187,13 +187,13 @@ export async function syncPhotoEmbeddings(
   };
 }
 
-export type VisualLookupPort = Pick<
+type VisualLookupPort = Pick<
   PhotoEmbeddingSyncPort,
   "configured" | "vectorStore" | "embedImages"
 >;
 
 /** Matches, or why the lookup could not run: a failure is not "no match". */
-export type VisualProductLookup = {
+type VisualProductLookup = {
   matches: VisualProductMatch[];
   unavailable: OptionalAiUnavailable | null;
 };

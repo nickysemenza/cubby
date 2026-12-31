@@ -79,12 +79,12 @@ type PurchaseSpendingLine = PurchaseSpendingLineInput & {
  * `purchase.id`, `occurrence` and `date`; settlement `id`s are
  * FinancialTransaction shortcodes.
  */
-export type PurchaseSpendingCalendarEvent = PurchaseSpendingEvent<
+type PurchaseSpendingCalendarEvent = PurchaseSpendingEvent<
   PurchaseSpendingPurchase,
   PurchaseSpendingLine
 >;
 
-export type LoadPurchaseSpendingInput = {
+type LoadPurchaseSpendingInput = {
   startDate: string;
   endDateExclusive: string;
   /**

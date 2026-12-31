@@ -302,7 +302,7 @@ const drawnFieldsOf = (
 };
 
 /** A record a composite value names: its first filled reference, for a resolved row title. */
-export type RowReference = { entity: string; id: string };
+type RowReference = { entity: string; id: string };
 
 /** The first filled reference among a composite value's drawn fields, or null. */
 export function rowReference(

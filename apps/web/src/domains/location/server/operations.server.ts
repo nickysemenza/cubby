@@ -25,7 +25,7 @@ import {
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
-export type LocationWorkflowContext = {
+type LocationWorkflowContext = {
   db: Database;
   actorContext: ActorContext;
 };

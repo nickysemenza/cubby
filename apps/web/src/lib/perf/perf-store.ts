@@ -31,7 +31,7 @@ interface RenderStat {
 }
 export type OperationTransport = "start" | "auth" | "client";
 export type OperationOutcome = "success" | "error" | "cancelled";
-export type QueryOperationKind = "fetch" | "reuse" | "hydrated";
+type QueryOperationKind = "fetch" | "reuse" | "hydrated";
 
 interface QueryStat {
   lastOperationId?: string;
@@ -46,7 +46,7 @@ interface QueryStat {
   maxMs: number;
   fanout: boolean;
 }
-export interface MutationRecord {
+interface MutationRecord {
   id: string;
   operation: string;
   transport: OperationTransport;
@@ -55,7 +55,7 @@ export interface MutationRecord {
   durationMs: number;
   at: number;
 }
-export interface PerfSnapshot {
+interface PerfSnapshot {
   wasm: Record<string, WasmStat>;
   cacheSize: number;
   renders: Record<string, RenderStat>;
@@ -83,7 +83,7 @@ interface NavigationRecord {
   at: number;
 }
 
-export interface CommandSearchRecord {
+interface CommandSearchRecord {
   phase:
     | "lexical"
     | "semantic"

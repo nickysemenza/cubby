@@ -202,11 +202,7 @@ export function buildUncertaintyBandSeries(
   return { base, span };
 }
 
-export type MeasurementDotKind =
-  | "fasting"
-  | "partial"
-  | "estimated"
-  | "measured";
+type MeasurementDotKind = "fasting" | "partial" | "estimated" | "measured";
 
 export function classifyMeasurementDot(
   date: string,

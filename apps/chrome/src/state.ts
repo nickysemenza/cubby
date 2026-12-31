@@ -636,7 +636,7 @@ function extractTrackingChoices(
   return choices;
 }
 
-export type TrackingOriginsSnapshot = {
+type TrackingOriginsSnapshot = {
   enabled: string[];
   paused: boolean;
   choices: Record<string, "on" | "off">;

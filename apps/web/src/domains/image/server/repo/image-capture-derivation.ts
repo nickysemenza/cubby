@@ -73,13 +73,13 @@ export interface DeriveImageCaptureCurrent {
   provenanceEvidence: ImageProvenanceEvidence | null;
 }
 
-export interface DeriveImageCaptureInput {
+interface DeriveImageCaptureInput {
   image: DeriveImageCaptureCurrent;
   sightings: readonly DeriveImageCaptureSighting[];
   exif: DeriveImageCaptureExif | null;
 }
 
-export interface DeriveImageCaptureResult {
+interface DeriveImageCaptureResult {
   source: DerivedImageSource;
   captureAttribution: ImageCaptureAttribution;
   capturedAt: Date | null;

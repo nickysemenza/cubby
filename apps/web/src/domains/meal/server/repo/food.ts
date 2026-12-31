@@ -671,7 +671,7 @@ export const setMealFoodIntakeIntent = (
     });
   });
 
-export type MealNutritionRowsQuery =
+type MealNutritionRowsQuery =
   | MealNutritionInput
   | { dates: readonly string[]; memberId?: LedgerPartyId }
   | { from: string; to: string; memberId?: LedgerPartyId };
@@ -813,7 +813,7 @@ export async function getMealNutritionRows(
   return { meals, portions, foods };
 }
 
-export interface LoadedMealFoodEntryRow {
+interface LoadedMealFoodEntryRow {
   entry: typeof mealFoodEntry.$inferSelect;
   eaterId: string;
   eaterName: string;

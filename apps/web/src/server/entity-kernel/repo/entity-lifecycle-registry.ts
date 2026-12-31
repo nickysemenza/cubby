@@ -9,7 +9,7 @@ import {
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import { generatedEntityKernelEntities } from "~/server/generated/entity-kernel-entities.gen";
 
-export interface EntityLifecycleRegistryEntry {
+interface EntityLifecycleRegistryEntry {
   entity: Entity;
   operation: "delete" | "merge";
   policy: Record<string, OperationDisposition>;

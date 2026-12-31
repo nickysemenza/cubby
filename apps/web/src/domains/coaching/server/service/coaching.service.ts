@@ -106,7 +106,7 @@ import { isDirectMember } from "~/server/lib/member-actor";
 
 export type MealNutritionRangeOut = z.output<typeof mealNutritionOut>;
 
-export interface CoachingServiceDeps {
+interface CoachingServiceDeps {
   repo: CoachingRepository;
   getHealthWeights: (
     memberId: LedgerPartyId,

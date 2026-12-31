@@ -309,7 +309,7 @@ export function compatibleCompareModes(
   return { disabledReasons: {} };
 }
 
-export interface MeasureAdditionCheck {
+interface MeasureAdditionCheck {
   ok: boolean;
   alreadySelected?: boolean;
   reason?: string;
@@ -376,7 +376,7 @@ interface PanelSeriesFilterStatus {
   conflictingFilterIds: string[];
 }
 
-export interface PanelFilterResolution {
+interface PanelFilterResolution {
   appliedFilters: ExploreReportFilter[];
   /** Filters that applied to at least one series in a multi-series panel, but not every series. */
   partiallyAppliedFilters: ExploreReportFilter[];
@@ -610,7 +610,7 @@ interface HighlightFilterReportPreview {
   reasons: string[];
 }
 
-export interface HighlightFilterPreviewContext {
+interface HighlightFilterPreviewContext {
   filters?: readonly ExploreReportFilter[];
   dateFrom?: string;
   dateTo?: string;

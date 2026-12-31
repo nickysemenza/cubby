@@ -271,7 +271,7 @@ type OwnCheckId<D> = D extends {
           ? `${Lowercase<K>}_display_image`
           : never)
   : never;
-export type ReadSchemaFacts<D> = Readonly<{
+type ReadSchemaFacts<D> = Readonly<{
   ownDataCheck: z.ZodEnum<{ [Id in OwnCheckId<D>]: Id }>;
 }>;
 type BaseReadFields<D> = {
@@ -283,7 +283,7 @@ type BaseReadFields<D> = {
   (D extends { capabilities: { dataQuality: object } }
     ? { dataQuality: typeof dataQuality }
     : Record<never, never>);
-export type BaseReadSchema<D> = z.ZodObject<BaseReadFields<D>>;
+type BaseReadSchema<D> = z.ZodObject<BaseReadFields<D>>;
 type DefaultReadSchemas<D> = Readonly<{
   output: BaseReadSchema<D>;
   list: BaseReadSchema<D>;

@@ -20,7 +20,7 @@ const OPFS_OPEN_TIMEOUT_MS = 10_000;
 const LAST_SCOPE_STORAGE_KEY = "cubby:catalog-sync:last-db";
 const OPFS_DATABASE_FILE_SUFFIXES = ["", "-journal", "-wal", "-shm"] as const;
 
-export interface CatalogStorageCleanupEnv {
+interface CatalogStorageCleanupEnv {
   readonly storage?: Pick<StorageManager, "getDirectory"> | undefined;
   readonly indexedDB?: IDBFactory | undefined;
 }

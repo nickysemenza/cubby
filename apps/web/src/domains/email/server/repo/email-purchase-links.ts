@@ -264,7 +264,7 @@ const exactOrderLinkCandidate = z.object({
   checksum: z.string(),
   ownerUserId: z.string(),
 });
-export type ExactOrderLinkCandidate = z.infer<typeof exactOrderLinkCandidate>;
+type ExactOrderLinkCandidate = z.infer<typeof exactOrderLinkCandidate>;
 
 /**
  * Current, undecided order events whose order id names exactly one Purchase,

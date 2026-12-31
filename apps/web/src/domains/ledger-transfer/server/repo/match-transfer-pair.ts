@@ -182,7 +182,7 @@ async function linkTransferLegs(
   );
 }
 
-export type MatchTransferPairResult =
+type MatchTransferPairResult =
   | { kind: "noop"; reason: string }
   | {
       kind: "matched";

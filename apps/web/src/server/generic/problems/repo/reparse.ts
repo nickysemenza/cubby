@@ -51,7 +51,7 @@ const DEFAULT_REPARSE_SWEEP_LIMIT = 500;
  * Optional batch parser (e.g. `parseIngredientLinesHybrid`) injected by the
  * workflow layer while keeping this generic repo free of domain service imports.
  */
-export type ReparseLinesFn = (
+type ReparseLinesFn = (
   rawLines: readonly string[],
 ) =>
   | Promise<readonly ReadonlyDeep<WIngredient>[]>

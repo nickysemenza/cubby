@@ -131,7 +131,7 @@ import {
 } from "./uncertain-mail";
 import { isIsolatedClassificationException } from "./uncertain-mail-decision";
 
-export type GmailIngestOutcome = {
+type GmailIngestOutcome = {
   saved: string[];
   orderMailIds: string[];
   deleted: string[];

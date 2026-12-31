@@ -1346,7 +1346,7 @@ async function resolveOrderOwner(
  * Commit supplies the stored target and verifies the same basis under the money gate.
  */
 /** Promote one historical accepted source to its observation; null when it has none. */
-export type PromoteAcceptedObservation = (
+type PromoteAcceptedObservation = (
   tx: DrizzleTransaction,
   sourceOrderId: string,
 ) => Promise<string | null | undefined>;

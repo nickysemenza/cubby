@@ -68,7 +68,7 @@ export type ExistingExpenseSnapshot = {
   productQuantity?: number | null;
 };
 
-export type LineWriteDecision =
+type LineWriteDecision =
   | { kind: "insert"; lines: ExtractedPurchaseLine[] }
   | {
       kind: "review_aggregate";
@@ -214,7 +214,7 @@ export type SettlementCandidate = {
   storedValue: boolean;
 };
 
-export type PaymentAllocation = {
+type PaymentAllocation = {
   transactionId: string;
   paymentIndex: number;
   amount: number;

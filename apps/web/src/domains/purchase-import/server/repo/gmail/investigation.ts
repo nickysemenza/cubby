@@ -92,7 +92,7 @@ type GmailPreview = {
 };
 
 /** Keep server-side within the initiating investigation. Expose only a run-local reference and preview. */
-export type InvestigationGmailCandidate = InvestigationGmailOriginal &
+type InvestigationGmailCandidate = InvestigationGmailOriginal &
   GmailPreview & {
     reversal: boolean;
     senderDomain: string | null;

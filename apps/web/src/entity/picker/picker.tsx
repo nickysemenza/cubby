@@ -17,7 +17,7 @@ type WithEntity<P> = P extends unknown
   ? Omit<P, "records"> & { entity?: PickerEntity }
   : never;
 
-export type PickerProps<TId extends string = string> = WithEntity<
+type PickerProps<TId extends string = string> = WithEntity<
   ValuePickerProps<TId>
 >;
 

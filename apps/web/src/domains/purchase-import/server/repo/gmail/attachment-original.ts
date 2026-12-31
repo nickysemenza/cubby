@@ -14,7 +14,7 @@ import { image, orderMailAttachment } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { readResponseWithLimit } from "~/server/external-fetch";
 
-export type MailAttachmentReader = (
+type MailAttachmentReader = (
   key: string,
   maxBytes: number,
 ) => Promise<Uint8Array>;

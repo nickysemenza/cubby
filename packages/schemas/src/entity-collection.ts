@@ -15,7 +15,7 @@ import { z } from "zod";
  * patch changes nothing.
  */
 const COLLECTION_PATCH_OPS = ["add", "replace", "remove"] as const;
-export type CollectionPatchOp = (typeof COLLECTION_PATCH_OPS)[number];
+type CollectionPatchOp = (typeof COLLECTION_PATCH_OPS)[number];
 
 /** A collection keyed by its own value (`aliases`, `tags`). One instance, so every field shares generated models. */
 export const valueCollectionPatch = z
@@ -120,7 +120,7 @@ function bulkCollectionPatchSchema(
 }
 
 /** Preserve ordinary object refinements immediately for scalar edits; patched collections are validated after per-record resolution. */
-export const bulkUpdateInputSchema = <const Fields extends z.ZodRawShape>(
+const bulkUpdateInputSchema = <const Fields extends z.ZodRawShape>(
   normalUpdate: z.ZodType,
   fieldRules: Fields,
   collectionFields: readonly string[],

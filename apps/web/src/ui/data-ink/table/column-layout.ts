@@ -1105,7 +1105,7 @@ function computeDefaultLayout(
   };
 }
 
-export interface UseTableColumnLayoutResult<TData extends RowData> {
+interface UseTableColumnLayoutResult<TData extends RowData> {
   /** Definitions normalized to v9 numeric sizing at the platform boundary. */
   columns: MaterializedColumnDef<TData>[];
   /** Seeds `initialState` and answers "is this table customized right now?". */

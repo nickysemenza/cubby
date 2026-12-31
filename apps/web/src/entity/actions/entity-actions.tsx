@@ -157,7 +157,7 @@ const allLoadedEntityActions = (): readonly EntityActionDefinition[] => [
   ...trailingGenericEntityActions,
 ];
 
-export interface EntityActionCatalogDescriptor extends Omit<
+interface EntityActionCatalogDescriptor extends Omit<
   EntityActionDefinition,
   "use" | "preload" | "surfaces"
 > {

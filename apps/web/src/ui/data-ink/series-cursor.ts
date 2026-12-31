@@ -18,7 +18,7 @@ import {
 /** The active bucket: a period key, whether a click or Enter locked it, and
  * which surface last moved it (so another surface's pointer leave does not
  * clear it). */
-export type SeriesCursorState = {
+type SeriesCursorState = {
   period: string;
   locked: boolean;
   sourceId: string;

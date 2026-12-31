@@ -19,7 +19,7 @@ import {
 } from "~/server/db/schema";
 import { formatAmount } from "~/server/generic/entity-report/repo/records";
 
-export type NutritionImpact = {
+type NutritionImpact = {
   recipes: Array<{ id: string; name: string; amount: string }>;
   portions: Array<{ id: string; date: string; mealId: string; name: string }>;
 };

@@ -21,7 +21,7 @@ export type QuickAddDraft =
   /** `/receipt`: open the photo inbox to drop a receipt. */
   | { verb: "receipt" };
 
-export type QuickAddVerb = QuickAddDraft["verb"];
+type QuickAddVerb = QuickAddDraft["verb"];
 
 const MEAL_TYPES = [
   "breakfast",

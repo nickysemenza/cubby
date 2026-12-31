@@ -82,7 +82,7 @@ type MatchedRecipe = {
   hasCover: boolean;
 };
 
-export type RecipeUrlMatchResult =
+type RecipeUrlMatchResult =
   | { kind: "none" }
   | { kind: "matched"; recipe: MatchedRecipe }
   | { kind: "ambiguous"; count: number };

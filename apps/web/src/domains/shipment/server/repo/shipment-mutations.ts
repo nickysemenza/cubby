@@ -54,7 +54,7 @@ type ShipmentRow = typeof shipment.$inferSelect;
 type ShipmentPatch = Partial<typeof shipment.$inferInsert>;
 
 /** What members ruled on some Shipments, by Shipment id. */
-export type ShipmentRulings = {
+type ShipmentRulings = {
   rejected: ReadonlySet<string>;
   /** Fields a member set or cleared; releasing one returns it to evidence. */
   decided: ReadonlyMap<string, ReadonlySet<string>>;

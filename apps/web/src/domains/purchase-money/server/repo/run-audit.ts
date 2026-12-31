@@ -5,7 +5,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
 /** A row a Run wrote directly, without a kernel write that audits itself. */
-export type RunWrite = {
+type RunWrite = {
   entityKind: AuditEntityKind;
   entityId: string;
   action: "create" | "update";

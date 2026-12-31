@@ -80,7 +80,7 @@ function readProgressAttempt(progress: Record<string, unknown> | null): number {
   return 1;
 }
 
-export type EnsureRunInput = {
+type EnsureRunInput = {
   purpose: RunPurpose;
   /** A roster builder admits execution only after its final page; evaluation Jobs already own its work. */
   execution?: boolean;
@@ -383,7 +383,7 @@ export async function resolveCookbookExtractionRunId(
   return row.id;
 }
 
-export type FileImportWorkProgressUpdate = RunWorkItems & {
+type FileImportWorkProgressUpdate = RunWorkItems & {
   detail?: string;
   finished?: boolean;
 };

@@ -69,7 +69,7 @@ export interface PlotFormulaSeriesDescriptor {
   readonly authorized?: boolean;
 }
 
-export interface PlotFormulaEvaluationContext {
+interface PlotFormulaEvaluationContext {
   /** Number of aligned time buckets in the query response. */
   readonly bucketCount: number;
   readonly granularity: PlotGranularity;
@@ -84,7 +84,7 @@ export interface PlotFormulaEvaluationContext {
   readonly baseRank?: number;
 }
 
-export interface PlotFormulaValidationResult {
+interface PlotFormulaValidationResult {
   readonly valid: boolean;
   readonly inferredUnit: PlotUnit | null;
   readonly reasonCode: PlotFormulaReasonCode | null;

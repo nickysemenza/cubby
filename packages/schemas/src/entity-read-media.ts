@@ -87,7 +87,7 @@ interface RecursiveFieldEnvelopeEdge {
   readonly optional: boolean;
 }
 
-export interface EntityFieldEnvelopeSpec {
+interface EntityFieldEnvelopeSpec {
   readonly name?: string;
   readonly output: z.ZodObject;
   readonly list: z.ZodObject;
@@ -112,7 +112,7 @@ export interface EntityFieldEnvelopeSpec {
   >;
 }
 
-export interface CompiledFieldEnvelopeSchemas {
+interface CompiledFieldEnvelopeSchemas {
   readonly output: z.ZodObject;
   readonly list: z.ZodObject;
   readonly detail: z.ZodObject;

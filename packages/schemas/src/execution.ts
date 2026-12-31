@@ -189,7 +189,7 @@ const workQueueWaitReason = z.enum([
   "sweep_turn",
 ]);
 export { runWaitingOn, type RunWaitingOn } from "./run-waiting-on";
-export type RunWaitGroup = {
+type RunWaitGroup = {
   kind: string;
   reason: z.infer<typeof workQueueWaitReason>;
   /** This Run's claims in the group. */

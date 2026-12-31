@@ -233,7 +233,7 @@ async function pruneMachineCache(
   }
 }
 
-export interface WasmMachineCacheOptions {
+interface WasmMachineCacheOptions {
   root?: string;
   cacheRoot?: string;
   env?: NodeJS.ProcessEnv;

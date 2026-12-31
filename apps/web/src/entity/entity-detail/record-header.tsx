@@ -152,7 +152,7 @@ const kindOptionExplanationSchema = z.object({
 });
 
 /** The record's kind from `presentation.kind`: its option. */
-export interface RecordKind {
+interface RecordKind {
   label: string;
   description?: string;
   glyph?: CrossPlatformIconName;

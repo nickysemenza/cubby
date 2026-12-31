@@ -1,4 +1,4 @@
-export type BackfillStop = "complete" | "limit" | "no_progress";
+type BackfillStop = "complete" | "limit" | "no_progress";
 
 /**
  * The bounded repair loop shared by the image backfills: select a page of

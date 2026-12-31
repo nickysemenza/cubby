@@ -270,7 +270,7 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
  * to batch-resolve something per rung — `resolveEntityDisplayImages` keys on
  * uuid — needs the id the CTE already has in hand.
  */
-export type LocationAncestorRung = LocationAncestorOut & {
+type LocationAncestorRung = LocationAncestorOut & {
   locationId: LocationId;
 };
 

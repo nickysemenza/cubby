@@ -508,7 +508,7 @@ export type ExpenseDerivedReadContext = {
   expenseIds: readonly ExpenseId[] | ExpenseIdRelation;
 };
 
-export type ExpenseDerivedBatchOptions = {
+type ExpenseDerivedBatchOptions = {
   /**
    * When supplied, apportions each expense's shares across raw beneficiary
    * weights via Proportional Floor + Residual Interval Overlap, drops

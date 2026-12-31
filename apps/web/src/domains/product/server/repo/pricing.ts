@@ -76,13 +76,13 @@ import { wasm } from "~/server/wasm";
 
 export type ProductPricing = RawProductOutput["pricing"];
 
-export type PricingAggregate = Omit<
+type PricingAggregate = Omit<
   z.infer<typeof pricingAggregateRowSchema>,
   "productId"
 >;
 
-export type RecordedPrice = z.infer<typeof productRecordedPrice>;
-export type SavedPrice = RecordedPrice & {
+type RecordedPrice = z.infer<typeof productRecordedPrice>;
+type SavedPrice = RecordedPrice & {
   seenOn: string;
   /** Before rounding to cents, for multiplying by a quantity. */
   exactPrice: number;

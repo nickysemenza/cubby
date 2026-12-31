@@ -4,7 +4,7 @@ import type { FieldError as RHFFieldError } from "react-hook-form";
 import { Field, FieldError, FieldLabel } from "~/ui/primitives/field";
 
 /** The ids `FormFieldGroup` wires between its label, control, and messages. */
-export type FormFieldIds = {
+type FormFieldIds = {
   /** Put on the control so the label's `htmlFor` names it. */
   controlId: string;
   descriptionId: string;

@@ -86,7 +86,7 @@ export const entityKernelContextSchema = z.custom<EntityKernelContext>(
   "expected an entity-kernel request context",
 );
 
-export interface EntityMutationReference<
+interface EntityMutationReference<
   E extends EntitySchemaBindingEntity = EntitySchemaBindingEntity,
 > {
   entity: E;

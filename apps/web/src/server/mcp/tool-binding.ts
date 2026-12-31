@@ -39,7 +39,7 @@ export type McpContract = {
 };
 
 /** What binding a tool reads: its contracts, the kernel specs and verbs, the overrides. */
-export interface McpBindingSources {
+interface McpBindingSources {
   readonly contract: (exportName: string) => McpContract;
   readonly kernelTools: Readonly<Record<string, McpToolDeclaration>>;
   readonly kernelActions: Readonly<Record<string, KernelMcpAction>>;

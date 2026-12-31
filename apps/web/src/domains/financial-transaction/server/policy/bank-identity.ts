@@ -679,7 +679,7 @@ export function evaluateBankDedup(
   return { kind: "ambiguous", candidates: open };
 }
 
-export type TwinMergeValidationInput = {
+type TwinMergeValidationInput = {
   keeper: {
     id: string;
     accountId: string;

@@ -35,7 +35,7 @@ import { declaredRunSteps } from "~/lib/run-plan";
  * and the step's manifest declaration.
  */
 
-export type StepInputMode = RunStepInputMode;
+type StepInputMode = RunStepInputMode;
 
 const readMeta = (meta: RunDetailStep["meta"]): Partial<RunStepMeta> =>
   runStepMeta.partial().safeParse(meta ?? {}).data ?? {};

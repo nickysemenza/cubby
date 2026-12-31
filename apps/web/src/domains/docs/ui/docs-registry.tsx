@@ -18,7 +18,7 @@ const FeaturesSection = lazy(() =>
   })),
 );
 
-export interface DocSection extends DocSectionMeta {
+interface DocSection extends DocSectionMeta {
   render: () => ReactNode;
 }
 

@@ -72,7 +72,7 @@ export function recipePageGatePrompt(
 // 2. Sub-recipe disambiguation (DECISION_MODEL) — exported for P2-C's 4-stage resolver
 // ---------------------------------------------------------------------------
 
-export interface SubRecipeMatchCandidate {
+interface SubRecipeMatchCandidate {
   id: string;
   name: string;
   source?: string | null;

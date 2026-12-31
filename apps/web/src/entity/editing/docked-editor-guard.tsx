@@ -15,7 +15,7 @@ import {
  */
 type DockedEditorDiscardGuard = (onDiscard: () => void) => boolean;
 
-export interface DockedEditorHost {
+interface DockedEditorHost {
   /** `<entity>:<id>` currently in docked edit mode, or null when reading. */
   readonly editingRecordKey: string | null;
   setEditingRecord: (recordKey: string | null) => void;

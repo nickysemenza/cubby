@@ -5,7 +5,7 @@ import { z } from "zod";
  * Stored in a dedicated Zod registry (never `z.globalRegistry`) so MCP and AI
  * `z.toJSONSchema` outputs remain completely unaffected.
  */
-export interface NativeSchemaMeta {
+interface NativeSchemaMeta {
   /** Override the emitted Swift type for this schema (e.g. `"CubbyAPISupport.PlainDate"`). */
   readonly swiftType?: string;
   /** Emit this schema as a standalone root in the native contract even when no typed operation reaches it. */

@@ -14,7 +14,7 @@ import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.bou
 import { entityAttachment, image } from "~/server/db/schema";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-export interface ResolvedDocumentRecord {
+interface ResolvedDocumentRecord {
   key: string;
   id: DocumentSearchHit["id"];
   filename: string;

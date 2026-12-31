@@ -7,7 +7,7 @@ import { entityIdentity } from "~/entity/entity-identity";
 import { hubTabForPath } from "./hubs";
 import { navLeafForPath, navRootForPath, navRoots } from "./nav-items";
 
-export interface MobileRouteDescriptor {
+interface MobileRouteDescriptor {
   label: string;
   /** Null on a root, which the tab bar already reaches. */
   parentTo: LinkProps["to"] | null;

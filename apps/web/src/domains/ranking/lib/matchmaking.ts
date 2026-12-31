@@ -10,7 +10,7 @@ export interface RankableItem {
   comparisons: number;
 }
 
-export interface MatchOptions {
+interface MatchOptions {
   /** Pairs already judged or skipped, as `pairKey` values. Never offered again. */
   excludedPairs?: ReadonlySet<string>;
   /** When present, one side of the match is drawn from these ids. */

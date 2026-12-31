@@ -39,7 +39,7 @@ export interface EventBandCluster {
   isMultiDay: boolean;
 }
 
-export interface EventBandsLayout {
+interface EventBandsLayout {
   clusters: EventBandCluster[];
   visibleEvents: PositionedEventBand[];
 }

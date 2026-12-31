@@ -23,7 +23,7 @@ export type EntityDetailInputByEntity = {
     "entity"
   > & { entity: E };
 };
-export type ParsedEntityDetailInputByEntity = {
+type ParsedEntityDetailInputByEntity = {
   [E in DetailEntity]: Omit<
     z.output<typeof rawEntityDetailInputSchema>,
     "entity"

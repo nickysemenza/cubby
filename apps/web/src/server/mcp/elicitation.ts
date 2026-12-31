@@ -115,7 +115,7 @@ const destructiveConfirmationSchema = z.object({
     .describe("Set to true to confirm this destructive action."),
 });
 
-export type DestructiveConfirmationOutcome =
+type DestructiveConfirmationOutcome =
   | { readonly status: "unsupported" }
   | { readonly status: "confirmed" }
   | { readonly status: "cancelled" }

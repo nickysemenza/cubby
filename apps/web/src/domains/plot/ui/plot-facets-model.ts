@@ -53,7 +53,7 @@ export const FACET_DISPLAY_LABELS: Record<PlotFacetDisplayMode, string> = {
 
 type FacetCategoryKind = "named" | "other" | "missing";
 
-export interface FacetRoles {
+interface FacetRoles {
   color: PlotGroupBy;
   panel: PlotGroupBy;
   choice: PlotGroupBy | null;
@@ -144,7 +144,7 @@ interface FacetIneligiblePlan {
   reason: string;
 }
 
-export type ResolvedFacetPlan = FacetPlan | FacetIneligiblePlan;
+type ResolvedFacetPlan = FacetPlan | FacetIneligiblePlan;
 
 type PathSegment = NonNullable<PlotSeriesOut["path"]>[number];
 
@@ -842,7 +842,7 @@ function resolveFacetSharedYScale(
   };
 }
 
-export interface ResolveFacetPlanOptions {
+interface ResolveFacetPlanOptions {
   maxPanes?: number;
   maxColors?: number;
   negativeKeys?: readonly string[];

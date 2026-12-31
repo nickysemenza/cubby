@@ -208,7 +208,7 @@ export async function observedOrders(
   return new Map(Object.entries(byKey));
 }
 
-export type OrderLocatorRow = typeof browserOrderLocator.$inferSelect;
+type OrderLocatorRow = typeof browserOrderLocator.$inferSelect;
 
 /** The member's verified locators at these Vendors for a detail URL. */
 export async function locatorsByUrl(
@@ -394,7 +394,7 @@ export async function automaticOrderSource(
   return { source: isOther ? null : source, row };
 }
 
-export type OrderLocatorUpsertResult =
+type OrderLocatorUpsertResult =
   | { written: false }
   | {
       written: true;

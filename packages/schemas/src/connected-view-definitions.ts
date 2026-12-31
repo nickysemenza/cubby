@@ -685,8 +685,8 @@ export const curatedConnectionViews = {
   ],
 } as const satisfies Partial<Record<Entity, readonly ConnectedView[]>>;
 
-export type ConnectionScope = "connections" | "context";
-export type ResolvedConnectionView =
+type ConnectionScope = "connections" | "context";
+type ResolvedConnectionView =
   | (ConnectedView & { kind: "paths" })
   | {
       kind: "derived";

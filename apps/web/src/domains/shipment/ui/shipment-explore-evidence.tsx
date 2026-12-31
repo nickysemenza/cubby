@@ -32,7 +32,7 @@ import { buildShipmentsInsightsUrl } from "./shipments-insights-search";
 
 const SHIPMENTS_INSIGHTS_PATH = "/shipments/insights";
 
-export interface ShipmentExploreEvidenceProps {
+interface ShipmentExploreEvidenceProps {
   encoded: string;
   onChange: (encoded: string | undefined) => void;
 }

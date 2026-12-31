@@ -80,7 +80,7 @@ const recordParties = {
   )`,
 } satisfies Partial<Record<Entity, (id: SQL) => PartySql>>;
 
-export type PartyEntity = keyof typeof recordParties;
+type PartyEntity = keyof typeof recordParties;
 
 export const partyEntities = Object.keys(recordParties) as PartyEntity[];
 

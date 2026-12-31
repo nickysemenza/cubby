@@ -117,7 +117,7 @@ export type FormattedEquivalent = {
   label: string;
 };
 
-export type EquivalentFamilyGroup = {
+type EquivalentFamilyGroup = {
   family: DisplayUnit["family"];
   label: string;
   items: FormattedEquivalent[];
@@ -172,7 +172,7 @@ export function groupEquivalentsByFamily(
   return groups;
 }
 
-export type ResolvedQuantityDisplay = {
+type ResolvedQuantityDisplay = {
   primary: string;
   primaryUnit: string;
   secondary: string | null;
@@ -349,7 +349,7 @@ export function buildWeightPresentation(grams: number): QuantityPresentation {
   };
 }
 
-export type ResolvedPackageBuy = {
+type ResolvedPackageBuy = {
   hasPackage: boolean;
   /** Primary shoppable count/amount, e.g. `"5 cans"`, `"2 × 16 fl oz"`, or `"7.2 lb"`. */
   primary: string;

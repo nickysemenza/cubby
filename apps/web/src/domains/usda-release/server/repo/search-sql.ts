@@ -110,7 +110,7 @@ const FOOD_DATA_TYPES = [
   "survey_fndds_food",
 ] as const;
 
-export interface DataTypePredicate {
+interface DataTypePredicate {
   sql: string;
   values: string[];
 }

@@ -18,7 +18,7 @@ import {
 import { paperworkMoney } from "~/server/generic/list/repo/list-display-labels";
 
 /** The purchase's fields this comparison reads, and the comparison behind its verdict. */
-export type ReconciliationPurchase = Pick<
+type ReconciliationPurchase = Pick<
   RawPurchaseOut,
   | "expenseTotal"
   | "reconciliation"

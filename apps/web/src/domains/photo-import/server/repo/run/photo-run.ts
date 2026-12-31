@@ -97,7 +97,7 @@ export {
   startPhotoInventoryCoordinator,
 } from "./photo-run-coordinator";
 
-export type StartPhotoInventoryRunInput = {
+type StartPhotoInventoryRunInput = {
   /** The household member the photos belong to; defaults to the creator's own party. */
   ledgerPartyId?: LedgerPartyId;
   actorUserId: UserId;

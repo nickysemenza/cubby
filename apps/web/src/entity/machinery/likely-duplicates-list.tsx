@@ -514,7 +514,7 @@ function DuplicateSectionTable({
   );
 }
 
-export interface LikelyDuplicatesListViewProps {
+interface LikelyDuplicatesListViewProps {
   readonly data?: DuplicatesListOutput;
   readonly isPending?: boolean;
   readonly error?: unknown;

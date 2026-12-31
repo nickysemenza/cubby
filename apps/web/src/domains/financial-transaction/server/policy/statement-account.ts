@@ -114,7 +114,7 @@ const cardInForce = (card: FinancialAccountCardNumber, date: string | null) =>
   (card.validFrom === null || card.validFrom <= date) &&
   (card.validTo === null || date <= card.validTo);
 
-export type StatementAccountMatch<A> =
+type StatementAccountMatch<A> =
   | {
       kind: "matched";
       account: A;

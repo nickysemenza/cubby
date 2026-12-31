@@ -26,7 +26,7 @@ type PanelHeading =
     }
   | { title?: undefined; headingAs?: undefined };
 
-export type PanelProps = Omit<useRender.ComponentProps<"div">, "title"> &
+type PanelProps = Omit<useRender.ComponentProps<"div">, "title"> &
   PanelHeading & {
     tone: PanelTone;
     /** One quiet line under the title. */

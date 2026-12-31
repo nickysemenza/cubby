@@ -956,7 +956,7 @@ type RowsField = Extract<DerivedField, { shape: "rows" }>;
  * also admits an empty set. `column` is the SQL of a terminal on that row (a
  * column, a JSON item key, or the id of a referenced record).
  */
-export interface RowSetSql {
+interface RowSetSql {
   readonly matches: (condition: SQL | undefined) => SQL;
   /** A row matches `condition`, or the record has no row at all. */
   readonly matchesOrEmpty: (condition: SQL | undefined) => SQL;

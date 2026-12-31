@@ -5,7 +5,7 @@ interface ClipboardNotifications {
   readonly error: (message: string) => void;
 }
 
-export interface ClipboardPort {
+interface ClipboardPort {
   readonly writeText: (text: string) => Promise<void>;
   readonly fallbackCopy: (text: string) => boolean;
   readonly notifications: ClipboardNotifications;

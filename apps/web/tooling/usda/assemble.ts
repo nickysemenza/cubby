@@ -61,7 +61,7 @@ export const stagedFood = z.object({
   household_serving_fulltext: z.string().nullable(),
   ndb_number: z.number().int().nullable(),
 });
-export type StagedFood = z.infer<typeof stagedFood>;
+type StagedFood = z.infer<typeof stagedFood>;
 
 export const stagedNutrient = z.object({
   amount: z.number(),
@@ -69,7 +69,7 @@ export const stagedNutrient = z.object({
   unit: z.string(),
   nutrient_nbr: z.string().nullable(),
 });
-export type StagedNutrient = z.infer<typeof stagedNutrient>;
+type StagedNutrient = z.infer<typeof stagedNutrient>;
 
 const TIER1 = new Set(TIER1_CODES);
 

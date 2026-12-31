@@ -6,7 +6,7 @@ type RedundantTokensRestating = Readonly<
   Record<string, string | readonly string[] | null | undefined>
 >;
 
-export interface RedundantTokensInput {
+interface RedundantTokensInput {
   readonly values: readonly string[];
   readonly restating: RedundantTokensRestating;
 }

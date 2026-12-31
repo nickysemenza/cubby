@@ -69,9 +69,7 @@ export const plotMetricCapabilitiesSchema = z.object({
   drill: plotMetricDrillCapabilitySchema,
   freshness: plotMetricFreshnessSchema,
 });
-export type PlotMetricCapabilities = z.infer<
-  typeof plotMetricCapabilitiesSchema
->;
+type PlotMetricCapabilities = z.infer<typeof plotMetricCapabilitiesSchema>;
 
 interface PlotMetricCapabilityInput {
   readonly source: PlotSourceId;

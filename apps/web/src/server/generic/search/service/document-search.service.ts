@@ -39,7 +39,7 @@ const RETRIEVAL_MATCH_THRESHOLD = 0.4;
  */
 const RERANKING_MATCH_THRESHOLD = 0.02;
 
-export interface DocumentSearchPort {
+interface DocumentSearchPort {
   readonly search: (
     params: AiSearchSearchRequest,
   ) => Promise<AiSearchSearchResponse>;

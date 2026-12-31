@@ -1681,7 +1681,7 @@ const assertExternalIdsAvailable = async (
  * insert. A real port rather than a module seam so a test can make one fail
  * and prove the insert rolls back with it.
  */
-export type ProductCreateReads = {
+type ProductCreateReads = {
   readWrittenProduct: typeof readWrittenProduct;
 };
 const defaultProductCreateReads: ProductCreateReads = {

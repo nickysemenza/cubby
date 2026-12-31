@@ -237,7 +237,7 @@ function errorDetails(cause: unknown): { type: string; message: string } {
   return { type: typeof cause, message: String(cause).slice(0, 500) };
 }
 
-export interface PiCompletionTraceOptions {
+interface PiCompletionTraceOptions {
   exporter?: OtlpSpanExporter;
   agentName: string;
   agentId: string;

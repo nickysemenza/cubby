@@ -60,7 +60,7 @@ export const TRACKING_PARAMS = new Set([
   "tlabels",
 ]);
 
-export type CarrierHostEntry = {
+type CarrierHostEntry = {
   readonly carrier: NonNullable<Carrier>;
   readonly pattern: RegExp;
   readonly botHostile?: true;

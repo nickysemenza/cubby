@@ -33,7 +33,7 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("semantic-search");
 
-export type SemanticProductCandidate = {
+type SemanticProductCandidate = {
   item: InternalSearchCandidate & { name: string };
   similarity: number;
   reranked: boolean;

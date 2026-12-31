@@ -126,7 +126,7 @@ function buildReferenceOverrides(
   return overrides;
 }
 
-export interface ReferenceUniverse {
+interface ReferenceUniverse {
   shortcodeByPrefix: Map<string, string>;
 }
 

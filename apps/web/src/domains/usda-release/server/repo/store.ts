@@ -37,7 +37,7 @@ import { food as foodTable, foodAlias, releaseState } from "./sql-schema";
 type SqlValue = ArrayBuffer | string | number | null;
 
 /** The slice of Durable Object SQLite storage the store uses. */
-export interface ReleaseSql {
+interface ReleaseSql {
   exec(
     query: string,
     ...bindings: SqlValue[]

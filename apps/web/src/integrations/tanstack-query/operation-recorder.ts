@@ -21,7 +21,7 @@ import {
 
 type ObservedKind = "query" | "mutation";
 
-export interface ObservedOperation extends OperationDescriptor {
+interface ObservedOperation extends OperationDescriptor {
   operation: OperationId;
   id: string;
   kind: ObservedKind;

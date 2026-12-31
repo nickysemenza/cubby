@@ -204,7 +204,7 @@ export interface EntityCommands<E extends EditableEntity> {
   ): Promise<EntityBulkUpdateOutcome>;
 }
 
-export interface EntityActionCommands<E extends StandardEntity> {
+interface EntityActionCommands<E extends StandardEntity> {
   createAction(
     data: EntityMutationVariables<E, "create">,
     intent: string,
@@ -221,7 +221,7 @@ export interface EntityActionCommands<E extends StandardEntity> {
   ): Promise<EntityMutationData<E, "bulkUpdate">>;
 }
 
-export interface EntityCommandsOptions {
+interface EntityCommandsOptions {
   /** A local operation adapter for browser surfaces that cannot reach Start. */
   readonly mutationPort?: EntityMutationPort;
 }

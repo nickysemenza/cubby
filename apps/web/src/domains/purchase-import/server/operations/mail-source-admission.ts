@@ -41,11 +41,11 @@ import {
 } from "../service/mail-source-judgment";
 
 /** `via`: retained Emails connecting this one to an admitted Email, nearest it first. */
-export type MailSourceRef = MailMessageRef & {
+type MailSourceRef = MailMessageRef & {
   via?: readonly MailMessageRef[];
 };
 
-export type MailSourceAdmission = {
+type MailSourceAdmission = {
   mail: RetainedMail;
   /** Joins the roster in the writer's transaction. */
   supporting: boolean;

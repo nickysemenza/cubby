@@ -626,7 +626,7 @@ export function publishSnapshotPage<T>(
 
 const SWEEP_OP = sqlEnumConstant(derivedWriteOpSchema, "sweep");
 
-export type QualityTargetFence = {
+type QualityTargetFence = {
   readonly kind: ScoredEntity;
   readonly tableCompute: string;
   readonly entityXmins: ReadonlyMap<string, string>;

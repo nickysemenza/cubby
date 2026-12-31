@@ -25,7 +25,7 @@ export function identityWidthClassName(
   }
 }
 
-export interface IdentityListConfig {
+interface IdentityListConfig {
   titleField: string;
   canAutoEdit: boolean;
 }

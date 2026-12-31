@@ -876,7 +876,7 @@ const formulaUrlPayloadSchema = z.object({
   formulas: z.array(plotFormulaRequestSchema).max(PLOT_FORMULA_MAX_FORMULAS),
 });
 
-export interface StarterUrlState {
+interface StarterUrlState {
   readonly starterId?: string;
   readonly preset?: string;
   readonly from?: string;
@@ -901,7 +901,7 @@ export interface StarterUrlSearchParams {
   readonly fv?: string;
 }
 
-export interface EncodedStarterUrlResult {
+interface EncodedStarterUrlResult {
   readonly params: StarterUrlSearchParams;
   readonly length: number;
   readonly exceedsRecommendedLength: boolean;
@@ -1002,7 +1002,7 @@ export function encodeStarterUrlState(
   };
 }
 
-export interface DecodedStarterUrlResult {
+interface DecodedStarterUrlResult {
   readonly ok: boolean;
   readonly state: StarterUrlState;
   readonly warnings: readonly string[];

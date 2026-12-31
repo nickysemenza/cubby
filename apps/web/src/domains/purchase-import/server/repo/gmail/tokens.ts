@@ -37,7 +37,7 @@ export interface GmailAccountTokenStore {
   ): Promise<boolean>;
 }
 
-export type GmailAccessToken = GoogleAccessToken;
+type GmailAccessToken = GoogleAccessToken;
 
 export class GmailAuthorizationError extends Error {
   readonly code = "gmail_authorization_required";
@@ -56,7 +56,7 @@ export const isGmailAuthorizationFailure = (
     (error.status === 401 ||
       (error.status === 403 && error.reason === "insufficientPermissions")));
 
-export type GmailTokenResolverOptions = {
+type GmailTokenResolverOptions = {
   store: GmailAccountTokenStore;
   clientId: string;
   clientSecret: string;
@@ -98,7 +98,7 @@ export const createGmailAccessTokenResolver = (
     );
 };
 
-export type GmailProviderFactoryOptions = GmailTokenResolverOptions & {
+type GmailProviderFactoryOptions = GmailTokenResolverOptions & {
   gmailBaseUrl?: string;
 };
 

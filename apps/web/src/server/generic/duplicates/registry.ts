@@ -22,7 +22,7 @@ export type DuplicateMemberDisplay = {
 };
 
 /** Input passed to a registered type's merge hook once merging is enabled. */
-export type DuplicateMergeHookInput<Id extends string = string> = {
+type DuplicateMergeHookInput<Id extends string = string> = {
   readonly targetId: Id;
   readonly targetShortcode: string;
   readonly donorIds: readonly Id[];
@@ -31,7 +31,7 @@ export type DuplicateMergeHookInput<Id extends string = string> = {
 };
 
 /** Result returned by a registered type's merge hook. */
-export type DuplicateMergeHookResult = {
+type DuplicateMergeHookResult = {
   readonly receiptId: string;
   readonly survivor: {
     readonly shortcode: string;

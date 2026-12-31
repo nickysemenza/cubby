@@ -655,7 +655,7 @@ const MAX_ADAPTIVE_CHUNKS = 4;
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
 
-export interface PagedRead {
+interface PagedRead {
   /** The published input: the member's, with `cursor`/`pageSize` for its paging. */
   readonly input: z.ZodType;
   readonly output: z.ZodType;

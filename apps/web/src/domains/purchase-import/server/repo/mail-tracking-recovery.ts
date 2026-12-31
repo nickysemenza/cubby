@@ -463,7 +463,7 @@ export async function carrierFeedEmailPage(
   return { total, rows };
 }
 
-export type CarrierFeedEmail = Awaited<
+type CarrierFeedEmail = Awaited<
   ReturnType<typeof carrierFeedEmailPage>
 >["rows"][number];
 

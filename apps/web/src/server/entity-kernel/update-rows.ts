@@ -31,7 +31,7 @@ import {
 } from "~/server/errors/db-errors";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-export type UpdateRoute = "columns" | "set" | "rows";
+type UpdateRoute = "columns" | "set" | "rows";
 
 /** Whether an entity's classification policy governs any of these fields. */
 export const governsFields = (entity: Entity, fields: readonly string[]) => {

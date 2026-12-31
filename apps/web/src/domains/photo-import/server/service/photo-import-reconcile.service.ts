@@ -7,7 +7,7 @@ import { lockImportImageRows } from "~/domains/photo-import/server/repo/photo-im
 import { productionPhotoImportCommitPorts } from "~/domains/photo-import/server/repo/photo-import-commit";
 import type { Database } from "~/server/db";
 
-export interface PhotoImportReconcilePorts {
+interface PhotoImportReconcilePorts {
   lockImages: typeof lockImportImageRows;
   getImages: typeof getImagesByShortcodes;
   withTransaction: typeof productionPhotoImportCommitPorts.withTransaction;

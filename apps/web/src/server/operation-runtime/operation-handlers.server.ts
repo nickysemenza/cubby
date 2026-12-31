@@ -10,8 +10,8 @@ import {
 import type { OperationRequest } from "~/server/operation-runtime/operation.server";
 import type { WorkflowStreamHandler } from "~/server/operation-runtime/subscription-domain.server";
 
-export type UnaryOperationId = OperationIdOfKind<"query" | "mutation">;
-export type StreamOperationId = OperationIdOfKind<"subscription">;
+type UnaryOperationId = OperationIdOfKind<"query" | "mutation">;
+type StreamOperationId = OperationIdOfKind<"subscription">;
 export type UnaryHandlerTable = Readonly<
   Record<UnaryOperationId, readonly [string, string]>
 >;

@@ -944,7 +944,7 @@ function discoveryCountsBlock(
 }
 
 /** A step-ledger Run's steps as read for its Steps section. */
-export type RunStepsReport = {
+type RunStepsReport = {
   code: RunDetail["publicId"];
   purpose: string;
   status: string;

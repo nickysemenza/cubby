@@ -39,9 +39,9 @@ import { Button } from "~/ui/primitives/button";
 const DEFAULT_RANKED_BAR_MARGIN = { top: 10, right: 32, bottom: 32, left: 160 };
 const formatChartCurrency = (value: number) => formatCurrency(value);
 
-export type RankedBarRow = Record<string, unknown>;
+type RankedBarRow = Record<string, unknown>;
 
-export interface RankedBarBreakdownProps<T extends RankedBarRow> {
+interface RankedBarBreakdownProps<T extends RankedBarRow> {
   data: T[];
   /** Numeric field driving sort order, default color, and the value shown. */
   valueKey: keyof T & string;
@@ -411,7 +411,7 @@ interface SpendTrendSeries {
   data: ReadonlyArray<{ x: string; y: number | null }>;
 }
 
-export interface SpendTrendProps {
+interface SpendTrendProps {
   data: readonly SpendTrendSeries[];
   colors?: readonly string[];
   areaOpacity?: number;

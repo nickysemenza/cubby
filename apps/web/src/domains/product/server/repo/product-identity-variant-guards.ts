@@ -280,7 +280,7 @@ export function stripNetQuantityText(text: string): string {
   return consumeNetQuantities(text);
 }
 
-export type ExtractedNetQuantities = {
+type ExtractedNetQuantities = {
   quantities: NetQuantities;
   /** Mass (g) and volume (ml) readings from explicit units, excluding bare "oz". */
   explicit: ReadonlyMap<"mass" | "volume", number[]>;

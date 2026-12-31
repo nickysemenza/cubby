@@ -133,7 +133,7 @@ export function useAvatarToneLookup() {
 export const firstNameOf = (fullName: string): string =>
   fullName.trim().split(/\s+/u)[0] || fullName;
 
-export type CachedHouseholdMember = {
+type CachedHouseholdMember = {
   shortcode: string;
   label: string;
   fullName: string;

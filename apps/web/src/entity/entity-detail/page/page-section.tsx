@@ -72,7 +72,7 @@ const LOADS_ITSELF: ReadonlySet<string> = new Set([
   "activity",
 ]);
 
-export interface PageSectionProps<E extends GenericDetailEntity> {
+interface PageSectionProps<E extends GenericDetailEntity> {
   entity: E;
   record: DetailRecordOf<E>;
   page: ResolvedRecordPage;

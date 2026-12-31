@@ -75,7 +75,7 @@ export function emailWorkItemKey(email: {
 }
 
 /** The stronger model's reply to one escalated question. */
-export type EscalationAnswer =
+type EscalationAnswer =
   | { answered: true; model: SupportedChatModel; answer: string }
   | { answered: false; model?: SupportedChatModel; unavailable: string };
 

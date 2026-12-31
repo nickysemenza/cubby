@@ -83,7 +83,7 @@ export const postJson =
     });
 
 /** A test's stand-in for the gateway; its body is decoded like a real one. */
-export type NativeInferencePort = (signal?: AbortSignal) => Promise<{
+type NativeInferencePort = (signal?: AbortSignal) => Promise<{
   body: unknown;
   transport?: AiUsageTransport;
   gateway?: GatewayResponseInfo;

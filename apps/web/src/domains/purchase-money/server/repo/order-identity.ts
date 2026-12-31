@@ -86,7 +86,7 @@ export async function heldOrderKeys(
   return [...new Set(keys)];
 }
 
-export type VendorOrderOwner =
+type VendorOrderOwner =
   | { kind: "none" }
   | { kind: "one"; purchase: typeof purchase.$inferSelect }
   | { kind: "ambiguous"; purchases: (typeof purchase.$inferSelect)[] };

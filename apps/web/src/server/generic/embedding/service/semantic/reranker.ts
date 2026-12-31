@@ -57,12 +57,12 @@ const rerankPayloadSchema = z.object({
   response: z.array(rerankEntrySchema),
 });
 
-export interface RerankHit {
+interface RerankHit {
   index: number;
   score: number;
 }
 
-export interface RerankerPorts {
+interface RerankerPorts {
   readonly configured: () => boolean;
   readonly fetchFor: (
     metadata: GatewayMetadata,

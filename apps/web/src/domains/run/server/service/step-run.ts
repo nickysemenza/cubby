@@ -85,7 +85,7 @@ const ANSWER_WAIT_RECOVERY_SECONDS = 15 * 60;
 /** Flush a lightweight page-count heartbeat to Neon every N empty DO-hosted cursor pages. */
 const HOSTED_STEP_HEARTBEAT_PAGES = 10;
 
-export type StepAdvance =
+type StepAdvance =
   | { kind: "continue"; waitSeconds?: number; awaitsAnswers?: true }
   | {
       kind: "paused";

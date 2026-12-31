@@ -159,7 +159,7 @@ const stockedLocationRow = z.object({
   within: z.string().nullable(),
   locationCount: z.coerce.number(),
 });
-export type StockedLocation = z.infer<typeof stockedLocationRow> & {
+type StockedLocation = z.infer<typeof stockedLocationRow> & {
   imageUrl?: string;
 };
 

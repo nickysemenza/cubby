@@ -21,7 +21,7 @@ const UNCHANGED_ON_SUCCESS = new Set<OperationDisposition["effect"]>([
   "preserve",
 ]);
 
-export type AffectedDeleteEdge = {
+type AffectedDeleteEdge = {
   edge: string;
   effect: OperationDisposition["effect"];
   changed: number;

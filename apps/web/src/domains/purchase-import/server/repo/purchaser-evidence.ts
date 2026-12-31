@@ -393,7 +393,7 @@ export async function runVendorAccountFor(
   return account?.id ?? null;
 }
 
-export type StandingPurchaserReadOptions = {
+type StandingPurchaserReadOptions = {
   /**
    * Called when hydrating or parsing the retained original fails (e.g., missing
    * or corrupt R2 object). When provided, unreadable originals return

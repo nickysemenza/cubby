@@ -67,7 +67,7 @@ import { VerifiedIcon } from "~/ui/icons/verified.gen";
  * - **No icon sizing here.** `DropdownMenuItem` and `BulkActionBar` already
  *   size their icon slot; a per-site `size-4` was an unintended override.
  */
-export interface ActionVerb {
+interface ActionVerb {
   label: string;
   icon: Icon;
   /** Renders destructive. Only for actions that remove or unlink a record. */

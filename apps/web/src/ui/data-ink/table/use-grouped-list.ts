@@ -51,7 +51,7 @@ export interface GroupColumnTotal {
   node: ReactNode;
 }
 
-export interface GroupSection<T> {
+interface GroupSection<T> {
   key: string;
   label: string;
   /** The grouping field's attribute icon, muted beside every section label. */
