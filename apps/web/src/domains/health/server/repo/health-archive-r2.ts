@@ -13,12 +13,16 @@ import {
   asc,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
   isNull,
   lt,
   lte,
+  max,
+  min,
+  or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
@@ -33,6 +37,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   CURRENT_HEALTH_ROLLUP_VERSION,
   healthArchiveDeletion,
+  healthArchiveFailure,
   healthArchiveSegment,
   healthCoverage,
   healthOrigin,
@@ -50,11 +55,45 @@ import { originHash, type Origin } from "./detail-codec";
 const log = createLogger("health-archive-r2");
 
 const MONTH_KEY_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
-const PRUNE_CHUNK_SIZE = 5_000;
+export const UUID_QUERY_CHUNK_SIZE = 2_000;
+const LIVE_ROW_PAGE_SIZE = 10_000;
+const ENCODE_RECORD_CHUNK_SIZE = 500;
+const DECODE_INPUT_CHUNK_BYTES = 64 * 1024;
 const RESTORE_CHUNK_SIZE = 2_000;
 const R2_DELETE_BATCH_SIZE = 1_000;
 const TOMBSTONE_SYNC_BATCH_SIZE = 10_000;
 const TOMBSTONE_SYNC_MAX_BATCHES_PER_PASS = 5;
+
+const UUID_BLOOM_BITS_PER_SAMPLE = 16;
+const UUID_BLOOM_MIN_BYTES = 64;
+export const UUID_BLOOM_K = 11;
+
+/**
+ * Grace window during which a pre-upload `HealthArchiveDeletion` reservation
+ * stays in Postgres even after an immediate `bucket.delete` attempt, so any
+ * zombie late-finishing R2 `PUT` from a lost DB session is still swept later.
+ */
+export const PRE_UPLOAD_RESERVATION_GRACE_MS = 5 * 60_000;
+
+const ARCHIVE_FAILURE_BACKOFF_MS = [
+  5 * 60_000,
+  15 * 60_000,
+  45 * 60_000,
+  2 * 60 * 60_000,
+  6 * 60 * 60_000,
+  24 * 60 * 60_000,
+] as const;
+
+const ACTIVITY_SUMMARY = "HKActivitySummaryTypeIdentifier";
+const ACTIVITY_SUMMARY_MIN_DATE = new Date("2014-01-01T00:00:00.000Z");
+
+function archiveFailureBackoffMs(attempts: number): number {
+  const index = Math.max(
+    0,
+    Math.min(attempts - 1, ARCHIVE_FAILURE_BACKOFF_MS.length - 1),
+  );
+  return ARCHIVE_FAILURE_BACKOFF_MS[index]!;
+}
 
 /**
  * Closed UTC months strictly older than 60 days (`nextMonthStart <= now - 60d`)
@@ -289,7 +328,7 @@ export function utcMonthKey(date: Date): string {
  * `hotRetentionDays`. Matches SQL
  * `date_trunc('month', now() AT TIME ZONE 'UTC' - make_interval(days => hotRetentionDays))`.
  */
-export function healthHotRetentionCutoff(
+function healthHotRetentionCutoff(
   hotRetentionDays: number = HEALTH_HOT_RETENTION_DAYS,
   now: Date = new Date(),
 ): Date {
@@ -318,28 +357,190 @@ export function monthKeyBounds(monthKey: string): {
   };
 }
 
-function toArrayBufferCopy(
-  input: Uint8Array | ArrayBuffer,
-): Uint8Array<ArrayBuffer> {
-  if (input instanceof ArrayBuffer) {
-    const out = new Uint8Array(new ArrayBuffer(input.byteLength));
-    out.set(new Uint8Array(input));
-    return out;
+/**
+ * Iterative date extrema helper that avoids `Math.min(...arr)` / `Math.max(...arr)`
+ * argument-stack overflow on dense months (>100k samples).
+ */
+export function computeDateExtrema(
+  dates: Iterable<Date>,
+  minValid?: Date,
+): { min: Date | null; max: Date | null } {
+  const minValidMs = minValid?.getTime();
+  let minMs = Number.POSITIVE_INFINITY;
+  let maxMs = Number.NEGATIVE_INFINITY;
+  for (const date of dates) {
+    const ms = date.getTime();
+    if (!Number.isFinite(ms)) continue;
+    if (minValidMs !== undefined && ms < minValidMs) continue;
+    if (ms < minMs) minMs = ms;
+    if (ms > maxMs) maxMs = ms;
   }
-  const out = new Uint8Array(new ArrayBuffer(input.byteLength));
-  out.set(input);
-  return out;
+  return {
+    min: Number.isFinite(minMs) ? new Date(minMs) : null,
+    max: Number.isFinite(maxMs) ? new Date(maxMs) : null,
+  };
 }
 
-async function transformBytes(
-  input: Uint8Array<ArrayBuffer>,
-  transform: TransformStream<Uint8Array, Uint8Array>,
-): Promise<Uint8Array<ArrayBuffer>> {
-  const writer = transform.writable.getWriter();
-  const writePromise = writer.write(input).then(() => writer.close());
-  const readPromise = new Response(transform.readable).arrayBuffer();
-  const [, buffer] = await Promise.all([writePromise, readPromise]);
-  return new Uint8Array(buffer);
+/**
+ * Compute two deterministic non-negative 31-bit hashes (`h2` forced odd) for a
+ * normalized lowercase UUID so `(h1 + i * h2)` for `i in [0, 10]` never
+ * overflows JS safe integers or PostgreSQL `bigint`.
+ */
+export function uuidBloomHashes(uuid: string): [number, number] {
+  const normalized = uuid.toLowerCase();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < normalized.length; i++) {
+    const c = normalized.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c ^ ((i + 1) * 0x1b);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h1 = Math.imul(h1, 0xc2b2ae35);
+  h1 ^= h1 >>> 16;
+
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0x85ebca6b);
+  h2 ^= h2 >>> 13;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 16;
+
+  const u1 = h1 & 0x7fffffff;
+  const u2 = (h2 & 0x7fffffff) | 1;
+  return [u1, u2];
+}
+
+/**
+ * Build a deterministic per-segment UUID Bloom filter: 16 bits/sample rounded
+ * to full bytes (minimum 64 bytes / 512 bits), `k = 11` hash probes, and bit
+ * layout `buf[pos >> 3] |= 1 << (pos & 7)` matching PostgreSQL `get_bit(bytea, pos)`.
+ */
+export function buildUuidBloomFilter(uuids: Iterable<string>): Uint8Array {
+  const unique = new Set<string>();
+  for (const uuid of uuids) unique.add(uuid.toLowerCase());
+  const byteLength = Math.max(
+    UUID_BLOOM_MIN_BYTES,
+    Math.ceil((unique.size * UUID_BLOOM_BITS_PER_SAMPLE) / 8),
+  );
+  const bitCount = byteLength * 8;
+  const buf = new Uint8Array(byteLength);
+  for (const uuid of unique) {
+    const [h1, h2] = uuidBloomHashes(uuid);
+    for (let i = 0; i < UUID_BLOOM_K; i++) {
+      const pos = (h1 + i * h2) % bitCount;
+      buf[pos >> 3] = buf[pos >> 3]! | (1 << (pos & 7));
+    }
+  }
+  return buf;
+}
+
+export interface CandidateLiveSegment {
+  id: string;
+  monthKey: string;
+  objectKey: string;
+  byteSize: number;
+  minStart: Date;
+  maxStart: Date;
+}
+
+/**
+ * Evaluate all 11 Bloom filter `get_bit` probes inside PostgreSQL across every
+ * live `HealthArchiveSegment` for `streamId` without transferring any `bytea`
+ * bytes over Hyperdrive. Segments with `uuidBloom IS NULL` or 0 bytes match
+ * conservatively so zero false negatives ever occur.
+ */
+export async function findCandidateLiveSegmentsForUuids(
+  db: Database,
+  streamId: number,
+  uuids: readonly string[],
+): Promise<CandidateLiveSegment[]> {
+  if (uuids.length === 0) return [];
+  const uniqueUuids = [...new Set(uuids.map((u) => u.toLowerCase()))];
+  const client = getDb(db);
+  const matchedById = new Map<string, CandidateLiveSegment>();
+
+  for (let i = 0; i < uniqueUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+    const chunk = uniqueUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+    const h1Values: number[] = [];
+    const h2Values: number[] = [];
+    for (const uuid of chunk) {
+      const [h1, h2] = uuidBloomHashes(uuid);
+      h1Values.push(h1);
+      h2Values.push(h2);
+    }
+    const res = await client.execute<{
+      id: string;
+      monthKey: string;
+      objectKey: string;
+      byteSize: number;
+      minStart: Date | string;
+      maxStart: Date | string;
+    }>(sql`
+      WITH probes(h1, h2) AS (
+        SELECT *
+        FROM unnest(
+          ${orderedArrayLiteral(h1Values)}::bigint[],
+          ${orderedArrayLiteral(h2Values)}::bigint[]
+        )
+      )
+      SELECT
+        s.id::text AS id,
+        s."monthKey",
+        s."objectKey",
+        s."byteSize"::int AS "byteSize",
+        s."minStart",
+        s."maxStart"
+      FROM "HealthArchiveSegment" s
+      WHERE s."streamId" = ${streamId}
+        AND s."erasedAt" IS NULL
+        AND s."supersededAt" IS NULL
+        AND (
+          s."uuidBloom" IS NULL
+          OR octet_length(s."uuidBloom") = 0
+          OR EXISTS (
+            SELECT 1
+            FROM probes p
+            WHERE get_bit(s."uuidBloom", ((p.h1 + 0 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 1 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 2 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 3 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 4 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 5 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 6 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 7 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 8 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 9 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+              AND get_bit(s."uuidBloom", ((p.h1 + 10 * p.h2) % (octet_length(s."uuidBloom")::bigint * 8))::int) = 1
+          )
+        )
+      ORDER BY s."monthKey" DESC
+    `);
+    for (const row of res.rows) {
+      if (matchedById.has(row.id)) continue;
+      matchedById.set(row.id, {
+        id: row.id,
+        monthKey: row.monthKey,
+        objectKey: row.objectKey,
+        byteSize: Number(row.byteSize),
+        minStart:
+          row.minStart instanceof Date
+            ? row.minStart
+            : new Date(`${String(row.minStart).replace(" ", "T")}Z`),
+        maxStart:
+          row.maxStart instanceof Date
+            ? row.maxStart
+            : new Date(`${String(row.maxStart).replace(" ", "T")}Z`),
+      });
+    }
+  }
+
+  return [...matchedById.values()].sort((a, b) =>
+    a.monthKey === b.monthKey ? 0 : a.monthKey > b.monthKey ? -1 : 1,
+  );
 }
 
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
@@ -359,25 +560,42 @@ function compareSamplesDesc(
 }
 
 /**
- * Encode normalized health samples into an immutable gzipped NDJSON segment
- * using Web Standard `CompressionStream("gzip")` + `crypto.subtle.digest`.
+ * Stream-encode normalized health samples into an immutable gzipped NDJSON
+ * segment using Web Standard `CompressionStream("gzip")` in 500-record chunks
+ * without materializing a single giant uncompressed NDJSON string.
  */
-async function encodeHealthArchiveSegment(
+export async function encodeHealthArchiveSegment(
   records: readonly ArchivedHealthSample[],
 ): Promise<EncodedHealthArchiveSegment> {
   const sorted = [...records].sort(compareSamplesDesc);
-  const ndjson =
-    sorted.length === 0
-      ? ""
-      : `${sorted.map((record) => JSON.stringify(record)).join("\n")}\n`;
-  const rawBytes = toArrayBufferCopy(new TextEncoder().encode(ndjson));
-  const gzipped = await transformBytes(
-    rawBytes,
-    new CompressionStream("gzip") as unknown as TransformStream<
-      Uint8Array,
-      Uint8Array
-    >,
-  );
+  const compression = new CompressionStream(
+    "gzip",
+  ) as unknown as TransformStream<Uint8Array, Uint8Array>;
+  const encoder = new TextEncoder();
+  const writer = compression.writable.getWriter();
+
+  const writePromise = (async () => {
+    try {
+      for (let i = 0; i < sorted.length; i += ENCODE_RECORD_CHUNK_SIZE) {
+        const end = Math.min(i + ENCODE_RECORD_CHUNK_SIZE, sorted.length);
+        let chunk = "";
+        for (let j = i; j < end; j++) {
+          chunk += `${JSON.stringify(sorted[j])}\n`;
+        }
+        await writer.write(encoder.encode(chunk));
+      }
+      await writer.close();
+    } catch (error) {
+      await writer.abort(error).catch(() => {
+        // SILENT: best-effort stream writer abort before rethrowing original error.
+      });
+      throw error;
+    }
+  })();
+
+  const readPromise = new Response(compression.readable).arrayBuffer();
+  const [, buffer] = await Promise.all([writePromise, readPromise]);
+  const gzipped = new Uint8Array(buffer);
   const sha256 = await sha256Hex(gzipped);
   return {
     bytes: gzipped,
@@ -387,27 +605,122 @@ async function encodeHealthArchiveSegment(
   };
 }
 
-/**
- * Decode and schema-validate a gzipped NDJSON segment using Web Standard
- * `DecompressionStream("gzip")`.
- */
-async function decodeHealthArchiveSegment(
-  bytes: Uint8Array | ArrayBuffer,
-): Promise<ArchivedHealthSample[]> {
-  const copy = toArrayBufferCopy(bytes);
-  const decompressed = await transformBytes(
-    copy,
-    new DecompressionStream("gzip") as unknown as TransformStream<
-      Uint8Array,
-      Uint8Array
-    >,
+function isReadableStream(
+  value: ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer,
+): value is ReadableStream<Uint8Array> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "getReader" in value &&
+    typeof value.getReader === "function"
   );
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(decompressed);
-  const records: ArchivedHealthSample[] = [];
-  for (const line of text.split("\n")) {
-    if (!line) continue;
-    records.push(archivedHealthSampleSchema.parse(JSON.parse(line)));
+}
+
+/**
+ * Stream-decompress a gzipped NDJSON segment and incrementally split/validate
+ * lines without holding the full uncompressed NDJSON text in memory.
+ */
+async function streamDecodeHealthArchiveSegment(
+  source: ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer,
+  onRecord: (record: ArchivedHealthSample) => void,
+): Promise<void> {
+  const decompression = new DecompressionStream(
+    "gzip",
+  ) as unknown as TransformStream<Uint8Array, Uint8Array>;
+
+  let readable: ReadableStream<Uint8Array>;
+  let writePromise: Promise<void> | null = null;
+  if (isReadableStream(source)) {
+    readable = source.pipeThrough(decompression);
+  } else {
+    const view = source instanceof Uint8Array ? source : new Uint8Array(source);
+    const writer = decompression.writable.getWriter();
+    writePromise = (async () => {
+      try {
+        for (
+          let offset = 0;
+          offset < view.byteLength;
+          offset += DECODE_INPUT_CHUNK_BYTES
+        ) {
+          const end = Math.min(
+            offset + DECODE_INPUT_CHUNK_BYTES,
+            view.byteLength,
+          );
+          await writer.write(view.subarray(offset, end));
+        }
+        await writer.close();
+      } catch (error) {
+        await writer.abort(error).catch(() => {
+          // SILENT: best-effort stream writer abort before rethrowing original error.
+        });
+        throw error;
+      }
+    })();
+    readable = decompression.readable;
   }
+
+  const reader = readable.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let carry = "";
+
+  const processLines = (chunkText: string) => {
+    let startIdx = 0;
+    while (true) {
+      const nlIdx = chunkText.indexOf("\n", startIdx);
+      if (nlIdx === -1) {
+        carry += chunkText.slice(startIdx);
+        return;
+      }
+      const line =
+        startIdx === 0 && carry.length > 0
+          ? carry + chunkText.slice(0, nlIdx)
+          : chunkText.slice(startIdx, nlIdx);
+      carry = "";
+      if (line.length > 0) {
+        onRecord(archivedHealthSampleSchema.parse(JSON.parse(line)));
+      }
+      startIdx = nlIdx + 1;
+    }
+  };
+
+  const readPromise = (async () => {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          processLines(decoder.decode(value, { stream: true }));
+        }
+      }
+      const tail = decoder.decode();
+      if (tail.length > 0) processLines(tail);
+      if (carry.length > 0) {
+        onRecord(archivedHealthSampleSchema.parse(JSON.parse(carry)));
+        carry = "";
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  })();
+
+  if (writePromise) {
+    await Promise.all([writePromise, readPromise]);
+  } else {
+    await readPromise;
+  }
+}
+
+/**
+ * Decode and schema-validate a gzipped NDJSON segment using streaming
+ * `DecompressionStream("gzip")` + incremental NDJSON line splitting.
+ */
+export async function decodeHealthArchiveSegment(
+  source: ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer,
+): Promise<ArchivedHealthSample[]> {
+  const records: ArchivedHealthSample[] = [];
+  await streamDecodeHealthArchiveSegment(source, (record) => {
+    records.push(record);
+  });
   return records;
 }
 
@@ -417,6 +730,11 @@ export async function readArchiveSegmentRecords(
 ): Promise<ArchivedHealthSample[] | null> {
   const obj = await bucket.get(objectKey);
   if (!obj) return null;
+  if (obj.body) {
+    return decodeHealthArchiveSegment(
+      obj.body as unknown as ReadableStream<Uint8Array>,
+    );
+  }
   return decodeHealthArchiveSegment(await obj.arrayBuffer());
 }
 
@@ -487,10 +805,12 @@ interface VerifiedSegmentPayload {
   records: ArchivedHealthSample[];
 }
 
-async function verifyArchiveObject(
+export async function verifyArchiveObject(
   bucket: R2Bucket,
   expected: ExpectedSegmentManifest,
+  options: { collectRecords?: boolean } = {},
 ): Promise<VerifiedSegmentPayload> {
+  const collectRecords = options.collectRecords ?? false;
   const errors: string[] = [];
   if (expected.erasedAt !== null && expected.erasedAt !== undefined) {
     errors.push(`HealthArchiveSegment ${expected.segmentId} is marked erased.`);
@@ -511,7 +831,7 @@ async function verifyArchiveObject(
       records: [],
     };
   }
-  const bytes = toArrayBufferCopy(await obj.arrayBuffer());
+  const bytes = new Uint8Array(await obj.arrayBuffer());
   const actualSha256 = await sha256Hex(bytes);
   if (bytes.byteLength !== expected.byteSize) {
     errors.push(
@@ -523,9 +843,37 @@ async function verifyArchiveObject(
       `SHA-256 mismatch: expected ${expected.sha256}, got ${actualSha256}.`,
     );
   }
-  let records: ArchivedHealthSample[];
+
+  const records: ArchivedHealthSample[] = [];
+  let sampleCount = 0;
+  let minStartMs = Number.POSITIVE_INFINITY;
+  let maxStartMs = Number.NEGATIVE_INFINITY;
+  let minEndMs = Number.POSITIVE_INFINITY;
+  let maxEndMs = Number.NEGATIVE_INFINITY;
+
   try {
-    records = await decodeHealthArchiveSegment(bytes);
+    await streamDecodeHealthArchiveSegment(bytes, (record) => {
+      sampleCount++;
+      const sMs = Date.parse(record.start);
+      const eMs = Date.parse(record.end);
+      if (sMs < minStartMs) minStartMs = sMs;
+      if (sMs > maxStartMs) maxStartMs = sMs;
+      if (eMs < minEndMs) minEndMs = eMs;
+      if (eMs > maxEndMs) maxEndMs = eMs;
+      if (record.parts > 0) {
+        if (
+          !record.partPayloads ||
+          record.partPayloads.length !== record.parts
+        ) {
+          errors.push(
+            `Multipart sample ${record.uuid} expected ${record.parts} partPayloads, got ${record.partPayloads?.length ?? 0}.`,
+          );
+        }
+      }
+      if (collectRecords) {
+        records.push(record);
+      }
+    });
   } catch (error) {
     errors.push(
       `Failed to decode gzipped NDJSON segment: ${error instanceof Error ? error.message : String(error)}`,
@@ -544,35 +892,13 @@ async function verifyArchiveObject(
     };
   }
 
-  if (records.length !== expected.sampleCount) {
+  if (sampleCount !== expected.sampleCount) {
     errors.push(
-      `Sample count mismatch: expected ${expected.sampleCount}, got ${records.length}.`,
+      `Sample count mismatch: expected ${expected.sampleCount}, got ${sampleCount}.`,
     );
   }
 
-  if (records.length > 0) {
-    let minStartMs = Number.POSITIVE_INFINITY;
-    let maxStartMs = Number.NEGATIVE_INFINITY;
-    let minEndMs = Number.POSITIVE_INFINITY;
-    let maxEndMs = Number.NEGATIVE_INFINITY;
-    for (const record of records) {
-      const sMs = Date.parse(record.start);
-      const eMs = Date.parse(record.end);
-      if (sMs < minStartMs) minStartMs = sMs;
-      if (sMs > maxStartMs) maxStartMs = sMs;
-      if (eMs < minEndMs) minEndMs = eMs;
-      if (eMs > maxEndMs) maxEndMs = eMs;
-      if (record.parts > 0) {
-        if (
-          !record.partPayloads ||
-          record.partPayloads.length !== record.parts
-        ) {
-          errors.push(
-            `Multipart sample ${record.uuid} expected ${record.parts} partPayloads, got ${record.partPayloads?.length ?? 0}.`,
-          );
-        }
-      }
-    }
+  if (sampleCount > 0) {
     if (minStartMs !== expected.minStart.getTime()) {
       errors.push(
         `minStart mismatch: expected ${expected.minStart.toISOString()}, got ${new Date(minStartMs).toISOString()}.`,
@@ -602,10 +928,213 @@ async function verifyArchiveObject(
       objectKey: expected.objectKey,
       byteSize: bytes.byteLength,
       sha256: actualSha256,
-      sampleCount: records.length,
+      sampleCount,
       errors,
     },
     records,
+  };
+}
+
+/**
+ * Recompute authoritative `(earliest, latest)` coverage bounds for a stream.
+ * - Fast path (0 tombstones or no bucket): manifest `minStart`/`maxStart`
+ *   filtered by `minValid` combined with hot `HealthReading` bounds (zero R2 reads).
+ * - Tombstone-aware path: walks live segments ascending for the earliest
+ *   unmasked sample `>= minValid` and descending for the latest unmasked sample
+ *   `>= minValid`, stopping as soon as each bound is resolved.
+ */
+export async function recomputeCoverageBounds(
+  db: Database,
+  streamId: number,
+  type: string,
+  bucket: R2Bucket | undefined,
+): Promise<{ earliest: Date | null; latest: Date | null }> {
+  const client = getDb(db);
+  const minValid =
+    type === ACTIVITY_SUMMARY ? ACTIVITY_SUMMARY_MIN_DATE : undefined;
+  const readingBound = (order: typeof asc) =>
+    client
+      .select({ start: healthReading.start })
+      .from(healthReading)
+      .where(
+        and(
+          eq(healthReading.streamId, streamId),
+          isNotNull(healthReading.start),
+          minValid ? gte(healthReading.start, minValid) : undefined,
+        ),
+      )
+      .orderBy(order(healthReading.start))
+      .limit(1);
+
+  const [[hotMin], [hotMax], [hasTombstone]] = await Promise.all([
+    readingBound(asc),
+    readingBound(desc),
+    client
+      .select({ uuid: healthReadingTombstone.uuid })
+      .from(healthReadingTombstone)
+      .where(eq(healthReadingTombstone.streamId, streamId))
+      .limit(1),
+  ]);
+
+  const hotMinDate = hotMin?.start ?? null;
+  const hotMaxDate = hotMax?.start ?? null;
+
+  if (!hasTombstone || !bucket) {
+    const [coldBounds] = await client
+      .select({
+        earliest: min(healthArchiveSegment.minStart),
+        latest: max(healthArchiveSegment.maxStart),
+      })
+      .from(healthArchiveSegment)
+      .where(
+        and(
+          eq(healthArchiveSegment.streamId, streamId),
+          isNull(healthArchiveSegment.erasedAt),
+          isNull(healthArchiveSegment.supersededAt),
+          minValid ? gte(healthArchiveSegment.minStart, minValid) : undefined,
+        ),
+      );
+    const minExtrema = computeDateExtrema(
+      [hotMinDate, coldBounds?.earliest].filter((d): d is Date => d !== null),
+      minValid,
+    );
+    const maxExtrema = computeDateExtrema(
+      [hotMaxDate, coldBounds?.latest].filter((d): d is Date => d !== null),
+      minValid,
+    );
+    return {
+      earliest: minExtrema.min,
+      latest: maxExtrema.max,
+    };
+  }
+
+  const liveSegments = await client
+    .select({
+      id: healthArchiveSegment.id,
+      monthKey: healthArchiveSegment.monthKey,
+      objectKey: healthArchiveSegment.objectKey,
+      minStart: healthArchiveSegment.minStart,
+      maxStart: healthArchiveSegment.maxStart,
+    })
+    .from(healthArchiveSegment)
+    .where(
+      and(
+        eq(healthArchiveSegment.streamId, streamId),
+        isNull(healthArchiveSegment.erasedAt),
+        isNull(healthArchiveSegment.supersededAt),
+        minValid ? gte(healthArchiveSegment.maxStart, minValid) : undefined,
+      ),
+    )
+    .orderBy(asc(healthArchiveSegment.minStart));
+
+  const segmentExtremaCache = new Map<
+    string,
+    { min: Date | null; max: Date | null }
+  >();
+  const minValidMs = minValid?.getTime();
+
+  const loadUnmaskedSegmentExtrema = async (
+    seg: (typeof liveSegments)[number],
+  ): Promise<{ min: Date | null; max: Date | null }> => {
+    const cached = segmentExtremaCache.get(seg.id);
+    if (cached) return cached;
+    const records = await readArchiveSegmentRecords(bucket, seg.objectKey);
+    if (!records || records.length === 0) {
+      const empty = { min: null, max: null };
+      segmentExtremaCache.set(seg.id, empty);
+      return empty;
+    }
+    const uniqueUuids = [...new Set(records.map((r) => r.uuid.toLowerCase()))];
+    const hotSet = new Set<string>();
+    const tombstoneByUuid = new Map<string, string | null>();
+    for (let i = 0; i < uniqueUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+      const chunk = uniqueUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+      const [hotRows, tombstoneRows] = await Promise.all([
+        client
+          .select({ uuid: healthReading.uuid })
+          .from(healthReading)
+          .where(
+            and(
+              eq(healthReading.streamId, streamId),
+              inArray(healthReading.uuid, chunk),
+            ),
+          ),
+        client
+          .select({
+            uuid: healthReadingTombstone.uuid,
+            activeMonthKey: healthReadingTombstone.activeMonthKey,
+          })
+          .from(healthReadingTombstone)
+          .where(
+            and(
+              eq(healthReadingTombstone.streamId, streamId),
+              inArray(healthReadingTombstone.uuid, chunk),
+            ),
+          ),
+      ]);
+      for (const row of hotRows) hotSet.add(row.uuid.toLowerCase());
+      for (const row of tombstoneRows) {
+        tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
+      }
+    }
+
+    let segMinMs = Number.POSITIVE_INFINITY;
+    let segMaxMs = Number.NEGATIVE_INFINITY;
+    for (const rec of records) {
+      const uuid = rec.uuid.toLowerCase();
+      if (hotSet.has(uuid)) continue;
+      if (tombstoneByUuid.has(uuid)) {
+        const activeMonth = tombstoneByUuid.get(uuid);
+        if (activeMonth === null || activeMonth !== seg.monthKey) continue;
+      }
+      const ms = Date.parse(rec.start);
+      if (!Number.isFinite(ms)) continue;
+      if (minValidMs !== undefined && ms < minValidMs) continue;
+      if (ms < segMinMs) segMinMs = ms;
+      if (ms > segMaxMs) segMaxMs = ms;
+    }
+    const result = {
+      min: Number.isFinite(segMinMs) ? new Date(segMinMs) : null,
+      max: Number.isFinite(segMaxMs) ? new Date(segMaxMs) : null,
+    };
+    segmentExtremaCache.set(seg.id, result);
+    return result;
+  };
+
+  let coldEarliest: Date | null = null;
+  for (const seg of liveSegments) {
+    if (hotMinDate && seg.minStart >= hotMinDate) break;
+    const extrema = await loadUnmaskedSegmentExtrema(seg);
+    if (extrema.min) {
+      coldEarliest = extrema.min;
+      break;
+    }
+  }
+
+  const segmentsDesc = [...liveSegments].sort(
+    (a, b) => b.maxStart.getTime() - a.maxStart.getTime(),
+  );
+  let coldLatest: Date | null = null;
+  for (const seg of segmentsDesc) {
+    if (hotMaxDate && seg.maxStart <= hotMaxDate) break;
+    const extrema = await loadUnmaskedSegmentExtrema(seg);
+    if (extrema.max) {
+      coldLatest = extrema.max;
+      break;
+    }
+  }
+
+  const minExtrema = computeDateExtrema(
+    [hotMinDate, coldEarliest].filter((d): d is Date => d !== null),
+    minValid,
+  );
+  const maxExtrema = computeDateExtrema(
+    [hotMaxDate, coldLatest].filter((d): d is Date => d !== null),
+    minValid,
+  );
+  return {
+    earliest: minExtrema.min,
+    latest: maxExtrema.max,
   };
 }
 
@@ -636,18 +1165,22 @@ export async function verifyHealthArchiveSegment(
       errors: [`HealthArchiveSegment ${segmentId} not found.`],
     };
   }
-  const { verification } = await verifyArchiveObject(bucket, {
-    segmentId: seg.id,
-    objectKey: seg.objectKey,
-    byteSize: seg.byteSize,
-    sha256: seg.sha256,
-    sampleCount: seg.sampleCount,
-    minStart: seg.minStart,
-    maxStart: seg.maxStart,
-    minEnd: seg.minEnd,
-    maxEnd: seg.maxEnd,
-    erasedAt: seg.erasedAt,
-  });
+  const { verification } = await verifyArchiveObject(
+    bucket,
+    {
+      segmentId: seg.id,
+      objectKey: seg.objectKey,
+      byteSize: seg.byteSize,
+      sha256: seg.sha256,
+      sampleCount: seg.sampleCount,
+      minStart: seg.minStart,
+      maxStart: seg.maxStart,
+      minEnd: seg.minEnd,
+      maxEnd: seg.maxEnd,
+      erasedAt: seg.erasedAt,
+    },
+    { collectRecords: false },
+  );
   return verification;
 }
 
@@ -663,8 +1196,8 @@ async function syncStreamTombstones(
   const client = getDb(db);
   if (!options.pruneSyncedTombstones) {
     const result = await client.execute<{ uuid: string }>(sql`
-      INSERT INTO "HealthReadingTombstone" ("streamId", uuid, "activeMonthKey", "updatedAt")
-      SELECT r."streamId", r.uuid, NULL, now()
+      INSERT INTO "HealthReadingTombstone" ("streamId", uuid, "activeMonthKey", "updatedAt", "reconciledAt")
+      SELECT r."streamId", r.uuid, NULL, now(), now()
       FROM "HealthReading" r
       WHERE r."streamId" = ${streamId}
         AND r.start IS NULL
@@ -693,8 +1226,8 @@ async function syncStreamTombstones(
         LIMIT ${options.batchSize}
       ),
       synced AS (
-        INSERT INTO "HealthReadingTombstone" ("streamId", uuid, "activeMonthKey", "updatedAt")
-        SELECT b."streamId", b.uuid, NULL, now()
+        INSERT INTO "HealthReadingTombstone" ("streamId", uuid, "activeMonthKey", "updatedAt", "reconciledAt")
+        SELECT b."streamId", b.uuid, NULL, now(), now()
         FROM batch b
         ON CONFLICT ("streamId", uuid) DO UPDATE SET
           "activeMonthKey" = NULL,
@@ -842,8 +1375,8 @@ async function pruneMonthHotRows(
 ): Promise<{ prunedReadings: number; prunedParts: number }> {
   let prunedReadings = 0;
   let prunedParts = 0;
-  for (let i = 0; i < uuids.length; i += PRUNE_CHUNK_SIZE) {
-    const chunk = uuids.slice(i, i + PRUNE_CHUNK_SIZE);
+  for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+    const chunk = uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
     const deletedParts = await txClient
       .delete(healthReadingPart)
       .where(
@@ -871,6 +1404,285 @@ async function pruneMonthHotRows(
   return { prunedReadings, prunedParts };
 }
 
+async function refreshInitializedCoverageBounds(
+  tx: Database,
+  memberId: LedgerPartyId,
+  streamId: number,
+  type: string,
+  bucket: R2Bucket | undefined,
+): Promise<void> {
+  const txClient = getDb(tx);
+  const [existingCov] = await txClient
+    .select({
+      count: healthCoverage.count,
+      earliest: healthCoverage.earliest,
+      latest: healthCoverage.latest,
+    })
+    .from(healthCoverage)
+    .where(
+      and(eq(healthCoverage.memberId, memberId), eq(healthCoverage.type, type)),
+    )
+    .limit(1);
+  if (
+    !existingCov ||
+    (existingCov.earliest === null && existingCov.latest === null)
+  ) {
+    return;
+  }
+  const bounds =
+    existingCov.count <= 0
+      ? { earliest: null, latest: null }
+      : await recomputeCoverageBounds(tx, streamId, type, bucket);
+  await txClient
+    .update(healthCoverage)
+    .set({
+      earliest: bounds.earliest,
+      latest: bounds.latest,
+    })
+    .where(
+      and(eq(healthCoverage.memberId, memberId), eq(healthCoverage.type, type)),
+    );
+}
+
+interface LiveMonthReadingRow {
+  uuid: string;
+  start: Date | null;
+  end: Date | null;
+  value: number | null;
+  source: string;
+  unit: string | null;
+  envelope: string;
+  parts: number;
+  flags: number;
+  label: string | null;
+  extra: string | null;
+}
+
+async function loadMonthHotReadings(
+  txClient: ReturnType<typeof getDb>,
+  streamId: number,
+  monthStart: Date,
+  nextMonthStart: Date,
+): Promise<{
+  liveRows: LiveMonthReadingRow[];
+  partsByUuid: Map<string, string[]>;
+}> {
+  const liveRows: LiveMonthReadingRow[] = [];
+  let cursorStart: Date | null = null;
+  let cursorUuid: string | null = null;
+  while (true) {
+    const page: LiveMonthReadingRow[] = await txClient
+      .select({
+        uuid: healthReading.uuid,
+        start: healthReading.start,
+        end: healthReading.end,
+        value: healthReading.value,
+        source: healthOrigin.source,
+        unit: healthOrigin.unit,
+        envelope: healthOrigin.envelope,
+        parts: healthReading.parts,
+        flags: healthReading.flags,
+        label: healthReading.label,
+        extra: healthReading.extra,
+      })
+      .from(healthReading)
+      .innerJoin(healthOrigin, eq(healthOrigin.id, healthReading.originId))
+      .where(
+        and(
+          eq(healthReading.streamId, streamId),
+          isNotNull(healthReading.start),
+          isNotNull(healthReading.end),
+          gte(healthReading.start, monthStart),
+          lt(healthReading.start, nextMonthStart),
+          cursorStart !== null && cursorUuid !== null
+            ? and(
+                lte(healthReading.start, cursorStart),
+                or(
+                  lt(healthReading.start, cursorStart),
+                  and(
+                    eq(healthReading.start, cursorStart),
+                    lt(healthReading.uuid, cursorUuid),
+                  ),
+                ),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(desc(healthReading.start), desc(healthReading.uuid))
+      .limit(LIVE_ROW_PAGE_SIZE);
+    for (const row of page) liveRows.push(row);
+    if (page.length < LIVE_ROW_PAGE_SIZE) break;
+    const last = page[page.length - 1]!;
+    cursorStart = last.start;
+    cursorUuid = last.uuid;
+  }
+
+  const multipartUuids = liveRows
+    .filter((row) => row.parts > 0)
+    .map((row) => row.uuid);
+  const partsByUuid = new Map<string, string[]>();
+  for (let i = 0; i < multipartUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+    const chunk = multipartUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+    const partRows = await txClient
+      .select({
+        uuid: healthReadingPart.uuid,
+        index: healthReadingPart.index,
+        data: healthReadingPart.data,
+      })
+      .from(healthReadingPart)
+      .where(
+        and(
+          eq(healthReadingPart.streamId, streamId),
+          inArray(healthReadingPart.uuid, chunk),
+        ),
+      )
+      .orderBy(asc(healthReadingPart.uuid), asc(healthReadingPart.index));
+    for (const partRow of partRows) {
+      const key = partRow.uuid.toLowerCase();
+      let list = partsByUuid.get(key);
+      if (!list) {
+        list = [];
+        partsByUuid.set(key, list);
+      }
+      list.push(partRow.data);
+    }
+  }
+  return { liveRows, partsByUuid };
+}
+
+async function mergeMonthSamplesWithPredecessor(
+  txClient: ReturnType<typeof getDb>,
+  bucket: R2Bucket,
+  streamId: number,
+  monthKey: string,
+  liveRows: readonly LiveMonthReadingRow[],
+  partsByUuid: ReadonlyMap<string, string[]>,
+  prevLiveSegment: HealthArchiveSegmentRow | null,
+): Promise<{
+  finalSamples: ArchivedHealthSample[];
+  hotLiveUuids: Set<string>;
+  tombstonedHotUuids: string[];
+}> {
+  const mergedByUuid = new Map<string, ArchivedHealthSample>();
+  const hotLiveUuids = new Set<string>();
+  for (const row of liveRows) {
+    const uuid = row.uuid.toLowerCase();
+    hotLiveUuids.add(uuid);
+    const partPayloads =
+      row.parts > 0 ? (partsByUuid.get(uuid) ?? []) : undefined;
+    if (row.parts > 0 && partPayloads?.length !== row.parts) {
+      throw createAppError(
+        "HEALTH_UPLOAD_INVALID",
+        `Incomplete multipart sample ${uuid} in stream ${streamId}: expected ${row.parts} parts, found ${partPayloads?.length ?? 0}.`,
+      );
+    }
+    mergedByUuid.set(uuid, {
+      uuid,
+      start: row.start!.toISOString(),
+      end: row.end!.toISOString(),
+      value: row.value,
+      source: row.source,
+      unit: row.unit,
+      envelope: row.envelope,
+      parts: row.parts,
+      flags: row.flags,
+      label: row.label,
+      extra: row.extra,
+      ...(partPayloads ? { partPayloads } : {}),
+    });
+  }
+
+  if (prevLiveSegment) {
+    const { verification: prevVerification, records: prevRecords } =
+      await verifyArchiveObject(
+        bucket,
+        {
+          segmentId: prevLiveSegment.id,
+          objectKey: prevLiveSegment.objectKey,
+          byteSize: prevLiveSegment.byteSize,
+          sha256: prevLiveSegment.sha256,
+          sampleCount: prevLiveSegment.sampleCount,
+          minStart: prevLiveSegment.minStart,
+          maxStart: prevLiveSegment.maxStart,
+          minEnd: prevLiveSegment.minEnd,
+          maxEnd: prevLiveSegment.maxEnd,
+          erasedAt: prevLiveSegment.erasedAt,
+        },
+        { collectRecords: true },
+      );
+    if (!prevVerification.ok) {
+      throw new Error(
+        `Predecessor segment ${prevLiveSegment.id} failed verification before compaction: ${prevVerification.errors.join("; ")}`,
+      );
+    }
+    const candidateRecs: ArchivedHealthSample[] = [];
+    for (const rec of prevRecords) {
+      const uuid = rec.uuid.toLowerCase();
+      if (!mergedByUuid.has(uuid)) {
+        candidateRecs.push({ ...rec, uuid });
+      }
+    }
+    if (candidateRecs.length > 0) {
+      const candidateUuids = candidateRecs.map((rec) => rec.uuid);
+      const shadowedSet = new Set<string>();
+      for (let i = 0; i < candidateUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+        const chunk = candidateUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+        const hotShadowed = await txClient
+          .select({ uuid: healthReading.uuid })
+          .from(healthReading)
+          .where(
+            and(
+              eq(healthReading.streamId, streamId),
+              inArray(healthReading.uuid, chunk),
+            ),
+          );
+        for (const row of hotShadowed) {
+          shadowedSet.add(row.uuid.toLowerCase());
+        }
+      }
+      for (const rec of candidateRecs) {
+        if (shadowedSet.has(rec.uuid)) continue;
+        mergedByUuid.set(rec.uuid, rec);
+      }
+    }
+  }
+
+  const tombstonedHotUuids: string[] = [];
+  if (mergedByUuid.size > 0) {
+    const allMergedUuids = [...mergedByUuid.keys()];
+    for (let i = 0; i < allMergedUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+      const chunk = allMergedUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+      const tombstones = await txClient
+        .select({
+          uuid: healthReadingTombstone.uuid,
+          activeMonthKey: healthReadingTombstone.activeMonthKey,
+        })
+        .from(healthReadingTombstone)
+        .where(
+          and(
+            eq(healthReadingTombstone.streamId, streamId),
+            inArray(healthReadingTombstone.uuid, chunk),
+          ),
+        );
+      for (const row of tombstones) {
+        const uuid = row.uuid.toLowerCase();
+        if (row.activeMonthKey === null || row.activeMonthKey !== monthKey) {
+          mergedByUuid.delete(uuid);
+          if (row.activeMonthKey === null && hotLiveUuids.has(uuid)) {
+            tombstonedHotUuids.push(uuid);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    finalSamples: [...mergedByUuid.values()].sort(compareSamplesDesc),
+    hotLiveUuids,
+    tombstonedHotUuids,
+  };
+}
+
 /**
  * Archive one stream-month from `HealthReading` (+ `HealthOrigin` + `HealthReadingPart`)
  * into an immutable versioned gzipped NDJSON segment in `ARCHIVE_BUCKET`,
@@ -883,15 +1695,25 @@ async function pruneMonthHotRows(
 export async function archiveHealthStreamMonth(
   db: Database,
   bucket: R2Bucket,
-  input: { streamId: number; monthKey: string; pruneAfterArchive?: boolean },
+  input: {
+    streamId: number;
+    monthKey: string;
+    pruneAfterArchive?: boolean;
+    reservationGraceMs?: number;
+  },
 ): Promise<ArchiveHealthStreamMonthResult | null> {
   const { streamId, monthKey, pruneAfterArchive = false } = input;
+  const reservationGraceMs = Math.max(
+    0,
+    input.reservationGraceMs ?? PRE_UPLOAD_RESERVATION_GRACE_MS,
+  );
   const { monthStart, nextMonthStart } = monthKeyBounds(monthKey);
 
   // Look up the stream and persist a durable cleanup reservation in
   // HealthArchiveDeletion BEFORE any bytes touch R2. If the upload,
   // verification, transaction, or process crashes mid-flight, the reserved key
-  // remains discoverable by disconnectHealth(erase) and background outbox drain.
+  // remains discoverable by disconnectHealth(erase) and background outbox drain
+  // until `reservationExpiresAt` passes.
   const [initialStream] = await getDb(db)
     .select({
       id: healthStream.id,
@@ -912,10 +1734,17 @@ export async function archiveHealthStreamMonth(
     monthKey,
     segmentId,
   );
+  const reservationExpiresAt = new Date(Date.now() + reservationGraceMs);
   await getDb(db)
     .insert(healthArchiveDeletion)
-    .values({ objectKey, memberId: initialStream.memberId })
+    .values({
+      objectKey,
+      memberId: initialStream.memberId,
+      reservationExpiresAt,
+    })
     .onConflictDoNothing();
+
+  let putStarted = false;
 
   try {
     return await withTransactionDatabase(db, async (tx) => {
@@ -976,190 +1805,42 @@ export async function archiveHealthStreamMonth(
         pruneSyncedTombstones: pruneAfterArchive,
       });
 
-      const [liveRows, existingLiveSegments] = await Promise.all([
-        txClient
-          .select({
-            uuid: healthReading.uuid,
-            start: healthReading.start,
-            end: healthReading.end,
-            value: healthReading.value,
-            source: healthOrigin.source,
-            unit: healthOrigin.unit,
-            envelope: healthOrigin.envelope,
-            parts: healthReading.parts,
-            flags: healthReading.flags,
-            label: healthReading.label,
-            extra: healthReading.extra,
-          })
-          .from(healthReading)
-          .innerJoin(healthOrigin, eq(healthOrigin.id, healthReading.originId))
-          .where(
-            and(
-              eq(healthReading.streamId, streamId),
-              isNotNull(healthReading.start),
-              isNotNull(healthReading.end),
-              gte(healthReading.start, monthStart),
-              lt(healthReading.start, nextMonthStart),
-            ),
-          )
-          .orderBy(desc(healthReading.start), desc(healthReading.uuid)),
-        txClient
-          .select()
-          .from(healthArchiveSegment)
-          .where(
-            and(
-              eq(healthArchiveSegment.streamId, streamId),
-              eq(healthArchiveSegment.monthKey, monthKey),
-              isNull(healthArchiveSegment.supersededAt),
-              isNull(healthArchiveSegment.erasedAt),
-            ),
-          )
-          .orderBy(desc(healthArchiveSegment.generation))
-          .limit(1),
-      ]);
+      const existingLiveSegments = await txClient
+        .select()
+        .from(healthArchiveSegment)
+        .where(
+          and(
+            eq(healthArchiveSegment.streamId, streamId),
+            eq(healthArchiveSegment.monthKey, monthKey),
+            isNull(healthArchiveSegment.supersededAt),
+            isNull(healthArchiveSegment.erasedAt),
+          ),
+        )
+        .orderBy(desc(healthArchiveSegment.generation))
+        .limit(1);
 
       const prevLiveSegment = existingLiveSegments[0] ?? null;
-
-      const multipartUuids = liveRows
-        .filter((row) => row.parts > 0)
-        .map((row) => row.uuid);
-      const partsByUuid = new Map<string, string[]>();
-      if (multipartUuids.length > 0) {
-        const partRows = await txClient
-          .select({
-            uuid: healthReadingPart.uuid,
-            index: healthReadingPart.index,
-            data: healthReadingPart.data,
-          })
-          .from(healthReadingPart)
-          .where(
-            and(
-              eq(healthReadingPart.streamId, streamId),
-              inArray(healthReadingPart.uuid, multipartUuids),
-            ),
-          )
-          .orderBy(asc(healthReadingPart.uuid), asc(healthReadingPart.index));
-        for (const partRow of partRows) {
-          const key = partRow.uuid.toLowerCase();
-          let list = partsByUuid.get(key);
-          if (!list) {
-            list = [];
-            partsByUuid.set(key, list);
-          }
-          list.push(partRow.data);
-        }
-      }
-
-      // Merge hot rows over surviving samples from the single current live
-      // segment for this stream-month (if any).
-      const mergedByUuid = new Map<string, ArchivedHealthSample>();
-      const hotLiveUuids = new Set<string>();
-      for (const row of liveRows) {
-        const uuid = row.uuid.toLowerCase();
-        hotLiveUuids.add(uuid);
-        const partPayloads =
-          row.parts > 0 ? (partsByUuid.get(uuid) ?? []) : undefined;
-        if (row.parts > 0 && partPayloads?.length !== row.parts) {
-          throw createAppError(
-            "HEALTH_UPLOAD_INVALID",
-            `Incomplete multipart sample ${uuid} in stream ${streamId}: expected ${row.parts} parts, found ${partPayloads?.length ?? 0}.`,
-          );
-        }
-        mergedByUuid.set(uuid, {
-          uuid,
-          start: row.start!.toISOString(),
-          end: row.end!.toISOString(),
-          value: row.value,
-          source: row.source,
-          unit: row.unit,
-          envelope: row.envelope,
-          parts: row.parts,
-          flags: row.flags,
-          label: row.label,
-          extra: row.extra,
-          ...(partPayloads ? { partPayloads } : {}),
-        });
-      }
-
-      if (prevLiveSegment) {
-        const prevRecords = await readArchiveSegmentRecords(
+      const { liveRows, partsByUuid } = await loadMonthHotReadings(
+        txClient,
+        streamId,
+        monthStart,
+        nextMonthStart,
+      );
+      const { finalSamples, hotLiveUuids, tombstonedHotUuids } =
+        await mergeMonthSamplesWithPredecessor(
+          txClient,
           bucket,
-          prevLiveSegment.objectKey,
+          streamId,
+          monthKey,
+          liveRows,
+          partsByUuid,
+          prevLiveSegment,
         );
-        if (!prevRecords) {
-          throw new Error(
-            `Live archive object ${prevLiveSegment.objectKey} missing from R2 while compacting ${monthKey}.`,
-          );
-        }
-        const candidateRecs: ArchivedHealthSample[] = [];
-        for (const rec of prevRecords) {
-          const uuid = rec.uuid.toLowerCase();
-          if (!mergedByUuid.has(uuid)) {
-            candidateRecs.push({ ...rec, uuid });
-          }
-        }
-        if (candidateRecs.length > 0) {
-          const candidateUuids = candidateRecs.map((rec) => rec.uuid);
-          const hotShadowed = await txClient
-            .select({ uuid: healthReading.uuid })
-            .from(healthReading)
-            .where(
-              and(
-                eq(healthReading.streamId, streamId),
-                inArray(healthReading.uuid, candidateUuids),
-              ),
-            );
-          const shadowedSet = new Set(
-            hotShadowed.map((row) => row.uuid.toLowerCase()),
-          );
-          for (const rec of candidateRecs) {
-            if (shadowedSet.has(rec.uuid)) continue;
-            mergedByUuid.set(rec.uuid, rec);
-          }
-        }
-      }
-
-      // Filter out any UUID in HealthReadingTombstone that is permanently
-      // deleted (`activeMonthKey IS NULL`) or moved to another month
-      // (`activeMonthKey <> monthKey`).
-      const tombstonedHotUuids: string[] = [];
-      if (mergedByUuid.size > 0) {
-        const allMergedUuids = [...mergedByUuid.keys()];
-        for (let i = 0; i < allMergedUuids.length; i += PRUNE_CHUNK_SIZE) {
-          const chunk = allMergedUuids.slice(i, i + PRUNE_CHUNK_SIZE);
-          const tombstones = await txClient
-            .select({
-              uuid: healthReadingTombstone.uuid,
-              activeMonthKey: healthReadingTombstone.activeMonthKey,
-            })
-            .from(healthReadingTombstone)
-            .where(
-              and(
-                eq(healthReadingTombstone.streamId, streamId),
-                inArray(healthReadingTombstone.uuid, chunk),
-              ),
-            );
-          for (const row of tombstones) {
-            const uuid = row.uuid.toLowerCase();
-            if (
-              row.activeMonthKey === null ||
-              row.activeMonthKey !== monthKey
-            ) {
-              mergedByUuid.delete(uuid);
-              if (row.activeMonthKey === null && hotLiveUuids.has(uuid)) {
-                tombstonedHotUuids.push(uuid);
-              }
-            }
-          }
-        }
-      }
 
       const canPrune =
         pruneAfterArchive &&
         streamRow.rollupVersion >= CURRENT_HEALTH_ROLLUP_VERSION &&
         streamRow.daysRolledUp;
-
-      const finalSamples = [...mergedByUuid.values()].sort(compareSamplesDesc);
       if (finalSamples.length === 0) {
         // Supersede any prior live segment whose samples were all deleted/moved.
         if (prevLiveSegment) {
@@ -1178,6 +1859,15 @@ export async function archiveHealthStreamMonth(
             tombstonedHotUuids,
             monthStart,
             nextMonthStart,
+          );
+        }
+        if (prevLiveSegment || tombstonedHotUuids.length > 0) {
+          await refreshInitializedCoverageBounds(
+            tx,
+            streamRow.memberId,
+            streamId,
+            streamRow.type,
+            bucket,
           );
         }
         // Nothing was uploaded to R2; release the unused cleanup reservation.
@@ -1218,7 +1908,9 @@ export async function archiveHealthStreamMonth(
         .limit(1);
       const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
       const encoded = await encodeHealthArchiveSegment(finalSamples);
+      const uuidBloom = buildUuidBloomFilter(finalSamples.map((s) => s.uuid));
 
+      putStarted = true;
       await bucket.put(objectKey, encoded.bytes, {
         httpMetadata: {
           contentType: "application/x-ndjson",
@@ -1234,21 +1926,26 @@ export async function archiveHealthStreamMonth(
       });
 
       // Verify R2 object integrity BEFORE publishing HealthArchiveSegment or
-      // pruning any hot rows. Any mismatch rolls back without mutating Postgres
-      // while the pre-committed HealthArchiveDeletion reservation guarantees
-      // durable cleanup even if immediate deletion or the process fails.
-      const { verification } = await verifyArchiveObject(bucket, {
-        segmentId,
-        objectKey,
-        byteSize: encoded.byteSize,
-        sha256: encoded.sha256,
-        sampleCount: encoded.sampleCount,
-        minStart,
-        maxStart,
-        minEnd,
-        maxEnd,
-        erasedAt: null,
-      });
+      // pruning any hot rows (`collectRecords: false` avoids duplicating the
+      // full sample array in memory). Any mismatch rolls back without mutating
+      // Postgres while the pre-committed HealthArchiveDeletion reservation
+      // guarantees durable cleanup until `reservationExpiresAt`.
+      const { verification } = await verifyArchiveObject(
+        bucket,
+        {
+          segmentId,
+          objectKey,
+          byteSize: encoded.byteSize,
+          sha256: encoded.sha256,
+          sampleCount: encoded.sampleCount,
+          minStart,
+          maxStart,
+          minEnd,
+          maxEnd,
+          erasedAt: null,
+        },
+        { collectRecords: false },
+      );
       if (!verification.ok) {
         throw new Error(
           `Archived segment ${segmentId} failed verification: ${verification.errors.join("; ")}`,
@@ -1268,7 +1965,7 @@ export async function archiveHealthStreamMonth(
         now,
       );
 
-      // 2) Insert the new live HealthArchiveSegment.
+      // 2) Insert the new live HealthArchiveSegment with its exact UUID Bloom filter.
       const [createdSegment] = await txClient
         .insert(healthArchiveSegment)
         .values({
@@ -1284,6 +1981,7 @@ export async function archiveHealthStreamMonth(
           minEnd,
           maxEnd,
           sha256: encoded.sha256,
+          uuidBloom,
           archivedAt: now,
           supersededAt: null,
           erasedAt: null,
@@ -1318,36 +2016,15 @@ export async function archiveHealthStreamMonth(
         prunedParts = pruned.prunedParts;
       }
 
-      // Expand already-initialized HealthCoverage bounds without fabricating
-      // incomplete bounds from a single month on legacy rows where earliest/latest
-      // is still NULL (healthStatus falls back to full-stream bounds until backfill).
-      const ignoreBefore =
-        streamRow.type === "HKActivitySummaryTypeIdentifier"
-          ? new Date("2014-01-01T00:00:00.000Z")
-          : null;
-      const validStarts = finalSamples
-        .map((s) => new Date(s.start))
-        .filter((d) => !ignoreBefore || d >= ignoreBefore);
-      if (validStarts.length > 0) {
-        const minValid = new Date(
-          Math.min(...validStarts.map((d) => d.getTime())),
-        );
-        const maxValid = new Date(
-          Math.max(...validStarts.map((d) => d.getTime())),
-        );
-        await txClient
-          .update(healthCoverage)
-          .set({
-            earliest: sql`CASE WHEN ${healthCoverage.earliest} IS NULL THEN NULL ELSE LEAST(${healthCoverage.earliest}, ${minValid}) END`,
-            latest: sql`CASE WHEN ${healthCoverage.latest} IS NULL THEN NULL ELSE GREATEST(${healthCoverage.latest}, ${maxValid}) END`,
-          })
-          .where(
-            and(
-              eq(healthCoverage.memberId, streamRow.memberId),
-              eq(healthCoverage.type, streamRow.type),
-            ),
-          );
-      }
+      // 5) Recompute authoritative HealthCoverage bounds whenever earliest/latest
+      //    is already initialized (preserving NULL on legacy un-backfilled rows).
+      await refreshInitializedCoverageBounds(
+        tx,
+        streamRow.memberId,
+        streamId,
+        streamRow.type,
+        bucket,
+      );
 
       return {
         segment: createdSegment!,
@@ -1357,20 +2034,33 @@ export async function archiveHealthStreamMonth(
       };
     });
   } catch (error) {
-    // Attempt immediate cleanup via the durable HealthArchiveDeletion outbox.
-    // If R2 deletion fails (or if the process crashed before reaching catch),
-    // the pre-committed HealthArchiveDeletion row remains for periodic drain
-    // and future disconnectHealth(erase) retries.
-    await drainPendingHealthArchiveDeletions(db, bucket, {
-      memberId: initialStream.memberId,
-      objectKeys: [objectKey],
-    }).catch((cleanupError) => {
-      // SILENT: durable outbox row remains in Postgres; rethrow original error below.
-      log.error("Failed to drain rollback archive deletion outbox", {
-        objectKey,
-        error: cleanupError,
+    if (!putStarted) {
+      // No bytes ever started uploading to R2; drop the unused reservation immediately.
+      await getDb(db)
+        .delete(healthArchiveDeletion)
+        .where(eq(healthArchiveDeletion.objectKey, objectKey))
+        .catch((cleanupError) => {
+          // SILENT: best-effort cleanup of unused reservation; rethrow original error below.
+          log.error("Failed to remove unused archive deletion reservation", {
+            objectKey,
+            error: cleanupError,
+          });
+        });
+    } else {
+      // Attempt immediate best-effort R2 deletion while keeping the
+      // HealthArchiveDeletion reservation until `reservationExpiresAt` passes
+      // so any zombie late-finishing PUT is still swept by a delayed drain.
+      await drainPendingHealthArchiveDeletions(db, bucket, {
+        memberId: initialStream.memberId,
+        objectKeys: [objectKey],
+      }).catch((cleanupError) => {
+        // SILENT: durable outbox row remains in Postgres; rethrow original error below.
+        log.error("Failed to drain rollback archive deletion outbox", {
+          objectKey,
+          error: cleanupError,
+        });
       });
-    });
+    }
     throw error;
   }
 }
@@ -1380,6 +2070,8 @@ export async function archiveHealthStreamMonth(
  * (by default strictly closed UTC months older than `HEALTH_HOT_RETENTION_DAYS`)
  * and archive up to `maxMonths` segments, optionally pruning verified hot rows
  * once each stream's `HealthDay` v2 rollup is complete.
+ * Skips streams with unreconciled tombstones (`reconciledAt IS NULL`) and
+ * isolates failing months via exponential backoff in `HealthArchiveFailure`.
  */
 export async function archivePendingHealthReadings(
   db: Database,
@@ -1421,18 +2113,40 @@ export async function archivePendingHealthReadings(
           : healthHotRetentionCutoff(hotRetentionDays);
   }
 
-  const eligibleStreams = await client
-    .select({ id: healthStream.id })
-    .from(healthStream)
-    .where(
-      pruneAfterArchive
-        ? and(
-            eq(healthStream.daysRolledUp, true),
-            gte(healthStream.rollupVersion, CURRENT_HEALTH_ROLLUP_VERSION),
-          )
-        : undefined,
-    )
-    .orderBy(asc(healthStream.id));
+  const now = new Date();
+  const unreconciledGuard = sql`NOT EXISTS (
+    SELECT 1
+    FROM "HealthReadingTombstone" t
+    WHERE t."streamId" = ${healthStream.id}
+      AND t."reconciledAt" IS NULL
+  )`;
+
+  const [eligibleStreams, backedOffRows] = await Promise.all([
+    client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        pruneAfterArchive
+          ? and(
+              eq(healthStream.daysRolledUp, true),
+              gte(healthStream.rollupVersion, CURRENT_HEALTH_ROLLUP_VERSION),
+              unreconciledGuard,
+            )
+          : unreconciledGuard,
+      )
+      .orderBy(asc(healthStream.id)),
+    client
+      .select({
+        streamId: healthArchiveFailure.streamId,
+        monthKey: healthArchiveFailure.monthKey,
+      })
+      .from(healthArchiveFailure)
+      .where(gt(healthArchiveFailure.nextRetryAt, now)),
+  ]);
+
+  const backedOffKeys = new Set(
+    backedOffRows.map((row) => `${row.streamId}:${row.monthKey}`),
+  );
 
   // When not pruning hot rows (e.g. archive-only mode), skip stream-months that
   // already have a live HealthArchiveSegment so repeated passes advance cleanly.
@@ -1478,13 +2192,18 @@ export async function archivePendingHealthReadings(
       if (!row?.start) break;
       const monthKey = utcMonthKey(row.start);
       const { nextMonthStart } = monthKeyBounds(monthKey);
-      if (pruneAfterArchive || !liveSegmentKeys.has(`${s.id}:${monthKey}`)) {
+      const targetKey = `${s.id}:${monthKey}`;
+      if (
+        !backedOffKeys.has(targetKey) &&
+        (pruneAfterArchive || !liveSegmentKeys.has(targetKey))
+      ) {
         targets.push({ streamId: s.id, monthKey });
       }
       afterStart = nextMonthStart;
     }
   }
 
+  // Computed strictly over non-backed-off eligible months.
   const more = targets.length > maxMonths;
   const batch = targets.slice(0, maxMonths);
   const segments: HealthArchiveSegmentRow[] = [];
@@ -1493,16 +2212,79 @@ export async function archivePendingHealthReadings(
   let prunedParts = 0;
 
   for (const target of batch) {
-    const result = await archiveHealthStreamMonth(db, bucket, {
-      streamId: target.streamId,
-      monthKey: target.monthKey,
-      pruneAfterArchive,
-    });
-    if (result) {
-      segments.push(result.segment);
-      archivedSamples += result.segment.sampleCount;
-      prunedReadings += result.prunedReadings;
-      prunedParts += result.prunedParts;
+    try {
+      const result = await archiveHealthStreamMonth(db, bucket, {
+        streamId: target.streamId,
+        monthKey: target.monthKey,
+        pruneAfterArchive,
+      });
+      await client
+        .delete(healthArchiveFailure)
+        .where(
+          and(
+            eq(healthArchiveFailure.streamId, target.streamId),
+            eq(healthArchiveFailure.monthKey, target.monthKey),
+          ),
+        );
+      if (result) {
+        segments.push(result.segment);
+        archivedSamples += result.segment.sampleCount;
+        prunedReadings += result.prunedReadings;
+        prunedParts += result.prunedParts;
+      }
+    } catch (error) {
+      // SILENT: per-month failure is isolated, logged, and backed off in
+      // HealthArchiveFailure so healthy months still archive & prune.
+      const message = error instanceof Error ? error.message : String(error);
+      log.error("Failed to archive health stream-month; backing off", {
+        streamId: target.streamId,
+        monthKey: target.monthKey,
+        error,
+      });
+      const [streamExists] = await client
+        .select({ id: healthStream.id })
+        .from(healthStream)
+        .where(eq(healthStream.id, target.streamId))
+        .limit(1);
+      if (streamExists) {
+        const [existingFailure] = await client
+          .select({ attempts: healthArchiveFailure.attempts })
+          .from(healthArchiveFailure)
+          .where(
+            and(
+              eq(healthArchiveFailure.streamId, target.streamId),
+              eq(healthArchiveFailure.monthKey, target.monthKey),
+            ),
+          )
+          .limit(1);
+        const nextAttempts = (existingFailure?.attempts ?? 0) + 1;
+        const failNow = new Date();
+        const nextRetryAt = new Date(
+          failNow.getTime() + archiveFailureBackoffMs(nextAttempts),
+        );
+        await client
+          .insert(healthArchiveFailure)
+          .values({
+            streamId: target.streamId,
+            monthKey: target.monthKey,
+            attempts: nextAttempts,
+            lastError: message,
+            nextRetryAt,
+            updatedAt: failNow,
+          })
+          .onConflictDoUpdate({
+            target: [
+              healthArchiveFailure.streamId,
+              healthArchiveFailure.monthKey,
+            ],
+            set: {
+              attempts: nextAttempts,
+              lastError: message,
+              nextRetryAt,
+              updatedAt: failNow,
+            },
+          });
+      }
     }
   }
 
@@ -1556,18 +2338,22 @@ export async function verifyAndRestoreHealthSegment(
     throw new Error(`HealthArchiveSegment ${segmentId} not found.`);
   }
 
-  const { verification, records } = await verifyArchiveObject(bucket, {
-    segmentId: seg.id,
-    objectKey: seg.objectKey,
-    byteSize: seg.byteSize,
-    sha256: seg.sha256,
-    sampleCount: seg.sampleCount,
-    minStart: seg.minStart,
-    maxStart: seg.maxStart,
-    minEnd: seg.minEnd,
-    maxEnd: seg.maxEnd,
-    erasedAt: seg.erasedAt,
-  });
+  const { verification, records } = await verifyArchiveObject(
+    bucket,
+    {
+      segmentId: seg.id,
+      objectKey: seg.objectKey,
+      byteSize: seg.byteSize,
+      sha256: seg.sha256,
+      sampleCount: seg.sampleCount,
+      minStart: seg.minStart,
+      maxStart: seg.maxStart,
+      minEnd: seg.minEnd,
+      maxEnd: seg.maxEnd,
+      erasedAt: seg.erasedAt,
+    },
+    { collectRecords: true },
+  );
   if (!verification.ok) {
     throw new Error(
       `Cannot restore segment ${segmentId}: ${verification.errors.join("; ")}`,
@@ -1623,8 +2409,8 @@ export async function verifyAndRestoreHealthSegment(
     const existingLive = new Set<string>();
 
     if (uuids.length > 0) {
-      for (let i = 0; i < uuids.length; i += PRUNE_CHUNK_SIZE) {
-        const chunk = uuids.slice(i, i + PRUNE_CHUNK_SIZE);
+      for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+        const chunk = uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
         const [existingReadings, tombstoneRows] = await Promise.all([
           txClient
             .select({ uuid: healthReading.uuid, start: healthReading.start })
@@ -1860,7 +2646,10 @@ export async function drainPendingHealthArchiveDeletions(
       // that are still in HealthArchiveDeletion and NOT published as a live
       // (non-superseded, non-erased) HealthArchiveSegment.
       const eligibleRows = await txClient
-        .select({ objectKey: healthArchiveDeletion.objectKey })
+        .select({
+          objectKey: healthArchiveDeletion.objectKey,
+          reservationExpiresAt: healthArchiveDeletion.reservationExpiresAt,
+        })
         .from(healthArchiveDeletion)
         .where(
           and(
@@ -1876,21 +2665,52 @@ export async function drainPendingHealthArchiveDeletions(
       const eligibleKeys = eligibleRows.map((row) => row.objectKey);
       if (eligibleKeys.length === 0) return;
 
-      try {
-        await bucket.delete(eligibleKeys);
+      const finishDeletedRows = async (
+        rows: ReadonlyArray<{
+          objectKey: string;
+          reservationExpiresAt: Date | null;
+        }>,
+      ) => {
+        const now = new Date();
+        const keys = rows.map((r) => r.objectKey);
         await txClient
           .update(healthArchiveSegment)
-          .set({ erasedAt: new Date() })
+          .set({ erasedAt: now })
           .where(
             and(
-              inArray(healthArchiveSegment.objectKey, eligibleKeys),
+              inArray(healthArchiveSegment.objectKey, keys),
               isNotNull(healthArchiveSegment.supersededAt),
               isNull(healthArchiveSegment.erasedAt),
             ),
           );
-        await txClient
-          .delete(healthArchiveDeletion)
-          .where(inArray(healthArchiveDeletion.objectKey, eligibleKeys));
+        const removableKeys: string[] = [];
+        const retainedKeys: string[] = [];
+        for (const row of rows) {
+          if (
+            row.reservationExpiresAt === null ||
+            row.reservationExpiresAt <= now
+          ) {
+            removableKeys.push(row.objectKey);
+          } else {
+            retainedKeys.push(row.objectKey);
+          }
+        }
+        if (removableKeys.length > 0) {
+          await txClient
+            .delete(healthArchiveDeletion)
+            .where(inArray(healthArchiveDeletion.objectKey, removableKeys));
+        }
+        if (retainedKeys.length > 0) {
+          await txClient
+            .update(healthArchiveDeletion)
+            .set({ lastError: null })
+            .where(inArray(healthArchiveDeletion.objectKey, retainedKeys));
+        }
+      };
+
+      try {
+        await bucket.delete(eligibleKeys);
+        await finishDeletedRows(eligibleRows);
         deletedCount += eligibleKeys.length;
       } catch (batchError) {
         // SILENT: batch delete failure is logged and retried per-key so every remaining key is still deleted.
@@ -1898,22 +2718,11 @@ export async function drainPendingHealthArchiveDeletions(
           batchSize: eligibleKeys.length,
           error: batchError,
         });
-        for (const key of eligibleKeys) {
+        for (const row of eligibleRows) {
+          const key = row.objectKey;
           try {
             await bucket.delete(key);
-            await txClient
-              .update(healthArchiveSegment)
-              .set({ erasedAt: new Date() })
-              .where(
-                and(
-                  eq(healthArchiveSegment.objectKey, key),
-                  isNotNull(healthArchiveSegment.supersededAt),
-                  isNull(healthArchiveSegment.erasedAt),
-                ),
-              );
-            await txClient
-              .delete(healthArchiveDeletion)
-              .where(eq(healthArchiveDeletion.objectKey, key));
+            await finishDeletedRows([row]);
             deletedCount++;
           } catch (keyError) {
             // SILENT: failure is logged and persisted on HealthArchiveDeletion so erasure can retry later.

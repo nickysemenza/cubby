@@ -7,6 +7,7 @@ import type {
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  customType,
   doublePrecision,
   index,
   integer,
@@ -19,6 +20,25 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+
+const pgBytea = customType<{
+  data: Uint8Array;
+  driverData: Buffer | Uint8Array | string;
+}>({
+  dataType() {
+    return "bytea";
+  },
+  toDriver(value: Uint8Array): Buffer {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  },
+  fromDriver(value: Buffer | Uint8Array | string): Uint8Array {
+    if (value instanceof Uint8Array) return value;
+    if (typeof value === "string" && value.startsWith("\\x")) {
+      return Buffer.from(value.slice(2), "hex");
+    }
+    return Buffer.from(value);
+  },
+});
 
 import {
   ledgerParty,
@@ -216,6 +236,7 @@ export const healthArchiveSegment = pgTable(
     minEnd: timestamp("minEnd").notNull(),
     maxEnd: timestamp("maxEnd").notNull(),
     sha256: text("sha256").notNull(),
+    uuidBloom: pgBytea("uuidBloom"),
     archivedAt: timestamp("archivedAt").notNull().defaultNow(),
     supersededAt: timestamp("supersededAt", { mode: "date" }),
     erasedAt: timestamp("erasedAt"),
@@ -252,8 +273,14 @@ export const healthReadingTombstone = pgTable(
     uuid: uuid("uuid").notNull(),
     activeMonthKey: text("activeMonthKey"),
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    reconciledAt: timestamp("reconciledAt", { mode: "date" }).defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.streamId, t.uuid] })],
+  (t) => [
+    primaryKey({ columns: [t.streamId, t.uuid] }),
+    index("HealthReadingTombstone_unreconciled_idx")
+      .on(t.streamId, t.updatedAt)
+      .where(sql`${t.reconciledAt} IS NULL`),
+  ],
 );
 
 export type HealthReadingTombstoneRow =
@@ -296,9 +323,31 @@ export const healthArchiveDeletion = pgTable("HealthArchiveDeletion", {
   objectKey: text("objectKey").primaryKey(),
   memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
   enqueuedAt: timestamp("enqueuedAt").notNull().defaultNow(),
+  reservationExpiresAt: timestamp("reservationExpiresAt", { mode: "date" }),
   attempts: integer("attempts").notNull().default(0),
   lastError: text("lastError"),
 });
 
 export type HealthArchiveDeletionRow =
   typeof healthArchiveDeletion.$inferSelect;
+
+/**
+ * Per-(streamId, monthKey) archival backoff tracker so a single failing month
+ * never blocks other healthy months or PHI deletion drains.
+ */
+export const healthArchiveFailure = pgTable(
+  "HealthArchiveFailure",
+  {
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    monthKey: text("monthKey").notNull(),
+    attempts: integer("attempts").notNull().default(1),
+    lastError: text("lastError").notNull(),
+    nextRetryAt: timestamp("nextRetryAt", { mode: "date" }).notNull(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.streamId, t.monthKey] })],
+);
+
+export type HealthArchiveFailureRow = typeof healthArchiveFailure.$inferSelect;

@@ -1694,6 +1694,65 @@ async function runLocationInventoryJob(
   }
 }
 
+async function runDerivedCatchUpPostWork(db: Database): Promise<void> {
+  const [
+    { refreshDirtyCoachingMembers },
+    { USDAClient },
+    { requestUsdaRelease },
+    { backfillPendingHealthDays, reconcilePendingHealthTombstones },
+    { archivePendingHealthReadings, drainPendingHealthArchiveDeletions },
+    { getArchiveBucket },
+  ] = await Promise.all([
+    import("~/domains/coaching/server/service/coaching.service"),
+    import("~/server/clients/usda"),
+    import("~/domains/usda-release/server/service/client"),
+    import("~/domains/health/server/repo/archive"),
+    import("~/domains/health/server/repo/health-archive-r2"),
+    import("~/server/cf-env"),
+  ]);
+  await refreshDirtyCoachingMembers(db, new USDAClient(requestUsdaRelease()));
+  const archiveBucket = getArchiveBucket();
+  // Drain any orphaned, superseded, or previously failed R2 PHI erasure rows
+  // BEFORE archival so archival errors can never starve PHI deletion retries.
+  await drainPendingHealthArchiveDeletions(db, archiveBucket, {
+    minAgeMs: 120_000,
+    limit: 100,
+  });
+  const healthBackfill = await backfillPendingHealthDays(db);
+  const healthReconcile = archiveBucket
+    ? await reconcilePendingHealthTombstones(db, archiveBucket, {
+        maxStreams: 6,
+      })
+    : { reconciledStreams: 0, reconciledTombstones: 0, more: false };
+  let healthArchive: { more: boolean } = { more: false };
+  try {
+    if (archiveBucket) {
+      healthArchive = await archivePendingHealthReadings(db, archiveBucket, {
+        maxMonths: 6,
+        pruneAfterArchive: true,
+      });
+    }
+  } finally {
+    // Best-effort trailing drain for newly superseded or rolled-back keys;
+    // wrapped so archival errors still never skip deletion drain.
+    await drainPendingHealthArchiveDeletions(db, archiveBucket, {
+      minAgeMs: 120_000,
+      limit: 100,
+    }).catch((drainError) => {
+      // SILENT: durable HealthArchiveDeletion outbox rows remain for next pass.
+      log.error("Trailing health archive deletion drain failed", {
+        error: drainError,
+      });
+    });
+  }
+  if (healthBackfill.more || healthReconcile.more || healthArchive.more) {
+    await enqueueBackgroundJob({
+      version: 4,
+      kind: "derived_catch_up",
+    });
+  }
+}
+
 async function runBackgroundJobV4(
   db: Database,
   message: Exclude<BackgroundJobMessage, { kind: "scheduled_job" }>,
@@ -1812,46 +1871,7 @@ async function runBackgroundJobV4(
         },
       );
       if (catchUpPage?.done) {
-        const [
-          { refreshDirtyCoachingMembers },
-          { USDAClient },
-          { requestUsdaRelease },
-          { backfillPendingHealthDays },
-          { archivePendingHealthReadings, drainPendingHealthArchiveDeletions },
-          { getArchiveBucket },
-        ] = await Promise.all([
-          import("~/domains/coaching/server/service/coaching.service"),
-          import("~/server/clients/usda"),
-          import("~/domains/usda-release/server/service/client"),
-          import("~/domains/health/server/repo/archive"),
-          import("~/domains/health/server/repo/health-archive-r2"),
-          import("~/server/cf-env"),
-        ]);
-        await refreshDirtyCoachingMembers(
-          db,
-          new USDAClient(requestUsdaRelease()),
-        );
-        const healthBackfill = await backfillPendingHealthDays(db);
-        const archiveBucket = getArchiveBucket();
-        const healthArchive = archiveBucket
-          ? await archivePendingHealthReadings(db, archiveBucket, {
-              maxMonths: 6,
-              pruneAfterArchive: true,
-            })
-          : { more: false };
-        // Drain any orphaned, superseded, or previously failed R2 PHI erasure rows
-        // older than 2 minutes so crashed uploads/erasures and superseded generations
-        // converge without waiting for a new erase.
-        await drainPendingHealthArchiveDeletions(db, archiveBucket, {
-          minAgeMs: 120_000,
-          limit: 100,
-        });
-        if (healthBackfill.more || healthArchive.more) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "derived_catch_up",
-          });
-        }
+        await runDerivedCatchUpPostWork(db);
       }
       return;
     }
