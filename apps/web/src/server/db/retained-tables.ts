@@ -101,6 +101,7 @@ import {
   index,
   integer,
   jsonb,
+  pgSequence,
   pgTable,
   pgView,
   text,
@@ -158,6 +159,20 @@ const pgTsVector = customType<{
     return "tsvector";
   },
 });
+
+const pgXid8 = customType<{
+  data: string;
+  driverData: string;
+}>({
+  dataType() {
+    return "xid8";
+  },
+});
+
+/** Monotonic catalog delta revision sequence stamped onto `SearchDocument` writes. */
+export const searchDocumentCatalogRevisionSeq = pgSequence(
+  "SearchDocument_catalogRevision_seq",
+);
 
 export {
   account,
@@ -294,6 +309,10 @@ export const searchDocument = pgTable(
     embeddedTextHash: text("embeddedTextHash"),
     /** When this document's vector was last upserted to Vectorize; cleared once removed. */
     embeddedAt: timestamp("embeddedAt", { mode: "date" }),
+    /** Monotonic revision stamped by trigger on catalog-visible writes and tombstones. */
+    catalogRevision: bigint("catalogRevision", { mode: "bigint" }),
+    /** Writing transaction ID stamped alongside `catalogRevision` for commit-order-safe delta scans. */
+    catalogXid: pgXid8("catalogXid").default(sql`pg_current_xact_id()`),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -329,8 +348,31 @@ export const searchDocument = pgTable(
       .where(
         sql`${table.deletedAt} IS NULL AND ${table.groupProductId} IS NOT NULL`,
       ),
+    index("SearchDocument_catalog_revision_idx")
+      .on(table.catalogRevision)
+      .where(sql`${table.catalogRevision} IS NOT NULL`),
+    index("SearchDocument_catalog_xid_revision_idx")
+      .on(table.catalogXid, table.catalogRevision)
+      .where(
+        sql`${table.catalogXid} IS NOT NULL AND ${table.catalogRevision} IS NOT NULL`,
+      ),
   ],
 );
+
+/**
+ * Retention watermark and database epoch for `sync.catalogDelta`.
+ * Raising `minRetainedRevision` (e.g. when pruning old `SearchDocument`
+ * tombstones) or rotating `epochId` causes clients with older cursors to
+ * receive `resetRequired: true` and re-bootstrap cleanly.
+ */
+export const catalogDeltaState = pgTable("CatalogDeltaState", {
+  id: text("id").primaryKey().default("default"),
+  minRetainedRevision: bigint("minRetainedRevision", { mode: "bigint" })
+    .notNull()
+    .default(sql`0`),
+  epochId: uuid("epochId").notNull().defaultRandom(),
+  updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+});
 
 /**
  * A member's "this gap does not apply" for one data-quality check on one
