@@ -817,6 +817,7 @@ export const productScaffold = listScaffold<
         const identities = await externalIds.load(page.idPage);
         const mappings = await unitMappings.load(page.idPage);
         const prices = await pricing.load(page);
+        const live = await averages.load(page.idPage);
         const published = await stored.load(page.idPage);
         const prepared = page.rows.map((row) => {
           const id = parseShortcodeFor("product", row.shortcode);
@@ -846,13 +847,20 @@ export const productScaffold = listScaffold<
           };
         });
         const projections = projectProductUnitPriceBatch(
-          prepared.map(({ seed, food, service }) => ({
-            product: { ...seed, food },
-            price: seed.pricing.effectivePrice,
-            measuredPrices: seed.pricing.measuredPrices ?? [],
-            averagePrices: seed.pricing.averagePrices ?? undefined,
-            service,
-          })),
+          prepared.map(({ rowId, seed, food, service }) => {
+            const groups = live?.get(rowId);
+            // Live averages already hold every price, so a stored one they no
+            // longer support belongs to a record that is gone.
+            const priced =
+              !groups || groups.some((group) => group.unit === "each");
+            return {
+              product: { ...seed, food },
+              price: priced ? seed.pricing.effectivePrice : null,
+              measuredPrices: groups ? [] : (seed.pricing.measuredPrices ?? []),
+              averagePrices: seed.pricing.averagePrices ?? undefined,
+              service,
+            };
+          }),
         );
         return new Map(
           prepared.map(({ rowId, food }, index) => {

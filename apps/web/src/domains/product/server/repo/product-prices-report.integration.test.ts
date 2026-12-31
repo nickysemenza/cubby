@@ -349,4 +349,39 @@ describe("Product prices report", () => {
     );
     await expectUnitPrice("$6/oz");
   });
+
+  it("clears the header with the last price it can convert", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic dried mint" }),
+      ctx.actor,
+    );
+    const save = async (price: number, unit: string) =>
+      z.object({ item: z.object({ id: z.string() }) }).parse(
+        await kernel({
+          action: "create",
+          entity: "price",
+          data: {
+            productId: product.id,
+            vendorId: null,
+            price,
+            amount: { value: 1, unit },
+            seenOn: "2026-01-01",
+            estimated: false,
+            sourceUrl: null,
+          },
+        }),
+      ).item.id;
+    const each = await save(4, "each");
+    const ounce = await save(2, "oz");
+    await drainFixtureDerivedWrites(ctx.db);
+    expect(await readHeader(product.id)).toContain("$2/oz");
+
+    await kernel({ action: "delete", entity: "price", ids: [ounce] });
+    expect(await readHeader(product.id)).toContain("$4/ea");
+    await kernel({ action: "delete", entity: "price", ids: [each] });
+    expect(await readHeader(product.id)).toBeNull();
+    await save(3, "bunch");
+    expect(await readHeader(product.id)).toBeNull();
+  });
 });

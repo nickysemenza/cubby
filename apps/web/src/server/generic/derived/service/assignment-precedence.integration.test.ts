@@ -163,7 +163,7 @@ describe("stored price projection alignment", () => {
     );
   });
 
-  it("keeps unit prices on the selected valuation while expense recomputation is pending", async () => {
+  it("averages live prices while the stored valuation awaits recomputation", async () => {
     const product = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic cached unit price" }),
@@ -196,7 +196,7 @@ describe("stored price projection alignment", () => {
       amount: 13,
       label: "$13",
     });
-    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$13/ea");
+    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$15/ea");
     expect(detail.fields.unitPriceDetailLabel.result).toMatchObject({
       kind: "live",
       decision: { provenance: { kind: "computed" } },
@@ -209,7 +209,7 @@ describe("stored price projection alignment", () => {
     });
     const row = entityFieldEnvelopeSchemas.product.list.parse(listed.items[0]);
     expect(fieldValueOf(row.fields.unitPrice)?.natural).toEqual({
-      price: 13,
+      price: 15,
       unit: "each",
     });
     const explanation = await explainField(context(), {
@@ -218,12 +218,12 @@ describe("stored price projection alignment", () => {
       field: "unitPrice",
       surface: "detail",
     });
-    expect(fieldValueOf(explanation.envelope)).toBe("$13/ea");
+    expect(fieldValueOf(explanation.envelope)).toBe("$15/ea");
     expect(explanation.sources).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          label: "Selected valuation price",
-          value: 13,
+          label: "Average price in each unit",
+          value: [{ unit: "each", price: 15, count: 1, estimated: false }],
         }),
         expect.objectContaining({
           label: "Complete unit conversion graph",
@@ -261,7 +261,7 @@ describe("stored price projection alignment", () => {
     );
     expect(fieldValueOf(weighted.fields.price)).toBe(13);
     expect(fieldValueOf(weighted.fields.unitPrice)?.perGram).toBeCloseTo(
-      0.13,
+      0.15,
       9,
     );
     expect(weighted.fields.unitPrice.result).toMatchObject({
@@ -284,7 +284,7 @@ describe("stored price projection alignment", () => {
     expect(
       z.object({ perGram: z.number() }).parse(fieldValueOf(selectedUnit))
         .perGram,
-    ).toBeCloseTo(0.13, 9);
+    ).toBeCloseTo(0.15, 9);
     expect(selected.items[0]).not.toHaveProperty("fields.price");
     expect(selected.items[0]).not.toHaveProperty("unitMappings");
     expect(selected.items[0]).not.toHaveProperty("food");

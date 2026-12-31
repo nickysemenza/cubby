@@ -2011,8 +2011,8 @@ Rules:
                 label: "Product accounting category",
               },
               {
-                path: "price",
-                label: "Selected valuation price",
+                path: "pricing.averagePrices",
+                label: "Average price in each unit",
               },
               {
                 path: "unitPriceMappings",

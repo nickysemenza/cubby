@@ -26,7 +26,6 @@ const priceInputs = rawProductDetail.pick({
   unitMappings: true,
   food: true,
   labelNutrition: true,
-  pricing: true,
   category: true,
 });
 
@@ -88,7 +87,7 @@ export async function productPricesReport(
   const observations = observationsById.get(productId) ?? [];
   const [record] = read.data;
   if (record === undefined) return [];
-  const { pricing, category, ...product } = priceInputs.parse(record);
+  const { category, ...product } = priceInputs.parse(record);
   const conversions = {
     ...product,
     // Only the observation itself may price its row.
@@ -101,8 +100,8 @@ export async function productPricesReport(
   const [header, ...rows] = getProductDisplays([
     {
       ...product,
-      price: pricing.effectivePrice,
-      measuredPrices: pricing.measuredPrices ?? [],
+      price: null,
+      measuredPrices: [],
       averagePrices: summarizeAveragePriceGroups(observations),
     },
     ...observations.map((observation) => ({

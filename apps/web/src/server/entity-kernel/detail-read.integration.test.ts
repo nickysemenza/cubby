@@ -174,10 +174,11 @@ describe("detail-read query deduplication and data-quality parity", () => {
     // Baseline dirty counts (with attachment): purchase=33, purchase quality=13,
     // meal=12 (11 without attachment + 1 embedded Image envelope), inventory=20.
     expect(dirtyPurchase.queryCount).toBeLessThanOrEqual(28);
-    // Product pricing adds one batched lookup each for saved and measured Prices.
-    expect(dirtyPurchaseQuality.queryCount).toBeLessThanOrEqual(12);
+    // Product pricing adds one batched lookup each for saved, measured and average
+    // Prices, in a purchase and in the Product an inventory row embeds.
+    expect(dirtyPurchaseQuality.queryCount).toBeLessThanOrEqual(13);
     expect(dirtyMeal.queryCount).toBeLessThanOrEqual(9);
-    expect(dirtyInventory.queryCount).toBeLessThanOrEqual(19);
+    expect(dirtyInventory.queryCount).toBeLessThanOrEqual(20);
 
     // Drain derived caches -> clean/published steady state:
     await drainStoredDerived(db);
@@ -215,7 +216,7 @@ describe("detail-read query deduplication and data-quality parity", () => {
     expect(cleanPurchase.queryCount).toBeLessThanOrEqual(20);
     expect(cleanPurchaseQuality.queryCount).toBeLessThanOrEqual(2);
     expect(cleanMeal.queryCount).toBeLessThanOrEqual(8);
-    expect(cleanInventory.queryCount).toBeLessThanOrEqual(19);
+    expect(cleanInventory.queryCount).toBeLessThanOrEqual(20);
 
     // Verify 100% parity between dirty (live) and clean (snapshot fast-path) outputs!
     expect(cleanPurchaseQuality.value.get(purchase.id)).toEqual(

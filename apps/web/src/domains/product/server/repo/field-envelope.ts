@@ -73,15 +73,10 @@ const rowPricingAverage = z.object({
     .nullish(),
 });
 
-/** A Product read's own row holds live averages; embedded rows fall back to stored ones. */
 function readAveragePrices(
   row: Record<string, unknown>,
   stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
 ): ProductAveragePrice[] | undefined {
-  const fromRow = rowPricingAverage.safeParse(row);
-  if (fromRow.success && fromRow.data.pricing?.averagePrices != null) {
-    return fromRow.data.pricing.averagePrices;
-  }
   const priceRead = stored?.get("price");
   if (priceRead?.resultExists && priceRead.evidence !== undefined) {
     const parsed = storedEvidenceAverage.safeParse(priceRead.evidence);
@@ -96,7 +91,40 @@ function readAveragePrices(
       return parsed.data.pricing.averagePrices;
     }
   }
+  const fromRow = rowPricingAverage.safeParse(row);
+  if (fromRow.success && fromRow.data.pricing?.averagePrices != null) {
+    return fromRow.data.pricing.averagePrices;
+  }
   return undefined;
+}
+
+/** The row's averages are at least as new as the stored ones, and explain its unit price. */
+function withRowAverages(
+  pricing: ReadableFieldEnvelope,
+  row: Record<string, unknown>,
+): ReadableFieldEnvelope {
+  const { result } = pricing;
+  const averagePrices =
+    rowPricingAverage.safeParse(row).data?.pricing?.averagePrices;
+  if (
+    averagePrices == null ||
+    result.kind === "missing" ||
+    result.decision.outcome.kind !== "value"
+  )
+    return pricing;
+  const value = z
+    .record(z.string(), z.unknown())
+    .parse(result.decision.outcome.value);
+  return {
+    ...pricing,
+    result: {
+      ...result,
+      decision: {
+        ...result.decision,
+        outcome: { kind: "value", value: { ...value, averagePrices } },
+      },
+    },
+  };
 }
 
 /** Cost and unit-price reads share the selected valuation, even when price is not returned. */
@@ -145,12 +173,15 @@ export function projectProductFieldEnvelopes({
       cost,
       measuredPrices[0] ?? null,
     );
+  const pricing = fieldEnvelopeFor(built, "pricing");
+  if (pricing) selectedFields.pricing = withRowAverages(pricing, row);
   let output = built;
-  // Selected reads already bind unit quotes against the selected valuation.
-  // Their omitted conversion inputs must not be reconstructed as a full row.
+  // A Product's own read already bound its unit quotes, from live averages.
+  // Recomputing them here would bring back the stored ones.
   if (
     needsUnitPrice &&
-    (!Object.hasOwn(row, "unitMappings") || Object.hasOwn(row, "unitPrice"))
+    (!Object.hasOwn(row, "unitMappings") ||
+      unitFields.some((key) => Object.hasOwn(row, key)))
   ) {
     for (const key of unitFields) {
       const original = fieldEnvelopeFor(built, key);

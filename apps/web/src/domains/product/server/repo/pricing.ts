@@ -747,42 +747,19 @@ export function summarizeAveragePriceGroups(
     });
 }
 
-const directObservationRow = z.object({
+const observationSource = z.enum(["expense", "kit", "price"]);
+const observationRow = z.object({
+  source: observationSource,
   productId,
   rowId: z.string(),
-  id: expenseShortcode,
-  name: z.string(),
-  price: z.number().positive(),
-  quantity: z.number().positive(),
-  unit: z.string().min(1).nullable(),
-  date: z.iso.date().nullable(),
-  sellerId: vendorId.nullable(),
-  sellerShortcode: vendorShortcode.nullable(),
-  seller: z.string().nullable(),
-});
-
-const kitObservationRow = z.object({
-  productId,
-  rowId: z.string(),
-  id: expenseShortcode,
-  name: z.string(),
-  price: z.number().positive(),
-  quantity: z.number().positive(),
-  date: z.iso.date().nullable(),
-  sellerId: vendorId.nullable(),
-  sellerShortcode: vendorShortcode.nullable(),
-  seller: z.string().nullable(),
-});
-
-const savedObservationRow = z.object({
-  productId,
-  rowId: z.string(),
-  id: priceShortcode,
+  id: z.union([expenseShortcode, priceShortcode]),
+  name: z.string().nullable(),
   price: z.number().nonnegative(),
-  amountValue: z.number().positive(),
-  amountUnit: z.string().min(1),
+  quantity: z.number().positive(),
+  /** Null counts packs, an Expense's own way of saying `each`. */
+  unit: z.string().min(1).nullable(),
   estimated: z.boolean(),
-  date: z.iso.date(),
+  date: z.iso.date().nullable(),
   sellerId: vendorId.nullable(),
   sellerShortcode: vendorShortcode.nullable(),
   seller: z.string().nullable(),
@@ -803,17 +780,23 @@ export const loadProductPriceObservations = async (
   );
   if (ids.length === 0) return result;
 
-  const client = unwrapDb(db);
-  const [directResult, savedResult, kitResult] = await Promise.all([
-    client.execute(
-      sql`
-      SELECT kpe."productId",
+  // One statement: Product pages read this live, and writes read it inside a
+  // transaction, whose single connection cannot run several at once.
+  const rows = await unwrapDb(db).execute(
+    sql`
+      ${kitAncestorCteSql(
+        kitSeedForProductIds(ids, options.wholeCatalog ?? false),
+        { costShares: true },
+      )}
+      SELECT ${observationSource.enum.expense}::text AS source,
+             kpe."productId",
              kpe.id AS "rowId",
              kpe.shortcode AS id,
              kpe.name,
              (kpe."costMinor" / 100.0)::double precision AS price,
              abs(kpe."productQuantity")::double precision AS quantity,
              kpe."productQuantityUnit" AS unit,
+             false AS estimated,
              coalesce(po.date, kpe.date)::text AS date,
              v.id AS "sellerId",
              v.shortcode AS "sellerShortcode",
@@ -828,22 +811,21 @@ export const loadProductPriceObservations = async (
          AND (
            (${sql.raw(PRICING_PACK_COUNT)} IS NOT NULL AND abs(${sql.raw(PRICING_PACK_COUNT)}) > 0)
            OR (kpe."productQuantityUnit" IS NOT NULL AND kpe."productQuantity" > 0)
-         )`,
-      "objects",
-    ),
-    client.execute(
-      sql`
-      SELECT spr."productId",
-             spr.id AS "rowId",
-             spr.shortcode AS id,
-             (spr."priceMinor"::numeric / 100)::double precision AS price,
-             spr."amountValue"::double precision AS "amountValue",
-             spr."amountUnit" AS "amountUnit",
+         )
+      UNION ALL
+      SELECT ${observationSource.enum.price}::text,
+             spr."productId",
+             spr.id,
+             spr.shortcode,
+             NULL,
+             (spr."priceMinor"::numeric / 100)::double precision,
+             spr."amountValue"::double precision,
+             spr."amountUnit",
              spr."estimated",
-             spr."seenOn"::text AS date,
-             v.id AS "sellerId",
-             v.shortcode AS "sellerShortcode",
-             v.name AS seller
+             spr."seenOn"::text,
+             v.id,
+             v.shortcode,
+             v.name
         FROM "Price" spr
         LEFT JOIN "Vendor" v
           ON v.id = spr."vendorId" AND ${notDeleted("v")}
@@ -851,25 +833,21 @@ export const loadProductPriceObservations = async (
          AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}
          AND spr."amountValue" > 0
          AND spr."priceMinor" >= 0
-         AND spr."productId" = ANY(${uuidArrayParam(ids)})`,
-      "objects",
-    ),
-    client.execute(
-      sql`
-      ${kitAncestorCteSql(
-        kitSeedForProductIds(ids, options.wholeCatalog ?? false),
-        { costShares: true },
-      )}
-      SELECT ka.target AS "productId",
-             kpe.id AS "rowId",
-             kpe.shortcode AS id,
+         AND spr."productId" = ANY(${uuidArrayParam(ids)})
+      UNION ALL
+      SELECT ${observationSource.enum.kit}::text,
+             ka.target,
+             kpe.id,
+             kpe.shortcode,
              kpe.name,
-             (sum((kpe."costMinor"::numeric / 100.0) * ka."costWeight"))::double precision AS price,
-             (sum(abs(${sql.raw(PRICING_PACK_COUNT)})::numeric * ka."unitWeight"))::double precision AS quantity,
-             coalesce(po.date, kpe.date)::text AS date,
-             v.id AS "sellerId",
-             v.shortcode AS "sellerShortcode",
-             v.name AS seller
+             (sum((kpe."costMinor"::numeric / 100.0) * ka."costWeight"))::double precision,
+             (sum(abs(${sql.raw(PRICING_PACK_COUNT)})::numeric * ka."unitWeight"))::double precision,
+             NULL,
+             false,
+             coalesce(po.date, kpe.date)::text,
+             v.id,
+             v.shortcode,
+             v.name
         FROM kit_anc ka
         JOIN "Expense" kpe
           ON kpe."productId" = ka."productId"
@@ -884,114 +862,33 @@ export const loadProductPriceObservations = async (
          AND NOT ${sql.raw(serviceProductSqlText("ka.target"))}
        GROUP BY ka.target, kpe.id, kpe.shortcode, kpe.name,
                 coalesce(po.date, kpe.date), v.id, v.shortcode, v.name`,
-      "objects",
-    ),
-  ]);
+    "objects",
+  );
 
   const rawByProduct = new Map<ProductId, ProductPriceObservation[]>(
     ids.map((id) => [id, []]),
   );
-
-  for (const row of z.array(directObservationRow).parse(directResult)) {
+  for (const row of z.array(observationRow).parse(rows)) {
     const list = rawByProduct.get(row.productId);
     if (!list) continue;
-    if (row.unit === null) {
-      const rate = row.price / row.quantity;
-      if (!Number.isFinite(rate) || rate < 0) continue;
-      list.push({
-        basis: "paid",
-        source: "expense",
-        id: row.id,
-        rowId: row.rowId,
-        name: row.name,
-        sellerId: row.sellerId,
-        sellerShortcode: row.sellerShortcode,
-        seller: row.seller,
-        date: row.date,
-        estimated: false,
-        price: row.price,
-        amount: { value: row.quantity, unit: "each" },
-        normalizedUnit: "each",
-        normalizedQuantity: row.quantity,
-        rate,
-      });
-    } else {
-      const massLb = wasm.mass_to_lb(row.quantity, row.unit);
-      if (massLb === undefined || !Number.isFinite(massLb) || massLb <= 0)
-        continue;
-      const rate = row.price / massLb;
-      if (!Number.isFinite(rate) || rate < 0) continue;
-      list.push({
-        basis: "paid",
-        source: "expense",
-        id: row.id,
-        rowId: row.rowId,
-        name: row.name,
-        sellerId: row.sellerId,
-        sellerShortcode: row.sellerShortcode,
-        seller: row.seller,
-        date: row.date,
-        estimated: false,
-        price: row.price,
-        amount: { value: row.quantity, unit: row.unit },
-        normalizedUnit: "lb",
-        normalizedQuantity: massLb,
-        rate,
-      });
-    }
-  }
-
-  for (const row of z.array(savedObservationRow).parse(savedResult)) {
-    const list = rawByProduct.get(row.productId);
-    if (!list) continue;
-    const unit = row.amountUnit.trim();
+    const { productId: _productId, quantity, unit: statedUnit, ...facts } = row;
+    const unit = statedUnit === null ? "each" : statedUnit.trim();
     if (!unit) continue;
-    const massLb = wasm.mass_to_lb(row.amountValue, unit);
+    const massLb =
+      statedUnit === null ? undefined : wasm.mass_to_lb(quantity, unit);
     const isMass =
       massLb !== undefined && Number.isFinite(massLb) && massLb > 0;
-    const normalizedUnit = isMass ? "lb" : wasm.normalize_unit(unit) || unit;
-    const normalizedQuantity = isMass ? massLb : row.amountValue;
+    // A purchase states packs or a weight; any other unit prices nothing.
+    if (row.source === "expense" && statedUnit !== null && !isMass) continue;
+    const normalizedQuantity = isMass ? massLb : quantity;
     const rate = row.price / normalizedQuantity;
-    if (!Number.isFinite(rate) || rate < 0) continue;
+    if (!Number.isFinite(rate)) continue;
     list.push({
-      basis: "saved",
-      source: "price",
-      id: row.id,
-      rowId: row.rowId,
-      name: null,
-      sellerId: row.sellerId,
-      sellerShortcode: row.sellerShortcode,
-      seller: row.seller,
-      date: row.date,
-      estimated: row.estimated,
-      price: row.price,
-      amount: { value: row.amountValue, unit },
-      normalizedUnit,
+      ...facts,
+      basis: row.source === "price" ? "saved" : "paid",
+      amount: { value: quantity, unit },
+      normalizedUnit: isMass ? "lb" : wasm.normalize_unit(unit),
       normalizedQuantity,
-      rate,
-    });
-  }
-
-  for (const row of z.array(kitObservationRow).parse(kitResult)) {
-    const list = rawByProduct.get(row.productId);
-    if (!list) continue;
-    const rate = row.price / row.quantity;
-    if (!Number.isFinite(rate) || rate < 0) continue;
-    list.push({
-      basis: "paid",
-      source: "kit",
-      id: row.id,
-      rowId: row.rowId,
-      name: row.name,
-      sellerId: row.sellerId,
-      sellerShortcode: row.sellerShortcode,
-      seller: row.seller,
-      date: row.date,
-      estimated: false,
-      price: row.price,
-      amount: { value: row.quantity, unit: "each" },
-      normalizedUnit: "each",
-      normalizedQuantity: row.quantity,
       rate,
     });
   }
@@ -1023,12 +920,12 @@ export const loadProductPriceFacts = async (
   products: ReadonlyArray<{ id: ProductId }>,
 ): Promise<ReadonlyMap<ProductId, z.output<typeof productPriceFacts>>> => {
   const ids = products.map((row) => row.id);
-  const [aggregates, saved, measured, average] = await Promise.all([
+  const [aggregates, saved] = await Promise.all([
     loadPricingAggregates(db, ids, {}),
     loadSavedPrices(db, ids),
-    loadMeasuredPrices(db, ids),
-    loadAveragePrices(db, ids),
   ]);
+  const measured = await loadMeasuredPrices(db, ids);
+  const average = await loadAveragePrices(db, ids);
   return new Map(
     products.map((row) => {
       const { derivedPrice, ...aggregate } = aggregates.get(row.id) ?? {
