@@ -16,10 +16,12 @@ import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fi
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import {
+  MEAL_CHARGE_MAX_DAYS_AFTER,
   MEAL_HOME_FALLBACK_RADIUS_METERS,
   MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS,
 } from "@cubby/schemas/values/meal-restaurant";
 import { nullableMinorToMoney } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
@@ -243,6 +245,9 @@ function isEligibleCharge(row: ChargeRow, from: string, to: string) {
   );
 }
 
+const lastMealChargeDate = (mealDate: string) =>
+  shiftPlainDate(mealDate, MEAL_CHARGE_MAX_DAYS_AFTER);
+
 export async function resolveMealChargeId(
   tx: DrizzleTransaction,
   shortcode: z.output<
@@ -272,10 +277,10 @@ export async function requireMealCharge(
   const row = links.get(id);
   if (previous && row && links.get(previous)?.eventId === row.eventId)
     return previous;
-  if (!row || !isEligibleCharge(row, date, shiftPlainDate(date, 1))) {
+  if (!row || !isEligibleCharge(row, date, lastMealChargeDate(date))) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "Choose an available card charge dated the day of the meal or the next day.",
+      `Choose an available card charge dated the day of the meal or up to ${countLabel(MEAL_CHARGE_MAX_DAYS_AFTER, "day")} later.`,
     );
   }
   return row.eventId;
@@ -691,7 +696,7 @@ export async function readMealPhotoShelfContext(
       "Choose an inclusive date range of up to 62 days.",
     );
   const [charges, linkedMealsNeedingInfo, home, recipes] = await Promise.all([
-    readCharges(db, from, shiftPlainDate(to, 1)),
+    readCharges(db, from, lastMealChargeDate(to)),
     readShelfMeals(db, from, to),
     includeHome ? readHome(db) : null,
     readMealRecipeRows(db, {

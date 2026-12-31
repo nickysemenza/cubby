@@ -205,9 +205,10 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         // sitting's local day to the household time zone before comparison.
         let calendar = PhotoMealPlanner.calendar(in: .gmt)
         guard let date = PlainDate(rawValue: day).date(in: .gmt),
-            let next = calendar.date(byAdding: .day, value: 1, to: date)
+            let last = calendar.date(
+                byAdding: .day, value: SharedConstants.mealChargeMaxDaysAfter, to: date)
         else { return false }
-        return statementDate.rawValue == day || statementDate == PlainDate(next, in: .gmt)
+        return (day...PlainDate(last, in: .gmt).rawValue).contains(statementDate.rawValue)
     }
 
     private static let genericWords: Set<Substring> = [

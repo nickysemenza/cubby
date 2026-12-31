@@ -3,6 +3,8 @@ import { z } from "zod";
 export const MEAL_RESTAURANT_MATCH_RADIUS_METERS = 75;
 export const MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS = 100;
 export const MEAL_HOME_FALLBACK_RADIUS_METERS = 150;
+/** A card charge fits a meal when dated its day, or up to this many days later. */
+export const MEAL_CHARGE_MAX_DAYS_AFTER = 1;
 
 export const restaurantPlaceInput = z.object({
   name: z.string().trim().min(1).max(200),
