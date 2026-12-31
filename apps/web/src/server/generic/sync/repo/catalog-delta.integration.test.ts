@@ -1379,13 +1379,19 @@ describe("sync.catalogDelta", () => {
     ]);
 
     // Elevate minRetainedRevision well above the current sequence value (e.g. +100).
+    // Use INSERT ... ON CONFLICT because test setup truncates CatalogDeltaState before each test.
+    const maxRevResult = await getDb(ctx.db).execute<{ maxRev: string }>(sql`
+      SELECT COALESCE(MAX("catalogRevision"), 0)::text AS "maxRev"
+      FROM "SearchDocument"
+    `);
+    const elevatedMinRetained = BigInt(maxRevResult.rows[0]!.maxRev) + 100n;
     const stateRowId = "default";
     await getDb(ctx.db).execute(sql`
-      UPDATE "CatalogDeltaState"
-      SET "minRetainedRevision" = (
-        SELECT COALESCE(MAX("catalogRevision"), 0) + 100 FROM "SearchDocument"
-      )
-      WHERE id = ${stateRowId}
+      INSERT INTO "CatalogDeltaState" ("id", "minRetainedRevision")
+      VALUES (${stateRowId}, ${elevatedMinRetained.toString()}::bigint)
+      ON CONFLICT ("id") DO UPDATE
+      SET "minRetainedRevision" = EXCLUDED."minRetainedRevision",
+          "updatedAt" = now()
     `);
 
     const boot = await readSettledCatalogDelta(ctx.db, {
@@ -1424,6 +1430,15 @@ describe("sync.catalogDelta", () => {
     expect(page1.hasMore).toBe(true);
     expect(page1.items).toHaveLength(2);
     expect(page1.nextCursor).toBeTruthy();
+
+    // Prove the first incremental cursor's raw revision is strictly below the
+    // elevated retention floor while retainedRevision carries the satisfied floor.
+    const parsedPage1 = parseCatalogDeltaCursor(page1.nextCursor!);
+    expect(parsedPage1).toMatchObject({
+      mode: "incremental",
+      retainedRevision: elevatedMinRetained,
+    });
+    expect(parsedPage1!.revision).toBeLessThan(elevatedMinRetained);
 
     const page2 = await readSettledCatalogDelta(ctx.db, {
       cursor: page1.nextCursor,
