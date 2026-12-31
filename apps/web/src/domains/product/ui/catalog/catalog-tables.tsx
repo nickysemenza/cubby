@@ -19,6 +19,7 @@ import {
   ComparisonFact,
   ComparisonGroupBand,
   ComparisonStock,
+  onHandText,
   LastPaidCell,
   UnitPriceCell,
 } from "~/domains/product/ui/product-comparison-cells";
@@ -27,7 +28,7 @@ import { SizeLabel } from "~/domains/product/ui/size-label";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
-import { formatCount, formatUnits } from "~/lib/number-format";
+import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -133,10 +134,7 @@ function catalogPhoneRow(
     },
     {
       id: "onHand",
-      node:
-        row.onHandUnits === null
-          ? null
-          : `${formatUnits(row.onHandUnits)} on hand`,
+      node: onHandText(row) === null ? null : `${onHandText(row)} on hand`,
     },
   ].filter(({ node }) => Boolean(node));
   return {
@@ -494,9 +492,7 @@ function CatalogTableBlock({
       numeric: true,
       cellProps: plainRowCellProps(),
       cell: (entry) =>
-        entry.kind === "row" ? (
-          <ComparisonStock units={entry.row.onHandUnits} />
-        ) : null,
+        entry.kind === "row" ? <ComparisonStock product={entry.row} /> : null,
     },
     {
       id: "purchased",

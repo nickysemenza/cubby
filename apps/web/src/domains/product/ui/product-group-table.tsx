@@ -486,7 +486,7 @@ export function ProductGroupSection({
         numeric: true,
         headClassName: "whitespace-nowrap",
         cellClassName: "py-2 text-sm whitespace-nowrap",
-        cell: (member) => <ComparisonStock units={member.onHandUnits} />,
+        cell: (member) => <ComparisonStock product={member} />,
       },
       {
         id: "purchased",
@@ -647,7 +647,7 @@ export function ProductGroupSection({
                   <span>
                     On hand:{" "}
                     <span className="font-mono text-foreground">
-                      <ComparisonStock units={member.onHandUnits} />
+                      <ComparisonStock product={member} />
                     </span>
                   </span>
                   <span>

@@ -294,7 +294,7 @@ struct RecordPageFiguresView: View {
     private static func readProductStockSummary(
         _ presentation: ReportPresentation
     ) -> (value: String, context: String?) {
-        var units: Double?
+        var units: String?
         var isService = true
         var places: [ReportPresentation.RecordRow] = []
         var placeCount = 0
@@ -302,7 +302,11 @@ struct RecordPageFiguresView: View {
             switch block {
             case .stats(_, let figures):
                 isService = false
-                units = figures.first?.value
+                // Stock in other units, such as `1 oz`, arrives as words without a count.
+                units = figures.first.flatMap { figure in
+                    figure.value.map { ValueFormat.count($0, maxFractionDigits: 3) }
+                        ?? (figure.text == "—" ? nil : figure.text)
+                }
             case .records(let records):
                 places = records.rows
                 placeCount = records.totalCount ?? records.rows.count
@@ -314,7 +318,7 @@ struct RecordPageFiguresView: View {
             if isService {
                 "Service"
             } else if let units {
-                ValueFormat.count(units, maxFractionDigits: 3)
+                units
             } else if placeCount > 0 {
                 "\(ValueFormat.count(placeCount)) \(placeCount == 1 ? "place" : "places")"
             } else {

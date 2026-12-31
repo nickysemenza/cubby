@@ -91,6 +91,7 @@ function makeCatalogRow(
     lastPrice: 5.5,
     lastPriceDate: "2026-05-01",
     onHandUnits: 2,
+    onHandUnitsLabel: "2",
     photoUrl: PHOTO.elbow,
     specs: {},
     group: null,
@@ -124,6 +125,7 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           lastPrice: 3.4,
           lastPricePosition: "Low",
           onHandUnits: 2,
+          onHandUnitsLabel: "2",
           unitPrice: { price: 3.4, unit: "each", label: "$3.40/ea" },
           unitPricePosition: "Low",
           purchased: {

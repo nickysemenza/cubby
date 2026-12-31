@@ -2530,13 +2530,13 @@ function PhotoProductSuggestions({
                     facts={[
                       {
                         label: "Recorded count",
-                        value: candidate.quantity?.onHandUnits ?? "Not counted",
+                        value:
+                          candidate.quantity?.onHandUnitsLabel ?? "Not counted",
                       },
                       {
                         label: "Expected",
                         value:
-                          candidate.quantity?.quantityLedger.expectedQuantity ??
-                          "Unknown",
+                          candidate.quantity?.quantityLedger.label ?? "Unknown",
                       },
                     ]}
                   />

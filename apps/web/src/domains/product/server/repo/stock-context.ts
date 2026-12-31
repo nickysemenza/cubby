@@ -33,7 +33,10 @@ export function productStockContext({
     details.push({ entity: null, id: null, title, subtitle, trailing: null });
   const incomplete =
     ledger.unknownAcquisitionLines + ledger.unknownExitLines > 0;
-  const hasKnownHistory = ledger.acquiredUnits > 0 || ledger.exitedUnits > 0;
+  const weighed =
+    ledger.measuredAcquisitionLines + ledger.measuredExitLines > 0;
+  const hasKnownHistory =
+    weighed || ledger.acquiredUnits > 0 || ledger.exitedUnits > 0;
   const quantity = deriveProductQuantitySummary(inventoryEntry, ledger);
   const comparable =
     quantity.onHandUnits !== null ||
@@ -58,9 +61,13 @@ export function productStockContext({
       "Serves as a location",
       `${ledger.locationCount} installed ${ledger.locationCount === 1 ? "location" : "locations"}; included in located units.`,
     );
+  if (quantity.onHandUnitsLabel !== null)
+    fact(`${quantity.onHandUnitsLabel} on hand`);
   fact(
     `${ledger.acquiredUnits} acquired · ${ledger.exitedUnits} exited`,
-    "Known quantities from records; consumption is not inferred.",
+    weighed
+      ? "Counted packs only; consumption is not inferred."
+      : "Known quantities from records; consumption is not inferred.",
   );
   if (incomplete)
     fact(
@@ -72,7 +79,13 @@ export function productStockContext({
       "No quantified acquisition or exit history",
       "A zero balance alone does not establish that nothing is owned.",
     );
-  else fact(`Recorded balance: ${ledger.expectedQuantity}`);
+  else
+    fact(
+      `Recorded balance: ${ledger.label}`,
+      weighed
+        ? "Some purchases were weighed, so located stock is not compared."
+        : null,
+    );
   if (!comparable)
     fact(
       "Inventory quantity not comparable",
@@ -94,16 +107,17 @@ export function productStockContext({
   else if (inventoryEntry.length > 0)
     stockStatus = incomplete
       ? "Quantity history incomplete"
-      : !comparable
-        ? "Inventory quantity not comparable"
-        : hasKnownHistory
-          ? "Located quantity matches records"
-          : "Inventory recorded; quantity history unknown";
+      : weighed
+        ? `Recorded balance: ${ledger.label}`
+        : !comparable
+          ? "Inventory quantity not comparable"
+          : hasKnownHistory
+            ? "Located quantity matches records"
+            : "Inventory recorded; quantity history unknown";
   else if (ledger.locationCount > 0) stockStatus = "Serves as a location";
   else if (stockTracked === false) stockStatus = "Stock not tracked";
   else if (incomplete) stockStatus = "Quantity history incomplete";
-  else if (hasKnownHistory)
-    stockStatus = `Recorded balance: ${ledger.expectedQuantity}`;
+  else if (hasKnownHistory) stockStatus = `Recorded balance: ${ledger.label}`;
   else stockStatus = "No inventory recorded";
   if (difference !== null && difference !== 0)
     fact(

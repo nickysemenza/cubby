@@ -2328,7 +2328,7 @@ Rules:
           explanation: {
             ruleId: "product.expected-quantity",
             description:
-              "Expected quantity is the signed sum of product quantities on live expenses; incomplete quantity evidence is retained in the ledger status.",
+              "Expected quantity is the signed sum of pack counts on live expenses. Weighed purchases are shown as weight beside it, and lines without a quantity as unknown.",
             resolver: "productQuantity",
             projections: {
               list: "ledgerExpectedQuantity",
@@ -2377,6 +2377,10 @@ Rules:
             "ledgerExpectedQuantityLabel",
             "Expense quantity ledger",
           ),
+          output: false,
+        },
+        {
+          ...labelField("onHandUnitsLabel", "Recorded inventory"),
           output: false,
         },
         {
@@ -2501,6 +2505,7 @@ Rules:
             preview: true,
             detail: false,
             listHidden: true,
+            labelPath: "onHandUnitsLabel",
             mobile: { slot: "trailing", priority: 0 },
           },
           provenance: {

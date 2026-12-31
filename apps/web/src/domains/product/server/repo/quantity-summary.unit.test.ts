@@ -10,6 +10,9 @@ const ledger = {
   expectedQuantity: 3,
   unknownAcquisitionLines: 0,
   unknownExitLines: 0,
+  measuredAcquisitionLines: 0,
+  measuredExitLines: 0,
+  label: "3",
   locationCount: 0,
 };
 describe("product quantity comparability", () => {
@@ -19,13 +22,21 @@ describe("product quantity comparability", () => {
         [{ amount: { value: 2, unit: "kg" } }],
         ledger,
       ),
-    ).toMatchObject({ onHandUnits: null, quantityVariance: null });
+    ).toMatchObject({
+      onHandUnits: null,
+      onHandUnitsLabel: "2 kg",
+      quantityVariance: null,
+    });
   });
-  it("keeps a counted shelf while suppressing variance against incomplete history", () => {
+  it.each([
+    "unknownAcquisitionLines",
+    "measuredAcquisitionLines",
+    "measuredExitLines",
+  ])("suppresses variance against a history with %s", (lines) => {
     expect(
       deriveProductQuantitySummary([{ amount: { value: 2, unit: "each" } }], {
         ...ledger,
-        unknownAcquisitionLines: 1,
+        [lines]: 1,
       }),
     ).toMatchObject({ onHandUnits: 2, quantityVariance: null });
   });

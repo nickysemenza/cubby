@@ -700,7 +700,7 @@ private struct CatalogTableSectionView: View {
             for: table, row: row, filters: filters, sort: sort, limit: 3)
         let hasExpandableDetails =
             !table.specColumns.isEmpty || table.showSizeColumn || row.color != nil || row.finish != nil
-            || row.lastPrice != nil || row.onHandUnits != nil
+            || row.lastPrice != nil || (row.onHandUnitsLabel.valueIfPresent ?? nil) != nil
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
@@ -934,10 +934,10 @@ private struct CatalogTableSectionView: View {
                     value: (value?.isEmpty == false) ? value! : "—"
                 ))
         }
-        if let onHand = row.onHandUnits {
+        if let onHand = row.onHandUnitsLabel.valueIfPresent ?? nil {
             items.append(
                 SpecDetailItem(
-                    id: "onHand", label: "On hand", value: ValueFormat.number(onHand)
+                    id: "onHand", label: "On hand", value: onHand
                 ))
         }
         if let price = row.lastPrice {

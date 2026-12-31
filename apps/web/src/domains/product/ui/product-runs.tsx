@@ -82,7 +82,8 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
 }) => {
   const effectiveProductOnHandUnits = fieldValueOf(product.fields.onHandUnits);
   const hasInventory =
-    effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0;
+    product.inventoryEntry.length > 0 ||
+    (effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0);
 
   const purchases = useQuery(
     entityListFor("purchase").queryOptions({

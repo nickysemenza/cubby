@@ -113,6 +113,7 @@ export interface RawCatalogRow {
   readonly unitPricePosition?: CatalogRowOut["unitPricePosition"];
   readonly purchased?: CatalogRowOut["purchased"];
   readonly onHandUnits: number | null;
+  readonly onHandUnitsLabel?: CatalogRowOut["onHandUnitsLabel"];
   readonly photoUrl: string | null;
   readonly specs: Readonly<Record<string, RawCatalogSpecCell>>;
   readonly group: { readonly id: string; readonly title: string } | null;

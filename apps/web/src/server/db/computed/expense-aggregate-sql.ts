@@ -28,7 +28,10 @@ export const expenseCostDollarsSql = (
   column: SQLWrapper = expense.cost,
 ): SQL<number | null> => sql<number | null>`(${column}::float8 / 100)`;
 
-/** Package count from a known Expense alias. Measured quantities have no count. */
+/**
+ * Package count from a known Expense alias. A weighed quantity is known but is
+ * not a count: read its unit before calling a null here unknown.
+ */
 export const expensePackCountSql = (alias: string): string =>
   `(CASE WHEN ${alias}."productQuantityUnit" IS NULL THEN ${alias}."productQuantity" END)`;
 
@@ -36,13 +39,20 @@ export const expensePackCount = (alias = '"Expense"'): SQL<number | null> =>
   sql<number | null>`${sql.raw(expensePackCountSql(alias))}`;
 
 /** Money determines movement direction when present. */
-export const expenseSignedPackCountSql = (alias: string): string => {
-  const count = expensePackCountSql(alias);
-  return `CASE WHEN ${alias}."costMinor" > 0 THEN abs(${count})
-        WHEN ${alias}."costMinor" < 0 THEN -abs(${count})
-        ELSE ${count}
+const signedByMoneySql = (
+  alias: string,
+  quantity: string,
+): string => `CASE WHEN ${alias}."costMinor" > 0 THEN abs(${quantity})
+        WHEN ${alias}."costMinor" < 0 THEN -abs(${quantity})
+        ELSE ${quantity}
     END`;
-};
+
+export const expenseSignedPackCountSql = (alias: string): string =>
+  signedByMoneySql(alias, expensePackCountSql(alias));
+
+/** The recorded quantity, in packs or in its own weight unit. */
+export const expenseSignedQuantitySql = (alias: string): string =>
+  signedByMoneySql(alias, `${alias}."productQuantity"`);
 
 /**
  * An actual (already spent) Expense line versus a planned one (`future`).

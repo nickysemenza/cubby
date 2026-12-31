@@ -50,9 +50,10 @@ function PaidLineList({ paid }: { paid: PaidLines }) {
               name={line.expenseName || "Expense line"}
             />
             <span className="self-center text-right tabular-nums">
-              {line.quantity === null
-                ? "Unknown"
-                : formatCount(line.quantity, 4)}
+              {line.weight ??
+                (line.quantity === null
+                  ? "Unknown"
+                  : formatCount(line.quantity, 4))}
             </span>
             <div className="col-span-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
               {line.date && (
@@ -86,6 +87,9 @@ export function ProductPurchasedCell({
   }
   const hasOwn = purchased.lines.length > 0;
   const own = paidQuantity([purchased]);
+  const ownText = purchased.quantityLabel
+    ? `${purchased.unknownQuantityCount > 0 ? "≥" : ""}${purchased.quantityLabel}`
+    : `${own.text} ${own.noun}`;
   const inKits = paidQuantity(viaKits);
   const via = viaKits.length > 1 ? `via ${viaKits.length} kits` : "via kit";
   const orders = `${formatCount(purchased.orderCount)} ${purchased.orderCount === 1 ? "order" : "orders"}`;
@@ -100,7 +104,7 @@ export function ProductPurchasedCell({
           className="text-right whitespace-nowrap tabular-nums underline decoration-border underline-offset-2 hover:decoration-current"
           onClick={(event) => event.stopPropagation()}
         >
-          {hasOwn && `${own.text} ${own.noun} · ${orders}`}
+          {hasOwn && `${ownText} · ${orders}`}
           {hasOwn && viaKits.length > 0 && (
             <>
               {" "}
