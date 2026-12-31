@@ -104,6 +104,12 @@ const { definition, readSchemas } = defineEntityModel({
   presentation: {
     searchFacts: ["providerVendorName", "network"],
     list: {
+      embeddedColumns: [
+        "identity",
+        "providerVendorId",
+        "ledgerPartyId",
+        "transactionCount",
+      ],
       rail: [{ field: "transactionCount" }],
     },
     titleField: "name",
@@ -130,7 +136,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "transactions",
         weight: "answer",
         filter: { descriptor: "accountId" },
-        columns: ["amount", "transactionDate", "kind", "status", "purchaseId"],
         whenEmpty: "create:financialTransaction",
       },
       {
@@ -139,7 +144,14 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Points purchases",
         relation: "points-purchases",
         filter: { descriptor: "pointsAccountId" },
-        columns: ["pointsUsed", "date", "statedTotal"],
+        columns: [
+          "vendorId",
+          "date",
+          "pointsUsed",
+          "expenseTotal",
+          "products",
+          "financialReconciliation",
+        ],
       },
       {
         kind: "figures",

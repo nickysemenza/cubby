@@ -965,7 +965,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Tasks",
         relation: "tasks",
         filter: { descriptor: "assigneeId" },
-        columns: ["name", "status", "dueDate", "projectId"],
       },
       {
         kind: "relation",
@@ -973,7 +972,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Purchases",
         relation: "purchases",
         filter: { descriptor: "purchaserId" },
-        columns: ["products", "date", "statedTotal"],
       },
       {
         kind: "relation",
@@ -981,7 +979,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Financial accounts",
         relation: "financial-accounts",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["name", "identity", "providerVendorId", "transactionCount"],
       },
       {
         kind: "report",
@@ -997,7 +994,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Attributed expenses",
         relation: "expenses",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["name", "cost", "date", "spendingCategoryId", "purchaseId"],
         tab: "always",
         selfReporting: true,
       },
@@ -1007,7 +1003,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Projects",
         relation: "projects",
         filter: { descriptor: "assigneeId" },
-        columns: ["name", "status", "taskProgress", "startDate"],
         tab: "always",
       },
       {
@@ -1016,7 +1011,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Meals eaten",
         relation: "meals",
         filter: { descriptor: "eaterId" },
-        columns: ["date", "mealType", "recipes"],
         tab: "always",
       },
       {
@@ -1025,7 +1019,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Outgoing transfers",
         relation: "outgoing-transfers",
         filter: { descriptor: "fromPartyId" },
-        columns: ["toPartyId", "amount", "date", "notes"],
         tab: "always",
       },
       {
@@ -1034,7 +1027,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Incoming transfers",
         relation: "incoming-transfers",
         filter: { descriptor: "toPartyId" },
-        columns: ["fromPartyId", "amount", "date", "notes"],
         tab: "always",
       },
       {
@@ -1043,7 +1035,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Inventory",
         relation: "inventory",
         filter: { descriptor: "ownerLedgerPartyId" },
-        columns: ["placement", "amount", "valuation", "verifiedAt"],
         tab: "always",
       },
       {
@@ -1053,7 +1044,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Accounts as cardholder",
         relation: "accounts",
         filter: { descriptor: "primaryCardholderId" },
-        columns: ["name", "identity", "ledgerPartyId", "transactionCount"],
         tab: "always",
       },
       {
@@ -1062,7 +1052,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Vendor accounts",
         relation: "vendor-accounts",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["displayName", "vendorId", "purchaseCount", "lastSuccessAt"],
         tab: "always",
       },
       {
@@ -1071,7 +1060,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Wishlist",
         relation: "wishlist",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["displayName", "brandName", "price", "boughtAt"],
         tab: "always",
       },
       {
@@ -1080,7 +1068,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Shop orders",
         relation: "shop-orders",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["displayName", "vendorId", "placedAt", "total"],
         tab: "always",
       },
       {
@@ -1089,7 +1076,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Emails",
         relation: "emails",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["sender", "subject", "receivedAt", "purchaseLinks"],
         tab: "always",
       },
       {
@@ -1098,7 +1084,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Devices",
         relation: "devices",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["name", "platform", "lastSeenAt"],
         tab: "always",
       },
       {
@@ -1107,7 +1092,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Runs",
         relation: "runs",
         filter: { descriptor: "ledgerPartyId" },
-        columns: ["purpose", "status", "outcomeLine", "startedAt"],
         tab: "always",
       },
     ],

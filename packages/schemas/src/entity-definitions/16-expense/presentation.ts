@@ -32,7 +32,6 @@ export const expensePresentation = defineEntityPresentation({
       weight: "answer",
       relation: "transactions",
       filter: { descriptor: "expenseId" },
-      columns: ["merchant", "accountId", "transactionDate", "amount", "status"],
       sort: { field: "transactionDate", direction: "desc" },
     },
     {
@@ -61,7 +60,6 @@ export const expensePresentation = defineEntityPresentation({
       title: "Cancelled by",
       relation: "expenses",
       filter: { descriptor: "offsetsExpenseId" },
-      columns: ["name", "cost", "date"],
     },
     {
       kind: "relation",
@@ -69,7 +67,6 @@ export const expensePresentation = defineEntityPresentation({
       title: "Received into inventory",
       relation: "inventory",
       filter: { descriptor: "sourceExpenseId" },
-      columns: ["amount", "placement", "ownerLedgerPartyId", "verifiedAt"],
     },
     {
       kind: "relation",
@@ -77,7 +74,6 @@ export const expensePresentation = defineEntityPresentation({
       title: "Emails",
       relation: "emails",
       filter: { descriptor: "expenseId" },
-      columns: ["receivedAt", "sender", "linkState"],
       sort: { field: "linkState", direction: "asc" },
     },
     {
@@ -142,6 +138,14 @@ export const expensePresentation = defineEntityPresentation({
     quickFields: ["spendingCategoryId"],
   },
   list: {
+    embeddedColumns: [
+      "date",
+      "cost",
+      "productId",
+      "spendingCategoryId",
+      "projectId",
+      "purchaseId",
+    ],
     extraActions: ["receive"],
     quickActions: ["receive"],
     rowCommand: "receive",

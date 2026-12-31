@@ -258,6 +258,14 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Record financial evidence through the intake workflow.",
     },
     list: {
+      embeddedColumns: [
+        "statementDate",
+        "amount",
+        "accountId",
+        "source",
+        "matchState",
+        "transactionId",
+      ],
       rail: [{ field: "amount", sub: "statementDate" }],
       savedViews: [
         {
@@ -299,7 +307,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Imports",
         relation: "imports",
         filter: { descriptor: "sourceTransactionRecordId" },
-        columns: ["source", "observedAt", "completedAt", "rowCountStored"],
       },
       {
         kind: "facts",

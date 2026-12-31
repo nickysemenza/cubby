@@ -599,7 +599,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Purchases",
         relation: "purchases",
         filter: { descriptor: "vendorId" },
-        columns: ["products", "date", "statedTotal"],
         weight: "answer",
       },
       {
@@ -614,7 +613,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Prices",
         relation: "prices",
         filter: { descriptor: "vendorId" },
-        columns: ["seenOn", "price", "amount", "unitPrice"],
         sort: { field: "seenOn", direction: "desc" },
       },
       {
@@ -623,7 +621,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Transactions without a purchase",
         relation: "merchant-transactions",
         filter: { descriptor: "merchantVendorId" },
-        columns: ["transactionDate", "amount", "kind", "accountId"],
       },
       {
         kind: "relation",
@@ -631,7 +628,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Branded products",
         relation: "branded-products",
         filter: { descriptor: "brandId" },
-        columns: ["name", "categoryId"],
       },
       {
         kind: "relation",
@@ -639,7 +635,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Emails",
         relation: "emails",
         filter: { descriptor: "vendorId" },
-        columns: ["receivedAt", "sender", "linkState", "purchaseLinks"],
         // Linked, then suggestions to act on, then dismissals, newest first.
         sort: { field: "linkState", direction: "asc" },
       },
@@ -737,7 +732,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Purchased products",
         relation: "products",
         filter: { descriptor: "related:product.vendors" },
-        columns: ["name", "brandId", "categoryId", "expenseTotal"],
         tab: "always",
       },
       {
@@ -746,7 +740,14 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Expenses",
         relation: "expenses",
         filter: { descriptor: "purchaseId" },
-        columns: ["name", "cost", "date", "spendingCategoryId", "purchaseId"],
+        // `purchaseId` filters by vendor (`backReferenceColumn` is null); omit `purchaseId` on the Vendor page.
+        columns: [
+          "date",
+          "cost",
+          "productId",
+          "spendingCategoryId",
+          "projectId",
+        ],
         tab: "always",
       },
       {
@@ -755,7 +756,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Financial transactions",
         relation: "transactions",
         filter: { descriptor: "vendorId" },
-        columns: ["transactionDate", "amount", "kind", "accountId"],
         tab: "always",
       },
       {
@@ -764,7 +764,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Vendor accounts",
         relation: "vendor-accounts",
         filter: { descriptor: "vendorId" },
-        columns: ["ledgerPartyId", "purchaseCount", "lastSuccessAt"],
         tab: "always",
       },
       {
@@ -773,7 +772,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Accounts",
         relation: "accounts",
         filter: { descriptor: "providerVendorId" },
-        columns: ["name", "identity", "ledgerPartyId", "transactionCount"],
         tab: "always",
       },
       {
@@ -782,7 +780,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Projects",
         relation: "projects",
         filter: { descriptor: "vendorId" },
-        columns: ["name", "status", "taskProgress", "startDate"],
         tab: "always",
       },
       {
@@ -791,12 +788,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Shipments",
         relation: "shipments",
         filter: { descriptor: "carrierId" },
-        columns: [
-          "purchaseId",
-          "trackingNumber",
-          "deliveryStatus",
-          "lastEventDate",
-        ],
         tab: "always",
       },
       {
@@ -805,7 +796,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Shop orders",
         relation: "shop-orders",
         filter: { descriptor: "vendorId" },
-        columns: ["displayName", "ledgerPartyId", "placedAt", "total"],
         tab: "always",
       },
       {
@@ -814,7 +804,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Runs",
         relation: "runs",
         filter: { descriptor: "vendorId" },
-        columns: ["purpose", "status", "outcomeLine", "startedAt"],
         tab: "always",
       },
     ],
@@ -830,6 +819,12 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "spend",
+        "purchaseCount",
+        "latestPurchaseDate",
+        "spendingProfile",
+      ],
       rail: [
         { field: "spend", sub: "latestPurchaseDate", total: "sum" },
         { field: "purchaseCount" },

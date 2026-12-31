@@ -196,6 +196,13 @@ export const runPresentation = defineEntityPresentation({
     quickActions: ["retry", "resume", "restart", "pause"],
   },
   list: {
+    embeddedColumns: [
+      "displayStatus",
+      "vendorId",
+      "outcomeLine",
+      "startedAt",
+      "chargedCost",
+    ],
     layoutRevision: 2,
     // Run command verbs; each row's `availableCommands` says which apply.
     extraActions: ["pause", "resume", "retry", "restart"],

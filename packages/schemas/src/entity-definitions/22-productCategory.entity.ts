@@ -181,7 +181,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "children",
         weight: "answer",
         filter: { descriptor: "parentId" },
-        columns: ["name", "productCount", "effectiveSpendingCategory"],
       },
       {
         // The category's own products, as its catalog tables.
@@ -244,6 +243,11 @@ const { definition, readSchemas } = defineEntityModel({
       actionLabel: "Add product category",
     },
     list: {
+      embeddedColumns: [
+        "effectiveSpendingCategory",
+        "productCount",
+        "stockTracked",
+      ],
       primarySearch: {
         key: "name",
         placeholder: "Search product categories...",

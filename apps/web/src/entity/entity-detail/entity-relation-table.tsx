@@ -151,7 +151,7 @@ const relationReadProjection =
         ...fields,
         ...entityRowActionReadFields(entity),
         ...(plan.source === "purchase" && plan.relation === "expenses"
-          ? ["productQuantityUnit", "future"]
+          ? ["productQuantityUnit", "printedQuantity", "future"]
           : []),
       ]),
     ].sort();

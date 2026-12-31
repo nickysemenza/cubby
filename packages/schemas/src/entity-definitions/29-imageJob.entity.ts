@@ -202,6 +202,14 @@ const { definition, readSchemas } = defineEntityModel({
       },
     },
     list: {
+      embeddedColumns: [
+        "kind",
+        "state",
+        "imageId",
+        "attempts",
+        "chargedCost",
+        "completedAt",
+      ],
       rail: [{ field: "createdAt" }],
       // The thumbnail borrows the Image the job processes; quality is the job's own checks.
 

@@ -254,13 +254,6 @@ const { definition, readSchemas } = defineEntityModel(
           weight: "answer",
           whenEmpty: "create:inventory",
           filter: { descriptor: "locationId" },
-          columns: [
-            "amount",
-            "placement",
-            "ownerLedgerPartyId",
-            "valuation",
-            "verifiedAt",
-          ],
           empty: "Nothing stored here yet.",
         },
         {
@@ -300,7 +293,6 @@ const { definition, readSchemas } = defineEntityModel(
           title: "Garden log",
           relation: "garden-entries",
           filter: { descriptor: "locationId" },
-          columns: ["kind", "observedOn", "notes", "harvestAmount"],
           sort: { field: "observedOn", direction: "desc" },
         },
         {
@@ -326,6 +318,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
       },
       list: {
+        embeddedColumns: ["type", "valuation", "lastBulkInventory"],
         savedViews: [
           {
             id: "undescribed",

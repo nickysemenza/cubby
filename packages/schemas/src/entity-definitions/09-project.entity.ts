@@ -584,6 +584,14 @@ const { definition, readSchemas } = defineEntityModel({
       },
     },
     list: {
+      embeddedColumns: [
+        "status",
+        "assigneeId",
+        "spent",
+        "costEstimate",
+        "taskProgress",
+        "startDate",
+      ],
       rail: [{ field: "spent" }, { field: "costEstimate" }],
       quickActions: ["setStatus"],
       savedViews: [
@@ -1052,7 +1060,7 @@ Rules:
         kind: "number",
         display: {
           detail: false,
-          list: false,
+          columnGroup: "Cost",
           preview: true,
           format: "currency",
         },

@@ -299,6 +299,9 @@ const { definition, readSchemas } = defineEntityModel({
     detail: {
       activityRelations: [{ relation: "plantings", dateField: "sowedOn" }],
     },
+    list: {
+      embeddedColumns: ["gardenGuideKey", "verdict"],
+    },
   },
   model: {
     fields: [

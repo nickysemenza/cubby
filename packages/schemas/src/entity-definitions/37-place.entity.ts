@@ -182,7 +182,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "places",
         weight: "answer",
         filter: { descriptor: "parentPlaceId" },
-        columns: ["name", "kind", "effectiveLocality", "outingCount"],
       },
       {
         kind: "custom",
@@ -215,6 +214,7 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     detail: { hero: { breadcrumb: "parentPlaceId" } },
     list: {
+      embeddedColumns: ["kind", "effectiveLocality", "outingCount"],
       rail: [{ field: "outingCount" }],
     },
     edit: {

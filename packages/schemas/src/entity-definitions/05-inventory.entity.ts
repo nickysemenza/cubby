@@ -163,6 +163,13 @@ const { definition, readSchemas } = defineEntityModel(
         quickActions: ["moveTo", "adjustAmount"],
       },
       list: {
+        embeddedColumns: [
+          "amount",
+          "placement",
+          "ownerLedgerPartyId",
+          "valuation",
+          "verifiedAt",
+        ],
         rail: [{ field: "amount", sub: "verifiedAt" }, { field: "valuation" }],
         titleSubtitle: true,
         // Installed fixtures (a wired-in dimmer) are not movable stock, so a

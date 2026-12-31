@@ -75,7 +75,8 @@ export const { definition, readSchemas } = defineEntityModel({
         createLabel: "Log entry",
         filter: { descriptor: "journalPlantingId" },
         prefill: { field: "plantingIds" },
-        columns: ["kind", "observedOn", "locationId", "notes", "harvestAmount"],
+        // `journalPlantingId` is a derived filter (`backReferenceColumn` is null); omit `plantings` on the Planting page.
+        columns: ["observedOn", "kind", "locationId", "harvestAmount", "notes"],
         sort: { field: "observedOn", direction: "desc" },
       },
       {
@@ -120,6 +121,14 @@ export const { definition, readSchemas } = defineEntityModel({
       hero: { chip: "status" },
     },
     list: {
+      embeddedColumns: [
+        "plantId",
+        "locationId",
+        "status",
+        "sowedOn",
+        "transplantedOn",
+        "expectedHarvestStart",
+      ],
       rail: [{ field: "expectedHarvestStart" }],
       views: [
         "table",

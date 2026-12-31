@@ -139,6 +139,14 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Sync a connected Shop account to see its orders.",
     },
     list: {
+      embeddedColumns: [
+        "vendorId",
+        "ledgerPartyId",
+        "effectiveDeliveryStatus",
+        "placedAt",
+        "total",
+        "linkedPurchaseId",
+      ],
       initialFilter: [
         { id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] },
         { id: "trackingEvidence", value: "none" },

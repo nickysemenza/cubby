@@ -286,16 +286,6 @@ const { definition, readSchemas } = defineEntityModel(
           relation: "products",
           weight: "answer",
           filter: { descriptor: "ingredient" },
-          columns: [
-            "name",
-            "brandId",
-            "price",
-            "onHandUnits",
-            "primaryPlacement",
-            "food",
-            "expenseTotal",
-            "dataQuality",
-          ],
         },
         {
           // One row per recipe line: amounts as saved, and what a fresh parse says.

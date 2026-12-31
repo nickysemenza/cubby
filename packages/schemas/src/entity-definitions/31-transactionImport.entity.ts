@@ -100,6 +100,12 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Record financial evidence through the intake workflow.",
     },
     list: {
+      embeddedColumns: [
+        "source",
+        "observedAt",
+        "completedAt",
+        "rowCountStored",
+      ],
       rail: [{ field: "rowCountStored" }, { field: "observedAt" }],
       savedViews: [],
     },
@@ -118,7 +124,14 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "records",
         weight: "answer",
         filter: { descriptor: "importId" },
-        columns: ["amount", "statementDate", "matchState", "transactionId"],
+        // `importId` is a derived filter (`backReferenceColumn` is null); omit `source`, which this import owns.
+        columns: [
+          "statementDate",
+          "amount",
+          "accountId",
+          "matchState",
+          "transactionId",
+        ],
       },
       {
         // Usually the same rows as above, less any seen in an earlier import.
@@ -127,7 +140,13 @@ const { definition, readSchemas } = defineEntityModel({
         title: "First recorded here",
         relation: "firstRecords",
         filter: { descriptor: "batchId" },
-        columns: ["amount", "statementDate", "matchState", "transactionId"],
+        columns: [
+          "statementDate",
+          "amount",
+          "accountId",
+          "matchState",
+          "transactionId",
+        ],
         tab: "always",
         selfReporting: true,
       },
@@ -137,7 +156,13 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Withdrawn by this import",
         relation: "withdrawnRecords",
         filter: { descriptor: "withdrawalImportId" },
-        columns: ["amount", "statementDate", "withdrawnAt", "matchState"],
+        columns: [
+          "statementDate",
+          "amount",
+          "accountId",
+          "withdrawnAt",
+          "matchState",
+        ],
       },
       {
         kind: "figures",

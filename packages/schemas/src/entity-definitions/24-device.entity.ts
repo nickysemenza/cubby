@@ -196,6 +196,12 @@ const { definition, readSchemas } = defineEntityModel({
   identifiers: { brand: "DeviceId", shortcode: "DEV-" },
   presentation: {
     list: {
+      embeddedColumns: [
+        "platform",
+        "ledgerPartyId",
+        "lastSeenAt",
+        "installCount",
+      ],
       rail: [{ field: "lastSeenAt" }],
     },
     titleField: "name",

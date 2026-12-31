@@ -246,6 +246,15 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Record packages through the shipping evidence workflow.",
     },
     list: {
+      embeddedColumns: [
+        "deliveryStatus",
+        "carrierId",
+        "trackingNumber",
+        "expectedDeliveryWindow",
+        "lastEventDate",
+        "purchaserId",
+        "purchaseId",
+      ],
       rail: [{ field: "lastEventDate" }],
       initialFilter: [{ id: "purchaserId", value: MINE_FILTER }],
       savedViews: [

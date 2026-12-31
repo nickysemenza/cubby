@@ -57,6 +57,13 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     detail: {},
     list: {
+      embeddedColumns: [
+        "brandName",
+        "ledgerPartyId",
+        "price",
+        "effectiveBought",
+        "boughtAt",
+      ],
       rail: [{ field: "price" }],
       savedViews: [
         {

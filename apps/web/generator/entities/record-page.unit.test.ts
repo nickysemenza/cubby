@@ -714,4 +714,119 @@ describe("a compiled declaration", () => {
       /vendorAccount\.presentation\.sections: section "about" and section "names" both draw field:lastRunAt/u,
     );
   });
+
+  it("resolves embeddedColumns with back-reference removal, explicit overrides, and missing-set failure", async () => {
+    const { declarations } = await loadEntityDeclarationBundle();
+    const withVendorAccountSections = (
+      sections: readonly object[],
+      mutateTarget?: (declaration: (typeof declarations)[number]) => object,
+    ) =>
+      compileEntityDeclarations(
+        declarations.map((declaration) => {
+          if (declaration.key === "vendorAccount") {
+            return {
+              ...vendorAccount,
+              presentation: {
+                ...vendorAccount.presentation,
+                sections,
+                sameOutput: [],
+              },
+            };
+          }
+          return mutateTarget ? mutateTarget(declaration) : declaration;
+        }),
+      );
+
+    // 1. Inherited section gets target embeddedColumns; back-reference is dropped when present.
+    const inherited = withVendorAccountSections([
+      about,
+      {
+        kind: "relation",
+        id: "runs",
+        title: "Runs",
+        relation: "runs",
+        filter: { descriptor: "vendorAccountId" },
+      },
+    ]);
+    const vaInspector = inherited.find(
+      ({ key }) => key === "vendorAccount",
+    )?.inspector;
+    const vendorInspector = inherited.find(
+      ({ key }) => key === "vendor",
+    )?.inspector;
+    const runTarget = inherited.find(({ key }) => key === "run")?.inspector;
+    const vaRunsSection = vaInspector?.page?.sections.find(
+      ({ id }) => id === "runs",
+    );
+    if (vaRunsSection?.body.kind !== "relation")
+      throw new Error("Expected runs relation section on vendorAccount");
+    expect(vaRunsSection.body.columns).toEqual(runTarget?.list.embeddedColumns);
+    expect(vaRunsSection.body.plan.columns).toEqual(
+      runTarget?.list.embeddedColumns,
+    );
+
+    // Vendor -> runs filters by direct back-reference `vendorId`, which is dropped from inherited embeddedColumns.
+    const vendorRunsSection = vendorInspector?.page?.sections.find(
+      ({ id }) => id === "runs",
+    );
+    if (vendorRunsSection?.body.kind !== "relation")
+      throw new Error("Expected runs relation section on vendor");
+    expect(vendorRunsSection.body.plan.backReferenceColumn).toBe("vendorId");
+    expect(vendorRunsSection.body.columns).toEqual(
+      runTarget?.list.embeddedColumns?.filter((col) => col !== "vendorId"),
+    );
+    expect(vendorRunsSection.body.columns).not.toContain("vendorId");
+
+    // 2. Explicit `columns` stays literal as an override (even if it includes backReferenceColumn).
+    const overridden = withVendorAccountSections([
+      about,
+      {
+        kind: "relation",
+        id: "runs",
+        title: "Runs",
+        relation: "runs",
+        filter: { descriptor: "vendorAccountId" },
+        columns: ["displayStatus", "startedAt"],
+      },
+    ]).find(({ key }) => key === "vendorAccount")?.inspector;
+    const overriddenRuns = overridden?.page?.sections.find(
+      ({ id }) => id === "runs",
+    );
+    if (overriddenRuns?.body.kind !== "relation")
+      throw new Error("Expected overridden runs relation section");
+    expect(overriddenRuns.body.columns).toEqual(["displayStatus", "startedAt"]);
+    expect(overriddenRuns.body.plan.columns).toEqual([
+      "displayStatus",
+      "startedAt",
+    ]);
+
+    // 3. A target without `embeddedColumns` fails generation when a section inherits from it.
+    expect(() =>
+      withVendorAccountSections(
+        [
+          about,
+          {
+            kind: "relation",
+            id: "runs",
+            title: "Runs",
+            relation: "runs",
+            filter: { descriptor: "vendorAccountId" },
+          },
+        ],
+        (declaration) => {
+          if (declaration.key !== "run") return declaration;
+          const presentation = declaration.presentation as {
+            list: Record<string, unknown>;
+          };
+          return {
+            ...declaration,
+            presentation: {
+              ...presentation,
+              list: { ...presentation.list, embeddedColumns: null },
+            },
+          };
+        },
+      ),
+    ).toThrow(/run declares no presentation\.list\.embeddedColumns/u);
+  });
 });

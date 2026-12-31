@@ -553,6 +553,13 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           }),
         ),
         /**
+         * Default columns for every embedded detail-page relation table
+         * targeting this entity (the identity column is implied). Relation
+         * sections without an explicit `columns` inherit this list minus their
+         * `backReferenceColumn`.
+         */
+        embeddedColumns: orNull(z.array(nonEmptyString()).min(1)),
+        /**
          * Bumped when a list's default layout changes enough that saved
          * native table layouts should start over; unset keeps them.
          */
@@ -656,6 +663,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           scope,
           scopes,
           tree,
+          embeddedColumns,
           layoutRevision,
           links,
           timeline,
@@ -678,6 +686,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           scope,
           scopes,
           tree,
+          embeddedColumns,
           layoutRevision,
           actions: extraActions,
           quickActions,

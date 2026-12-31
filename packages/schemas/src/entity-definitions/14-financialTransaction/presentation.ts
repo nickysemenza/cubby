@@ -30,6 +30,14 @@ export const financialTransactionPresentation = defineEntityPresentation({
     ],
   },
   list: {
+    embeddedColumns: [
+      "transactionDate",
+      "amount",
+      "accountId",
+      "kind",
+      "status",
+      "purchaseId",
+    ],
     rail: [{ field: "amount", sub: "transactionDate" }],
     // Opens on Mine (docs/guide/terminology.md); clearing it shows everyone.
     initialFilter: [{ id: "cardholderId", value: MINE_FILTER }],
@@ -90,7 +98,6 @@ export const financialTransactionPresentation = defineEntityPresentation({
       title: "Expenses",
       relation: "expenses",
       filter: { descriptor: "financialTransactionId" },
-      columns: ["name", "cost", "date", "spendingCategoryId"],
     },
     {
       kind: "relation",
@@ -98,7 +105,6 @@ export const financialTransactionPresentation = defineEntityPresentation({
       title: "Source transaction records",
       relation: "sourceRecords",
       filter: { descriptor: "transactionId" },
-      columns: ["merchant", "statementDate", "amount", "source", "matchState"],
       weight: "evidence",
       selfReporting: true,
     },

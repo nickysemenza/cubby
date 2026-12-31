@@ -381,7 +381,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Emails for the same Purchases",
         relation: "samePurchaseEmails",
         filter: { descriptor: "samePurchaseEmailId" },
-        columns: ["receivedAt", "sender", "linkState"],
         sort: { field: "linkState", direction: "asc" },
       },
       {
@@ -439,6 +438,14 @@ const { definition, readSchemas } = defineEntityModel({
       },
     },
     list: {
+      embeddedColumns: [
+        "receivedAt",
+        "sender",
+        "ledgerPartyId",
+        "importOutcome",
+        "linkState",
+        "purchaseLinks",
+      ],
       primarySearch: { key: "q", placeholder: "Search sender or subject..." },
       rail: [{ field: "receivedAt" }],
       // Opens on Mine (docs/guide/terminology.md). An Email
@@ -618,7 +625,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         label: "Owner",
-        display: { list: false, labelPath: "ledgerPartyName" },
+        display: { columnGroup: "Message", labelPath: "ledgerPartyName" },
         validation: readOnly(ledgerPartyShortcode),
       },
       {

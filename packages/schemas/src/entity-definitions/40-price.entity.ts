@@ -66,6 +66,14 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     detail: {},
     list: {
+      embeddedColumns: [
+        "productId",
+        "vendorId",
+        "seenOn",
+        "price",
+        "amount",
+        "unitPrice",
+      ],
       defaultGroupBy: [{ key: "productId" }],
       rail: [{ field: "price", total: "avg" }],
       totals: [
