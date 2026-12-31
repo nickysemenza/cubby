@@ -1,4 +1,5 @@
 import {
+  MEAL_CHARGE_MAX_DAYS_AFTER,
   MEAL_HOME_FALLBACK_RADIUS_METERS,
   MEAL_RESTAURANT_MATCH_RADIUS_METERS,
   MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS,
@@ -448,7 +449,9 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let foodHistoryDays = ${FOOD_HISTORY_DAYS}\n` +
         `    public static let mealRestaurantMatchRadiusMeters: Double = ${MEAL_RESTAURANT_MATCH_RADIUS_METERS}\n` +
         `    public static let mealRestaurantMaxGpsAccuracyMeters: Double = ${MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS}\n` +
-        `    public static let mealHomeFallbackRadiusMeters: Double = ${MEAL_HOME_FALLBACK_RADIUS_METERS}\n\n` +
+        `    public static let mealHomeFallbackRadiusMeters: Double = ${MEAL_HOME_FALLBACK_RADIUS_METERS}\n` +
+        "    /// Days after a meal its card charge can be dated (`MEAL_CHARGE_MAX_DAYS_AFTER`).\n" +
+        `    public static let mealChargeMaxDaysAfter = ${MEAL_CHARGE_MAX_DAYS_AFTER}\n\n` +
         "    /// Days a cooked batch stays offered as leftovers (`LEFTOVER_WINDOW_DAYS`).\n" +
         `    public static let leftoverWindowDays = ${LEFTOVER_WINDOW_DAYS}\n` +
         "    /// Recent days a new Health type uploads first (`HEALTH_RECENT_SYNC_DAYS`).\n" +
