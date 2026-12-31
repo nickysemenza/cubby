@@ -80,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreDispatch();
   harness.dispose();
+  vi.unstubAllGlobals();
 });
 
 const row = (id: string, title: string, commands: ReportCommand[] = []) => ({
@@ -479,55 +480,126 @@ describe("EntityReportSlot records", () => {
     expect(table).toHaveTextContent("Showing the first rows only.");
   });
 
-  it("closes a table with its footer and opens each row's records", async () => {
-    const rows = Array.from({ length: 12 }, (_, index) => ({
-      id: `row-${index}`,
-      cells: [`Synthetic seller ${index}`, "$4.00", "$2.00/oz"],
-      ref: { entity: "expense", id: "EXP-4K7M" },
-      ...(index === 0 && {
-        related: [
-          { label: "Also seen", ref: { entity: "price", id: "PRI-4K7M" } },
-        ],
-      }),
-    }));
-    answer = () => ({
+  describe("a table that is its section's list", () => {
+    const listTable = (): EntityReportOut => ({
       blocks: [
         {
           kind: "table",
-          columns: ["Seller", "Price", "Unit price"],
-          rows,
-          footer: { label: "Average of 12", value: "$2.00/oz" },
+          columns: ["Seller", "Type", "Price", "Unit price"],
+          rows: Array.from({ length: 12 }, (_, index) => ({
+            id: `row-${index}`,
+            cells: [
+              index === 1 ? "No seller" : `Synthetic seller ${index}`,
+              index === 0 ? "Paid, also seen" : "Paid",
+              "$4.00",
+              "$2/oz",
+            ],
+            ref: { entity: "expense", id: `EXP-4K${index + 10}` },
+            presentation: {
+              "0": {
+                kind: "records" as const,
+                records:
+                  index === 1
+                    ? []
+                    : [
+                        {
+                          label: `Synthetic seller ${index}`,
+                          ref: { entity: "vendor", id: "VEN-4K7M" },
+                        },
+                      ],
+              },
+              "1": {
+                kind: "records" as const,
+                records: [
+                  {
+                    label: "Paid",
+                    ref: { entity: "expense", id: `EXP-4K${index + 10}` },
+                  },
+                  ...(index === 0
+                    ? [
+                        {
+                          label: "Seen",
+                          ref: { entity: "price", id: "PRC-4K7M" },
+                        },
+                      ]
+                    : []),
+                ],
+              },
+              "3": { kind: "figure" as const },
+            },
+            compact: {
+              value: "$2/oz",
+              detail: [index === 0 ? "Paid, also seen" : "Paid", "$4 for 2 oz"],
+            },
+          })),
+          footer: { label: "Average of 12", value: "$2/oz" },
           holdsRows: true,
         },
       ],
     });
     const props = { slot: "product.prices", id: "PRD-4K7M" } as const;
-    const { rerender } = render(<EntityReportSlot {...props} limit={6} />, {
-      wrapper: harness.wrapper,
-    });
-    expect(
-      await screen.findByRole("link", { name: "Synthetic seller 0" }),
-    ).toHaveAttribute("href", "/finance/expenses/EXP-4K7M");
-    expect(screen.getByRole("link", { name: "Also seen" })).toHaveAttribute(
-      "href",
-      expect.stringContaining("PRI-4K7M"),
-    );
-    // The overview holds rows back; the average still speaks for all of them.
-    expect(
-      screen.getAllByRole("link", { name: /^Synthetic seller/u }),
-    ).toHaveLength(6);
-    expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
-    const closing = screen.getByRole("row", { name: /Average of 12/u });
-    expect(
-      within(closing)
-        .getAllByRole("cell")
-        .map((cell) => cell.textContent),
-    ).toEqual(["Average of 12", "", "$2.00/oz"]);
+    const opens = (scope: HTMLElement) =>
+      within(scope)
+        .getAllByRole("link")
+        .map((link) => [link.textContent, link.getAttribute("href")]);
 
-    rerender(<EntityReportSlot {...props} />);
-    expect(
-      screen.getAllByRole("link", { name: /^Synthetic seller/u }),
-    ).toHaveLength(12);
+    it("opens the record each cell names and closes with its footer", async () => {
+      answer = listTable;
+      const { rerender } = render(<EntityReportSlot {...props} limit={6} />, {
+        wrapper: harness.wrapper,
+      });
+      expect(
+        opens(await screen.findByRole("row", { name: /Synthetic seller 0/u })),
+      ).toEqual([
+        ["Synthetic seller 0", "/vendors/VEN-4K7M"],
+        ["Paid", "/finance/expenses/EXP-4K10"],
+        ["Seen", "/prices/PRC-4K7M"],
+      ]);
+      // A row that names no seller has nothing to open there.
+      expect(opens(screen.getByRole("row", { name: /No seller/u }))).toEqual([
+        ["Paid", "/finance/expenses/EXP-4K11"],
+      ]);
+      // The overview holds rows back; the average still speaks for all of them.
+      expect(screen.getAllByText("$4.00")).toHaveLength(6);
+      expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("row", { name: /Average of 12/u }))
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent),
+      ).toEqual(["Average of 12", "", "", "$2/oz"]);
+
+      rerender(<EntityReportSlot {...props} />);
+      expect(screen.getAllByText("$4.00")).toHaveLength(12);
+    });
+
+    it("draws two-line rows on a phone that open their main record", async () => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn(() => ({
+          matches: true,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      );
+      answer = listTable;
+      render(<EntityReportSlot {...props} limit={6} />, {
+        wrapper: harness.wrapper,
+      });
+      const list = await screen.findByTestId("phone-rows");
+      const [folded, noSeller] = within(list).getAllByRole("listitem");
+      expect(folded?.textContent).toMatch(/\$2\/oz/u);
+      expect(folded?.textContent).toMatch(/Paid, also seen.*\$4 for 2 oz/u);
+      expect(opens(folded!)).toEqual([
+        ["Synthetic seller 0", "/finance/expenses/EXP-4K10"],
+        ["Seen", "/prices/PRC-4K7M"],
+      ]);
+      expect(opens(noSeller!)).toEqual([
+        ["No seller", "/finance/expenses/EXP-4K11"],
+      ]);
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+      expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
+      expect(screen.getByText("Average of 12")).toBeInTheDocument();
+    });
   });
 
   it("pages a report with the server's cursor and stacks the rows", async () => {

@@ -154,16 +154,23 @@ describe("Product prices report", () => {
         "No seller",
         "Jun 1, 2026",
         "Estimate",
-        "$9",
+        "$9.00",
         "1 each · 2 oz",
         "$4.50/oz · not averaged",
       ],
-      ["Synthetic Bulk Bins", "Apr 10, 2026", "Paid", "$6", "⅛ lb", "$3/oz"],
+      [
+        "Synthetic Bulk Bins",
+        "Apr 10, 2026",
+        "Paid, also seen",
+        "$6.00",
+        "⅛ lb",
+        "$3/oz",
+      ],
       [
         "No seller",
         "Feb 2, 2026",
         "Seen",
-        "$3",
+        "$3.00",
         "1 bunch",
         "$3/bunch · not averaged",
       ],
@@ -171,7 +178,7 @@ describe("Product prices report", () => {
         "No seller",
         "May 1, 2025",
         "Paid",
-        "$12",
+        "$12.00",
         "3 each · 2 oz each",
         "$2/oz",
       ],
@@ -179,7 +186,7 @@ describe("Product prices report", () => {
         "No seller",
         "Mar 1, 2025",
         "From a kit",
-        "$4",
+        "$4.00",
         "1 each · 2 oz",
         "$2/oz",
       ],
@@ -191,15 +198,60 @@ describe("Product prices report", () => {
       "expense",
       "expense",
     ]);
+    // Each name opens what it names; the folded shelf tag stays reachable.
     expect(table.rows[1]).toMatchObject({
       ref: { id: weighed.output.id },
-      related: [
-        {
-          label: "Also seen",
-          ref: { entity: "price", id: shelfTag.output.id },
+      presentation: {
+        "0": {
+          records: [
+            {
+              label: "Synthetic Bulk Bins",
+              ref: { entity: "vendor", id: seller.output.id },
+            },
+          ],
         },
-      ],
+        "2": {
+          records: [
+            {
+              label: "Paid",
+              ref: { entity: "expense", id: weighed.output.id },
+            },
+            { label: "Seen", ref: { entity: "price", id: shelfTag.output.id } },
+          ],
+        },
+      },
     });
+    expect(table.rows[0]?.presentation?.["0"]).toEqual({
+      kind: "records",
+      records: [],
+    });
+    expect(table.rows.map((row) => row.compact)).toEqual([
+      {
+        value: "$4.50/oz",
+        detail: [
+          "Jun 1, 2026",
+          "Estimate",
+          "$9 for 1 each (2 oz)",
+          "not averaged",
+        ],
+      },
+      {
+        value: "$3/oz",
+        detail: ["Apr 10, 2026", "Paid, also seen", "$6 for ⅛ lb"],
+      },
+      {
+        value: "$3/bunch",
+        detail: ["Feb 2, 2026", "Seen", "$3 for 1 bunch", "not averaged"],
+      },
+      {
+        value: "$2/oz",
+        detail: ["May 1, 2025", "Paid", "$12 for 3 each (2 oz each)"],
+      },
+      {
+        value: "$2/oz",
+        detail: ["Mar 1, 2025", "From a kit", "$4 for 1 each (2 oz)"],
+      },
+    ]);
     expect(table.rows[3]?.ref?.id).toBe(pack.output.id);
     expect(table.footer).toEqual({ label: "Average of 3", value: "$2.33/oz" });
 

@@ -39,11 +39,11 @@ const typeText = ({ source, estimated }: Observed): string => {
   return estimated ? "Estimate" : "Seen";
 };
 
-/** A folded record's link, saying what it adds to the row that speaks for it. */
+/** What a folded record adds to the row that speaks for it. */
 const foldedText = (folded: Observed): string => {
-  if (folded.source === "kit") return "Also from a kit";
-  if (folded.source === "expense") return "Also paid";
-  return folded.estimated ? "Also estimated" : "Also seen";
+  if (folded.source === "kit") return "also from a kit";
+  if (folded.source === "expense") return "also paid";
+  return folded.estimated ? "also estimated" : "also seen";
 };
 
 const recordRef = ({
@@ -54,23 +54,22 @@ const recordRef = ({
   id,
 });
 
-/** What the price bought, with one pack's size when the page's unit gives it. */
-function forText(
+/** One pack's size in the page's unit, when what the price bought is a count. */
+function packText(
   { amount, rate }: ProductPriceObservation,
   natural: NaturalPrice | null,
-): string {
-  const bought = formatAmount(amount);
+): string | null {
   if (
     amount.unit !== "each" ||
     natural === null ||
     natural.unit === "each" ||
     natural.price <= 0
   )
-    return bought;
+    return null;
   // Division leaves noise in the last digits of a size that was stated exactly.
   const size = Number((rate / natural.price).toPrecision(6));
   const pack = formatAmount({ value: size, unit: natural.unit });
-  return `${bought} · ${pack}${amount.value === 1 ? "" : " each"}`;
+  return amount.value === 1 ? pack : `${pack} each`;
 }
 
 /**
@@ -141,23 +140,63 @@ export async function productPricesReport(
               unit: observation.amount.unit,
             },
       );
+      const averagedNote = isAveraged(row) ? [] : ["not averaged"];
+      const date =
+        observation.date === null ? null : formatPlainDate(observation.date);
+      const folded = observation.collapsed ?? [];
+      const type = [
+        typeText(observation),
+        ...new Set(folded.map(foldedText)),
+      ].join(", ");
+      const bought = formatAmount(observation.amount);
+      const pack = packText(observation, natural);
       return {
         id: observation.id,
         ref: recordRef(observation),
-        ...(observation.collapsed && {
-          related: observation.collapsed.map((folded) => ({
-            label: foldedText(folded),
-            ref: recordRef(folded),
-          })),
-        }),
         cells: [
           observation.seller ?? "No seller",
-          observation.date === null ? "—" : formatPlainDate(observation.date),
-          typeText(observation),
-          formatCurrency(observation.price),
-          forText(observation, natural),
-          isAveraged(row) ? unitPrice : `${unitPrice} · not averaged`,
+          date ?? "—",
+          type,
+          formatCurrency(observation.price, 2, { fixedCents: true }),
+          [bought, ...(pack ? [pack] : [])].join(" · "),
+          [unitPrice, ...averagedNote].join(" · "),
         ],
+        presentation: {
+          "0": {
+            kind: "records",
+            records:
+              observation.seller !== null &&
+              observation.sellerShortcode !== null
+                ? [
+                    {
+                      label: observation.seller,
+                      ref: {
+                        entity: "vendor",
+                        id: observation.sellerShortcode,
+                      },
+                    },
+                  ]
+                : [],
+          },
+          "2": {
+            kind: "records",
+            records: [observation, ...folded].map((record) => ({
+              label: typeText(record),
+              ref: recordRef(record),
+            })),
+          },
+          "3": { kind: "figure" },
+          "5": { kind: "figure" },
+        },
+        compact: {
+          value: unitPrice,
+          detail: [
+            ...(date ? [date] : []),
+            type,
+            `${formatCurrency(observation.price)} for ${bought}${pack ? ` (${pack})` : ""}`,
+            ...averagedNote,
+          ],
+        },
       };
     }),
     ...(header &&

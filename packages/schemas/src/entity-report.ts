@@ -170,6 +170,14 @@ const reportTableCellPresentation = z.discriminatedUnion("kind", [
     ),
     note: z.string().optional(),
   }),
+  /**
+   * The records this cell's text names, each opened by its own label. None
+   * says the cell names no record ("No seller"), so nothing in it opens.
+   */
+  z.object({
+    kind: z.literal("records"),
+    records: z.array(z.object({ label: z.string(), ref: reportRef })),
+  }),
 ]);
 
 const reportTable = z.object({
@@ -188,17 +196,21 @@ const reportTable = z.object({
         .record(z.string().regex(/^(0|[1-9]\d*)$/), reportTableCellPresentation)
         .optional(),
       ref: reportRef.optional(),
-      /** Other records this row speaks for, each opened by its own worded link. */
-      related: z
-        .array(z.object({ label: z.string(), ref: reportRef }))
+      /**
+       * The row where its columns do not fit: the first cell, `value` beside
+       * it, then `detail` on one quiet line.
+       */
+      compact: z
+        .object({ value: z.string(), detail: z.array(z.string()) })
         .optional(),
     }),
   ),
   /** One closing row: a label under the first column, its value under the last. */
   footer: z.object({ label: z.string(), value: z.string() }).optional(),
   /**
-   * The table is its section's list: the heading counts its rows, and an
-   * overview holds some back behind View all. Other tables stay whole.
+   * The table is its section's list: the heading counts its rows, an overview
+   * holds some back behind View all, and a phone draws each row's `compact`
+   * form. Other tables stay whole.
    */
   holdsRows: z.boolean().optional(),
   empty: z.string().optional(),
