@@ -1749,8 +1749,15 @@ export async function offloadOldAuditLogBlobs(
 
   const now = options.now ?? new Date();
   const batchSize = options.batchSize ?? 50;
-  const concurrency = Math.max(
-    1,
+  if (
+    options.concurrency !== undefined &&
+    (!Number.isFinite(options.concurrency) || options.concurrency < 1)
+  ) {
+    throw new RangeError(
+      "offloadOldAuditLogBlobs concurrency must be a finite number >= 1",
+    );
+  }
+  const concurrency = Math.trunc(
     options.concurrency ?? AUDIT_LOG_OFFLOAD_CONCURRENCY,
   );
   const cutoff = new Date(
@@ -1889,18 +1896,24 @@ export async function offloadOldAuditLogBlobs(
     }
   });
 
-  const batchPayload = rowOrder.map((rowId) => {
+  const batchPayload = rowOrder.flatMap((rowId) => {
     const fields = uploadedByRow.get(rowId) ?? [];
     const aliases = fields.find((f) => f.field === "aliases");
     const identityProof = fields.find((f) => f.field === "identityProof");
-    return {
-      id: rowId,
-      aliases_orig_json: aliases ? aliases.originalJson : null,
-      aliases_ptr_json: aliases ? aliases.pointerJson : null,
-      idproof_orig_json: identityProof ? identityProof.originalJson : null,
-      idproof_ptr_json: identityProof ? identityProof.pointerJson : null,
-    };
+    if (!aliases && !identityProof) return [];
+    return [
+      {
+        id: rowId,
+        aliases_orig_json: aliases ? aliases.originalJson : null,
+        aliases_ptr_json: aliases ? aliases.pointerJson : null,
+        idproof_orig_json: identityProof ? identityProof.originalJson : null,
+        idproof_ptr_json: identityProof ? identityProof.pointerJson : null,
+      },
+    ];
   });
+  if (batchPayload.length === 0) {
+    return { affected: 0, more: candidates.length >= batchSize };
+  }
 
   // Re-resolve `getDb(db)` afresh after `withInvocationDbReleased` closed the
   // pre-upload pool. Never delete uploaded attempt keys if the UPDATE throws:
@@ -1933,6 +1946,7 @@ export async function offloadOldAuditLogBlobs(
     )
     WHERE a.id = v.id
       AND jsonb_typeof(a.changes) = 'object'
+      AND (v.aliases_ptr_json IS NOT NULL OR v.idproof_ptr_json IS NOT NULL)
       AND (
         v.aliases_ptr_json IS NULL
         OR (

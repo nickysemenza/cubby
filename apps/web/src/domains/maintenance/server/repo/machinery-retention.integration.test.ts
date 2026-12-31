@@ -5469,5 +5469,28 @@ describe("machinery retention", () => {
     expect(
       parseAuditLogBlobPointer(rowYAfter.changes.identityProof),
     ).toBeNull();
+
+    // Case 4: Invalid non-finite / <1 concurrency rejects immediately and
+    // leaves row Y's AuditLog.changes completely untouched (never NULLed).
+    for (const invalidConcurrency of [
+      Number.NaN,
+      0,
+      -2,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      await expect(
+        offloadOldAuditLogBlobs(ctx.db, {
+          now,
+          bucket: mem.bucket,
+          concurrency: invalidConcurrency,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
+    const rowYAfterInvalid = (
+      await db.execute<{ changes: Record<string, unknown> }>(sql`
+        SELECT changes FROM "AuditLog" WHERE id = ${rowY.id}::uuid
+      `)
+    ).rows[0]!;
+    expect(rowYAfterInvalid.changes).toEqual(rowYAfter.changes);
   });
 });
