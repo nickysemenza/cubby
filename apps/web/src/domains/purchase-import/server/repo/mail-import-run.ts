@@ -120,6 +120,7 @@ import {
   acceptedOrdersBoundTo,
   acceptedOrdersBoundToSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   normalizeOrderKey,
   vendorOrderIdsSql,
@@ -136,6 +137,7 @@ import {
 } from "~/domains/run/server/repo/ensure-run";
 import { scheduleCoordinatorExecution } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import {
   admissionClockOffset,
   householdDateTime,
@@ -144,6 +146,7 @@ import {
 } from "~/lib/household-date";
 import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { user } from "~/server/db/auth.schema";
 import {
   boundTransaction,
   getDb,
@@ -171,7 +174,10 @@ import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { createLogger } from "~/server/observability/log";
 import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
+
+const log = createLogger("mail-import-run");
 
 type PassDeadline = { deadline: number | Date };
 type PassPageTransaction = <T>(
@@ -427,6 +433,15 @@ async function importedPurchaseRechecks(
   requested:
     | { purchaseId: string }
     | { orderIds: readonly string[]; vendorIds: readonly string[] },
+  options?: {
+    /**
+     * Also require the Purchase's effective owner (`purchaserOverrideId`, else
+     * `vendorAccount.ledgerPartyId`) to match `partyId`, matching `ownAccount`
+     * in `readKeyedOrderTargets` / `verifyLockedSenderRecheck`. Used by the
+     * read-only bucket resolver without altering importer candidate selection.
+     */
+    requireEffectiveOwner?: boolean;
+  },
 ) {
   if (
     "orderIds" in requested &&
@@ -477,6 +492,14 @@ async function importedPurchaseRechecks(
     .where(
       and(
         eq(vendorAccount.ledgerPartyId, partyId),
+        options?.requireEffectiveOwner
+          ? purchaseOwnerMatchesPartySql({
+              purchaserOverrideId: purchase.purchaserOverrideId,
+              accountPartyId: vendorAccount.ledgerPartyId,
+              partyId: sql`${partyId}::uuid`,
+              mode: "requireKnownOwner",
+            })
+          : undefined,
         isNotNull(purchase.orderId),
         notDeleted(purchase),
         notDeleted(vendor),
@@ -2847,20 +2870,60 @@ const capabilityRecheckWhereSql = (importerRevision: string) =>
     unattemptedSenderMapping(sql`${importerRevision}`),
   );
 
-/** Shared holder eligibility for purchaser-answer wait rechecks, matching `partitionOwnership`. */
-const purchaserWaitHolderEligibleSql = (
-  revisionSql: SQL,
-  settledAtSql: SQL,
-) => sql`CASE WHEN EXISTS (
+/**
+ * Matches `readMailSourceHolderRun`'s ownership criteria (caller supplies
+ * `notDeleted(holderAlias)` in the enclosing `EXISTS`/`NOT EXISTS` predicate):
+ * a Run at `emailTable.runId` belonging to the Email's party, or a
+ * receipt-repair `mail_import` Run whose frozen sources include this original.
+ */
+const readMailSourceHolderMatchSql = (holderAlias: string) => {
+  const h = sql.raw(holderAlias);
+  return sql`${h}.id = ${emailTable.runId}
+    AND (${h}."ledgerPartyId" = ${emailTable.ledgerPartyId}
+      OR (${h}.purpose = ${"mail_import"}
+        AND ${h}.input ? 'receiptRepair'
+        AND ${h}.input->'sources' @> jsonb_build_array(jsonb_build_object('orderMailId', ${emailTable.orderMailId}::text))))`;
+};
+
+/** Whether `emailTable.runId` is an ended or retired `mail_import` holder. */
+const endedMailImportHolderExistsSql = () => sql`EXISTS (
   SELECT 1 FROM "Run" holder
-  WHERE holder.id = ${emailTable.runId}
+  WHERE ${notDeleted("holder")}
+    AND ${readMailSourceHolderMatchSql("holder")}
     AND holder.purpose = ${"mail_import"}
-    AND ${notDeleted("holder")}
     AND (holder."retiredAt" IS NOT NULL OR holder.status IN (${sql.join(
       ENDED_RUN_STATUSES.map((status) => sql`${status}`),
       sql`, `,
     )}))
-) THEN (
+)`;
+
+/**
+ * Whether `emailTable.runId` classifies as `"unowned"` in
+ * `classifyMailSourceHolder` when `partitionOwnership` does not take the
+ * ended/retired `mail_import` transfer branch. Because rechecks always carry a
+ * `senderRevision`, `partitionOwnership` runs with `bounded = false` and does
+ * not apply `importAttemptsExhausted`.
+ */
+const unownedRecheckHolderSql = () => sql`NOT EXISTS (
+  SELECT 1 FROM "Run" holder
+  WHERE ${notDeleted("holder")}
+    AND ${readMailSourceHolderMatchSql("holder")}
+    AND holder."retiredAt" IS NULL
+    AND holder.purpose NOT IN (${sql.join(
+      CLASSIFICATION_RUN_PURPOSES.map((purpose) => sql`${purpose}`),
+      sql`, `,
+    )})
+    AND (holder.purpose = ${"mail_import"} OR holder.status NOT IN (${sql.join(
+      ENDED_RUN_STATUSES.map((status) => sql`${status}`),
+      sql`, `,
+    )}))
+)`;
+
+/** Shared holder eligibility for purchaser-answer wait rechecks, matching `partitionOwnership`. */
+const purchaserWaitHolderEligibleSql = (
+  revisionSql: SQL,
+  settledAtSql: SQL,
+) => sql`CASE WHEN ${endedMailImportHolderExistsSql()} THEN (
   coalesce((SELECT holder.input->>'evidenceRevision' FROM "Run" holder WHERE holder.id = ${emailTable.runId}), '') <> ${revisionSql}
   AND ${recheckHolderEligibleSql({
     revision: revisionSql,
@@ -2869,7 +2932,19 @@ const purchaserWaitHolderEligibleSql = (
     waitOutcome: true,
   })}
 ) ELSE (
-  NOT ${importAttemptsExhaustedSql}
+  ${unownedRecheckHolderSql()}
+) END`;
+
+/**
+ * Holder eligibility for Stage 2a settled-wait rechecks on top of
+ * `settledWaitRecheckWhereSql` (which already enforces `recheckHolderEligibleSql`),
+ * matching `partitionOwnership`'s ended-holder revision check and unowned branch.
+ */
+const settledWaitHolderEligibleSql = (revisionSql: SQL) =>
+  sql`CASE WHEN ${endedMailImportHolderExistsSql()} THEN (
+  coalesce((SELECT holder.input->>'evidenceRevision' FROM "Run" holder WHERE holder.id = ${emailTable.runId}), '') <> ${revisionSql}
+) ELSE (
+  ${unownedRecheckHolderSql()}
 ) END`;
 
 /**
@@ -2943,12 +3018,15 @@ export function mailEmailImportBucketSql(
     options.enabledMailboxKeys.length > 0
       ? sql`${emailMailboxKeySql} = ANY(${textArrayParam(options.enabledMailboxKeys)})`
       : sql`false`;
+  const settledWaitRevisionSql = sql`CASE WHEN ${exactOrderWait} THEN ${exactOrderRevision}
+    ELSE ${waitRecheckRevisionSql} END`;
   const settledWaitExists = sql`EXISTS (
     SELECT 1
     FROM LATERAL (${newestWaitOutcome}) newest
     JOIN "Run" ON "Run".id = newest."runId" AND ${notDeleted("Run")}
     JOIN LATERAL (${waitedSourceSettledSql}) settled ON true
     WHERE ${settledWaitRecheckWhereSql()}
+      AND ${settledWaitHolderEligibleSql(settledWaitRevisionSql)}
   )`;
   const directPurchaserAnswerExists = sql`EXISTS (
     SELECT 1
@@ -3076,10 +3154,29 @@ async function enabledMemberMailboxKeys(
   );
 }
 
+/** Bounded concurrency for R2 original reads during a read-only overview bucket load. */
+const BUCKET_ORIGINAL_READ_CONCURRENCY = 4;
+
+/**
+ * Fixed cap on stored-original reads per bucket resolver during a single
+ * overview page load. Candidates past this cap stay not-waiting so a large
+ * backlog cannot stall or time out the read-only overview.
+ */
+const BUCKET_ORIGINAL_READ_CAP = 20;
+
 /**
  * Resolve bounded standing-purchaser wait recheck candidates using the exact
  * same `readStandingPurchaserRecheck` proof and `partitionOwnership` holder
  * checks that `importPendingEmails` + `admitMailImport` enforce.
+ *
+ * All DB-only checks run first (verified member address, recorded
+ * `purchaserGroup` revision/holder eligibility, and standing-account timestamp
+ * / holder upper bounds for recovery candidates) so only viable candidates
+ * touch stored originals. Surviving reads run with bounded concurrency
+ * (`BUCKET_ORIGINAL_READ_CONCURRENCY`) and a fixed cap
+ * (`BUCKET_ORIGINAL_READ_CAP`) per load: candidates past the cap stay
+ * not-waiting (a warning logs how many), and per-candidate unreadable
+ * originals are omitted without failing the overview while DB errors propagate.
  */
 async function resolveVerifiedStandingPurchaserEmailIds(
   db: Database,
@@ -3101,6 +3198,13 @@ async function resolveVerifiedStandingPurchaserEmailIds(
       ),
     );
   if (standingParties.length === 0) return [];
+  const standingBoundsSql = sql`SELECT max(account."updatedAt") AS "maxUpdatedAt"
+    FROM "VendorAccount" account
+    WHERE account."ledgerPartyId" = ${emailTable.ledgerPartyId}
+      AND account."standingMailPurchaser"
+      AND ${notDeleted("account")}
+      AND (${orderMail.vendorId} IS NULL OR account."vendorId" = ${orderMail.vendorId})
+      AND account."updatedAt" > newest."completedAt"`;
   const candidates = await getDb(db)
     .select({
       emailId: emailTable.id,
@@ -3113,6 +3217,10 @@ async function resolveVerifiedStandingPurchaserEmailIds(
     .innerJoin(sql`LATERAL (${newestPurchaserQuestion}) newest`, sql`true`)
     .innerJoin(run, sql`${run.id} = newest."runId"`)
     .leftJoin(sql`LATERAL (${purchaserAnsweredSql}) settled`, sql`true`)
+    .leftJoin(
+      sql`LATERAL (${standingBoundsSql}) standing_bounds`,
+      sql`settled.evidence IS NULL`,
+    )
     .where(
       and(
         sql`${emailTable.linkState} = ANY(${textArrayParam(unlinkedStates)})`,
@@ -3123,39 +3231,96 @@ async function resolveVerifiedStandingPurchaserEmailIds(
         ),
         sql`${emailMailboxKeySql} = ANY(${textArrayParam(enabledMailboxKeys)})`,
         purchaserAnswerRecheckWhereSql(),
-        sql`(settled.evidence IS NULL OR settled.evidence LIKE ${"standing-purchaser:%"})`,
+        sql`EXISTS (
+          SELECT 1 FROM "LedgerParty" lp
+          JOIN ${user} u ON u.id = lp."userId"
+          WHERE lp.id = ${emailTable.ledgerPartyId}
+            AND lp.kind = ${"member"}
+            AND ${notDeleted("lp")}
+            AND u.email_verified = true
+        )`,
+        sql`(
+          (settled.evidence LIKE ${"standing-purchaser:%"}
+            AND ${purchaserWaitHolderEligibleSql(waitRecheckRevisionSql, sql`settled.at`)})
+          OR (settled.evidence IS NULL
+            AND standing_bounds."maxUpdatedAt" IS NOT NULL
+            AND CASE WHEN ${endedMailImportHolderExistsSql()}
+              THEN (${untouchedAutomaticUnresolved(false, sql`standing_bounds."maxUpdatedAt"`, true, true)} AND ${heldUnsettledSql()})
+              ELSE (${unownedRecheckHolderSql()})
+            END)
+        )`,
       ),
-    );
+    )
+    .orderBy(asc(emailTable.id));
   if (candidates.length === 0) return [];
 
-  const verified: { emailId: string; revision: string; settledAt: string }[] =
-    [];
-  for (const row of candidates) {
-    const standing = await readStandingPurchaserRecheck(
-      db,
-      row.emailId,
-      row.rawChecksum,
-      row.outcomeId,
+  if (candidates.length > BUCKET_ORIGINAL_READ_CAP) {
+    log.warn(
+      "Standing purchaser bucket check hit original read cap; omitting remaining candidates from waiting",
+      {
+        cap: BUCKET_ORIGINAL_READ_CAP,
+        candidateCount: candidates.length,
+        skippedCount: candidates.length - BUCKET_ORIGINAL_READ_CAP,
+      },
     );
-    if (!standing) continue;
-    if (row.evidence !== null && standing.evidence !== row.evidence) continue;
-    verified.push({
-      emailId: row.emailId,
-      revision: await waitRecheckRevision({
-        outcomeId: row.outcomeId,
-        evidence: standing.evidence,
-      }),
-      settledAt: standing.updatedAt.toISOString(),
-    });
   }
-  if (verified.length === 0) return [];
+  const toCheck = candidates.slice(0, BUCKET_ORIGINAL_READ_CAP);
+
+  const verifiedRecordedIds: string[] = [];
+  const verifiedRecovered: {
+    emailId: string;
+    revision: string;
+    settledAt: string;
+  }[] = [];
+  const checked = await mapConcurrently(
+    toCheck,
+    BUCKET_ORIGINAL_READ_CONCURRENCY,
+    async (row) => {
+      const standing = await readStandingPurchaserRecheck(
+        db,
+        row.emailId,
+        row.rawChecksum,
+        row.outcomeId,
+        {
+          onUnreadableOriginal: (error) => {
+            log.warn(
+              "Skipping standing-purchaser bucket candidate with unreadable original",
+              {
+                errorName: error instanceof Error ? error.name : typeof error,
+              },
+            );
+          },
+        },
+      );
+      if (!standing) return null;
+      if (row.evidence !== null) {
+        if (standing.evidence !== row.evidence) return null;
+        return { kind: "recorded" as const, emailId: row.emailId };
+      }
+      return {
+        kind: "recovered" as const,
+        emailId: row.emailId,
+        revision: await waitRecheckRevision({
+          outcomeId: row.outcomeId,
+          evidence: standing.evidence,
+        }),
+        settledAt: standing.updatedAt.toISOString(),
+      };
+    },
+  );
+  for (const item of checked) {
+    if (!item) continue;
+    if (item.kind === "recorded") verifiedRecordedIds.push(item.emailId);
+    else verifiedRecovered.push(item);
+  }
+  if (verifiedRecovered.length === 0) return verifiedRecordedIds;
 
   const checks = requestedRows(
-    verified,
+    verifiedRecovered,
     { emailId: "uuid", revision: "text", settledAt: "timestamp" },
     "standing_check",
   );
-  const admitted = await getDb(db)
+  const admittedRecovered = await getDb(db)
     .selectDistinct({ id: emailTable.id })
     .from(emailTable)
     .innerJoin(checks.from, eq(emailTable.id, checks.col("emailId")))
@@ -3172,7 +3337,7 @@ async function resolveVerifiedStandingPurchaserEmailIds(
         ),
       ),
     );
-  return admitted.map((row) => row.id);
+  return [...verifiedRecordedIds, ...admittedRecovered.map((row) => row.id)];
 }
 
 /**
@@ -3214,8 +3379,16 @@ async function resolveVerifiedSenderEmailIds(
 /**
  * Resolve bounded Stage 4 purchase-evidence retries where `newSenderMapping()`
  * is false (e.g. previously attempted sender mapping or member-stopped holder)
- * using the exact same order-key, `importedPurchaseRechecks`, revision, and
- * `recheckHolderEligibleSql` rules as `importPendingEmails` (read-only).
+ * using the exact same order-key, `importedPurchaseRechecks` + effective-owner
+ * (`purchaseOwnerMatchesPartySql`), revision, and `recheckHolderEligibleSql`
+ * rules as `importPendingEmails` + `verifyLockedSenderRecheck` (read-only).
+ *
+ * All DB checks (including effective ownership, revision, and holder
+ * eligibility) run before any stored original is hydrated. Surviving R2 reads
+ * run with bounded concurrency (`BUCKET_ORIGINAL_READ_CONCURRENCY`) and a
+ * fixed cap (`BUCKET_ORIGINAL_READ_CAP`) per load: candidates past the cap
+ * stay not-waiting (a warning logs how many), and unreadable/truncated
+ * originals are omitted without failing the overview.
  */
 async function resolveVerifiedPurchaseEvidenceEmailIds(
   db: Database,
@@ -3268,7 +3441,8 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
         senderRecheckable(),
         sql`NOT (${newSenderMapping()})`,
       ),
-    );
+    )
+    .orderBy(asc(emailTable.id));
   if (senderRows.length === 0) return [];
 
   const isCompleteReadableOriginal = async (row: {
@@ -3279,7 +3453,13 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
       const hydrated = await hydrateRetainedMailRow(row);
       const content = mailReadContent(hydrated.content, {});
       return !content.truncated && content.nextByteOffset === null;
-    } catch {
+    } catch (error) {
+      log.warn(
+        "Skipping purchase-evidence bucket candidate with unreadable original",
+        {
+          errorName: error instanceof Error ? error.name : typeof error,
+        },
+      );
       return false;
     }
   };
@@ -3288,6 +3468,7 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
     printed: ReadonlySet<string>;
   };
   const byParty = new Map<LedgerPartyId, PreparedRow[]>();
+  const rowByEmailId = new Map<string, PreparedRow>();
   for (const row of senderRows) {
     if (!row.outcomeAt) continue;
     const signals = emailStructuredSignals.safeParse(row.structuredSignals);
@@ -3309,9 +3490,11 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
     if (!hasFreshKeys) continue;
     const keys = row.orderKeys ?? [];
     if (keys.length === 0) continue;
+    const prepared: PreparedRow = { ...row, printed: new Set(keys) };
     const list = byParty.get(row.ledgerPartyId) ?? [];
-    list.push({ ...row, printed: new Set(keys) });
+    list.push(prepared);
     byParty.set(row.ledgerPartyId, list);
+    rowByEmailId.set(row.emailId, prepared);
   }
   if (byParty.size === 0) return [];
 
@@ -3323,10 +3506,15 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
   for (const [partyId, partyRows] of byParty) {
     const orderIds = [...new Set(partyRows.flatMap((row) => [...row.printed]))];
     const vendorIds = [...new Set(partyRows.map((row) => row.vendorId))];
-    const imported = await importedPurchaseRechecks(db, partyId, {
-      orderIds,
-      vendorIds,
-    });
+    const imported = await importedPurchaseRechecks(
+      db,
+      partyId,
+      {
+        orderIds,
+        vendorIds,
+      },
+      { requireEffectiveOwner: true },
+    );
     if (imported.length === 0) continue;
     for (const row of partyRows) {
       const relevant = matchPurchaseEvidenceRechecks(
@@ -3335,8 +3523,6 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
         imported,
       );
       if (relevant.length === 0) continue;
-      if (row.contentObjectKey && !(await isCompleteReadableOriginal(row)))
-        continue;
       for (const candidate of relevant) {
         const purchase = {
           purchaseId: candidate.purchaseId,
@@ -3379,8 +3565,38 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
           waitOutcome: false,
         }),
       ),
+    )
+    .orderBy(asc(emailTable.id));
+  if (admitted.length === 0) return [];
+
+  const noObjectReadIds: string[] = [];
+  const needsObjectRead: PreparedRow[] = [];
+  for (const { id } of admitted) {
+    const row = rowByEmailId.get(id);
+    if (!row) continue;
+    if (row.contentObjectKey) needsObjectRead.push(row);
+    else noObjectReadIds.push(id);
+  }
+  if (needsObjectRead.length > BUCKET_ORIGINAL_READ_CAP) {
+    log.warn(
+      "Purchase-evidence bucket check hit original read cap; omitting remaining candidates from waiting",
+      {
+        cap: BUCKET_ORIGINAL_READ_CAP,
+        candidateCount: needsObjectRead.length,
+        skippedCount: needsObjectRead.length - BUCKET_ORIGINAL_READ_CAP,
+      },
     );
-  return admitted.map((row) => row.id);
+  }
+  const toRead = needsObjectRead.slice(0, BUCKET_ORIGINAL_READ_CAP);
+  const readableIds = (
+    await mapConcurrently(
+      toRead,
+      BUCKET_ORIGINAL_READ_CONCURRENCY,
+      async (row) =>
+        (await isCompleteReadableOriginal(row)) ? row.emailId : null,
+    )
+  ).filter((id): id is EmailId => id !== null);
+  return [...noObjectReadIds, ...readableIds];
 }
 
 /**

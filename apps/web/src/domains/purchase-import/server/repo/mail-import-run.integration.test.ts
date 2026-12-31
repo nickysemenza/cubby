@@ -70,6 +70,7 @@ import {
   vendorAccount,
   purchase,
 } from "~/server/db/schema";
+import { productionBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
 import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import {
@@ -5063,5 +5064,551 @@ describe("newest-first pending admission", () => {
     expect(await readBucket(retryMail.emailId)).toBe("triedNoOrder");
     await importPendingEmails(ctx.db);
     expect(await holderRunId(retryMail.id)).toBe(retryHolder);
+  });
+
+  it("omits unreadable stored originals from standing-purchaser waits without crashing bucket loads", async () => {
+    const unlinkedStates = [
+      emailLinkState.enum.none,
+      emailLinkState.enum.suggested,
+      emailLinkState.enum.dismissed,
+      emailLinkState.enum.distinct,
+    ] as const;
+    const readBuckets = async (
+      targetIds: readonly (typeof emailTable.$inferSelect.id)[],
+    ) => {
+      const bucketContext = await loadMailImportBucketContext(
+        ctx.db,
+        unlinkedStates,
+      );
+      const rows = await getDb(ctx.db)
+        .select({
+          id: emailTable.id,
+          bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
+        })
+        .from(emailTable)
+        .leftJoin(orderMail, readyOrderMailJoin)
+        .leftJoin(run, eq(run.id, emailTable.runId))
+        .where(inArray(emailTable.id, [...targetIds]));
+      return new Map(rows.map((row) => [row.id, row.bucket]));
+    };
+
+    const party = await member();
+    const mailboxId = "synthetic-unreadable-mailbox";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Unreadable Shop",
+      orderEmailSenders: ["orders@unreadable-shop.example"],
+    });
+    const acctRes = await createRepoEntity(ctx, "vendorAccount", {
+      vendorId: seller.output.id,
+      ledgerPartyId: party.shortcode,
+    });
+    const [acctRow] = await getDb(ctx.db)
+      .select({ id: vendorAccount.id })
+      .from(vendorAccount)
+      .where(eq(vendorAccount.shortcode, acctRes.output.id));
+    if (!acctRow) throw new Error("VendorAccount missing");
+
+    const memberEmailRow = (
+      await getDb(ctx.db).execute<{ email: string }>(
+        sql`SELECT email FROM "user" WHERE id = ${ctx.actor.userId}`,
+      )
+    ).rows[0];
+    const secretMarker = "PRIVATE-SUBJECT-MARKER-DO-NOT-LOG";
+    const missingMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-unreadable-missing",
+      sender: "orders@unreadable-shop.example",
+      subject: `Receipt ${secretMarker}`,
+      receivedAt: new Date("2026-09-04T18:00:00Z"),
+      checksum: "1".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: `Receipt body ${secretMarker}`,
+        bodyHtml: null,
+        headers: {
+          from: "orders@unreadable-shop.example",
+          to: memberEmailRow?.email ?? "user@example.test",
+        },
+      },
+    });
+    const corruptMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-unreadable-corrupt",
+      sender: "orders@unreadable-shop.example",
+      subject: `Corrupt ${secretMarker}`,
+      receivedAt: new Date("2026-09-04T18:30:00Z"),
+      checksum: "3".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: `Corrupt body ${secretMarker}`,
+        bodyHtml: null,
+        headers: {
+          from: "orders@unreadable-shop.example",
+          to: memberEmailRow?.email ?? "user@example.test",
+        },
+      },
+    });
+    const healthyMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-unreadable-healthy",
+      sender: "orders@unreadable-shop.example",
+      subject: "Healthy standing purchaser receipt",
+      receivedAt: new Date("2026-09-04T19:00:00Z"),
+      checksum: "2".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Receipt from Synthetic Unreadable Shop",
+        bodyHtml: null,
+        headers: {
+          from: "orders@unreadable-shop.example",
+          to: memberEmailRow?.email ?? "user@example.test",
+        },
+      },
+    });
+
+    const [holder] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId,
+      messageIds: [missingMail.id, corruptMail.id, healthyMail.id],
+      automatic: true,
+      senderRecheck: {
+        sender: "orders@unreadable-shop.example",
+        vendorId: seller.output.id,
+      },
+    });
+    for (const target of [missingMail, corruptMail, healthyMail]) {
+      await settleMail(ctx.db, {
+        mail: target,
+        importRunId: holder!.row.id,
+        status: "unsettled",
+        detail: "Who bought this order?",
+        judgment: {
+          kind: "unresolved",
+          category: "identity_ambiguity",
+          question: "purchaser",
+          reason: "Who bought this order?",
+        },
+      });
+    }
+    await getDb(ctx.db).execute(sql`
+      UPDATE "RunOperation"
+      SET "completedAt" = now() - interval '10 minutes'
+      WHERE "runId" = ${holder!.row.id}::uuid
+        AND kind = 'target_outcome'
+    `);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "needs_review", endedAt: new Date(Date.now() - 600_000) })
+      .where(eq(run.id, holder!.row.id));
+
+    // Point missingMail at a nonexistent blob and overwrite corruptMail's blob with invalid bytes.
+    await getDb(ctx.db)
+      .update(orderMail)
+      .set({ contentObjectKey: `missing/${missingMail.id}` })
+      .where(eq(orderMail.id, missingMail.id));
+    await productionBlobStorage.put(
+      corruptMail.contentObjectKey!,
+      new TextEncoder().encode("{not valid json"),
+      "application/json",
+    );
+
+    // Enable standingMailPurchaser AFTER the purchaser questions.
+    await getDb(ctx.db)
+      .update(vendorAccount)
+      .set({ standingMailPurchaser: true, updatedAt: new Date() })
+      .where(eq(vendorAccount.id, acctRow.id));
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const buckets = await readBuckets([
+        missingMail.emailId,
+        corruptMail.emailId,
+        healthyMail.emailId,
+      ]);
+      expect(buckets.get(missingMail.emailId)).toBe("triedNoOrder");
+      expect(buckets.get(corruptMail.emailId)).toBe("triedNoOrder");
+      expect(buckets.get(healthyMail.emailId)).toBe("waiting");
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      const logged = JSON.stringify(warnSpy.mock.calls);
+      expect(logged).not.toContain(secretMarker);
+      expect(logged).not.toContain("orders@unreadable-shop.example");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("excludes purchase-evidence waits overridden to another member and matches importPendingEmails", async () => {
+    const unlinkedStates = [
+      emailLinkState.enum.none,
+      emailLinkState.enum.suggested,
+      emailLinkState.enum.dismissed,
+      emailLinkState.enum.distinct,
+    ] as const;
+    const readBucket = async (
+      targetEmailId: typeof emailTable.$inferSelect.id,
+    ) => {
+      const bucketContext = await loadMailImportBucketContext(
+        ctx.db,
+        unlinkedStates,
+      );
+      const [row] = await getDb(ctx.db)
+        .select({
+          bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
+        })
+        .from(emailTable)
+        .leftJoin(orderMail, readyOrderMailJoin)
+        .leftJoin(run, eq(run.id, emailTable.runId))
+        .where(eq(emailTable.id, targetEmailId));
+      return row?.bucket ?? null;
+    };
+
+    const holderRunId = async (orderMailId: typeof orderMail.$inferSelect.id) =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, orderMailId))
+      )[0]?.runId ?? null;
+
+    const party = await member();
+    const otherMember = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Other Household Member",
+      kind: "member",
+    });
+    const mailboxId = "synthetic-override-mailbox";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Override Shop",
+      orderEmailSenders: ["orders@override-shop.example"],
+    });
+    const acctRes = await createRepoEntity(ctx, "vendorAccount", {
+      vendorId: seller.output.id,
+      ledgerPartyId: party.shortcode,
+    });
+    const [acctRow] = await getDb(ctx.db)
+      .select({ id: vendorAccount.id })
+      .from(vendorAccount)
+      .where(eq(vendorAccount.shortcode, acctRes.output.id));
+    if (!acctRow) throw new Error("VendorAccount missing");
+
+    const retryMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-override-pe-mail",
+      sender: "orders@override-shop.example",
+      subject: "Order SYN-OVR-101 shipped",
+      receivedAt: new Date("2026-09-05T18:00:00Z"),
+      checksum: "3".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Order SYN-OVR-101 shipped. Item details missing.",
+        bodyHtml: null,
+      },
+    });
+    const [senderAttempted] = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId,
+      messageIds: [retryMail.id],
+      automatic: true,
+      senderRecheck: {
+        sender: "orders@override-shop.example",
+        vendorId: seller.output.id,
+      },
+    });
+    await settleMail(ctx.db, {
+      mail: retryMail,
+      importRunId: senderAttempted!.row.id,
+      status: "unsettled",
+      detail: "Still missing order items",
+      judgment: {
+        kind: "unresolved",
+        category: "missing_evidence",
+        reason: "Synthetic missing detail",
+      },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "needs_review",
+        endedAt: new Date(Date.now() - 60_000),
+      })
+      .where(eq(run.id, senderAttempted!.row.id));
+    await getDb(ctx.db).execute(sql`
+      UPDATE "RunOperation"
+      SET "completedAt" = now() - interval '2 minutes'
+      WHERE "runId" = ${senderAttempted!.row.id}::uuid
+        AND kind = 'target_outcome'
+        AND "targetEntityId" = ${retryMail.emailId}::uuid
+    `);
+
+    const good = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Override Bowl" }),
+      ctx.actor,
+    );
+    const capture = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorAccountId: acctRow.id,
+      trigger: "manual",
+    });
+    const prepared = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: capture.id,
+          operationId: "prepare:syn-ovr-101",
+        },
+        orders: [
+          {
+            stableOrderId: "syn-ovr-101",
+            itemOperationId: "item:syn-ovr-101",
+            vendorId: seller.output.id,
+            source: {
+              kind: "vendor_export",
+              externalKey: "syn-ovr:101:v1",
+              checksum: "4".repeat(64),
+            },
+            evidenceChecksum: "4".repeat(64),
+            extractionRevision: "syn-ovr@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-OVR-101",
+                orderedAt: "2026-09-04",
+                merchant: "Synthetic Override Shop",
+                currency: "USD",
+                printedGrandTotal: 25,
+                lines: [
+                  {
+                    title: "Synthetic Override Bowl",
+                    amount: 25,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: ["syn-ovr-line"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    await commitPurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: capture.id,
+          operationId: "commit:syn-ovr-101",
+        },
+        prepareOperationId: prepared.operationId,
+        defaultTrade: "other",
+        resolutions: [
+          {
+            stableOrderId: "syn-ovr-101",
+            stableLineId: "syn-ovr-line",
+            resolution: { kind: "existing", productId: good.id },
+          },
+        ],
+      },
+      ctx.actor,
+    );
+
+    // Override the Purchase's purchaser to another household member.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ purchaserOverrideId: otherMember.id })
+      .where(eq(purchase.orderId, "SYN-OVR-101"));
+
+    // Neither bucket nor importPendingEmails may count/admit another member's overridden order.
+    expect(await readBucket(retryMail.emailId)).toBe("triedNoOrder");
+    await importPendingEmails(ctx.db);
+    expect(await holderRunId(retryMail.id)).toBe(senderAttempted!.row.id);
+
+    // Overriding back to the email's own member restores Waiting and admission.
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ purchaserOverrideId: party.id })
+      .where(eq(purchase.orderId, "SYN-OVR-101"));
+    expect(await readBucket(retryMail.emailId)).toBe("waiting");
+    await importPendingEmails(ctx.db);
+    const reopened = await holderRunId(retryMail.id);
+    expect(reopened).not.toBeNull();
+    expect(reopened).not.toBe(senderAttempted!.row.id);
+  });
+
+  it("counts an unheld unsettled email with a file_import purchaser question, exhausted attempts, and a new answer as Waiting and admits it", async () => {
+    const unlinkedStates = [
+      emailLinkState.enum.none,
+      emailLinkState.enum.suggested,
+      emailLinkState.enum.dismissed,
+      emailLinkState.enum.distinct,
+    ] as const;
+    const readBucket = async (
+      targetEmailId: typeof emailTable.$inferSelect.id,
+    ) => {
+      const bucketContext = await loadMailImportBucketContext(
+        ctx.db,
+        unlinkedStates,
+      );
+      const [row] = await getDb(ctx.db)
+        .select({
+          bucket: sql<string>`${mailEmailImportBucketSql(bucketContext)}`,
+        })
+        .from(emailTable)
+        .leftJoin(orderMail, readyOrderMailJoin)
+        .leftJoin(run, eq(run.id, emailTable.runId))
+        .where(eq(emailTable.id, targetEmailId));
+      return row?.bucket ?? null;
+    };
+
+    const holderRunId = async (orderMailId: typeof orderMail.$inferSelect.id) =>
+      (
+        await getDb(ctx.db)
+          .select({ runId: emailTable.runId })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, orderMailId))
+      )[0]?.runId ?? null;
+
+    const party = await member();
+    const mailboxId = "synthetic-exhausted-purchaser-mailbox";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Exhausted Shop",
+      orderEmailSenders: ["orders@exhausted-shop.example"],
+    });
+    const acctRes = await createRepoEntity(ctx, "vendorAccount", {
+      vendorId: seller.output.id,
+      ledgerPartyId: party.shortcode,
+    });
+    const [acctRow] = await getDb(ctx.db)
+      .select({ id: vendorAccount.id })
+      .from(vendorAccount)
+      .where(eq(vendorAccount.shortcode, acctRes.output.id));
+    if (!acctRow) throw new Error("VendorAccount missing");
+
+    const exhaustedMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-exhausted-purchaser-msg",
+      sender: "orders@exhausted-shop.example",
+      subject: "Synthetic Exhausted Purchaser Receipt",
+      receivedAt: new Date("2026-09-06T18:00:00Z"),
+      checksum: "5".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Receipt from Synthetic Exhausted Shop",
+        bodyHtml: null,
+      },
+    });
+
+    // End a file_import Run that records a purchaser question on the unheld unsettled email,
+    // with ordinary importAttempts already exhausted.
+    const fileImportRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorAccountId: acctRow.id,
+      trigger: "manual",
+    });
+    await settleMail(ctx.db, {
+      mail: exhaustedMail,
+      importRunId: null,
+      receiptRunId: fileImportRun.id,
+      status: "unsettled",
+      detail: "Who bought this order?",
+      judgment: {
+        kind: "unresolved",
+        category: "identity_ambiguity",
+        question: "purchaser",
+        reason: "Who bought this order?",
+      },
+    });
+    await getDb(ctx.db).execute(sql`
+      UPDATE "RunOperation"
+      SET "completedAt" = now() - interval '10 minutes'
+      WHERE "runId" = ${fileImportRun.id}::uuid
+        AND kind = 'target_outcome'
+        AND "targetEntityId" = ${exhaustedMail.emailId}::uuid
+    `);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "completed",
+        endedAt: new Date(Date.now() - 600_000),
+      })
+      .where(eq(run.id, fileImportRun.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({
+        runId: null,
+        status: "unsettled",
+        importAttempts: {
+          revision: exhaustedMail.rawChecksum,
+          count: MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+        },
+      })
+      .where(eq(emailTable.id, exhaustedMail.emailId));
+
+    // Before a purchaser answer: not waiting, and importPendingEmails admits nothing.
+    expect(await readBucket(exhaustedMail.emailId)).toBe("triedNoOrder");
+    await importPendingEmails(ctx.db);
+    expect(await holderRunId(exhaustedMail.id)).toBeNull();
+
+    // Member posts a new purchaser answer: bucket flips to waiting AND importPendingEmails admits it!
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "set",
+        subject: `email:${exhaustedMail.emailId}`,
+        slot: "purchaser",
+        field: "purchaser",
+        value: {
+          partyId: party.id,
+          checksum: exhaustedMail.rawChecksum,
+        },
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+        at: new Date(),
+      });
+
+    expect(await readBucket(exhaustedMail.emailId)).toBe("waiting");
+    await importPendingEmails(ctx.db);
+    const admittedRunId = await holderRunId(exhaustedMail.id);
+    expect(admittedRunId).not.toBeNull();
+    const [admittedRun] = await getDb(ctx.db)
+      .select({ purpose: run.purpose })
+      .from(run)
+      .where(eq(run.id, admittedRunId!));
+    expect(admittedRun?.purpose).toBe("mail_import");
   });
 });
