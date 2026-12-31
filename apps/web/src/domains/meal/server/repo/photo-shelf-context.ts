@@ -8,6 +8,7 @@ import {
 import {
   parseShortcodeFor,
   type SourceTransactionRecordId,
+  parseEntityId,
 } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import { mealKindSchema } from "@cubby/schemas/meal-classification";
@@ -19,7 +20,7 @@ import {
   MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS,
 } from "@cubby/schemas/values/meal-restaurant";
 import { nullableMinorToMoney } from "@cubby/schemas/values/money";
-import { sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import { readMealRecipeRows } from "~/domains/diary/server/repo/recipe-reads";
@@ -28,7 +29,6 @@ import {
   fungibleMerchantKey,
   sourceAuthorityTier,
 } from "~/domains/financial-transaction/server/policy/fungible-dedup";
-import { parseP2pDescriptor } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
 import type { mealContract } from "~/domains/meal/meal.contract";
 import { distanceMeters } from "~/domains/place/server/repo/place";
 import {
@@ -36,21 +36,21 @@ import {
   statementTransactionKind,
 } from "~/domains/transaction-import/server/policy/statement-transaction-kind";
 import {
-  sourceOccurrenceStates,
   sourceObservationFactsForRecords,
   statementRowIsHold,
 } from "~/domains/transaction-import/server/repo/source-observation-state";
 import { merchantVendorInferences } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import {
-  householdDaysAgo,
   householdLocalDate,
   plainDateDaysBetween,
   shiftPlainDate,
 } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { sourceTransactionRecord } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -110,7 +110,8 @@ interface ChargeRow {
 const candidateRoots = (from: string, to: string) => sql`
   SELECT DISTINCT o.id
   FROM "SourceTransactionRecord" r
-  JOIN "SourceTransactionRecord" o ON o.id = r."eventId" AND ${notDeleted("o")}
+  -- includes-deleted: the event anchor can outlive its original observation.
+  JOIN "SourceTransactionRecord" o ON o.id = r."eventId"
   WHERE r."statementDate" BETWEEN ${from} AND ${to}
     AND r."amountMinor" > 0 AND ${notDeleted("r")}
     AND o.id = o."eventId" AND o."retiredAt" IS NULL
@@ -118,9 +119,8 @@ const candidateRoots = (from: string, to: string) => sql`
 `;
 
 /** Follow replacements for old Meal links. A cycle has no terminal anchor. */
-async function mealChargeRows(db: Database | DrizzleTransaction, roots: SQL) {
-  return unwrapDb(db).execute<ChargeRow>(
-    sql`
+export function mealChargeRowsSql(roots: SQL) {
+  return sql`
     WITH RECURSIVE chain("requestedId", id, successor) AS (
       -- includes-deleted: a historical anchor can still redirect to a live successor.
       SELECT root.id, root.id, root."supersededByEventId"
@@ -133,19 +133,14 @@ async function mealChargeRows(db: Database | DrizzleTransaction, roots: SQL) {
     ), heads AS MATERIALIZED (
       SELECT chain."requestedId", o.id, r.id AS "observationId", ${statementRowIsHold} AS hold
       FROM chain
-      JOIN "SourceTransactionRecord" o ON o.id = chain.id AND ${notDeleted("o")}
+      -- includes-deleted: a tombstoned anchor can still own a live current observation.
+      JOIN "SourceTransactionRecord" o ON o.id = chain.id
       JOIN LATERAL (
         SELECT r.* FROM "SourceTransactionRecord" r
-        WHERE r."eventId" = o.id AND ${notDeleted("r")}
-          AND (r.id = o."currentObservationId" OR (
-            r."statementDate" IS NOT NULL AND r."amountMinor" > 0 AND NOT ${statementRowIsHold}
-          ))
-        ORDER BY (r.id = o."currentObservationId") DESC NULLS LAST, r."createdAt" DESC, r.id
+        WHERE r.id = o."currentObservationId" AND r."eventId" = o.id AND ${notDeleted("r")}
         LIMIT 1
       ) r ON true
       WHERE chain.successor IS NULL AND o.id = o."eventId" AND o."retiredAt" IS NULL
-    ), facts AS MATERIALIZED (
-      SELECT r.* FROM ${sourceObservationFactsForRecords(sql`SELECT "observationId" FROM heads`)} r
     )
     SELECT heads."requestedId", o.id AS "eventId", o.shortcode,
       r."statementDate", r."amountMinor", r.merchant, r."rawDescription",
@@ -154,30 +149,36 @@ async function mealChargeRows(db: Database | DrizzleTransaction, roots: SQL) {
       a.id AS "accountId", a.identity->>'kind' AS "accountKind", a.name AS "accountLabel",
       r.source, COALESCE(r."physicalImportId", r."batchId")::text AS "snapshotKey",
       heads.hold,
-      (r.disposition = ${open} AND states."reviewState" = ${ready} AND r."withdrawnAt" IS NULL
-        AND NOT states.superseded AND r."supersededByRowId" IS NULL
+      (r.disposition = ${open} AND o."reviewState" = ${ready}
+        AND NOT ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} AND r."withdrawnAt" IS NULL
+        AND o."replacementObservationId" IS NULL AND r."supersededByRowId" IS NULL
         AND (o."acceptedTransactionId" IS NULL OR ft.id IS NOT NULL)) AS usable
     FROM heads
-    JOIN "SourceTransactionRecord" o ON o.id = heads.id AND ${notDeleted("o")}
-    JOIN facts r ON r.id = heads."observationId"
-    JOIN ${sourceOccurrenceStates} states ON states."eventId" = o.id
+    -- includes-deleted: heads has already checked live current evidence.
+    JOIN "SourceTransactionRecord" o ON o.id = heads.id
+    JOIN LATERAL (
+      SELECT facts.* FROM ${sourceObservationFactsForRecords(sql`SELECT heads."observationId"`)} facts
+      LIMIT 1
+    ) r ON true
     LEFT JOIN "FinancialAccount" a ON a.id = r."accountId" AND ${notDeleted("a")}
     LEFT JOIN "FinancialTransaction" ft ON ft.id = r."acceptedTransactionId" AND ${notDeleted("ft")} AND ft.status <> ${voidTransaction}
     LEFT JOIN LATERAL (
       SELECT min(v.name) AS name, min(v.id::text) AS id
-      FROM "Vendor" v
-      WHERE ${notDeleted("v")} AND (
-        v.id = ft."merchantVendorId" OR v.id IN (
-          SELECT p."vendorId" FROM "FinancialTransactionAllocation" alloc
-          JOIN "Purchase" p ON p.id = alloc."purchaseId" AND ${notDeleted("p")}
-          WHERE alloc."transactionId" = ft.id AND alloc."confirmsMerchant" AND ${notDeleted("alloc")}
-        )
-      )
+      FROM (
+        SELECT ft."merchantVendorId" AS id
+        UNION
+        SELECT p."vendorId" FROM "FinancialTransactionAllocation" alloc
+        JOIN "Purchase" p ON p.id = alloc."purchaseId" AND ${notDeleted("p")}
+        WHERE alloc."transactionId" = ft.id AND alloc."confirmsMerchant" AND ${notDeleted("alloc")}
+      ) vendor_ids
+      JOIN "Vendor" v ON v.id = vendor_ids.id AND ${notDeleted("v")}
       HAVING count(*) = 1
     ) confirmed ON true
-  `,
-    "objects",
-  );
+  `;
+}
+
+function mealChargeRows(db: Database | DrizzleTransaction, roots: SQL) {
+  return unwrapDb(db).execute<ChargeRow>(mealChargeRowsSql(roots), "objects");
 }
 
 export async function readMealChargeLinks(
@@ -222,11 +223,7 @@ function isEligibleCharge(row: ChargeRow, from: string, to: string) {
     !chargeMerchant(row)
   )
     return false;
-  if (
-    statementNamesPayment(row) ||
-    parseP2pDescriptor(row.merchant, row.rawDescription)
-  )
-    return false;
+  if (statementNamesPayment(row)) return false;
   const descriptorKind = statementTransactionKind({
     sourceCategory: null,
     accountKind: row.accountKind ?? undefined,
@@ -240,12 +237,35 @@ function isEligibleCharge(row: ChargeRow, from: string, to: string) {
   );
 }
 
+export async function resolveMealChargeId(
+  tx: DrizzleTransaction,
+  shortcode: z.output<
+    typeof mealContract.ops.linkRestaurant.input
+  >["sourceTransactionRecordId"],
+) {
+  const [row] = await tx
+    .select({ id: sourceTransactionRecord.id })
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.shortcode, shortcode));
+  if (!row)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The card charge is no longer available.",
+    );
+  return parseEntityId("sourceTransactionRecord", row.id);
+}
+
 export async function requireMealCharge(
   tx: DrizzleTransaction,
   id: SourceTransactionRecordId,
   date: string,
+  previous?: SourceTransactionRecordId | null,
 ) {
-  const row = (await readMealChargeLinks(tx, [id])).get(id);
+  if (id === previous) return previous;
+  const links = await readMealChargeLinks(tx, previous ? [id, previous] : [id]);
+  const row = links.get(id);
+  if (previous && row && links.get(previous)?.eventId === row.eventId)
+    return previous;
   if (!row || !isEligibleCharge(row, date, shiftPlainDate(date, 1))) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -273,7 +293,27 @@ async function readCharges(
     const key = row.acceptedId ?? row.eventId;
     if (!preferred.has(key)) preferred.set(key, row);
   }
-  const candidates = [...preferred.values()];
+  const twinKey = (row: ChargeRow) =>
+    row.accountId &&
+    JSON.stringify([
+      row.accountId,
+      row.statementDate,
+      String(row.amountMinor),
+      fungibleMerchantKey(row.merchant, row.rawDescription),
+    ]);
+  const bookedSnapshots = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const key = twinKey(row);
+    if (!key || !row.acceptedId) continue;
+    const snapshots = bookedSnapshots.get(key) ?? new Set<string>();
+    snapshots.add(row.snapshotKey);
+    bookedSnapshots.set(key, snapshots);
+  }
+  const candidates = [...preferred.values()].filter((row) => {
+    const key = twinKey(row);
+    const booked = key ? bookedSnapshots.get(key) : undefined;
+    return row.acceptedId || !booked || booked.has(row.snapshotKey);
+  });
   const inferred = await merchantVendorInferences(
     db,
     candidates.filter((row) => !row.vendorName).map(chargeMerchant),
@@ -281,12 +321,8 @@ async function readCharges(
   const twins = new Map<string, ChargeRow[]>();
   for (const row of candidates) {
     if (row.acceptedId || !row.accountId) continue;
-    const key = JSON.stringify([
-      row.accountId,
-      row.statementDate,
-      String(row.amountMinor),
-      fungibleMerchantKey(row.merchant, row.rawDescription),
-    ]);
+    const key = twinKey(row);
+    if (!key) continue;
     const current = twins.get(key) ?? [];
     current.push(row);
     twins.set(key, current);
@@ -366,28 +402,45 @@ async function readConfirmedPlaces(
     longitude: number | null;
   }>(
     sql`
-    WITH scoped AS (
+    WITH RECURSIVE scoped AS (
       SELECT incoming."eventId", incoming."acceptedId", COALESCE(incoming."vendorId", v.id) AS "vendorId"
       FROM jsonb_to_recordset(${scope}::jsonb) AS incoming(
         "eventId" uuid, "acceptedId" uuid, "vendorId" uuid, "vendorCode" text
       )
       LEFT JOIN "Vendor" v ON v.shortcode = incoming."vendorCode" AND ${notDeleted("v")}
-    ), matches AS (
-      SELECT scoped."eventId", m."placeId", m."sourceTransactionRecordId" = scoped."eventId" AS direct
+    ), vendor_transactions AS (
+      SELECT scoped."eventId", ft.id
+      FROM scoped JOIN "FinancialTransaction" ft ON ft."merchantVendorId" = scoped."vendorId"
+      WHERE ${notDeleted("ft")} AND ft.status <> ${voidTransaction}
+      UNION
+      SELECT scoped."eventId", ft.id
       FROM scoped
-      JOIN "Meal" m ON m."sourceTransactionRecordId" IS NOT NULL AND m."placeId" IS NOT NULL AND ${notDeleted("m")}
-      JOIN "SourceTransactionRecord" s ON s.id = m."sourceTransactionRecordId" AND ${notDeleted("s")}
-      LEFT JOIN "FinancialTransaction" ft ON ft.id = s."acceptedTransactionId" AND ${notDeleted("ft")} AND ft.status <> ${voidTransaction}
-      WHERE s.id = scoped."eventId" OR ft.id = scoped."acceptedId" OR (
-        scoped."vendorId" IS NOT NULL AND (
-          ft."merchantVendorId" = scoped."vendorId" OR EXISTS (
-            SELECT 1 FROM "FinancialTransactionAllocation" alloc
-            JOIN "Purchase" buy ON buy.id = alloc."purchaseId" AND ${notDeleted("buy")}
-            WHERE alloc."transactionId" = ft.id AND alloc."confirmsMerchant" AND ${notDeleted("alloc")}
-              AND buy."vendorId" = scoped."vendorId"
-          )
-        )
+      JOIN "Purchase" buy ON buy."vendorId" = scoped."vendorId" AND ${notDeleted("buy")}
+      JOIN "FinancialTransactionAllocation" alloc ON alloc."purchaseId" = buy.id
+        AND alloc."confirmsMerchant" AND ${notDeleted("alloc")}
+      JOIN "FinancialTransaction" ft ON ft.id = alloc."transactionId"
+        AND ${notDeleted("ft")} AND ft.status <> ${voidTransaction}
+    ), booked AS (
+      SELECT "eventId", "acceptedId" AS id FROM scoped WHERE "acceptedId" IS NOT NULL
+      UNION
+      SELECT "eventId", id FROM vendor_transactions
+    ), links("eventId", id, direct) AS (
+      (
+        SELECT "eventId", "eventId", true FROM scoped
+        UNION ALL
+        -- includes-deleted: a retained anchor can still own its booking.
+        SELECT booked."eventId", s.id, false
+        FROM booked JOIN "SourceTransactionRecord" s ON s."acceptedTransactionId" = booked.id
+        WHERE s.id = s."eventId" AND s."retiredAt" IS NULL AND s."supersededByEventId" IS NULL
       )
+      UNION
+      -- includes-deleted: a retained predecessor can still be linked to a meal.
+      SELECT links."eventId", predecessor.id, links.direct
+      FROM links JOIN "SourceTransactionRecord" predecessor ON predecessor."supersededByEventId" = links.id
+    ), matches AS (
+      SELECT links."eventId", m."placeId", links.direct
+      FROM links JOIN "Meal" m ON m."sourceTransactionRecordId" = links.id AND ${notDeleted("m")}
+      WHERE m."placeId" IS NOT NULL
     )
     SELECT DISTINCT matches."eventId", p.shortcode, p.name, p.latitude, p.longitude
     FROM matches JOIN "Place" p ON p.id = matches."placeId" AND ${notDeleted("p")}
@@ -501,34 +554,74 @@ async function readShelfMeals(db: Database, from: string, to: string) {
 
 const homeRadius = MEAL_HOME_FALLBACK_RADIUS_METERS;
 
-export function deriveMealPhotoHome(points: Point[]): ShelfOutput["home"] {
-  if (points.length < 5) return null;
-  // At most 2,000 points. Cheap latitude rejection keeps exact distances
-  // across cell boundaries and works at high latitudes and the antimeridian.
-  const clusters = points
-    .map((center) => ({
-      center,
-      neighbors: points.filter(
-        (point) =>
-          Math.abs(center.lat - point.lat) <= 0.0014 &&
-          distanceMeters(center, point) <= homeRadius,
-      ),
-    }))
-    .sort((a, b) => b.neighbors.length - a.neighbors.length);
-  const best = clusters[0]!;
-  const bestMembers = new Set(best.neighbors);
-  const second = clusters.find(
-    (cluster) =>
-      distanceMeters(best.center, cluster.center) > homeRadius &&
-      !cluster.neighbors.some((point) => bestMembers.has(point)),
+type HomeSample = { date: string; point: Point };
+
+export function deriveMealPhotoHome(
+  samples: HomeSample[],
+  today: string,
+): ShelfOutput["home"] {
+  const recent = shiftPlainDate(today, -60);
+  return (
+    clusterHome(samples.filter(({ date }) => date >= recent)) ??
+    clusterHome(samples)
   );
-  const count = best.neighbors.length;
-  if (
-    count < 5 ||
-    count === second?.neighbors.length ||
-    (count / points.length < 0.3 && count < 2 * (second?.neighbors.length ?? 0))
-  )
+}
+
+function clusterHome(samples: HomeSample[]): ShelfOutput["home"] {
+  // A spherical grid avoids longitude seams and bounds the work even if
+  // every photo is from the same kitchen. Keep one point per day per cell.
+  const cellWidth = homeRadius / 2;
+  const cells = new Map<
+    string,
+    { x: number; y: number; z: number; center: Point; days: Map<string, Point> }
+  >();
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
+  for (const { date, point } of samples) {
+    const lat = (point.lat * Math.PI) / 180;
+    const lng = (point.lng * Math.PI) / 180;
+    const scale = 6_371_004 / cellWidth;
+    const x = Math.floor(scale * Math.cos(lat) * Math.cos(lng));
+    const y = Math.floor(scale * Math.cos(lat) * Math.sin(lng));
+    const z = Math.floor(scale * Math.sin(lat));
+    const cellKey = key(x, y, z);
+    const cell = cells.get(cellKey) ?? {
+      x,
+      y,
+      z,
+      center: point,
+      days: new Map<string, Point>(),
+    };
+    if (!cell.days.has(date)) cell.days.set(date, point);
+    cells.set(cellKey, cell);
+  }
+  const clusters = Array.from(cells.values(), ({ x, y, z, center }) => {
+    const points = new Map<string, Point>();
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const cell = cells.get(key(x + dx, y + dy, z + dz));
+          if (!cell) continue;
+          for (const [date, point] of cell.days) {
+            if (
+              !points.has(date) &&
+              distanceMeters(center, point) <= homeRadius
+            )
+              points.set(date, point);
+          }
+        }
+      }
+    }
+    return { center, points };
+  }).sort((a, b) => b.points.size - a.points.size);
+  const best = clusters[0];
+  if (!best || best.points.size < 5) return null;
+  const dates = [...best.points.keys()].sort();
+  if (plainDateDaysBetween(dates[0]!, dates[dates.length - 1]!) < 14)
     return null;
+  const second = clusters.find(
+    ({ center }) => distanceMeters(best.center, center) > homeRadius,
+  );
+  if (second && best.points.size < 2 * second.points.size) return null;
   const median = (values: number[]) => {
     values.sort((a, b) => a - b);
     return (
@@ -537,13 +630,12 @@ export function deriveMealPhotoHome(points: Point[]): ShelfOutput["home"] {
       2
     );
   };
+  const points = [...best.points.values()];
   const lngOffset = median(
-    best.neighbors.map(
-      ({ lng }) => ((lng - best.center.lng + 540) % 360) - 180,
-    ),
+    points.map(({ lng }) => ((lng - best.center.lng + 540) % 360) - 180),
   );
   return {
-    lat: median(best.neighbors.map(({ lat }) => lat)),
+    lat: median(points.map(({ lat }) => lat)),
     lng: ((best.center.lng + lngOffset + 540) % 360) - 180,
     radiusMeters: homeRadius,
   };
@@ -565,19 +657,18 @@ async function readHome(db: Database) {
       ORDER BY (img."captureLocation"->>'horizontalAccuracy')::double precision NULLS LAST, ea."sortOrder", img.id
       LIMIT 1
     ) best ON true
-    WHERE ${notDeleted("m")} AND m.date BETWEEN ${householdDaysAgo(365)} AND ${today}
+    WHERE ${notDeleted("m")} AND m.date BETWEEN ${shiftPlainDate(today, -180)} AND ${today}
       AND m."mealKind" NOT IN (${restaurantKinds}) AND m."placeId" IS NULL
     ORDER BY m.date DESC, m.id LIMIT 2000
   `,
     "objects",
   );
-  const recent = samples
-    .filter((row) => row.date >= shiftPlainDate(today, -180))
-    .flatMap((row) => usablePoint(row.point) ?? []);
   return deriveMealPhotoHome(
-    recent.length >= 5
-      ? recent
-      : samples.flatMap((row) => usablePoint(row.point) ?? []),
+    samples.flatMap(({ date, point }) => {
+      const usable = usablePoint(point);
+      return usable ? [{ date, point: usable }] : [];
+    }),
+    today,
   );
 }
 

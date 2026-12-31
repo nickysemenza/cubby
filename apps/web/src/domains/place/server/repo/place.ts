@@ -54,7 +54,7 @@ import {
   readMutationById,
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_MERGE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
@@ -427,15 +427,41 @@ type PlaceAddress = Pick<
   "address" | "city" | "region" | "country"
 >;
 
-function fullAddress(place: PlaceAddress) {
-  const parts = [place.address, place.city, place.region, place.country].map(
-    normalizePlaceText,
-  );
-  return parts[0] && parts[1] ? parts.join("|") : null;
-}
+const addressParts = ({ address, city, region, country }: PlaceAddress) => [
+  normalizePlaceText(address).replace(
+    /\b(street|avenue|road|boulevard|drive)$/,
+    (suffix) =>
+      ({
+        street: "st",
+        avenue: "ave",
+        road: "rd",
+        boulevard: "blvd",
+        drive: "dr",
+      })[suffix] ?? suffix,
+  ),
+  normalizePlaceText(city),
+  normalizePlaceText(region),
+  normalizePlaceText(country),
+];
 
 /** Match within the caller's transaction, without changing the saved Place. */
 export async function resolveOrCreateRestaurantPlace(
+  tx: DrizzleTransaction,
+  input: RestaurantPlace,
+  actor: ActorContext,
+) {
+  try {
+    return await matchRestaurantPlace(tx, input, actor);
+  } catch (error) {
+    // Generic entity and photo-import operations share this writer. Driver
+    // errors here can contain exact coordinates and the full street address.
+    if (error instanceof AppError && !error.cause) throw error;
+    // oxlint-disable-next-line eslint/preserve-caught-error -- Driver causes can contain private SQL parameters.
+    throw new Error("The restaurant could not be saved.");
+  }
+}
+
+async function matchRestaurantPlace(
   tx: DrizzleTransaction,
   input: RestaurantPlace,
   actor: ActorContext,
@@ -444,7 +470,7 @@ export async function resolveOrCreateRestaurantPlace(
   const normalizedName = normalizePlaceText(input.name);
   if (!normalizedName)
     throw createAppError("INVALID_INPUT", "Enter a restaurant name.");
-  const address = fullAddress(input);
+  const address = addressParts(input);
   const latitudeDelta = MEAL_RESTAURANT_MATCH_RADIUS_METERS / 110_000;
   const nearby = (row: { latitude: number | null; longitude: number | null }) =>
     row.latitude !== null &&
@@ -459,10 +485,14 @@ export async function resolveOrCreateRestaurantPlace(
     .where(
       and(
         notDeleted(place),
+        inArray(place.kind, [
+          placeKindSchema.enum.restaurant,
+          placeKindSchema.enum.venue,
+        ]),
         sql`(
       (${place.latitude} BETWEEN ${input.latitude - latitudeDelta} AND ${input.latitude + latitudeDelta}
        AND ${place.longitude} IS NOT NULL)
-      OR (${Boolean(address)} AND ${place.address} IS NOT NULL)
+      OR (${Boolean(address[0] && address[1])} AND ${place.address} IS NOT NULL)
     )`,
       ),
     );
@@ -473,8 +503,22 @@ export async function resolveOrCreateRestaurantPlace(
       )
     )
       return false;
-    const savedAddress = fullAddress(row);
-    return address && savedAddress ? address === savedAddress : nearby(row);
+    const savedAddress = addressParts(row);
+    if (
+      address.some(
+        (part, index) =>
+          part && savedAddress[index] && part !== savedAddress[index],
+      )
+    )
+      return false;
+    if (row.latitude !== null && row.longitude !== null) return nearby(row);
+    return Boolean(
+      address[0] &&
+      address[1] &&
+      savedAddress[0] &&
+      savedAddress[1] &&
+      address.slice(2).every((part, index) => part === savedAddress[index + 2]),
+    );
   });
   if (matches.length > 1) {
     throw createAppError(
@@ -489,7 +533,14 @@ export async function resolveOrCreateRestaurantPlace(
   const id = await createPlace.withOutput(
     async (receipt) => receipt,
     databaseForTransaction(tx),
-    placeSchemaBindings.createInput.parse({ ...input, kind: "restaurant" }),
+    placeSchemaBindings.createInput.parse({
+      ...input,
+      address: input.address?.trim() || null,
+      city: input.city?.trim() || null,
+      region: input.region?.trim() || null,
+      country: input.country?.trim() || null,
+      kind: "restaurant",
+    }),
     actor,
   );
   return { id: id.entityId, created: true };

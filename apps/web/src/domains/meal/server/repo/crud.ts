@@ -101,6 +101,7 @@ import {
   mealChargeAmount,
   readMealChargeLinks,
   requireMealCharge,
+  resolveMealChargeId,
 } from "./photo-shelf-context";
 
 async function validateRecipeProductChoices(
@@ -467,11 +468,7 @@ export const createMealWithEntityId = defineMutationWriter({
       if (data.sourceTransactionRecordId) {
         sourceTransactionRecordId = await requireMealCharge(
           tx,
-          await resolveOrThrow(
-            tx,
-            "sourceTransactionRecord",
-            data.sourceTransactionRecordId,
-          ),
+          await resolveMealChargeId(tx, data.sourceTransactionRecordId),
           data.date,
         );
       }
@@ -600,12 +597,9 @@ export const updateMeal = defineMutationWriter({
         mealPatch.sourceTransactionRecordId = data.sourceTransactionRecordId
           ? await requireMealCharge(
               tx,
-              await resolveOrThrow(
-                tx,
-                "sourceTransactionRecord",
-                data.sourceTransactionRecordId,
-              ),
+              await resolveMealChargeId(tx, data.sourceTransactionRecordId),
               data.date ?? before.date,
+              before.sourceTransactionRecordId,
             )
           : null;
       }

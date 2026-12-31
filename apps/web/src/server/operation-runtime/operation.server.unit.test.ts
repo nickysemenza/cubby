@@ -760,6 +760,8 @@ it.each([
   "health.upload",
   "coaching.upsertHistoryBatch",
   "ai.estimateMealFood",
+  "meal.photoShelfContext",
+  "meal.linkRestaurant",
 ])("keeps SQL parameters out of %s failures", (operation) => {
   const sentinel = "synthetic-private-sample";
   const error = new Error(

@@ -3,7 +3,7 @@ import {
   recordSourceTransactionRecordsInput,
   type SourceTransactionRecordInput,
 } from "@cubby/schemas/source-transaction-record";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -15,7 +15,11 @@ import { createPlace, mergePlaces } from "~/domains/place/server/repo/place";
 import { applySourceIdentity } from "~/domains/transaction-import/server/repo/source-identity-stages";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   financialTransaction,
   image,
@@ -37,7 +41,10 @@ import {
   updateMeal,
 } from "./crud";
 import { linkMealRestaurant } from "./link-restaurant";
-import { readMealPhotoShelfContext } from "./photo-shelf-context";
+import {
+  mealChargeRowsSql,
+  readMealPhotoShelfContext,
+} from "./photo-shelf-context";
 
 const date = "2026-05-04";
 const nextDay = "2026-05-05";
@@ -104,16 +111,20 @@ describe("meal restaurant and charge links", () => {
       transfer,
       cardPayment,
     ] = await seed([
-      { sourceCategory: "Credit Card Payment" },
+      {
+        sourceCategory: "Credit Card Payment",
+        merchant: "Farm to Table",
+        rawDescription: "FARM TO TABLE",
+      },
       { statementDate: nextDay, merchant: "Synthetic Diner" },
       { providerAmount: 17 },
-      { rawDescription: 'Synthetic Person "dinner share"' },
+      { rawDescription: 'VENMO Synthetic Person "dinner share"' },
       { rawDescription: "UBR * PENDING synthetic" },
       { statementDate: "2026-05-06" },
       { merchant: "Ignored synthetic charge" },
       { merchant: "Withdrawn synthetic charge" },
-      { rawDescription: "TRANSFER TO CHECKING" },
-      { rawDescription: "CREDIT CARD PAYMENT" },
+      { rawDescription: "ONLINE TRANSFER TO XXXX1234" },
+      { rawDescription: "CARD CREDIT CRD EPAY" },
     ]);
     const account = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic checking",
@@ -148,6 +159,20 @@ describe("meal restaurant and charge links", () => {
         .set({ accountId: account.entityId })
         .where(eq(sourceTransactionRecord.id, row.id));
     }
+    const plans = await withTransaction(ctx.db, async (tx) => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      return tx.execute(
+        sql`EXPLAIN (ANALYZE, FORMAT JSON) ${mealChargeRowsSql(sql`SELECT ${unbooked!.id}::uuid`)}`,
+      );
+    });
+    const plan = JSON.stringify(plans);
+    expect(plan).toContain("FinancialEvidenceAlias_event_idx");
+    expect(plan).toContain("FinancialEvidenceAlias_lookup_idx");
+    expect(plan).toMatch(/eventId.{1,4} = o\.id/);
+    expect(plan).not.toMatch(
+      /"Node Type":"Seq Scan"[^{}]*"Relation Name":"FinancialEvidenceAlias"/,
+    );
+
     expect((await shelf()).charges).toEqual([
       expect.objectContaining({
         sourceTransactionRecordId: unbooked!.shortcode,
@@ -189,13 +214,29 @@ describe("meal restaurant and charge links", () => {
           row.ambiguousGroupKey && row.accountLabel === "Synthetic card label",
       ),
     ).toBe(true);
+    const booking = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "observed",
+      amount: 17,
+      sourceRefs: [],
+    });
+    await db()
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: booking.entityId })
+      .where(eq(sourceTransactionRecord.id, sameSnapshot[0]!.id));
+    expect(
+      (await shelf()).charges
+        .map((row) => row.sourceTransactionRecordId)
+        .sort(),
+    ).toEqual(sameSnapshot.map((row) => row.shortcode).sort());
   });
 
   it("keeps member edits, retries identically, and leaves ledger and meal cost intact", async () => {
     const [first, second] = await seed([{}, { merchant: "Synthetic Diner" }]);
     const existing = await createMealWithEntityId(
       ctx.db,
-      buildEntity("meal", { date, name: "Member label" }),
+      buildEntity("meal", { date, name: "Member label", mealKind: "takeout" }),
       ctx.actor,
     );
     const sourceCode = parseShortcodeFor(
@@ -239,6 +280,7 @@ describe("meal restaurant and charge links", () => {
     const saved = await readMealById(ctx.db, existing.entityId);
     expect(saved).toMatchObject({
       name: "Member label",
+      mealKind: "takeout",
       placeName: poi.name,
       chargeAmount: 17,
       chargeDate: date,
@@ -310,6 +352,54 @@ describe("meal restaurant and charge links", () => {
       address: null,
       aliases: [poi.name],
     });
+  });
+
+  it("compares both coordinates and street addresses when resolving a restaurant", async () => {
+    const select = async (
+      input: typeof poi & { region?: string; country?: string },
+    ) => {
+      const created = await createMealWithEntityId(
+        ctx.db,
+        buildEntity("meal", { date, restaurantPlace: input }),
+        ctx.actor,
+      );
+      return (await loadMeal(created.entityId)).placeId;
+    };
+    const other = await createPlace.read(
+      ["id"],
+      ctx.db,
+      buildEntity("place", { ...poi, kind: "other" }),
+      ctx.actor,
+    );
+    const first = await select(poi);
+    expect(first).not.toBe(other.entityId);
+    expect(
+      await select({
+        ...poi,
+        address: "100 Example St",
+        region: "Sample Region",
+        country: "US",
+      }),
+    ).toBe(first);
+    expect(await select({ ...poi, longitude: -72 })).not.toBe(first);
+    expect(
+      await select({ ...poi, address: "105 Example Street", city: "" }),
+    ).not.toBe(first);
+  });
+
+  it("does not expose restaurant bind values when generic meal creation hits a database error", async () => {
+    await expect(
+      withTransaction(ctx.db, async (tx) => {
+        await tx.execute(
+          sql`ALTER TABLE "Place" ADD CONSTRAINT synthetic_place_failure CHECK (name <> 'Synthetic Bistro')`,
+        );
+        return createMealWithEntityId(
+          databaseForTransaction(tx),
+          buildEntity("meal", { date, restaurantPlace: poi }),
+          ctx.actor,
+        );
+      }),
+    ).rejects.toThrow(/^The restaurant could not be saved\.$/);
   });
 
   it("blocks live deletions, repoints deleted meals in a Place merge, and drops links on copy", async () => {
@@ -392,90 +482,125 @@ describe("meal restaurant and charge links", () => {
     });
   });
 
-  it("keeps the live anchor through posting and blocks deleting its last usable observation", async () => {
-    const ingest = (
-      status: "pending" | "posted",
-      providerAmount: number,
-      day: string,
-    ) =>
-      recordSourceTransactionRecords(
-        ctx.db,
-        recordSourceTransactionRecordsInput.parse({
-          import: {
-            source: "monarch",
-            label: "Synthetic live card",
-            fingerprint: `synthetic-${status}`,
-            dateKind: "transaction",
-            rowCountDeclared: 1,
-            observedAt: `${day}T12:00:00Z`,
-          },
-          rows: [
-            {
-              rowPosition: 1,
-              accountDescriptor: "Synthetic card",
-              statementDate: date,
-              providerTransactionId: "synthetic-live-id",
-              providerAccountId: "synthetic-card-id",
-              providerData: {
-                transaction: {
-                  id: "synthetic-live-id",
-                  account_id: "synthetic-card-id",
-                },
-              },
-              providerStatus: status,
-              providerAmount,
-              merchant: poi.name,
-              rawDescription:
-                status === "pending"
-                  ? "UBR * PENDING synthetic"
-                  : "SYNTHETIC BISTRO",
+  it.each([false, true])(
+    "protects the posted head even if the anchor observation is deleted (%s)",
+    async (deleteAnchor) => {
+      const ingest = (
+        status: "pending" | "posted",
+        providerAmount: number,
+        day: string,
+      ) =>
+        recordSourceTransactionRecords(
+          ctx.db,
+          recordSourceTransactionRecordsInput.parse({
+            import: {
+              source: "monarch",
+              label: "Synthetic live card",
+              fingerprint: `synthetic-${status}`,
+              dateKind: "transaction",
+              rowCountDeclared: 1,
+              observedAt: `${day}T12:00:00Z`,
             },
-          ],
+            rows: [
+              {
+                rowPosition: 1,
+                accountDescriptor: "Synthetic card",
+                statementDate: date,
+                providerTransactionId: "synthetic-live-id",
+                providerAccountId: "synthetic-card-id",
+                providerData: {
+                  transaction: {
+                    id: "synthetic-live-id",
+                    account_id: "synthetic-card-id",
+                  },
+                },
+                providerStatus: status,
+                providerAmount,
+                merchant: poi.name,
+                rawDescription: "SYNTHETIC BISTRO",
+              },
+            ],
+          }),
+          ctx.actor,
+        );
+      await ingest("pending", -17, date);
+      const [anchor] = await db().select().from(sourceTransactionRecord);
+      await ingest("posted", -21, nextDay);
+      if (deleteAnchor) {
+        await deleteThroughKernel(
+          ctx.db,
+          ctx.actor,
+          "sourceTransactionRecord",
+          [anchor!.shortcode],
+        );
+      }
+      expect((await shelf()).charges).toContainEqual(
+        expect.objectContaining({
+          sourceTransactionRecordId: anchor!.shortcode,
+          amount: 21,
+        }),
+      );
+      const created = await createMealWithEntityId(
+        ctx.db,
+        buildEntity("meal", {
+          date,
+          sourceTransactionRecordId: parseShortcodeFor(
+            "sourceTransactionRecord",
+            anchor!.shortcode,
+          ),
         }),
         ctx.actor,
       );
-    await ingest("pending", -17, date);
-    const [anchor] = await db().select().from(sourceTransactionRecord);
-    expect((await shelf()).charges).toEqual([]);
-    await ingest("posted", -21, nextDay);
-    const created = await createMealWithEntityId(
-      ctx.db,
-      buildEntity("meal", {
-        date,
-        sourceTransactionRecordId: parseShortcodeFor(
-          "sourceTransactionRecord",
-          anchor!.shortcode,
+      const [posted] = await db()
+        .select()
+        .from(sourceTransactionRecord)
+        .where(eq(sourceTransactionRecord.providerStatus, "posted"));
+      expect(posted?.id).not.toBe(anchor!.id);
+      expect(posted?.eventId).toBe(anchor!.id);
+      expect(await readMealById(ctx.db, created.entityId)).toMatchObject({
+        sourceTransactionRecordId: anchor!.shortcode,
+        chargeAmount: 21,
+      });
+      await expect(
+        deleteThroughKernel(ctx.db, ctx.actor, "sourceTransactionRecord", [
+          posted!.shortcode,
+        ]),
+      ).rejects.toThrow(/last usable observation/i);
+      await db()
+        .update(sourceTransactionRecord)
+        .set({
+          disposition: "ignored",
+          dispositionReason: "not_a_purchase",
+          dispositionNote: "Synthetic exclusion",
+        })
+        .where(eq(sourceTransactionRecord.id, anchor!.id));
+      await expect(
+        updateMeal(
+          ctx.db,
+          created.entityId,
+          {
+            name: "Synthetic rename",
+            sourceTransactionRecordId: parseShortcodeFor(
+              "sourceTransactionRecord",
+              anchor!.shortcode,
+            ),
+          },
+          ctx.actor,
         ),
-      }),
-      ctx.actor,
-    );
-    const [posted] = await db()
-      .select()
-      .from(sourceTransactionRecord)
-      .where(eq(sourceTransactionRecord.providerStatus, "posted"));
-    expect(posted?.id).not.toBe(anchor!.id);
-    expect(posted?.eventId).toBe(anchor!.id);
-    expect(await readMealById(ctx.db, created.entityId)).toMatchObject({
-      sourceTransactionRecordId: anchor!.shortcode,
-      chargeAmount: 21,
-    });
-    await expect(
-      deleteThroughKernel(ctx.db, ctx.actor, "sourceTransactionRecord", [
-        posted!.shortcode,
-      ]),
-    ).rejects.toThrow(/last usable observation/i);
-    await updateMeal(
-      ctx.db,
-      created.entityId,
-      { sourceTransactionRecordId: null },
-      ctx.actor,
-    );
-    await expect(
-      deleteThroughKernel(ctx.db, ctx.actor, "sourceTransactionRecord", [
-        posted!.shortcode,
-      ]),
-    ).resolves.toBeDefined();
-  });
+      ).resolves.toMatchObject({ meal: { name: "Synthetic rename" } });
+      await updateMeal(
+        ctx.db,
+        created.entityId,
+        { sourceTransactionRecordId: null },
+        ctx.actor,
+      );
+      await expect(
+        deleteThroughKernel(ctx.db, ctx.actor, "sourceTransactionRecord", [
+          posted!.shortcode,
+        ]),
+      ).resolves.toBeDefined();
+    },
+  );
 
   it("derives home from one usable attached point per meal and returns saved image codes", async () => {
     const today = householdLocalDate();
@@ -497,19 +622,25 @@ describe("meal restaurant and charge links", () => {
       lng: number,
       count = 1,
       mealKind: "cooked" | "takeout" = "cooked",
+      daysAgo = 0,
     ) => {
       const pendingImageIds = await Promise.all(
         Array.from({ length: count }, () => imageAt(lat, lng)),
       );
       return createMealWithEntityId(
         ctx.db,
-        buildEntity("meal", { date: today, mealKind, pendingImageIds }),
+        buildEntity("meal", {
+          date: shiftPlainDate(today, -daysAgo),
+          mealKind,
+          pendingImageIds,
+        }),
         ctx.actor,
       );
     };
     await attach(43, -72, 7);
     await attach(43, -72, 1, "takeout");
-    for (let i = 0; i < 4; i++) await attach(42 + i * 0.0001, -71);
+    for (let i = 0; i < 4; i++)
+      await attach(42 + i * 0.0001, -71, 1, "cooked", 4 * (i + 1));
     const current = () =>
       readMealPhotoShelfContext(ctx.db, {
         from: shiftPlainDate(today, -1),
@@ -551,6 +682,7 @@ describe("meal restaurant and charge links", () => {
       ctx.db,
       buildEntity("meal", {
         date,
+        restaurantPlace: poi,
         sourceTransactionRecordId: parseShortcodeFor(
           "sourceTransactionRecord",
           old!.shortcode,
@@ -587,6 +719,12 @@ describe("meal restaurant and charge links", () => {
     expect(
       (await readMealById(ctx.db, created.entityId))?.sourceTransactionRecordId,
     ).toBe(replacement!.shortcode);
+    expect((await shelf()).charges).toContainEqual(
+      expect.objectContaining({
+        sourceTransactionRecordId: replacement!.shortcode,
+        matchedPlace: expect.objectContaining({ name: poi.name }),
+      }),
+    );
     await expect(
       deleteThroughKernel(ctx.db, ctx.actor, "sourceTransactionRecord", [
         replacement!.shortcode,

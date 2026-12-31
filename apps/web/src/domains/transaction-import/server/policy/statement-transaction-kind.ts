@@ -332,12 +332,20 @@ function statementP2PRail(
 }
 
 /** Explicit payment wording is sufficient to withhold a merchant suggestion. */
-export function statementNamesPayment(descriptor: StatementDescriptor) {
+export function statementNamesPayment(
+  descriptor: StatementDescriptor & {
+    accountKind?: FinancialAccountIdentity["kind"] | null;
+  },
+) {
   const text = `${descriptor.rawDescription ?? ""} ${descriptor.merchant ?? ""}`;
   return (
     statementP2PRail(descriptor, { storedValue: false }) ||
     CREDIT_CARD_PAYMENT.test(text) ||
-    BANK_SELF_TRANSFER.test(text)
+    BANK_SELF_TRANSFER.test(text) ||
+    (descriptor.accountKind === "bank_account" &&
+      /\b(?:credit\s+crd\s+epay|epayment\s+ach\s+pmt|applecard\s+gsbank\s+payment|(?:online|ach|wire|internal)\s+transfer\s+(?:to|from))\b/i.test(
+        text,
+      ))
   );
 }
 

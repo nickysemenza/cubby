@@ -278,7 +278,9 @@ export function normalizeOperationError<TError>(
   // original exception, validation input or cause chain to private operations.
   if (
     context &&
-    /^(health\.|coaching\.|ai\.estimateMealFood$)/.test(context.operation)
+    /^(health\.|coaching\.|ai\.estimateMealFood$|meal\.(?:photoShelfContext|linkRestaurant)$)/.test(
+      context.operation,
+    )
   ) {
     const classified = normalizePublicError(
       error,

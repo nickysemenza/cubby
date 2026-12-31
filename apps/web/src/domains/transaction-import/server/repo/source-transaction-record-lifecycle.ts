@@ -25,9 +25,10 @@ export async function assertSourceTransactionRecordDeletionAllowed(
       SELECT DISTINCT r."eventId" FROM "SourceTransactionRecord" r
       WHERE r.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("r")}
     ), protected_heads(id) AS (
+      -- includes-deleted: the event anchor can outlive its original observation.
       SELECT o.id FROM "SourceTransactionRecord" o JOIN affected ON affected.id = o.id
-      WHERE o.id = o."eventId" AND o."retiredAt" IS NULL AND ${notDeleted("o")}
-        AND (o.id = ANY(${uuidArrayParam(ids)}) OR NOT EXISTS (
+      WHERE o.id = o."eventId" AND o."retiredAt" IS NULL
+        AND (o.id = ANY(${uuidArrayParam(ids)}) OR o."currentObservationId" = ANY(${uuidArrayParam(ids)}) OR NOT EXISTS (
           SELECT 1 FROM "SourceTransactionRecord" r WHERE r."eventId" = o.id
             AND ${notDeleted("r")} AND r.id <> ALL(${uuidArrayParam(ids)})
             AND r."statementDate" IS NOT NULL AND r."amountMinor" > 0 AND NOT ${statementRowIsHold}

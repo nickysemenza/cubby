@@ -20,7 +20,10 @@ import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { updateMeal } from "./crud";
-import { readMealChargeLinks } from "./photo-shelf-context";
+import {
+  readMealChargeLinks,
+  resolveMealChargeId,
+} from "./photo-shelf-context";
 
 type Operation = typeof mealContract.ops.linkRestaurant;
 
@@ -58,9 +61,8 @@ export async function linkMealRestaurant(
         "This meal already has a different restaurant. Edit the meal to change it.",
       );
     }
-    const sourceId = await resolveOrThrow(
+    const sourceId = await resolveMealChargeId(
       tx,
-      "sourceTransactionRecord",
       input.sourceTransactionRecordId,
     );
     const links = await readMealChargeLinks(
@@ -103,7 +105,9 @@ export async function linkMealRestaurant(
           ? {}
           : { sourceTransactionRecordId: input.sourceTransactionRecordId }),
         ...(name === undefined ? {} : { name }),
-        ...(input.setMealKind == null ? {} : { mealKind: input.setMealKind }),
+        ...(input.setMealKind == null || before.mealKind !== "cooked"
+          ? {}
+          : { mealKind: input.setMealKind }),
       },
       actor,
     );
