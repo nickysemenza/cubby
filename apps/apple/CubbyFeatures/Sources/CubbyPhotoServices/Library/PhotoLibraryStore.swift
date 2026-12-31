@@ -59,7 +59,12 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var currentScanID: UUID?
     @ObservationIgnored private var libraryChangeTask: Task<Void, Never>?
-    @ObservationIgnored private var visibleWork: [PhotoThumbnailKey: Task<CGImage, any Error>] = [:]
+    @ObservationIgnored private var visibleWork: [GridRequest: Task<CGImage, any Error>] = [:]
+
+    private struct GridRequest: Hashable {
+        let thumbnail: PhotoThumbnailKey
+        let network: Bool
+    }
     /// The scroll-idle match check for the latest viewport; a newer viewport replaces it.
     @ObservationIgnored private var priorityTask: Task<Void, Never>?
     @ObservationIgnored private var priorityIsAttach = false
@@ -752,7 +757,14 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     private func loadGridImage(
         _ asset: PHAsset, key: PhotoThumbnailKey, network: Bool, degraded: ((CGImage) -> Void)?
     ) async throws -> CGImage {
-        if let task = visibleWork[key] { return try await task.value }
+        // A local-only request can end with a preview and a cloud error. It cannot
+        // satisfy a caller that has asked PhotoKit to retrieve the iCloud original.
+        let request = GridRequest(thumbnail: key, network: network)
+        if let task = visibleWork[request], !task.isCancelled {
+            let image = try await task.value
+            try Task.checkCancellation()
+            return image
+        }
         let token = generation
         let pixelSize = key.pixelBucket
         let task = Task {
@@ -768,8 +780,8 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             guard let last else { throw PhotoLibraryFailure.cloudUnavailable }
             return last
         }
-        visibleWork[key] = task
-        defer { if generation == token, visibleWork[key] == task { visibleWork[key] = nil } }
+        visibleWork[request] = task
+        defer { if generation == token, visibleWork[request] == task { visibleWork[request] = nil } }
         let image = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {

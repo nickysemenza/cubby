@@ -303,6 +303,17 @@ package final class PhotoMatchStore {
         return labels
     }
 
+    /// A classified photo can legitimately have no labels. A hash-only snapshot is still unchecked.
+    func classifiedLabels(for ids: some Sequence<String>) -> [String: [PhotoLabelScore]] {
+        var labels: [String: [PhotoLabelScore]] = [:]
+        for id in ids {
+            if let snapshot = analysisByID[id], case .analysed = snapshot.status {
+                labels[id] = snapshot.topLabels
+            }
+        }
+        return labels
+    }
+
     /// Marks the photos on a month's meal shelf, and only those, in the grid.
     package func markMealFits(_ ids: Set<String>) {
         let changed = mealFitIDs.symmetricDifference(ids)

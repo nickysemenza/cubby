@@ -21,10 +21,11 @@ package final class PhotoImportManifest {
     /// before anything is saved.
     var plansMeals = false
     package internal(set) var mealWindow = PhotoMealWindow.idle
+    @ObservationIgnored var mealCaptureZones: [String: TimeZone] = [:]
     var foodConfidence: [String: Double] = [:]
     var classifiedIDs: Set<String> = []
     var automaticMealIDs: Set<String> = []
-    /// Photos that fit several recorded meals equally well, for the member to settle.
+    /// Recorded meals the member can choose when automatic placement held a photo back.
     package internal(set) var mealChoices: [String: [EntityRow]] = [:]
     /// Keeps a proposed new meal's identity across re-plans, and distinct from other batches'.
     let planID = UUID().uuidString
@@ -2074,9 +2075,13 @@ package final class PhotoImportManifest {
                         strongVisualMatch: visual.winners[photoID]?.candidateID == visualID,
                         server: candidateID.flatMap { known?.serverHits[$0] },
                         related: min(1, captureContext.bias(for: source, row: row) * 2))
+                    var photoContext = context
+                    if source == .meal, let zone = mealCaptureZones[photoID] {
+                        photoContext.calendar.timeZone = zone
+                    }
                     return PhotoEvidenceScorer.score(
                         analysis: analysis, row: row, entity: source, policy: policy, signals: signals,
-                        context: context)
+                        context: photoContext)
                 }
                 return (RankedRow(row: row, score: PhotoEvidenceScorer.aggregate(perPhoto)), index)
             }

@@ -11,11 +11,10 @@ struct PhotoMealShelfRow: View {
     let shelf: PhotoMealShelfModel
     let library: PhotoLibraryStore
     @Environment(\.photoGridActions) private var actions
+    @State private var isVisible = false
 
     var body: some View {
         let cards = shelf.cards[month] ?? []
-        // Only a recorded meal's time runs to a second line, and its row's buttons should align.
-        let hasRecorded = cards.contains { !$0.isNew }
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Text(summary(cards))
@@ -32,14 +31,15 @@ struct PhotoMealShelfRow: View {
                 LazyHStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                     ForEach(cards) { card in
                         PhotoMealShelfCard(
-                            card: card, reservesSecondLine: hasRecorded,
-                            isAdding: shelf.adding.contains(card.id), library: library)
+                            card: card, isAdding: shelf.adding.contains(card.id),
+                            isRowVisible: isVisible, library: library)
                     }
                 }
                 .padding(.horizontal, CubbyTokens.Space.md)
             }
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)
+            .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
         }
         .padding(.bottom, CubbyTokens.Space.sm)
         .accessibilityElement(children: .contain)
@@ -58,51 +58,56 @@ struct PhotoMealShelfRow: View {
 
 private struct PhotoMealShelfCard: View {
     let card: PhotoMealCard
-    let reservesSecondLine: Bool
     let isAdding: Bool
+    let isRowVisible: Bool
     let library: PhotoLibraryStore
     @Environment(\.photoGridActions) private var actions
-    static let baseWidth = 172.0
-    @ScaledMetric(relativeTo: .subheadline) private var width = baseWidth
+    @State private var isVisible = false
+    @ScaledMetric(relativeTo: .subheadline) private var width = 172.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: PhotoPickerGrid.gutter) {
-                let shown = card.photos.prefix(2)
-                ForEach(shown) { photo in
-                    Button {
-                        actions?.onPreview(photo.id)
-                    } label: {
-                        PhotoMealShelfThumbnail(item: photo, library: library)
+            Button {
+                actions?.onOpenCard(card)
+            } label: {
+                HStack(spacing: PhotoPickerGrid.gutter) {
+                    ForEach(card.photos.prefix(2)) { photo in
+                        PhotoMealThumbnail(
+                            item: photo, library: library, isVisible: isRowVisible && isVisible
+                        )
+                        .id(photo)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Photo for \(card.title)")
-                    .accessibilityHint("Opens the photo")
                 }
-            }
-            .frame(height: 108)
-            .clipped()
-            .overlay(alignment: .bottomTrailing) {
-                if card.photos.count > 2 {
-                    PhotoCountPill(count: card.photos.count).padding(CubbyTokens.Space.xs)
+                .frame(height: 108)
+                .clipped()
+                .overlay(alignment: .bottomTrailing) {
+                    if card.photos.count > 2 {
+                        PhotoCountPill(count: card.photos.count).padding(CubbyTokens.Space.xs)
+                    }
                 }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Review photos for \(card.title)")
+            .accessibilityValue(Text("\(card.photos.count) photos"))
+            .accessibilityIdentifier("photos.shelf.open")
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(card.title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text(taken)
+                Text(taken.joined(separator: "\n"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2, reservesSpace: reservesSecondLine)
+                    .lineLimit(2, reservesSpace: true)
+                    .minimumScaleFactor(0.8)
                 Button {
-                    actions?.onAddCard(card)
+                    actions?.onAddCard(card, card)
                 } label: {
                     Text(isAdding ? "Adding…" : actionTitle)
                 }
                 .buttonStyle(.cubby(card.isNew ? .quiet : .primary, fullWidth: true))
                 .disabled(isAdding)
-                .accessibilityLabel("\(actionTitle): \(card.title), \(taken)")
+                .accessibilityLabel("\(actionTitle): \(card.title), \(taken.joined(separator: ", "))")
                 .accessibilityIdentifier("photos.shelf.add")
             }
             .padding(CubbyTokens.Space.sm)
@@ -114,6 +119,7 @@ private struct PhotoMealShelfCard: View {
             RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet)
                 .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
         }
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
         .accessibilityElement(children: .contain)
     }
 
@@ -122,10 +128,11 @@ private struct PhotoMealShelfCard: View {
         return card.photos.count == 1 ? "Add photo" : "Add \(card.photos.count) photos"
     }
 
-    /// The meal's slot, unless the title says it, then when the first photo was taken.
-    private var taken: String {
-        let time = card.photos.first?.creationDate.map { DatePresentation.absolute($0) }
-        return [card.isNew ? nil : card.slotLabel, time].compactMap(\.self).joined(separator: ", ")
+    private var taken: [String] {
+        let date = [card.isNew ? nil : card.slotLabel, card.dateLabel(as: .monthDay)]
+            .compactMap(\.self).joined(separator: ", ")
+        let time = card.photos.first?.creationDate.map { card.clockLabel($0) }
+        return [date, time].compactMap(\.self)
     }
 }
 
@@ -135,36 +142,80 @@ private struct PhotoCountPill: View {
     var body: some View {
         Text(count, format: .number)
             .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white)
+            .foregroundStyle(CubbyTokens.onAccent)
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
-            .background(.black.opacity(0.68), in: .capsule)
+            .background(CubbyTokens.cta, in: .capsule)
             .accessibilityLabel("\(count) photos")
     }
 }
 
-private struct PhotoMealShelfThumbnail: View {
+/// A display-only frame shared by shelf cards and their review sheet.
+struct PhotoMealThumbnail: View {
     let item: PhotoGridAssetItem
-    let library: PhotoLibraryStore
+    let library: PhotoLibraryStore?
+    let isVisible: Bool
     @Environment(\.displayScale) private var displayScale
+    @State private var pixelSize = 0
     @State private var image: CGImage?
 
     var body: some View {
+        let scale = displayScale
         CubbyTokens.well
             .overlay {
-                if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
-            }
-            .clipped()
-            .contentShape(Rectangle())
-            .task(id: item) {
-                let pixelSize = Int((PhotoMealShelfCard.baseWidth * displayScale).rounded(.up))
-                do {
-                    image = try await library.gridThumbnail(for: item, pixelSize: pixelSize) { degraded in
-                        if image == nil { image = degraded }
-                    }
-                } catch {
-                    // Requests stay on the device, so an iCloud-only photo keeps its small preview.
+                if let image {
+                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                } else {
+                    Image(.image).foregroundStyle(CubbyTokens.foregroundSecondary)
                 }
             }
+            .clipped()
+            .accessibilityHidden(true)
+            .onGeometryChange(for: Int.self) { geometry in
+                let size = geometry.size
+                let pixels = PhotoThumbnailKey.pixelSize(points: max(size.width, size.height), scale: scale)
+                return PhotoThumbnailKey.bucket(for: pixels)
+            } action: {
+                pixelSize = $0
+            }
+            .task(id: isVisible ? pixelSize : 0) {
+                guard isVisible, pixelSize > 0, let library else { return }
+                await load(from: library, size: pixelSize)
+            }
+    }
+
+    private func load(from library: PhotoLibraryStore, size: Int) async {
+        // PhotoKit's opportunistic request yields any quick local frame while iCloud
+        // retrieves the final one. A separate local-only request could hold up that upgrade.
+        do {
+            let frame = try await library.gridThumbnail(for: item, pixelSize: size, network: true) {
+                preview in
+                if !Task.isCancelled, image == nil { image = preview }
+            }
+            try Task.checkCancellation()
+            image = frame
+        } catch {
+            // Keep the preview when PhotoKit can't retrieve the final frame.
+        }
+    }
+}
+
+extension PhotoMealCard {
+    func dateLabel(as preset: DatePresentation.Preset) -> String? {
+        PlainDate(rawValue: day).date(in: timeZone).map {
+            DatePresentation.format($0, as: preset, timeZone: timeZone)
+        }
+    }
+
+    func clock(_ date: Date) -> String {
+        DatePresentation.format(date, as: .clock, timeZone: timeZone)
+    }
+
+    /// The time, naming its zone when the household's clock read differently.
+    func clockLabel(_ date: Date) -> String {
+        let clock = clock(date)
+        guard timeZone.secondsFromGMT(for: date) != HouseholdDay.timeZone.secondsFromGMT(for: date)
+        else { return clock }
+        return "\(clock) \(timeZone.abbreviation(for: date) ?? timeZone.identifier)"
     }
 }

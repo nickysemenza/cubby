@@ -27,7 +27,16 @@ package final class PhotoMealShelfModel {
         }
     }
 
-    @ObservationIgnored private var computed: [Date: [PhotoMealCard]] = [:]
+    private struct MonthResult {
+        var cards: [PhotoMealCard]
+        let assessment: PhotoMealShelf.Assessment
+    }
+
+    @ObservationIgnored private var computed: [Date: MonthResult] = [:]
+    @ObservationIgnored private var shownAssessments: [Date: PhotoMealShelf.Assessment] = [:]
+    @ObservationIgnored private let zoneResolver: PhotoTimeZoneResolver
+    @ObservationIgnored private var resolvingCells: Set<String> = []
+    @ObservationIgnored private var failedCells: Set<String> = []
     @ObservationIgnored private var meals: [Date: [PhotoMealShelf.Meal]] = [:]
     /// Photos already on their way to a record, which the match index doesn't know yet.
     @ObservationIgnored private var handedOff: Set<String> = []
@@ -35,11 +44,16 @@ package final class PhotoMealShelfModel {
     @ObservationIgnored private var top: Top?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var isStale = false
+    @ObservationIgnored private var isStopped = false
     @ObservationIgnored private weak var library: PhotoLibraryStore?
     @ObservationIgnored private weak var matches: PhotoMatchStore?
     @ObservationIgnored private var client: CubbyClient?
 
-    package init() {}
+    package convenience init() { self.init(zoneResolver: .shared) }
+
+    init(zoneResolver: PhotoTimeZoneResolver) {
+        self.zoneResolver = zoneResolver
+    }
 
     package func bind(library: PhotoLibraryStore, matches: PhotoMatchStore, client: CubbyClient) {
         self.library = library
@@ -63,7 +77,13 @@ package final class PhotoMealShelfModel {
     /// Photos, labels, match results or meals changed.
     package func refresh(rereadingMeals: Bool = false) {
         if rereadingMeals { meals = [:] }
-        guard client != nil, !visible.isEmpty else { return }
+        failedCells.removeAll()
+        isStopped = false
+        scheduleCompute()
+    }
+
+    private func scheduleCompute() {
+        guard !isStopped, client != nil, !visible.isEmpty else { return }
         isStale = true
         guard task == nil else { return }
         // A running library scan changes something every moment, so work at a steady pace instead
@@ -80,6 +100,7 @@ package final class PhotoMealShelfModel {
     }
 
     package func stop() {
+        isStopped = true
         task?.cancel()
         task = nil
     }
@@ -91,7 +112,9 @@ package final class PhotoMealShelfModel {
 
     package func handOff(_ photoIDs: some Sequence<String>) {
         handedOff.formUnion(photoIDs)
-        for (month, cards) in computed { computed[month] = Self.open(cards, without: handedOff) }
+        for month in computed.keys {
+            computed[month]?.cards.removeAll { card in card.photos.contains { handedOff.contains($0.id) } }
+        }
         publish()
     }
 
@@ -104,11 +127,55 @@ package final class PhotoMealShelfModel {
     /// Whether still no meal is recorded at `card`'s time, read again so a meal logged since the
     /// shelf loaded isn't created twice.
     package func isStillNew(_ card: PhotoMealCard) async throws -> Bool {
-        guard let client, let first = card.photos.first?.creationDate else { return false }
-        let meals = try await Self.loadMeals(for: [first], client: client)
-        return PhotoMealShelf.cards(
-            photos: card.photos.map { .init(item: $0, foodConfidence: 1) }, meals: meals
-        ).contains { $0.isNew }
+        guard let client, let selected = card.photos.first, let first = selected.creationDate else {
+            return false
+        }
+        let published = assessment(for: card, at: first)
+        let original = published?.cards.first { Self.containsSelection(card, in: $0) } ?? card
+        let knownPhotos = published?.photos ?? [:]
+        let photos = original.photos.map { item in
+            let known = knownPhotos[item.id]
+            return PhotoMealShelf.Photo(
+                item: item, foodConfidence: known?.foodConfidence ?? 1,
+                timeZone: known?.timeZone ?? original.timeZone,
+                coordinate: reading(item).capture.coordinate ?? known?.coordinate)
+        }
+        let meals = try await Self.loadMeals(for: photos.compactMap { $0.item.creationDate }, client: client)
+        let cards = await Self.assess(photos, meals: meals).cards
+        return cards.contains {
+            $0.isNew && $0.day == card.day && $0.slot == card.slot
+                && $0.photos.contains { $0.id == selected.id }
+        }
+    }
+
+    /// Every photo around `card`'s time and why it was picked or left out.
+    package func detail(for card: PhotoMealCard) async -> PhotoMealDetail {
+        guard let window = PhotoMealDetail.window(for: card) else {
+            return PhotoMealDetail.build(for: card, evidence: [:], assessment: nil)
+        }
+        let sections = library?.months.map { PhotoMonthSectionSnapshot(id: $0.id, items: $0.items) } ?? []
+        let items = await Self.items(in: window, from: sections)
+        let snapshot = card.photos.first?.creationDate.flatMap { assessment(for: card, at: $0) }
+        let knownZones = snapshot?.photos.mapValues(\.timeZone) ?? [:]
+        let evidence = await Self.evidence(
+            for: items.map(reading), labels: matches?.classifiedLabels(for: items.lazy.map(\.id)) ?? [:],
+            membership: matches?.membershipSnapshot ?? .empty, handedOff: handedOff, zones: knownZones)
+        return await Self.detail(for: card, evidence: evidence, assessment: snapshot)
+    }
+
+    private func assessment(for card: PhotoMealCard, at date: Date) -> PhotoMealShelf.Assessment? {
+        if let month = cards.first(where: { $0.value.contains { Self.containsSelection(card, in: $0) } })?.key
+        {
+            return shownAssessments[month]
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar.dateInterval(of: .month, for: date).flatMap { shownAssessments[$0.start] }
+    }
+
+    private static func containsSelection(_ card: PhotoMealCard, in original: PhotoMealCard) -> Bool {
+        original.destination == card.destination && original.day == card.day && original.slot == card.slot
+            && card.photos.allSatisfy { item in original.photos.contains { $0.id == item.id } }
     }
 
     // MARK: Computing
@@ -125,23 +192,25 @@ package final class PhotoMealShelfModel {
                 wanted.append(all[neighbor].id)
             }
         }
+        let sections = all.map { PhotoMonthSectionSnapshot(id: $0.id, items: $0.items) }
         for id in wanted {
             // A refresh empties the photo index and fills it again; keep the shelf until it is back.
             guard let month = all.first(where: { $0.id == id }),
                 month.items.allSatisfy({ library.asset(for: $0.id) != nil })
             else { continue }
-            let food = await Self.foodPhotos(
-                month.items, labels: matches.topLabels(for: month.items.lazy.map(\.id)),
-                membership: matches.membershipSnapshot, excluding: handedOff
-            ).filter {
-                // A screenshot of a recipe is food to the classifier, but nobody ate it.
-                library.asset(for: $0.item.id)?.mediaSubtypes.contains(.photoScreenshot) == false
-            }
+            let items = await Self.mealContext(for: id, sections: sections)
+            let readings = items.map(reading)
+            let cachedZones = await zoneResolver.cachedZones()
+            let preparation = await Self.prepare(
+                readings, labels: matches.classifiedLabels(for: items.lazy.map(\.id)),
+                membership: matches.membershipSnapshot, excluding: handedOff,
+                cachedZones: cachedZones)
             guard !Task.isCancelled else { return }
-            if !food.isEmpty, meals[id] == nil {
+            resolveZones(preparation.pending)
+            if !preparation.food.isEmpty, meals[id] == nil {
                 do {
                     let loaded = try await Self.loadMeals(
-                        for: month.items.compactMap(\.creationDate), client: client)
+                        for: items.compactMap(\.creationDate), client: client)
                     guard !Task.isCancelled else { return }
                     meals[id] = loaded
                 } catch {
@@ -151,10 +220,36 @@ package final class PhotoMealShelfModel {
                     continue
                 }
             }
-            let cards = food.isEmpty ? [] : await Self.cards(food, meals: meals[id] ?? [])
+            let result = await Self.assess(preparation.food, meals: meals[id] ?? [])
             guard !Task.isCancelled else { return }
-            computed[id] = Self.open(cards, without: handedOff)
+            let monthIDs = Set(month.items.map(\.id))
+            let cards = result.cards.filter { $0.photos.first.map { monthIDs.contains($0.id) } == true }
+            computed[id] = .init(cards: Self.open(cards, without: handedOff), assessment: result)
             publish()
+        }
+    }
+
+    private func reading(_ item: PhotoGridAssetItem) -> PhotoMealShelf.Reading {
+        let asset = library?.asset(for: item.id)
+        return .init(
+            item: item, capture: .init(id: item.id, date: item.creationDate, location: asset?.location),
+            isScreenshot: asset?.mediaSubtypes.contains(.photoScreenshot) == true)
+    }
+
+    private func resolveZones(_ coordinates: [String: PhotoMealPlanner.Coordinate]) {
+        for (cell, coordinate) in coordinates
+        where !resolvingCells.contains(cell) && !failedCells.contains(cell) {
+            resolvingCells.insert(cell)
+            Task { [weak self, zoneResolver] in
+                let zone = await zoneResolver.zone(at: coordinate)
+                guard let self else { return }
+                resolvingCells.remove(cell)
+                if zone == nil {
+                    failedCells.insert(cell)
+                } else {
+                    scheduleCompute()
+                }
+            }
         }
     }
 
@@ -162,11 +257,12 @@ package final class PhotoMealShelfModel {
     /// that month waits until its start is on screen.
     private func publish() {
         var next = cards
-        for (month, cards) in computed {
-            let appearsOrLeaves = (next[month] ?? []).isEmpty != cards.isEmpty
+        for (month, result) in computed {
+            let appearsOrLeaves = (next[month] ?? []).isEmpty != result.cards.isEmpty
             let isAbove = top.map { month > $0.month || (month == $0.month && !$0.showsStart) } ?? false
             if appearsOrLeaves && isAbove { continue }
-            next[month] = cards
+            next[month] = result.cards
+            shownAssessments[month] = result.assessment
         }
         if next != cards { cards = next }
         let shown = Set(next.lazy.filter { !$0.value.isEmpty }.map(\.key))
@@ -178,27 +274,82 @@ package final class PhotoMealShelfModel {
         cards.filter { card in !card.photos.contains { handedOff.contains($0.id) } }
     }
 
-    /// Photos that look like food and were checked against Cubby with no match.
     @concurrent
-    nonisolated private static func foodPhotos(
-        _ items: [PhotoGridAssetItem], labels: [String: [PhotoLabelScore]],
-        membership: PhotoMatchMembership, excluding handedOff: Set<String>
-    ) async -> [PhotoMealShelf.Photo] {
-        items.compactMap { item in
-            guard !handedOff.contains(item.id), membership.candidates[item.id]?.isEmpty == true,
-                let labels = labels[item.id],
-                let confidence = PhotoFoodGuess.confidence(
-                    in: labels.map { .init(identifier: $0.identifier, confidence: $0.confidence) })
-            else { return nil }
-            return PhotoMealShelf.Photo(item: item, foodConfidence: confidence)
+    nonisolated private static func mealContext(
+        for month: Date, sections: [PhotoMonthSectionSnapshot]
+    ) async -> [PhotoGridAssetItem] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard let interval = calendar.dateInterval(of: .month, for: month) else { return [] }
+        // A single local meal can straddle the grid's month boundary, even across time zones.
+        let edge: TimeInterval = 48 * 60 * 60
+        let window = interval.start.addingTimeInterval(-edge)...interval.end.addingTimeInterval(edge)
+        return await items(in: window, from: sections)
+    }
+
+    @concurrent
+    nonisolated private static func items(
+        in window: ClosedRange<Date>, from sections: [PhotoMonthSectionSnapshot]
+    ) async -> [PhotoGridAssetItem] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        guard let first = calendar.dateInterval(of: .month, for: window.lowerBound),
+            let last = calendar.dateInterval(of: .month, for: window.upperBound)
+        else { return [] }
+        return sections.lazy.filter { $0.id >= first.start && $0.id < last.end }
+            .flatMap(\.items).filter { $0.creationDate.map(window.contains) == true }
+    }
+
+    @concurrent
+    nonisolated static func prepare(
+        _ readings: [PhotoMealShelf.Reading], labels: [String: [PhotoLabelScore]],
+        membership: PhotoMatchMembership, excluding handedOff: Set<String>, cachedZones: [String: TimeZone]
+    ) async -> (food: [PhotoMealShelf.Photo], pending: [String: PhotoMealPlanner.Coordinate]) {
+        let coordinates = PhotoTimeZoneResolver.zoneCoordinates(for: readings.map(\.capture))
+        var food: [PhotoMealShelf.Photo] = []
+        var pending: [String: PhotoMealPlanner.Coordinate] = [:]
+        for reading in readings {
+            let id = reading.item.id
+            let coordinate = coordinates[id]
+            let cell = coordinate.map(PhotoTimeZoneResolver.cell)
+            let cached = cell.flatMap { cachedZones[$0] }
+            let zone = PhotoTimeZoneResolver.captureZone(for: reading.capture, cell: cell, zones: cachedZones)
+            let evidence = PhotoMealShelf.Evidence(
+                reading: reading, labels: labels[id], membership: membership, handedOff: handedOff,
+                timeZone: zone)
+            guard let photo = evidence.photo else { continue }
+            if cached == nil, let cell, let coordinate { pending[cell] = coordinate }
+            if zone != nil { food.append(photo) }
+        }
+        return (food, pending)
+    }
+
+    @concurrent
+    nonisolated private static func evidence(
+        for readings: [PhotoMealShelf.Reading], labels: [String: [PhotoLabelScore]],
+        membership: PhotoMatchMembership, handedOff: Set<String>, zones: [String: TimeZone]
+    ) async -> [String: PhotoMealShelf.Evidence] {
+        readings.reduce(into: [:]) { evidence, reading in
+            let id = reading.item.id
+            evidence[id] = .init(
+                reading: reading, labels: labels[id], membership: membership, handedOff: handedOff,
+                timeZone: zones[id] ?? (reading.capture.coordinate == nil ? HouseholdDay.timeZone : nil))
         }
     }
 
     @concurrent
-    nonisolated private static func cards(
+    nonisolated private static func detail(
+        for card: PhotoMealCard, evidence: [String: PhotoMealShelf.Evidence],
+        assessment: PhotoMealShelf.Assessment?
+    ) async -> PhotoMealDetail {
+        PhotoMealDetail.build(for: card, evidence: evidence, assessment: assessment)
+    }
+
+    @concurrent
+    nonisolated private static func assess(
         _ photos: [PhotoMealShelf.Photo], meals: [PhotoMealShelf.Meal]
-    ) async -> [PhotoMealCard] {
-        PhotoMealShelf.cards(photos: photos, meals: meals)
+    ) async -> PhotoMealShelf.Assessment {
+        PhotoMealShelf.assess(photos: photos, meals: meals)
     }
 
     nonisolated private static func loadMeals(

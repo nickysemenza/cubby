@@ -10,6 +10,23 @@ struct PhotoPreviewTarget: Identifiable, Equatable {
     let id: String
 }
 
+struct PhotoPickerInspectionSheet: View {
+    let id: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            PhotoPreviewInspection(id: id)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+        .nativeSheet(.preview)
+    }
+}
+
 /// Full-screen, swipeable photo preview over the grid's current order. Select reflects the
 /// photo's real selection state, owners show by name (never by record code) and open their
 /// record, and match diagnostics sit behind a developer-only toolbar menu.
@@ -19,13 +36,18 @@ struct PhotoPickerPreview: View {
     @Environment(\.developerOverlays) private var developerOverlays
     let ids: [String]
     let model: PhotoPickerModel
+    let allowsSelection: Bool
     let onOpenRecord: (String) -> Void
     @State private var current: String?
     @State private var inspecting: String?
 
-    init(start: String, ids: [String], model: PhotoPickerModel, onOpenRecord: @escaping (String) -> Void) {
+    init(
+        start: String, ids: [String], model: PhotoPickerModel, allowsSelection: Bool = true,
+        onOpenRecord: @escaping (String) -> Void
+    ) {
         self.ids = ids.contains(start) ? ids : [start]
         self.model = model
+        self.allowsSelection = allowsSelection
         self.onOpenRecord = onOpenRecord
         _current = State(initialValue: start)
     }
@@ -76,7 +98,7 @@ struct PhotoPickerPreview: View {
             Button("Close") { dismiss() }
                 .accessibilityIdentifier("photos.preview.close")
         }
-        if let current {
+        if allowsSelection, let current {
             ToolbarItem(placement: .confirmationAction) {
                 let selected = model.isSelected(current)
                 Button(selected ? "Deselect" : "Select") {

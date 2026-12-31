@@ -1,20 +1,33 @@
+import CoreLocation
 import CubbyKit
 import Foundation
 
-/// Places food photos on meals by capture time alone: which recorded meal each photo belongs
-/// to, or the new meal it should start. Pure, so every calendar rule here is testable without a
-/// manifest. Days and hours are the household's, like the meals themselves.
+/// Places food photos on recorded or new meals by local capture time and place.
 nonisolated package enum PhotoMealPlanner {
+    typealias Coordinate = LibraryAssetMetadata.Location
+
     package struct Photo: Sendable {
         package let id: String
         package let capturedAt: Date?
+        let timeZone: TimeZone
+        let coordinate: Coordinate?
+        let foodConfidence: Double
+
+        var calendar: Calendar { PhotoMealPlanner.calendar(in: timeZone) }
         /// Sure enough to be food to start a new meal, rather than only join a recorded one.
         package let canStartMeal: Bool
 
-        package init(id: String, capturedAt: Date?, canStartMeal: Bool) {
+        package init(
+            id: String, capturedAt: Date?, canStartMeal: Bool,
+            timeZone: TimeZone = HouseholdDay.timeZone, coordinate: LibraryAssetMetadata.Location? = nil,
+            foodConfidence: Double = 1
+        ) {
             self.id = id
             self.capturedAt = capturedAt
             self.canStartMeal = canStartMeal
+            self.timeZone = timeZone
+            self.coordinate = coordinate
+            self.foodConfidence = foodConfidence
         }
     }
 
@@ -32,6 +45,8 @@ nonisolated package enum PhotoMealPlanner {
 
     package enum Placement: Hashable, Sendable {
         case existing(mealID: String, matchesSlot: Bool)
+        /// The meal fits the local time, but a different sitting had stronger evidence.
+        case apart(mealID: String)
         /// `sitting` is the first photo of the ones eaten together: two sittings on one day are two
         /// meals, even in the same slot.
         case new(day: String, slot: String, sitting: String)
@@ -44,38 +59,65 @@ nonisolated package enum PhotoMealPlanner {
     /// Photos this far apart can still be one sitting, so a meal that runs past a slot's cutoff
     /// starts one new meal, not two.
     static let sittingGap: TimeInterval = 60 * 60
+    /// A recorded meal can last through several courses.
+    private static let recordedSittingGap: TimeInterval = 2 * 60 * 60
+    /// Allows GPS drift and movement around a venue.
+    private static let samePlaceMeters: Double = 300
+
+    static func calendar(in timeZone: TimeZone) -> Calendar {
+        var calendar = HouseholdDay.calendar
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    private typealias Capture = (photo: Photo, date: Date)
 
     /// Photos missing from the result have no place yet. Pass `isComplete: false` while any meal
     /// in the window may be missing: a new meal is only proposed once none was found.
     package static func plan(
-        photos: [Photo], meals: [Meal], isComplete: Bool, calendar: Calendar = HouseholdDay.calendar
+        photos: [Photo], meals: [Meal], isComplete: Bool
     ) -> [String: Placement] {
         var placements: [String: Placement] = [:]
-        var unmatched: [(photo: Photo, date: Date)] = []
+        var unmatched: [Capture] = []
+        var matched: [String: [Capture]] = [:]
         for photo in photos {
             guard let date = photo.capturedAt else {
                 placements[photo.id] = .undated
                 continue
             }
-            let fits = fits(for: date, meals: meals, calendar: calendar)
+            let fits = fits(for: date, meals: meals, calendar: photo.calendar)
             guard let best = fits.map(\.gap).min() else {
                 unmatched.append((photo, date))
                 continue
             }
             let closest = fits.filter { $0.gap == best }.map(\.id).sorted()
-            placements[photo.id] =
-                closest.count == 1
-                ? .existing(mealID: closest[0], matchesSlot: best == 0) : .choose(mealIDs: closest)
+            if closest.count == 1, let mealID = closest.first {
+                placements[photo.id] = .existing(mealID: mealID, matchesSlot: best == 0)
+                matched[mealID, default: []].append((photo, date))
+            } else {
+                placements[photo.id] = .choose(mealIDs: closest)
+            }
+        }
+        for (mealID, photos) in matched {
+            let groups = sittings(photos, gap: recordedSittingGap, withinOneDay: false)
+            let winner = groups.enumerated().max { lhs, rhs in
+                let left = lhs.element.reduce(0) { $0 + $1.photo.foodConfidence }
+                let right = rhs.element.reduce(0) { $0 + $1.photo.foodConfidence }
+                return left == right ? lhs.offset > rhs.offset : left < right
+            }?.offset
+            for (index, group) in groups.enumerated() where index != winner {
+                for entry in group { placements[entry.photo.id] = .apart(mealID: mealID) }
+            }
         }
         guard isComplete else { return placements }
 
-        for sitting in sittings(unmatched, calendar: calendar) {
+        for sitting in sittings(unmatched, gap: sittingGap, withinOneDay: true) {
             guard sitting.contains(where: \.photo.canStartMeal), let first = sitting.first else { continue }
-            let hour = calendar.component(.hour, from: first.date)
+            let hour = first.photo.calendar.component(.hour, from: first.date)
             // After midnight could be last night's dinner or today's early start; don't guess.
             guard hour >= PhotoMealTiming.dayStartHour else { continue }
             let placement = Placement.new(
-                day: PlainDate(first.date, in: calendar.timeZone).rawValue,
+                day: PlainDate(first.date, in: first.photo.timeZone).rawValue,
                 slot: MealSlotPresentation.defaultForLogging(hour: hour), sitting: first.photo.id)
             for entry in sitting { placements[entry.photo.id] = placement }
         }
@@ -102,18 +144,73 @@ nonisolated package enum PhotoMealPlanner {
     }
 
     private static func sittings(
-        _ photos: [(photo: Photo, date: Date)], calendar: Calendar
-    ) -> [[(photo: Photo, date: Date)]] {
-        photos.sorted { ($0.date, $0.photo.id) < ($1.date, $1.photo.id) }
-            .reduce(into: []) { sittings, entry in
-                if let last = sittings.last?.last, entry.date.timeIntervalSince(last.date) <= sittingGap,
-                    calendar.isDate(entry.date, inSameDayAs: last.date)
-                {
-                    sittings[sittings.count - 1].append(entry)
-                } else {
-                    sittings.append([entry])
-                }
+        _ photos: [Capture], gap: TimeInterval, withinOneDay: Bool
+    ) -> [[Capture]] {
+        var groups: [(entries: [Capture], last: Capture, coordinate: Coordinate?)] = []
+        for entry in photos.sorted(by: { ($0.date, $0.photo.id) < ($1.date, $1.photo.id) }) {
+            let compatible = groups.indices.filter { index in
+                let group = groups[index]
+                return entry.date.timeIntervalSince(group.last.date) <= gap
+                    && (!withinOneDay || sameLocalDay(group.last, entry))
+                    && !differentPlace(entry.photo.coordinate, group.coordinate)
             }
+            guard
+                let nearest = compatible.max(by: {
+                    (groups[$0].last.date, groups[$0].last.photo.id) < (
+                        groups[$1].last.date, groups[$1].last.photo.id
+                    )
+                })
+            else {
+                groups.append(([entry], entry, entry.photo.coordinate))
+                continue
+            }
+            groups[nearest].entries.append(entry)
+            groups[nearest].last = entry
+            // An unlocated photo can extend the time chain but cannot erase its place.
+            if let coordinate = entry.photo.coordinate { groups[nearest].coordinate = coordinate }
+        }
+        return groups.map(\.entries)
+    }
+
+    private static func sameLocalDay(_ lhs: Capture, _ rhs: Capture) -> Bool {
+        PlainDate(lhs.date, in: lhs.photo.timeZone) == PlainDate(rhs.date, in: rhs.photo.timeZone)
+    }
+
+    static func canShareNewSitting(_ lhs: Photo, _ rhs: Photo) -> Bool {
+        guard let first = lhs.capturedAt, let second = rhs.capturedAt else { return false }
+        return abs(first.timeIntervalSince(second)) <= sittingGap
+            && sameLocalDay((lhs, first), (rhs, second))
+            && !differentPlace(lhs.coordinate, rhs.coordinate)
+    }
+
+    private static func differentPlace(_ lhs: Coordinate?, _ rhs: Coordinate?) -> Bool {
+        guard let lhs, let rhs else { return false }
+        return distance(lhs, rhs) > samePlaceMeters
+    }
+
+    static func distance(_ lhs: Coordinate, _ rhs: Coordinate) -> Double {
+        CLLocation(latitude: lhs.latitude, longitude: lhs.longitude)
+            .distance(from: CLLocation(latitude: rhs.latitude, longitude: rhs.longitude))
+    }
+
+    static func separation(of photo: Photo, from picked: [Photo], checksPlace: Bool) -> PhotoMealDetail.Reason
+    {
+        guard let date = photo.capturedAt else { return .unchecked }
+        let gaps = picked.compactMap { other in
+            other.capturedAt.map { (photo: other, seconds: date.timeIntervalSince($0)) }
+        }
+        if checksPlace, let coordinate = photo.coordinate {
+            let nearbyPlaces = gaps.filter { abs($0.seconds) <= recordedSittingGap }.compactMap {
+                $0.photo.coordinate
+            }
+            if !nearbyPlaces.isEmpty, nearbyPlaces.allSatisfy({ differentPlace(coordinate, $0) }),
+                let meters = nearbyPlaces.map({ distance(coordinate, $0) }).min()
+            {
+                return .elsewhere(meters: Int(meters.rounded()))
+            }
+        }
+        let nearest = gaps.map(\.seconds).min { abs($0) < abs($1) } ?? 0
+        return .apart(minutes: Int((nearest / 60).rounded()))
     }
 }
 
