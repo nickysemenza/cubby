@@ -13,10 +13,11 @@ import {
   type workRetryTarget,
 } from "@cubby/schemas/work-status";
 import { sql, type SQL } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import { runStalledSql } from "~/domains/run/server/repo/run-rollup";
+import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import {
   LIVE_DIAGNOSTIC_ROW_CAP,
@@ -53,6 +54,7 @@ import {
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 import { readExecutionMetrics } from "~/server/observability/execution-metrics";
+import { readLiveWithNightSnapshot } from "~/server/observability/snapshot-cache";
 
 import { readCronGate } from "./read-cron-gate";
 
@@ -426,31 +428,66 @@ export async function readProjectionFreshness(
   });
 }
 
-/** Household totals contain aggregate metadata only, including for private or unlinked work. */
-export async function readKernelHealth(db: Database, now: Date) {
+export const kernelRunHealthSchema = z.object({
+  runGroups: z.array(
+    z.object({
+      purpose: z.string(),
+      count: z.number().int().nonnegative(),
+    }),
+  ),
+  lastFinishedAt: z.iso.datetime().nullable(),
+  oldestImmediateHeartbeatAt: z.iso.datetime().nullable(),
+  oldestRoutineHeartbeatAt: z.iso.datetime().nullable(),
+  activeCount: z.number().int().nonnegative(),
+});
+export type KernelRunHealth = z.infer<typeof kernelRunHealthSchema>;
+
+/** Database-backed aggregate Run health for sidebar status; metadata only. */
+export async function readKernelRunHealth(
+  db: Database,
+  now: Date,
+): Promise<KernelRunHealth | null> {
+  return tryRunRead(db, async (source) => {
+    const result = await repositoryQueries(source).execute<KernelRunHealth>(
+      sql`SELECT
+        ${householdRunGroupsSql(sql`"Run" r WHERE ${stuckRunWhere(now)}`)} AS "runGroups",
+        ${lastCompletedRunSql} AS "lastFinishedAt",
+        (SELECT ${isoText(sql`min(coalesce(r."heartbeatAt", r."updatedAt"))`)}
+         FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+          AND r.status = ${runStatus.enum.running}
+          AND (NOT r.routine OR r.progress->>${PASS_MEMBER_KEY} IS NOT NULL)) AS "oldestImmediateHeartbeatAt",
+        (SELECT ${isoText(sql`min(coalesce(r."heartbeatAt", r."updatedAt"))`)}
+         FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+          AND r.status = ${runStatus.enum.running}
+          AND r.routine AND r.progress->>${PASS_MEMBER_KEY} IS NULL) AS "oldestRoutineHeartbeatAt",
+        (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+          AND r.status = ${runStatus.enum.running}) AS "activeCount"`,
+    );
+    return result.rows[0] ?? null;
+  });
+}
+
+/** Combine cached or live Run health with live CronGate and clock state. */
+export function composeKernelHealth(
+  row: KernelRunHealth | null,
+  gate: CronGateStatus | null,
+  now: Date,
+  observedAt: string = now.toISOString(),
+) {
   const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
   const quietUntil = quietHoursEnd(minute);
   const routineOpen = !quietUntil;
-  const behindCutoff = new Date(minute.getTime() - BEHIND_MS).toISOString();
-  const [row, gate] = await Promise.all([
-    tryRunRead(db, async (source) => {
-      const result = await repositoryQueries(source).execute<{
-        runGroups: RunGroup[];
-        lastFinishedAt: string | null;
-        behind: boolean;
-        activeCount: number;
-      }>(sql`SELECT
-        ${householdRunGroupsSql(sql`"Run" r WHERE ${stuckRunWhere(now)}`)} AS "runGroups",
-        ${lastCompletedRunSql} AS "lastFinishedAt",
-        EXISTS (SELECT 1 FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
-          AND r.status = ${runStatus.enum.running} AND (NOT r.routine OR ${routineOpen})
-          AND coalesce(r."heartbeatAt", r."updatedAt") <= ${behindCutoff}::timestamp) AS behind,
-        (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
-          AND r.status = ${runStatus.enum.running}) AS "activeCount"`);
-      return result.rows[0] ?? null;
-    }),
-    readCronGate(),
-  ]);
+  const behindCutoffMs = minute.getTime() - BEHIND_MS;
+  const isBehind = (iso: string | null | undefined) => {
+    if (!iso) return false;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) && ms <= behindCutoffMs;
+  };
+  const behind =
+    row === null
+      ? null
+      : isBehind(row.oldestImmediateHeartbeatAt) ||
+        (routineOpen && isBehind(row.oldestRoutineHeartbeatAt));
   const stuckGroups = stuckGroupsOf(
     (row?.runGroups ?? []).map((group) => ({
       purpose: group.purpose,
@@ -461,10 +498,10 @@ export async function readKernelHealth(db: Database, now: Date) {
     now.getTime(),
   ).sort(byGroupKey);
   return {
-    readAt: now.toISOString(),
+    readAt: observedAt,
     lastFinishedAt: lastFinished(row?.lastFinishedAt ?? null, gate),
     stuckGroups,
-    behind: row?.behind ?? null,
+    behind,
     activeCount: row?.activeCount,
     quietHoursActive: Boolean(quietUntil),
     quietHoursUntil: quietUntil ? quietUntil.toISOString() : null,
@@ -473,37 +510,97 @@ export async function readKernelHealth(db: Database, now: Date) {
   };
 }
 
-/** Stuck work diagnostics: failed Runs, stalled running Runs, blocked provider gates, integrity, and derived projection lag. */
-export async function readKernelDiagnostics(
+/** Household totals contain aggregate metadata only, including for private or unlinked work. */
+export async function readKernelHealth(db: Database, now: Date) {
+  const [row, gate] = await Promise.all([
+    readKernelRunHealth(db, now),
+    readCronGate(),
+  ]);
+  return composeKernelHealth(row, gate, now);
+}
+
+const ALL_INTEGRITY_KINDS = [
+  ...CAPPED_INTEGRITY.map(integrityKind),
+  integrityKind("referentialLivenessViolations"),
+] as const;
+
+const diagnosticsRunRowSchema = z.object({
+  groups: z.array(
+    z.object({
+      purpose: z.string(),
+      reason: workFailureReason,
+      count: z.number().int().nonnegative(),
+    }),
+  ),
+  otherMemberStuckWork: z.boolean(),
+  finishedAt: z.iso.datetime().nullable(),
+  writeGate: z.object({
+    waiting: z.number().int().nonnegative(),
+    longestCurrentWaitMs: z.number().int().nonnegative().nullable(),
+    holderTransactionAgeMs: z.number().int().nonnegative().nullable(),
+  }),
+  failures: z.array(
+    z.object({
+      shortcode: z.string(),
+      purpose: z.string(),
+      status: z.string(),
+      failureCode: z.string().nullable(),
+      reason: workFailureReason,
+      error: z.string().nullable(),
+      controlledByViewer: z.boolean().nullable(),
+      at: z.iso.datetime(),
+    }),
+  ),
+});
+
+const kernelDiagnosticsDbSnapshotSchema = z.object({
+  runs: diagnosticsRunRowSchema.nullable(),
+  integrity: z.object({
+    groups: z.array(
+      z.object({
+        type: z.enum(["scope", "ask", "pass", "integrity"]),
+        kind: z.string(),
+        reason: workFailureReason,
+        count: z.number().int().positive(),
+        countAtLeast: z.boolean().optional(),
+      }),
+    ),
+    unavailable: z.array(z.string()),
+  }),
+  derivedQueue: z
+    .object({
+      draining: z.boolean(),
+      pending: z.array(
+        z.object({
+          table: z.string(),
+          rows: z.number().int().nonnegative(),
+          oldestAgeMs: z.number(),
+        }),
+      ),
+      sweeps: z.array(
+        z.object({
+          target: z.string(),
+          requests: z.number().int().nonnegative(),
+          oldestAgeMs: z.number(),
+        }),
+      ),
+    })
+    .nullable(),
+});
+type KernelDiagnosticsDbSnapshot = z.infer<
+  typeof kernelDiagnosticsDbSnapshotSchema
+>;
+
+async function loadKernelDiagnosticsDbInputs(
   db: Database,
   viewer: ActorContext,
-  now = new Date(),
-) {
+  now: Date,
+): Promise<KernelDiagnosticsDbSnapshot> {
   const nowMs = now.getTime();
-  const quietUntil = quietHoursEnd(now);
-  const gateRead = readCronGate();
-  const knownDerivedFailuresRead = readKnownDerivedFailures(now);
   const runRead = tryRunRead(db, async (source) => {
-    const result = await repositoryQueries(source).execute<{
-      groups: RunGroup[];
-      otherMemberStuckWork: boolean;
-      finishedAt: string | null;
-      writeGate: {
-        waiting: number;
-        longestCurrentWaitMs: number | null;
-        holderTransactionAgeMs: number | null;
-      };
-      failures: {
-        shortcode: string;
-        purpose: string;
-        status: string;
-        failureCode: string | null;
-        reason: StuckGroup["reason"];
-        error: string | null;
-        controlledByViewer: boolean | null;
-        at: string;
-      }[];
-    }>(sql`
+    const result = await repositoryQueries(source).execute<
+      z.infer<typeof diagnosticsRunRowSchema>
+    >(sql`
       WITH stuck_runs AS MATERIALIZED (
         SELECT r.id, r.shortcode, r.purpose, r.status, r."failureCode", r."updatedAt",
           r."ledgerPartyId", r."vendorAccountId", r."actorUserId"
@@ -542,7 +639,7 @@ export async function readKernelDiagnostics(
           'failureCode', v."failureCode",
           'reason', v.reason,
           'error', r."dispatchError",
-          'controlledByViewer', ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)},
+          'controlledByViewer', coalesce(${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)}, false),
           'at', ${isoText(sql`v."updatedAt"`)}
         ) ORDER BY v."updatedAt")
         FROM visible_sample v JOIN "Run" r ON r.id = v.id
@@ -555,14 +652,29 @@ export async function readKernelDiagnostics(
   if (boundTransaction(db)) await runRead;
   const derivedRead = tryRunRead(db, (source) => readDerivedQueue(source));
   if (boundTransaction(db)) await derivedRead;
-  const [runs, gate, integrity, derivedQueue, knownDerivedFailures] =
-    await Promise.all([
-      runRead,
-      gateRead,
-      readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
-      derivedRead,
-      knownDerivedFailuresRead,
-    ]);
+  const [runs, integrity, derivedQueue] = await Promise.all([
+    runRead,
+    readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
+    derivedRead,
+  ]);
+  return { runs, integrity, derivedQueue };
+}
+
+function projectKernelDiagnostics(
+  dbInputs: KernelDiagnosticsDbSnapshot | null,
+  gate: CronGateStatus | null,
+  knownDerivedFailures: number | null,
+  now: Date,
+  observedAt: string = now.toISOString(),
+) {
+  const nowMs = now.getTime();
+  const quietUntil = quietHoursEnd(now);
+  const runs = dbInputs?.runs ?? null;
+  const integrity = dbInputs?.integrity ?? {
+    groups: [],
+    unavailable: [...ALL_INTEGRITY_KINDS],
+  };
+  const derivedQueue = dbInputs?.derivedQueue ?? null;
 
   const runFailures = (runs?.failures ?? []).map((row): Failure => {
     const failureClass =
@@ -621,7 +733,7 @@ export async function readKernelDiagnostics(
   );
 
   return workDiagnostics.parse({
-    observedAt: now.toISOString(),
+    observedAt,
     quietHoursActive: Boolean(quietUntil),
     quietHoursUntil: quietUntil ? quietUntil.toISOString() : null,
     sources: {
@@ -640,7 +752,7 @@ export async function readKernelDiagnostics(
       ...integrity.groups,
     ].sort(byGroupKey),
     writeGate: {
-      observedAt: now.toISOString(),
+      observedAt,
       waiting: runs?.writeGate.waiting ?? 0,
       longestCurrentWaitMs: runs?.writeGate.longestCurrentWaitMs ?? null,
       holderTransactionAgeMs: runs?.writeGate.holderTransactionAgeMs ?? null,
@@ -651,6 +763,51 @@ export async function readKernelDiagnostics(
     failures: [...sortedGateFailures, ...runFailures],
     retainedWriteFailures: [],
   });
+}
+
+/** Live stuck work diagnostics: failed Runs, stalled running Runs, blocked provider gates, integrity, and derived projection lag. */
+export async function readKernelDiagnostics(
+  db: Database,
+  viewer: ActorContext,
+  now = new Date(),
+) {
+  const [dbInputs, gate, knownDerivedFailures] = await Promise.all([
+    loadKernelDiagnosticsDbInputs(db, viewer, now),
+    readCronGate(),
+    readKnownDerivedFailures(now),
+  ]);
+  return projectKernelDiagnostics(dbInputs, gate, knownDerivedFailures, now);
+}
+
+/**
+ * Quiet-hours-safe diagnostics read. Computes live by day (refreshing the
+ * viewer-scoped Durable Object copy when stale) and serves retained DB inputs
+ * merged with live CronGate and clock state at night without touching Postgres.
+ */
+export async function readKernelDiagnosticsSnapshot(
+  db: Database,
+  viewer: ActorContext,
+  now = new Date(),
+) {
+  const [gate, knownDerivedFailures, snapshot] = await Promise.all([
+    readCronGate(),
+    readKnownDerivedFailures(now),
+    readLiveWithNightSnapshot(
+      `kernel-diagnostics:${viewer.userId}`,
+      kernelDiagnosticsDbSnapshotSchema,
+      () => loadKernelDiagnosticsDbInputs(db, viewer, now),
+    ),
+  ]);
+  const observedAt = snapshot.meta.fromCache
+    ? (snapshot.meta.computedAt ?? now.toISOString())
+    : now.toISOString();
+  return projectKernelDiagnostics(
+    snapshot.data,
+    gate,
+    knownDerivedFailures,
+    now,
+    observedAt,
+  );
 }
 
 /**

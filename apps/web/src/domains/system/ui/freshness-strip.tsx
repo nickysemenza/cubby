@@ -27,7 +27,7 @@ function snapshotText(meta: SnapshotMeta, now: number | undefined) {
     : `Snapshot ${formatCompactRelative(meta.computedAt, now)}`;
 }
 
-/** Automatic reads can use the night cache. An explicit refresh can wake Neon. */
+/** Quiet hours serve retained snapshots without waking Postgres. */
 export function FreshnessStrip({
   meta,
   refreshing,
@@ -81,13 +81,13 @@ export function FreshnessStrip({
       <div className="flex items-center gap-2 text-xs">
         {quiet ? (
           <span id={hintId} className="text-muted-foreground">
-            Refreshing now may wake the database.
+            Live refresh resumes at {wakeTime(meta)}.
           </span>
         ) : null}
         <Button
           variant="outline"
           size="sm"
-          disabled={refreshing}
+          disabled={refreshing || quiet}
           aria-describedby={quiet ? hintId : undefined}
           onClick={onRefresh}
         >

@@ -5,7 +5,7 @@ import {
 } from "~/domains/retailer-capture/server/operations/product-capture-research-actions";
 import { workQueueContract } from "~/domains/work-queue/work-queue.contract";
 import {
-  readKernelDiagnostics,
+  readKernelDiagnosticsSnapshot,
   retryKernelWork,
 } from "~/domains/work/server/repo/kernel-diagnostics";
 import {
@@ -13,7 +13,7 @@ import {
   readMemberWorkCauses,
 } from "~/domains/work/server/service/work-queue-read";
 import { readWorkResearch } from "~/domains/work/server/service/work-research";
-import { readWorkStatus } from "~/domains/work/server/service/work-status";
+import { readWorkStatusSnapshot } from "~/domains/work/server/service/work-status";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { isDirectMember } from "~/server/lib/member-actor";
@@ -93,20 +93,14 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
     return readMemberRecordChecks(context.db, member.id, input.id);
   },
   diagnostics: (context) =>
-    readKernelDiagnostics(context.db, context.actorContext),
+    readKernelDiagnosticsSnapshot(context.db, context.actorContext),
   retry: (_context, input) => retryKernelWork(input),
-  status: async (context) => {
-    const direct = isDirectMember(context.actorContext);
-    const memberPartyId = direct
-      ? ((await context.currentParty())?.id ?? null)
-      : null;
-    return readWorkStatus(
-      context.db,
-      new Date(),
-      memberPartyId,
-      memberPartyId !== null,
-    );
-  },
+  status: (context) =>
+    readWorkStatusSnapshot(context.db, {
+      userId: context.auth.userId,
+      directMember: isDirectMember(context.actorContext),
+      resolveParty: () => context.currentParty(),
+    }),
   forRecord: async (context, input) => {
     const record = await resolveShortcode(context.db, input.id);
     if (!record) return { items: [] };

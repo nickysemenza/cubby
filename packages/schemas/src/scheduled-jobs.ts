@@ -96,6 +96,8 @@ export type ScheduledJob = z.infer<typeof scheduledJob>;
 export const scheduledJobs = z.object({
   observedAt: z.iso.datetime(),
   schedulerAvailable: z.boolean(),
+  /** False when quiet hours had no retained Run snapshot to project from. */
+  runsAvailable: z.boolean().default(true),
   timeZone: z.literal("America/Los_Angeles"),
   quietHours: z.object({
     /** Local hour quiet hours start (23) and end (7). */

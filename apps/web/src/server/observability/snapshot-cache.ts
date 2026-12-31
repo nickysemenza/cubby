@@ -13,6 +13,8 @@ const log = createLogger("observability-snapshot");
 const refreshing = new Set<string>();
 const failedUntil = new Map<string, number>();
 const REFRESH_FAILURE_BACKOFF_MS = 60_000;
+const LIVE_SNAPSHOT_MIN_WRITE_INTERVAL_MS = 60_000;
+const SNAPSHOT_VERSION = 1;
 
 type StoredSnapshot = {
   version: number;
@@ -137,14 +139,17 @@ export async function readWithNightSnapshot<T>(
   const nightMode = until !== null;
   const serveNightSnapshot =
     nightMode &&
-    !(preferSnapshot && forceRefresh && (options?.nightForceRefresh ?? true));
+    !(preferSnapshot && forceRefresh && (options?.nightForceRefresh ?? false));
   const port = getDatabaseFreshnessPort();
   const snapshotDb = db;
 
-  // Read durable Postgres and DatabaseFreshnessDO copies in parallel and keep
-  // the fresher computedAt so a stale Postgres row never masks a newer DO copy.
+  // Read durable Postgres and DatabaseFreshnessDO copies in parallel during
+  // daytime and keep the fresher computedAt so a stale Postgres row never masks
+  // a newer DO copy. Quiet-hours reads never wake Postgres.
   const [pgSnap, doSnap] = await Promise.all([
-    snapshotDb ? readPostgresSnapshot(snapshotDb, key) : Promise.resolve(null),
+    snapshotDb && !serveNightSnapshot
+      ? readPostgresSnapshot(snapshotDb, key)
+      : Promise.resolve(null),
     port ? readDoSnapshot(port, key) : Promise.resolve(null),
   ]);
   const version = 1;
@@ -250,4 +255,109 @@ export async function readWithNightSnapshot<T>(
       }
     });
   return { data, meta: { ...flags, computedAt, fromCache: false } };
+}
+
+/**
+ * Compute live by day and serve the retained Durable Object snapshot only
+ * during quiet hours. Daytime writes to the Durable Object are throttled so
+ * frequent polls skip redundant writes while the retained copy is recent.
+ */
+export async function readLiveWithNightSnapshot<T>(
+  key: string,
+  schema: z.ZodType<T>,
+  compute: () => Promise<T>,
+  options?: { readonly minWriteIntervalMs?: number },
+) {
+  const now = new Date();
+  const until = quietHoursEnd(now);
+  const nightMode = until !== null;
+  const port = getDatabaseFreshnessPort();
+  const flags = {
+    nightMode,
+    quietHoursActive: nightMode,
+    quietHoursUntil: until?.toISOString() ?? null,
+  };
+
+  if (nightMode) {
+    const doSnap = port ? await readDoSnapshot(port, key) : null;
+    let cached: { data: T; computedAt: string; stale: boolean } | null = null;
+    if (doSnap && doSnap.version === SNAPSHOT_VERSION) {
+      const stale =
+        doSnap.dirty ||
+        !(now.getTime() - parseComputedAtMs(doSnap.computedAt) < 300_000);
+      try {
+        const raw =
+          typeof doSnap.payload === "string"
+            ? JSON.parse(doSnap.payload)
+            : doSnap.payload;
+        const data = schema.parse(raw);
+        if (data !== null) {
+          cached = { data, computedAt: doSnap.computedAt, stale };
+        }
+      } catch (error) {
+        log.warn("Observability snapshot failed schema parse", { key, error });
+      }
+    }
+    return {
+      data: cached?.data ?? null,
+      meta: {
+        ...flags,
+        ...(cached?.stale ? { stale: true } : {}),
+        computedAt: cached?.computedAt ?? null,
+        fromCache: true,
+      },
+    };
+  }
+
+  const data = schema.parse(await compute());
+  const computedAt = now.toISOString();
+  if (port) {
+    const minInterval =
+      options?.minWriteIntervalMs ?? LIVE_SNAPSHOT_MIN_WRITE_INTERVAL_MS;
+    await afterResponse(async () => {
+      try {
+        const existing = await readDoSnapshot(port, key);
+        const recent =
+          existing !== null &&
+          existing.version === SNAPSHOT_VERSION &&
+          !existing.dirty &&
+          now.getTime() - parseComputedAtMs(existing.computedAt) < minInterval;
+        if (recent) return;
+        await port.writeObservabilitySnapshot(
+          key,
+          SNAPSHOT_VERSION,
+          JSON.stringify(data),
+          computedAt,
+        );
+      } catch (error) {
+        log.warn("Observability DO snapshot write failed", { key, error });
+      }
+    });
+  }
+  return { data, meta: { ...flags, computedAt, fromCache: false } };
+}
+
+/**
+ * Unconditionally update a retained Durable Object snapshot after a committed
+ * mutation (such as Run now at night, when Postgres is already awake).
+ */
+export async function writeNightSnapshot<T>(
+  key: string,
+  schema: z.ZodType<T>,
+  data: T,
+  computedDate: Date = new Date(),
+): Promise<void> {
+  const port = getDatabaseFreshnessPort();
+  if (!port) return;
+  try {
+    const parsed = schema.parse(data);
+    await port.writeObservabilitySnapshot(
+      key,
+      SNAPSHOT_VERSION,
+      JSON.stringify(parsed),
+      computedDate.toISOString(),
+    );
+  } catch (error) {
+    log.warn("Observability DO snapshot write failed", { key, error });
+  }
 }

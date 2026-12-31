@@ -1,8 +1,10 @@
 import {
   type HouseholdPulse,
+  sourcesOverview,
   sourcesOverviewData,
   qualityOverviewData,
 } from "@cubby/schemas/observability";
+import { z } from "zod";
 
 import {
   calendarFeedOrigin,
@@ -38,7 +40,10 @@ import type { ExternalAccountQuotaStatus } from "~/server/generic/external-accou
 import { withFieldExplanationSnapshot } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
-import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
+import {
+  readLiveWithNightSnapshot,
+  readWithNightSnapshot,
+} from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 function shopGate(id: string) {
@@ -81,6 +86,14 @@ async function inspectCalendarFeed(headers: Headers) {
   return state ? state.inspect() : null;
 }
 
+const memberHealthSnapshot = z.object({
+  health: sourcesOverview.shape.sourceStatuses
+    .unwrap()
+    .element.omit({ state: true })
+    .extend({ key: z.literal("health") })
+    .nullable(),
+});
+
 export function memberPulse(
   ctx: AuthenticatedOperationContext,
   forceRefresh = false,
@@ -120,19 +133,27 @@ export const observabilityHandlers = implementOperationDomain(
         input?.forceRefresh,
         true,
         ctx.db,
+        { nightForceRefresh: false },
       );
       if (!snapshot.data) {
         return { ...snapshot, sourceStatuses: [] };
       }
-      const party = await ctx.currentParty();
-      const memberHealth = party
-        ? await readMemberHealthFacts(ctx.db, party.id)
-        : null;
+      const memberHealthSnap = await readLiveWithNightSnapshot(
+        `sources:health:${ctx.auth.userId}`,
+        memberHealthSnapshot,
+        async () => {
+          const party = await ctx.currentParty();
+          const health = party
+            ? await readMemberHealthFacts(ctx.db, party.id)
+            : null;
+          return { health };
+        },
+      );
       return {
         ...snapshot,
         sourceStatuses: computeSourceStatuses(
           snapshot.data.sources,
-          memberHealth,
+          memberHealthSnap.data?.health ?? null,
           new Date(),
         ),
       };
@@ -161,9 +182,10 @@ export const observabilityHandlers = implementOperationDomain(
         input?.forceRefresh,
         // Default to stale-while-revalidate so daytime reads return immediately
         // and refresh in the background unless callers explicitly opt out.
-        // A manual refresh still overrides quiet hours.
+        // Quiet hours never wake Postgres, including on manual refresh.
         (input?.preferSnapshot ?? true) || Boolean(input?.forceRefresh),
         ctx.db,
+        { nightForceRefresh: false },
       ),
     projectionFreshness: (ctx) => readProjectionFreshness(ctx.db),
   },

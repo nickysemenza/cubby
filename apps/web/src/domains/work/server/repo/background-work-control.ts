@@ -5,7 +5,10 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
-import { readRunNowTarget } from "~/domains/work/server/repo/background-work-read";
+import {
+  readRunNowTarget,
+  refreshBackgroundWorkSnapshot,
+} from "~/domains/work/server/repo/background-work-read";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -91,7 +94,7 @@ export async function runBackgroundWorkNow(
   // it again. There the send comes after this returns; if it is lost, orphan
   // recovery wakes the promoted Run.
   let started = true;
-  await repositoryAfterCommit(db, async () => {
+  await repositoryAfterCommit(db, async (committedDb) => {
     started = await enqueueBackgroundJob({
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "run_step",
@@ -99,6 +102,11 @@ export async function runBackgroundWorkNow(
       purpose: purpose.data,
       reason: "member_run_now",
     });
+    // Postgres is awake after this promotion commit; refresh the retained copy
+    // so the next quiet-hours read shows the promoted Run immediately.
+    await refreshBackgroundWorkSnapshot(committedDb, actor).catch(
+      () => undefined,
+    );
   });
   return { started };
 }

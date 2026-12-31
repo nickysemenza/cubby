@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { browserOperationPath } from "~/lib/browser-operation-path";
 import { settleConcurrently } from "~/lib/concurrency-limiter";
+import { NIGHT_SNAPSHOT_READ_OPERATIONS } from "~/lib/night-snapshot-operations";
 import type { OperationKind } from "~/lib/operation-observability";
 import {
   type PublicOperationError,
@@ -159,6 +160,19 @@ const batchBodySchema = z.object({
 const isBatchBody = (value: unknown): value is { batch: unknown } =>
   typeof value === "object" && value !== null && "batch" in value;
 
+const HOUSEHOLD_PULSE_OPERATION = "observability.householdPulse";
+const HOUSEHOLD_PULSE_PATHS = new Set<string>([
+  browserOperationPath(HOUSEHOLD_PULSE_OPERATION),
+  browserOperationPath([HOUSEHOLD_PULSE_OPERATION]),
+]);
+const NIGHT_SNAPSHOT_PATHS = new Set<string>(
+  NIGHT_SNAPSHOT_READ_OPERATIONS.flatMap((op) =>
+    op === HOUSEHOLD_PULSE_OPERATION
+      ? []
+      : [browserOperationPath(op), browserOperationPath([op])],
+  ),
+);
+
 /**
  * Dispatch and the `/api/operations` endpoint over one set of ports; tests
  * bind their own authentication and handlers.
@@ -277,14 +291,12 @@ export function createOperationDispatch(
           ? BROWSER_AUTH
           : API_AUTH;
       const pathname = new URL(request.url).pathname;
-      const pulse = "observability.householdPulse";
-      const dedicatedPulse =
-        pathname === browserOperationPath(pulse) ||
-        pathname === browserOperationPath([pulse]);
-      const principal = await ports.authenticate(
-        request,
-        dedicatedPulse ? { ...authPolicy, householdPulse: true } : authPolicy,
-      );
+      const effectiveAuthPolicy = HOUSEHOLD_PULSE_PATHS.has(pathname)
+        ? { ...authPolicy, householdPulse: true as const }
+        : NIGHT_SNAPSHOT_PATHS.has(pathname)
+          ? { ...authPolicy, nightSnapshotRead: true as const }
+          : authPolicy;
+      const principal = await ports.authenticate(request, effectiveAuthPolicy);
       if (isChallenge(principal))
         return refusal(challengeError(principal), "context", principal.status);
       authenticated = true;

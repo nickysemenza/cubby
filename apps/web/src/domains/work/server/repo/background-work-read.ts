@@ -36,6 +36,10 @@ import { parseInput } from "~/server/errors/parse-input";
 import { jsonCursor } from "~/server/lib/json-cursor";
 import { isDirectMember } from "~/server/lib/member-actor";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+import {
+  readLiveWithNightSnapshot,
+  writeNightSnapshot,
+} from "~/server/observability/snapshot-cache";
 
 import { readCronGate } from "./read-cron-gate";
 
@@ -64,23 +68,32 @@ const stateRank = (state: Item["state"]) =>
 const byState = (a: Item | Group, b: Item | Group) =>
   stateRank(a.state) - stateRank(b.state);
 
-type ActiveRunRow = {
-  id: string;
-  shortcode: string;
-  status: string;
-  purpose: string;
-  failureCode: string | null;
-  waitingUntil: string | null;
+const activeRunRowSchema = z.object({
+  id: z.string(),
+  shortcode: z.string(),
+  status: z.string(),
+  purpose: z.string(),
+  failureCode: z.string().nullable(),
+  waitingUntil: z.string().nullable(),
   /** When a queued step runs again (`deferRunStep`). */
-  deferredUntil: string | null;
+  deferredUntil: z.string().nullable(),
   /** Set once a member asked for the Run or promoted it with Run now. */
-  memberRequestedAt: string | null;
-  routine: boolean;
+  memberRequestedAt: z.string().nullable(),
+  routine: z.boolean(),
   /** Narrow owner check so only the Run's member sees the OAuth authorization wait prompt. */
-  ownedByViewer: boolean;
+  ownedByViewer: z.boolean(),
   /** Household-wide control check (ADR 0044) for direct members triggering Run now. */
-  controlledByViewer: boolean;
-};
+  controlledByViewer: z.boolean(),
+});
+type ActiveRunRow = z.infer<typeof activeRunRowSchema>;
+
+const backgroundWorkDbSnapshotSchema = z.object({
+  viewerCanRunNow: z.boolean(),
+  runs: z.array(activeRunRowSchema),
+  runsTruncated: z.boolean(),
+  imagesWaitingForDevice: z.number().int().nonnegative(),
+});
+type BackgroundWorkDbSnapshot = z.infer<typeof backgroundWorkDbSnapshotSchema>;
 
 /** The queue counts whole seconds, so a quiet-hours deferral lands near its end. */
 const QUIET_END_TOLERANCE_MS = 60_000;
@@ -307,7 +320,10 @@ type BackgroundWorkInput = {
   groupKey?: string;
 };
 
-/** Active Runs, blocked provider gates and device-waiting images; metadata only. */
+const backgroundWorkSnapshotKey = (viewer: ActorContext) =>
+  `background-work:${viewer.userId}:${isDirectMember(viewer) ? "direct" : "shared"}${viewer.runId ? ":run" : ""}`;
+
+/** Active Runs, blocked provider gates and device-waiting images; metadata only (live). */
 export async function readBackgroundWork(
   db: Database,
   viewer: ActorContext,
@@ -318,8 +334,58 @@ export async function readBackgroundWork(
 }
 
 /**
+ * Quiet-hours-safe Background Work read. By day computes live from Postgres
+ * and refreshes the viewer-scoped Durable Object copy when stale; during quiet
+ * hours serves the retained inputs and projects promotion eligibility
+ * (`canRunNow`), quiet-hours waits, and provider gates live against the current
+ * clock and CronGate without touching Postgres.
+ */
+export async function readBackgroundWorkSnapshot(
+  db: Database,
+  viewer: ActorContext,
+  input: BackgroundWorkInput,
+  now: Date = new Date(),
+): Promise<BackgroundWork> {
+  const [gate, snapshot] = await Promise.all([
+    readCronGate(),
+    readLiveWithNightSnapshot(
+      backgroundWorkSnapshotKey(viewer),
+      backgroundWorkDbSnapshotSchema,
+      () => loadBackgroundWorkDbInputs(db, viewer, now),
+    ),
+  ]);
+  return projectBackgroundWork(
+    snapshot.data,
+    gate,
+    input,
+    now,
+    snapshot.meta.fromCache
+      ? (snapshot.meta.computedAt ?? now.toISOString())
+      : now.toISOString(),
+  ).work;
+}
+
+/**
+ * Recompute and persist the viewer's retained Background Work snapshot after a
+ * committed mutation (for example Run now at night, when Postgres is awake).
+ */
+export async function refreshBackgroundWorkSnapshot(
+  db: Database,
+  viewer: ActorContext,
+  now: Date = new Date(),
+): Promise<void> {
+  const inputs = await loadBackgroundWorkDbInputs(db, viewer, now);
+  await writeNightSnapshot(
+    backgroundWorkSnapshotKey(viewer),
+    backgroundWorkDbSnapshotSchema,
+    inputs,
+    now,
+  );
+}
+
+/**
  * The Run behind one item when this viewer may run it now, with the exact waits
- * that decision saw. A promotion must find both unchanged.
+ * that decision saw. A promotion must find both unchanged. Always revalidates live.
  */
 export async function readRunNowTarget(
   db: Database,
@@ -345,12 +411,57 @@ export async function readRunNowTarget(
     : null;
 }
 
-async function observeBackgroundWork(
+async function loadBackgroundWorkDbInputs(
   db: Database,
   viewer: ActorContext,
+  now: Date,
+  skipImages = false,
+): Promise<BackgroundWorkDbSnapshot> {
+  const observed = sql`${now.toISOString()}::timestamp`;
+  const q = repositoryQueries(db);
+  const [controller, runs, images] = await Promise.all([
+    viewer.runId ? undefined : loadRunController(db, viewer),
+    q.execute<ActiveRunRow>(sql`
+      SELECT r.id::text AS id, r.shortcode, r.status, r.purpose, r."failureCode",
+        r.progress->>'waitingUntil' AS "waitingUntil",
+        r.progress->>'deferredUntil' AS "deferredUntil",
+        r.progress->>${PASS_MEMBER_KEY} AS "memberRequestedAt", r.routine,
+        coalesce(${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)}, false) AS "ownedByViewer",
+        coalesce(${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer)}, false) AS "controlledByViewer"
+      FROM "Run" r
+      LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
+      WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+        AND r.status = ANY(${textArrayParam(ACTIVE_RUN_STATUSES)})
+        AND (
+          ${workRunVisibleTo(sql`r`, viewer.userId)}
+          OR (
+            ${isDirectMember(viewer) ? workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer) : sql`false`}
+            AND r.purpose = ANY(${textArrayParam(HOUSEHOLD_CONTROLLED_PURPOSES)})
+          )
+        )
+        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)
+      ORDER BY r."createdAt", r.id
+      LIMIT ${ACTIVE_RUN_LIMIT + 1}`),
+    skipImages
+      ? null
+      : q.execute<{ count: number }>(imagesWaitingForDeviceSql(observed)),
+  ]);
+  const runsTruncated = runs.rows.length > ACTIVE_RUN_LIMIT;
+  return {
+    viewerCanRunNow: Boolean(controller),
+    runs: runs.rows.slice(0, ACTIVE_RUN_LIMIT),
+    runsTruncated,
+    imagesWaitingForDevice: images?.rows[0]?.count ?? 0,
+  };
+}
+
+function projectBackgroundWork(
+  dbInputs: BackgroundWorkDbSnapshot | null,
+  gate: CronGateStatus | null,
   input: BackgroundWorkInput,
   now: Date,
-): Promise<{ work: BackgroundWork; runs: ActiveRunRow[] }> {
+  observedAt: string = now.toISOString(),
+): { work: BackgroundWork; runs: ActiveRunRow[] } {
   const cursor = input.cursor
     ? parseInput(
         z.string().transform((encoded, ctx) => {
@@ -373,44 +484,15 @@ async function observeBackgroundWork(
     : null;
   const limit = input.limit ?? 50;
   const nowMs = now.getTime();
-  const observed = sql`${now.toISOString()}::timestamp`;
-  const q = repositoryQueries(db);
-  const [controller, gate, runs, images] = await Promise.all([
-    viewer.runId ? undefined : loadRunController(db, viewer),
-    readCronGate(),
-    q.execute<ActiveRunRow>(sql`
-      SELECT r.id::text AS id, r.shortcode, r.status, r.purpose, r."failureCode",
-        r.progress->>'waitingUntil' AS "waitingUntil",
-        r.progress->>'deferredUntil' AS "deferredUntil",
-        r.progress->>${PASS_MEMBER_KEY} AS "memberRequestedAt", r.routine,
-        ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)} AS "ownedByViewer",
-        ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer)} AS "controlledByViewer"
-      FROM "Run" r
-      LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
-      WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
-        AND r.status = ANY(${textArrayParam(ACTIVE_RUN_STATUSES)})
-        AND (
-          ${workRunVisibleTo(sql`r`, viewer.userId)}
-          OR (
-            ${isDirectMember(viewer) ? workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer) : sql`false`}
-            AND r.purpose = ANY(${textArrayParam(HOUSEHOLD_CONTROLLED_PURPOSES)})
-          )
-        )
-        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)
-      ORDER BY r."createdAt", r.id
-      LIMIT ${ACTIVE_RUN_LIMIT + 1}`),
-    input.groupKey || input.itemId
-      ? null
-      : q.execute<{ count: number }>(imagesWaitingForDeviceSql(observed)),
-  ]);
-
   const quietEnd = gate?.quietHoursUntilMs ?? quietHoursEnd(now)?.getTime();
   const quietHoursUntil = quietEnd ? new Date(quietEnd).toISOString() : null;
-  const runsTruncated = runs.rows.length > ACTIVE_RUN_LIMIT;
+  const runsAvailable = dbInputs !== null;
+  const runs = dbInputs?.runs ?? [];
+  const runsTruncated = dbInputs?.runsTruncated ?? false;
   const all = [
-    ...runs.rows
-      .slice(0, ACTIVE_RUN_LIMIT)
-      .map((row) => runItem(row, quietHoursUntil, Boolean(controller), nowMs)),
+    ...runs.map((row) =>
+      runItem(row, quietHoursUntil, dbInputs?.viewerCanRunNow ?? false, nowMs),
+    ),
     ...gateItems(gate, nowMs),
   ];
   const selected = all.filter(
@@ -440,7 +522,7 @@ async function observeBackgroundWork(
       .sort()[0] ?? null;
 
   const work = backgroundWork.parse({
-    observedAt: now.toISOString(),
+    observedAt,
     items: page.slice(0, limit),
     nextCursor:
       input.groupKey && last && page.length > limit
@@ -457,19 +539,41 @@ async function observeBackgroundWork(
             a.reason.localeCompare(b.reason) ||
             a.id.localeCompare(b.id),
         ),
-    ...(gate && !runsTruncated ? { count: selected.length } : {}),
-    imagesWaitingForDevice: images?.rows[0]?.count,
-    ...(!gate
+    ...(gate && runsAvailable && !runsTruncated
+      ? { count: selected.length }
+      : {}),
+    ...(runsAvailable && !input.groupKey && !input.itemId
+      ? { imagesWaitingForDevice: dbInputs.imagesWaitingForDevice }
+      : {}),
+    ...(!gate || !runsAvailable
       ? { partialReason: "machinery_partial" as const }
       : runsTruncated
         ? { partialReason: "runs_truncated" as const }
         : {}),
     sources: {
       passesAvailable: gate !== null,
-      runsAvailable: true,
+      runsAvailable,
       runsTruncated,
     },
     nextRelevantAt,
   });
-  return { work, runs: runs.rows };
+  return { work, runs };
+}
+
+async function observeBackgroundWork(
+  db: Database,
+  viewer: ActorContext,
+  input: BackgroundWorkInput,
+  now: Date,
+): Promise<{ work: BackgroundWork; runs: ActiveRunRow[] }> {
+  const [gate, dbInputs] = await Promise.all([
+    readCronGate(),
+    loadBackgroundWorkDbInputs(
+      db,
+      viewer,
+      now,
+      Boolean(input.groupKey || input.itemId),
+    ),
+  ]);
+  return projectBackgroundWork(dbInputs, gate, input, now);
 }

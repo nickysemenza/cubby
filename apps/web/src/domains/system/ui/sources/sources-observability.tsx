@@ -32,7 +32,7 @@ function ColdNight({ meta }: { meta: Meta }) {
   return (
     <EmptyState size="inline">
       {meta.nightMode
-        ? `No snapshot was retained before quiet hours. Refresh now or wait until ${wakeTime(meta)}.`
+        ? `No snapshot was retained before quiet hours. Live reads resume at ${wakeTime(meta)}.`
         : "No snapshot yet. Refresh to read source coverage."}
     </EmptyState>
   );
