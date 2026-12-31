@@ -134,7 +134,7 @@ export function BackgroundOverviewView({
   );
   const isStale = Boolean(overview?.meta.stale);
   const staleRefetches = useRef(0);
-  const { refetch, isFetching } = read;
+  const { refetch, isFetching, dataUpdatedAt } = read;
   const isRefreshing = refresh.isPending;
 
   useEffect(() => {
@@ -157,7 +157,7 @@ export function BackgroundOverviewView({
       void refetch();
     }, delay);
     return () => clearTimeout(timer);
-  }, [isStale, isNight, isFetching, isRefreshing, refetch]);
+  }, [isStale, isNight, isFetching, isRefreshing, dataUpdatedAt, refetch]);
 
   const knownAccounts = useMemo(() => {
     if (!data) return [];
