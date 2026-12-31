@@ -440,7 +440,11 @@ export function usePageLoads<E extends GenericDetailEntity>({
         return (
           query &&
           resolveQueryLoad(query, (months) => ({
-            state: months.some((month) => month.cents !== 0)
+            // Suggested spend that cancels to $0 is still said beside the chart.
+            state: months.some(
+              (month) =>
+                month.cents !== 0 || month.suggestedCents !== undefined,
+            )
               ? "ready"
               : "empty",
           }))
