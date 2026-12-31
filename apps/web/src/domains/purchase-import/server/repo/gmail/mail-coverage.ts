@@ -80,7 +80,10 @@ import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql, textArrayParam } from "~/server/db/helpers/query";
-import { senderAddressSql } from "~/server/db/helpers/sender-address";
+import {
+  senderAddressHostSql,
+  senderAddressSql,
+} from "~/server/db/helpers/sender-address";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   ledgerParty,
@@ -310,7 +313,7 @@ async function loadCoverageEvidenceAndCounts(
       }
     ),
     exact_addr_hosts AS MATERIALIZED (
-      SELECT DISTINCT split_part(addr, '@', 2) AS host FROM exact_addrs
+      SELECT DISTINCT ${senderAddressHostSql(sql`addr`)} AS host FROM exact_addrs
     )`
     : sql``;
 
@@ -323,7 +326,7 @@ async function loadCoverageEvidenceAndCounts(
   const exactAddrJoinsSql = hasExactAddrs
     ? sql`LEFT JOIN exact_addr_hosts ah ON ah.host = em.host
           LEFT JOIN exact_addrs ea
-            ON ea.addr = CASE WHEN ah.host IS NOT NULL THEN ${senderAddressSql(sql`em.sender`)} END`
+            ON ea.addr = CASE WHEN ah.host IS NOT NULL THEN em.sender END`
     : sql``;
 
   const keepSenderTerms: SQL[] = [
@@ -772,7 +775,7 @@ async function loadCoverageEvidenceAndCounts(
       SELECT
         em."mailboxId" AS "mailboxId",
         em."ledgerPartyId"::text AS "memberId",
-        ${senderAddressSql(sql`em.sender`)} AS sender,
+        em.sender AS sender,
         em."omVendorId"::text AS "vendorId",
         count(*) FILTER (WHERE em.classification = ${mailboxClassification.enum.related})::int AS related,
         ${observedEvidenceCols}
@@ -785,17 +788,15 @@ async function loadCoverageEvidenceAndCounts(
           e.id,
           e."mailboxId",
           e."ledgerPartyId",
-          e.sender,
+          parsed.addr AS sender,
           e.classification,
           e."contentClearedAt",
           ${weekIdxSql(sql`e."receivedAt"`)} AS "weekIdx",
           om.id AS "omId",
           om."vendorId" AS "omVendorId",
-          CASE
-            WHEN e.sender IS NOT NULL AND strpos(e.sender, '@') > 0
-            THEN rtrim(lower(split_part(e.sender, '@', -1)), E'> \t\r\n')
-          END AS host
+          ${senderAddressHostSql(sql`parsed.addr`)} AS host
         FROM "Email" e
+        CROSS JOIN LATERAL (SELECT ${senderAddressSql(sql`e.sender`)} AS addr) parsed
         LEFT JOIN "OrderMail" om
           ON om.id = e."orderMailId"
           AND om."ledgerPartyId" = e."ledgerPartyId"
@@ -806,17 +807,15 @@ async function loadCoverageEvidenceAndCounts(
           NULL::uuid AS id,
           mm."mailboxId",
           mm."ledgerPartyId",
-          mm."senderAddress" AS sender,
+          parsed.addr AS sender,
           mm.classification,
           NULL::timestamp AS "contentClearedAt",
           ${weekIdxSql(sql`mm."internalDate"`)} AS "weekIdx",
           NULL::uuid AS "omId",
           NULL::uuid AS "omVendorId",
-          CASE
-            WHEN mm."senderAddress" IS NOT NULL AND strpos(mm."senderAddress", '@') > 0
-            THEN rtrim(lower(split_part(mm."senderAddress", '@', -1)), E'> \t\r\n')
-          END AS host
+          ${senderAddressHostSql(sql`parsed.addr`)} AS host
         FROM "MailboxMessage" mm
+        CROSS JOIN LATERAL (SELECT ${senderAddressSql(sql`mm."senderAddress"`)} AS addr) parsed
         WHERE mm."emailId" IS NULL
           ${mmMailboxFilter}
           AND NOT EXISTS (
