@@ -1630,6 +1630,48 @@ describe("write recorder: review round 2 blockers & should-fix reproductions", (
     expect(diffExactWholeDatabase(beforeDisabled, afterDisabled)).toEqual([]);
   });
 
+  it("R3-5c: fails and changes nothing when an undo Decision insert is silently skipped", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-5c Keep",
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic R3-5c Lose",
+    });
+    await mergeVendors(
+      ctx.db,
+      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      ctx.actor,
+    );
+    const receiptId = await getUndoableReceiptId(ctx.db, keep.output.id);
+    const before = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    await expect(
+      withTransaction(ctx.db, async (tx) => {
+        await tx.execute(
+          sql.raw(`CREATE FUNCTION synthetic_skip_distinct() RETURNS trigger
+            LANGUAGE plpgsql AS $$ BEGIN
+              IF NEW.kind = 'distinct' THEN RETURN NULL; END IF;
+              RETURN NEW;
+            END $$`),
+        );
+        await tx.execute(
+          sql.raw(`CREATE TRIGGER synthetic_skip_distinct BEFORE INSERT ON "Decision"
+            FOR EACH ROW EXECUTE FUNCTION synthetic_skip_distinct()`),
+        );
+        return runUndoMerge(
+          databaseForTransaction(tx),
+          { id: keep.output.id, receiptId },
+          ctx.actor,
+        );
+      }),
+    ).rejects.toThrow(/Expected to append/);
+    const after = await snapshotAllPublicTables(ctx.db, {
+      includeReceipts: true,
+    });
+    expect(diffExactWholeDatabase(before, after)).toEqual([]);
+  });
+
   it("R3-6: documents that two merges into one survivor in the same transaction undo the second and clearly refuse the first", async () => {
     const keep = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic R3-6 Keep",

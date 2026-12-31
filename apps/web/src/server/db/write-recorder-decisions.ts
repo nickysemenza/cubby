@@ -827,9 +827,18 @@ export async function applyDecisionUndo(
     }));
   }
 
+  const planned = compensateSlots.length + distinctSlots.length;
+  const appendedDecisions =
+    undoDecisionLinks.length + appendedDistinctLinks.length;
+  if (appendedDecisions !== planned) {
+    throw new Error(
+      `Expected to append ${planned} undo Decision(s), appended ${appendedDecisions}.`,
+    );
+  }
+
   return {
     restoredPhysical,
-    appendedDecisions: undoDecisionLinks.length + appendedDistinctLinks.length,
+    appendedDecisions,
     undoDecisionLinks,
     appendedDistinctLinks,
   };
