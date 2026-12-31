@@ -440,6 +440,7 @@ export async function startWorkerdHarness(options: WorkerdHarnessOptions) {
   const env = await harness
     .getWorker<{
       MEDIA_BUCKET: R2Bucket;
+      ARCHIVE_BUCKET: R2Bucket;
       USDA_RELEASES: R2Bucket;
       USDA_RELEASE: { getByName(name: string): UsdaReleaseStatus };
       BACKGROUND_QUEUE: BackgroundQueueProducer;
@@ -452,6 +453,7 @@ export async function startWorkerdHarness(options: WorkerdHarnessOptions) {
     fromPartial<Env>({
       BACKGROUND_QUEUE: env.BACKGROUND_QUEUE,
       MEDIA_BUCKET: env.MEDIA_BUCKET,
+      ARCHIVE_BUCKET: env.ARCHIVE_BUCKET,
     }),
   );
   cleanup.defer(() => setCfEnv(undefined));

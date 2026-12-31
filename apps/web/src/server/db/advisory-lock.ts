@@ -20,6 +20,7 @@ type AdvisoryLockNamespace =
   | "meal-slot"
   | "health-type"
   | "health-member"
+  | "health-archive-object"
   | "email-reconcile"
   | "purchase-gap"
   | "source-reminder"
@@ -73,4 +74,21 @@ export async function advisoryXactLock(
       ? sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${identity}, 0))`
       : sql`SELECT pg_advisory_xact_lock(hashtextextended(${identity}, 0))`,
   );
+}
+
+/**
+ * Non-blocking exclusive transaction lock. Returns `true` when acquired (and
+ * held until the enclosing transaction commits or rolls back), or `false` when
+ * another transaction currently holds it.
+ */
+export async function tryAdvisoryXactLock(
+  tx: Pick<RepositoryQueryClient, "execute">,
+  namespace: AdvisoryLockNamespace,
+  key: string,
+): Promise<boolean> {
+  const identity = advisoryLockKey(namespace, key);
+  const res = await tx.execute<{ acquired: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${identity}, 0)) AS acquired`,
+  );
+  return res.rows[0]?.acquired === true;
 }

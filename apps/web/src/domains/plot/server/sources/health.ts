@@ -1,6 +1,6 @@
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { PlotMetricId, PlotSemanticTone } from "@cubby/schemas/plot";
-import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
 
 import {
   archiveMember,
@@ -13,12 +13,15 @@ import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  CURRENT_HEALTH_ROLLUP_VERSION,
+  healthDay,
   healthReading as reading,
   healthStream as stream,
 } from "~/server/db/schema";
 
 import {
   aggregateSleepByWakeDate,
+  type SleepNightSummary,
   type SleepStageKey,
 } from "../../sleep-aggregation";
 import { bucketDaily, pairCompareValues, type TimeSpine } from "../spine";
@@ -105,23 +108,28 @@ const SLEEP_STAGES: ReadonlyArray<{
   },
 ];
 
+type PlotSleepNight = SleepNightSummary & {
+  sleepingHrBpm?: number | null;
+  fromRollup?: true;
+};
+
 async function querySleepRange(
   ctx: PlotSourceContext,
   db: Database,
   memberId: LedgerPartyId,
   dateFrom: string,
   dateTo: string,
-) {
-  // Pad by 1 day on both sides so intervals crossing 18:00 boundaries clip accurately.
-  const queryStart = householdDateTime(shiftPlainDate(dateFrom, -2));
-  const queryEnd = householdDateTime(shiftPlainDate(dateTo, 2));
-
+): Promise<Map<string, PlotSleepNight>> {
   const [sleepStream] = await memoizePlotQuery(
     ctx,
     JSON.stringify(["sleep-stream", memberId]),
     async () =>
       getDb(db)
-        .select({ id: stream.id })
+        .select({
+          id: stream.id,
+          daysRolledUp: stream.daysRolledUp,
+          rollupVersion: stream.rollupVersion,
+        })
         .from(stream)
         .where(
           and(
@@ -131,7 +139,52 @@ async function querySleepRange(
         )
         .limit(1),
   );
-  if (!sleepStream) return aggregateSleepByWakeDate([], { dateFrom, dateTo });
+  if (!sleepStream) return new Map();
+
+  if (
+    sleepStream.daysRolledUp &&
+    Number(sleepStream.rollupVersion) >= CURRENT_HEALTH_ROLLUP_VERSION
+  ) {
+    const dayRows = await getDb(db)
+      .select({ date: healthDay.date, stages: healthDay.stages })
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, sleepStream.id),
+          gte(healthDay.date, dateFrom),
+          lte(healthDay.date, dateTo),
+        ),
+      )
+      .orderBy(asc(healthDay.date));
+    const nights = new Map<string, PlotSleepNight>();
+    for (const row of dayRows) {
+      const sleep = row.stages?.sleep;
+      if (!sleep || sleep.asleepIntervals.length === 0) continue;
+      nights.set(row.date, {
+        wakeDate: row.date,
+        totalAsleepHours: sleep.totalAsleepHours,
+        stages: {
+          asleepDeep: sleep.asleepDeep,
+          asleepCore: sleep.asleepCore,
+          asleepREM: sleep.asleepREM,
+          asleepUnspecified: sleep.asleepUnspecified,
+          awake: sleep.awake,
+        },
+        asleepIntervals: sleep.asleepIntervals.map((iv) => ({
+          start: new Date(iv.start),
+          end: new Date(iv.end),
+        })),
+        sleepingHrBpm: sleep.sleepingHrBpm,
+        fromRollup: true,
+      });
+    }
+    return nights;
+  }
+
+  // Legacy un-rolled stream fallback: bounded GiST range read.
+  // Pad by 1 day on both sides so intervals crossing 18:00 boundaries clip accurately.
+  const queryStart = householdDateTime(shiftPlainDate(dateFrom, -2));
+  const queryEnd = householdDateTime(shiftPlainDate(dateTo, 2));
 
   // Uses HealthReading_stream_range_gist_idx (`(streamId, tsrange(start, end, '[]'))`
   // WHERE label IS NOT NULL AND start IS NOT NULL AND end IS NOT NULL AND start <= end)
@@ -276,6 +329,21 @@ export async function runHealthPlotSource(
     }
     if (metric === "health.sleeping_hr") {
       const nights = await loadSleep(spine);
+      if (nights.size === 0) return new Map();
+      const allRolledUp = [...nights.values()].every(
+        (night) => night.fromRollup === true,
+      );
+      if (allRolledUp) {
+        const byDay = new Map<string, number>();
+        for (const [day, night] of nights) {
+          if (
+            night.sleepingHrBpm != null &&
+            Number.isFinite(night.sleepingHrBpm)
+          )
+            byDay.set(day, night.sleepingHrBpm);
+        }
+        return byDay;
+      }
       return readSleepingHeartRate(
         db,
         member.id,

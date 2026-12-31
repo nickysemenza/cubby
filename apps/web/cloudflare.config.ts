@@ -62,6 +62,7 @@ const workerCronSchedules = {
   mailCheck: identityName(workerIdentity.crons.mailCheck),
 };
 const mediaBucketName = "cubby-media";
+const archiveBucketName = "cubby-archive";
 const secretsStoreId = "8cda2c64bc934e8089ef63b295c9a945";
 const webWorkerName = "cubby";
 
@@ -182,6 +183,9 @@ export const productionWorker = defineWorker({
     CAPTURE_CORPUS: bindings.artifacts({ namespace: "cubby-capture-dev" }),
     MEDIA_BUCKET: bindings.r2({
       name: mediaBucketName,
+    }),
+    ARCHIVE_BUCKET: bindings.r2({
+      name: archiveBucketName,
     }),
     GOOGLE_CLIENT_ID: bindings.text(
       "183601884678-9rddrge4anct24rnbvqb5jm5q9fb8oqg.apps.googleusercontent.com",

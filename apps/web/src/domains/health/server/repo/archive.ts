@@ -1,3 +1,4 @@
+import type { R2Bucket } from "@cloudflare/workers-types";
 import type { ActorContext } from "@cubby/schemas/context";
 import type {
   HealthBatch,
@@ -31,12 +32,22 @@ import {
 } from "drizzle-orm";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { aggregateSleepByWakeDate } from "~/domains/plot/sleep-aggregation";
 import { lbToKg } from "~/lib/body-weight";
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
+import { getArchiveBucket } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { arrayElement, textArrayParam } from "~/server/db/helpers/array-param";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   householdDaySql,
@@ -44,31 +55,38 @@ import {
   uuidArrayParam,
 } from "~/server/db/helpers/query";
 import {
+  CURRENT_HEALTH_ROLLUP_VERSION,
   device,
   deviceInstall,
   coachingCheckIn,
   coachingDailyState,
   coachingDiaryDay,
   coachingReplayState,
+  healthArchiveDeletion,
+  healthArchiveSegment,
   healthConnection as connection,
   healthCoverage as coverage,
   healthDay,
   healthOrigin as origin,
   healthReading as reading,
+  healthReadingLocator,
   healthReadingPart as part,
   healthStream as stream,
   ledgerParty,
+  type HealthDaySleep,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { isDirectMember } from "~/server/lib/member-actor";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
+import { joinDetail, originHash, splitDetail } from "./detail-codec";
 import {
-  joinDetail,
-  originHash,
-  splitDetail,
-  type Origin,
-} from "./detail-codec";
+  drainPendingHealthArchiveDeletions,
+  ensureHealthOrigins,
+  monthKeyBounds,
+  readArchiveSegmentRecords,
+  type ArchivedHealthSample,
+} from "./health-archive-r2";
 
 function denied(): never {
   throw createAppError(
@@ -225,38 +243,14 @@ async function ensureStream(
   if (known) return known.id;
   const [created] = await client
     .insert(stream)
-    .values({ memberId, type, daysRolledUp: true })
+    .values({
+      memberId,
+      type,
+      daysRolledUp: true,
+      rollupVersion: CURRENT_HEALTH_ROLLUP_VERSION,
+    })
     .returning({ id: stream.id });
   return created!.id;
-}
-// The caller holds the stream's advisory lock.
-async function ensureOrigins(
-  db: Database,
-  streamId: number,
-  origins: ReadonlyMap<string, Origin>,
-) {
-  const client = getDb(db);
-  const columns = { id: origin.id, hash: origin.hash };
-  const known = await client
-    .select(columns)
-    .from(origin)
-    .where(
-      and(
-        eq(origin.streamId, streamId),
-        inArray(origin.hash, [...origins.keys()]),
-      ),
-    );
-  const ids = new Map(known.map((row) => [row.hash, row.id]));
-  const missing = [...origins].flatMap(([hash, value]) =>
-    ids.has(hash) ? [] : [{ streamId, hash, ...value }],
-  );
-  if (missing.length)
-    for (const row of await client
-      .insert(origin)
-      .values(missing)
-      .returning(columns))
-      ids.set(row.hash, row.id);
-  return ids;
 }
 export function connectHealth(
   context: AuthenticatedOperationContext,
@@ -401,30 +395,60 @@ async function forgetWeightEvidence(
     );
 }
 
-export function disconnectHealth(
+export async function disconnectHealth(
   context: AuthenticatedOperationContext,
   erase: boolean,
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ) {
-  return ownerWrite(context, async (db, id) => {
+  await ownerWrite(context, async (db, id) => {
     const client = getDb(db);
     await client
       .update(connection)
       .set({ revokedAt: new Date(), types: [], checks: null, run: null })
       .where(activeConnection(id));
-    if (!erase) await discardStagedParts(db, id);
-    if (erase) {
-      await forgetWeightEvidence(db, id);
-      await invalidateCoachingReplay(db, id);
-      await client
-        .delete(coachingDiaryDay)
-        .where(eq(coachingDiaryDay.memberId, id));
-      const streams = memberStreams(db, id);
-      await client.delete(part).where(inArray(part.streamId, streams));
-      await client.delete(reading).where(inArray(reading.streamId, streams));
-      await client.delete(origin).where(inArray(origin.streamId, streams));
-      await client.delete(stream).where(eq(stream.memberId, id));
-      await client.delete(coverage).where(eq(coverage.memberId, id));
+    if (!erase) {
+      await discardStagedParts(db, id);
+      return;
     }
+    await forgetWeightEvidence(db, id);
+    await invalidateCoachingReplay(db, id);
+    await client
+      .delete(coachingDiaryDay)
+      .where(eq(coachingDiaryDay.memberId, id));
+    const streams = memberStreams(db, id);
+    const segmentRows = await client
+      .select({ objectKey: healthArchiveSegment.objectKey })
+      .from(healthArchiveSegment)
+      .where(inArray(healthArchiveSegment.streamId, streams));
+    if (segmentRows.length > 0) {
+      await client
+        .insert(healthArchiveDeletion)
+        .values(
+          segmentRows.map((row) => ({
+            objectKey: row.objectKey,
+            memberId: id,
+          })),
+        )
+        .onConflictDoNothing();
+    }
+    // Always drain any pending outbox deletions for this member after commit,
+    // even when segmentRows is empty (retries after prior R2 errors or crashes).
+    await runAfterCommit(db, async (committedDb) => {
+      await drainPendingHealthArchiveDeletions(committedDb, bucket, {
+        memberId: id,
+      });
+    });
+    await client
+      .delete(healthReadingLocator)
+      .where(inArray(healthReadingLocator.streamId, streams));
+    await client
+      .delete(healthArchiveSegment)
+      .where(inArray(healthArchiveSegment.streamId, streams));
+    await client.delete(part).where(inArray(part.streamId, streams));
+    await client.delete(reading).where(inArray(reading.streamId, streams));
+    await client.delete(origin).where(inArray(origin.streamId, streams));
+    await client.delete(stream).where(eq(stream.memberId, id));
+    await client.delete(coverage).where(eq(coverage.memberId, id));
   });
 }
 const orderedArrayLiteral = (
@@ -440,8 +464,416 @@ const orderedArrayLiteral = (
     )
     .join(",")}}`;
 
+const SLEEP_ANALYSIS = "HKCategoryTypeIdentifierSleepAnalysis";
+const HEART_RATE = "HKQuantityTypeIdentifierHeartRate";
+const ACTIVITY_SUMMARY_MIN_DATE = new Date("2014-01-01T00:00:00.000Z");
+
 const isRollupStreamType = (type: string) =>
-  type.startsWith(QUANTITY_PREFIX) || type === ACTIVITY_SUMMARY;
+  type.startsWith(QUANTITY_PREFIX) ||
+  type === ACTIVITY_SUMMARY ||
+  type === SLEEP_ANALYSIS;
+
+function addAffectedSleepWakeDates(
+  target: Set<string>,
+  start: Date,
+  end: Date | null,
+) {
+  const startDay = householdLocalDate(start);
+  const endDay = householdLocalDate(end && end > start ? end : start);
+  const from = shiftPlainDate(startDay, -1);
+  const to = shiftPlainDate(endDay, 1);
+  let day = from;
+  // Cap pathological multi-week intervals while covering every real sleep span.
+  for (let steps = 0; day <= to && steps < 60; steps++) {
+    target.add(day);
+    day = shiftPlainDate(day, 1);
+  }
+}
+
+/**
+ * Load authoritative cold-archived samples for a stream matching `windowCondition`
+ * whose current `HealthReadingLocator` has `deleted = false`, `segmentId IS NOT NULL`,
+ * and no shadowing row in hot `HealthReading`. Returns `[]` with zero R2 I/O
+ * whenever all samples in the window are hot.
+ */
+async function loadColdArchivedSamples(
+  db: Database,
+  streamId: number,
+  windowCondition: SQL,
+  bucket: R2Bucket | undefined,
+): Promise<ArchivedHealthSample[]> {
+  const client = getDb(db);
+  const coldLocators = await client
+    .select({
+      uuid: healthReadingLocator.uuid,
+      segmentId: healthReadingLocator.segmentId,
+      objectKey: healthArchiveSegment.objectKey,
+    })
+    .from(healthReadingLocator)
+    .innerJoin(
+      healthArchiveSegment,
+      and(
+        eq(healthArchiveSegment.id, healthReadingLocator.segmentId),
+        isNull(healthArchiveSegment.erasedAt),
+      ),
+    )
+    .where(
+      and(
+        eq(healthReadingLocator.streamId, streamId),
+        eq(healthReadingLocator.deleted, false),
+        isNotNull(healthReadingLocator.segmentId),
+        windowCondition,
+        notExists(
+          client
+            .select({ uuid: reading.uuid })
+            .from(reading)
+            .where(
+              and(
+                eq(reading.streamId, healthReadingLocator.streamId),
+                eq(reading.uuid, healthReadingLocator.uuid),
+              ),
+            ),
+        ),
+      ),
+    );
+  if (coldLocators.length === 0) return [];
+  if (!bucket) {
+    throw new Error(
+      `ARCHIVE_BUCKET is required to rehydrate ${coldLocators.length} cold archived sample(s) for stream ${streamId}.`,
+    );
+  }
+
+  const bySegment = new Map<
+    string,
+    { objectKey: string; uuids: Set<string> }
+  >();
+  for (const row of coldLocators) {
+    if (!row.segmentId) continue;
+    let entry = bySegment.get(row.segmentId);
+    if (!entry) {
+      entry = { objectKey: row.objectKey, uuids: new Set() };
+      bySegment.set(row.segmentId, entry);
+    }
+    entry.uuids.add(row.uuid.toLowerCase());
+  }
+
+  const loaded: ArchivedHealthSample[] = [];
+  for (const { objectKey, uuids } of bySegment.values()) {
+    const records = await readArchiveSegmentRecords(bucket, objectKey);
+    if (!records) {
+      throw new Error(
+        `Archive object ${objectKey} missing from R2 while rehydrating HealthDay.`,
+      );
+    }
+    for (const rec of records) {
+      const uuid = rec.uuid.toLowerCase();
+      if (uuids.has(uuid)) {
+        loaded.push({ ...rec, uuid });
+      }
+    }
+  }
+  return loaded;
+}
+
+async function upsertSleepHealthDays(
+  db: Database,
+  memberId: LedgerPartyId,
+  streamId: number,
+  window: { dates: ReadonlySet<string> } | { from: string; to: string },
+  bucket: R2Bucket | undefined = getArchiveBucket(),
+) {
+  const client = getDb(db);
+  const targetDates = "dates" in window ? [...window.dates].sort() : null;
+  const from = "from" in window ? window.from : targetDates?.[0];
+  const to = "to" in window ? window.to : targetDates?.at(-1);
+  if (!from || !to) return;
+
+  const queryStartDate = householdDateTime(shiftPlainDate(from, -2));
+  const queryEndDate = householdDateTime(shiftPlainDate(to, 2));
+  const queryStart = queryStartDate.toISOString();
+  const queryEnd = queryEndDate.toISOString();
+  const [rows, coldSamples] = await Promise.all([
+    client
+      .select({
+        start: reading.start,
+        end: reading.end,
+        label: reading.label,
+      })
+      .from(reading)
+      .where(
+        and(
+          eq(reading.streamId, streamId),
+          isNotNull(reading.label),
+          isNotNull(reading.start),
+          isNotNull(reading.end),
+          lte(reading.start, reading.end),
+          sql`tsrange(${reading.start}, ${reading.end}, '[]') && tsrange((${queryStart}::timestamptz AT TIME ZONE 'UTC'), (${queryEnd}::timestamptz AT TIME ZONE 'UTC'), '[)')`,
+        ),
+      ),
+    loadColdArchivedSamples(
+      db,
+      streamId,
+      and(
+        isNotNull(healthReadingLocator.start),
+        isNotNull(healthReadingLocator.end),
+        lte(healthReadingLocator.start, healthReadingLocator.end),
+        lt(healthReadingLocator.start, queryEndDate),
+        gte(healthReadingLocator.end, queryStartDate),
+      )!,
+      bucket,
+    ),
+  ]);
+
+  const samples = [
+    ...rows.flatMap((r) =>
+      r.start && r.end ? [{ start: r.start, end: r.end, label: r.label }] : [],
+    ),
+    ...coldSamples.flatMap((s) =>
+      s.label !== null
+        ? [{ start: new Date(s.start), end: new Date(s.end), label: s.label }]
+        : [],
+    ),
+  ];
+  const aggregated = aggregateSleepByWakeDate(samples, {
+    dateFrom: from,
+    dateTo: to,
+  });
+
+  const targetDateSet = targetDates ? new Set(targetDates) : null;
+  const nights = [...aggregated.values()].filter(
+    (night) => !targetDateSet || targetDateSet.has(night.wakeDate),
+  );
+
+  const hrByDay =
+    nights.length > 0
+      ? await readSleepingHeartRate(
+          db,
+          memberId,
+          nights.flatMap(({ wakeDate, asleepIntervals }) =>
+            asleepIntervals.map((interval) => ({ wakeDate, ...interval })),
+          ),
+          bucket,
+        )
+      : new Map<string, number>();
+
+  const now = new Date();
+  if (nights.length > 0) {
+    const values = nights.map((night) => {
+      const sleep: HealthDaySleep = {
+        asleepDeep: night.stages.asleepDeep,
+        asleepCore: night.stages.asleepCore,
+        asleepREM: night.stages.asleepREM,
+        asleepUnspecified: night.stages.asleepUnspecified,
+        awake: night.stages.awake,
+        totalAsleepHours: night.totalAsleepHours,
+        asleepIntervals: night.asleepIntervals.map((iv) => ({
+          start: iv.start.toISOString(),
+          end: iv.end.toISOString(),
+        })),
+        sleepingHrBpm: hrByDay.get(night.wakeDate) ?? null,
+      };
+      return {
+        streamId,
+        date: night.wakeDate,
+        sum: night.totalAsleepHours,
+        min: night.totalAsleepHours,
+        max: night.totalAsleepHours,
+        count: night.asleepIntervals.length,
+        stages: { sleep },
+        updatedAt: now,
+      };
+    });
+    await client
+      .insert(healthDay)
+      .values(values)
+      .onConflictDoUpdate({
+        target: [healthDay.streamId, healthDay.date],
+        set: {
+          sum: sql`excluded.sum`,
+          min: sql`excluded.min`,
+          max: sql`excluded.max`,
+          count: sql`excluded.count`,
+          stages: sql`excluded.stages`,
+          updatedAt: sql`excluded."updatedAt"`,
+        },
+      });
+  }
+
+  const present = new Set(nights.map((n) => n.wakeDate));
+  if (targetDates) {
+    const empty = targetDates.filter((date) => !present.has(date));
+    if (empty.length > 0) {
+      await client
+        .delete(healthDay)
+        .where(
+          and(eq(healthDay.streamId, streamId), inArray(healthDay.date, empty)),
+        );
+    }
+  } else {
+    const existing = await client
+      .select({ date: healthDay.date })
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, streamId),
+          gte(healthDay.date, from),
+          lte(healthDay.date, to),
+        ),
+      );
+    const stale = existing
+      .map((r) => r.date)
+      .filter((date) => !present.has(date));
+    if (stale.length > 0) {
+      await client
+        .delete(healthDay)
+        .where(
+          and(eq(healthDay.streamId, streamId), inArray(healthDay.date, stale)),
+        );
+    }
+  }
+}
+
+async function refreshSleepingHrForHealthDays(
+  db: Database,
+  memberId: LedgerPartyId,
+  affectedHrDates: ReadonlySet<string>,
+  bucket: R2Bucket | undefined = getArchiveBucket(),
+) {
+  if (affectedHrDates.size === 0) return;
+  const client = getDb(db);
+  // Caller (`uploadHealth`) already holds both SLEEP_ANALYSIS and HEART_RATE
+  // locks in canonical order before calling here.
+  const [sleepStream] = await client
+    .select({ id: stream.id })
+    .from(stream)
+    .where(and(eq(stream.memberId, memberId), eq(stream.type, SLEEP_ANALYSIS)))
+    .limit(1);
+  if (!sleepStream) return;
+
+  const candidateWakeDates = new Set<string>();
+  for (const day of affectedHrDates) {
+    candidateWakeDates.add(shiftPlainDate(day, -1));
+    candidateWakeDates.add(day);
+    candidateWakeDates.add(shiftPlainDate(day, 1));
+  }
+  const wakeDateList = [...candidateWakeDates].sort();
+
+  const lockedRows = await client
+    .select({ date: healthDay.date, stages: healthDay.stages })
+    .from(healthDay)
+    .where(
+      and(
+        eq(healthDay.streamId, sleepStream.id),
+        inArray(healthDay.date, wakeDateList),
+      ),
+    );
+  const sleepRows = lockedRows.flatMap((row) =>
+    row.stages?.sleep
+      ? [{ date: row.date, stages: row.stages, sleep: row.stages.sleep }]
+      : [],
+  );
+  if (sleepRows.length === 0) return;
+
+  const intervals = sleepRows.flatMap(({ date, sleep }) =>
+    sleep.asleepIntervals.map((iv) => ({
+      wakeDate: date,
+      start: new Date(iv.start),
+      end: new Date(iv.end),
+    })),
+  );
+  const hrByDay = await readSleepingHeartRate(db, memberId, intervals, bucket);
+  const now = new Date();
+  for (const row of sleepRows) {
+    const nextHr = hrByDay.get(row.date) ?? null;
+    if (nextHr === (row.sleep.sleepingHrBpm ?? null)) continue;
+    await client
+      .update(healthDay)
+      .set({
+        stages: {
+          ...row.stages,
+          sleep: {
+            ...row.sleep,
+            sleepingHrBpm: nextHr,
+          },
+        },
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(healthDay.streamId, sleepStream.id),
+          eq(healthDay.date, row.date),
+        ),
+      );
+  }
+}
+
+async function recomputeCoverageBounds(
+  db: Database,
+  streamId: number,
+  type: string,
+): Promise<{ earliest: Date | null; latest: Date | null }> {
+  const client = getDb(db);
+  const minValid =
+    type === ACTIVITY_SUMMARY ? ACTIVITY_SUMMARY_MIN_DATE : undefined;
+  const readingBound = (order: typeof asc) =>
+    client
+      .select({ start: reading.start })
+      .from(reading)
+      .where(
+        and(
+          eq(reading.streamId, streamId),
+          isNotNull(reading.start),
+          minValid ? gte(reading.start, minValid) : undefined,
+        ),
+      )
+      .orderBy(order(reading.start))
+      .limit(1);
+  const locatorBound = (order: typeof asc) =>
+    client
+      .select({ start: healthReadingLocator.start })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, streamId),
+          eq(healthReadingLocator.deleted, false),
+          isNotNull(healthReadingLocator.start),
+          minValid ? gte(healthReadingLocator.start, minValid) : undefined,
+          notExists(
+            client
+              .select({ uuid: reading.uuid })
+              .from(reading)
+              .where(
+                and(
+                  eq(reading.streamId, healthReadingLocator.streamId),
+                  eq(reading.uuid, healthReadingLocator.uuid),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(order(healthReadingLocator.start))
+      .limit(1);
+  const [[hotMin], [hotMax], [coldMin], [coldMax]] = await Promise.all([
+    readingBound(asc),
+    readingBound(desc),
+    locatorBound(asc),
+    locatorBound(desc),
+  ]);
+  const candidatesMin = [hotMin?.start, coldMin?.start].filter(
+    (d): d is Date => d instanceof Date && (!minValid || d >= minValid),
+  );
+  const candidatesMax = [hotMax?.start, coldMax?.start].filter(
+    (d): d is Date => d instanceof Date && (!minValid || d >= minValid),
+  );
+  return {
+    earliest: candidatesMin.length
+      ? new Date(Math.min(...candidatesMin.map((d) => d.getTime())))
+      : null,
+    latest: candidatesMax.length
+      ? new Date(Math.max(...candidatesMax.map((d) => d.getTime())))
+      : null,
+  };
+}
 
 /**
  * Recompute `"HealthDay"` rows for one stream, either for a specific set of
@@ -450,21 +882,41 @@ const isRollupStreamType = (type: string) =>
  */
 async function upsertHealthDays(
   db: Database,
+  memberId: LedgerPartyId,
   streamId: number,
   type: string,
   window: { dates: ReadonlySet<string> } | { from: string; to: string },
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ) {
   if (!isRollupStreamType(type)) return;
+  if (type === SLEEP_ANALYSIS) {
+    await upsertSleepHealthDays(db, memberId, streamId, window, bucket);
+    return;
+  }
   const client = getDb(db);
   const name = type.startsWith(QUANTITY_PREFIX)
     ? type.slice(QUANTITY_PREFIX.length)
     : type;
-  const isCumulative = cumulative.test(name);
+  const keepSource = cumulative.test(name) || prefersInBody.test(name);
   const isBodyMass = type === "HKQuantityTypeIdentifierBodyMass";
   const dates = "dates" in window ? [...window.dates].sort() : null;
   const from = "from" in window ? window.from : dates?.[0];
   const to = "to" in window ? window.to : dates?.at(-1);
   if (!from || !to) return;
+
+  const coldSamples = await loadColdArchivedSamples(
+    db,
+    streamId,
+    and(
+      isNotNull(healthReadingLocator.start),
+      ...householdDayRangeConditions(healthReadingLocator.start, from, to),
+      dates
+        ? sql`to_char(${householdDaySql(healthReadingLocator.start)}, 'YYYY-MM-DD') = ANY(${textArrayParam(dates)})`
+        : sql`to_char(${householdDaySql(healthReadingLocator.start)}, 'YYYY-MM-DD') BETWEEN ${from} AND ${to}`,
+    )!,
+    bucket,
+  );
+  const validCold = coldSamples.filter((sample) => sample.value !== null);
 
   const day = sql`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`;
   const requestedDays = dates
@@ -473,6 +925,25 @@ async function upsertHealthDays(
   const rangeFilter = sql`AND ${and(
     ...householdDayRangeConditions(reading.start, from, to),
   )} AND ${requestedDays}`;
+  const coldUnion =
+    validCold.length > 0
+      ? sql`
+      UNION ALL
+      SELECT
+        to_char(${householdDaySql(sql`c.start`)}, 'YYYY-MM-DD') AS day,
+        c.start AS start,
+        c.uuid AS uuid,
+        c.value AS value,
+        c.unit AS unit,
+        c.source AS source
+      FROM unnest(
+        ${orderedArrayLiteral(validCold.map((s) => new Date(s.start)))}::timestamp[],
+        ${orderedArrayLiteral(validCold.map((s) => s.uuid))}::uuid[],
+        ${orderedArrayLiteral(validCold.map((s) => s.value))}::double precision[],
+        ${orderedArrayLiteral(validCold.map((s) => s.unit))}::text[],
+        ${orderedArrayLiteral(validCold.map((s) => s.source))}::text[]
+      ) AS c(start, uuid, value, unit, source)`
+      : sql``;
 
   const upserted = await client.execute<{ date: string }>(sql`
     WITH base AS (
@@ -489,11 +960,12 @@ async function upsertHealthDays(
         AND ${reading.start} IS NOT NULL
         AND ${reading.value} IS NOT NULL
         ${rangeFilter}
+      ${coldUnion}
     ),
     by_source AS (
       SELECT
         day,
-        ${isCumulative ? sql`source` : sql`''::text`} AS source,
+        ${keepSource ? sql`source` : sql`''::text`} AS source,
         unit,
         sum(value) AS sum,
         count(*)::int AS count
@@ -570,13 +1042,14 @@ async function upsertHealthDays(
 const HEALTH_DAY_BACKFILL_CHUNK_DAYS = 90;
 
 /**
- * Background backfill for legacy `"HealthStream"` rows with `daysRolledUp = false`.
- * Processes one stream per call in bounded 90-day chunks under the per-stream
- * advisory lock so concurrent `uploadHealth` batches remain linearizable without
- * blocking HTTP reads or locking a stream for minutes.
+ * Background backfill for legacy `"HealthStream"` rows with `daysRolledUp = false`
+ * or `rollupVersion < CURRENT_HEALTH_ROLLUP_VERSION`. Processes one stream per
+ * call in bounded 90-day chunks under the per-stream advisory lock so concurrent
+ * `uploadHealth` batches remain linearizable without blocking HTTP reads.
  */
 export async function backfillPendingHealthDays(
   db: Database,
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ): Promise<{ processedStreams: number; more: boolean }> {
   const client = getDb(db);
   const pending = await client
@@ -588,10 +1061,14 @@ export async function backfillPendingHealthDays(
     .from(stream)
     .where(
       and(
-        eq(stream.daysRolledUp, false),
+        or(
+          eq(stream.daysRolledUp, false),
+          lt(stream.rollupVersion, CURRENT_HEALTH_ROLLUP_VERSION),
+        ),
         or(
           sql`${stream.type} LIKE ${`${QUANTITY_PREFIX}%`}`,
           eq(stream.type, ACTIVITY_SUMMARY),
+          eq(stream.type, SLEEP_ANALYSIS),
         ),
       ),
     )
@@ -601,56 +1078,209 @@ export async function backfillPendingHealthDays(
   const target = pending[0];
   if (!target) return { processedStreams: 0, more: false };
 
-  const endpoint = (order: typeof asc) =>
-    client
+  const isSleep = target.type === SLEEP_ANALYSIS;
+  const readStreamRangeBounds = async (
+    queryClient: ReturnType<typeof getDb>,
+  ): Promise<{ minStart: Date | null; maxBound: Date | null }> => {
+    const [hotMin] = await queryClient
       .select({ start: reading.start })
       .from(reading)
       .where(
         and(
           eq(reading.streamId, target.id),
           isNotNull(reading.start),
-          isNotNull(reading.value),
+          isSleep
+            ? and(
+                isNotNull(reading.end),
+                isNotNull(reading.label),
+                lte(reading.start, reading.end),
+              )
+            : isNotNull(reading.value),
         ),
       )
-      .orderBy(order(reading.start))
+      .orderBy(asc(reading.start))
       .limit(1);
-  const [[minRow], [maxRow]] = await Promise.all([
-    endpoint(asc),
-    endpoint(desc),
-  ]);
+    const [hotMax] = await queryClient
+      .select({ start: reading.start, end: reading.end })
+      .from(reading)
+      .where(
+        and(
+          eq(reading.streamId, target.id),
+          isNotNull(reading.start),
+          isSleep
+            ? and(
+                isNotNull(reading.end),
+                isNotNull(reading.label),
+                lte(reading.start, reading.end),
+              )
+            : isNotNull(reading.value),
+        ),
+      )
+      .orderBy(desc(reading.start))
+      .limit(1);
+    const [coldMin] = await queryClient
+      .select({ start: healthReadingLocator.start })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, target.id),
+          eq(healthReadingLocator.deleted, false),
+          isNotNull(healthReadingLocator.segmentId),
+          isNotNull(healthReadingLocator.start),
+          notExists(
+            queryClient
+              .select({ uuid: reading.uuid })
+              .from(reading)
+              .where(
+                and(
+                  eq(reading.streamId, healthReadingLocator.streamId),
+                  eq(reading.uuid, healthReadingLocator.uuid),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(healthReadingLocator.start))
+      .limit(1);
+    const [coldMax] = await queryClient
+      .select({
+        start: healthReadingLocator.start,
+        end: healthReadingLocator.end,
+      })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, target.id),
+          eq(healthReadingLocator.deleted, false),
+          isNotNull(healthReadingLocator.segmentId),
+          isNotNull(healthReadingLocator.start),
+          notExists(
+            queryClient
+              .select({ uuid: reading.uuid })
+              .from(reading)
+              .where(
+                and(
+                  eq(reading.streamId, healthReadingLocator.streamId),
+                  eq(reading.uuid, healthReadingLocator.uuid),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(desc(healthReadingLocator.start))
+      .limit(1);
 
-  if (!minRow?.start || !maxRow?.start) {
+    const starts = [hotMin?.start, coldMin?.start].filter(
+      (d): d is Date => d != null,
+    );
+    const ends = [
+      isSleep ? (hotMax?.end ?? hotMax?.start) : hotMax?.start,
+      isSleep ? (coldMax?.end ?? coldMax?.start) : coldMax?.start,
+    ].filter((d): d is Date => d != null);
+    return {
+      minStart:
+        starts.length > 0
+          ? new Date(Math.min(...starts.map((d) => d.getTime())))
+          : null,
+      maxBound:
+        ends.length > 0
+          ? new Date(Math.max(...ends.map((d) => d.getTime())))
+          : null,
+    };
+  };
+  const { minStart, maxBound } = await readStreamRangeBounds(client);
+
+  const finishCoverageBounds = async (tx: Database) => {
+    const txClient = getDb(tx);
+    const [existingCov] = await txClient
+      .select({
+        count: coverage.count,
+        earliest: coverage.earliest,
+        latest: coverage.latest,
+      })
+      .from(coverage)
+      .where(
+        and(
+          eq(coverage.memberId, target.memberId),
+          eq(coverage.type, target.type),
+        ),
+      )
+      .limit(1);
+    if (
+      existingCov &&
+      existingCov.count > 0 &&
+      (!existingCov.earliest || !existingCov.latest)
+    ) {
+      const bounds = await recomputeCoverageBounds(tx, target.id, target.type);
+      await txClient
+        .update(coverage)
+        .set(bounds)
+        .where(
+          and(
+            eq(coverage.memberId, target.memberId),
+            eq(coverage.type, target.type),
+          ),
+        );
+    }
+  };
+
+  if (!minStart || !maxBound) {
     const result = await withTransactionDatabase(db, async (tx) => {
       const txClient = getDb(tx);
       await advisoryXactLock(
         txClient,
-        "health-type",
-        `${target.memberId}/${target.type}`,
+        "health-member",
+        target.memberId,
+        "shared",
       );
-      const [newEndpoint] = await txClient
-        .select({ start: reading.start })
-        .from(reading)
-        .where(
-          and(
-            eq(reading.streamId, target.id),
-            isNotNull(reading.start),
-            isNotNull(reading.value),
-          ),
-        )
-        .limit(1);
-      if (newEndpoint) return { processedStreams: 0, more: true };
+      if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
+        await advisoryXactLock(
+          txClient,
+          "health-type",
+          `${target.memberId}/${SLEEP_ANALYSIS}`,
+        );
+        await advisoryXactLock(
+          txClient,
+          "health-type",
+          `${target.memberId}/${HEART_RATE}`,
+        );
+      } else {
+        await advisoryXactLock(
+          txClient,
+          "health-type",
+          `${target.memberId}/${target.type}`,
+        );
+      }
+      const recheckedBounds = await readStreamRangeBounds(txClient);
+      if (recheckedBounds.minStart) return { processedStreams: 0, more: true };
       const completed = await txClient
         .update(stream)
-        .set({ daysRolledUp: true })
-        .where(and(eq(stream.id, target.id), eq(stream.daysRolledUp, false)))
+        .set({
+          daysRolledUp: true,
+          rollupVersion: CURRENT_HEALTH_ROLLUP_VERSION,
+        })
+        .where(
+          and(
+            eq(stream.id, target.id),
+            or(
+              eq(stream.daysRolledUp, false),
+              lt(stream.rollupVersion, CURRENT_HEALTH_ROLLUP_VERSION),
+            ),
+          ),
+        )
         .returning({ id: stream.id });
+      await finishCoverageBounds(tx);
       return { processedStreams: completed.length, more: pending.length > 1 };
     });
     return result;
   }
 
-  let chunkStart = householdLocalDate(minRow.start);
-  const maxDate = householdLocalDate(maxRow.start);
+  let chunkStart = isSleep
+    ? shiftPlainDate(householdLocalDate(minStart), -1)
+    : householdLocalDate(minStart);
+  const maxDate = isSleep
+    ? shiftPlainDate(householdLocalDate(maxBound), 1)
+    : householdLocalDate(maxBound);
   while (chunkStart <= maxDate) {
     const candidateEnd = shiftPlainDate(
       chunkStart,
@@ -662,24 +1292,62 @@ export async function backfillPendingHealthDays(
       const txClient = getDb(tx);
       await advisoryXactLock(
         txClient,
-        "health-type",
-        `${target.memberId}/${target.type}`,
+        "health-member",
+        target.memberId,
+        "shared",
       );
+      if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
+        await advisoryXactLock(
+          txClient,
+          "health-type",
+          `${target.memberId}/${SLEEP_ANALYSIS}`,
+        );
+        await advisoryXactLock(
+          txClient,
+          "health-type",
+          `${target.memberId}/${HEART_RATE}`,
+        );
+      } else {
+        await advisoryXactLock(
+          txClient,
+          "health-type",
+          `${target.memberId}/${target.type}`,
+        );
+      }
       const [rechecked] = await txClient
-        .select({ daysRolledUp: stream.daysRolledUp })
+        .select({
+          daysRolledUp: stream.daysRolledUp,
+          rollupVersion: stream.rollupVersion,
+        })
         .from(stream)
         .where(eq(stream.id, target.id))
         .limit(1);
-      if (!rechecked || rechecked.daysRolledUp) return false;
-      await upsertHealthDays(tx, target.id, target.type, {
-        from: chunkStart,
-        to: chunkEnd,
-      });
+      if (
+        !rechecked ||
+        (rechecked.daysRolledUp &&
+          rechecked.rollupVersion >= CURRENT_HEALTH_ROLLUP_VERSION)
+      )
+        return false;
+      await upsertHealthDays(
+        tx,
+        target.memberId,
+        target.id,
+        target.type,
+        {
+          from: chunkStart,
+          to: chunkEnd,
+        },
+        bucket,
+      );
       if (isFinalChunk) {
         await txClient
           .update(stream)
-          .set({ daysRolledUp: true })
+          .set({
+            daysRolledUp: true,
+            rollupVersion: CURRENT_HEALTH_ROLLUP_VERSION,
+          })
           .where(eq(stream.id, target.id));
+        await finishCoverageBounds(tx);
       }
       return true;
     });
@@ -696,16 +1364,216 @@ async function lookupStreamRollupState(
   type: string,
 ): Promise<{ id: number; daysRolledUp: boolean } | null> {
   const [found] = await getDb(db)
-    .select({ id: stream.id, daysRolledUp: stream.daysRolledUp })
+    .select({
+      id: stream.id,
+      daysRolledUp: sql<boolean>`(${stream.daysRolledUp} AND ${stream.rollupVersion} >= ${CURRENT_HEALTH_ROLLUP_VERSION})`,
+    })
     .from(stream)
     .where(and(eq(stream.memberId, memberId), eq(stream.type, type)))
     .limit(1);
   return found ?? null;
 }
 
+async function stageHealthPart(
+  db: Database,
+  streamId: number,
+  input: HealthPart,
+) {
+  const client = getDb(db);
+  const normalizedUuid = input.uuid.toLowerCase();
+  const [[existing], [existingLocator]] = await Promise.all([
+    client
+      .select({ uuid: reading.uuid })
+      .from(reading)
+      .where(
+        and(eq(reading.streamId, streamId), eq(reading.uuid, normalizedUuid)),
+      ),
+    client
+      .select({ uuid: healthReadingLocator.uuid })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, streamId),
+          eq(healthReadingLocator.uuid, normalizedUuid),
+        ),
+      ),
+  ]);
+  if (existing || existingLocator) return;
+  if (input.index === 0)
+    await client
+      .delete(part)
+      .where(and(eq(part.streamId, streamId), eq(part.uuid, normalizedUuid)));
+  await client
+    .insert(part)
+    .values({
+      streamId,
+      uuid: normalizedUuid,
+      index: input.index,
+      data: input.data,
+    })
+    .onConflictDoUpdate({
+      target: [part.streamId, part.uuid, part.index],
+      set: { data: input.data },
+    });
+}
+
+async function applyHealthDeletions(
+  db: Database,
+  streamId: number,
+  deletedIds: readonly string[],
+  recordAffected: (start: Date, end: Date | null) => void,
+  removedDates: string[],
+) {
+  const client = getDb(db);
+  const [priorDeleted, priorLiveLocators] = await Promise.all([
+    client
+      .select({
+        uuid: reading.uuid,
+        start: reading.start,
+        end: reading.end,
+      })
+      .from(reading)
+      .where(
+        and(eq(reading.streamId, streamId), inArray(reading.uuid, deletedIds)),
+      ),
+    client
+      .select({
+        uuid: healthReadingLocator.uuid,
+        start: healthReadingLocator.start,
+        end: healthReadingLocator.end,
+      })
+      .from(healthReadingLocator)
+      .where(
+        and(
+          eq(healthReadingLocator.streamId, streamId),
+          inArray(healthReadingLocator.uuid, deletedIds),
+          eq(healthReadingLocator.deleted, false),
+        ),
+      ),
+  ]);
+  let delta = 0;
+  let movedOrDeleted = false;
+  const countedDeleted = new Set<string>();
+  for (const row of priorDeleted) {
+    if (row.start) {
+      countedDeleted.add(row.uuid.toLowerCase());
+      delta--;
+      movedOrDeleted = true;
+      recordAffected(row.start, row.end);
+      removedDates.push(householdLocalDate(row.start));
+    }
+  }
+  for (const row of priorLiveLocators) {
+    const uuid = row.uuid.toLowerCase();
+    if (countedDeleted.has(uuid)) continue;
+    delta--;
+    movedOrDeleted = true;
+    if (row.start) {
+      recordAffected(row.start, row.end);
+      removedDates.push(householdLocalDate(row.start));
+    }
+  }
+  await client.execute(sql`
+    INSERT INTO "HealthReading" ("streamId", uuid)
+    SELECT ${streamId}, u.uuid
+    FROM unnest(${uuidArrayParam(deletedIds)}) AS u(uuid)
+    ON CONFLICT ("streamId", uuid) DO UPDATE SET
+      start = NULL,
+      "end" = NULL,
+      value = NULL,
+      "originId" = NULL,
+      parts = 0,
+      flags = 0,
+      label = NULL,
+      extra = NULL
+  `);
+  await client.execute(sql`
+    INSERT INTO "HealthReadingLocator" ("streamId", uuid, "segmentId", start, "end", deleted)
+    SELECT ${streamId}, u.uuid, NULL, NULL, NULL, true
+    FROM unnest(${uuidArrayParam(deletedIds)}) AS u(uuid)
+    ON CONFLICT ("streamId", uuid) DO UPDATE SET
+      "segmentId" = NULL,
+      start = NULL,
+      "end" = NULL,
+      deleted = true
+  `);
+  await client
+    .delete(part)
+    .where(and(eq(part.streamId, streamId), inArray(part.uuid, deletedIds)));
+  return { delta, movedOrDeleted };
+}
+
+async function updateHealthCoverage(
+  db: Database,
+  memberId: LedgerPartyId,
+  streamId: number,
+  type: string,
+  options: {
+    complete: boolean;
+    delta: number;
+    movedOrDeleted: boolean;
+    batchMinStart: Date | null;
+    batchMaxStart: Date | null;
+  },
+) {
+  const client = getDb(db);
+  const [existingCov] = await client
+    .select({
+      count: coverage.count,
+      earliest: coverage.earliest,
+      latest: coverage.latest,
+    })
+    .from(coverage)
+    .where(and(eq(coverage.memberId, memberId), eq(coverage.type, type)))
+    .limit(1);
+  const nextCount = (existingCov?.count ?? 0) + options.delta;
+  let nextEarliest: Date | null;
+  let nextLatest: Date | null;
+  if (nextCount <= 0) {
+    nextEarliest = null;
+    nextLatest = null;
+  } else if (
+    options.movedOrDeleted ||
+    (existingCov &&
+      existingCov.count > 0 &&
+      (!existingCov.earliest || !existingCov.latest))
+  ) {
+    const bounds = await recomputeCoverageBounds(db, streamId, type);
+    nextEarliest = bounds.earliest;
+    nextLatest = bounds.latest;
+  } else {
+    const minCandidates = [existingCov?.earliest, options.batchMinStart].filter(
+      (d): d is Date => d instanceof Date,
+    );
+    const maxCandidates = [existingCov?.latest, options.batchMaxStart].filter(
+      (d): d is Date => d instanceof Date,
+    );
+    nextEarliest = minCandidates.length
+      ? new Date(Math.min(...minCandidates.map((d) => d.getTime())))
+      : null;
+    nextLatest = maxCandidates.length
+      ? new Date(Math.max(...maxCandidates.map((d) => d.getTime())))
+      : null;
+  }
+  const status = {
+    checkedAt: new Date(),
+    complete: options.complete,
+    earliest: nextEarliest,
+    latest: nextLatest,
+  };
+  await client
+    .insert(coverage)
+    .values({ memberId, type, ...status, count: options.delta })
+    .onConflictDoUpdate({
+      target: [coverage.memberId, coverage.type],
+      set: { ...status, count: sql`${coverage.count} + ${options.delta}` },
+    });
+}
+
 export function uploadHealth(
   context: AuthenticatedOperationContext,
   input: HealthBatch | HealthPart | HealthProgress,
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ) {
   return ownerWrite(
     context,
@@ -751,105 +1619,128 @@ export function uploadHealth(
       }
       const { type } = input;
       if (!active.types.includes(type)) denied();
-      // Coverage counts are read-modify-write per type.
-      await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
+      if (type === SLEEP_ANALYSIS || type === HEART_RATE) {
+        // Canonical lock order across sleep and heart-rate uploads prevents
+        // deadlocks AND guarantees concurrent first-time uploads never miss
+        // each other when computing sleepingHrBpm.
+        await advisoryXactLock(
+          client,
+          "health-type",
+          `${memberId}/${SLEEP_ANALYSIS}`,
+        );
+        await advisoryXactLock(
+          client,
+          "health-type",
+          `${memberId}/${HEART_RATE}`,
+        );
+      } else {
+        // Coverage counts are read-modify-write per type.
+        await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
+      }
       const streamId = await ensureStream(db, memberId, type);
       const scope = eq(reading.streamId, streamId);
       const parts = eq(part.streamId, streamId);
       if ("data" in input) {
-        const [existing] = await client
-          .select({ uuid: reading.uuid })
-          .from(reading)
-          .where(and(scope, eq(reading.uuid, input.uuid)));
-        if (!existing) {
-          if (input.index === 0)
-            await client
-              .delete(part)
-              .where(and(parts, eq(part.uuid, input.uuid)));
-          await client
-            .insert(part)
-            .values({
-              streamId,
-              uuid: input.uuid,
-              index: input.index,
-              data: input.data,
-            })
-            .onConflictDoUpdate({
-              target: [part.streamId, part.uuid, part.index],
-              set: { data: input.data },
-            });
-        }
+        await stageHealthPart(db, streamId, input);
         return;
       }
       const deleted = new Set(input.deleted.map((id) => id.toLowerCase()));
-      let delta = 0;
+      const isSleep = type === SLEEP_ANALYSIS;
       const affectedDates = new Set<string>();
       const removedDates: string[] = [];
+      const recordAffected = (rowStart: Date, rowEnd: Date | null) => {
+        if (isSleep) addAffectedSleepWakeDates(affectedDates, rowStart, rowEnd);
+        else affectedDates.add(householdLocalDate(rowStart));
+      };
+      let delta = 0;
+      let movedOrDeleted = false;
       if (deleted.size > 0) {
-        const deletedIds = [...deleted];
-        const priorDeleted = await client
-          .select({ uuid: reading.uuid, start: reading.start })
-          .from(reading)
-          .where(and(scope, inArray(reading.uuid, deletedIds)));
-        for (const row of priorDeleted) {
-          if (row.start) {
-            delta--;
-            const day = householdLocalDate(row.start);
-            affectedDates.add(day);
-            removedDates.push(day);
-          }
-        }
-        await client.execute(sql`
-          INSERT INTO "HealthReading" ("streamId", uuid)
-          SELECT ${streamId}, u.uuid
-          FROM unnest(${uuidArrayParam(deletedIds)}) AS u(uuid)
-          ON CONFLICT ("streamId", uuid) DO UPDATE SET
-            start = NULL,
-            "end" = NULL,
-            value = NULL,
-            "originId" = NULL,
-            parts = 0,
-            flags = 0,
-            label = NULL,
-            extra = NULL
-        `);
-        await client
-          .delete(part)
-          .where(and(parts, inArray(part.uuid, deletedIds)));
+        const delResult = await applyHealthDeletions(
+          db,
+          streamId,
+          [...deleted],
+          recordAffected,
+          removedDates,
+        );
+        delta += delResult.delta;
+        movedOrDeleted = delResult.movedOrDeleted;
       }
       const byUuid = new Map(
         input.samples.map((row) => [row.uuid.toLowerCase(), row]),
       );
+      const candidateSampleUuids = [...byUuid.keys()].filter(
+        (uuid) => !deleted.has(uuid),
+      );
+      const deletedLocatorUuids = new Set<string>();
+      const liveLocatorByUuid = new Map<
+        string,
+        { start: Date | null; end: Date | null }
+      >();
+      if (candidateSampleUuids.length > 0) {
+        const locatorRows = await client
+          .select({
+            uuid: healthReadingLocator.uuid,
+            start: healthReadingLocator.start,
+            end: healthReadingLocator.end,
+            deleted: healthReadingLocator.deleted,
+          })
+          .from(healthReadingLocator)
+          .where(
+            and(
+              eq(healthReadingLocator.streamId, streamId),
+              inArray(healthReadingLocator.uuid, candidateSampleUuids),
+            ),
+          );
+        for (const row of locatorRows) {
+          const uuid = row.uuid.toLowerCase();
+          if (row.deleted) deletedLocatorUuids.add(uuid);
+          else liveLocatorByUuid.set(uuid, { start: row.start, end: row.end });
+        }
+      }
       const rows = [...byUuid]
-        .filter(([uuid]) => !deleted.has(uuid))
-        .map(([uuid, { detail, start, end, source, unit, label, ...row }]) => {
-          const time = { start: new Date(start), end: new Date(end) };
-          if (time.end < time.start || row.parts > 0 !== (detail === null))
-            throw createAppError(
-              "HEALTH_UPLOAD_INVALID",
-              "Invalid Health sample envelope.",
-            );
-          const { envelope, ...stored } =
-            detail === null
-              ? { envelope: "{}", flags: 0, extra: null }
-              : splitDetail({ ...time, value: row.value }, detail);
-          const from = { source, unit, envelope };
-          return {
-            origin: from,
-            hash: originHash(from),
-            row: {
-              ...row,
-              uuid,
-              ...time,
-              ...stored,
-              label,
-              streamId,
-            },
-          };
-        });
+        .filter(
+          ([uuid]) => !deleted.has(uuid) && !deletedLocatorUuids.has(uuid),
+        )
+        .flatMap(
+          ([uuid, { detail, start, end, source, unit, label, ...row }]) => {
+            const time = { start: new Date(start), end: new Date(end) };
+            if (time.end < time.start || row.parts > 0 !== (detail === null))
+              throw createAppError(
+                "HEALTH_UPLOAD_INVALID",
+                "Invalid Health sample envelope.",
+              );
+            // Multipart samples are immutable once archived: treat cold replays
+            // idempotently without re-inserting HealthReading, requiring staged
+            // HealthReadingPart rows, or double-counting coverage.
+            if (row.parts > 0 && liveLocatorByUuid.has(uuid)) return [];
+            const { envelope, ...stored } =
+              detail === null
+                ? { envelope: "{}", flags: 0, extra: null }
+                : splitDetail({ ...time, value: row.value }, detail);
+            const from = { source, unit, envelope };
+            return [
+              {
+                origin: from,
+                hash: originHash(from),
+                row: {
+                  ...row,
+                  uuid,
+                  ...time,
+                  ...stored,
+                  label,
+                  streamId,
+                },
+              },
+            ];
+          },
+        );
       let changedSamples = 0;
+      let batchMinStart: Date | null = null;
+      let batchMaxStart: Date | null = null;
+      const ignoreBefore =
+        type === ACTIVITY_SUMMARY ? ACTIVITY_SUMMARY_MIN_DATE : null;
       if (rows.length) {
-        const origins = await ensureOrigins(
+        const origins = await ensureHealthOrigins(
           db,
           streamId,
           new Map(rows.map((entry) => [entry.hash, entry.origin])),
@@ -857,7 +1748,11 @@ export function uploadHealth(
         // Capture pre-upsert dates for incoming UUIDs so moved readings recompute
         // both old and new HealthDay rows and invalidate coaching from the earlier day.
         const priorRows = await client
-          .select({ uuid: reading.uuid, start: reading.start })
+          .select({
+            uuid: reading.uuid,
+            start: reading.start,
+            end: reading.end,
+          })
           .from(reading)
           .where(
             and(
@@ -868,9 +1763,16 @@ export function uploadHealth(
               ),
             ),
           );
-        const priorStartByUuid = new Map<string, Date>();
+        const priorByUuid = new Map<
+          string,
+          { start: Date; end: Date | null }
+        >();
         for (const prior of priorRows) {
-          if (prior.start) priorStartByUuid.set(prior.uuid, prior.start);
+          if (prior.start)
+            priorByUuid.set(prior.uuid.toLowerCase(), {
+              start: prior.start,
+              end: prior.end,
+            });
         }
         // Single-statement unnest upsert avoids a separate full-row read and skips
         // unchanged rows (`IS DISTINCT FROM`). `xmax = 0` identifies net-new inserts.
@@ -919,15 +1821,60 @@ export function uploadHealth(
           RETURNING uuid::text AS uuid, parts, (xmax = 0) AS inserted
         `);
         changedSamples = upserted.rows.length;
-        const startByUuid = new Map(
-          rows.map(({ row }) => [row.uuid, row.start]),
+        const incomingByUuid = new Map(
+          rows.map(({ row }) => [row.uuid, { start: row.start, end: row.end }]),
         );
+        const dirtyLocated: Array<{ uuid: string; start: Date; end: Date }> =
+          [];
         for (const row of upserted.rows) {
-          if (row.inserted) delta++;
-          const priorStart = priorStartByUuid.get(row.uuid);
-          if (priorStart) affectedDates.add(householdLocalDate(priorStart));
-          const start = startByUuid.get(row.uuid);
-          if (start) affectedDates.add(householdLocalDate(start));
+          const uuid = row.uuid.toLowerCase();
+          const located = liveLocatorByUuid.get(uuid);
+          if (row.inserted && !located) delta++;
+          const prior =
+            priorByUuid.get(uuid) ??
+            (located?.start
+              ? { start: located.start, end: located.end }
+              : undefined);
+          const incoming = incomingByUuid.get(uuid);
+          if (prior) {
+            recordAffected(prior.start, prior.end);
+            if (
+              incoming &&
+              prior.start.getTime() !== incoming.start.getTime()
+            ) {
+              movedOrDeleted = true;
+            }
+          }
+          if (incoming) {
+            recordAffected(incoming.start, incoming.end);
+            if (!ignoreBefore || incoming.start >= ignoreBefore) {
+              if (!batchMinStart || incoming.start < batchMinStart)
+                batchMinStart = incoming.start;
+              if (!batchMaxStart || incoming.start > batchMaxStart)
+                batchMaxStart = incoming.start;
+            }
+            if (located) {
+              dirtyLocated.push({
+                uuid,
+                start: incoming.start,
+                end: incoming.end,
+              });
+            }
+          }
+        }
+        if (dirtyLocated.length > 0) {
+          await client.execute(sql`
+            UPDATE "HealthReadingLocator" l
+            SET "segmentId" = NULL, start = u.start, "end" = u."end"
+            FROM unnest(
+              ${orderedArrayLiteral(dirtyLocated.map((d) => d.uuid))}::uuid[],
+              ${orderedArrayLiteral(dirtyLocated.map((d) => d.start))}::timestamp[],
+              ${orderedArrayLiteral(dirtyLocated.map((d) => d.end))}::timestamp[]
+            ) AS u(uuid, start, "end")
+            WHERE l."streamId" = ${streamId}
+              AND l.uuid = u.uuid
+              AND l.deleted = false
+          `);
         }
         const segmented = upserted.rows.filter((row) => row.parts > 0);
         if (segmented.length) {
@@ -958,7 +1905,24 @@ export function uploadHealth(
         }
       }
       if (affectedDates.size > 0) {
-        await upsertHealthDays(db, streamId, type, { dates: affectedDates });
+        await upsertHealthDays(
+          db,
+          memberId,
+          streamId,
+          type,
+          {
+            dates: affectedDates,
+          },
+          bucket,
+        );
+        if (type === HEART_RATE) {
+          await refreshSleepingHrForHealthDays(
+            db,
+            memberId,
+            affectedDates,
+            bucket,
+          );
+        }
       }
       if (
         type === "HKQuantityTypeIdentifierBodyMass" &&
@@ -970,14 +1934,13 @@ export function uploadHealth(
         const earliestAffected = [...affectedDates].sort()[0];
         await invalidateCoachingReplay(db, memberId, earliestAffected);
       }
-      const status = { checkedAt: new Date(), complete: input.complete };
-      await client
-        .insert(coverage)
-        .values({ memberId, type, ...status, count: delta })
-        .onConflictDoUpdate({
-          target: [coverage.memberId, coverage.type],
-          set: { ...status, count: sql`${coverage.count} + ${delta}` },
-        });
+      await updateHealthCoverage(db, memberId, streamId, type, {
+        complete: input.complete,
+        delta,
+        movedOrDeleted,
+        batchMinStart,
+        batchMaxStart,
+      });
     },
     // Weigh-ins advance the member row's revision, which needs the exclusive lock.
     "type" in input && input.type === "HKQuantityTypeIdentifierBodyMass"
@@ -989,10 +1952,22 @@ export function uploadHealth(
 // Reads one index entry per type. `min` and `max` over a join would read every reading.
 const endpoint = (direction: "asc" | "desc") =>
   sql<Date | null>`(
-    select s."start" from "HealthReading" s
-     where s."streamId" = ${stream.id} and s."start" is not null
-       and (${stream.type} <> 'HKActivitySummaryTypeIdentifier' or s."start" >= '2014-01-01')
-     order by s."start" ${sql.raw(direction)} limit 1)`.mapWith(
+    select u."start" from (
+      (select s."start" from "HealthReading" s
+       where s."streamId" = ${stream.id} and s."start" is not null
+         and (${stream.type} <> 'HKActivitySummaryTypeIdentifier' or s."start" >= '2014-01-01')
+       order by s."start" ${sql.raw(direction)} limit 1)
+      union all
+      (select l."start" from "HealthReadingLocator" l
+       where l."streamId" = ${stream.id} and l."deleted" = false and l."start" is not null
+         and (${stream.type} <> 'HKActivitySummaryTypeIdentifier' or l."start" >= '2014-01-01')
+         and not exists (
+           select 1 from "HealthReading" r
+           where r."streamId" = l."streamId" and r."uuid" = l."uuid"
+         )
+       order by l."start" ${sql.raw(direction)} limit 1)
+    ) u
+    order by u."start" ${sql.raw(direction)} limit 1)`.mapWith(
     coverage.checkedAt,
   );
 
@@ -1034,8 +2009,16 @@ export async function healthStatus(
       checkedAt: coverage.checkedAt,
       complete: coverage.complete,
       count: coverage.count,
-      earliest: endpoint("asc"),
-      latest: endpoint("desc"),
+      earliest: sql<Date | null>`CASE
+        WHEN ${coverage.count} <= 0 THEN NULL
+        WHEN ${coverage.earliest} IS NOT NULL THEN ${coverage.earliest}
+        ELSE ${endpoint("asc")}
+      END`.mapWith(coverage.checkedAt),
+      latest: sql<Date | null>`CASE
+        WHEN ${coverage.count} <= 0 THEN NULL
+        WHEN ${coverage.latest} IS NOT NULL THEN ${coverage.latest}
+        ELSE ${endpoint("desc")}
+      END`.mapWith(coverage.checkedAt),
     })
     .from(coverage)
     .leftJoin(
@@ -1074,16 +2057,6 @@ export async function healthStatus(
     })),
   };
 }
-// A scalar lookup lets Postgres walk the stream's index. Joining the stream instead makes it
-// plan for an average stream and scan every reading.
-const inStream = (db: Database, memberId: LedgerPartyId, type: string) =>
-  eq(
-    reading.streamId,
-    getDb(db)
-      .select({ id: stream.id })
-      .from(stream)
-      .where(and(eq(stream.memberId, memberId), eq(stream.type, type))),
-  );
 interface HealthPageInput {
   type: string;
   from?: string;
@@ -1092,10 +2065,64 @@ interface HealthPageInput {
   cursor?: string;
 }
 
+interface BrowseSampleRow {
+  uuid: string;
+  start: string;
+  end: string;
+  source: string;
+  label: string | null;
+  value: number | null;
+  unit: string | null;
+  parts: number;
+}
+
+function compareBrowseRowsDesc(a: BrowseSampleRow, b: BrowseSampleRow): number {
+  if (a.start !== b.start) return a.start > b.start ? -1 : 1;
+  if (a.uuid !== b.uuid) return a.uuid > b.uuid ? -1 : 1;
+  return 0;
+}
+
+function matchesArchivedFilter(
+  sample: ArchivedHealthSample,
+  options: {
+    overlap: boolean;
+    fromMs: number | undefined;
+    beforeMs: number | undefined;
+    labelSet: ReadonlySet<string> | undefined;
+    cursor: { start: string; uuid: string } | undefined;
+  },
+): boolean {
+  const startMs = Date.parse(sample.start);
+  const endMs = Date.parse(sample.end);
+  if (options.overlap) {
+    if (!(startMs < endMs)) return false;
+    if (options.fromMs !== undefined && !(endMs > options.fromMs)) return false;
+    if (options.beforeMs !== undefined && !(startMs < options.beforeMs))
+      return false;
+    if (
+      options.labelSet &&
+      (!sample.label || !options.labelSet.has(sample.label))
+    )
+      return false;
+  } else {
+    if (options.fromMs !== undefined && startMs < options.fromMs) return false;
+    if (options.beforeMs !== undefined && startMs >= options.beforeMs)
+      return false;
+  }
+  if (options.cursor) {
+    const uuid = sample.uuid.toLowerCase();
+    if (sample.start > options.cursor.start) return false;
+    if (sample.start === options.cursor.start && uuid >= options.cursor.uuid)
+      return false;
+  }
+  return true;
+}
+
 export function browseHealth(
   db: Database,
   id: LedgerPartyId,
   input: HealthPageInput,
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ) {
   return readHealthPage(
     db,
@@ -1105,6 +2132,7 @@ export function browseHealth(
       input.from ? gte(reading.start, new Date(input.from)) : undefined,
       input.before ? lt(reading.start, new Date(input.before)) : undefined,
     ),
+    { overlap: false, bucket },
   );
 }
 
@@ -1113,52 +2141,250 @@ async function readHealthPage(
   id: LedgerPartyId,
   input: HealthPageInput,
   range: SQL | undefined,
+  options: {
+    overlap: boolean;
+    labels?: readonly string[];
+    bucket: R2Bucket | undefined;
+  },
 ) {
+  const client = getDb(db);
   const [date, uuid] = input.cursor?.split("/") ?? [];
-  const cursor = date && uuid ? { start: date, uuid } : undefined;
-  const rows = await getDb(db)
-    .select({
-      uuid: reading.uuid,
-      start: reading.start,
-      end: reading.end,
-      source: origin.source,
-      label: reading.label,
-      value: reading.value,
-      unit: origin.unit,
-      parts: reading.parts,
-    })
-    .from(reading)
-    .innerJoin(origin, eq(origin.id, reading.originId))
-    .where(
-      and(
-        inStream(db, id, input.type),
-        isNotNull(reading.start),
-        range,
-        cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
-        cursor
-          ? or(
-              lt(reading.start, new Date(cursor.start)),
-              and(
-                eq(reading.start, new Date(cursor.start)),
-                lt(reading.uuid, cursor.uuid),
-              ),
-            )
-          : undefined,
-      ),
-    )
-    .orderBy(desc(reading.start), desc(reading.uuid))
-    .limit(input.limit + 1);
-  const last = rows[input.limit - 1];
-  return {
-    nextCursor:
-      rows.length > input.limit && last?.start
-        ? `${last.start.toISOString()}/${last.uuid}`
-        : null,
-    samples: rows.slice(0, input.limit).map((row) => ({
-      ...row,
+  const cursor =
+    date && uuid ? { start: date, uuid: uuid.toLowerCase() } : undefined;
+  const fromDate = input.from ? new Date(input.from) : undefined;
+  const beforeDate = input.before ? new Date(input.before) : undefined;
+
+  const [streamRow] = await client
+    .select({ id: stream.id })
+    .from(stream)
+    .where(and(eq(stream.memberId, id), eq(stream.type, input.type)))
+    .limit(1);
+  if (!streamRow) {
+    return { nextCursor: null, samples: [] };
+  }
+
+  const hotQuery = () =>
+    client
+      .select({
+        uuid: reading.uuid,
+        start: reading.start,
+        end: reading.end,
+        source: origin.source,
+        label: reading.label,
+        value: reading.value,
+        unit: origin.unit,
+        parts: reading.parts,
+      })
+      .from(reading)
+      .innerJoin(origin, eq(origin.id, reading.originId))
+      .where(
+        and(
+          eq(reading.streamId, streamRow.id),
+          isNotNull(reading.start),
+          range,
+          cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
+          cursor
+            ? or(
+                lt(reading.start, new Date(cursor.start)),
+                and(
+                  eq(reading.start, new Date(cursor.start)),
+                  lt(reading.uuid, cursor.uuid),
+                ),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(desc(reading.start), desc(reading.uuid))
+      .limit(input.limit + 1);
+
+  const matchingSegments = options.bucket
+    ? await client
+        .select({
+          id: healthArchiveSegment.id,
+          monthKey: healthArchiveSegment.monthKey,
+          generation: healthArchiveSegment.generation,
+          objectKey: healthArchiveSegment.objectKey,
+          minStart: healthArchiveSegment.minStart,
+        })
+        .from(healthArchiveSegment)
+        .where(
+          and(
+            eq(healthArchiveSegment.streamId, streamRow.id),
+            isNull(healthArchiveSegment.erasedAt),
+            options.overlap
+              ? fromDate
+                ? gt(healthArchiveSegment.maxEnd, fromDate)
+                : undefined
+              : fromDate
+                ? gte(healthArchiveSegment.maxStart, fromDate)
+                : undefined,
+            beforeDate
+              ? lt(healthArchiveSegment.minStart, beforeDate)
+              : undefined,
+            cursor
+              ? lte(healthArchiveSegment.minStart, new Date(cursor.start))
+              : undefined,
+          ),
+        )
+        .orderBy(
+          desc(healthArchiveSegment.monthKey),
+          desc(healthArchiveSegment.generation),
+        )
+    : [];
+
+  const hotRows = await hotQuery();
+
+  if (matchingSegments.length === 0 || !options.bucket) {
+    const last = hotRows[input.limit - 1];
+    return {
+      nextCursor:
+        hotRows.length > input.limit && last?.start
+          ? `${last.start.toISOString()}/${last.uuid}`
+          : null,
+      samples: hotRows.slice(0, input.limit).map((row) => ({
+        ...row,
+        start: row.start!.toISOString(),
+        end: row.end!.toISOString(),
+      })),
+    };
+  }
+
+  // Dual-source merge: hot HealthReading rows and tombstones (in HealthReading
+  // or HealthReadingLocator) always take precedence over immutable R2 segments.
+  const byUuid = new Map<string, BrowseSampleRow>();
+  for (const row of hotRows) {
+    const normalizedUuid = row.uuid.toLowerCase();
+    byUuid.set(normalizedUuid, {
+      uuid: normalizedUuid,
       start: row.start!.toISOString(),
       end: row.end!.toISOString(),
-    })),
+      source: row.source,
+      label: row.label,
+      value: row.value,
+      unit: row.unit,
+      parts: row.parts,
+    });
+  }
+
+  const filterOpts = {
+    overlap: options.overlap,
+    fromMs: fromDate?.getTime(),
+    beforeMs: beforeDate?.getTime(),
+    labelSet: options.labels?.length ? new Set(options.labels) : undefined,
+    cursor,
+  };
+
+  const segmentsByMonth = new Map<
+    string,
+    Array<(typeof matchingSegments)[number]>
+  >();
+  for (const seg of matchingSegments) {
+    let list = segmentsByMonth.get(seg.monthKey);
+    if (!list) {
+      list = [];
+      segmentsByMonth.set(seg.monthKey, list);
+    }
+    list.push(seg);
+  }
+
+  for (const [monthKey, segs] of segmentsByMonth) {
+    const candidatesByUuid = new Map<
+      string,
+      Array<{ segId: string; rec: ArchivedHealthSample }>
+    >();
+    for (const seg of segs) {
+      const records = await readArchiveSegmentRecords(
+        options.bucket,
+        seg.objectKey,
+      );
+      if (!records) continue;
+      for (const rec of records) {
+        const normalizedUuid = rec.uuid.toLowerCase();
+        if (byUuid.has(normalizedUuid)) continue;
+        if (matchesArchivedFilter(rec, filterOpts)) {
+          let entries = candidatesByUuid.get(normalizedUuid);
+          if (!entries) {
+            entries = [];
+            candidatesByUuid.set(normalizedUuid, entries);
+          }
+          entries.push({
+            segId: seg.id,
+            rec: { ...rec, uuid: normalizedUuid },
+          });
+        }
+      }
+    }
+
+    if (candidatesByUuid.size > 0) {
+      const candidateIds = [...candidatesByUuid.keys()];
+      const [hotOverrides, liveLocators] = await Promise.all([
+        client
+          .select({ uuid: reading.uuid })
+          .from(reading)
+          .where(
+            and(
+              eq(reading.streamId, streamRow.id),
+              inArray(reading.uuid, candidateIds),
+            ),
+          ),
+        client
+          .select({
+            uuid: healthReadingLocator.uuid,
+            segmentId: healthReadingLocator.segmentId,
+          })
+          .from(healthReadingLocator)
+          .where(
+            and(
+              eq(healthReadingLocator.streamId, streamRow.id),
+              inArray(healthReadingLocator.uuid, candidateIds),
+              eq(healthReadingLocator.deleted, false),
+              isNotNull(healthReadingLocator.segmentId),
+            ),
+          ),
+      ]);
+      const hotSet = new Set(hotOverrides.map((row) => row.uuid.toLowerCase()));
+      const liveSegmentByUuid = new Map(
+        liveLocators.map((row) => [row.uuid.toLowerCase(), row.segmentId!]),
+      );
+
+      for (const [candidateUuid, entries] of candidatesByUuid) {
+        if (hotSet.has(candidateUuid)) continue;
+        const authoritativeSegId = liveSegmentByUuid.get(candidateUuid);
+        if (!authoritativeSegId) continue;
+        const matched = entries.find(
+          (entry) => entry.segId === authoritativeSegId,
+        );
+        if (!matched) continue;
+        byUuid.set(candidateUuid, {
+          uuid: candidateUuid,
+          start: matched.rec.start,
+          end: matched.rec.end,
+          source: matched.rec.source,
+          label: matched.rec.label,
+          value: matched.rec.value,
+          unit: matched.rec.unit,
+          parts: matched.rec.parts,
+        });
+      }
+    }
+
+    // Segments are strictly partitioned by start monthKey DESC; once we have
+    // limit + 1 records at or after this month's start, older months cannot win.
+    const monthStartIso = monthKeyBounds(monthKey).monthStart.toISOString();
+    let countAtOrAfterMonth = 0;
+    for (const row of byUuid.values()) {
+      if (row.start >= monthStartIso) countAtOrAfterMonth++;
+    }
+    if (countAtOrAfterMonth >= input.limit + 1) break;
+  }
+
+  const merged = [...byUuid.values()].sort(compareBrowseRowsDesc);
+  const page = merged.slice(0, input.limit);
+  const last = page[input.limit - 1];
+  return {
+    nextCursor:
+      merged.length > input.limit && last ? `${last.start}/${last.uuid}` : null,
+    samples: page,
   };
 }
 
@@ -1172,6 +2398,7 @@ export async function browseOverlappingHealth(
   db: Database,
   id: LedgerPartyId,
   input: HealthPageInput & { labels?: readonly string[] },
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ) {
   const fromDate = input.from ? new Date(input.from) : undefined;
   const beforeDate = input.before ? new Date(input.before) : undefined;
@@ -1199,6 +2426,7 @@ export async function browseOverlappingHealth(
           )
         : undefined,
     ),
+    { overlap: true, labels, bucket },
   );
 }
 
@@ -1206,8 +2434,18 @@ export async function healthDetail(
   db: Database,
   id: LedgerPartyId,
   input: { type: string; uuid: string; index: number },
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ) {
-  const [row] = await getDb(db)
+  const client = getDb(db);
+  const [streamRow] = await client
+    .select({ id: stream.id })
+    .from(stream)
+    .where(and(eq(stream.memberId, id), eq(stream.type, input.type)))
+    .limit(1);
+  if (!streamRow) denied();
+
+  const targetUuid = input.uuid.toLowerCase();
+  const [row] = await client
     .select({
       start: reading.start,
       end: reading.end,
@@ -1219,7 +2457,7 @@ export async function healthDetail(
       data: part.data,
     })
     .from(reading)
-    .innerJoin(origin, eq(origin.id, reading.originId))
+    .leftJoin(origin, eq(origin.id, reading.originId))
     .leftJoin(
       part,
       and(
@@ -1229,19 +2467,71 @@ export async function healthDetail(
       ),
     )
     .where(
-      and(
-        inStream(db, id, input.type),
-        eq(reading.uuid, input.uuid),
-        isNotNull(reading.start),
-      ),
+      and(eq(reading.streamId, streamRow.id), eq(reading.uuid, targetUuid)),
     );
-  if (!row?.start || !row.end || input.index >= Math.max(1, row.parts))
-    denied();
+
+  if (row) {
+    // Hot table row exists (either live or tombstone with start = NULL).
+    if (!row.start || !row.end || input.index >= Math.max(1, row.parts))
+      denied();
+    return {
+      data: row.parts
+        ? (row.data ?? denied())
+        : joinDetail({
+            ...row,
+            start: row.start,
+            end: row.end,
+            envelope: row.envelope ?? "{}",
+          }),
+      parts: Math.max(1, row.parts),
+    };
+  }
+
+  // Fallback to archived R2 segment via compact HealthReadingLocator.
+  const [locator] = await client
+    .select({
+      segmentId: healthReadingLocator.segmentId,
+      deleted: healthReadingLocator.deleted,
+    })
+    .from(healthReadingLocator)
+    .where(
+      and(
+        eq(healthReadingLocator.streamId, streamRow.id),
+        eq(healthReadingLocator.uuid, targetUuid),
+      ),
+    )
+    .limit(1);
+  if (!locator || locator.deleted || !locator.segmentId || !bucket) denied();
+
+  const [seg] = await client
+    .select({ objectKey: healthArchiveSegment.objectKey })
+    .from(healthArchiveSegment)
+    .where(
+      and(
+        eq(healthArchiveSegment.id, locator.segmentId),
+        eq(healthArchiveSegment.streamId, streamRow.id),
+        isNull(healthArchiveSegment.erasedAt),
+      ),
+    )
+    .limit(1);
+  if (!seg) denied();
+
+  const records = await readArchiveSegmentRecords(bucket, seg.objectKey);
+  const archived = records?.find((r) => r.uuid.toLowerCase() === targetUuid);
+  if (!archived || input.index >= Math.max(1, archived.parts)) denied();
+
   return {
-    data: row.parts
-      ? (row.data ?? denied())
-      : joinDetail({ ...row, start: row.start, end: row.end }),
-    parts: Math.max(1, row.parts),
+    data: archived.parts
+      ? (archived.partPayloads?.[input.index] ?? denied())
+      : joinDetail({
+          start: new Date(archived.start),
+          end: new Date(archived.end),
+          value: archived.value,
+          flags: archived.flags,
+          extra: archived.extra,
+          envelope: archived.envelope,
+        }),
+    parts: Math.max(1, archived.parts),
   };
 }
 
@@ -1411,9 +2701,7 @@ export async function readDailyHealthQuantity(
 
   let flatRows: DailyQuantityRow[];
 
-  // Older materialized entries omitted source for these metrics. Read the
-  // bounded raw range so the preferred-source rule also holds for old data.
-  if (found.daysRolledUp && !preferInBody) {
+  if (found.daysRolledUp) {
     const dayRows = await readHealthDayStages(db, found.id, dateFrom, dateTo);
     flatRows = dayRows.flatMap((row) =>
       (row.stages?.bySourceUnit ?? []).map((entry) => ({
@@ -1504,29 +2792,119 @@ export async function readSleepingHeartRate(
   db: Database,
   memberId: LedgerPartyId,
   asleep: ReadonlyArray<{ wakeDate: string; start: Date; end: Date }>,
+  bucket: R2Bucket | undefined = getArchiveBucket(),
 ): Promise<Map<string, number>> {
   if (asleep.length === 0) return new Map();
-  const res = await getDb(db).execute<{ day: string; bpm: number }>(sql`
-    WITH source_steps AS (
+  const client = getDb(db);
+  const [hrStream] = await client
+    .select({ id: stream.id })
+    .from(stream)
+    .where(and(eq(stream.memberId, memberId), eq(stream.type, HEART_RATE)))
+    .limit(1);
+  if (!hrStream) return new Map();
+
+  const asleepJson = JSON.stringify(asleep);
+  let minStartMs = Number.POSITIVE_INFINITY;
+  let maxEndMs = Number.NEGATIVE_INFINITY;
+  for (const interval of asleep) {
+    const s = interval.start.getTime();
+    const e = interval.end.getTime();
+    if (s < minStartMs) minStartMs = s;
+    if (e > maxEndMs) maxEndMs = e;
+  }
+  const coldSamples = await loadColdArchivedSamples(
+    db,
+    hrStream.id,
+    and(
+      isNotNull(healthReadingLocator.start),
+      gte(healthReadingLocator.start, new Date(minStartMs)),
+      lt(healthReadingLocator.start, new Date(maxEndMs)),
+      sql`EXISTS (
+        SELECT 1
+        FROM jsonb_to_recordset(${asleepJson}::jsonb)
+          AS asleep("wakeDate" text, "start" timestamptz, "end" timestamptz)
+        WHERE ${healthReadingLocator.start} >= asleep."start" AT TIME ZONE 'UTC'
+          AND ${healthReadingLocator.start} < asleep."end" AT TIME ZONE 'UTC'
+      )`,
+    )!,
+    bucket,
+  );
+  const validCold = coldSamples.filter(
+    (sample) => sample.value !== null && sample.value > 0,
+  );
+
+  if (validCold.length === 0) {
+    const res = await client.execute<{ day: string; bpm: number }>(sql`
+      WITH source_steps AS (
+        SELECT
+          asleep."wakeDate" AS day,
+          date_bin('5 minutes', sample.start, TIMESTAMP '2000-01-01') AS step,
+          sample.source,
+          avg(sample.value) AS bpm
+        FROM jsonb_to_recordset(${asleepJson}::jsonb)
+          AS asleep("wakeDate" text, "start" timestamptz, "end" timestamptz)
+        CROSS JOIN LATERAL (
+          SELECT ${reading.start} AS start, ${reading.value} AS value, ${origin.source} AS source
+          FROM ${reading}
+          JOIN ${origin} ON ${origin.id} = ${reading.originId}
+          WHERE ${reading.streamId} = ${hrStream.id}
+            AND ${reading.start} >= asleep."start" AT TIME ZONE 'UTC'
+            AND ${reading.start} < asleep."end" AT TIME ZONE 'UTC'
+            AND ${reading.value} > 0
+          -- Keeps one HealthReading_time probe per interval. Flattened, the range
+          -- join is planned as a scan of every reading.
+          OFFSET 0
+        ) sample
+        GROUP BY 1, 2, 3
+      ), steps AS (
+        SELECT day, step, avg(bpm) AS bpm
+        FROM source_steps
+        GROUP BY day, step
+      )
+      SELECT day, avg(bpm)::double precision AS bpm
+      FROM steps
+      GROUP BY day
+    `);
+    return new Map(res.rows.map((row) => [row.day, Number(row.bpm)]));
+  }
+
+  const res = await client.execute<{ day: string; bpm: number }>(sql`
+    WITH combined AS (
       SELECT
         asleep."wakeDate" AS day,
         date_bin('5 minutes', sample.start, TIMESTAMP '2000-01-01') AS step,
         sample.source,
-        avg(sample.value) AS bpm
-      FROM jsonb_to_recordset(${JSON.stringify(asleep)}::jsonb)
+        sample.value
+      FROM jsonb_to_recordset(${asleepJson}::jsonb)
         AS asleep("wakeDate" text, "start" timestamptz, "end" timestamptz)
       CROSS JOIN LATERAL (
         SELECT ${reading.start} AS start, ${reading.value} AS value, ${origin.source} AS source
         FROM ${reading}
         JOIN ${origin} ON ${origin.id} = ${reading.originId}
-        WHERE ${inStream(db, memberId, "HKQuantityTypeIdentifierHeartRate")}
+        WHERE ${reading.streamId} = ${hrStream.id}
           AND ${reading.start} >= asleep."start" AT TIME ZONE 'UTC'
           AND ${reading.start} < asleep."end" AT TIME ZONE 'UTC'
           AND ${reading.value} > 0
-        -- Keeps one HealthReading_time probe per interval. Flattened, the range
-        -- join is planned as a scan of every reading.
         OFFSET 0
       ) sample
+      UNION ALL
+      SELECT
+        asleep."wakeDate" AS day,
+        date_bin('5 minutes', c.start, TIMESTAMP '2000-01-01') AS step,
+        c.source,
+        c.value
+      FROM jsonb_to_recordset(${asleepJson}::jsonb)
+        AS asleep("wakeDate" text, "start" timestamptz, "end" timestamptz)
+      JOIN unnest(
+        ${orderedArrayLiteral(validCold.map((s) => new Date(s.start)))}::timestamp[],
+        ${orderedArrayLiteral(validCold.map((s) => s.value))}::double precision[],
+        ${orderedArrayLiteral(validCold.map((s) => s.source))}::text[]
+      ) AS c(start, value, source)
+        ON c.start >= asleep."start" AT TIME ZONE 'UTC'
+       AND c.start < asleep."end" AT TIME ZONE 'UTC'
+    ), source_steps AS (
+      SELECT day, step, source, avg(value) AS bpm
+      FROM combined
       GROUP BY 1, 2, 3
     ), steps AS (
       SELECT day, step, avg(bpm) AS bpm

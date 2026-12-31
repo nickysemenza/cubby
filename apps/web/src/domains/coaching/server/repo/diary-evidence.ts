@@ -9,6 +9,7 @@ import { mealRecipeAffectingDecisionsSql } from "~/server/db/helpers/meal-recipe
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { productUnitMappings } from "~/server/db/tables/food";
+import { CURRENT_HEALTH_ROLLUP_VERSION } from "~/server/db/tables/health";
 
 const liveRecipePortionsForMember = (memberId: LedgerPartyId) => sql`
         FROM "MealRecipePortion" pr
@@ -140,13 +141,22 @@ export async function getDiaryAndWeightEvidenceStart(
       SELECT min(m."date") AS d
         ${liveRecipePortionsForMember(memberId)}
       UNION ALL
+      SELECT min(hd.date::date) AS d
+        FROM "HealthStream" h
+        JOIN "HealthDay" hd ON hd."streamId" = h.id
+       WHERE h."memberId" = ${memberId}
+         AND h."type" = 'HKQuantityTypeIdentifierBodyMass'
+         AND h."daysRolledUp"
+         AND h."rollupVersion" >= ${CURRENT_HEALTH_ROLLUP_VERSION}
+         AND (hd.stages->>'preferredWeightKg')::double precision > 0
+      UNION ALL
       SELECT (min(s."start") AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date AS d
-        FROM "HealthReading" s
+        FROM "HealthStream" h
+        JOIN "HealthReading" s ON s."streamId" = h.id
         JOIN "HealthOrigin" o ON o.id = s."originId" AND o."unit" = 'kg'
-       WHERE s."streamId" = (
-               SELECT h.id FROM "HealthStream" h
-                WHERE h."memberId" = ${memberId}
-                  AND h."type" = 'HKQuantityTypeIdentifierBodyMass')
+       WHERE h."memberId" = ${memberId}
+         AND h."type" = 'HKQuantityTypeIdentifierBodyMass'
+         AND NOT (h."daysRolledUp" AND h."rollupVersion" >= ${CURRENT_HEALTH_ROLLUP_VERSION})
          AND s."value" > 0
     ) bounds
   `);

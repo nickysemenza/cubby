@@ -52,6 +52,8 @@ export const healthConnection = pgTable(
     index("HealthConnection_install").on(t.installId),
   ],
 );
+export const CURRENT_HEALTH_ROLLUP_VERSION = 2;
+
 export const healthCoverage = pgTable(
   "HealthCoverage",
   {
@@ -60,6 +62,8 @@ export const healthCoverage = pgTable(
     count: integer("count").notNull().default(0),
     checkedAt: timestamp("checkedAt").notNull(),
     complete: boolean("complete").notNull(),
+    earliest: timestamp("earliest"),
+    latest: timestamp("latest"),
   },
   (t) => [primaryKey({ columns: [t.memberId, t.type] })],
 );
@@ -72,6 +76,8 @@ export const healthStream = pgTable(
     type: text("type").notNull(),
     /** True once historical readings for this stream have been rolled into `HealthDay`. */
     daysRolledUp: boolean("daysRolledUp").notNull().default(false),
+    /** Rollup schema version (1 = initial quantity rollups, 2 = InBody sources + sleep/HR rollups). */
+    rollupVersion: integer("rollupVersion").notNull().default(1),
   },
   (t) => [uniqueIndex("HealthStream_member_type").on(t.memberId, t.type)],
 );
@@ -131,16 +137,34 @@ export interface HealthDaySourceUnit {
   count: number;
 }
 
+export interface HealthDaySleepInterval {
+  start: string;
+  end: string;
+}
+
+export interface HealthDaySleep {
+  asleepDeep: number;
+  asleepCore: number;
+  asleepREM: number;
+  asleepUnspecified: number;
+  awake: number;
+  totalAsleepHours: number;
+  asleepIntervals: HealthDaySleepInterval[];
+  sleepingHrBpm: number | null;
+}
+
 export interface HealthDayStages {
   bySourceUnit?: HealthDaySourceUnit[];
   /** Preferred daily weigh-in (InBody first, then earliest reading of household day) in kg. */
   preferredWeightKg?: number | null;
+  /** Wake-date sleep summary (`HKCategoryTypeIdentifierSleepAnalysis`), including sleeping HR when available. */
+  sleep?: HealthDaySleep;
 }
 
 /**
- * Per-stream household-day rollup maintained on upload so daily quantity plots
- * and coaching weight lookups read one row per day instead of scanning millions
- * of raw `HealthReading` rows.
+ * Per-stream household-day rollup maintained on upload so daily quantity plots,
+ * sleep plots, and coaching weight lookups read one row per day instead of
+ * scanning millions of raw `HealthReading` rows.
  */
 export const healthDay = pgTable(
   "HealthDay",
@@ -170,3 +194,84 @@ export const healthReadingPart = pgTable(
   },
   (t) => [primaryKey({ columns: [t.streamId, t.uuid, t.index] })],
 );
+
+/**
+ * Manifest of immutable, versioned gzipped NDJSON segments stored in the private
+ * `cubby-archive` R2 bucket (`ARCHIVE_BUCKET`) for one stream-month.
+ */
+export const healthArchiveSegment = pgTable(
+  "HealthArchiveSegment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    monthKey: text("monthKey").notNull(),
+    generation: integer("generation").notNull().default(1),
+    objectKey: text("objectKey").notNull().unique(),
+    byteSize: integer("byteSize").notNull(),
+    sampleCount: integer("sampleCount").notNull(),
+    minStart: timestamp("minStart").notNull(),
+    maxStart: timestamp("maxStart").notNull(),
+    minEnd: timestamp("minEnd").notNull(),
+    maxEnd: timestamp("maxEnd").notNull(),
+    sha256: text("sha256").notNull(),
+    archivedAt: timestamp("archivedAt").notNull().defaultNow(),
+    erasedAt: timestamp("erasedAt"),
+  },
+  (t) => [
+    index("HealthArchiveSegment_stream_month_idx").on(t.streamId, t.monthKey),
+    index("HealthArchiveSegment_stream_start_idx").on(
+      t.streamId,
+      t.minStart,
+      t.maxStart,
+    ),
+  ],
+);
+
+export type HealthArchiveSegmentRow = typeof healthArchiveSegment.$inferSelect;
+
+/**
+ * Compact per-UUID locator and durable tombstone registry so archived readings
+ * resolve directly to their R2 segment and deleted UUIDs can never resurface
+ * from older immutable segments or stale device replays.
+ */
+export const healthReadingLocator = pgTable(
+  "HealthReadingLocator",
+  {
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    uuid: uuid("uuid").notNull(),
+    segmentId: uuid("segmentId").references(() => healthArchiveSegment.id, {
+      onDelete: "set null",
+    }),
+    start: timestamp("start"),
+    end: timestamp("end"),
+    deleted: boolean("deleted").notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.streamId, t.uuid] }),
+    index("HealthReadingLocator_stream_live_start_idx")
+      .on(t.streamId, t.start)
+      .where(sql`${t.deleted} = false AND ${t.start} IS NOT NULL`),
+  ],
+);
+
+export type HealthReadingLocatorRow = typeof healthReadingLocator.$inferSelect;
+
+/**
+ * Durable outbox of R2 health archive object keys queued for deletion during
+ * consent erasure. Rows are inserted in the same transaction that removes the
+ * health DB state and deleted only after `bucket.delete` succeeds.
+ */
+export const healthArchiveDeletion = pgTable("HealthArchiveDeletion", {
+  objectKey: text("objectKey").primaryKey(),
+  memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
+  enqueuedAt: timestamp("enqueuedAt").notNull().defaultNow(),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("lastError"),
+});
+
+export type HealthArchiveDeletionRow =
+  typeof healthArchiveDeletion.$inferSelect;
