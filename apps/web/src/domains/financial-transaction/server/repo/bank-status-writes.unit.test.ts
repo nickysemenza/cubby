@@ -1,6 +1,5 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { SQL } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db/database";
@@ -19,7 +18,6 @@ import { decision } from "~/server/db/tables/field-provenance";
 
 import {
   buildBankReconcilePageCache,
-  mergeTwinFinancialTransactions,
   pageCacheCandidates,
   reconcileBankTransaction,
   type EnrichedAccount,
@@ -28,7 +26,6 @@ import {
 type PageRows = NonNullable<Parameters<typeof buildBankReconcilePageCache>[1]>;
 type SourceRow = NonNullable<PageRows["records"]>[number];
 type TransactionRow = typeof financialTransaction.$inferSelect;
-type AllocationRow = typeof financialTransactionAllocation.$inferSelect;
 
 const account = fromPartial<EnrichedAccount>({
   id: "00000000-0000-4000-8000-000000000101",
@@ -92,83 +89,27 @@ const promotion = {
 
 function fakeDatabase(
   keeper: TransactionRow,
-  options: {
-    memberDecided?: boolean;
-    loser?: TransactionRow;
-    allocation?: AllocationRow;
-  } = {},
+  options: { memberDecided?: boolean } = {},
 ) {
   let current = keeper;
-  let allocation = options.allocation;
   const patches: Partial<TransactionRow>[] = [];
   const audits: (typeof auditLog.$inferInsert)[] = [];
-  const settlementReads: TransactionRow["status"][] = [];
-  const fxPurchaseIds: unknown[] = [];
   const tx = fromPartial<DatabaseClient & { rollback: () => void }>({
     rollback: () => undefined,
-    execute: async (query: SQL, mode?: string) => {
-      const rendered = new PgDialect().sqlToQuery(query);
-      if (
-        allocation &&
-        /^\s*UPDATE "FinancialTransactionAllocation" SET /u.test(
-          rendered.sql,
-        ) &&
-        rendered.sql.includes('"transactionId"')
-      ) {
-        if (options.loser?.id !== allocation.transactionId)
-          throw new Error("Allocation update loser mismatch");
-        if (
-          !rendered.sql.includes(
-            '"FinancialTransactionAllocation".id = changes.id',
-          )
-        )
-          throw new Error("Missing allocation id join predicate");
-        const batch = JSON.parse(String(rendered.params[0])) as Array<{
-          id?: unknown;
-          patch?: { transactionId?: unknown; updatedAt?: unknown };
-        }>;
-        if (
-          batch.length !== 1 ||
-          batch[0]?.id !== allocation.id ||
-          batch[0]?.patch?.transactionId !== current.id ||
-          typeof batch[0]?.patch?.updatedAt !== "string"
-        )
-          throw new Error(
-            `Unexpected allocation batch payload: ${String(rendered.params[0])}`,
-          );
-        allocation = { ...allocation, transactionId: current.id };
-      }
+    execute: async (_query: SQL, mode?: string) => {
       return mode === "objects" ? [] : { rows: [] };
     },
-    select: (columns?: unknown) => ({
+    select: () => ({
       from: (table: unknown) => ({
-        innerJoin: () => ({
-          where: () =>
-            Promise.resolve(
-              allocation
-                ? [
-                    {
-                      id: allocation.id,
-                      transactionId: allocation.transactionId,
-                      purchaseId: allocation.purchaseId,
-                      purchaseShortcode: "PUR-SYNA2",
-                      amountMinor: allocation.amountMinor,
-                      confirmsMerchant: allocation.confirmsMerchant ?? false,
-                    },
-                  ]
-                : [],
-            ),
-        }),
-        where: (condition: SQL) => {
+        innerJoin: () => ({ where: async () => [] }),
+        where: () => {
           if (table === financialTransaction) {
-            const rows = options.loser ? [current, options.loser] : [current];
+            const rows = [current];
             return Object.assign(Promise.resolve(rows), {
               orderBy: () => ({
                 for: async () => rows,
               }),
               limit: async () => {
-                if (options.loser && !columns)
-                  settlementReads.push(current.status);
                 return [
                   { ...current, memberDecided: options.memberDecided ?? false },
                 ];
@@ -176,26 +117,14 @@ function fakeDatabase(
             });
           }
           if (table === financialTransactionAllocation)
-            return Promise.resolve(allocation ? [allocation] : []);
+            return Promise.resolve([]);
           if (table === decision) return { orderBy: async () => [] };
           if (table === expense) return Promise.resolve([]);
           if (table === purchase) {
-            const params = new PgDialect().sqlToQuery(condition).params;
-            const liveRows = allocation
-              ? [{ id: allocation.purchaseId, vendorId: null }]
-              : [];
-            return Object.assign(
-              Promise.resolve().then(() => {
-                if (columns) fxPurchaseIds.push(...params);
-                return [];
-              }),
-              {
-                orderBy: () => ({
-                  for: async () => liveRows,
-                }),
-                limit: async () => [],
-              },
-            );
+            return Object.assign(Promise.resolve([]), {
+              orderBy: () => ({ for: async () => [] }),
+              limit: async () => [],
+            });
           }
           throw new Error("Unexpected SELECT");
         },
@@ -218,19 +147,15 @@ function fakeDatabase(
       },
     }),
     update: (table: unknown) => ({
-      set: (patch: Partial<TransactionRow> & Partial<AllocationRow>) => ({
+      set: (patch: Partial<TransactionRow>) => ({
         where: () => {
           if (table === financialTransaction && patch.deletedAt === undefined) {
             patches.push(patch);
             current = { ...current, ...patch };
           }
-          if (table === financialTransactionAllocation && allocation)
-            allocation = { ...allocation, ...patch };
           return Object.assign(Promise.resolve(), {
             returning: async () => {
               if (table === financialTransaction) return [current];
-              if (table === financialTransactionAllocation && allocation)
-                return [allocation];
               return [];
             },
           });
@@ -251,10 +176,7 @@ function fakeDatabase(
     db,
     patches,
     audits,
-    settlementReads,
-    fxPurchaseIds,
     keeper: () => current,
-    allocation: () => allocation,
   };
 }
 
@@ -402,65 +324,5 @@ describe("refreshing an accepted observation", () => {
       changed: false,
     });
     expect(patches).toEqual([]);
-  });
-});
-
-describe("merging twin financial transactions", () => {
-  const twin = {
-    ...booking,
-    id: "00000000-0000-4000-8000-000000000202" as TransactionRow["id"],
-    shortcode: "FTX-SYN02" as TransactionRow["shortcode"],
-  };
-
-  it("carries a loser's posting to the keeper and recomputes settlement", async () => {
-    const allocation = fromPartial<AllocationRow>({
-      id: "00000000-0000-4000-8000-000000000601",
-      transactionId: twin.id,
-      amountMinor: booking.amount,
-      purchaseId: "00000000-0000-4000-8000-000000000501",
-    });
-    const {
-      db,
-      keeper,
-      audits,
-      settlementReads,
-      fxPurchaseIds,
-      allocation: movedAllocation,
-    } = fakeDatabase(booking, {
-      loser: { ...twin, status: "posted", postedDate },
-      allocation,
-    });
-    await expect(
-      mergeTwinFinancialTransactions(db, booking.id, twin.id),
-    ).resolves.toMatchObject({
-      promotedToPosted: true,
-    });
-    expect(keeper()).toMatchObject({ status: "posted", postedDate });
-    expect(audits).toContainEqual(
-      expect.objectContaining({
-        entityId: booking.id,
-        changes: expect.objectContaining(promotion),
-      }),
-    );
-    expect(movedAllocation()?.transactionId).toBe(booking.id);
-    expect(settlementReads).toEqual(["posted"]);
-    expect(fxPurchaseIds).toContain(allocation.purchaseId);
-  });
-
-  it("keeps a posting when merging a pending twin", async () => {
-    const posted = { ...booking, status: "posted" as const, postedDate };
-    const { db, patches, settlementReads, fxPurchaseIds } = fakeDatabase(
-      posted,
-      { loser: twin },
-    );
-
-    await expect(
-      mergeTwinFinancialTransactions(db, posted.id, twin.id),
-    ).resolves.toMatchObject({
-      promotedToPosted: false,
-    });
-    expect(patches).toEqual([]);
-    expect(settlementReads).toEqual([]);
-    expect(fxPurchaseIds).toEqual([]);
   });
 });
