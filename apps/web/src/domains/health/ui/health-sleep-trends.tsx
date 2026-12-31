@@ -15,8 +15,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
-  QueryErrorSheet,
 } from "~/domains/plot/ui/analytics-chrome";
+import { QueryError } from "~/ui/primitives/error-display";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
   buildExploreSearch,
@@ -464,7 +464,7 @@ export function HealthSleepTrends({
 
         {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
         {lanesQuery.error ? (
-          <QueryErrorSheet label="sleep data" error={lanesQuery.error} />
+          <QueryError query={lanesQuery} title="sleep data" />
         ) : lanesQuery.isLoading && !stages ? (
           <Skeleton className="h-[320px] w-full rounded-sheet" />
         ) : stages ? (
@@ -540,10 +540,7 @@ export function HealthSleepTrends({
 
         {/* Body composition (Scale weight, Lean body mass, Body fat %, BMI) */}
         {bodyCompQuery.error ? (
-          <QueryErrorSheet
-            label="body composition data"
-            error={bodyCompQuery.error}
-          />
+          <QueryError query={bodyCompQuery} title="body composition data" />
         ) : bodyCompQuery.isLoading && !bodyCompQuery.data ? (
           <Skeleton className="h-[380px] w-full rounded-sheet" />
         ) : bodyCompQuery.data ? (

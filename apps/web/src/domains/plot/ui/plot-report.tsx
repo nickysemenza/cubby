@@ -19,7 +19,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { QueryErrorSheet } from "./analytics-chrome";
+import { QueryError } from "~/ui/primitives/error-display";
 import { wellnessQueryWindow } from "./event-wellness";
 import type { ExploreHighlight, ExploreReportFilter } from "./explore-state";
 import {
@@ -245,8 +245,7 @@ export function PlotReport({
   );
 
   const loading = <Skeleton className="h-64 w-full" />;
-  if (current.error)
-    return <QueryErrorSheet label="Report" error={current.error} />;
+  if (current.error) return <QueryError query={current} title="report" />;
   if (current.isLoading) return loading;
 
   return (

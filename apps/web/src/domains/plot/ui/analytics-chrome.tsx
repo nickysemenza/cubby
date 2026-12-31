@@ -6,7 +6,6 @@ import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { Picker } from "~/ui/forms/picker";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { buttonVariants } from "~/ui/primitives/button";
-import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 
 import type { buildExploreSearch } from "./plot-format";
@@ -110,25 +109,5 @@ export function AnalyticsToolbar({
         </Link>
       ) : null}
     </Row>
-  );
-}
-
-/** Shared error panel for analytics hub queries. */
-export function QueryErrorSheet({
-  label,
-  error,
-}: {
-  label: string;
-  error: unknown;
-}) {
-  return (
-    <Panel
-      tone="default"
-      flush
-      className="border-destructive/40 p-4 text-sm text-destructive"
-    >
-      Could not load {label}:{" "}
-      {error instanceof Error ? error.message : "Unknown error"}
-    </Panel>
   );
 }

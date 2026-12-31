@@ -22,7 +22,6 @@ import { householdPulseQueryOptions } from "~/domains/home/ui/household-pulse";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
-  QueryErrorSheet,
 } from "~/domains/plot/ui/analytics-chrome";
 import {
   PlotCanvas,
@@ -93,7 +92,7 @@ import { ReceiptIcon } from "~/ui/icons/receipt.gen";
 import { RefundIcon } from "~/ui/icons/refund.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- clickable category rows with stopPropagation drill/inspect controls
@@ -1471,6 +1470,11 @@ export function SpendingWorkbench({
               <SpendingCategoriesTab
                 heroChartData={heroChartData}
                 heroChartError={heroChartError}
+                onRetryHeroChart={() =>
+                  void (splitMode === "party"
+                    ? partySplitQuery.refetch()
+                    : heroQuery.refetch())
+                }
                 heroChartLoading={heroChartLoading}
                 splitMode={splitMode}
                 role={role}
@@ -1519,6 +1523,7 @@ export function SpendingWorkbench({
               <Stack gap="md">
                 <SpendingVendorsTab
                   error={vendorsQuery.error}
+                  onRetry={() => void vendorsQuery.refetch()}
                   isLoading={vendorsQuery.isLoading}
                   data={vendorsQuery.data}
                   partyData={
@@ -1560,6 +1565,7 @@ export function SpendingWorkbench({
               <Stack gap="md">
                 <SpendingProjectsTab
                   error={projectsQuery.error}
+                  onRetry={() => void projectsQuery.refetch()}
                   isLoading={projectsQuery.isLoading}
                   data={projectsQuery.data}
                   partyData={
@@ -1600,6 +1606,7 @@ export function SpendingWorkbench({
             <TabsContent value="ytd" className="mt-4">
               <SpendingYtdTab
                 error={ytdQuery.error}
+                onRetry={() => void ytdQuery.refetch()}
                 isLoading={ytdQuery.isLoading}
                 data={ytdQuery.data}
                 splitMode={splitMode}
@@ -1615,10 +1622,13 @@ export function SpendingWorkbench({
                 role={role}
                 effectiveHouseholdSplit={effectiveHouseholdSplit}
                 partyError={partyTotalsQuery.error}
+                onRetryParty={() => void partyTotalsQuery.refetch()}
                 partyData={partyTotalsQuery.data}
                 heroError={heroQuery.error}
+                onRetryHero={() => void heroQuery.refetch()}
                 heroData={heroQuery.data}
                 costTypeError={costTypeQuery.error}
+                onRetryCostType={() => void costTypeQuery.refetch()}
                 costTypeData={costTypeQuery.data}
                 categorySeries={categorySeries}
                 compare={compare}
@@ -1758,6 +1768,7 @@ function AttributionMatrixWithSlice({
 function SpendingCategoriesTab({
   heroChartData,
   heroChartError,
+  onRetryHeroChart,
   heroChartLoading,
   splitMode,
   role,
@@ -1797,6 +1808,7 @@ function SpendingCategoriesTab({
 }: {
   heroChartData: PlotQueryOutput | undefined;
   heroChartError: unknown;
+  onRetryHeroChart: () => void;
   heroChartLoading: boolean;
   splitMode: "dimension" | "party";
   role: ContributionRole;
@@ -1871,7 +1883,11 @@ function SpendingCategoriesTab({
   return (
     <Stack gap="md">
       {heroChartError ? (
-        <QueryErrorSheet label="spending breakdown" error={heroChartError} />
+        <InlineLoadFailure
+          title="spending breakdown"
+          error={heroChartError}
+          onRetry={onRetryHeroChart}
+        />
       ) : heroChartLoading ? (
         <Skeleton className="h-[360px] w-full rounded-sheet" />
       ) : heroChartData ? (
@@ -1965,6 +1981,7 @@ function SpendingCategoriesTab({
 
 function SpendingYtdTab({
   error,
+  onRetry,
   isLoading,
   data,
   splitMode,
@@ -1974,6 +1991,7 @@ function SpendingYtdTab({
   onInspect,
 }: {
   error: unknown;
+  onRetry: () => void;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
   splitMode: "dimension" | "party";
@@ -1982,7 +2000,11 @@ function SpendingYtdTab({
   headerControls: ReactNode;
   onInspect: (target: PlotInspectTarget) => void;
 }) {
-  if (error) return <QueryErrorSheet label="YTD pace" error={error} />;
+  if (error) {
+    return (
+      <InlineLoadFailure title="YTD pace" error={error} onRetry={onRetry} />
+    );
+  }
   if (isLoading && !data) {
     return <Skeleton className="h-[360px] w-full rounded-sheet" />;
   }
@@ -2127,10 +2149,13 @@ function SpendingDistributionTab({
   role,
   effectiveHouseholdSplit,
   partyError,
+  onRetryParty,
   partyData,
   heroError,
+  onRetryHero,
   heroData,
   costTypeError,
+  onRetryCostType,
   costTypeData,
   categorySeries,
   compare,
@@ -2145,10 +2170,13 @@ function SpendingDistributionTab({
   role: ContributionRole;
   effectiveHouseholdSplit: boolean;
   partyError: unknown;
+  onRetryParty: () => void;
   partyData: PlotQueryOutput | undefined;
   heroError: unknown;
+  onRetryHero: () => void;
   heroData: PlotQueryOutput | undefined;
   costTypeError: unknown;
+  onRetryCostType: () => void;
   costTypeData: PlotQueryOutput | undefined;
   categorySeries: readonly PlotSeriesOut[];
   compare: PlotCompareMode;
@@ -2164,9 +2192,10 @@ function SpendingDistributionTab({
     <Stack gap="md">
       <div className="grid gap-4 lg:grid-cols-3">
         {partyError ? (
-          <QueryErrorSheet
-            label="attribution distribution"
+          <InlineLoadFailure
+            title="attribution distribution"
             error={partyError}
+            onRetry={onRetryParty}
           />
         ) : partyData ? (
           <ShareBreakdownCard
@@ -2187,7 +2216,11 @@ function SpendingDistributionTab({
           <Skeleton className="h-[320px] w-full rounded-sheet" />
         )}
         {heroError ? (
-          <QueryErrorSheet label="category distribution" error={heroError} />
+          <InlineLoadFailure
+            title="category distribution"
+            error={heroError}
+            onRetry={onRetryHero}
+          />
         ) : heroData ? (
           <ShareBreakdownCard
             data={heroData}
@@ -2200,9 +2233,10 @@ function SpendingDistributionTab({
           <Skeleton className="h-[320px] w-full rounded-sheet" />
         )}
         {costTypeError ? (
-          <QueryErrorSheet
-            label="cost type distribution"
+          <InlineLoadFailure
+            title="cost type distribution"
             error={costTypeError}
+            onRetry={onRetryCostType}
           />
         ) : costTypeData ? (
           <ShareBreakdownCard
@@ -2233,6 +2267,7 @@ const formatCentsFixed = (cents: number | null | undefined) =>
 /** Shared two-column ranked drivers + over-time chart for Vendors and Projects. */
 function EntityDriversPanel({
   error,
+  onRetry,
   errorLabel,
   isLoading,
   data,
@@ -2252,6 +2287,7 @@ function EntityDriversPanel({
   onInspectSeries,
 }: {
   error: unknown;
+  onRetry: () => void;
   errorLabel: string;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
@@ -2317,7 +2353,9 @@ function EntityDriversPanel({
   }, [data]);
 
   if (error) {
-    return <QueryErrorSheet label={errorLabel} error={error} />;
+    return (
+      <InlineLoadFailure title={errorLabel} error={error} onRetry={onRetry} />
+    );
   }
   if (isLoading && !view) {
     return (
@@ -2415,6 +2453,7 @@ function EntityDriversPanel({
 /** Two-column Vendors tab: ranked Top-12 bars on the left + Top-7 over time on the right. */
 function SpendingVendorsTab(props: {
   error: unknown;
+  onRetry: () => void;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
   partyData?: PlotQueryOutput;
@@ -2445,6 +2484,7 @@ function SpendingVendorsTab(props: {
 /** Two-column Projects tab: ranked project spend drivers + over-time trend. */
 function SpendingProjectsTab(props: {
   error: unknown;
+  onRetry: () => void;
   isLoading: boolean;
   data: PlotQueryOutput | undefined;
   partyData?: PlotQueryOutput;

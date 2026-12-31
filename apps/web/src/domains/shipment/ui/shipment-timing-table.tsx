@@ -8,7 +8,7 @@ import { humanize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
 import { useState } from "react";
 
-import { QueryErrorSheet } from "~/domains/plot/ui/analytics-chrome";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   formatHumanDateRange,
   formatPlotValue,
@@ -509,6 +509,7 @@ export interface ShipmentContributingTableProps {
   /** Exact server-side contributing rows from `plot.shipmentRows`. */
   rowsData: PlotShipmentRowsOutput | null | undefined;
   error?: unknown;
+  onRetry?: () => void;
   isLoading?: boolean;
   isUpdating?: boolean;
   inclusion: ShipmentTimingInclusion;
@@ -789,6 +790,7 @@ export function ShipmentContributingTable({
   dateTo,
   rowsData,
   error,
+  onRetry,
   isLoading = false,
   isUpdating = false,
   inclusion,
@@ -812,7 +814,13 @@ export function ShipmentContributingTable({
   pivotHref,
 }: ShipmentContributingTableProps) {
   if (error) {
-    return <QueryErrorSheet label="contributing shipment rows" error={error} />;
+    return (
+      <InlineLoadFailure
+        title="contributing shipment rows"
+        error={error}
+        onRetry={onRetry}
+      />
+    );
   }
 
   const rows = rowsData?.rows ?? [];
