@@ -88,6 +88,8 @@ const backgroundGoalMeasuresSchema = z.discriminatedUnion("kind", [
     /** Emails an ended import read without finding an order. */
     triedNoOrder: count,
     failed: count,
+    /** Emails no import can pick up, such as ones whose original was not kept. */
+    notImportable: count,
     lastImportAt: stamp,
   }),
   z.object({
@@ -100,8 +102,8 @@ const backgroundGoalMeasuresSchema = z.discriminatedUnion("kind", [
     kind: z.literal("charges"),
     charges: count,
     totalCents: count,
-    /** Merchant text exactly as the bank wrote it, to filter to these charges. */
-    merchant: z.string(),
+    /** Merchant text exactly as the bank wrote it; null when the bank named none. */
+    merchant: textOrNull,
   }),
   z.object({
     kind: z.literal("research"),
@@ -120,6 +122,8 @@ export type BackgroundGoalMeasures = z.infer<
 const backgroundGoalOverlapSchema = z.object({
   /** Distinct records counted in more than one row. */
   inSeveralRows: count,
+  /** Sum of (rows counting a record - 1), so rows - extraRowCount + inNoRow is the total. */
+  extraRowCount: count,
   /** Distinct records that no row counts. */
   inNoRow: count,
 });
