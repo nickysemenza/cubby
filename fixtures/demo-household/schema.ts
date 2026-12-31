@@ -3,6 +3,7 @@ import { z } from "zod";
 
 const name = z.string().trim().min(1);
 const day = z.iso.date();
+const mealSlot = z.enum(["breakfast", "lunch", "dinner"]);
 const coordinate = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
@@ -48,7 +49,7 @@ export const storySchema = z.object({
       id: name,
       name,
       day,
-      slot: z.enum(["breakfast", "lunch", "dinner"]),
+      slot: mealSlot,
       recipe: name.optional(),
       restaurant: name.optional(),
       expected: z.object({
@@ -63,6 +64,16 @@ export const storySchema = z.object({
       postedOn: day,
       amount: z.number().positive(),
       currency: z.enum(["USD", "EUR"]),
+      description: name,
+    }),
+  ),
+  visits: z.array(
+    z.object({
+      restaurant: name,
+      name,
+      day,
+      slot: mealSlot,
+      amount: z.number().positive(),
       description: name,
     }),
   ),

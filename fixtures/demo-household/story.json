@@ -1556,5 +1556,23 @@
         ]
       }
     }
+  ],
+  "visits": [
+    {
+      "restaurant": "brine-window",
+      "name": "First supper by the window",
+      "day": "2026-01-15",
+      "slot": "dinner",
+      "amount": 42.8,
+      "description": "BRINE WINDOW TABLE"
+    },
+    {
+      "restaurant": "copper-sail",
+      "name": "January ferry supper",
+      "day": "2026-01-24",
+      "slot": "dinner",
+      "amount": 57.4,
+      "description": "COPPER SAIL SUPPER ROOM"
+    }
   ]
 }
