@@ -456,105 +456,6 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
-  // Issuer-scoped order-ID duplicates detected regardless of date or amount.
-  duplicateIssuerOrderIds: detector(
-    "fast",
-    "defect",
-    z.object({
-      vendorId: vendorShortcode,
-      vendorName: z.string().min(1),
-      normalizedOrderId: z.string().min(1),
-      purchaseIds: z.array(purchaseShortcode).min(2),
-      statedTotalsMinor: z.array(z.number().int().nullable()),
-      description: z.string().min(1),
-    }),
-  ),
-  // Unsettled or partially settled itemized order Purchases sitting beside one
-  // or more candidate bank-booked lump Purchases (including signed USD deltas,
-  // bounded multi-lump subsets, compact-name/cross-Vendor candidates, and
-  // delayed forward-window charges). Never treats candidate[0] as proof.
-  unsettledOrdersWithBankDuplicates: detector(
-    "fast",
-    "coverage",
-    z.object({
-      vendorId: vendorShortcode,
-      vendorName: z.string().min(1),
-      orderPurchaseId: purchaseShortcode,
-      orderDate: z.string().min(1),
-      // Null for an order without a total, line or payment yet.
-      orderTotalMinor: z.number().int().nullable(),
-      settledMinor: z.number().int(),
-      remainingCapacityMinor: z.number().int().nullable(),
-      isPartiallySettled: z.boolean(),
-      reviewDigest: z.string().min(1),
-      candidates: z.array(
-        z.object({
-          candidateKey: z.string().min(1),
-          bankPurchaseIds: z.array(purchaseShortcode).min(1),
-          lumps: z
-            .array(
-              z.object({
-                purchaseId: purchaseShortcode,
-                vendorId: vendorShortcode,
-                vendorName: z.string().min(1),
-                date: z.string().min(1),
-                amountMinor: z.number().int(),
-                dayOffsetFromOrder: z.number().int(),
-              }),
-            )
-            .min(1),
-          bankTotalMinor: z.number().int(),
-          signedDeltaMinor: z.number().int(),
-          vendorRelation: z.enum([
-            "same_vendor",
-            "compact_name_collision",
-            "cross_vendor",
-          ]),
-          isMultiLump: z.boolean(),
-          isDelayed: z.boolean(),
-          evidenceReasons: z
-            .array(
-              z.enum([
-                "same_vendor",
-                "compact_name_collision",
-                "cross_vendor",
-                "order_corroborated",
-                "exact_amount",
-                "amount_delta",
-                "multi_lump_subset",
-                "partially_settled_order",
-                "delayed_settlement",
-              ]),
-            )
-            .min(1),
-          requiresNonConfirmingMerchant: z.boolean(),
-        }),
-      ),
-      competingCandidateCount: z.number().int().nonnegative(),
-      subsetSearchOverflow: z.boolean(),
-      ambiguityReasons: z.array(
-        z.enum([
-          "multiple_candidates",
-          "subset_search_overflow",
-          "amount_delta",
-          "cross_vendor_candidate",
-          "compact_name_collision",
-          "delayed_settlement",
-          "multi_lump_subset",
-        ]),
-      ),
-      recommendedActions: z
-        .array(
-          z.enum([
-            "retrieve_final_receipt",
-            "reconcile_with_evidence",
-            "keep_distinct",
-          ]),
-        )
-        .min(1),
-      description: z.string().min(1),
-    }),
-  ),
   // Cross-check anomalies across Shipments, ShopOrders, Purchases, and delivery Emails.
   shipmentFulfillmentAnomalies: detector(
     "fast",
@@ -835,8 +736,6 @@ export const PROBLEM_DECISION = {
   // The statement file is the member's own; an agent cannot re-import it.
   incompleteTransactionImports: "personal",
   duplicateSettledMoney: null,
-  duplicateIssuerOrderIds: "merge",
-  unsettledOrdersWithBankDuplicates: null,
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
   conflictingOrderLineDecisions: null,

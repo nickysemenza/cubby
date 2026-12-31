@@ -12,7 +12,6 @@ describe("recurring integrity detectors", () => {
 
     const expected = [
       ["duplicateSettledMoney", "duplicate-settled-money"],
-      ["duplicateIssuerOrderIds", "duplicate-issuer-order-ids"],
       ["shipmentFulfillmentAnomalies", "shipment-fulfillment-anomalies"],
       [
         "cancellationConservationViolations",

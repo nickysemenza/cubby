@@ -56,8 +56,6 @@ export type DiagnosticKey =
   | "invalid-financial-json"
   | "incomplete-transaction-imports"
   | "duplicate-settled-money"
-  | "duplicate-issuer-order-ids"
-  | "unsettled-orders-with-bank-duplicates"
   | "shipment-fulfillment-anomalies"
   | "cancellation-conservation-violations"
   | "conflicting-order-line-decisions"

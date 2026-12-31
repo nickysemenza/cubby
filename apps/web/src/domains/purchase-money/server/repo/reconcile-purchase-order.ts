@@ -394,7 +394,7 @@ import {
 import {
   findUnsettledOrdersWithBankDuplicatesDetailed,
   purchasePairKey,
-  summarizeAmbiguityAndActions,
+  summarizeAmbiguity,
   txPurchasePairKey,
   type GroupedDuplicateSettlementConfig,
   type GroupedDuplicateSettlementResult,
@@ -4842,11 +4842,11 @@ export async function openGroupedDuplicateSettlementReview(
     offeredCandidates.length === item.candidates.length && !corroboratedBlocked
       ? item.competingCandidateCount
       : offeredCandidates.length;
-  const offeredAmbiguityReasons = summarizeAmbiguityAndActions(
+  const offeredAmbiguityReasons = summarizeAmbiguity(
     offeredCandidates,
     offeredCompetingCount,
     offeredSubsetOverflow,
-  ).ambiguityReasons;
+  );
 
   const result = {
     kind: "review_opened" as const,
