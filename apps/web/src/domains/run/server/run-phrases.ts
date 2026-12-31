@@ -1,3 +1,4 @@
+import { browserEvidenceRunInput } from "@cubby/schemas/browser-repair";
 import type { MailRunOutcomeCounts } from "@cubby/schemas/email-fields";
 /**
  * The words a Run reads as on every surface: its what-title, the Why line
@@ -11,16 +12,22 @@ import type { DisplayItem } from "@cubby/schemas/entity-definitions/label-field"
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import type { ProgressValue } from "@cubby/schemas/progress";
 import {
+  isAiRefreshMailRun,
+  isMailReclassifyRun,
   mailReclassifyRunInput,
   mailResearchRunInput,
+  mailResearchSelection,
   orderMailImportRunInput,
   orderMailImportRunOrders,
+  researchObjectivesRunInput,
   RUN_KINDS,
   RUN_PURPOSE_LABEL,
   runPurpose,
   runWorkLabel,
+  shopSyncInput,
   sweepRunInput,
   reconciliationSelection,
+  type MailResearchSelection,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import {
@@ -28,6 +35,11 @@ import {
   type RunWorkProgress,
 } from "@cubby/schemas/run-work-progress";
 import { STALE_RUN_GRACE_MINUTES } from "@cubby/schemas/values/client-constants";
+import {
+  SYSTEM_UPKEEP_GOAL_ID,
+  WORK_GOAL_LABEL,
+  type WorkGoalId,
+} from "@cubby/schemas/values/work-goals";
 import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
@@ -110,8 +122,246 @@ const compatibleWorkPhases = (work: RunWorkProgress, requireTotals = false) => {
     : [work.current];
 };
 
-const purposeOf = (row: RunPhraseRow): RunPurpose | null =>
+const purposeOf = (row: Pick<RunPhraseRow, "purpose">): RunPurpose | null =>
   runPurpose.safeParse(row.purpose).data ?? null;
+
+const mailSelectionInput = z.object({
+  kind: z.literal("mail_research"),
+  selection: mailResearchSelection,
+});
+
+const mailSelectionOf = (input: unknown): MailResearchSelection | null =>
+  mailSelectionInput.safeParse(input).data?.selection ?? null;
+
+const discoveryScopeProgress = z.object({
+  discoveryScope: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("query") }),
+    z.object({
+      kind: z.literal("mailbox"),
+      mode: z.enum(["new_mail", "broad"]).optional(),
+    }),
+  ]),
+});
+
+const discoveryFlagsInput = z.object({
+  controlled: z.unknown().optional(),
+  backfillStep: z.literal(true).optional(),
+});
+
+function mailDiscoveryKind(
+  row: Pick<RunPhraseRow, "input" | "progress">,
+): "historical" | "new_mail" | "unspecified" {
+  const flags = discoveryFlagsInput.safeParse(row.input).data;
+  const scope = discoveryScopeProgress.safeParse(row.progress).data
+    ?.discoveryScope;
+  if (
+    flags?.controlled !== undefined ||
+    flags?.backfillStep === true ||
+    scope?.kind === "query" ||
+    (scope?.kind === "mailbox" && scope.mode === "broad")
+  )
+    return "historical";
+  if (scope?.kind === "mailbox" && scope.mode === "new_mail") return "new_mail";
+  return "unspecified";
+}
+
+const productRepairTargetInput = z.object({
+  kind: z.string().optional(),
+  targetKind: z.string().optional(),
+});
+
+const derivedRefreshFamilyInput = z.object({
+  kind: z.literal("derived_refresh"),
+  family: z.string(),
+});
+
+const shopSyncModeInput = z.object({
+  mode: z.string(),
+});
+
+/** The subset of a Run row needed to derive its goal, subject and reason. */
+export type WorkIdentityRow = Pick<
+  RunPhraseRow,
+  | "purpose"
+  | "trigger"
+  | "cause"
+  | "input"
+  | "progress"
+  | "actorUserId"
+  | "actorName"
+  | "vendorId"
+>;
+
+/** Optional loaded labels and lineage used by `deriveWorkIdentity`. */
+export type WorkIdentityContext = Partial<
+  Pick<
+    RunPhraseContext,
+    | "viewerUserId"
+    | "vendorName"
+    | "partyName"
+    | "parent"
+    | "predecessor"
+    | "importRecord"
+    | "emailSubjects"
+    | "mailboxLabel"
+    | "workProgress"
+  >
+>;
+
+/** A Run's household goal, what it works on, and why it ran. */
+export type WorkIdentity = {
+  goalId: WorkGoalId;
+  goalLabel: string;
+  subject: string;
+  reason: string | null;
+};
+
+const SWEEP_ENTITY_GOAL: Readonly<Record<string, WorkGoalId>> = {
+  recipe: "nutrition",
+  ingredient: "nutrition",
+  meal: "nutrition",
+  product: "research_products",
+  email: "sort_retained_mail",
+  purchase: "itemize_purchases",
+  expense: "itemize_purchases",
+  financialTransaction: "match_payments",
+  ledgerTransfer: "match_payments",
+  shipment: "parcels",
+  image: "photos_and_search",
+};
+
+function accountSyncWorkGoal(
+  input: unknown,
+  vendorId: string | null,
+): WorkGoalId {
+  const kind = z.object({ kind: z.string() }).safeParse(input).data?.kind;
+  switch (kind) {
+    case "mail_research":
+    case "order_mail_import":
+      return "import_order_email";
+    case "charge_hunts":
+      return "match_payments";
+    case "research_objectives": {
+      const objectives =
+        researchObjectivesRunInput.safeParse(input).data?.objectives;
+      return objectives?.some((entry) => entry.kind === "charge_hunt")
+        ? "match_payments"
+        : "itemize_purchases";
+    }
+    case "order_backfill":
+      return "itemize_purchases";
+    default:
+      return vendorId ? "itemize_purchases" : "sort_retained_mail";
+  }
+}
+
+function sweepWorkGoal(input: unknown): WorkGoalId {
+  const sweep = sweepRunInput.safeParse(input).data;
+  if (!sweep) return SYSTEM_UPKEEP_GOAL_ID;
+  const { families } = sweep;
+  if (
+    families.every(
+      (entry) =>
+        entry.family === "reconciliation" ||
+        entry.family === "statement_transaction" ||
+        entry.family === "transfer_pair",
+    )
+  )
+    return "match_payments";
+  if (families.length !== 1 || families[0]?.family !== "field")
+    return SYSTEM_UPKEEP_GOAL_ID;
+  const targets = families[0].scope.targets;
+  if (!targets || targets.length === 0) return SYSTEM_UPKEEP_GOAL_ID;
+  const goals = new Set(
+    targets.map((target) => SWEEP_ENTITY_GOAL[target.entity]),
+  );
+  if (goals.size !== 1) return SYSTEM_UPKEEP_GOAL_ID;
+  const [only] = goals;
+  return only ?? SYSTEM_UPKEEP_GOAL_ID;
+}
+
+/**
+ * Which household goal a Run serves, told apart by `input` and `progress` when
+ * one purpose serves more than one goal. Runs that serve no household goal
+ * directly map to `system_upkeep` ("System upkeep").
+ */
+export function deriveWorkGoal(
+  row: Pick<WorkIdentityRow, "purpose" | "input" | "progress" | "vendorId">,
+): WorkGoalId {
+  const purpose = purposeOf(row);
+  if (!purpose) return SYSTEM_UPKEEP_GOAL_ID;
+  switch (purpose) {
+    case "mail_discovery":
+      return mailDiscoveryKind(row) === "historical"
+        ? "find_old_order_email"
+        : "read_new_mail";
+    case "mail_search":
+      return "find_old_order_email";
+    case "mail_reclassify":
+      return "sort_retained_mail";
+    case "mail_import":
+      return "import_order_email";
+    case "shop_sync": {
+      const mode =
+        shopSyncInput.safeParse(row.input).data?.mode ??
+        shopSyncModeInput.safeParse(row.input).data?.mode;
+      return mode === "tracking" ? "parcels" : "shop_order_history";
+    }
+    case "purchase_repair": {
+      const repair = productRepairTargetInput.safeParse(row.input).data;
+      return repair?.targetKind === "product" ||
+        repair?.kind === "included_product_research" ||
+        repair?.kind === "product_research"
+        ? "research_products"
+        : "itemize_purchases";
+    }
+    case "product_enrichment":
+      return "research_products";
+    case "purchase_validation":
+    case "file_import":
+      return "itemize_purchases";
+    case "account_sync":
+      return accountSyncWorkGoal(row.input, row.vendorId);
+    case "photo_inventory":
+      return "photos_and_search";
+    case "background": {
+      if (isMailReclassifyRun(row)) return "sort_retained_mail";
+      const evidence = browserEvidenceRunInput.safeParse(row.input).data;
+      if (evidence?.approval.kind === "carrier_tracking") return "parcels";
+      if (evidence?.approval.kind === "missing_order")
+        return "itemize_purchases";
+      return SYSTEM_UPKEEP_GOAL_ID;
+    }
+    case "ai_refresh":
+      return isAiRefreshMailRun(row)
+        ? "sort_retained_mail"
+        : SYSTEM_UPKEEP_GOAL_ID;
+    case "sweep":
+      return sweepWorkGoal(row.input);
+    case "derived_refresh": {
+      const family = derivedRefreshFamilyInput.safeParse(row.input).data
+        ?.family;
+      if (family === "recipes") return "nutrition";
+      if (
+        family === "search" ||
+        family === "embeddings" ||
+        family === "orphans"
+      )
+        return "photos_and_search";
+      return SYSTEM_UPKEEP_GOAL_ID;
+    }
+    case "maintenance":
+    case "ai_suggest":
+    case "connection_discovery":
+    case "agent_work":
+    case "member_session":
+      return SYSTEM_UPKEEP_GOAL_ID;
+    default: {
+      const exhaustive: never = purpose;
+      return exhaustive;
+    }
+  }
+}
 
 const kindLabel = (purpose: string | null) => {
   const parsed = runPurpose.safeParse(purpose);
@@ -171,13 +421,16 @@ const mailSourceCount = (input: unknown) => {
 };
 
 /** "{Verb} {object}": what the Run does, never who ran it. */
-export function runTitle(row: RunPhraseRow, context: RunPhraseContext): string {
+export function runTitle(
+  row: WorkIdentityRow,
+  context: WorkIdentityContext,
+): string {
   const purpose = purposeOf(row);
   const total = context.workProgress?.current.total ?? null;
   const unit = context.workProgress?.current.unit ?? null;
   const mailCount = mailSourceCount(row.input);
   if (purpose === "mail_import" || mailCount !== null) {
-    const subjects = context.emailSubjects;
+    const subjects = context.emailSubjects ?? [];
     if (subjects.length > 0) {
       const shown = subjects.slice(0, 2).join(", ");
       const more =
@@ -232,13 +485,20 @@ const linkItem = (title: string, record: LinkedRecord | null): DisplayItem => ({
   trailing: null,
 });
 
+const MAIL_SELECTION_WHY_LABEL = {
+  new_mail: "Checked in new mail",
+  confirmed_sender: "Matched a confirmed sender",
+  recheck: "Re-checked after new evidence",
+  backlog: "Queued from retained mail",
+} as const satisfies Record<MailResearchSelection, string>;
+
 /**
  * Why the Run exists, from its recorded cause and lineage. Null when the cause
  * was never recorded; clients draw that as not recorded, never as automatic.
  */
 export function runWhyLine(
-  row: RunPhraseRow,
-  context: RunPhraseContext,
+  row: WorkIdentityRow,
+  context: WorkIdentityContext,
 ): DisplayItem | null {
   if (context.predecessor)
     return linkItem(
@@ -255,7 +515,7 @@ export function runWhyLine(
         null,
       );
     case "import_completed": {
-      const after = context.parent ?? context.importRecord;
+      const after = context.parent ?? context.importRecord ?? null;
       return after
         ? linkItem(
             `After ${context.parent ? parentKind : "import"} ${after.code}`,
@@ -263,13 +523,21 @@ export function runWhyLine(
           )
         : linkItem("After an import", null);
     }
-    case "source_discovered":
-      return context.parent
-        ? linkItem(
-            `Found by ${parentKind} ${context.parent.code}`,
-            context.parent,
-          )
-        : linkItem("Found in new mail", null);
+    case "source_discovered": {
+      if (context.parent)
+        return linkItem(
+          `Found by ${parentKind} ${context.parent.code}`,
+          context.parent,
+        );
+      const selection = mailSelectionOf(row.input);
+      if (selection) return linkItem(MAIL_SELECTION_WHY_LABEL[selection], null);
+      if (
+        purposeOf(row) === "mail_import" ||
+        mailSourceCount(row.input) !== null
+      )
+        return linkItem("From retained mail", null);
+      return linkItem("Found in saved sources", null);
+    }
     case "retry":
       return linkItem("Retry", null);
     case "scheduled":
@@ -281,6 +549,290 @@ export function runWhyLine(
     default:
       return null;
   }
+}
+
+/**
+ * Pure server derivation of a Run's household goal, subject, and reason.
+ * Uses only the Run row and already-loaded page context — never queries.
+ */
+export function deriveWorkIdentity(
+  row: WorkIdentityRow,
+  context: WorkIdentityContext = {},
+): WorkIdentity {
+  const goalId = deriveWorkGoal(row);
+  return {
+    goalId,
+    goalLabel: WORK_GOAL_LABEL[goalId],
+    subject: runTitle(row, context),
+    reason: runWhyLine(row, context)?.title ?? null,
+  };
+}
+
+/** The Run columns push subtitle derivation reads across lineage edges. */
+export type PushSubtitleRunRow = {
+  id: string;
+  purpose: string;
+  trigger: string;
+  cause: string | null;
+  input: unknown;
+  progress: unknown;
+  vendorId: string | null;
+  parentRunId: string | null;
+  predecessorRunId: string | null;
+};
+
+const MAIL_SELECTION_PUSH_SUBTITLE = {
+  new_mail: "From a new-mail check",
+  confirmed_sender: "From a confirmed sender",
+  recheck: "From a mail re-check",
+  backlog: "From retained mail",
+} as const satisfies Record<MailResearchSelection, string>;
+
+/** Age-safe push subtitle when mixed reasons in one batch share a goal. */
+const SHARED_GOAL_PUSH_SUBTITLE = {
+  find_old_order_email: "From a mail search",
+  read_new_mail: "From inbox scan",
+  sort_retained_mail: WORK_GOAL_LABEL.sort_retained_mail,
+  import_order_email: WORK_GOAL_LABEL.import_order_email,
+  shop_order_history: WORK_GOAL_LABEL.shop_order_history,
+  itemize_purchases: WORK_GOAL_LABEL.itemize_purchases,
+  match_payments: WORK_GOAL_LABEL.match_payments,
+  research_products: WORK_GOAL_LABEL.research_products,
+  nutrition: WORK_GOAL_LABEL.nutrition,
+  parcels: WORK_GOAL_LABEL.parcels,
+  photos_and_search: WORK_GOAL_LABEL.photos_and_search,
+  questions_for_you: WORK_GOAL_LABEL.questions_for_you,
+  system_upkeep: WORK_GOAL_LABEL.system_upkeep,
+} as const satisfies Record<WorkGoalId, string>;
+
+const GOAL_FALLBACK_PUSH_SUBTITLE = {
+  find_old_order_email: "From a mail search",
+  read_new_mail: "From inbox scan",
+  sort_retained_mail: "From retained mail",
+  import_order_email: "From order email",
+  shop_order_history: "From Shop order history",
+  itemize_purchases: "From purchase itemization",
+  match_payments: "From payment matching",
+  research_products: "From product research",
+  nutrition: "From nutrition updates",
+  parcels: "From parcel tracking",
+  photos_and_search: "From photos and search",
+  questions_for_you: "From your questions",
+  system_upkeep: "From system upkeep",
+} as const satisfies Record<WorkGoalId, string>;
+
+type PushRunAttribution = {
+  goalId: WorkGoalId;
+  subtitle: string;
+};
+
+function directPushAttribution(
+  row: PushSubtitleRunRow,
+): PushRunAttribution | null {
+  const purpose = purposeOf(row);
+  if (!purpose) return null;
+  const goalId = deriveWorkGoal(row);
+  switch (purpose) {
+    case "mail_import": {
+      const selection = mailSelectionOf(row.input);
+      if (selection)
+        return { goalId, subtitle: MAIL_SELECTION_PUSH_SUBTITLE[selection] };
+      return null;
+    }
+    case "mail_discovery": {
+      const kind = mailDiscoveryKind(row);
+      if (kind === "historical")
+        return { goalId, subtitle: "From a mail search" };
+      if (kind === "new_mail")
+        return { goalId, subtitle: "From a new-mail check" };
+      return { goalId, subtitle: "From inbox scan" };
+    }
+    case "shop_sync":
+      return {
+        goalId,
+        subtitle:
+          goalId === "parcels"
+            ? "From Shop tracking"
+            : "From Shop order history",
+      };
+    case "file_import":
+      return { goalId, subtitle: "From a file import" };
+    case "photo_inventory":
+      return { goalId, subtitle: "From photo inventory" };
+    case "account_sync":
+      return {
+        goalId,
+        subtitle:
+          goalId === "itemize_purchases"
+            ? "From order history"
+            : GOAL_FALLBACK_PUSH_SUBTITLE[goalId],
+      };
+    case "background":
+      if (goalId === "itemize_purchases")
+        return { goalId, subtitle: "From a store check" };
+      if (goalId === SYSTEM_UPKEEP_GOAL_ID) return null;
+      return { goalId, subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[goalId] };
+    case "mail_search":
+    case "mail_reclassify":
+    case "purchase_repair":
+    case "product_enrichment":
+    case "purchase_validation":
+      return { goalId, subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[goalId] };
+    case "sweep":
+    case "derived_refresh":
+    case "ai_refresh":
+      if (goalId === SYSTEM_UPKEEP_GOAL_ID) return null;
+      return { goalId, subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[goalId] };
+    case "maintenance":
+    case "ai_suggest":
+    case "connection_discovery":
+    case "agent_work":
+    case "member_session":
+      return null;
+    default: {
+      const exhaustive: never = purpose;
+      return exhaustive;
+    }
+  }
+}
+
+function resolveMailImportPushAttribution(
+  root: PushSubtitleRunRow,
+  runsById: ReadonlyMap<string, PushSubtitleRunRow>,
+): PushRunAttribution {
+  const selections = new Set<MailResearchSelection>();
+  const parentIds = new Set<string>();
+  const visited = new Set<string>([root.id]);
+  let current: PushSubtitleRunRow | undefined = root;
+  while (current) {
+    if (current.parentRunId) parentIds.add(current.parentRunId);
+    const predId = current.predecessorRunId;
+    if (!predId || visited.has(predId)) break;
+    visited.add(predId);
+    const pred = runsById.get(predId);
+    if (!pred) break;
+    const selection = mailSelectionOf(pred.input);
+    if (selection) selections.add(selection);
+    current = pred;
+  }
+  if (selections.size === 1) {
+    const [only] = selections;
+    return {
+      goalId: "import_order_email",
+      subtitle: MAIL_SELECTION_PUSH_SUBTITLE[only!],
+    };
+  }
+  if (selections.size > 1) {
+    return { goalId: "import_order_email", subtitle: "From order email" };
+  }
+  const parentSubtitles = new Set<string>();
+  for (const parentId of parentIds) {
+    const parent = runsById.get(parentId);
+    if (!parent) continue;
+    const parentPurpose = purposeOf(parent);
+    if (parentPurpose === "mail_discovery") {
+      const kind = mailDiscoveryKind(parent);
+      if (kind === "historical") parentSubtitles.add("From a mail search");
+      else if (kind === "new_mail")
+        parentSubtitles.add("From a new-mail check");
+      else parentSubtitles.add("From order email");
+    } else if (parentPurpose === "purchase_repair") {
+      parentSubtitles.add("From purchase itemization");
+    }
+  }
+  if (parentSubtitles.size === 1) {
+    const [only] = parentSubtitles;
+    return { goalId: "import_order_email", subtitle: only! };
+  }
+  return { goalId: "import_order_email", subtitle: "From order email" };
+}
+
+function attributeRunForPush(
+  rootId: string,
+  runsById: ReadonlyMap<string, PushSubtitleRunRow>,
+  visiting: Set<string> = new Set(),
+): PushRunAttribution | null {
+  if (visiting.has(rootId)) return null;
+  const root = runsById.get(rootId);
+  if (!root || !purposeOf(root)) return null;
+  const direct = directPushAttribution(root);
+  if (direct) return direct;
+  if (purposeOf(root) === "mail_import")
+    return resolveMailImportPushAttribution(root, runsById);
+
+  // Upkeep/generic Runs inherit a household goal if their ancestry names one
+  // without conflict; otherwise they report System upkeep.
+  visiting.add(rootId);
+  const ancestorAttributions: PushRunAttribution[] = [];
+  const queue: string[] = [];
+  const seen = new Set<string>([rootId]);
+  for (const nextId of [root.predecessorRunId, root.parentRunId]) {
+    if (nextId && !seen.has(nextId)) {
+      seen.add(nextId);
+      queue.push(nextId);
+    }
+  }
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    const ancestor = runsById.get(id);
+    if (!ancestor || !purposeOf(ancestor)) continue;
+    const goal = deriveWorkGoal(ancestor);
+    if (goal !== SYSTEM_UPKEEP_GOAL_ID) {
+      const resolved = attributeRunForPush(id, runsById, visiting);
+      if (resolved) ancestorAttributions.push(resolved);
+      continue;
+    }
+    for (const nextId of [ancestor.predecessorRunId, ancestor.parentRunId]) {
+      if (nextId && !seen.has(nextId)) {
+        seen.add(nextId);
+        queue.push(nextId);
+      }
+    }
+  }
+  visiting.delete(rootId);
+
+  if (ancestorAttributions.length === 0)
+    return {
+      goalId: SYSTEM_UPKEEP_GOAL_ID,
+      subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[SYSTEM_UPKEEP_GOAL_ID],
+    };
+  const subtitles = new Set(
+    ancestorAttributions.map((entry) => entry.subtitle),
+  );
+  if (subtitles.size === 1) return ancestorAttributions[0]!;
+  const goals = new Set(ancestorAttributions.map((entry) => entry.goalId));
+  if (goals.size === 1) {
+    const goalId = ancestorAttributions[0]!.goalId;
+    return { goalId, subtitle: SHARED_GOAL_PUSH_SUBTITLE[goalId] };
+  }
+  return null;
+}
+
+/**
+ * Derive `aps.alert.subtitle` for a push digest from every contributing
+ * receipt's Run (after recipient filtering) and its loaded lineage over both
+ * `parentRunId` and `predecessorRunId`. Returns `undefined` when evidence is
+ * missing or conflicting so the push omits the subtitle rather than guessing.
+ */
+export function derivePushSubtitle(
+  contributingRunIds: readonly (string | null)[],
+  lineageRows: readonly PushSubtitleRunRow[],
+): string | undefined {
+  if (contributingRunIds.length === 0) return undefined;
+  const runsById = new Map(lineageRows.map((row) => [row.id, row]));
+  const attributions: PushRunAttribution[] = [];
+  for (const runId of contributingRunIds) {
+    if (!runId) return undefined;
+    const attribution = attributeRunForPush(runId, runsById);
+    if (!attribution) return undefined;
+    attributions.push(attribution);
+  }
+  const subtitles = new Set(attributions.map((entry) => entry.subtitle));
+  if (subtitles.size === 1) return attributions[0]!.subtitle;
+  const goals = new Set(attributions.map((entry) => entry.goalId));
+  if (goals.size === 1)
+    return SHARED_GOAL_PUSH_SUBTITLE[attributions[0]!.goalId];
+  return "From several sources";
 }
 
 /** The kind and the input it covers, for the detail header. */

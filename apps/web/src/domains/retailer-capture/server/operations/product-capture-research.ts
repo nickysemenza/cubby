@@ -469,6 +469,9 @@ export async function admitProductCaptureResearch(
           ledgerPartyId: grant.member.ledgerPartyId,
           vendorId: parseEntityId("vendor", input.vendorId),
           vendorAccountId: parseEntityId("vendorAccount", input.accountId),
+          ...(input.retryOf
+            ? { predecessorRunId: parseEntityId("run", input.retryOf) }
+            : {}),
         });
         if (!continuation) {
           await recordProductResearchTurn(

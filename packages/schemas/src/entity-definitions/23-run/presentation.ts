@@ -122,6 +122,7 @@ export const runPresentation = defineEntityPresentation({
       id: "about",
       title: "About this run",
       fields: [
+        "workGoalLabel",
         "actorName",
         "startedAt",
         "endedAt",

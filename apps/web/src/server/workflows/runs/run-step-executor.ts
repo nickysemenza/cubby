@@ -173,6 +173,19 @@ const log = createLogger("workflows.runs.step-executor");
 const AI_GATEWAY_PROVIDER = "ai:gateway";
 /** One pool for all coordinator purposes. */
 const MAX_COORDINATOR_SLOTS = 4;
+
+/**
+ * Automatic mail import may hold at most `MAX_COORDINATOR_SLOTS - 1` slots so
+ * one coordinator slot stays open for member-started or non-mail work.
+ */
+export function coordinatorMaxSlots(
+  purpose: "mail_import" | "photo_inventory" | "purchase_repair",
+  memberRequested: boolean,
+): number {
+  return purpose === "mail_import" && !memberRequested
+    ? MAX_COORDINATOR_SLOTS - 1
+    : MAX_COORDINATOR_SLOTS;
+}
 const COORDINATOR_SLOT_LEASE_MS = 180_000;
 /** Consecutive failed coordinator pages before the Run fails. */
 const MAX_COORDINATOR_ATTEMPTS = 8;
@@ -706,7 +719,10 @@ async function executeCoordinatorStep(
     COORDINATOR_SLOT_POOL,
     lease.runId,
     lease.token,
-    { maxSlots: MAX_COORDINATOR_SLOTS, leaseMs: COORDINATOR_SLOT_LEASE_MS },
+    {
+      maxSlots: coordinatorMaxSlots(purpose, memberRequested),
+      leaseMs: COORDINATOR_SLOT_LEASE_MS,
+    },
   );
   if (!slot.acquired) {
     if (stepReason === DIRECT_RUN_STEP_REASON)

@@ -4604,4 +4604,80 @@ describe("newest-first pending admission", () => {
       status: "researching",
     });
   });
+
+  it("keeps replay identity unchanged by selection, preserves holder selection, and leaves member selection unset", async () => {
+    const party = await member();
+    const [mail, memberMail] = await pendingMail(party, 2, (index) =>
+      index === 1 ? "Synthetic replay receipt" : "Synthetic member receipt",
+    );
+
+    const first = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail!.mailboxId,
+      automatic: true,
+      selection: "new_mail",
+      messageIds: [mail!.id],
+    });
+    expect(first).toHaveLength(1);
+    expect(first[0]!.created).toBe(true);
+    expect(mailResearchRunInput.parse(first[0]!.row.input).selection).toBe(
+      "new_mail",
+    );
+
+    // Existing holder keeps its selection when another path tries to admit it.
+    const held = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail!.mailboxId,
+      automatic: true,
+      selection: "backlog",
+      messageIds: [mail!.id],
+    });
+    expect(held).toHaveLength(1);
+    expect(held[0]!.created).toBe(false);
+    expect(held[0]!.row.id).toBe(first[0]!.row.id);
+    expect(mailResearchRunInput.parse(held[0]!.row.input).selection).toBe(
+      "new_mail",
+    );
+
+    // Even when the source re-enters `start()` as fresh, `sourceSet` excludes
+    // `selection`, so `clientKey` replays the exact same Run.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId: null, status: "pending" })
+      .where(eq(emailTable.orderMailId, mail!.id));
+    const replayed = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: mail!.mailboxId,
+      automatic: true,
+      selection: "backlog",
+      messageIds: [mail!.id],
+    });
+    expect(replayed).toHaveLength(1);
+    expect(replayed[0]!.created).toBe(false);
+    expect(replayed[0]!.row.id).toBe(first[0]!.row.id);
+    expect(replayed[0]!.row.clientKey).toBe(first[0]!.row.clientKey);
+    expect(mailResearchRunInput.parse(replayed[0]!.row.input).selection).toBe(
+      "new_mail",
+    );
+
+    // Member-selected admission leaves `selection` unset even if supplied.
+    const manual = await admitMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId: memberMail!.mailboxId,
+      selection: "backlog",
+      messageIds: [memberMail!.id],
+      expectedChecksums: [
+        { orderMailId: memberMail!.id, checksum: memberMail!.rawChecksum },
+      ],
+    });
+    expect(manual).toHaveLength(1);
+    expect(manual[0]!.created).toBe(true);
+    expect(
+      mailResearchRunInput.parse(manual[0]!.row.input).selection,
+    ).toBeUndefined();
+  });
 });

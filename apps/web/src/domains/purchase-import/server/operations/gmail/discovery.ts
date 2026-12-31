@@ -1440,8 +1440,22 @@ export async function saveMailDiscoveryBatch(
       if (!saved) return { kind: "stopped" };
     }
     const importing = claimed.input.executionPolicy === "import";
+    const selection =
+      !page.broad &&
+      !page.scopedKey &&
+      !claimed.input.controlled &&
+      !claimed.input.backfillStep
+        ? ("new_mail" as const)
+        : undefined;
     if (importing && !more)
-      await admitDiscoveryOriginals(db, params, claimed, retained, ports);
+      await admitDiscoveryOriginals(
+        db,
+        params,
+        claimed,
+        retained,
+        ports,
+        selection,
+      );
     checkpoint = withTransactionDatabase(db, async (tx) => {
       const locked = await lockClaimedBatch(tx, params, index, page);
       if (!locked) return { kind: "stopped" as const };
@@ -1543,6 +1557,7 @@ async function admitDiscoveryOriginals(
   claimed: ClaimedDiscovery,
   ids: string[],
   ports: DiscoveryPorts,
+  selection?: "new_mail",
 ) {
   if (!ids.length) return;
   const memberRequested = await runPassMemberRequested(db, claimed.row.id);
@@ -1562,6 +1577,7 @@ async function admitDiscoveryOriginals(
       memberRequested,
       mailboxId: claimed.input.mailboxId,
       messageIds,
+      ...(selection ? { selection } : {}),
     });
   }
 }

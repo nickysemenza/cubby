@@ -257,6 +257,13 @@ export async function loadQuestionHooks() {
   };
 }
 
+/** Lazy loader for Run work-identity and push subtitle wording. */
+export async function loadRunPhraseHooks() {
+  const { derivePushSubtitle } =
+    await import("~/domains/run/server/run-phrases");
+  return { derivePushSubtitle };
+}
+
 /** Promote staged R2 uploads before a gallery write transaction opens. */
 export async function runWithStagedUploads<T>(
   db: Database,

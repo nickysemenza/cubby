@@ -70,12 +70,12 @@ import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcod
 import { isDirectMember } from "~/server/lib/member-actor";
 
 import {
+  deriveWorkIdentity,
   runOpenItems,
   runOutcomeLine,
   runPhraseInputKinds,
   runProgressMeter,
   runStateReason,
-  runTitle,
   runWhatLine,
   runWhyLine,
   type RunPhraseContext,
@@ -547,6 +547,8 @@ const runRead = {
       phrases.fields(
         rawRunOut.pick({
           displayName: true,
+          workGoal: true,
+          workGoalLabel: true,
           whyLine: true,
           outcomeLine: true,
           stateReason: true,
@@ -558,8 +560,11 @@ const runRead = {
             loaded,
             context.actor?.userId ?? null,
           );
+          const identity = deriveWorkIdentity(row, phrase);
           return {
-            displayName: runTitle(row, phrase),
+            displayName: identity.subject,
+            workGoal: identity.goalId,
+            workGoalLabel: identity.goalLabel,
             whyLine: runWhyLine(row, phrase),
             outcomeLine:
               loaded.browser.get(row.id) ??
