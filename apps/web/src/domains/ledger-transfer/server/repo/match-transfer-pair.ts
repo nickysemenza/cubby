@@ -10,6 +10,10 @@ import {
   moneyPatchSql,
 } from "~/domains/financial-transaction/server/repo/money-patches";
 import {
+  canonicalTransferMatching,
+  transferEdgesConnectedTo,
+} from "~/domains/ledger-transfer/server/policy/canonical-transfer-matching";
+import {
   isTransferPairKind,
   TRANSFER_WINDOW_DAYS,
 } from "~/domains/ledger-transfer/server/policy/transfer-kind";
@@ -230,26 +234,6 @@ function isEligibleTransferAccountPair(
   return false;
 }
 
-/**
- * The opposite leg an anchor pairs with among equal-amount eligible legs.
- * Legs of one amount, kind and owner are fungible: nothing but their dates
- * tells them apart, so the closest date wins, then the earlier date, then
- * the lower id. Every run derives the same pairing and no member is asked to
- * break the symmetry.
- */
-export function pickFungibleTransferLeg<T extends { id: string }>(
-  anchorDate: string,
-  legs: readonly { leg: T; date: string }[],
-): T | undefined {
-  return [...legs].sort(
-    (left, right) =>
-      Math.abs(plainDateDaysBetween(anchorDate, left.date)) -
-        Math.abs(plainDateDaysBetween(anchorDate, right.date)) ||
-      (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
-      (left.leg.id < right.leg.id ? -1 : left.leg.id > right.leg.id ? 1 : 0),
-  )[0]?.leg;
-}
-
 type TransferBookingCandidate = Pick<
   typeof financialTransaction.$inferSelect,
   "id" | "shortcode"
@@ -292,15 +276,12 @@ async function loadBookingPredicate(
     allocated.has(row.id) || booked.has(row.shortcode);
 }
 
+/** Tests any outflow and inflow among `legIds` for a standing distinct decision. */
 async function loadDistinctPairPredicate(
   tx: Database,
-  anchorId: string,
-  candidateIds: readonly string[],
+  legIds: readonly string[],
 ) {
-  const anchorSubject = `financialTransaction:${anchorId}`;
-  const candidateSubjects = candidateIds.map(
-    (id) => `financialTransaction:${id}`,
-  );
+  const subjects = legIds.map((id) => `financialTransaction:${id}`);
   const decisions = await repositoryQueries(tx)
     .select()
     .from(decision)
@@ -308,14 +289,11 @@ async function loadDistinctPairPredicate(
       and(
         eq(decision.channel, "identity"),
         or(
-          eq(decision.subject, `transferPair:${anchorId}`),
-          eq(decision.subject, anchorSubject),
-          eq(decision.other, anchorSubject),
           inArray(decision.subject, [
-            ...candidateIds.map((id) => `transferPair:${id}`),
-            ...candidateSubjects,
+            ...legIds.map((id) => `transferPair:${id}`),
+            ...subjects,
           ]),
-          inArray(decision.other, candidateSubjects),
+          inArray(decision.other, subjects),
         ),
       ),
     )
@@ -335,6 +313,88 @@ async function loadDistinctPairPredicate(
     );
     return latest?.kind === "distinct";
   };
+}
+
+/**
+ * The anchor's partner in the canonical matching of its waiting group: every
+ * posted, unlinked, unbooked leg of its kind and absolute amount on its owning
+ * member's accounts that connects to it through eligible pairs. Undefined when
+ * the anchor's possible partners all pair with other legs.
+ */
+async function findCanonicalPartnerId(
+  tx: Database,
+  anchor: typeof financialTransaction.$inferSelect,
+  ownerPartyId: NonNullable<
+    (typeof financialAccount.$inferSelect)["ledgerPartyId"]
+  >,
+): Promise<string | undefined> {
+  const waiting = await repositoryQueries(tx)
+    .select({ leg: financialTransaction, account: financialAccount })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        notDeleted(financialAccount),
+        eq(financialAccount.ledgerPartyId, ownerPartyId),
+        eq(financialTransaction.kind, anchor.kind),
+        eq(financialTransaction.status, "posted"),
+        inArray(financialTransaction.amount, [anchor.amount, -anchor.amount]),
+        isNull(financialTransaction.ledgerTransferId),
+      ),
+    );
+  const outflows = waiting.filter(({ leg }) => leg.amount > 0n);
+  const inflows = waiting.filter(({ leg }) => leg.amount < 0n);
+  const possible = outflows.flatMap((outflow) =>
+    inflows.flatMap((inflow) => {
+      const outflowDate = txDate(outflow.leg);
+      const inflowDate = txDate(inflow.leg);
+      if (!outflowDate || !inflowDate) return [];
+      const dayGap = Math.abs(plainDateDaysBetween(outflowDate, inflowDate));
+      if (
+        dayGap > TRANSFER_WINDOW_DAYS ||
+        outflow.account.id === inflow.account.id ||
+        !isEligibleTransferAccountPair(
+          anchor.kind,
+          outflow.account,
+          inflow.account,
+        )
+      ) {
+        return [];
+      }
+      return [{ outflowId: outflow.leg.id, inflowId: inflow.leg.id, dayGap }];
+    }),
+  );
+  const group = transferEdgesConnectedTo(possible, anchor.id);
+  const groupIds = new Set<string>(
+    group.flatMap((edge) => [edge.outflowId, edge.inflowId]),
+  );
+  const groupLegs = waiting.flatMap(({ leg }) =>
+    groupIds.has(leg.id) ? [leg] : [],
+  );
+  const [hasBooking, isDistinctPair] = await Promise.all([
+    loadBookingPredicate(tx, groupLegs),
+    loadDistinctPairPredicate(tx, [...groupIds]),
+  ]);
+  const bookedIds = new Set<string>(
+    groupLegs.filter(hasBooking).map((leg) => leg.id),
+  );
+  const eligible = group.filter(
+    ({ outflowId, inflowId }) =>
+      !bookedIds.has(outflowId) &&
+      !bookedIds.has(inflowId) &&
+      !isDistinctPair(outflowId, inflowId),
+  );
+  const pair = canonicalTransferMatching(
+    transferEdgesConnectedTo(eligible, anchor.id),
+  ).find(
+    ({ outflowId, inflowId }) =>
+      outflowId === anchor.id || inflowId === anchor.id,
+  );
+  return pair?.outflowId === anchor.id ? pair.inflowId : pair?.outflowId;
 }
 
 async function completeOneSidedTransfer(
@@ -447,7 +507,7 @@ async function completeOneSidedTransfer(
           notDeleted(financialAccount),
         ),
       ),
-    loadDistinctPairPredicate(tx, anchor.id, existingLegIds),
+    loadDistinctPairPredicate(tx, [anchor.id, ...existingLegIds]),
   ]);
 
   const existingAccountById = new Map(existingAccounts.map((a) => [a.id, a]));
@@ -565,9 +625,11 @@ async function completeOneSidedTransfer(
 /**
  * Direct transactional replacement for `transferPair` reconciler (ADR 0036).
  * Matches opposite-sign posted transfer/card-payment legs under the money
- * lock: the anchor pairs with its `pickFungibleTransferLeg` among the
- * eligible legs, creating a `LedgerTransfer`, linking both legs, writing
- * `AuditLog` rows and dismissing any open question on either leg. When no
+ * lock: the anchor pairs with its partner in the `canonicalTransferMatching`
+ * of every waiting leg it connects to, creating a `LedgerTransfer`, linking
+ * both legs, writing `AuditLog` rows and dismissing any open question on either
+ * leg. Only the anchor's pair is linked; an anchor that matching leaves out is
+ * a noop, because its possible partners belong to other waiting legs. When no
  * unlinked opposite leg matches, uniquely completes an existing one-sided
  * `LedgerTransfer` whose missing leg matches the anchor. Pairs a member marked
  * distinct are never eligible.
@@ -668,7 +730,7 @@ export async function matchTransferPair(
           ),
         ),
       loadBookingPredicate(tx, rawCandidates),
-      loadDistinctPairPredicate(tx, anchor.id, candidateIds),
+      loadDistinctPairPredicate(tx, [anchor.id, ...candidateIds]),
     ]);
 
     const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -748,7 +810,15 @@ export async function matchTransferPair(
       return completeOneSidedTransfer(tx, { anchor, anchorDate, actor });
     }
 
-    const other = pickFungibleTransferLeg(anchorDate, eligible)!;
+    const partnerId = await findCanonicalPartnerId(
+      tx,
+      anchor,
+      anchorAccount!.ledgerPartyId!,
+    );
+    const other = eligible.find(({ leg }) => leg.id === partnerId)?.leg;
+    if (!other) {
+      return { kind: "noop", reason: "partner_pairs_with_another_leg" };
+    }
     const outflow = anchor.amount > 0n ? anchor : other;
     const inflow = anchor.amount < 0n ? anchor : other;
     const fromPartyId = accountById.get(outflow.accountId)!.ledgerPartyId!;

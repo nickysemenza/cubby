@@ -631,3 +631,115 @@ describe("matchTransferPair one-sided transfer completion", () => {
     ).toHaveLength(decisionsBefore);
   });
 });
+
+describe("matchTransferPair with several legs waiting", () => {
+  const ctx = withTestDb("mcp");
+
+  /** One member's waiting legs: outflows leave checking, inflows reach savings. */
+  async function seedWaitingLegs<const Name extends string>(
+    legs: Record<Name, { side: "out" | "in"; date: string }>,
+  ) {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Alex",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const ledgerPartyId = parseShortcodeFor("ledgerParty", member.shortcode);
+    const createAccount = (name: string, accountType: "checking" | "savings") =>
+      createRepoEntity(ctx, "financialAccount", {
+        name,
+        identity: { kind: "bank_account", accountType },
+        ledgerPartyId,
+      });
+    const checking = await createAccount("Synthetic Checking", "checking");
+    const savings = await createAccount("Synthetic Savings", "savings");
+
+    const ids = new Map<string, string>();
+    for (const name in legs) {
+      const { side, date } = legs[name];
+      const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
+        accountId: (side === "out" ? checking : savings).output.id,
+        kind: "account_transfer",
+        status: "posted",
+        amount: side === "out" ? 100 : -100,
+        transactionDate: date,
+        rawDescription: `Synthetic transfer ${name}`,
+      });
+      ids.set(name, entityId);
+    }
+    return (name: Name) => ids.get(name)!;
+  }
+
+  const match = (transactionId: string) =>
+    matchTransferPair(ctx.db, transactionId, { actor: ctx.actor });
+
+  const strandingLegs = {
+    o1: { side: "out", date: "2030-01-01" },
+    o2: { side: "out", date: "2030-01-02" },
+    i1: { side: "in", date: "2030-01-01" },
+    i2: { side: "in", date: "2030-01-07" },
+  } as const;
+
+  it.each([
+    { order: ["o2", "o1", "i1", "i2"] },
+    { order: ["o1", "o2", "i1", "i2"] },
+    { order: ["i1", "i2", "o2", "o1"] },
+  ] as const)("pairs every leg when anchored $order", async ({ order }) => {
+    const id = await seedWaitingLegs(strandingLegs);
+    for (const name of order) await match(id(name));
+
+    const legs = await unwrapDb(ctx.db)
+      .select({
+        id: financialTransaction.id,
+        transferId: financialTransaction.ledgerTransferId,
+      })
+      .from(financialTransaction);
+    const transferOf = new Map<string, string | null>(
+      legs.map((leg) => [leg.id, leg.transferId]),
+    );
+    expect([...transferOf.values()]).not.toContain(null);
+    expect(transferOf.get(id("o1"))).toBe(transferOf.get(id("i1")));
+    expect(transferOf.get(id("o2"))).toBe(transferOf.get(id("i2")));
+  });
+
+  it("respects a distinct decision between two legs that are not the anchor", async () => {
+    const id = await seedWaitingLegs(strandingLegs);
+    await unwrapDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: `financialTransaction:${id("o1")}`,
+        slot: "transferPair",
+        other: `financialTransaction:${id("i1")}`,
+        kind: "distinct",
+        actorKind: "member",
+      });
+
+    // With o1–i1 refused, i1 is free for the closer o2.
+    expect(await match(id("o2"))).toMatchObject({
+      kind: "matched",
+      outflowId: id("o2"),
+      inflowId: id("i1"),
+    });
+  });
+
+  it("writes nothing for an anchor whose only partner belongs to a closer leg", async () => {
+    const id = await seedWaitingLegs({
+      o1: { side: "out", date: "2030-01-01" },
+      o2: { side: "out", date: "2030-01-02" },
+      i1: { side: "in", date: "2030-01-01" },
+    });
+
+    expect(await match(id("o2"))).toEqual({
+      kind: "noop",
+      reason: "partner_pairs_with_another_leg",
+    });
+    expect(await unwrapDb(ctx.db).select().from(ledgerTransfer)).toEqual([]);
+
+    expect(await match(id("o1"))).toMatchObject({
+      kind: "matched",
+      outflowId: id("o1"),
+      inflowId: id("i1"),
+    });
+  });
+});
