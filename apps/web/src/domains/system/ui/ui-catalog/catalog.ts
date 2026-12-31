@@ -464,7 +464,11 @@ const SPECIMEN_SPECS = {
     "facts",
     "key-numbers",
     ["chip-cluster", "ChipCluster and FilterChipGroup", { compact: true }],
-    ["option-glyph", "OptionGlyph, KindTag and KindExplanation", { compact: true }],
+    [
+      "option-glyph",
+      "OptionGlyph, KindTag and KindExplanation",
+      { compact: true },
+    ],
     ["attribute-icon", undefined, { compact: true }],
     ["icon-tile", "IconTile, DomainDot and MonogramTile", { compact: true }],
     ["person-avatar", undefined, { compact: true }],
