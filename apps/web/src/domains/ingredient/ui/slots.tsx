@@ -26,7 +26,7 @@ import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import {
   getAllUnitMappingsFromProduct,
-  priceProductAmounts,
+  quoteProducts,
 } from "~/lib/unit-mapping-utils";
 import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 import { Picker } from "~/ui/forms/picker";
@@ -73,19 +73,21 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     unitMappings: p.unitMappings,
     labelNutrition: p.labelNutrition,
   }));
-  const rows = products.map((product) => {
-    const evidence = productEvidence(product.labelNutrition, product.food);
-    const mappings = getAllUnitMappingsFromProduct(product);
-    const [costPer100Basis] = priceProductAmounts(product, [
-      { value: 100, unit: evidence.basis },
-    ]);
-    return {
-      product,
-      evidence,
-      mappings,
-      costPer100Basis: costPer100Basis ?? null,
-    };
-  });
+  const prepared = products.map((product) => ({
+    product,
+    evidence: productEvidence(product.labelNutrition, product.food),
+    mappings: getAllUnitMappingsFromProduct(product),
+  }));
+  const quotes = quoteProducts(
+    prepared.map(({ product, evidence }) => ({
+      product: { ...product, name: null, packageForm: null },
+      amounts: [{ value: 100, unit: evidence.basis }],
+    })),
+  );
+  const rows = prepared.map((row, index) => ({
+    ...row,
+    costPer100Basis: quotes[index]?.[0]?.price.value ?? null,
+  }));
   const ratios = rows.map(({ product, evidence, mappings, costPer100Basis }) =>
     computeNutrientDensityFigures(
       evidence.nutrients,

@@ -17,7 +17,7 @@ import { USDA_KINDS } from "~/lib/conversion-coverage";
 import { sourceNutritionEstimate } from "~/lib/nutrition-format";
 import {
   getAllUnitMappingsFromProduct,
-  priceProductAmounts,
+  quoteProducts,
   servingBasisUnit,
   unitMappingsFromFood,
   usdaServing,
@@ -227,9 +227,12 @@ export const USDAFoodDetail: React.FC<{
     return {
       nutrientDensityMappings: getAllUnitMappingsFromProduct(productInput),
       costPer100Basis:
-        priceProductAmounts(productInput, [
-          { value: 100, unit: nutrientBasis },
-        ])[0] ?? null,
+        quoteProducts([
+          {
+            product: { ...productInput, name: null, packageForm: null },
+            amounts: [{ value: 100, unit: nutrientBasis }],
+          },
+        ])[0]?.[0]?.price.value ?? null,
     };
   }, [pricedProduct, food, nutrientBasis]);
 

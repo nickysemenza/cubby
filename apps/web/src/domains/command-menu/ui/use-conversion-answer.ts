@@ -1,22 +1,169 @@
+import type { AmountKind, WAmount } from "@cubby/recipebridge";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { ingredient as ingredientOperations } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
+import type { ProductQuoteInput, SpendTarget } from "~/lib/unit-mapping-utils";
 import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 
 // "250 g flour in cups" / "1.5 cups sugar to g" / "2 tbsp butter as oz"
 const CONVERSION_RE =
   /^(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)\s+(.+?)\s+(?:in|to|as)\s+([a-zA-Z]+)$/i;
 
-interface ConversionAnswer {
+export interface ConversionAnswer {
   /** The formatted input amount, e.g. "250 g" */
   input: string;
   ingredientName: string;
   ingredientShortcode: string;
   /** The formatted converted amount, e.g. "2 cups" */
   result: string;
-  /** Cost of that amount via the ingredient's price mappings, if priced */
+  /** Cost of that amount via the ingredient's price quotes, if priced */
   cost: string | null;
+}
+
+export interface ParsedConversionQuery {
+  value: number;
+  unit: string;
+  name: string;
+  target: string;
+}
+
+const scaleToTarget = (
+  amount: WAmount,
+  perTarget: number,
+  targetUnit: string,
+): WAmount => ({
+  value: amount.value / perTarget,
+  unit: targetUnit,
+  ...(amount.upper_value != null
+    ? { upper_value: amount.upper_value / perTarget }
+    : {}),
+});
+
+const spendTargetFor = (
+  kind: string | null,
+  unit: string,
+): { target: SpendTarget; standardKind: AmountKind | null } => {
+  if (
+    kind === "weight" ||
+    kind === "volume" ||
+    kind === "money" ||
+    kind === "calories" ||
+    kind === "time" ||
+    kind === "temperature" ||
+    kind === "length" ||
+    kind?.startsWith("nutrient:")
+  ) {
+    const standardKind = kind as AmountKind;
+    return { target: standardKind, standardKind };
+  }
+  return { target: `other:${unit}`, standardKind: null };
+};
+
+/**
+ * Pure conversion resolver for the command menu. Delegates money out, money
+ * in, and zero-nutrient handling to `explainAmountConversion`, then scales the
+ * canonical result to the typed target unit.
+ */
+export async function resolveConversionAnswer(
+  ingredient: {
+    id: string;
+    name: string;
+    products: readonly ProductQuoteInput[];
+  },
+  parsed: ParsedConversionQuery,
+): Promise<ConversionAnswer | null> {
+  const [
+    { explainAmountConversion },
+    { isMoneyUnit },
+    { getAllUnitMappingsFromProduct },
+    { unitKindOrNull, wasm },
+  ] = await Promise.all([
+    import("~/lib/conversion-explain"),
+    import("~/lib/price-mapping-utils"),
+    import("~/lib/unit-mapping-utils"),
+    import("~/lib/wasm"),
+  ]);
+
+  const { products } = ingredient;
+  const mappings = products.flatMap((product) =>
+    getAllUnitMappingsFromProduct(product),
+  );
+  const hasPricing = products.some(
+    (product) =>
+      product.price != null ||
+      product.measuredPrices.length > 0 ||
+      (product.averagePrices?.length ?? 0) > 0,
+  );
+  if (mappings.length === 0 && !hasPricing) return null;
+
+  const amount = { value: parsed.value, unit: parsed.unit };
+  const answer = (
+    converted: WAmount,
+    cost: string | null,
+  ): ConversionAnswer => ({
+    input: wasm.format_amount(amount),
+    ingredientName: ingredient.name,
+    ingredientShortcode: ingredient.id,
+    result: wasm.format_amount(converted),
+    cost,
+  });
+
+  try {
+    if (isMoneyUnit(parsed.target) || isMoneyUnit(parsed.unit)) {
+      const { target, standardKind } = spendTargetFor(
+        unitKindOrNull(parsed.target),
+        parsed.target,
+      );
+      const [explained] = explainAmountConversion(
+        mappings,
+        products,
+        [target],
+        amount,
+      );
+      if (!explained?.result) return null;
+      if (!standardKind) return answer(explained.result, null);
+      const perTarget = wasm.conv_amount_to_kind([], standardKind, {
+        value: 1,
+        unit: parsed.target,
+      });
+      if (!perTarget || perTarget.value <= 0) return null;
+      return answer(
+        scaleToTarget(explained.result, perTarget.value, parsed.target),
+        null,
+      );
+    }
+
+    const [grams, money] = explainAmountConversion(
+      mappings,
+      products,
+      ["weight", "money"],
+      amount,
+    );
+    const [gramsPerTarget] = explainAmountConversion(
+      mappings,
+      products,
+      ["weight"],
+      { value: 1, unit: parsed.target },
+    );
+    if (
+      !grams?.result ||
+      !gramsPerTarget?.result ||
+      gramsPerTarget.result.value <= 0
+    ) {
+      return null;
+    }
+    return answer(
+      {
+        value: grams.result.value / gramsPerTarget.result.value,
+        unit: parsed.target,
+      },
+      money?.result ? wasm.format_amount(money.result) : null,
+    );
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -27,7 +174,7 @@ interface ConversionAnswer {
  * exists — the menu just behaves like normal search.
  */
 export function useConversionAnswer(search: string): ConversionAnswer | null {
-  const parsed = useMemo(() => {
+  const parsed = useMemo((): ParsedConversionQuery | null => {
     const match = CONVERSION_RE.exec(search.trim());
     if (!match) return null;
     const value = Number(match[1]?.replace(",", "."));
@@ -60,79 +207,25 @@ export function useConversionAnswer(search: string): ConversionAnswer | null {
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async ({ signal }): Promise<ConversionAnswer | null> => {
       if (!parsed || !ingredient) return null;
-      const [{ getIngredientMappings, priceProductAmounts }, { wasm }] =
-        await Promise.all([
-          import("~/lib/unit-mapping-utils"),
-          import("~/lib/wasm"),
-        ]);
-      if (signal.aborted) return null;
-      const products = ingredient.product.map((product) => ({
-        ...product,
-        food: fieldValueOf(product.fields.food) ?? null,
-        price: fieldValueOf(product.fields.price) ?? null,
-        measuredPrices: measuredPricesOf(product.fields),
-        averagePrices: averagePricesOf(product.fields),
-      }));
-      const mappings = getIngredientMappings({ product: products });
-      const hasMeasuredPrices = products.some(
-        (product) =>
-          product.measuredPrices.length > 0 ||
-          (product.averagePrices?.length ?? 0) > 0,
+      const products: ProductQuoteInput[] = ingredient.product.map(
+        (product) => ({
+          ...product,
+          name: product.name,
+          packageForm: product.packageForm,
+          food: fieldValueOf(product.fields.food) ?? null,
+          price: fieldValueOf(product.fields.price) ?? null,
+          measuredPrices: measuredPricesOf(product.fields),
+          averagePrices: averagePricesOf(product.fields),
+        }),
       );
-      if (mappings.length === 0 && !hasMeasuredPrices) return null;
-
-      const amount = { value: parsed.value, unit: parsed.unit };
-      try {
-        // Both sides canonicalize to grams (standard units natively, custom
-        // units like "cup" via the mapping graph); the ratio is the answer.
-        const grams = wasm.conv_amount_to_kind(mappings, "weight", amount);
-        const gramsPerTarget = wasm.conv_amount_to_kind(mappings, "weight", {
-          value: 1,
-          unit: parsed.target,
-        });
-        if (!grams || !gramsPerTarget || gramsPerTarget.value <= 0) {
-          return null;
-        }
-        const converted = {
-          value: grams.value / gramsPerTarget.value,
-          unit: parsed.target,
-        };
-
-        // Price each product in isolation via `price_product_amounts` so
-        // measured prices apply and two products' prices are never pooled.
-        let bestDollars: number | null = null;
-        for (const product of products) {
-          try {
-            const [dollars] = priceProductAmounts(product, [amount]);
-            if (
-              dollars != null &&
-              (bestDollars === null || dollars < bestDollars)
-            ) {
-              bestDollars = dollars;
-            }
-          } catch {
-            // SILENT: WASM probe — pricing is optional on this inline answer.
-          }
-        }
-        const cost =
-          bestDollars != null
-            ? wasm.format_amount({ value: bestDollars, unit: "dollar" })
-            : null;
-
-        return {
-          input: wasm.format_amount(amount),
-          ingredientName: ingredient.name,
-          ingredientShortcode: ingredient.id,
-          result: wasm.format_amount(converted),
-          cost,
-        };
-      } catch {
-        // No weight path between these units for this ingredient.
-        return null;
-      }
+      const result = await resolveConversionAnswer(
+        { id: ingredient.id, name: ingredient.name, products },
+        parsed,
+      );
+      if (signal.aborted) return null;
+      return result;
     },
   });
 
   return conversion ?? null;
 }
-import { fieldValueOf } from "@cubby/schemas/field-envelope";

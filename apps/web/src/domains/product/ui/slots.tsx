@@ -22,8 +22,8 @@ import { productEvidence } from "~/lib/label-nutrition";
 import {
   getAllUnitMappingsFromProduct,
   getProductDisplays,
-  priceProductAmounts,
-  type ProductMappingInput,
+  type ProductQuoteInput,
+  quoteProducts,
 } from "~/lib/unit-mapping-utils";
 import {
   averagePricesOf,
@@ -42,9 +42,11 @@ function productMappingInput(
   price: ReturnType<typeof fieldValueOf<typeof product.fields.price>>,
   measuredPrices: readonly ProductMeasuredPrice[],
   averagePrices: readonly ProductAveragePrice[] | undefined,
-): ProductMappingInput {
+): ProductQuoteInput {
   return {
     ...product,
+    name: product.name,
+    packageForm: product.packageForm,
     food,
     ...productPriceInputs({ price, measuredPrices, averagePrices }),
   };
@@ -96,9 +98,12 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
   const { nutrients } = evidence;
   const costPer100Basis = useMemo(
     () =>
-      priceProductAmounts(mappingInput, [
-        { value: 100, unit: evidence.basis },
-      ])[0] ?? null,
+      quoteProducts([
+        {
+          product: { ...mappingInput, name: null, packageForm: null },
+          amounts: [{ value: 100, unit: evidence.basis }],
+        },
+      ])[0]?.[0]?.price.value ?? null,
     [mappingInput, evidence.basis],
   );
   if (!Object.keys(nutrients).length)

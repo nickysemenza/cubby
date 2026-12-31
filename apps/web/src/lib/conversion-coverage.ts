@@ -5,8 +5,8 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { isMoneyMapping } from "~/lib/price-mapping-utils";
 import {
   getAllUnitMappingsFromProduct,
-  priceProductAmounts,
   type ProductMappingInput,
+  quoteProducts,
 } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
@@ -162,7 +162,7 @@ const canConvertToCalories = (
 
 /**
  * Conversion coverage for a single product, including its measured prices via
- * `price_product_amounts` (never by inserting measured prices into mappings).
+ * `quoteProducts` (never by inserting measured prices into mappings).
  */
 export function productConversionCoverage(
   product: ProductMappingInput,
@@ -178,10 +178,16 @@ export function productConversionCoverage(
   ) {
     return base;
   }
-  const [perGram, perMl] = priceProductAmounts(product, [
-    { value: 1, unit: "g" },
-    { value: 1, unit: "ml" },
-  ]);
+  const [perGram, perMl] =
+    quoteProducts([
+      {
+        product: { ...product, name: null, packageForm: null },
+        amounts: [
+          { value: 1, unit: "g" },
+          { value: 1, unit: "ml" },
+        ],
+      },
+    ])[0] ?? [];
   const weightToMoney = perGram != null;
   const volumeToMoney = perMl != null;
   if (!weightToMoney && !volumeToMoney) return base;

@@ -32,7 +32,7 @@ import {
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
 import {
   getAllUnitMappingsFromProduct,
-  priceProductAmounts,
+  quoteProducts,
 } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
@@ -185,7 +185,7 @@ export const priceInventoryGroup = (
     getAllUnitMappingsFromProduct({ ...physical, price: 1 }),
   );
   // Per-each replacement stays on the physical graph; without a per-each price,
-  // price_product_amounts resolves measured prices (else stored money mappings).
+  // quoteProducts resolves measured prices (else stored money mappings).
   const replacementValues =
     replacementPrice !== null
       ? computeInventoryValuations(
@@ -195,8 +195,17 @@ export const priceInventoryGroup = (
             price: replacementPrice,
           }),
         )
-      : priceProductAmounts({ ...good, price: null }, amounts).map((value) =>
-          value != null && Number.isFinite(value) ? round2(value) : null,
+      : (
+          quoteProducts([
+            {
+              product: { ...good, price: null, name: null, packageForm: null },
+              amounts,
+            },
+          ])[0] ?? []
+        ).map((quote) =>
+          quote != null && Number.isFinite(quote.price.value)
+            ? round2(quote.price.value)
+            : null,
         );
   const average = paidLines.filter(pricedLine).reduce(
     (sum, line) => ({

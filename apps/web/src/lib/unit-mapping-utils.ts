@@ -82,6 +82,34 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
   };
 };
 
+const toWAmount = (
+  amount: Pick<Amount, "value" | "unit" | "upperValue"> & {
+    upper_value?: number | null;
+  },
+) => {
+  const upper = amount.upper_value ?? amount.upperValue;
+  return {
+    value: amount.value,
+    unit: amount.unit,
+    ...(upper != null ? { upper_value: upper } : {}),
+  };
+};
+
+/** Normalize a TS `UnitMapping` (camelCase `upperValue`) or `WUnitMapping` for WASM. */
+export const toWUnitMapping = (
+  m: Pick<WUnitMapping, "source" | "sourceMetadata"> & {
+    a: Parameters<typeof toWAmount>[0];
+    b: Parameters<typeof toWAmount>[0];
+  },
+): WUnitMapping => ({
+  a: toWAmount(m.a),
+  b: toWAmount(m.b),
+  ...(m.source !== undefined ? { source: m.source } : {}),
+  ...(m.sourceMetadata !== undefined
+    ? { sourceMetadata: m.sourceMetadata }
+    : {}),
+});
+
 /**
  * Recast a WASM-synthesized mapping to the TS `UnitMapping`: brand the product
  * id, normalize the optional source/metadata to the required shape. Fresh
@@ -89,8 +117,16 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
  * fallback is defensive: every edge this boundary emits carries it.
  */
 const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
-  a: { value: m.a.value, unit: m.a.unit },
-  b: { value: m.b.value, unit: m.b.unit },
+  a: {
+    value: m.a.value,
+    unit: m.a.unit,
+    ...(m.a.upper_value != null ? { upperValue: m.a.upper_value } : {}),
+  },
+  b: {
+    value: m.b.value,
+    unit: m.b.unit,
+    ...(m.b.upper_value != null ? { upperValue: m.b.upper_value } : {}),
+  },
   source: m.source ?? null,
   sourceMetadata:
     m.sourceMetadata?.type === "product"
@@ -173,9 +209,9 @@ const toWAveragePrices = (
 /**
  * The shared `{unit_mappings, food, measured_prices, average_prices}` half of a
  * WASM product-mapping input — used by `toWProductInput` (recipe-costing's batch
- * WASM call), `getAllUnitMappingsFromProduct`, `getProductDisplays`, and
- * `priceProductAmounts`, so every surface agrees on label precedence and
- * measured/average-price projection.
+ * WASM call), `getAllUnitMappingsFromProduct`, `getProductDisplays`,
+ * `quoteProducts`, and `spendOnProducts`, so every surface agrees on label
+ * precedence and measured/average-price projection.
  *
  * Only verified same-formulation USDA nutrients can fill gaps in a label.
  * Preserve their original source on the mapping and keep serving distinct from each.
@@ -204,9 +240,10 @@ export const productWasmInputs = (product: {
       (n) => n.amount !== 0,
     );
   }
+  const unit_mappings = product.unitMappings.map(toWUnitMapping);
   if (!label)
     return {
-      unit_mappings: product.unitMappings,
+      unit_mappings,
       food,
       measured_prices,
       ...(average_prices !== undefined ? { average_prices } : {}),
@@ -215,7 +252,7 @@ export const productWasmInputs = (product: {
   const filled = new Set(evidence.supplements.map(getNutrientUnitString));
   return {
     unit_mappings: [
-      ...product.unitMappings,
+      ...unit_mappings,
       ...labelNutritionMappings(product.id, {
         ...label,
         inferredZeroNutrients: evidence.inferred,
@@ -327,7 +364,7 @@ export const quoteProducts = (
         )
         .map((quotes) => quotes.map((quote) => quote ?? null));
 
-type BoughtAmount = {
+export type BoughtAmount = {
   productId: ProductShortcode;
   amount: Amount;
   /** The price of one `amount.unit`. */
@@ -335,7 +372,7 @@ type BoughtAmount = {
 };
 
 /** A kind of amount, or a count of one unit, such as `other:each`. */
-type SpendTarget = AmountKind | `other:${string}`;
+export type SpendTarget = AmountKind | `other:${string}`;
 
 /**
  * How much of each kind `money` buys, from the cheapest product that reaches
@@ -404,25 +441,6 @@ export const getProductDisplays = (
       // Beside `unitPrice`, not in it: that object is a published field.
       averaged: display.averaged ?? null,
     }));
-
-/**
- * Price each amount for one product through the engine's money resolver
- * (first convertible measured price, else stored money conversion, compared
- * against per-each). Returns raw dollars or `null` per amount.
- */
-export const priceProductAmounts = (
-  product: ProductMappingInput,
-  amounts: readonly Amount[],
-): (number | null)[] => {
-  if (amounts.length === 0) return [];
-  const results = wasm.price_product_amounts(
-    toProductWasmInput(product),
-    amounts.map(toEngineAmount),
-  );
-  return results.map((value) =>
-    value != null && Number.isFinite(value) ? value : null,
-  );
-};
 
 /**
  * Aggregates unit mappings from all products for an entity with multiple products

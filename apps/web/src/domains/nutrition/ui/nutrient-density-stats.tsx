@@ -137,7 +137,7 @@ export function NutrientDensityStats({
   mappings: UnitMapping[];
   /** Per-each price to convert, or null when nothing is priced (nothing to show). */
   price: number | null;
-  /** Pre-resolved dollars per 100 g / 100 mL from `price_product_amounts` (includes measured prices). */
+  /** Pre-resolved dollars per 100 g / 100 mL from `quoteProducts` (includes measured prices). */
   costPer100Basis?: number | null;
   /** The product whose weight mapping would resolve the basis — links the
    * "needs a weight mapping" nudge to where a human fixes it. */

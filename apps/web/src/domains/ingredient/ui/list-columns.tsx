@@ -150,6 +150,11 @@ export const ingredientListOverride = defineListOverride<
       (ingredient: IngredientListItem) => {
         const products = ingredientProducts(ingredient).map((product) => ({
           ...product,
+          name: product.name,
+          packageForm:
+            "packageForm" in product && typeof product.packageForm === "string"
+              ? product.packageForm
+              : null,
           price: fieldValueOf(product.fields.price),
           measuredPrices: measuredPricesOf(product.fields),
           averagePrices: averagePricesOf(product.fields),

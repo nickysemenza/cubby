@@ -132,15 +132,19 @@ export const UnitMappingsTable: React.FC<{
   /** Must match the `kinds` passed to the sibling ConversionCapabilities so
    * row icons and coverage chips grade against the same kind universe. */
   kinds?: readonly BaseKind[];
+  /** Pre-computed covered kinds (honors prices not listed in the table). */
+  covered?: ReadonlySet<BaseKind>;
   /** The record whose page this is; its own pill is left out. */
   recordId?: string;
-}> = ({ mappings, kinds, recordId }) => {
+}> = ({ mappings, kinds, covered: suppliedCovered, recordId }) => {
   // Same engine the coverage chips read, so a row's lit icon and the chip above
   // can't disagree. Cheap (6 cached probes), memoized per mapping set.
-  const covered = useMemo(
-    () => conversionCoverage(mappings, kinds).covered,
-    [mappings, kinds],
+  const computedCovered = useMemo(
+    () =>
+      suppliedCovered ? null : conversionCoverage(mappings, kinds).covered,
+    [suppliedCovered, mappings, kinds],
   );
+  const covered = suppliedCovered ?? computedCovered!;
 
   if (mappings.length === 0) return null;
 
