@@ -52,7 +52,7 @@ package struct ErrorReportSheet: View {
                         .buttonStyle(.bordered)
                     Spacer()
                     if let onRetry {
-                        Button("Retry") {
+                        Button(SharedCopy.Failure.retry) {
                             onRetry()
                             close()
                         }
@@ -257,20 +257,27 @@ package struct ErrorReportSheet: View {
 
 package struct DiagnosticCopyButton: View {
     package let title: String
-    package let text: String
+    package let text: () -> String?
 
-    package init(title: String, text: String) {
+    package init(title: String, text: @escaping () -> String?) {
         self.title = title
         self.text = text
     }
+
+    package init(title: String, text: String) {
+        self.title = title
+        self.text = { text }
+    }
+
     @State private var copied = false
 
     package var body: some View {
         Button {
-            Clipboard.copy(text)
+            guard let value = text() else { return }
+            Clipboard.copy(value)
             copied = true
         } label: {
-            Label(copied ? "Copied" : title, icon: copied ? .check : .copy)
+            Label(copied ? SharedCopy.Diagnostics.copied : title, icon: copied ? .check : .copy)
         }
         .task(id: copied) {
             guard copied else { return }
