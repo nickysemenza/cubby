@@ -686,6 +686,7 @@ describe("mail research admission", () => {
         field: string,
         value: (typeof decision.$inferInsert)["value"],
         actorKind: (typeof decision.$inferInsert)["actorKind"] = "member",
+        at = new Date(),
       ) =>
         getDb(ctx.db)
           .insert(decision)
@@ -698,8 +699,22 @@ describe("mail research admission", () => {
             value,
             actorKind,
             actorId: ctx.actor.userId,
-            at: new Date(),
+            at,
           }),
+      /** A coordinator claims the mail for its holder and settles nothing. */
+      claim: async () => {
+        await insertOperation(getDb(ctx.db), {
+          runId: parseEntityId("run", await holder()),
+          operationId: "claim:synthetic-failure",
+          kind: "claim_next_work",
+          inputFingerprint: "synthetic-failure",
+          state: "completed",
+          result: {
+            kind: "email",
+            email: { mailboxId: mail.mailboxId, messageId: mail.messageId },
+          },
+        });
+      },
       /** A receipt Run settles the mail without holding it. */
       settleElsewhere: async () => {
         const session = await startImportRunFixture(ctx.db, {
@@ -1023,6 +1038,100 @@ describe("mail research admission", () => {
       });
       await w.refetch();
       expect(await w.wakes()).toBe(false);
+    },
+  );
+
+  it("keeps a question Cubby reopened when the sender is confirmed and the mail was not fetched again", async () => {
+    const w = await waitingMail("SYN-SENDER-2");
+    await w.admit();
+    await w.wait(null, {
+      kind: "unresolved",
+      category: "identity_ambiguity",
+      reason: "Synthetic unknown seller.",
+    });
+    // Reopening stores a Decision and leaves the mail's row alone.
+    await w.decide(
+      w.outcomeField,
+      {
+        kind: "unresolved",
+        category: "missing_evidence",
+        reason: "Synthetic reopened question.",
+      },
+      "system",
+    );
+    await w.confirmSender();
+    expect(await w.wakes()).toBe(false);
+  });
+
+  it("keeps a member's decision made at the instant of the reading's outcome", async () => {
+    const w = await waitingMail("SYN-SENDER-3");
+    await w.admit();
+    await w.wait(null, {
+      kind: "unresolved",
+      category: "identity_ambiguity",
+      reason: "Synthetic unknown seller.",
+    });
+    const [outcome] = await getDb(ctx.db)
+      .select({ at: runOperation.completedAt })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.runId, parseEntityId("run", await w.holder())),
+          eq(runOperation.kind, "target_outcome"),
+        ),
+      );
+    if (!outcome?.at) throw new Error("Synthetic outcome missing");
+    await w.decide(
+      w.outcomeField,
+      {
+        kind: "unresolved",
+        category: "member_decision",
+        reason: "Left open.",
+      },
+      "member",
+      outcome.at,
+    );
+    await w.refetch();
+    await w.confirmSender();
+    expect(await w.wakes()).toBe(false);
+  });
+
+  it.each([
+    { judged: "never", readmits: true },
+    { judged: "by a member", readmits: false },
+    { judged: "by an agent for the member", readmits: false },
+    { judged: "by Cubby reopening it", readmits: false },
+    { judged: "by another Run", readmits: false },
+    { judged: "by another Run before the failure", readmits: false },
+  ] as const)(
+    "a confirmed sender readmits mail its failed Run never settled unless it was judged since (judged: $judged)",
+    async ({ judged, readmits }) => {
+      const w = await waitingMail("SYN-SENDER-4");
+      await w.admit();
+      await w.claim();
+      const original = parseEntityId("run", await w.holder());
+      if (judged === "by another Run before the failure")
+        await w.settleElsewhere();
+      await markRunFailed(ctx.db, {
+        runId: original,
+        failureCode: "agent_failed",
+      });
+      expect(await w.holder()).toBe(original);
+      const open = {
+        kind: "unresolved",
+        category: "member_decision",
+        reason: "Left open.",
+      };
+      if (judged === "by a member") await w.decide(w.outcomeField, open);
+      if (judged === "by an agent for the member")
+        await w.decide(w.outcomeField, open, "agent");
+      if (judged === "by Cubby reopening it")
+        await w.decide(w.outcomeField, open, "system");
+      if (judged === "by another Run") await w.settleElsewhere();
+      await w.refetch();
+      expect(await w.wakes()).toBe(false);
+      await w.confirmSender();
+      expect(await w.wakes()).toBe(readmits);
     },
   );
 
