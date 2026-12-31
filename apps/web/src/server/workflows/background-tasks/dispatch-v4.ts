@@ -1284,23 +1284,31 @@ async function runScheduledJob(
       case "daily-maintenance": {
         // Launch maintenance and each independent projection even if one rejects.
         const householdDate = householdLocalDate(new Date());
-        const [maintenance, quality, conversions] = await Promise.allSettled([
-          // Run now already started its own pass (`runScheduledJobNow`).
-          manual ||
-            Sentry.withMonitor(
-              "daily-maintenance",
-              () => launchMaintenanceRun(db, systemActor(), { householdDate }),
-              {
-                schedule: { type: "interval", value: 1, unit: "day" },
-                checkinMargin: 25 * 60,
-                maxRuntime: 30,
-                failureIssueThreshold: 1,
-                recoveryThreshold: 1,
-              },
-            ),
-          enqueueBackgroundJob({ version: 4, kind: "derived_quality" }),
-          enqueueBackgroundJob({ version: 4, kind: "derived_conversions" }),
-        ]);
+        const [maintenance, quality, conversions, goalProgress] =
+          await Promise.allSettled([
+            // Run now already started its own pass (`runScheduledJobNow`).
+            manual ||
+              Sentry.withMonitor(
+                "daily-maintenance",
+                () =>
+                  launchMaintenanceRun(db, systemActor(), { householdDate }),
+                {
+                  schedule: { type: "interval", value: 1, unit: "day" },
+                  checkinMargin: 25 * 60,
+                  maxRuntime: 30,
+                  failureIssueThreshold: 1,
+                  recoveryThreshold: 1,
+                },
+              ),
+            enqueueBackgroundJob({ version: 4, kind: "derived_quality" }),
+            enqueueBackgroundJob({ version: 4, kind: "derived_conversions" }),
+            enqueueBackgroundJob({ version: 4, kind: "daily_goal_progress" }),
+          ]);
+        // Best effort: a missed day only leaves a gap in the trend.
+        if (goalProgress.status === "rejected")
+          log.warn("daily_goal_progress_enqueue_failed", {
+            error: getErrorMessage(goalProgress.reason),
+          });
         if (maintenance.status === "rejected") throw maintenance.reason;
         // Daily lightweight backstop for stale Recipe.totals, MealRecipe.decisionTotals,
         // unindexed SearchDocuments and lost derived wakes; the full-DB
@@ -1319,16 +1327,6 @@ async function runScheduledJob(
           db,
           new USDAClient(requestUsdaRelease()),
         );
-        try {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "daily_goal_progress",
-          });
-        } catch (error) {
-          log.warn("daily_goal_progress_enqueue_failed", {
-            error: getErrorMessage(error),
-          });
-        }
         if (quality.status === "rejected") throw quality.reason;
         if (conversions.status === "rejected") throw conversions.reason;
         break;

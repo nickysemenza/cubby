@@ -271,7 +271,9 @@ const openWork = (p: GoalFraction): number => Math.max(0, p.total - p.done);
  *   7 days, current open work is > 0, net open fell over the window (so a
  *   growing total never invents a finish date), current live open is no higher
  *   than the last saved open count, open work declined (and never rose) across
- *   the most recent 3 saved days, and the linear projection is <= 365 days out.
+ *   the most recent 3 saved days, those 3 days all sit inside the last 7 days
+ *   (so missing days never hide a stall), and the linear projection is <= 365
+ *   days out. The rate runs from the first saved day through today's live value.
  */
 export function computeGoalTrend(
   savedPoints: readonly GoalProgressPoint[],
@@ -299,16 +301,17 @@ export function computeGoalTrend(
   if (points.length >= MIN_ESTIMATE_POINTS && currentOpen > 0) {
     const first = points[0]!;
     const last = points.at(-1)!;
-    const spanDays = daysBetween(first.day, last.day);
+    const spanDays = daysBetween(first.day, today);
     const firstOpen = openWork(first);
     const lastOpen = openWork(last);
-    const netOpenDrop = firstOpen - lastOpen;
+    const netOpenDrop = firstOpen - currentOpen;
     const [r0, r1, r2] = points.slice(-3) as [
       GoalProgressPoint,
       GoalProgressPoint,
       GoalProgressPoint,
     ];
     const recentDeclined =
+      r0.day >= windowStart &&
       openWork(r1) <= openWork(r0) &&
       openWork(r2) <= openWork(r1) &&
       openWork(r2) < openWork(r0);

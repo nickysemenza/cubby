@@ -103,6 +103,20 @@ describe("computeGoalTrend", () => {
     ).toBe("2027-01-13");
   });
 
+  it("returns null estimatedFinishDay when the saved days stopped before a stall", () => {
+    const points: GoalProgressPoint[] = [
+      { day: "2026-12-12", done: 100, total: 200 },
+      { day: "2026-12-14", done: 120, total: 200 },
+      { day: "2026-12-16", done: 140, total: 200 },
+      { day: "2026-12-18", done: 160, total: 200 },
+      { day: "2026-12-19", done: 170, total: 200 },
+    ];
+    expect(
+      computeGoalTrend(points, { done: 170, total: 200 }, today)
+        ?.estimatedFinishDay,
+    ).toBeNull();
+  });
+
   it("returns null estimatedFinishDay when stalled or when open rose across the most recent 3 saved days", () => {
     const stalled: GoalProgressPoint[] = [
       { day: "2026-12-20", done: 100, total: 200 },
