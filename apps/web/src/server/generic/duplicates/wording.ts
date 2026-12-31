@@ -3,7 +3,12 @@ import { minorToMoney } from "@cubby/schemas/values/money";
 
 import { formatCurrency } from "~/lib/number-format";
 
-import type { DuplicateEvidenceItem } from "./core";
+import type {
+  DuplicateEvidenceItem,
+  EvidenceFacts,
+  EvidenceFactValue,
+  EvidenceWeight,
+} from "./core";
 
 /**
  * Typed fact payloads for every declared duplicate evidence code.
@@ -11,7 +16,7 @@ import type { DuplicateEvidenceItem } from "./core";
  * and keeps `server/generic/duplicates/` free of upward domain imports.
  * All money facts are USD minor-unit integers.
  */
-export type DuplicateEvidenceFactsByCode = {
+type DuplicateEvidenceFactsByCode = {
   readonly marked_distinct: { readonly entity: Entity };
   readonly different_purchaser: {
     readonly leftPurchaserId: string;
@@ -123,7 +128,7 @@ export type DuplicateEvidenceFactsByCode = {
   };
 };
 
-export type DuplicateEvidenceCode = keyof DuplicateEvidenceFactsByCode;
+type DuplicateEvidenceCode = keyof DuplicateEvidenceFactsByCode;
 
 export type KnownDuplicateEvidenceItem<
   Code extends DuplicateEvidenceCode = DuplicateEvidenceCode,
@@ -160,7 +165,7 @@ function formatDayOffset(offset: number): string {
  * Domain policies emit typed `{ code, weight, facts }` only; all display prose
  * lives here (ADR 0040).
  */
-export const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
+const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
   marked_distinct: () => "Marked separate by a member",
   different_purchaser: () => "Different purchasers",
   cancelled_purchase: ({ cancelledShortcodes }) =>
@@ -241,9 +246,77 @@ export function formatDuplicateEvidence(
   return formatter(item.facts);
 }
 
-/** Format a candidate's evidence list into display lines. */
-export function formatDuplicateEvidenceList(
-  items: readonly KnownDuplicateEvidenceItem[],
-): readonly string[] {
-  return items.map(formatDuplicateEvidence);
+/** JSON-safe wrapper for `bigint` evidence facts stored in JSONB. */
+type StoredEvidenceBigInt = { readonly $bigint: string };
+
+type StoredEvidenceScalar =
+  | string
+  | number
+  | boolean
+  | null
+  | StoredEvidenceBigInt;
+
+type StoredEvidenceFactValue =
+  | StoredEvidenceScalar
+  | readonly (string | number | StoredEvidenceBigInt)[];
+
+type StoredEvidenceFacts = Readonly<Record<string, StoredEvidenceFactValue>>;
+
+type StoredDuplicateEvidenceItem = {
+  readonly code: string;
+  readonly weight: EvidenceWeight;
+  readonly facts: StoredEvidenceFacts;
+};
+
+const isStoredBigInt = (value: unknown): value is StoredEvidenceBigInt =>
+  typeof value === "object" &&
+  value !== null &&
+  "$bigint" in value &&
+  typeof value.$bigint === "string";
+
+/** Encode live `EvidenceFacts` (with `bigint`s) into JSONB-safe facts. */
+export function encodeEvidenceFacts(facts: EvidenceFacts): StoredEvidenceFacts {
+  const encoded: Record<string, StoredEvidenceFactValue> = {};
+  for (const [key, value] of Object.entries(facts)) {
+    if (typeof value === "bigint") {
+      encoded[key] = { $bigint: value.toString() };
+    } else if (Array.isArray(value)) {
+      encoded[key] = value.map((entry) =>
+        typeof entry === "bigint" ? { $bigint: entry.toString() } : entry,
+      );
+    } else {
+      encoded[key] = value as StoredEvidenceScalar;
+    }
+  }
+  return encoded;
+}
+
+/** Decode JSONB-safe facts back into live `EvidenceFacts` (restoring `bigint`s). */
+function decodeEvidenceFacts(stored: StoredEvidenceFacts): EvidenceFacts {
+  const decoded: Record<string, EvidenceFactValue> = {};
+  for (const [key, value] of Object.entries(stored)) {
+    if (isStoredBigInt(value)) {
+      decoded[key] = BigInt(value.$bigint);
+    } else if (Array.isArray(value)) {
+      decoded[key] = value.map((entry) =>
+        isStoredBigInt(entry) ? BigInt(entry.$bigint) : entry,
+      );
+    } else {
+      decoded[key] = value as Exclude<EvidenceFactValue, readonly unknown[]>;
+    }
+  }
+  return decoded;
+}
+
+/** Format one stored JSONB evidence item through the central wording catalog. */
+export function formatStoredDuplicateEvidence(
+  item: StoredDuplicateEvidenceItem,
+): string {
+  if (Object.hasOwn(DUPLICATE_EVIDENCE_WORDING, item.code)) {
+    const formatter = DUPLICATE_EVIDENCE_WORDING[
+      item.code as DuplicateEvidenceCode
+    ] as (facts: EvidenceFacts) => string;
+    return formatter(decodeEvidenceFacts(item.facts));
+  }
+  return item.code.replaceAll("_", " ");
 }

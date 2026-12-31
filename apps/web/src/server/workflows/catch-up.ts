@@ -59,6 +59,8 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
+import { loadDuplicateTypeRegistry } from "~/server/entity-kernel/plugins";
+import { sweepRegisteredDuplicatesPage } from "~/server/generic/duplicates/runner";
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -331,6 +333,7 @@ const discoveryPhase = z.enum([
   "finance_duplicates",
   "p2p_reimbursements",
   "refunds",
+  "likely_duplicates",
   "browser_evidence",
 ] satisfies Exclude<DatabasePhase, "control">[]);
 
@@ -352,6 +355,14 @@ const discoveryCursor = z.object({
     .nullable()
     .default(null),
   financeAfter: z.string().max(256).nullable().default(null),
+  likelyDuplicatesAfter: z
+    .object({
+      entity: z.string().min(1),
+      afterId: z.uuid().nullable(),
+      openedInSweep: z.number().int().nonnegative(),
+    })
+    .nullable()
+    .default(null),
   /** Whether this walk of unlinked Shipments linked one, and the walks before it. */
   shipmentLinked: z.boolean().default(false),
   shipmentWalks: z.number().int().nonnegative().default(0),
@@ -385,6 +396,7 @@ const startPhase = (
   photoAfter: null,
   deliveredMailAfter: null,
   financeAfter: null,
+  likelyDuplicatesAfter: null,
   shipmentLinked: false,
   shipmentWalks: 0,
   pending: null,
@@ -414,7 +426,8 @@ type ConvergencePhase =
   | "photo_duplicates"
   | "finance_duplicates"
   | "p2p_reimbursements"
-  | "refunds";
+  | "refunds"
+  | "likely_duplicates";
 
 type StepOutcome =
   | { kind: "continue"; next: DiscoveryCursor }
@@ -443,7 +456,8 @@ async function runConvergencePhase(
       photo_duplicates: "finance_duplicates",
       finance_duplicates: "p2p_reimbursements",
       p2p_reimbursements: "refunds",
-      refunds: "browser_evidence",
+      refunds: "likely_duplicates",
+      likely_duplicates: "browser_evidence",
     };
     const nextPhase = nextPhaseMap[phase];
     if (
@@ -600,6 +614,38 @@ async function runConvergencePhase(
           ? {
               kind: "return",
               next: { ...cursor, financeAfter: next },
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
+      case "likely_duplicates": {
+        const registry = await loadDuplicateTypeRegistry();
+        const swept = await sweepRegisteredDuplicatesPage(db, registry, {
+          cursor: cursor.likelyDuplicatesAfter,
+        });
+        if (swept.page) {
+          report({
+            counts: {
+              candidates: swept.page.scannedCandidates,
+              changed:
+                swept.page.opened +
+                swept.page.reopened +
+                swept.page.updated +
+                swept.page.closed,
+              unchanged: swept.page.unchanged,
+              skipped: swept.page.suppressedByBudget,
+            },
+          });
+          if (swept.page.budgetHit) report({ outcome: "deferred" });
+        } else {
+          report({ outcome: "skipped" });
+        }
+        return swept.nextCursor
+          ? {
+              kind: "return",
+              next: { ...cursor, likelyDuplicatesAfter: swept.nextCursor },
             }
           : {
               kind: "continue",
@@ -909,7 +955,8 @@ export async function discoverPurchases(
       case "photo_duplicates":
       case "finance_duplicates":
       case "p2p_reimbursements":
-      case "refunds": {
+      case "refunds":
+      case "likely_duplicates": {
         const outcome = await runConvergencePhase(
           db,
           cursor.phase,

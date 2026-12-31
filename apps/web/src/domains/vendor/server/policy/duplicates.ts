@@ -4,7 +4,7 @@ import type { DuplicateCandidateBase } from "~/server/generic/duplicates/core";
 import type { KnownDuplicateEvidenceItem } from "~/server/generic/duplicates/wording";
 
 /** Legal suffixes stripped when normalizing a Store name key (meaningful words stay). */
-export const STORE_LEGAL_SUFFIXES: ReadonlySet<string> = new Set([
+const STORE_LEGAL_SUFFIXES: ReadonlySet<string> = new Set([
   "inc",
   "llc",
   "ltd",
@@ -16,7 +16,7 @@ export const STORE_LEGAL_SUFFIXES: ReadonlySet<string> = new Set([
 ]);
 
 /** Minimum leading-word letter count for two store names to count as related on a shared Purchase pair. */
-export const STORE_RELATED_FIRST_WORD_MIN_LETTERS = 4;
+const STORE_RELATED_FIRST_WORD_MIN_LETTERS = 4;
 
 /** Minimum word count of the shorter name for `store_name_extends` to fire. */
 export const STORE_NAME_EXTENDS_MIN_WORDS = 2;
@@ -25,16 +25,16 @@ export const STORE_NAME_EXTENDS_MIN_WORDS = 2;
 export const STORE_SHARED_ALIAS_MIN_LENGTH = 4;
 
 /** Minimum compact key length before a spelling typo can relate two store names on a Purchase pair. */
-export const STORE_SPELLING_MIN_LENGTH = 5;
+const STORE_SPELLING_MIN_LENGTH = 5;
 
 /** Maximum edit distance for store names of 5–8 alphanumeric characters. */
-export const STORE_SPELLING_SHORT_MAX_EDIT_DISTANCE = 1;
+const STORE_SPELLING_SHORT_MAX_EDIT_DISTANCE = 1;
 
 /** Compact length threshold at which a 2-character spelling difference stays specific. */
-export const STORE_SPELLING_LONG_MIN_LENGTH = 9;
+const STORE_SPELLING_LONG_MIN_LENGTH = 9;
 
 /** Maximum edit distance for store names of 9+ alphanumeric characters. */
-export const STORE_SPELLING_LONG_MAX_EDIT_DISTANCE = 2;
+const STORE_SPELLING_LONG_MAX_EDIT_DISTANCE = 2;
 
 export type VendorDuplicateRecord = {
   readonly id: VendorId;
@@ -239,7 +239,7 @@ export function matchStoreNameExtends(
 /**
  * Find a shared normalized name or alias (4+ characters) across two Stores.
  */
-export function findSharedStoreAlias(
+function findSharedStoreAlias(
   left: Pick<VendorDuplicateRecord, "name" | "aliases">,
   right: Pick<VendorDuplicateRecord, "name" | "aliases">,
 ): {

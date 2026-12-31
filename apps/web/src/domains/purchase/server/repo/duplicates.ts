@@ -10,12 +10,15 @@ import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { paymentTender } from "@cubby/schemas/purchase-import";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
+import { minorToMoney } from "@cubby/schemas/values/money";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, asc, eq, gt, inArray, ne, sql, type SQL } from "drizzle-orm";
 
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { loadDistinctFinancePairs } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
+  effectivePurchaseTotalMinor,
   evaluatePurchaseDuplicateEvidence,
   PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS,
   PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS,
@@ -39,6 +42,8 @@ import {
   type VendorDuplicateRecord,
 } from "~/domains/vendor/server/policy/duplicates";
 import { readDistinctVendorPairs } from "~/domains/vendor/server/repo/vendor-name-match";
+import { formatPlainDate } from "~/lib/date-format";
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -53,6 +58,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import {
   clampSweepLimit,
   defineDuplicateDetector,
@@ -61,6 +67,10 @@ import {
   type DuplicateCause,
   type DuplicateScope,
 } from "~/server/generic/duplicates/core";
+import {
+  defineDuplicateType,
+  type DuplicateMemberDisplay,
+} from "~/server/generic/duplicates/registry";
 
 const PURCHASE_MAX_SAME_STORE_WINDOW_DAYS =
   PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS;
@@ -1231,4 +1241,92 @@ export const purchaseDuplicateDetector = defineDuplicateDetector<
   evidence: evaluatePurchaseDuplicateEvidence,
   cause: purchaseDuplicateCause,
   supportsGroups: true,
+});
+
+function summarizePurchaseItems(record: PurchaseDuplicateRecord): string {
+  const count = record.items.length;
+  if (count === 0) return "No items";
+  const titles = record.items
+    .map((item) => item.title?.trim() ?? "")
+    .filter((title) => title.length > 0);
+  if (count === 1) {
+    return titles[0] ?? "1 item";
+  }
+  const first = titles[0];
+  if (first) {
+    return `${first} + ${count - 1} more`;
+  }
+  return countLabel(count, "item", { formatted: true });
+}
+
+/**
+ * Set-based display facts declared for Purchases in `duplicates.list`:
+ * store, date, total, paid or unpaid, and item summary.
+ */
+export async function loadPurchaseDuplicateDisplay(
+  db: Database,
+  ids: readonly PurchaseId[],
+): Promise<ReadonlyMap<PurchaseId, DuplicateMemberDisplay>> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const records = await hydratePurchaseRecords(db, uniqueIds);
+  const display = new Map<PurchaseId, DuplicateMemberDisplay>();
+  for (const [id, record] of records) {
+    const total = effectivePurchaseTotalMinor(record);
+    display.set(id, {
+      id,
+      shortcode: record.shortcode,
+      label: record.vendorName,
+      facts: [
+        { key: "store", label: "Store", value: record.vendorName },
+        {
+          key: "date",
+          label: "Date",
+          value: record.date ? formatPlainDate(record.date) : "No date",
+        },
+        {
+          key: "total",
+          label: "Total",
+          value: total !== null ? formatCurrency(minorToMoney(total)) : "—",
+        },
+        {
+          key: "paymentStatus",
+          label: "Payment",
+          value: record.allocationCount > 0 ? "Paid" : "Unpaid",
+        },
+        {
+          key: "items",
+          label: "Items",
+          value: summarizePurchaseItems(record),
+        },
+      ],
+    });
+  }
+  return display;
+}
+
+/** Sweep-wide cap on new/reopened Purchase duplicate rows per full sweep. */
+export const PURCHASE_DUPLICATE_SWEEP_BUDGET = 100;
+
+/**
+ * Purchase registration for the shared Likely duplicates list.
+ * Kept inactive (`active: false`) while legacy Purchase detectors still open cards.
+ */
+export const purchaseDuplicateType = defineDuplicateType({
+  entity: "purchase",
+  label: "Purchases",
+  singularLabel: "Purchase",
+  active: false,
+  volumeBudget: PURCHASE_DUPLICATE_SWEEP_BUDGET,
+  detector: purchaseDuplicateDetector,
+  loadDisplay: loadPurchaseDuplicateDisplay,
+  // Merging stays disabled from this list until merge undo exists.
+  isMergeAvailable: false,
+  merge: async () => {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Merging Purchases from the Likely duplicates list is unavailable until merge undo is enabled.",
+    );
+  },
 });

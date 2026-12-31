@@ -21,6 +21,7 @@ export type DatabasePhase =
   | "finance_duplicates"
   | "p2p_reimbursements"
   | "refunds"
+  | "likely_duplicates"
   | "browser_evidence";
 
 export type DatabasePhaseOutcome =

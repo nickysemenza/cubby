@@ -54,7 +54,7 @@ export type DuplicateCandidateBase<Id extends string = string> =
       readonly donorIds: readonly Id[];
     };
 
-export type DuplicateSweepCursor<Id extends string = string> = {
+type DuplicateSweepCursor<Id extends string = string> = {
   /** Exclusive keyset cursor on the anchor record id for the next page. */
   readonly afterId: Id;
 };
@@ -94,12 +94,12 @@ export type DetectedDuplicate<
   readonly cause: DuplicateCause | null;
 };
 
-export type DetectDuplicatesOptions = {
+type DetectDuplicatesOptions = {
   /** Include candidates ranked `none` (useful for diagnostics and tests). */
   readonly includeNone?: boolean;
 };
 
-export type DetectDuplicatesResult<
+type DetectDuplicatesResult<
   Candidate extends DuplicateCandidateBase<Id>,
   Evidence extends DuplicateEvidenceItem = DuplicateEvidenceItem,
   Id extends string = string,
@@ -153,7 +153,7 @@ export type DuplicateDetector<
 };
 
 /** Default number of anchor records scanned per sweep page. */
-export const DEFAULT_SWEEP_PAGE_LIMIT = 200;
+const DEFAULT_SWEEP_PAGE_LIMIT = 200;
 
 /** Hard upper bound on anchor records scanned in one sweep page. */
 export const MAX_SWEEP_PAGE_LIMIT = 500;

@@ -37,16 +37,16 @@ export const PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS = 1;
 export const PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS = 5;
 
 /** Same-store near-total (rounding or FX tolerance) match window. */
-export const PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS = 2;
+const PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS = 2;
 
 /** Same-store gap fully explained by recorded gift card or store credit match window. */
-export const PURCHASE_SAME_STORE_STORED_VALUE_WINDOW_DAYS = 5;
+const PURCHASE_SAME_STORE_STORED_VALUE_WINDOW_DAYS = 5;
 
 /** Same-store unexplained smaller charge may post up to 1 day before the order date. */
-export const PURCHASE_SAME_STORE_UNDERCHARGE_BEFORE_DAYS = 1;
+const PURCHASE_SAME_STORE_UNDERCHARGE_BEFORE_DAYS = 1;
 
 /** Same-store unexplained smaller charge may post up to 4 days after the order date. */
-export const PURCHASE_SAME_STORE_UNDERCHARGE_AFTER_DAYS = 4;
+const PURCHASE_SAME_STORE_UNDERCHARGE_AFTER_DAYS = 4;
 
 /** Split-charge authorization at the same store may appear up to 3 days before the order date. */
 export const PURCHASE_SPLIT_CHARGE_BEFORE_DAYS = 3;
@@ -55,13 +55,13 @@ export const PURCHASE_SPLIT_CHARGE_BEFORE_DAYS = 3;
 export const PURCHASE_SPLIT_CHARGE_AFTER_DAYS = 14;
 
 /** Unpaid orders with the same item and total must fall on the same civil day. */
-export const PURCHASE_SAME_ITEM_SAME_DAY_WINDOW_DAYS = 0;
+const PURCHASE_SAME_ITEM_SAME_DAY_WINDOW_DAYS = 0;
 
 /** A shipping-email order stub with a number and no total arrives within 3 days of its full order. */
-export const PURCHASE_EMPTY_ORDER_NEAR_FULL_ORDER_WINDOW_DAYS = 3;
+const PURCHASE_EMPTY_ORDER_NEAR_FULL_ORDER_WINDOW_DAYS = 3;
 
 /** Unpaid order vs already paid, itemized Purchase (same or different store, exact or foreign-priced) window. */
-export const PURCHASE_UNPAID_VS_PAID_ITEMIZED_WINDOW_DAYS = 1;
+const PURCHASE_UNPAID_VS_PAID_ITEMIZED_WINDOW_DAYS = 1;
 
 export type PurchaseDuplicateItem = {
   readonly productId: string | null;
@@ -152,7 +152,7 @@ export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
 const absBigInt = (value: bigint): bigint => (value < 0n ? -value : value);
 
 /** Whether `absDiff` falls within the foreign-priced tolerance (rounding, or up to 1% of the order). */
-export function isWithinForeignTolerance(
+function isWithinForeignTolerance(
   absDiffMinor: bigint,
   orderTotalMinor: bigint,
 ): boolean {

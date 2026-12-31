@@ -1,6 +1,7 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql, type SQL } from "drizzle-orm";
 
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
@@ -27,12 +28,17 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { createAppError } from "~/server/errors/app-error";
 import {
   clampSweepLimit,
   defineDuplicateDetector,
   type DuplicateCandidateBatch,
   type DuplicateScope,
 } from "~/server/generic/duplicates/core";
+import {
+  defineDuplicateType,
+  type DuplicateMemberDisplay,
+} from "~/server/generic/duplicates/registry";
 
 type VendorPairRow = {
   left_id: string;
@@ -449,4 +455,82 @@ export const vendorDuplicateDetector = defineDuplicateDetector<
   entity: "vendor",
   candidates: loadVendorDuplicateCandidates,
   evidence: evaluateVendorDuplicateEvidence,
+});
+
+type VendorDisplayRow = {
+  id: string;
+  shortcode: string;
+  name: string;
+  purchase_count: number;
+};
+
+/**
+ * Set-based display facts declared for Stores in `duplicates.list`:
+ * store name and number of live Purchases.
+ */
+export async function loadVendorDuplicateDisplay(
+  db: Database,
+  ids: readonly VendorId[],
+): Promise<ReadonlyMap<VendorId, DuplicateMemberDisplay>> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const { rows } = await repositoryQueries(db).execute<VendorDisplayRow>(sql`
+    SELECT
+      v.id::text AS id,
+      v.shortcode,
+      v.name,
+      (
+        SELECT count(*)::int
+        FROM "Purchase" p
+        WHERE p."vendorId" = v.id
+          AND ${notDeleted("p")}
+      ) AS purchase_count
+    FROM "Vendor" v
+    WHERE v.id = ANY(${uuidArrayParam(uniqueIds)})
+      AND ${notDeleted("v")}
+  `);
+
+  const display = new Map<VendorId, DuplicateMemberDisplay>();
+  for (const row of rows) {
+    const id = parseEntityId("vendor", row.id);
+    display.set(id, {
+      id,
+      shortcode: row.shortcode,
+      label: row.name,
+      facts: [
+        { key: "name", label: "Store", value: row.name },
+        {
+          key: "purchaseCount",
+          label: "Purchases",
+          value: countLabel(row.purchase_count, "purchase", {
+            formatted: true,
+          }),
+        },
+      ],
+    });
+  }
+  return display;
+}
+
+/** Sweep-wide cap on new/reopened Store duplicate rows per full sweep. */
+export const VENDOR_DUPLICATE_SWEEP_BUDGET = 50;
+
+/** Store (Vendor) registration for the shared Likely duplicates list. */
+export const vendorDuplicateType = defineDuplicateType({
+  entity: "vendor",
+  label: "Stores",
+  singularLabel: "Store",
+  active: true,
+  volumeBudget: VENDOR_DUPLICATE_SWEEP_BUDGET,
+  detector: vendorDuplicateDetector,
+  loadDisplay: loadVendorDuplicateDisplay,
+  // Merging stays disabled from this list until merge undo exists.
+  isMergeAvailable: false,
+  merge: async () => {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Merging Stores from the Likely duplicates list is unavailable until merge undo is enabled.",
+    );
+  },
 });
