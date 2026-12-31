@@ -59,9 +59,13 @@ const cropLabelsJson = JSON.stringify(
   Object.fromEntries(gardenCropKeys.map((key) => [key, gardenCropLabel(key)])),
 );
 
+/** `gardenCropLabel` for a stored `gardenGuideKey` column (`NULL` when unset or unknown). */
+export const gardenCropLabelSql = (gardenGuideKey: SQL): SQL<string | null> =>
+  sql<string | null>`(${cropLabelsJson}::jsonb ->> ${gardenGuideKey})`;
+
 /** `plantDisplayName` for labels composed in the database. */
 export const plantTitleSql = (name: SQL, gardenGuideKey: SQL): SQL<string> => {
-  const label = sql`(${cropLabelsJson}::jsonb ->> ${gardenGuideKey})`;
+  const label = gardenCropLabelSql(gardenGuideKey);
   return sql<string>`${name} || CASE WHEN lower(${label}) <> lower(${name}) THEN ' · ' || ${label} ELSE '' END`;
 };
 
