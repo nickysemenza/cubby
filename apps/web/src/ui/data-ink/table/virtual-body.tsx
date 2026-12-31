@@ -19,6 +19,7 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { TableBody, TableCell, TableRow } from "~/ui/primitives/table";
 
 import { CellEditorRetentionContext } from "./cell-editor-retention";
+import { CellFitContext } from "./cell-fit";
 import { columnOffsetValue, columnWidthValue } from "./column-layout";
 import { RowLinesContext } from "./density";
 import {
@@ -101,6 +102,7 @@ export function VirtualTableBody<TItem extends RowData>({
     isFetchNextPageError,
     isTransitioning,
     tableContainerWidth,
+    cellFit,
     paintedColumns,
     unpaintedColumns,
     columnsKey,
@@ -461,7 +463,9 @@ export function VirtualTableBody<TItem extends RowData>({
     return (
       <CellEditorRetentionContext value={retainVirtualRow}>
         <RowActivityStoreContext value={rowActivity}>
-          <RowLinesContext value={dConfig.lines}>{bodyRows}</RowLinesContext>
+          <RowLinesContext value={dConfig.lines}>
+            <CellFitContext value={cellFit}>{bodyRows}</CellFitContext>
+          </RowLinesContext>
         </RowActivityStoreContext>
       </CellEditorRetentionContext>
     );

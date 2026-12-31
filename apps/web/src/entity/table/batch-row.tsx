@@ -203,6 +203,7 @@ export function BatchRow<TItem extends RowData>({
     <TableCell
       key={cell.id}
       data-column-id={cell.column.id}
+      data-entity-column-role={cell.column.columnDef.meta?.entityColumnRole}
       className={cn(cellClassName, cell.column.columnDef.meta?.className)}
     >
       <div className={lines.cellContentClass}>

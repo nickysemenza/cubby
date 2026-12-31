@@ -7,11 +7,8 @@ import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-l
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
-import { hasAdaptiveLayout, reportAdaptiveLayout } from "./adaptive-layout";
-import {
-  columnWidthVariables,
-  resolvedTableColumnWidths,
-} from "./column-layout";
+import { type CellFit, nextCellFit } from "./cell-fit";
+import { columnWidthVariables, fullTableWidth } from "./column-layout";
 import { buildColumnRenderCache } from "./column-render-cache";
 import { useRowDensity } from "./density";
 import type { CubbyTable as ITable } from "./table-features";
@@ -212,88 +209,15 @@ export function useDataTableController<TItem extends RowData>({
     };
   }, [workbenchTarget]);
 
+  const [cellFit, setCellFit] = useState<CellFit>("full");
   const renderedWidths = useRenderedColumnWidths(
     table,
     tableContainerRef,
     fitScope,
     // Rows on their way in or out would fit the columns to the wrong values.
     hydrated && !isTransitioning,
+    cellFit,
   );
-  // Automatic omissions are presentation only: do not feed them to the list
-  // query. Include hidden columns here so they can return as the pane widens.
-  const leaves = table.getAllLeafColumns();
-  const sizing = table.state.columnSizing;
-  const pinning = table.state.columnPinning;
-  const adaptiveMeasurement = useMemo(() => {
-    // No fit is possible during SSR or before the pane has a content box.
-    if (tableContainerWidth <= 0 || !hasAdaptiveLayout(table)) return null;
-    const columns = leaves.filter((column) => !unpaintedColumns.has(column.id));
-    const { widths } = resolvedTableColumnWidths(
-      columns,
-      tableContainerWidth,
-      new Set(Object.keys(sizing ?? {})),
-      renderedWidths,
-    );
-    const pinned = new Set([
-      ...(pinning?.start ?? []),
-      ...(pinning?.end ?? []),
-    ]);
-    return {
-      width: tableContainerWidth,
-      columns: columns.map((column) => ({
-        id: column.id,
-        width: widths[column.id] ?? column.getSize(),
-        required:
-          pinned.has(column.id) ||
-          column.columnDef.meta?.entityColumnRole === "identity" ||
-          column.columnDef.meta?.entityColumnRole === "gallery" ||
-          Boolean(sizing?.[column.id]),
-      })),
-    };
-  }, [
-    table,
-    leaves,
-    tableContainerWidth,
-    sizing,
-    pinning,
-    renderedWidths,
-    unpaintedColumns,
-  ]);
-  const lastAdaptiveWidth = useRef(0);
-  const restoreHorizontal = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (!adaptiveMeasurement) return;
-    const pane = tableContainerRef.current;
-    const report = () => {
-      // Never remove a focused cell or editor during a resize or fit update.
-      if (pane?.contains(document.activeElement)) return;
-      const previousWidth = lastAdaptiveWidth.current;
-      if (
-        pane &&
-        previousWidth > 0 &&
-        tableContainerWidth < previousWidth &&
-        restoreHorizontal.current === null
-      )
-        restoreHorizontal.current = pane.scrollLeft;
-      if (
-        pane &&
-        tableContainerWidth > previousWidth &&
-        restoreHorizontal.current !== null
-      ) {
-        const left = restoreHorizontal.current;
-        restoreHorizontal.current = null;
-        requestAnimationFrame(() => {
-          pane.scrollLeft = left;
-        });
-      }
-      lastAdaptiveWidth.current = tableContainerWidth;
-      reportAdaptiveLayout(table, adaptiveMeasurement);
-    };
-    const afterFocus = () => queueMicrotask(report);
-    report();
-    pane?.addEventListener("focusout", afterFocus);
-    return () => pane?.removeEventListener("focusout", afterFocus);
-  }, [table, tableContainerRef, tableContainerWidth, adaptiveMeasurement]);
   const columnSizesKey = table
     .getVisibleLeafColumns()
     .map((column) => `${column.id}:${column.getSize()}`)
@@ -349,24 +273,47 @@ export function useDataTableController<TItem extends RowData>({
     ],
   );
   useScrollEdges(tableContainerRef, hydrated, dConfig.row);
+  // Columns a person resized (or a saved view sized) keep exactly that width;
+  // pane slack only flows to the rest.
+  const userSized = useMemo(
+    () => new Set(userSizedKey ? userSizedKey.split(",") : []),
+    [userSizedKey],
+  );
+  const fullWidth = useMemo(
+    () =>
+      fullTableWidth(
+        table.getVisibleLeafColumns(),
+        userSized,
+        renderedWidths.full,
+        unpaintedColumns,
+      ),
+    // oxlint-disable-next-line react/exhaustive-deps -- scalar signatures stand in for TanStack's fresh column array
+    [columnSizesKey, userSized, renderedWidths.full, unpaintedColumns],
+  );
+  // Declared widths are guesses: hold the current fit until values measure.
+  const nextFit =
+    tableContainerWidth > 0 && Object.keys(renderedWidths.full).length > 0
+      ? nextCellFit(cellFit, fullWidth, tableContainerWidth)
+      : cellFit;
+  if (nextFit !== cellFit) setCellFit(nextFit);
   const columnSizeVars = useMemo(
     () =>
-      // Columns a person resized (or a saved view sized) keep exactly that
-      // width; pane slack only flows to the rest.
       columnWidthVariables(
         table.getVisibleLeafColumns(),
         tableContainerWidth,
-        new Set(userSizedKey ? userSizedKey.split(",") : []),
-        renderedWidths,
+        userSized,
+        renderedWidths[cellFit],
         unpaintedColumns,
+        cellFit,
       ),
     // oxlint-disable-next-line react/exhaustive-deps -- scalar signatures stand in for TanStack's fresh column array
     [
       columnSizesKey,
       tableContainerWidth,
-      userSizedKey,
+      userSized,
       renderedWidths,
       unpaintedColumns,
+      cellFit,
     ],
   );
 
@@ -391,6 +338,7 @@ export function useDataTableController<TItem extends RowData>({
     columnsKey,
     columnCache,
     columnSizeVars,
+    cellFit,
     dConfig,
     isDebugEnabled,
     isFetchingNextPage,

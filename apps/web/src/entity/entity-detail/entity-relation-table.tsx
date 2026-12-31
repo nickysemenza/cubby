@@ -313,10 +313,7 @@ const EMBEDDED_TABLE_STATE = {
   syncPaginationToUrl: false,
 } as const;
 
-const PURCHASED_COLUMN_LAYOUT = {
-  priority: ["purchased", "dataQuality"],
-  forceVisible: [],
-} as const;
+const PURCHASED_COLUMN_PRIORITY = ["purchased", "dataQuality"] as const;
 
 const EvidenceContext = createContext<Map<
   string,
@@ -803,7 +800,7 @@ function LiveEntityRelationTable({
     scopeFilters: scope,
     columns,
     initialColumnVisibility,
-    adaptiveColumns: PurchasedCell ? PURCHASED_COLUMN_LAYOUT : undefined,
+    columnPriority: PurchasedCell ? PURCHASED_COLUMN_PRIORITY : undefined,
     tableStateOptions,
     hiddenFilterColumns,
     groupBy: groupBy ? [{ key: groupBy }] : undefined,

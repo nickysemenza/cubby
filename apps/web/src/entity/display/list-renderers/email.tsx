@@ -56,7 +56,10 @@ const purchaseLinks: ListRenderer<"email"> = (helper) =>
                             id={link.purchaseId}
                           />
                           <span
-                            className={cn("text-2xs", STATE_CLASS[link.state])}
+                            className={cn(
+                              "shrink-0 text-2xs",
+                              STATE_CLASS[link.state],
+                            )}
                           >
                             {EMAIL_LINK_STATE_LABEL[link.state]}
                           </span>

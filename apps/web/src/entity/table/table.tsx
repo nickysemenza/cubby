@@ -24,7 +24,6 @@ import {
   columnMoneySummary,
   tableMoneyTotals,
 } from "~/ui/data-ink/table/bulk/table-money";
-import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
 import {
   pinnedColumnPosition,
   columnWidthValue,
@@ -672,6 +671,7 @@ function PinnedFooterCell<TItem extends RowData>({
   return (
     <TableCell
       data-column-id={header.column.id}
+      data-entity-column-role={header.column.columnDef.meta?.entityColumnRole}
       colSpan={header.colSpan}
       className={cn(
         "h-(--table-row-height) border-t border-hairline-strong px-2 py-0",
@@ -1000,7 +1000,7 @@ function DesktopTableView<TItem extends RowData>({
     scrollRestorationId,
     styles,
     tableContainerRef,
-    tableContainerWidth,
+    cellFit,
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
   const { density } = controller.dConfig;
@@ -1072,11 +1072,6 @@ function DesktopTableView<TItem extends RowData>({
         <section
           ref={tableContainerRef}
           data-scroll-restoration-id={scrollRestorationId}
-          // Cells that step down on a narrow pane (the title's kind tag)
-          // read this instead of measuring.
-          data-table-narrow={
-            isNarrowTable(tableContainerWidth) ? "" : undefined
-          }
           aria-label={ariaLabel}
           className={cn(
             "min-h-0 flex-1 overflow-auto bg-card outline-none",
@@ -1086,6 +1081,7 @@ function DesktopTableView<TItem extends RowData>({
         >
           <Table
             layout="fixed"
+            data-cell-fit={cellFit}
             aria-label={ariaLabel}
             aria-busy={isTransitioning || isLoading}
             className={styles.table}
@@ -1361,7 +1357,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
         }
       >
         <Stack className={fillContainer ? "min-h-0 flex-1" : undefined}>
-          {/* Without a toolbar, header Filter… opens beside the header. */}
+          {/* Without a toolbar, the headers filter and hide in place. */}
           {showToolbar ? null : (
             <HeaderFilterEditor
               table={table}

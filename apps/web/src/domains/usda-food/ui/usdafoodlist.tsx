@@ -57,10 +57,6 @@ type USDAListFilters = {
   foodsOnly: boolean;
 };
 
-const USDA_COLUMNS = {
-  priority: adaptiveColumnPriority("usda-food"),
-  forceVisible: [],
-};
 const USDA_TABLE_STATE = { initialSort: "fdc_id" } as const;
 
 export interface USDAFoodListOperations {
@@ -339,7 +335,7 @@ export function USDAFoodList({
       queryOptions,
       buildFilters,
       columns,
-      adaptiveColumns: USDA_COLUMNS,
+      columnPriority: adaptiveColumnPriority("usda-food"),
       tableStateOptions: USDA_TABLE_STATE,
     },
   );

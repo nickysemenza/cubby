@@ -18,7 +18,6 @@ import {
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
-import { reportAdaptiveLayout } from "~/ui/data-ink/table/adaptive-layout";
 import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
 import {
   applyColumnLayout,
@@ -74,8 +73,7 @@ afterEach(() => {
 });
 
 describe("useEntityList", () => {
-  it("keeps responsive visibility out of list reads and respects saved and reset layouts", async () => {
-    const adaptiveColumns = { priority: ["name"], forceVisible: [] };
+  it("keeps the member's hidden columns out of list reads and restores saved and reset layouts", async () => {
     const { result } = renderHook(
       () =>
         useEntityList<TestRow, Record<string, never>>({
@@ -83,51 +81,41 @@ describe("useEntityList", () => {
           queryOptions: listQueryOptions,
           buildFilters: () => ({}),
           columns: NO_COLUMNS,
-          adaptiveColumns,
+          columnPriority: ["name"],
         }),
       { wrapper: harness.wrapper },
     );
     await waitFor(() => expect(result.current.data).toHaveLength(2));
     const table = () => result.current.workbench.table;
-    const before = JSON.stringify(
-      harness.queryClient
-        .getQueryCache()
-        .getAll()
-        .map((query) => query.queryKey),
-    );
-    const measurement = (width: number) => ({
-      width,
-      columns: [
-        { id: "name", width: 200, required: true },
-        { id: "dataQuality", width: 120, required: false },
-      ],
-    });
-    act(() => reportAdaptiveLayout(table(), measurement(250)));
-    await waitFor(() =>
-      expect(table().state.columnVisibility.dataQuality).toBe(false),
-    );
-    expect(isLiveTableLayoutCustomized(table())).toBe(false);
-    expect(
+    const queryKeys = () =>
       JSON.stringify(
         harness.queryClient
           .getQueryCache()
           .getAll()
           .map((query) => query.queryKey),
-      ),
-    ).toBe(before);
-    act(() =>
-      table().setColumnVisibility((previous) => ({
-        ...previous,
-        dataQuality: true,
-      })),
-    );
-    await waitFor(() =>
-      expect(table().state.columnVisibility.dataQuality).toBe(true),
-    );
-    expect(isLiveTableLayoutCustomized(table())).toBe(true);
-    act(() => reportAdaptiveLayout(table(), measurement(250)));
-    expect(table().state.columnVisibility.dataQuality).toBe(true);
+      );
+    const setQuality = async (visible: boolean) => {
+      act(() =>
+        table().setColumnVisibility((previous) => ({
+          ...previous,
+          dataQuality: visible,
+        })),
+      );
+      await waitFor(() =>
+        expect(table().getColumn("dataQuality")?.getIsVisible()).toBe(visible),
+      );
+    };
+    const before = queryKeys();
     const defaults = table().options.meta!.defaultLayout!;
+    expect(isLiveTableLayoutCustomized(table())).toBe(false);
+
+    await setQuality(false);
+    expect(queryKeys()).toBe(before);
+    expect(isLiveTableLayoutCustomized(table())).toBe(true);
+    // Showing it again is the default layout, not a customization.
+    await setQuality(true);
+    expect(isLiveTableLayoutCustomized(table())).toBe(false);
+
     act(() =>
       applyColumnLayout(table(), {
         ...defaults,
@@ -138,11 +126,9 @@ describe("useEntityList", () => {
       expect(table().state.columnVisibility.dataQuality).toBe(false),
     );
     expect(isLiveTableLayoutCustomized(table())).toBe(true);
-    act(() => reportAdaptiveLayout(table(), measurement(1000)));
-    expect(table().state.columnVisibility.dataQuality).toBe(false);
     act(() => applyColumnLayout(table(), defaults));
     await waitFor(() =>
-      expect(table().state.columnVisibility.dataQuality).toBe(true),
+      expect(table().getColumn("dataQuality")?.getIsVisible()).toBe(true),
     );
     expect(isLiveTableLayoutCustomized(table())).toBe(false);
   });

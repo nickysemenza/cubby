@@ -25,13 +25,12 @@ import {
 } from "~/ui/forms/accessibility";
 import { useCubbyDndSensors } from "~/ui/forms/sensors";
 
-import { adaptiveCustomization, applyAdaptiveLayout } from "./adaptive-layout";
+import type { CellFit } from "./cell-fit";
 import {
   type ColumnKind,
   columnKindOf,
   columnKindWidth,
   columnUsesKindWidth,
-  isNarrowTable,
 } from "./column-kind-widths";
 import { useRowDensity } from "./density";
 import {
@@ -395,9 +394,7 @@ export function usePhotoGalleryPinning<TItem extends RowData>(
 export function applyColumnLayout<TData extends RowData>(
   table: CubbyTable<TData>,
   layout: CubbyDefaultTableLayout,
-  fitToWidth = layout === table.options.meta?.defaultLayout,
 ) {
-  applyAdaptiveLayout(table, fitToWidth);
   const groupFor = (id: string) =>
     table.getColumn(id)?.columnDef.meta?.columnGroup;
   const order = contiguousOrder(
@@ -445,7 +442,9 @@ export function applyColumnLayout<TData extends RowData>(
       ),
     ),
   });
-  table.setColumnVisibility(layout.columnVisibility);
+  const member = table.options.meta?.memberVisibility;
+  if (member) member.replace(layout.columnVisibility);
+  else table.setColumnVisibility(layout.columnVisibility);
   table.setColumnSizing(layout.columnSizing);
 }
 
@@ -569,27 +568,42 @@ const FIXED_WIDTH_KINDS = new Set([
  * width, so an enum label is never clipped. A person's resize still reaches
  * `maxSize`.
  */
-const IDENTITY_FIT_MAX = 240;
-const TEXT_FIT_MAX = 160;
-const LINK_FIT_MAX = 168;
-const CODE_FIT_MAX = 96;
-const PROSE_FIT_MAX = 480;
+const FULL_FIT_MAX = {
+  identity: 240,
+  text: 160,
+  link: 168,
+  code: 96,
+  prose: 480,
+} as const;
 
-function kindFitMax(meta: TableWidthColumn["columnDef"]["meta"]) {
-  if (meta?.entityColumnRole === "identity") return IDENTITY_FIT_MAX;
-  if (meta?.prose) return PROSE_FIT_MAX;
+/** The same caps in a tight table; pane slack still grows past them. */
+const TIGHT_FIT_MAX = {
+  identity: 176,
+  text: 104,
+  link: 104,
+  code: 88,
+  prose: 200,
+} as const satisfies Record<keyof typeof FULL_FIT_MAX, number>;
+
+function kindFitMax(meta: TableWidthColumn["columnDef"]["meta"], fit: CellFit) {
+  const caps = fit === "tight" ? TIGHT_FIT_MAX : FULL_FIT_MAX;
+  if (meta?.entityColumnRole === "identity") return caps.identity;
+  if (meta?.prose) return caps.prose;
   const kind = meta?.valueKind;
   if (meta?.numeric || (kind !== undefined && FIXED_WIDTH_KINDS.has(kind)))
     return Number.POSITIVE_INFINITY;
-  if (meta?.code) return CODE_FIT_MAX;
-  if (meta?.linksTo) return LINK_FIT_MAX;
-  return TEXT_FIT_MAX;
+  if (meta?.code) return caps.code;
+  if (meta?.linksTo) return caps.link;
+  return caps.text;
 }
 
-function columnFitMax(column: TableWidthColumn) {
+function columnFitMax(column: TableWidthColumn, fit: CellFit) {
   return Math.min(
     column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
-    Math.max(kindFitMax(column.columnDef.meta), column.columnDef.minSize ?? 0),
+    Math.max(
+      kindFitMax(column.columnDef.meta, fit),
+      column.columnDef.minSize ?? 0,
+    ),
   );
 }
 
@@ -664,18 +678,19 @@ function pinnedIdentityCap(
 /**
  * Resolves the widths the browser should paint without mutating TanStack's own
  * column-sizing state. A user's deliberate resize remains the source of truth
- * (`userSized` and pinned columns never receive slack). A measured width
- * stops at the column's fit maximum. Pane slack goes first to the record
- * identity, up to its whole measured title. What is left goes to the
- * trailing spacer, so row rules reach the pane's edge and no fact column
- * stretches away from its neighbours.
+ * (`userSized` columns never receive slack). A measured width stops at the
+ * column's fit maximum. Pane slack goes first to the record identity, up to
+ * its whole measured title, then to columns whose value is wider than their
+ * cap, up to that value. What is left goes to the trailing spacer, so row
+ * rules reach the pane's edge and no fact column stretches past its content.
  *
  * Regressions: all slack used to go to one column past its maxSize, so a
  * three-column table (Product Categories) painted a 1200px name beside
  * crammed facts; spreading slack evenly then widened every free-text column
  * while the title it exists for stayed truncated; a 560px title then pushed
  * the facts beside it off the pane; and a reference column grew to one long
- * sampled name, painting a 290px column of dashes.
+ * sampled name, painting a 290px column of dashes while the facts after it
+ * were cut. Growth past a cap therefore spends only room nothing else needs.
  */
 export function resolvedTableColumnWidths(
   columns: readonly TableWidthColumn[],
@@ -683,103 +698,119 @@ export function resolvedTableColumnWidths(
   userSized: ReadonlySet<string> = new Set(),
   measured: Readonly<Record<string, number>> = {},
   collapsed: ReadonlySet<string> = new Set(),
+  cellFit: CellFit = "full",
 ) {
   const widths: Record<string, number> = {};
-  const narrow = isNarrowTable(availableWidth);
-  const flexible: TableWidthColumn[] = [];
   let configuredWidth = 0;
   for (const column of columns) {
-    const { id, columnDef } = column;
-    if (collapsed.has(id)) {
-      widths[id] = 0;
-      continue;
-    }
-    let width = column.getSize();
-    if (!isLockedColumn(column) && !userSized.has(id)) {
-      const kind = columnKindOf(columnDef.meta);
-      const kindWidth =
-        kind !== null && columnUsesKindWidth(kind, narrow)
-          ? columnKindWidth(kind, narrow)
-          : null;
-      const fit = measured[id];
-      const fitMax = columnFitMax(column);
-      width =
-        fit === undefined
-          ? (kindWidth?.size ?? width)
-          : Math.min(fit, kindWidth?.fitMax ?? fitMax);
-      // Respect explicit minSize floors so narrow sampled rows (e.g. parent
-      // rows in a tree table) never crush a column below its declared minimum.
-      if (columnDef.minSize !== undefined) {
-        width = Math.max(width, columnDef.minSize);
-      }
-      // A short sampled amount or a narrow pane never takes money below
-      // its floor; an embedded table clipped "Cost" to "C" and "-$27" to "-$".
-      if (kind === "money") width = Math.max(width, MONEY_MIN_WIDTH);
-      if (kind === "date") width = Math.max(width, DATE_MIN_WIDTH);
-      // The declared ceiling takes precedence over a kind's preferred floor.
-      width = Math.min(width, columnDef.maxSize ?? Number.POSITIVE_INFINITY);
-      if (columnDef.meta?.entityColumnRole === "identity") {
-        const cap = pinnedIdentityCap(column, columns, availableWidth);
-        width = Math.min(width, cap);
-        if (cap >= fitMax) flexible.push(column);
-      }
-    }
-    widths[id] = width;
+    const width = collapsed.has(column.id)
+      ? 0
+      : isLockedColumn(column) || userSized.has(column.id)
+        ? column.getSize()
+        : Math.min(
+            fittedWidth(column, measured[column.id], cellFit),
+            pinnedIdentityCap(column, columns, availableWidth),
+          );
+    widths[column.id] = width;
     configuredWidth += width;
   }
-  // Pass 1: the identity column grows first to its whole measured title;
-  // operational tables with no identity column let non-numeric text columns
-  // absorb pane slack instead of painting a wide empty trailing spacer.
-  const hasIdentity = columns.some(
+  const maxSize = (column: TableWidthColumn) =>
+    column.columnDef.maxSize ?? Number.POSITIVE_INFINITY;
+  const isIdentity = (column: TableWidthColumn) =>
+    column.columnDef.meta?.entityColumnRole === "identity";
+  const growable = columns.filter(
     (column) =>
-      column.columnDef.meta?.entityColumnRole === "identity" &&
+      !isLockedColumn(column) &&
+      !userSized.has(column.id) &&
       !collapsed.has(column.id),
   );
-  const slackTargets = hasIdentity
-    ? flexible
-    : columns.filter(
-        (column) =>
-          !isLockedColumn(column) &&
-          !column.getIsPinned?.() &&
-          !userSized.has(column.id) &&
-          !collapsed.has(column.id) &&
-          !column.columnDef.meta?.numeric,
-      );
-  let remaining = distributeSlack(
-    widths,
-    slackTargets,
-    Math.floor(availableWidth - configuredWidth),
-    (column) =>
-      flexible.length > 0
-        ? Math.min(
-            column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
-            Math.max(columnFitMax(column), measured[column.id] ?? 0),
-          )
-        : (column.columnDef.maxSize ?? Number.POSITIVE_INFINITY),
+  const facts = growable.filter((column) => !isIdentity(column));
+  let remaining = Math.floor(availableWidth - configuredWidth);
+  const grow = (
+    candidates: readonly TableWidthColumn[],
+    cap: (column: TableWidthColumn) => number,
+  ) => {
+    remaining = distributeSlack(widths, candidates, remaining, cap);
+  };
+  // The title first, to its whole measured width.
+  grow(growable.filter(isIdentity), (column) =>
+    Math.min(
+      maxSize(column),
+      Math.max(columnFitMax(column, "full"), measured[column.id] ?? 0),
+    ),
   );
-  // Pass 2: if identity stopped short of filling the pane, let explicit prose
-  // columns absorb leftover slack up to their cap so operational tables don't
-  // truncate a route or description beside a wide trailing spacer.
-  if (remaining > 0 && hasIdentity) {
-    const secondaryTargets = columns.filter((column) => {
-      const meta = column.columnDef.meta;
-      return (
-        Boolean(meta?.prose) &&
-        !isLockedColumn(column) &&
-        !userSized.has(column.id) &&
-        !collapsed.has(column.id) &&
-        meta?.entityColumnRole !== "identity" &&
-        !meta?.numeric
-      );
-    });
-    remaining = distributeSlack(
-      widths,
-      secondaryTargets,
-      remaining,
-      (column) => column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
-    );
-  }
+  // Then every value cut by its cap.
+  grow(
+    facts.filter((column) => (measured[column.id] ?? 0) > widths[column.id]!),
+    (column) => Math.min(maxSize(column), measured[column.id] ?? 0),
+  );
+  // Prose takes what is left. An operational table with no identity column
+  // lets its text columns absorb it instead of painting a wide empty spacer.
+  const hasIdentity = columns.some(
+    (column) => isIdentity(column) && !collapsed.has(column.id),
+  );
+  grow(
+    facts.filter(
+      (column) =>
+        !column.columnDef.meta?.numeric &&
+        (hasIdentity
+          ? column.columnDef.meta?.prose === true
+          : !column.getIsPinned?.()),
+    ),
+    maxSize,
+  );
   return { widths, spacer: Math.max(0, remaining) };
+}
+
+/** A column's width before pane slack: its content, up to its kind's cap. */
+function fittedWidth(
+  column: TableWidthColumn,
+  measured: number | undefined,
+  cellFit: CellFit,
+) {
+  const { columnDef } = column;
+  const kind = columnKindOf(columnDef.meta);
+  const kindWidth =
+    kind !== null && columnUsesKindWidth(kind, cellFit)
+      ? columnKindWidth(kind, cellFit)
+      : null;
+  const fitMax = kindWidth?.fitMax ?? columnFitMax(column, cellFit);
+  let width =
+    measured !== undefined
+      ? Math.min(measured, fitMax)
+      : (kindWidth?.size ??
+        (cellFit === "tight"
+          ? Math.min(column.getSize(), fitMax)
+          : column.getSize()));
+  // Respect explicit minSize floors so narrow sampled rows (e.g. parent
+  // rows in a tree table) never crush a column below its declared minimum.
+  width = Math.max(width, columnDef.minSize ?? 0);
+  // A short sampled amount or a tight table never takes money below
+  // its floor; an embedded table clipped "Cost" to "C" and "-$27" to "-$".
+  if (kind === "money") width = Math.max(width, MONEY_MIN_WIDTH);
+  if (kind === "date") width = Math.max(width, DATE_MIN_WIDTH[cellFit]);
+  // The declared ceiling takes precedence over a kind's preferred floor.
+  return Math.min(width, columnDef.maxSize ?? Number.POSITIVE_INFINITY);
+}
+
+/**
+ * What the columns need at full size, whatever the pane: the figure that
+ * decides between full and tight cells (`nextCellFit`).
+ */
+export function fullTableWidth(
+  columns: readonly TableWidthColumn[],
+  userSized: ReadonlySet<string>,
+  measured: Readonly<Record<string, number>>,
+  collapsed: ReadonlySet<string>,
+) {
+  const { widths } = resolvedTableColumnWidths(
+    columns,
+    0,
+    userSized,
+    measured,
+    collapsed,
+  );
+  return Object.values(widths).reduce((total, width) => total + width, 0);
 }
 
 export function columnWidthVariables(
@@ -788,6 +819,7 @@ export function columnWidthVariables(
   userSized?: ReadonlySet<string>,
   measured?: Readonly<Record<string, number>>,
   collapsed?: ReadonlySet<string>,
+  cellFit?: CellFit,
 ): ColumnWidthVariables {
   const { widths, spacer } = resolvedTableColumnWidths(
     columns,
@@ -795,6 +827,7 @@ export function columnWidthVariables(
     userSized,
     measured,
     collapsed,
+    cellFit,
   );
   const variables: ColumnWidthVariables = {};
   for (const column of columns) {
@@ -867,9 +900,12 @@ function tailwindWidth(className: string, prefix: "w" | "min-w" | "max-w") {
 }
 
 /** Every plain-date column that declares no width of its own. */
-const DATE_COLUMN_WIDTH = columnKindWidth("date", false).size;
-/** Minimum floor so compact single-line dates ("Oct 13 · ’24") never clip mid-glyph. */
-const DATE_MIN_WIDTH = columnKindWidth("date", true).size;
+const DATE_COLUMN_WIDTH = columnKindWidth("date", "full").size;
+/** Floors that hold "Oct 13 · ’24", or a tight table's "Oct ’24", whole. */
+const DATE_MIN_WIDTH = { full: 96, tight: 56 } as const satisfies Record<
+  CellFit,
+  number
+>;
 /**
  * The narrowest a money column paints or resizes to: "-$123,456.78" in the
  * xs mono figure plus cell padding. An amount clipped to "$1,2" is wrong, not
@@ -877,7 +913,7 @@ const DATE_MIN_WIDTH = columnKindWidth("date", true).size;
  * few rows, so this floor (not the fit) is what keeps a six-figure amount
  * further down the page whole.
  */
-const MONEY_MIN_WIDTH = columnKindWidth("money", true).size;
+const MONEY_MIN_WIDTH = columnKindWidth("money", "full").size;
 
 /** Above this, a long header clamps rather than widening its column. */
 const HEADER_FIT_MAX = 160;
@@ -889,7 +925,7 @@ const HEADER_FIT_MAX = 160;
  * free text and relation labels truncate with their full value in a title.
  */
 function defaultColumnSize<TData>(meta: CubbyColumnMeta<TData> | undefined) {
-  if (meta?.entityColumnRole === "identity") return IDENTITY_FIT_MAX;
+  if (meta?.entityColumnRole === "identity") return FULL_FIT_MAX.identity;
   const kind = meta?.valueKind;
   if (kind === "boolean") return 56;
   // Dates and instants hold the day and its compact distance on one line;
@@ -898,7 +934,7 @@ function defaultColumnSize<TData>(meta: CubbyColumnMeta<TData> | undefined) {
   if (kind === "money") return MONEY_MIN_WIDTH;
   if (meta?.numeric || kind === "number") return 72;
   if (kind === "enum") return 104;
-  return TEXT_FIT_MAX;
+  return FULL_FIT_MAX.text;
 }
 
 /**
@@ -952,7 +988,7 @@ function normalizedColumnSize<TData extends RowData>(
   const maxSize =
     definition.maxSize ??
     tailwindWidth(className, "max-w") ??
-    Math.max(size * 2, minSize, IDENTITY_FIT_MAX);
+    Math.max(size * 2, minSize, FULL_FIT_MAX.identity);
   return { size, minSize, maxSize };
 }
 
@@ -1164,19 +1200,32 @@ function isTableLayoutCustomized(
   );
 }
 
-/** Compare member choices, excluding columns omitted only to fit the pane. */
+/** Compares the member's choices, not the columns an active grouping hides. */
 export function isLiveTableLayoutCustomized<TData extends RowData>(
   table: CubbyTable<TData>,
 ) {
-  const adaptive = adaptiveCustomization(table);
-  return (
-    Boolean(adaptive?.customized) ||
-    isTableLayoutCustomized(
-      {
-        ...table.state,
-        columnVisibility: adaptive?.visibility ?? table.state.columnVisibility,
-      },
-      table.options.meta?.defaultLayout,
-    )
+  const { memberVisibility, defaultLayout } = table.options.meta ?? {};
+  return isTableLayoutCustomized(
+    {
+      ...table.state,
+      columnVisibility:
+        memberVisibility?.current ?? table.state.columnVisibility,
+    },
+    defaultLayout,
   );
+}
+
+/** Columns shown by default that the member has hidden, in display order. */
+export function memberHiddenColumns<TData extends RowData>(
+  table: CubbyTable<TData>,
+) {
+  const { memberVisibility, defaultLayout } = table.options.meta ?? {};
+  return table
+    .getAllLeafColumns()
+    .filter(
+      (column) =>
+        !isLockedColumn(column) &&
+        memberVisibility?.current[column.id] === false &&
+        defaultLayout?.columnVisibility[column.id] !== false,
+    );
 }

@@ -298,10 +298,8 @@ export interface UseEntityListOptions<
     resolve: (row: TData) => EntityActionSubject | null;
   };
   initialColumnVisibility?: Record<string, boolean>;
-  adaptiveColumns?: {
-    priority: readonly string[];
-    forceVisible: readonly string[];
-  };
+  /** Column ids that lead the default order. */
+  columnPriority?: readonly string[];
   nameClassName?: string;
   /** Inline-edit callbacks must be referentially stable. */
   nameEditable?: {
@@ -646,7 +644,7 @@ export function useEntityList<
   selectable,
   deletable,
   initialColumnVisibility,
-  adaptiveColumns,
+  columnPriority,
   nameClassName,
   nameEditable,
   nameSuffix,
@@ -816,17 +814,6 @@ export function useEntityList<
   );
 
   const worklistColumns = worklistColumnPresentation(worklist);
-  const revealed = worklistColumns.transientColumnVisibility;
-  const fitColumns = useMemo(() => {
-    if (!adaptiveColumns || !revealed) return adaptiveColumns;
-    return {
-      ...adaptiveColumns,
-      forceVisible: [
-        ...adaptiveColumns.forceVisible,
-        ...Object.keys(revealed).filter((id) => revealed[id]),
-      ],
-    };
-  }, [adaptiveColumns, revealed]);
   const visibility = useEntityListColumnVisibility({
     entity,
     initialColumnVisibility,
@@ -1418,7 +1405,7 @@ export function useEntityList<
     initialColumnVisibility: visibility.initialColumnVisibility,
     columnVisibility: listVisibility,
     onColumnVisibilityChange: setColumnVisibility,
-    adaptiveColumns: fitColumns,
+    columnPriority,
     autoHiddenColumns,
     scrollRestorationId: entity,
     serverTotals,

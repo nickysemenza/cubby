@@ -7,7 +7,12 @@ import {
   formatRelative,
   formatTimestamp,
 } from "~/lib/date-format";
-import { dateSpanParts, stackedDateSpan, yearMark } from "~/lib/date-span";
+import {
+  dateSpanParts,
+  stackedDateSpan,
+  tightDateSpan,
+  yearMark,
+} from "~/lib/date-span";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
 import {
@@ -15,6 +20,7 @@ import {
   StackedValue,
   useDenseCell,
 } from "~/ui/data-ink/stacked-value";
+import { useTightCell } from "~/ui/data-ink/table/cell-fit";
 import { useCompactFacts } from "~/ui/domain/facts";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
@@ -122,6 +128,7 @@ export function DateDisplay(props: DateDisplayProps) {
   const today = householdLocalDate(new Date(now));
   const stacked = useDenseCell(props.stacked);
   const inCell = useContext(DenseCellContext) !== null;
+  const tight = useTightCell() && stacked;
   // A compact fact list is narrow: an instant reads "Nov 11, 4:25 PM" on one
   // line, its distance in the tooltip.
   const compactFact = useCompactFacts();
@@ -151,11 +158,31 @@ export function DateDisplay(props: DateDisplayProps) {
     const relative =
       overdue && full.relative ? overdueDistance(full.relative) : full.relative;
     const fullLabel = `${prefix}${full.label}`;
+    const spoken = relative ? `${fullLabel} · ${relative}` : fullLabel;
+    if (tight)
+      return (
+        <LazyTooltip content={spoken}>
+          <button
+            type="button"
+            data-tight-form=""
+            data-overdue={overdue ? "" : undefined}
+            aria-label={spoken}
+            suppressHydrationWarning
+            className={cn(
+              "block max-w-full min-w-0 cursor-default truncate text-left tabular-nums",
+              overdue && "text-urgency",
+              props.className,
+            )}
+          >
+            {tightDateSpan(props.start, props.end ?? null, today)}
+          </button>
+        </LazyTooltip>
+      );
     return (
       <span
         className={cn(overdue && "text-urgency", props.className)}
         data-overdue={overdue ? "" : undefined}
-        title={relative ? `${fullLabel} · ${relative}` : fullLabel}
+        title={spoken}
       >
         <DateContents {...parts} stacked={stacked} overdue={overdue} />
       </span>

@@ -106,6 +106,24 @@ export function stackedDateSpan(
   };
 }
 
+/**
+ * The shortest honest form, for a table out of room: the compact distance
+ * inside a year ("5d", "in 3w", "ongoing"), then the month and year
+ * ("Jul ’24"). Callers keep the whole span within reach.
+ */
+export function tightDateSpan(
+  start: string | null,
+  end: string | null,
+  today: string = householdLocalDate(),
+): string {
+  const first = start ?? end;
+  const { label, relative } = dateSpanParts(start, end, today, "compact");
+  if (first === null || relative === null) return label;
+  return /\dy/.test(relative)
+    ? `${formatCalendarDay(first, "monthShort")} ${yearMark(first.slice(0, 4))}`
+    : relative.replace(/ ago$/, "");
+}
+
 function spanContext(
   start: string,
   end: string | null,

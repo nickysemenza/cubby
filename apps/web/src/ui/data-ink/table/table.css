@@ -32,6 +32,23 @@
   );
 }
 
+/*
+  Tight cells (`cell-fit.ts`) halve their side padding. The offscreen clones
+  that measure columns carry no `data-cell-fit`, so they keep the full padding.
+  A nested table has its own fit: match only this table's own cells.
+*/
+[data-slot="table"][data-cell-fit="tight"]
+  > :is(thead, tbody, tfoot)
+  > tr
+  > [data-column-id]:not(
+    [data-entity-column-role="selection"],
+    [data-entity-column-role="image"],
+    [data-entity-column-role="gallery"],
+    [data-entity-column-role="action"]
+  ) {
+  padding-inline: 0.25rem;
+}
+
 /* A painted hairline preserves the fixed cell frame's height. */
 [data-slot="table"] tr[data-cell-row] {
   transition: background-color var(--brand-motion-fast);

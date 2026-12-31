@@ -377,22 +377,20 @@ it.each([1440, 402])(
       fireEvent.click(screen.getByRole("button", { name: "Display" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Columns…/ }));
     const columns = await screen.findByRole("dialog", { name: "Columns" });
-    // At phone width Cost starts outside the automatic column budget.
     const costHeader = () =>
       surface.querySelector('thead th[data-column-id="cost"]');
-    expect(costHeader()).toBeNull();
+    // A phone scrolls to Cost; only the member hides it.
+    expect(costHeader()).not.toBeNull();
+    fireEvent.click(
+      within(columns).getByRole("checkbox", { name: "Hide Cost" }),
+    );
+    await waitFor(() => expect(costHeader()).toBeNull());
     const showCost = within(columns).getByRole("checkbox", {
       name: "Show Cost",
     });
     expect(showCost).not.toBeChecked();
     fireEvent.click(showCost);
     await waitFor(() => expect(costHeader()).not.toBeNull());
-    const hideCost = within(columns).getByRole("checkbox", {
-      name: "Hide Cost",
-    });
-    expect(hideCost).toBeChecked();
-    fireEvent.click(hideCost);
-    await waitFor(() => expect(costHeader()).toBeNull());
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   },
 );
