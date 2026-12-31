@@ -10,6 +10,7 @@ import {
   FAST_MODEL,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
+import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Client } from "pg";
@@ -158,7 +159,9 @@ describe("mail research admission", () => {
       .where(eq(run.id, parseEntityId("run", runId)));
     return mailResearchRunInput.parse(saved?.input).sources;
   };
-  async function source(options: { subject?: string; bodyText?: string } = {}) {
+  async function source(
+    options: { subject?: string; bodyText?: string; sender?: string } = {},
+  ) {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Research admission member",
       kind: "member",
@@ -168,7 +171,7 @@ describe("mail research admission", () => {
       ledgerPartyId: party.id,
       mailboxId: "synthetic-mailbox",
       messageId: "synthetic-message",
-      sender: "receipts@shop.example",
+      sender: options.sender ?? "receipts@shop.example",
       subject: options.subject ?? "Your receipt",
       receivedAt: new Date("2026-09-01T18:00:00Z"),
       checksum: "a".repeat(64),
@@ -678,8 +681,12 @@ describe("mail research admission", () => {
         const [after] = await changed();
         expect(after!.at.getTime()).toBeGreaterThan(before!.at.getTime());
       },
-      /** A member's own decision on the mail. */
-      decide: (field: string, value: (typeof decision.$inferInsert)["value"]) =>
+      /** A member's own decision on the mail, unless another actor is named. */
+      decide: (
+        field: string,
+        value: (typeof decision.$inferInsert)["value"],
+        actorKind: (typeof decision.$inferInsert)["actorKind"] = "member",
+      ) =>
         getDb(ctx.db)
           .insert(decision)
           .values({
@@ -689,10 +696,52 @@ describe("mail research admission", () => {
             slot: field,
             field,
             value,
-            actorKind: "member",
+            actorKind,
             actorId: ctx.actor.userId,
             at: new Date(),
           }),
+      /** A receipt Run settles the mail without holding it. */
+      settleElsewhere: async () => {
+        const session = await startImportRunFixture(ctx.db, {
+          ledgerPartyId: party.id,
+          vendorAccountId: awaited.accountId,
+          trigger: "manual",
+        });
+        await settleMail(ctx.db, {
+          mail,
+          importRunId: null,
+          receiptRunId: parseEntityId("run", session.id),
+          memberSessionReceipt: true,
+          status: "unsettled",
+          detail: "Left open in a session.",
+          judgment: {
+            kind: "unresolved",
+            category: "member_decision",
+            reason: "Left open in a session.",
+          },
+        });
+      },
+      /** The member confirms that the sender is the awaited shop. */
+      confirmSender: async () => {
+        const [shop] = await getDb(ctx.db)
+          .select({ code: vendor.shortcode })
+          .from(vendor)
+          .where(eq(vendor.id, awaited.id));
+        await withTransaction(ctx.db, (tx) =>
+          setSenderAttribution(
+            tx,
+            {
+              sender: "receipts@shop.example",
+              vendorId: vendorShortcode.parse(shop?.code),
+              expectedVendorIds: [],
+            },
+            ctx.actor,
+          ),
+        );
+      },
+      holder,
+      sources: async () => frozenSources(await holder()),
+      mailId: mail.id,
       outcomeField: `outcome:${mail.rawChecksum}`,
       checksum: mail.rawChecksum,
     };
@@ -910,6 +959,96 @@ describe("mail research admission", () => {
     await w.refetch();
     expect(await w.wakes()).toBe(true);
   });
+
+  it.each([
+    { later: "nothing", readmits: true },
+    { later: "a member's outcome", readmits: false },
+    { later: "a member's review status", readmits: false },
+    { later: "an agent's outcome for the member", readmits: false },
+    { later: "an outcome Cubby reopened", readmits: false },
+    { later: "another Run's outcome", readmits: false },
+    { later: "a member's purchaser answer", readmits: true },
+    { later: "an automatic review", readmits: true },
+  ] as const)(
+    "a confirmed sender readmits a fetched-again gap unless it was judged later (later: $later)",
+    async ({ later, readmits }) => {
+      const w = await waitingMail("SYN-SENDER-1");
+      await w.admit();
+      await w.wait(null, {
+        kind: "unresolved",
+        category: "identity_ambiguity",
+        reason: "Synthetic unknown seller.",
+      });
+      const original = await w.holder();
+      const open = {
+        kind: "unresolved",
+        category: "member_decision",
+        reason: "Left open.",
+      };
+      if (later === "a member's outcome") await w.decide(w.outcomeField, open);
+      if (later === "a member's review status")
+        await w.decide(`review-status:${crypto.randomUUID()}`, "resolved");
+      if (later === "an agent's outcome for the member")
+        await w.decide(w.outcomeField, open, "agent");
+      if (later === "an outcome Cubby reopened")
+        await w.decide(w.outcomeField, open, "system");
+      if (later === "another Run's outcome") await w.settleElsewhere();
+      if (later === "a member's purchaser answer")
+        await w.decide("purchaser", {
+          partyId: w.party.id,
+          checksum: w.checksum,
+        });
+      if (later === "an automatic review")
+        await w.decide("review:synthetic:refresh", {}, "system");
+      await w.refetch();
+      // Fetching the mail again is not evidence.
+      expect(await w.wakes()).toBe(false);
+      await w.confirmSender();
+      expect(await w.wakes()).toBe(readmits);
+      if (!readmits) return;
+      expect(await w.holder()).not.toBe(original);
+      expect(await w.sources()).toEqual([
+        { orderMailId: w.mailId, checksum: w.checksum },
+      ]);
+      const [email] = await getDb(ctx.db)
+        .select({ status: emailTable.status })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, w.mailId));
+      expect(email?.status).toBe("researching");
+      // The same confirmed sender readmits the mail once.
+      await w.wait(null, {
+        kind: "unresolved",
+        category: "identity_ambiguity",
+        reason: "Synthetic unknown seller.",
+      });
+      await w.refetch();
+      expect(await w.wakes()).toBe(false);
+    },
+  );
+
+  it.each([
+    ...[...GENERIC_SENDER_ADDRESSES].map((sender) => ({ sender, reads: 0 })),
+    { sender: "orders@acme-gear.example", reads: 1 },
+  ])(
+    "reads sender evidence $reads times for a page from $sender",
+    async ({ sender, reads }) => {
+      await source({ sender });
+      let evidenceReads = 0;
+      onStatement = (text) => {
+        if (text.includes("scoped_emails")) evidenceReads++;
+      };
+      try {
+        const page = await importPendingEmails(ctx.db, {
+          pending: newestDone,
+          learnSenders: true,
+        });
+        expect(page).toMatchObject({ errors: [], resume: null });
+      } finally {
+        onStatement = undefined;
+      }
+      expect(evidenceReads).toBe(reads);
+    },
+  );
 
   it.each(["before", "after"])(
     "wakes a wait once for the member's own order at another store, booked %s it",
