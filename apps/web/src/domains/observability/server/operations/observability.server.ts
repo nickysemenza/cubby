@@ -217,7 +217,11 @@ export const observabilityHandlers = implementOperationDomain(
               ctx.db,
               { nightForceRefresh: false },
             );
-            return { data: snap.data, computedAt: snap.meta.computedAt };
+            return {
+              data: snap.data,
+              computedAt: snap.meta.computedAt,
+              stale: snap.meta.stale,
+            };
           },
           readQuality: async () => {
             const snap = await readWithNightSnapshot(
@@ -229,11 +233,19 @@ export const observabilityHandlers = implementOperationDomain(
               ctx.db,
               { nightForceRefresh: false },
             );
-            return { data: snap.data, computedAt: snap.meta.computedAt };
+            return {
+              data: snap.data,
+              computedAt: snap.meta.computedAt,
+              stale: snap.meta.stale,
+            };
           },
           readPulse: async () => {
             const snap = await memberPulse(ctx, input?.forceRefresh);
-            return { data: snap.data, computedAt: snap.meta.computedAt };
+            return {
+              data: snap.data,
+              computedAt: snap.meta.computedAt,
+              stale: snap.meta.stale,
+            };
           },
           readMailSearches: async () => {
             const snap = await readWithNightSnapshot(
@@ -245,12 +257,17 @@ export const observabilityHandlers = implementOperationDomain(
               ctx.db,
               { nightForceRefresh: false },
             );
-            return { data: snap.data, computedAt: snap.meta.computedAt };
+            return {
+              data: snap.data,
+              computedAt: snap.meta.computedAt,
+              stale: snap.meta.stale,
+            };
           },
           resolveParty: () => ctx.currentParty(),
         },
         {
           accountLimit: input?.accountLimit,
+          forceRefresh: input?.forceRefresh,
         },
       ),
     vendorAccountOverview: (ctx, input) =>

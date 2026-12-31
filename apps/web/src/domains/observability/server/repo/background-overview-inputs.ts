@@ -93,6 +93,7 @@ import { isDirectMember } from "~/server/lib/member-actor";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 import { createLogger } from "~/server/observability/log";
+import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 
 import {
   goalProgressPointSchema,
@@ -134,7 +135,24 @@ const UUID_SQL_PATTERN =
 type SnapshotPortResult<T> = {
   data: T | null;
   computedAt: string | null;
+  stale?: boolean;
 };
+
+/** Household-wide saved slow count snapshot keys (`readWithNightSnapshot`). */
+export const MAIL_ACCOUNTS_SNAPSHOT_KEY = "background-overview:mail-accounts";
+export const PAYMENT_MATCH_SNAPSHOT_KEY = "background-overview:payment-match";
+export const ACTIVE_PARCELS_SNAPSHOT_KEY = "background-overview:active-parcels";
+
+/** Viewer-scoped saved slow count snapshot keys (`readWithNightSnapshot`). */
+export const itemizationAccountsSnapshotKey = (viewerUserId: string) =>
+  `background-overview:itemization-accounts:${viewerUserId}`;
+
+export const productAccountsSnapshotKey = (
+  viewerUserId: string,
+  direct: boolean,
+  viewerPartyId: LedgerPartyId | null,
+) =>
+  `background-overview:product-accounts:${viewerUserId}:${direct ? (viewerPartyId ?? "direct") : "shared"}`;
 
 export type BackgroundOverviewPorts = {
   readSources: () => Promise<
@@ -162,7 +180,36 @@ async function readOptionalPort<T>(
     return await fn();
   } catch (error) {
     log.warn("Overview input unavailable", { input: name, error });
-    return { data: null, computedAt: null };
+    return { data: null, computedAt: null, stale: false };
+  }
+}
+
+async function readSavedCount<T>(
+  name: string,
+  key: string,
+  schema: z.ZodType<T>,
+  compute: () => Promise<T>,
+  forceRefresh: boolean,
+  db: Database,
+): Promise<SnapshotPortResult<T>> {
+  try {
+    const snap = await readWithNightSnapshot(
+      key,
+      schema,
+      compute,
+      forceRefresh,
+      true,
+      db,
+      { nightForceRefresh: false },
+    );
+    return {
+      data: snap.data,
+      computedAt: snap.meta.computedAt,
+      stale: Boolean(snap.meta.stale),
+    };
+  } catch (error) {
+    log.warn("Overview input unavailable", { input: name, error });
+    return { data: null, computedAt: null, stale: false };
   }
 }
 
@@ -257,6 +304,55 @@ const retainedQualitySchema = qualityOverviewData.pick({
   entityScorecard: true,
 });
 
+const itemizationAccountsSnapshotSchema = z.object({
+  rows: z.array(itemizationAccountBucketSchema),
+  overlap: overlapSchema,
+  totals: goalTotalsSchema,
+});
+
+const productAccountsSnapshotSchema = z.object({
+  rows: z.array(accountBucketSchema),
+  overlap: overlapSchema,
+  totals: goalTotalsSchema,
+  failedByAccount: z.record(str, n).nullable(),
+});
+
+const mailAccountsSnapshotSchema = z.object({
+  mailAccountRows: z.array(mailAccountBucketSchema),
+  mailMemberSummary: z.record(str, mailMemberSummarySchema),
+  mailSummary: mailHouseholdSummarySchema,
+});
+
+const paymentMatchSnapshotSchema = z.object({
+  stats: z.object({
+    totalPurchaseCharges: n,
+    matchedPurchaseCharges: n,
+    unmatchedPurchaseCharges: n,
+  }),
+  merchants: z.array(paymentMerchantRowSchema),
+  merchantsTotal: n,
+});
+
+const activeParcelsSnapshotSchema = z.object({
+  count: n,
+});
+
+function sliceMailAccountsPerMember(
+  rows: readonly MailAccountBucketRow[],
+  limit: number,
+): MailAccountBucketRow[] {
+  if (limit >= BACKGROUND_ACCOUNT_LIMIT_MAX) return [...rows];
+  const counts = new Map<string, number>();
+  const sliced: MailAccountBucketRow[] = [];
+  for (const row of rows) {
+    const seen = counts.get(row.memberShortcode) ?? 0;
+    if (seen >= limit) continue;
+    counts.set(row.memberShortcode, seen + 1);
+    sliced.push(row);
+  }
+  return sliced;
+}
+
 /** Retained viewer-scoped snapshot stored in DO for live night reprojection. */
 export const backgroundOverviewSnapshotSchema = z.object({
   directMember: z.boolean(),
@@ -273,6 +369,11 @@ export const backgroundOverviewSnapshotSchema = z.object({
     quality: strNull,
     pulse: strNull,
     mailSearches: strNull,
+    mailAccounts: strNull.optional(),
+    itemizationAccounts: strNull.optional(),
+    productAccounts: strNull.optional(),
+    paymentMatch: strNull.optional(),
+    activeParcels: strNull.optional(),
   }),
   memberUserToShortcode: z.record(str, str),
   memberNameByCode: z.record(str, str),
@@ -990,48 +1091,25 @@ export function buildOverviewRunRowsSql(params: {
     ORDER BY coalesce(r."endedAt", r."updatedAt", r."createdAt") DESC, r.id DESC`;
 }
 
-async function readActiveParcelsCount(
+async function computeActiveParcelsCount(
   db: Database,
   now: Date,
-): Promise<number | null> {
-  try {
-    const today = sql`${householdLocalDate(now)}::date`;
-    const { rows } = await repositoryQueries(db).execute<{ count: number }>(sql`
-      WITH obs AS (
-        SELECT e."shipmentId",
-          (array_agg(e.kind ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS status,
-          (array_agg(coalesce(e.day, (e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "statusDay",
-          ${shipmentObservationEtaDaySql} AS eta,
-          bool_or(e.forecast IS NOT TRUE AND e."isTerminal") AS terminal
-        FROM (${shipmentObservationRowsSql}) e
-        GROUP BY e."shipmentId"
-      )
-      SELECT count(*)::int AS count FROM obs t JOIN "Shipment" s ON s.id = t."shipmentId"
-      WHERE ${notDeleted("s")} AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing}, ${shipmentPurpose.enum.return})
-        AND ${activeShipmentPredicateSql("t", today)}`);
-    return rows[0]?.count ?? 0;
-  } catch (error) {
-    log.warn("Overview input unavailable", {
-      input: "active parcel count",
-      error,
-    });
-    return null;
-  }
-}
-
-async function readPaymentMatchSummarySafe(
-  db: Database,
-  merchantLimit: number,
-) {
-  try {
-    return await readPaymentMatchSummary(db, merchantLimit);
-  } catch (error) {
-    log.warn("Overview input unavailable", {
-      input: "payment match totals",
-      error,
-    });
-    return null;
-  }
+): Promise<{ count: number }> {
+  const today = sql`${householdLocalDate(now)}::date`;
+  const { rows } = await repositoryQueries(db).execute<{ count: number }>(sql`
+    WITH obs AS (
+      SELECT e."shipmentId",
+        (array_agg(e.kind ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS status,
+        (array_agg(coalesce(e.day, (e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "statusDay",
+        ${shipmentObservationEtaDaySql} AS eta,
+        bool_or(e.forecast IS NOT TRUE AND e."isTerminal") AS terminal
+      FROM (${shipmentObservationRowsSql}) e
+      GROUP BY e."shipmentId"
+    )
+    SELECT count(*)::int AS count FROM obs t JOIN "Shipment" s ON s.id = t."shipmentId"
+    WHERE ${notDeleted("s")} AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing}, ${shipmentPurpose.enum.return})
+      AND ${activeShipmentPredicateSql("t", today)}`);
+  return { count: rows[0]?.count ?? 0 };
 }
 
 async function readClockRunsByHour(
@@ -1073,23 +1151,20 @@ async function readOpenQuestionsSummary(
   try {
     const scopeParty = direct ? viewerPartyId : null;
     const directScope = direct && viewerPartyId !== null;
-    const counts = await countOpenNeedsYouQuestions(
-      db,
-      scopeParty,
-      null,
-      directScope,
-    );
-    const [clusterRow] = await repositoryQueries(db)
-      .select({
-        clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
-      })
-      .from(needsYouQuestion)
-      .where(
-        openNeedsYouInScope({
-          memberPartyId: scopeParty,
-          directMember: directScope,
-        }),
-      );
+    const [counts, [clusterRow]] = await Promise.all([
+      countOpenNeedsYouQuestions(db, scopeParty, null, directScope),
+      repositoryQueries(db)
+        .select({
+          clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
+        })
+        .from(needsYouQuestion)
+        .where(
+          openNeedsYouInScope({
+            memberPartyId: scopeParty,
+            directMember: directScope,
+          }),
+        ),
+    ]);
     return {
       totalCount: counts.totalCount,
       alertCount: counts.alertCount,
@@ -1317,12 +1392,17 @@ export async function loadBackgroundOverviewSnapshot(
   db: Database,
   viewer: ActorContext,
   ports: BackgroundOverviewPorts,
-  gate: CronGateStatus | null,
+  gate: CronGateStatus | null | Promise<CronGateStatus | null>,
   accountLimit: number,
   now: Date,
+  options?: {
+    readonly forceRefresh?: boolean;
+    readonly onStaleInput?: () => void;
+  },
 ): Promise<BackgroundOverviewSnapshot> {
   const q = repositoryQueries(db);
   const direct = isDirectMember(viewer);
+  const forceRefresh = options?.forceRefresh ?? false;
   const recentCutoff = new Date(
     now.getTime() - RECENT_WINDOW_DAYS * 86_400_000,
   ).toISOString();
@@ -1331,82 +1411,10 @@ export async function loadBackgroundOverviewSnapshot(
   const { signal } = new AbortController();
   const read = <T>(work: () => Promise<T>) => limiter.run(work, signal);
 
-  const [
-    viewerParty,
-    sourcesRes,
-    qualityRes,
-    pulseRes,
-    mailSearchesRes,
-    scheduledJobRuns,
-    activeMembers,
-    mailSettings,
-  ] = await settleAll([
-    read(async () => (direct ? await ports.resolveParty() : null)),
-    read(() => readOptionalPort("sources", ports.readSources)),
-    read(() => readOptionalPort("quality", ports.readQuality)),
-    read(() => readOptionalPort("pulse", ports.readPulse)),
-    read(() => readOptionalPort("mail searches", ports.readMailSearches)),
-    read(() => loadScheduledJobRuns(db)),
-    read(async () =>
-      q
-        .select({
-          id: ledgerParty.id,
-          shortcode: ledgerParty.shortcode,
-          name: ledgerParty.name,
-          userId: ledgerParty.userId,
-        })
-        .from(ledgerParty)
-        .where(
-          and(
-            notDeleted(ledgerParty),
-            eq(ledgerParty.kind, "member"),
-            isNotNull(ledgerParty.userId),
-          ),
-        )
-        .orderBy(ledgerParty.name, ledgerParty.shortcode),
-    ),
-    read(() => readMailImportSettings(db)),
-  ]);
-  const sources = sourcesRes.data;
-  const quality = qualityRes.data;
-  const pulse = pulseRes.data;
-
-  const memberUserToShortcode: Record<string, string> = {};
-  const memberNameByCode: Record<string, string> = {};
-  for (const m of activeMembers) {
-    if (m.userId) memberUserToShortcode[m.userId] = m.shortcode;
-    memberNameByCode[m.shortcode] = m.name;
-  }
-
-  // Reuse `readMemberShopBackfillStatus` + `sources.shopTimeline.recentWindows`.
-  const receiptFloorByMember = new Map<string, string>();
-  for (const w of sources?.shopTimeline.recentWindows ?? []) {
-    const existing = receiptFloorByMember.get(w.ledgerPartyId);
-    if (!existing || w.windowFrom < existing)
-      receiptFloorByMember.set(w.ledgerPartyId, w.windowFrom);
-  }
-  const loadShopBackfills = async () => {
-    const shopBackfills: BackgroundOverviewSnapshot["shopBackfills"] = [];
-    for (const member of activeMembers) {
-      const status = await readMemberShopBackfillStatus(db, member.id);
-      const floor = receiptFloorByMember.get(member.shortcode) ?? null;
-      if (!status && !floor) continue;
-      shopBackfills.push({
-        memberShortcode: member.shortcode,
-        memberName: member.name,
-        oldestPlacedAt: status?.oldestPlacedAt ?? floor,
-        runStatus: status?.status ?? null,
-        failureCode: status?.failureCode ?? null,
-      });
-    }
-    return shopBackfills;
-  };
-
-  const coordinatorHolderIds = (
-    gate?.activeSlotHolders?.[COORDINATOR_SLOT_POOL] ?? []
-  ).filter((id) => UUID_RE.test(id));
-
-  const loadRuns = async () => {
+  const loadRuns = async (resolvedGate: CronGateStatus | null) => {
+    const coordinatorHolderIds = (
+      resolvedGate?.activeSlotHolders?.[COORDINATOR_SLOT_POOL] ?? []
+    ).filter((id) => UUID_RE.test(id));
     const runRows = (
       await q.execute<RunSummaryRow>(
         buildOverviewRunRowsSql({
@@ -1475,7 +1483,9 @@ export async function loadBackgroundOverviewSnapshot(
     return totalsRow;
   };
 
-  const loadBrowserReads = async () => {
+  const loadBrowserReads = async (
+    viewerParty: { id: LedgerPartyId; shortcode: string } | null,
+  ) => {
     let failedBrowserReads: FailedBrowserReadRow[] = [];
     let latestProductBrowserSuccessAt: string | null = null;
     if (direct && viewerParty) {
@@ -1519,104 +1529,93 @@ export async function loadBackgroundOverviewSnapshot(
     return chromeGrantRow;
   };
 
-  const loadItemizationAccounts = async () => {
-    try {
-      const res = (
-        await q.execute<{
-          rows: ItemizationAccountBucketRow[];
-          done: number;
-          total: number;
-          open: number;
-          inNoRow: number;
-        }>(buildItemizationAccountsSql(accountLimit, viewer.userId))
-      ).rows[0];
-      if (!res) {
-        return { rows: [], overlap: null, totals: null };
-      }
-      return {
-        rows: res.rows ?? [],
-        overlap: {
-          inSeveralRows: 0,
-          extraRowCount: 0,
-          inNoRow: res.inNoRow ?? 0,
-        },
-        totals: {
-          done: res.done ?? 0,
-          total: res.total ?? 0,
-          open: res.open ?? 0,
-        },
-      };
-    } catch (error) {
-      log.warn("Overview input unavailable", {
-        input: "itemization accounts",
-        error,
-      });
-      return { rows: [], overlap: null, totals: null };
+  const computeItemizationAccounts = async () => {
+    const res = (
+      await q.execute<{
+        rows: ItemizationAccountBucketRow[];
+        done: number;
+        total: number;
+        open: number;
+        inNoRow: number;
+      }>(
+        buildItemizationAccountsSql(
+          BACKGROUND_ACCOUNT_LIMIT_MAX,
+          viewer.userId,
+        ),
+      )
+    ).rows[0];
+    if (!res) {
+      throw new Error("Itemization accounts query returned no row");
     }
+    return {
+      rows: res.rows ?? [],
+      overlap: {
+        inSeveralRows: 0,
+        extraRowCount: 0,
+        inNoRow: res.inNoRow ?? 0,
+      },
+      totals: {
+        done: res.done ?? 0,
+        total: res.total ?? 0,
+        open: res.open ?? 0,
+      },
+    };
   };
 
-  const productViewerScope =
-    direct && viewerParty
-      ? { userId: viewer.userId, partyId: viewerParty.id }
-      : null;
-  const loadProductAccounts = async () => {
-    try {
-      const res = (
-        await q.execute<{
-          rows: AccountBucketRow[];
-          done: number;
-          total: number;
-          open: number;
-          inSeveralRows: number;
-          extraRowCount: number;
-          inNoRow: number;
-          failedByAccount: Record<string, number> | null;
-        }>(buildProductAccountsSql(accountLimit, productViewerScope))
-      ).rows[0];
-      if (!res) {
-        return {
-          rows: [],
-          overlap: null,
-          totals: null,
-          failedByAccount: null,
-        };
-      }
-      return {
-        rows: res.rows ?? [],
-        overlap: {
-          inSeveralRows: res.inSeveralRows ?? 0,
-          extraRowCount: res.extraRowCount ?? 0,
-          inNoRow: res.inNoRow ?? 0,
-        },
-        totals: {
-          done: res.done ?? 0,
-          total: res.total ?? 0,
-          open: res.open ?? 0,
-        },
-        failedByAccount: res.failedByAccount ?? null,
-      };
-    } catch (error) {
-      log.warn("Overview input unavailable", {
-        input: "product accounts",
-        error,
-      });
-      return {
-        rows: [],
-        overlap: null,
-        totals: null,
-        failedByAccount: null,
-      };
+  const computeProductAccounts = async (
+    viewerParty: { id: LedgerPartyId; shortcode: string } | null,
+  ) => {
+    const productViewerScope =
+      direct && viewerParty
+        ? { userId: viewer.userId, partyId: viewerParty.id }
+        : null;
+    const res = (
+      await q.execute<{
+        rows: AccountBucketRow[];
+        done: number;
+        total: number;
+        open: number;
+        inSeveralRows: number;
+        extraRowCount: number;
+        inNoRow: number;
+        failedByAccount: Record<string, number> | null;
+      }>(
+        buildProductAccountsSql(
+          BACKGROUND_ACCOUNT_LIMIT_MAX,
+          productViewerScope,
+        ),
+      )
+    ).rows[0];
+    if (!res) {
+      throw new Error("Product accounts query returned no row");
     }
+    return {
+      rows: res.rows ?? [],
+      overlap: {
+        inSeveralRows: res.inSeveralRows ?? 0,
+        extraRowCount: res.extraRowCount ?? 0,
+        inNoRow: res.inNoRow ?? 0,
+      },
+      totals: {
+        done: res.done ?? 0,
+        total: res.total ?? 0,
+        open: res.open ?? 0,
+      },
+      failedByAccount: res.failedByAccount ?? null,
+    };
   };
 
-  const loadMailAccounts = async () => {
+  const computeMailAccounts = async () => {
     const bucketContext = await loadMailImportBucketContext(
       db,
       UNLINKED_EMAIL_STATES,
     );
     const rawRows = (
       await q.execute<UnlinkedMailQueryRow>(
-        buildUnlinkedMailAccountsSql(accountLimit, bucketContext),
+        buildUnlinkedMailAccountsSql(
+          BACKGROUND_ACCOUNT_LIMIT_MAX,
+          bucketContext,
+        ),
       )
     ).rows;
     const mailAccountRows: MailAccountBucketRow[] = [];
@@ -1697,37 +1696,255 @@ export async function loadBackgroundOverviewSnapshot(
     }
   };
 
+  // Start independent reads immediately under one shared concurrency limiter;
+  // dependent reads await only their prerequisite outside the limiter slot so
+  // no artificial wave barrier delays live or saved reads.
+  const viewerPartyPromise = read(async () =>
+    direct ? await ports.resolveParty() : null,
+  );
+  const sourcesPromise = read(() =>
+    readOptionalPort("sources", ports.readSources),
+  );
+  const qualityPromise = read(() =>
+    readOptionalPort("quality", ports.readQuality),
+  );
+  const pulsePromise = read(() => readOptionalPort("pulse", ports.readPulse));
+  const mailSearchesPromise = read(() =>
+    readOptionalPort("mail searches", ports.readMailSearches),
+  );
+  const scheduledJobRunsPromise = read(() => loadScheduledJobRuns(db));
+  const activeMembersPromise = read(async () =>
+    q
+      .select({
+        id: ledgerParty.id,
+        shortcode: ledgerParty.shortcode,
+        name: ledgerParty.name,
+        userId: ledgerParty.userId,
+      })
+      .from(ledgerParty)
+      .where(
+        and(
+          notDeleted(ledgerParty),
+          eq(ledgerParty.kind, "member"),
+          isNotNull(ledgerParty.userId),
+        ),
+      )
+      .orderBy(ledgerParty.name, ledgerParty.shortcode),
+  );
+  const mailSettingsPromise = read(() => readMailImportSettings(db));
+  const runsPromise = (async () => {
+    const resolvedGate = await gate;
+    return read(() => loadRuns(resolvedGate));
+  })();
+  const itemizationAccountsPromise = read(() =>
+    readSavedCount(
+      "itemization accounts",
+      itemizationAccountsSnapshotKey(viewer.userId),
+      itemizationAccountsSnapshotSchema,
+      computeItemizationAccounts,
+      forceRefresh,
+      db,
+    ),
+  );
+  const productAccountsPromise = (async () => {
+    const vp = await viewerPartyPromise;
+    return read(() =>
+      readSavedCount(
+        "product accounts",
+        productAccountsSnapshotKey(viewer.userId, direct, vp?.id ?? null),
+        productAccountsSnapshotSchema,
+        () => computeProductAccounts(vp),
+        forceRefresh,
+        db,
+      ),
+    );
+  })();
+  const mailAccountsPromise = read(() =>
+    readSavedCount(
+      "mail accounts",
+      MAIL_ACCOUNTS_SNAPSHOT_KEY,
+      mailAccountsSnapshotSchema,
+      computeMailAccounts,
+      forceRefresh,
+      db,
+    ),
+  );
+  const browserReadsPromise = (async () => {
+    const vp = await viewerPartyPromise;
+    return read(() => loadBrowserReads(vp));
+  })();
+  const totalsPromise = read(loadTotals);
+  const shopBackfillsPromise = (async () => {
+    const [members, sourcesRes] = await Promise.all([
+      activeMembersPromise,
+      sourcesPromise,
+    ]);
+    const receiptFloorByMember = new Map<string, string>();
+    for (const w of sourcesRes.data?.shopTimeline.recentWindows ?? []) {
+      const existing = receiptFloorByMember.get(w.ledgerPartyId);
+      if (!existing || w.windowFrom < existing)
+        receiptFloorByMember.set(w.ledgerPartyId, w.windowFrom);
+    }
+    const entries = await Promise.all(
+      members.map(async (member) => {
+        const status = await read(() =>
+          readMemberShopBackfillStatus(db, member.id),
+        );
+        const floor = receiptFloorByMember.get(member.shortcode) ?? null;
+        if (!status && !floor) return null;
+        return {
+          memberShortcode: member.shortcode,
+          memberName: member.name,
+          oldestPlacedAt: status?.oldestPlacedAt ?? floor,
+          runStatus: status?.status ?? null,
+          failureCode: status?.failureCode ?? null,
+        };
+      }),
+    );
+    return entries.filter((entry) => entry !== null);
+  })();
+  const chromeGrantsPromise = read(loadChromeGrants);
+  const unattendedMembersPromise = read(() =>
+    countUnattendedEnabledMembers(db),
+  );
+  const openQuestionsPromise = (async () => {
+    const vp = await viewerPartyPromise;
+    return read(() => readOpenQuestionsSummary(db, direct, vp?.id ?? null));
+  })();
+  const activeParcelsPromise = read(() =>
+    readSavedCount(
+      "active parcel count",
+      ACTIVE_PARCELS_SNAPSHOT_KEY,
+      activeParcelsSnapshotSchema,
+      () => computeActiveParcelsCount(db, now),
+      forceRefresh,
+      db,
+    ),
+  );
+  const paymentMatchPromise = read(() =>
+    readSavedCount(
+      "payment match totals",
+      PAYMENT_MATCH_SNAPSHOT_KEY,
+      paymentMatchSnapshotSchema,
+      () => readPaymentMatchSummary(db, BACKGROUND_ACCOUNT_LIMIT_MAX),
+      forceRefresh,
+      db,
+    ),
+  );
+  const runsByHourPromise = read(() =>
+    readClockRunsByHour(db, viewer.userId, now),
+  );
+  const goalProgressHistoryPromise = read(loadGoalProgressHistorySafe);
+
   const [
+    viewerParty,
+    sourcesRes,
+    qualityRes,
+    pulseRes,
+    mailSearchesRes,
+    scheduledJobRuns,
+    activeMembers,
+    mailSettings,
     { runRows, activeMailImportKeySet },
-    productAccountsRes,
-    itemizationAccountsRes,
-    mailAccountsRes,
+    productAccountsSnap,
+    itemizationAccountsSnap,
+    mailAccountsSnap,
     { failedBrowserReads, latestProductBrowserSuccessAt },
     totalsRow,
     shopBackfills,
     chromeGrantRow,
     unattendedEnabledMembers,
     openQuestions,
-    activeParcelsCount,
-    paymentMatchSummary,
+    activeParcelsSnap,
+    paymentMatchSnap,
     runsByHour,
     goalProgressHistory,
   ] = await settleAll([
-    read(loadRuns),
-    read(loadProductAccounts),
-    read(loadItemizationAccounts),
-    read(loadMailAccounts),
-    read(loadBrowserReads),
-    read(loadTotals),
-    read(loadShopBackfills),
-    read(loadChromeGrants),
-    read(() => countUnattendedEnabledMembers(db)),
-    read(() => readOpenQuestionsSummary(db, direct, viewerParty?.id ?? null)),
-    read(() => readActiveParcelsCount(db, now)),
-    read(() => readPaymentMatchSummarySafe(db, accountLimit)),
-    read(() => readClockRunsByHour(db, viewer.userId, now)),
-    read(loadGoalProgressHistorySafe),
+    viewerPartyPromise,
+    sourcesPromise,
+    qualityPromise,
+    pulsePromise,
+    mailSearchesPromise,
+    scheduledJobRunsPromise,
+    activeMembersPromise,
+    mailSettingsPromise,
+    runsPromise,
+    productAccountsPromise,
+    itemizationAccountsPromise,
+    mailAccountsPromise,
+    browserReadsPromise,
+    totalsPromise,
+    shopBackfillsPromise,
+    chromeGrantsPromise,
+    unattendedMembersPromise,
+    openQuestionsPromise,
+    activeParcelsPromise,
+    paymentMatchPromise,
+    runsByHourPromise,
+    goalProgressHistoryPromise,
   ]);
+
+  const savedInputs = [
+    sourcesRes,
+    qualityRes,
+    pulseRes,
+    mailSearchesRes,
+    mailAccountsSnap,
+    itemizationAccountsSnap,
+    productAccountsSnap,
+    paymentMatchSnap,
+    activeParcelsSnap,
+  ];
+  if (savedInputs.some((input) => input.stale)) {
+    options?.onStaleInput?.();
+  }
+
+  const sources = sourcesRes.data;
+  const quality = qualityRes.data;
+  const pulse = pulseRes.data;
+
+  const memberUserToShortcode: Record<string, string> = {};
+  const memberNameByCode: Record<string, string> = {};
+  for (const m of activeMembers) {
+    if (m.userId) memberUserToShortcode[m.userId] = m.shortcode;
+    memberNameByCode[m.shortcode] = m.name;
+  }
+
+  const itemizationAccountsRes = itemizationAccountsSnap.data
+    ? {
+        rows: itemizationAccountsSnap.data.rows.slice(0, accountLimit),
+        overlap: itemizationAccountsSnap.data.overlap,
+        totals: itemizationAccountsSnap.data.totals,
+      }
+    : { rows: [], overlap: null, totals: null };
+
+  const productAccountsRes = productAccountsSnap.data
+    ? {
+        rows: productAccountsSnap.data.rows.slice(0, accountLimit),
+        overlap: productAccountsSnap.data.overlap,
+        totals: productAccountsSnap.data.totals,
+        failedByAccount: productAccountsSnap.data.failedByAccount,
+      }
+    : { rows: [], overlap: null, totals: null, failedByAccount: null };
+
+  const mailAccountsRes = mailAccountsSnap.data
+    ? {
+        mailAccountRows: sliceMailAccountsPerMember(
+          mailAccountsSnap.data.mailAccountRows,
+          accountLimit,
+        ),
+        mailMemberSummary: mailAccountsSnap.data.mailMemberSummary,
+        mailSummary: mailAccountsSnap.data.mailSummary,
+      }
+    : { mailAccountRows: [], mailMemberSummary: {}, mailSummary: null };
+
+  const paymentMatchSummary = paymentMatchSnap.data
+    ? {
+        stats: paymentMatchSnap.data.stats,
+        merchants: paymentMatchSnap.data.merchants.slice(0, accountLimit),
+        merchantsTotal: paymentMatchSnap.data.merchantsTotal,
+      }
+    : null;
 
   const shaped = shapeRunRows(
     runRows,
@@ -1746,6 +1963,11 @@ export async function loadBackgroundOverviewSnapshot(
       quality: qualityRes.computedAt,
       pulse: pulseRes.computedAt,
       mailSearches: mailSearchesRes.computedAt,
+      mailAccounts: mailAccountsSnap.computedAt,
+      itemizationAccounts: itemizationAccountsSnap.computedAt,
+      productAccounts: productAccountsSnap.computedAt,
+      paymentMatch: paymentMatchSnap.computedAt,
+      activeParcels: activeParcelsSnap.computedAt,
     },
     memberUserToShortcode,
     memberNameByCode,
@@ -1756,7 +1978,7 @@ export async function loadBackgroundOverviewSnapshot(
     quality: quality ? retainedQualitySchema.parse(quality) : null,
     recipesMissingNutritionCount:
       pulse?.vitals.recipesMissingNutritionCount ?? null,
-    activeParcelsCount,
+    activeParcelsCount: activeParcelsSnap.data?.count ?? null,
     paymentMatchStats: paymentMatchSummary?.stats ?? null,
     paymentMerchantRows: paymentMatchSummary?.merchants ?? null,
     paymentMerchantsTotal: paymentMatchSummary?.merchantsTotal ?? null,

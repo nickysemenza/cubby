@@ -93,6 +93,21 @@ const qLabel = (ctx: GoalProjectionContext) =>
 const isRunning = (ctx: GoalProjectionContext, id: WorkGoalId) =>
   ctx.activeItems.some((r) => r.goalId === id);
 
+function activeByAccount(
+  activeItems: readonly ActiveWorkRun[],
+  goalId: WorkGoalId,
+): Map<string, { stalled: boolean }> {
+  const byAccount = new Map<string, { stalled: boolean }>();
+  for (const active of activeItems) {
+    if (active.goalId !== goalId || !active.vendorAccountId) continue;
+    const existing = byAccount.get(active.vendorAccountId);
+    byAccount.set(active.vendorAccountId, {
+      stalled: existing ? existing.stalled && active.stalled : active.stalled,
+    });
+  }
+  return byAccount;
+}
+
 const activeGate = (
   ctx: GoalProjectionContext,
   provider: ProviderGateState["provider"],
@@ -188,7 +203,18 @@ function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
   const sources = (ctx.snapshot.mailboxes ?? []).map((mb) => {
     const done =
       mb.searchesTotal > 0 && mb.searchesCompleted >= mb.searchesTotal;
-    const state: GoalState = !on ? "off" : done ? "done" : "waiting";
+    const memberRunning = ctx.activeItems.some(
+      (item) =>
+        item.goalId === "find_old_order_email" &&
+        item.memberShortcode === mb.memberShortcode,
+    );
+    const state: GoalState = !on
+      ? "off"
+      : memberRunning
+        ? "running"
+        : done
+          ? "done"
+          : "waiting";
     const left = Math.max(0, mb.searchesTotal - mb.searchesCompleted);
     return makeGoalSource({
       id: `find-old-mail:${mb.memberShortcode}:${mb.mailboxOrdinal}`,
@@ -204,9 +230,11 @@ function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
         done: "Complete",
         waiting: "Pending",
       }),
-      reason: on
-        ? `${fc(left)} queries remaining.`
-        : "Historical search switch is off.",
+      reason: !on
+        ? "Historical search switch is off."
+        : memberRunning && left === 0
+          ? "Searching older mail now."
+          : `${fc(left)} queries remaining.`,
       blocker: on ? null : "Historical search switch is off",
     });
   });
@@ -222,9 +250,11 @@ function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
     id: "find_old_order_email",
     progress: fractionProgress(doneTotal, allTotal, "searches", { detail }),
     state,
-    reason: on
-      ? `${fc(Math.max(0, allTotal - doneTotal))} historical searches left across connected mailboxes.`
-      : "Search of older mail is turned off. Mail Cubby already holds still imports.",
+    reason: !on
+      ? "Search of older mail is turned off. Mail Cubby already holds still imports."
+      : state === "running" && allDone
+        ? "Searching connected mailboxes for older order mail."
+        : `${fc(Math.max(0, allTotal - doneTotal))} historical searches left across connected mailboxes.`,
     blocker: on
       ? null
       : makeBlocker(
@@ -329,6 +359,16 @@ function buildSortRetainedMailGoal(
       ctx.snapshot.memberNameByCode[e.ledgerPartyId] ?? e.ledgerPartyId;
     const w = e.queue.waitingClassification;
     const memberSorted = Math.max(0, e.funnel.known - w);
+    const memberRunning = ctx.activeItems.some(
+      (item) =>
+        item.goalId === "sort_retained_mail" &&
+        item.memberShortcode === e.ledgerPartyId,
+    );
+    const sState: GoalState = memberRunning
+      ? "running"
+      : w > 0
+        ? "waiting"
+        : "done";
     return makeGoalSource({
       id: `sort-mail:${e.ledgerPartyId}`,
       label: `${name} · Saved mail`,
@@ -342,12 +382,18 @@ function buildSortRetainedMailGoal(
             w > 0 ? `${fc(w)} waiting classification` : "All known mail sorted",
         },
       ),
-      state: w > 0 ? "waiting" : "done",
-      stateLabel: w > 0 ? `${fc(w)} waiting` : "Caught up",
+      state: sState,
+      stateLabel: memberRunning
+        ? "Running"
+        : w > 0
+          ? `${fc(w)} waiting`
+          : "Caught up",
       reason:
         w > 0
           ? `${fc(w)} messages queued for relevance sorting.`
-          : "No unclassified messages waiting.",
+          : memberRunning
+            ? "Classifying saved emails now."
+            : "No unclassified messages waiting.",
       blocker: qLabel(ctx),
       nextAt: ctx.quietUntilIso,
       measures: {
@@ -362,7 +408,9 @@ function buildSortRetainedMailGoal(
   const reason =
     waiting > 0
       ? `${fc(waiting)} saved emails waiting to be classified before import.`
-      : "Saved mail classification is caught up.";
+      : state === "running"
+        ? "Classifying saved emails now."
+        : "Saved mail classification is caught up.";
   return makeGoal({
     id: "sort_retained_mail",
     progress: fractionProgress(fraction.done, fraction.total, "emails sorted", {
@@ -503,7 +551,15 @@ function buildImportOrderEmailGoal(
           : latest,
       null,
     );
-    const activeRuns = e?.queue.activeRuns ?? 0;
+    const liveMemberActiveRuns = ctx.activeItems.filter(
+      (item) =>
+        item.goalId === "import_order_email" &&
+        item.memberShortcode === memberCode,
+    ).length;
+    const activeRuns =
+      memberCode === ctx.snapshot.viewerPartyShortcode
+        ? liveMemberActiveRuns
+        : Math.max(liveMemberActiveRuns, e?.queue.activeRuns ?? 0);
 
     const accounts = acctRows.map((a) => {
       const running = activeMailKeys.has(
@@ -643,13 +699,15 @@ function buildImportOrderEmailGoal(
       ? `${fc(q.lastHourCompletedRuns)} runs, ${fc(q.lastHourCompletedEmails)} emails in the last hour.`
       : totalWaiting > 0
         ? `${fc(totalWaiting)} saved order emails waiting for import.`
-        : totalFailed > 0
-          ? `${fc(totalFailed)} failed email imports; none waiting for import.`
-          : totalTried > 0
-            ? `${fc(totalTried)} tried with no order found; none waiting for import.`
-            : totalNotImportable > 0
-              ? `${fc(totalNotImportable)} cannot be imported; none waiting for import.`
-              : "No saved order emails waiting for import.";
+        : running
+          ? "Importing saved order emails now."
+          : totalFailed > 0
+            ? `${fc(totalFailed)} failed email imports; none waiting for import.`
+            : totalTried > 0
+              ? `${fc(totalTried)} tried with no order found; none waiting for import.`
+              : totalNotImportable > 0
+                ? `${fc(totalNotImportable)} cannot be imported; none waiting for import.`
+                : "No saved order emails waiting for import.";
   return makeGoal({
     id: "import_order_email",
     progress: fractionProgress(fraction.done, fraction.total, "emails linked", {
@@ -791,16 +849,10 @@ function buildItemizePurchasesGoal(
   const acct = card?.checkCounts?.purchase_vendor_account;
   const unassessed = card?.unassessed ?? 0;
   const noChrome = ctx.snapshot.chrome.connectedBrowsers === 0;
-  const activeRepairByAccount = new Map<string, { stalled: boolean }>();
-  for (const active of ctx.activeItems) {
-    if (active.goalId !== "itemize_purchases" || !active.vendorAccountId) {
-      continue;
-    }
-    const existing = activeRepairByAccount.get(active.vendorAccountId);
-    activeRepairByAccount.set(active.vendorAccountId, {
-      stalled: existing ? existing.stalled && active.stalled : active.stalled,
-    });
-  }
+  const activeRepairByAccount = activeByAccount(
+    ctx.activeItems,
+    "itemize_purchases",
+  );
   const allRows = ctx.snapshot.itemizationAccountRows;
   const accountsTotal = allRows[0]?.totalAccounts ?? allRows.length;
   const accounts = allRows.slice(0, ctx.accountLimit).map((a) => {
@@ -881,7 +933,9 @@ function buildItemizePurchasesGoal(
     reason:
       totals.open > 0
         ? `${fc(totals.open)} of ${fc(totals.total)} checked purchases still need items.`
-        : "All checked purchases are itemized.",
+        : state === "running"
+          ? "Repairing purchases now."
+          : "All checked purchases are itemized.",
     blocker,
     nextAt: ctx.quietUntilIso,
     overlapNote: null,
@@ -894,8 +948,16 @@ function buildItemizePurchasesGoal(
         fraction.total,
         "purchases itemized",
       ),
-      state: totals.open > 0 ? "waiting" : "done",
-      stateLabel: totals.open > 0 ? `${fc(totals.open)} left` : "Caught up",
+      state:
+        state === "running" ? "running" : totals.open > 0 ? "waiting" : "done",
+      stateLabel:
+        state === "running"
+          ? totals.open > 0
+            ? `${fc(totals.open)} left`
+            : "Repairing"
+          : totals.open > 0
+            ? `${fc(totals.open)} left`
+            : "Caught up",
       reason: "Eligible for Chrome order repair when Chrome is open and idle.",
       blocker: qLabel(ctx),
       nextAt: ctx.quietUntilIso,
@@ -972,8 +1034,11 @@ function buildMatchPaymentsGoal(
       measures: null,
     }));
   }
-  const state: GoalState =
-    stats.unmatchedPurchaseCharges > 0 || held > 0 ? "waiting" : "done";
+  const state = workState(
+    ctx,
+    "match_payments",
+    stats.unmatchedPurchaseCharges > 0 || held > 0,
+  );
   const detail = [
     `${fc(stats.unmatchedPurchaseCharges)} unmatched`,
     `${fc(held)} held`,
@@ -989,9 +1054,12 @@ function buildMatchPaymentsGoal(
       { detail },
     ),
     state,
-    stateLabel: monarchAt
-      ? `Bank synced ${day(monarchAt)}`
-      : goalStateLabel(state),
+    stateLabel:
+      state === "running"
+        ? goalStateLabel(state)
+        : monarchAt
+          ? `Bank synced ${day(monarchAt)}`
+          : goalStateLabel(state),
     reason: `${fc(stats.unmatchedPurchaseCharges)} of ${fc(stats.totalPurchaseCharges)} posted purchase charges lack a linked purchase; ${fc(held)} statement rows held for review.`,
     blocker:
       held > 0
@@ -1005,11 +1073,18 @@ function buildMatchPaymentsGoal(
         monarchAt,
         monarchAt ? `Synced ${day(monarchAt)}` : "No bank import recorded",
       ),
-      state: stats.unmatchedPurchaseCharges > 0 ? "waiting" : "done",
+      state:
+        state === "running"
+          ? "running"
+          : stats.unmatchedPurchaseCharges > 0
+            ? "waiting"
+            : "done",
       stateLabel:
-        stats.unmatchedPurchaseCharges > 0
-          ? `${fc(stats.unmatchedPurchaseCharges)} unmatched`
-          : "Caught up",
+        state === "running"
+          ? "Running"
+          : stats.unmatchedPurchaseCharges > 0
+            ? `${fc(stats.unmatchedPurchaseCharges)} unmatched`
+            : "Caught up",
       reason: "Updated on each Monarch or statement import.",
       accountsTotal,
       overlap,
@@ -1060,11 +1135,18 @@ function buildResearchProductsGoal(
     (!laterSuccess || Date.parse(latestFailure.at) > Date.parse(laterSuccess))
       ? latestFailure
       : null;
+  const activeResearchByAccount = activeByAccount(
+    ctx.activeItems,
+    "research_products",
+  );
   const allRows = ctx.snapshot.productAccountRows;
   const accountsTotal = allRows[0]?.totalAccounts ?? allRows.length;
   const failedMap = ctx.snapshot.productFailedByAccount ?? null;
   const viewerPartyCode = ctx.snapshot.viewerPartyShortcode ?? null;
   const accounts = allRows.slice(0, ctx.accountLimit).map((a) => {
+    const activeResearch = activeResearchByAccount.get(
+      a.vendorAccountShortcode,
+    );
     const failedCount =
       ctx.snapshot.directMember &&
       failedMap !== null &&
@@ -1072,15 +1154,29 @@ function buildResearchProductsGoal(
       a.memberShortcode === viewerPartyCode
         ? (failedMap[a.vendorAccountShortcode] ?? 0)
         : null;
+    const acctState: GoalState = activeResearch
+      ? activeResearch.stalled
+        ? "paused"
+        : "running"
+      : "waiting";
+    const acctStateLabel = activeResearch
+      ? activeResearch.stalled
+        ? "Stalled"
+        : "Researching"
+      : `${fc(a.openCount)} open`;
     return bucketAccount(a, {
       progress: fractionProgress(a.done, a.total, "products complete", {
         detail: `${fc(a.openCount)} incomplete${a.countsShared ? " · shared across accounts" : ""}`,
       }),
-      state: "waiting",
-      stateLabel: `${fc(a.openCount)} open`,
-      reason: a.countsShared
-        ? "Some of these products were also bought through another account."
-        : `${countLabel(a.openCount, "product", { formatted: true })} incomplete, waiting, or unassessed.`,
+      state: acctState,
+      stateLabel: acctStateLabel,
+      reason: activeResearch
+        ? activeResearch.stalled
+          ? "Product research appears stalled without a recent heartbeat."
+          : "Researching products now."
+        : a.countsShared
+          ? "Some of these products were also bought through another account."
+          : `${countLabel(a.openCount, "product", { formatted: true })} incomplete, waiting, or unassessed.`,
       measures: {
         kind: "research",
         researched: a.done,
@@ -1127,12 +1223,15 @@ function buildResearchProductsGoal(
       { detail },
     ),
     state,
-    stateLabel: activeFailure
-      ? `Failed ${clock(activeFailure.at, ctx.now)}`
-      : goalStateLabel(state),
+    stateLabel:
+      state === "failed" && activeFailure
+        ? `Failed ${clock(activeFailure.at, ctx.now)}`
+        : goalStateLabel(state),
     reason: incomplete
       ? `${fc(incompleteProducts)} of ${fc(totals.total)} products still incomplete.`
-      : "All products are complete.",
+      : state === "running"
+        ? "Researching products now."
+        : "All products are complete.",
     blocker,
     nextAt: coverJob?.nextRunAt ?? null,
     overlapNote: null,
@@ -1144,7 +1243,14 @@ function buildResearchProductsGoal(
         incompleteProducts,
         incompleteProducts === 1 ? "incomplete product" : "incomplete products",
       ),
-      state: activeFailure ? "failed" : incomplete ? "waiting" : "done",
+      state:
+        state === "running"
+          ? "running"
+          : activeFailure
+            ? "failed"
+            : incomplete
+              ? "waiting"
+              : "done",
       reason: "Reads store product pages when Chrome is idle.",
       blocker: qLabel(ctx),
       nextAt: coverJob?.nextRunAt ?? null,
@@ -1174,8 +1280,11 @@ function buildNutritionGoal(
       },
     );
   }
-  const state: GoalState =
-    food.open > 0 || recipesMissing > 0 ? "waiting" : "done";
+  const state = workState(
+    ctx,
+    "nutrition",
+    food.open > 0 || recipesMissing > 0,
+  );
   return makeGoal({
     id: "nutrition",
     progress: fractionProgress(fraction.done, fraction.total, "food products", {
@@ -1304,7 +1413,10 @@ function buildPhotosAndSearchGoal(
       failed: "Attention",
       waiting: "Indexing",
     }),
-    reason: `${fc(att.photoVectorsReady)} of ${fc(att.totalImages)} images embedded and ${fc(att.textVectorsReady)} of ${fc(textTotal)} search docs indexed.`,
+    reason:
+      state === "running" && allIndexed
+        ? "Indexing images and search documents now."
+        : `${fc(att.photoVectorsReady)} of ${fc(att.totalImages)} images embedded and ${fc(att.textVectorsReady)} of ${fc(textTotal)} search docs indexed.`,
     blocker: stuck
       ? makeBlocker(`${stuck.subject}: ${stuck.reason}`, "member")
       : qBlocker(ctx),

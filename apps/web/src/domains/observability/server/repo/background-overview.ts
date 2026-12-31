@@ -312,11 +312,13 @@ export async function readBackgroundOverview(
   db: Database,
   viewer: ActorContext,
   ports: BackgroundOverviewPorts,
-  options: { accountLimit?: number; now?: Date } = {},
+  options: { accountLimit?: number; forceRefresh?: boolean; now?: Date } = {},
 ): Promise<BackgroundOverview> {
   const now = options.now ?? new Date();
   const accountLimit = options.accountLimit ?? DEFAULT_ACCOUNT_LIMIT;
+  const forceRefresh = options.forceRefresh ?? false;
   const gateRead = readCronGate();
+  let staleInputs = false;
 
   let snapshot = await readLiveWithNightSnapshot(
     overviewSnapshotKey(viewer),
@@ -326,10 +328,17 @@ export async function readBackgroundOverview(
         db,
         viewer,
         ports,
-        await gateRead,
+        gateRead,
         BACKGROUND_ACCOUNT_LIMIT_MAX,
         now,
+        {
+          forceRefresh,
+          onStaleInput: () => {
+            staleInputs = true;
+          },
+        },
       ),
+    forceRefresh ? { minWriteIntervalMs: 0 } : undefined,
   );
 
   // During quiet hours, fall back to any pre-existing per-limit retained key
@@ -360,8 +369,13 @@ export async function readBackgroundOverview(
   const gate = await gateRead;
   if (!snapshot.data) return { meta: snapshot.meta, data: null };
 
+  const meta =
+    !snapshot.meta.nightMode && staleInputs
+      ? { ...snapshot.meta, stale: true }
+      : snapshot.meta;
+
   return {
-    meta: snapshot.meta,
+    meta,
     data: projectBackgroundOverview(
       snapshot.data,
       gate,

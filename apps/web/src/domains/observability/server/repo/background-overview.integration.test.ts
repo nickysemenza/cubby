@@ -801,6 +801,11 @@ describe("background overview and vendor account overview", () => {
       quality: DAYTIME_NOW.toISOString(),
       pulse: expect.any(String),
       mailSearches: DAYTIME_NOW.toISOString(),
+      mailAccounts: expect.any(String),
+      itemizationAccounts: expect.any(String),
+      productAccounts: expect.any(String),
+      paymentMatch: expect.any(String),
+      activeParcels: expect.any(String),
     });
     // Raw Google account id must NEVER appear in the serialized response.
     expect(JSON.stringify(overviewA)).not.toContain(rawGoogleAccountIdA);
@@ -1323,6 +1328,11 @@ describe("background overview and vendor account overview", () => {
       quality: null,
       pulse: null,
       mailSearches: null,
+      mailAccounts: expect.any(String),
+      itemizationAccounts: expect.any(String),
+      productAccounts: expect.any(String),
+      paymentMatch: expect.any(String),
+      activeParcels: expect.any(String),
     });
     expect(
       degradedOverview.data!.goals.find((g) => g.id === "sort_retained_mail")

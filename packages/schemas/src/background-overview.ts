@@ -323,6 +323,11 @@ export const backgroundOverviewData = z.object({
     quality: stamp,
     pulse: stamp,
     mailSearches: stamp,
+    mailAccounts: stamp.optional(),
+    itemizationAccounts: stamp.optional(),
+    productAccounts: stamp.optional(),
+    paymentMatch: stamp.optional(),
+    activeParcels: stamp.optional(),
   }),
   goals: z.array(backgroundGoalEntrySchema),
   activeNow: z.object({
