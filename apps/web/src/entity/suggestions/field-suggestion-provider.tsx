@@ -31,7 +31,7 @@ import { useFormContext, useFormState, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 
 import {
   basisValueOf,
@@ -671,7 +671,7 @@ export function FieldSuggestionProvider({
             </Button>
           </div>
         )}
-        {batchFailure != null && <ErrorDisplay error={batchFailure} />}
+        {batchFailure != null && <InlineLoadFailure error={batchFailure} />}
       </FieldSuggestionContext.Provider>
     </SuggestionVisitProvider>
   );

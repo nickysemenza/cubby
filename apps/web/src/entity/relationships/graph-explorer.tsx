@@ -26,7 +26,7 @@ import { PathIcon } from "~/ui/icons/path.gen";
 import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import {
   Sheet,
   SheetContent,
@@ -754,7 +754,7 @@ export function GraphExplorer({
         {(model.errors.size > 0 || model.atCapacity) && (
           <div className="pointer-events-auto absolute top-14 right-3 left-3 z-20 flex flex-col gap-1.5">
             {model.errors.size > 0 ? (
-              <ErrorDisplay error={model.errors.values().next().value} />
+              <InlineLoadFailure error={model.errors.values().next().value} />
             ) : null}
             {model.atCapacity ? (
               <output className="rounded-lg border border-border bg-card/95 px-3 py-1.5 text-xs text-muted-foreground shadow-sm backdrop-blur-sm">

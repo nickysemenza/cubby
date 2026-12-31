@@ -18,7 +18,7 @@ import { SyncIcon } from "~/ui/icons/sync.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { DialogTrigger } from "~/ui/primitives/dialog";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
@@ -91,7 +91,7 @@ function CalendarAccessError({
   onRetry: () => void;
 }) {
   return (
-    <ErrorDisplay error={error} title="calendar access" onRetry={onRetry} />
+    <InlineLoadFailure error={error} title="calendar access" onRetry={onRetry} />
   );
 }
 
@@ -112,7 +112,7 @@ function CalendarConnectionStatus({
 }) {
   if (isPending) return <StatusText>Checking Calendar connection…</StatusText>;
   if (error !== null && error !== undefined) {
-    return <ErrorDisplay error={error} title="calendar connection status" />;
+    return <InlineLoadFailure error={error} title="calendar connection status" />;
   }
   if (caldav?.refreshFailedAt) {
     return (

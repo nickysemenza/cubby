@@ -51,7 +51,7 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -565,7 +565,7 @@ function ProjectMatrixWorkspace() {
       </div>
 
       {error && (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           onRetry={() => {
             void projectsQuery.refetch();

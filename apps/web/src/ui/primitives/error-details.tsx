@@ -1,16 +1,42 @@
-import { CopyIcon } from "~/ui/icons/copy.gen";
-import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
+import { cn } from "cn";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { copyText } from "~/lib/clipboard";
 import { getAppErrorDetails } from "~/lib/error-utils";
 import { useCopiedFlag } from "~/lib/hooks/use-copied-flag";
-import { Disclosure } from "~/ui/surfaces/disclosure";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Button } from "~/ui/primitives/button";
 
 import { hasErrorDetails, showErrorToast } from "./error-toast";
 
 export { showErrorToast };
+
+function formatErrorReferences(error: unknown): string {
+  const detail = getAppErrorDetails(error);
+  const diagnostics = detail.diagnostics;
+  const parts: string[] = [];
+  if (diagnostics?.http?.status !== undefined) {
+    parts.push(`HTTP ${diagnostics.http.status}`);
+  }
+  if (detail.code) parts.push(detail.code);
+  if (detail.reason && detail.reason !== detail.code) {
+    parts.push(detail.reason);
+  }
+  if (diagnostics?.sentryEventId) {
+    parts.push(`Sentry ${diagnostics.sentryEventId}`);
+  }
+  if (diagnostics?.cfRayId) {
+    parts.push(`CF Ray ${diagnostics.cfRayId}`);
+  }
+  if (detail.requestId) {
+    parts.push(`Request ${detail.requestId}`);
+  }
+  return parts.join(" · ");
+}
 
 /** The inline disclosure and dialog supply their own borders, background, and scrolling. */
 export function ErrorDetailsBody({ error }: { error: unknown }) {
@@ -72,7 +98,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
       <div className="flex flex-wrap items-center gap-2">
         {diagnostics?.sentryUrl && (
           <a
-            className="text-link inline-flex min-h-9 items-center gap-1 underline"
+            className="inline-flex min-h-9 items-center gap-1 text-link underline"
             href={diagnostics.sentryUrl}
             target="_blank"
             rel="noreferrer"
@@ -82,7 +108,7 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
         )}
         {diagnostics?.cloudflareUrl && (
           <a
-            className="text-link inline-flex min-h-9 items-center gap-1 underline"
+            className="inline-flex min-h-9 items-center gap-1 text-link underline"
             href={diagnostics.cloudflareUrl}
             target="_blank"
             rel="noreferrer"
@@ -99,8 +125,14 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
             else toast.error("Could not copy error details");
           }}
         >
-          <CopyIcon className="size-3" />
-          <span aria-live="polite">{copied ? "Copied" : "Copy details"}</span>
+          {copied ? (
+            <CheckIcon aria-hidden className="size-3" />
+          ) : (
+            <CopyIcon aria-hidden className="size-3" />
+          )}
+          <span aria-live="polite">
+            {copied ? SHARED_COPY.diagnostics.copied : "Copy details"}
+          </span>
         </Button>
       </div>
       {diagnostics?.cfRayId && (
@@ -113,13 +145,95 @@ export function ErrorDetailsBody({ error }: { error: unknown }) {
   );
 }
 
-export function ErrorDetails({ error }: { error: unknown }) {
-  if (!hasErrorDetails(error)) return null;
+/**
+ * Technical IDs and Details / Copy / Sentry actions matching Apple's
+ * `DiagnosticMessage`. Summary and recovery stay in place while full details
+ * expand below on demand.
+ */
+export function ErrorDetails({
+  error,
+  align = "start",
+}: {
+  error: unknown;
+  align?: "start" | "center";
+}) {
+  const [copied, setCopied] = useCopiedFlag(null);
+  const [expanded, setExpanded] = useState(false);
+  const detail = getAppErrorDetails(error);
+  const diagnostics = detail.diagnostics;
+  const references = formatErrorReferences(error);
+  const showDetails = hasErrorDetails(error);
+  const centered = align === "center";
+
   return (
-    <Disclosure trace summary="Technical details" className="w-full text-xs">
-      <div className="max-h-[60dvh] overflow-y-auto border border-border bg-muted/50 p-3">
-        <ErrorDetailsBody error={error} />
+    <div
+      className={cn(
+        "flex w-full min-w-0 flex-col gap-1",
+        centered ? "items-center" : "items-start",
+      )}
+    >
+      {references ? (
+        <span className="max-w-full font-mono text-2xs break-words text-muted-foreground select-text">
+          {references}
+        </span>
+      ) : null}
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-3 text-xs",
+          centered && "justify-center",
+        )}
+      >
+        {showDetails ? (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto px-0 text-xs"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {SHARED_COPY.diagnostics.details}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="link"
+          size="xs"
+          className="h-auto px-0 text-xs"
+          onClick={async () => {
+            if (await copyText(JSON.stringify(detail, null, 2)))
+              setCopied(true);
+            else toast.error("Could not copy error details");
+          }}
+        >
+          {copied ? (
+            <CheckIcon aria-hidden className="size-3" />
+          ) : (
+            <CopyIcon aria-hidden className="size-3" />
+          )}
+          <span aria-live="polite">
+            {copied
+              ? SHARED_COPY.diagnostics.copied
+              : SHARED_COPY.diagnostics.copy}
+          </span>
+        </Button>
+        {diagnostics?.sentryUrl ? (
+          <a
+            className="inline-flex items-center gap-1 text-xs font-medium text-link underline-offset-4 hover:underline"
+            href={diagnostics.sentryUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {SHARED_COPY.diagnostics.sentry}
+            <ExternalLinkIcon aria-hidden className="size-3" />
+          </a>
+        ) : null}
       </div>
-    </Disclosure>
+      {showDetails && expanded ? (
+        <div className="max-h-[60dvh] w-full overflow-y-auto rounded-well border border-border bg-muted/50 p-3 text-left text-foreground">
+          <ErrorDetailsBody error={error} />
+        </div>
+      ) : null}
+    </div>
   );
 }

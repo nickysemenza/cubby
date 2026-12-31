@@ -1,12 +1,13 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render as testingRender,
   screen,
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { installFeatures } from "~/domains/registry";
@@ -23,7 +24,8 @@ import { defaultPagination } from "~/ui/data-ink/table/table-utils";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { HoverCard, HoverCardContent } from "~/ui/primitives/popover";
 
-import { ManifestCard } from "./manifest-card";
+import { ManifestCard, PreviewIdentityHeader } from "./manifest-card";
+import { PreviewQuery } from "./preview-query";
 
 installFeatures();
 await ensureAllEntityWebPlugins();
@@ -364,5 +366,70 @@ describe("Tight Ledger hover preview", () => {
         .getByText("Pantry")
         .closest("[data-entity-pill]"),
     ).not.toBeNull();
+  });
+
+  it("preserves known identity across PreviewQuery loading, deleted, and failed states with Retry", () => {
+    const refetch = vi.fn(async () => ({}));
+    const identity = (
+      <PreviewIdentityHeader
+        icon={<span aria-hidden>P</span>}
+        title="Olive oil"
+        tag="Product"
+      />
+    );
+
+    const { rerender } = render(
+      <PreviewQuery
+        label="Product"
+        identity={identity}
+        query={{
+          data: undefined,
+          isLoading: true,
+          isError: false,
+          refetch,
+        }}
+      >
+        {() => null}
+      </PreviewQuery>,
+    );
+    expect(screen.getByText("Olive oil")).toBeVisible();
+    expect(screen.getByText("Loading record…")).toBeVisible();
+
+    rerender(
+      <PreviewQuery
+        label="Product"
+        identity={identity}
+        query={{
+          data: undefined,
+          isLoading: false,
+          isError: false,
+          refetch,
+        }}
+      >
+        {() => null}
+      </PreviewQuery>,
+    );
+    expect(screen.getByText("Olive oil")).toBeVisible();
+    expect(screen.getByText("Product (deleted)")).toBeVisible();
+
+    rerender(
+      <PreviewQuery
+        label="Product"
+        identity={identity}
+        query={{
+          data: undefined,
+          isLoading: false,
+          isError: true,
+          error: new Error("Preview timed out"),
+          refetch,
+        }}
+      >
+        {() => null}
+      </PreviewQuery>,
+    );
+    expect(screen.getByText("Olive oil")).toBeVisible();
+    expect(screen.getByText("Couldn't load Product.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 });

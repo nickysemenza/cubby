@@ -181,7 +181,9 @@ package struct RecordReferenceMenu: ViewModifier {
                     if ref.opens { Button("Preview") { previewing = true } }
                     RecordReferenceMenuItems(ref: ref, openAction: openAction)
                 }
-                .popover(isPresented: $previewing) { RecordPeek(ref: ref).environment(appModel) }
+                .popover(isPresented: $previewing) {
+                    RecordPeek(ref: ref, interactive: true).environment(appModel)
+                }
         #endif
     }
 }

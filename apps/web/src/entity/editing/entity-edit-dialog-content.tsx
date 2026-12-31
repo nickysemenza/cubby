@@ -210,7 +210,7 @@ function recoverEditorFailureFocus(host: HTMLElement | null) {
     const active = document.activeElement;
     if (active instanceof HTMLElement && host.contains(active)) return;
     const alert = host.querySelector<HTMLElement>(
-      '[data-slot="form-status-banner"], [role="alert"]',
+      '[data-slot="action-failure"], [role="alert"]',
     );
     if (alert) {
       if (!alert.hasAttribute("tabindex")) alert.setAttribute("tabindex", "-1");
@@ -398,11 +398,12 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [documentsPending, setDocumentsPending] = useState(false);
   const mediaPending = imagesPending || documentsPending;
   const pending = isSubmitting || session.isPending;
-  const [shellError, setShellError] = useState<string | null>(null);
+  const [shellError, setShellError] = useState<unknown>(null);
   const error = [
     ...entityEditBannerIssues(session.form.control, session.issues),
-    ...(shellError ? [shellError] : []),
+    ...(shellError != null ? [getErrorMessage(shellError)] : []),
   ];
+  const errorCause = shellError ?? session.error;
 
   useEffect(() => {
     if (open) {
@@ -553,7 +554,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             );
             close();
           } catch (error) {
-            setShellError(getErrorMessage(error));
+            setShellError(error);
             recoverFailureFocus();
           }
           return;
@@ -590,12 +591,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             close();
           })
           .catch((error: UnparsedError) => {
-            setShellError(getErrorMessage(error));
+            setShellError(error);
             recoverFailureFocus();
           });
       }}
       isPending={pending || (anchored && mediaPending)}
       error={error}
+      errorCause={errorCause}
       onCancel={() => requestOpenChange(false)}
       submitButtonText={presentation.submitLabel ?? "Create"}
       footerMode={anchored || docked ? "inline" : "dialog"}

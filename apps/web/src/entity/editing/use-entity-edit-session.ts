@@ -49,6 +49,7 @@ export interface EntityEditSession<E extends EditableEntity> {
   readonly access: EntityEditAccess | null;
   readonly isPending: boolean;
   readonly issues: readonly EntityEditIssue[];
+  readonly error: unknown;
   set(field: Path<RuntimeEntityEditDraft>, value: EntityEditValue): void;
   reset(): void;
   submit(): Promise<EntityEditResult<E>>;
@@ -190,6 +191,7 @@ export function useEntityEditSession<E extends EditableEntity>(
   const [isBuilding, setIsBuilding] = useState(false);
   const [submitIssues, setSubmitIssues] =
     useState<readonly EntityEditIssue[]>(NO_ISSUES);
+  const [submitError, setSubmitError] = useState<unknown>(null);
   const issues = isResolvedEntityEdit(resolved)
     ? submitIssues
     : resolved.issues;
@@ -199,6 +201,7 @@ export function useEntityEditSession<E extends EditableEntity>(
   }, []);
   useLayoutEffect(() => {
     setSubmitIssues(NO_ISSUES);
+    setSubmitError(null);
     return invalidateAttempt;
   }, [scope, invalidateAttempt]);
 
@@ -233,6 +236,7 @@ export function useEntityEditSession<E extends EditableEntity>(
   const reset = useCallback(() => {
     invalidateAttempt();
     setSubmitIssues(NO_ISSUES);
+    setSubmitError(null);
     form.reset();
   }, [form, invalidateAttempt]);
   const submit = useCallback(async (): Promise<EntityEditResult<E>> => {
@@ -241,15 +245,18 @@ export function useEntityEditSession<E extends EditableEntity>(
       return { ok: false, issues: resolved.issues };
     }
     setSubmitIssues(NO_ISSUES);
+    setSubmitError(null);
     const generation = ++attemptGeneration.current;
     setIsBuilding(true);
     let result: EntityEditResult<E>;
+    let thrown: unknown = null;
     try {
       const values = entityEditValueBagSchema.parse(form.getValues());
       result = await commands.commit(
         await buildEntityEdit(resolved, stableRequest, values),
       );
     } catch (error) {
+      thrown = error;
       const issues = issuesFromThrown(error);
       result = { ok: false, issues };
     }
@@ -257,6 +264,7 @@ export function useEntityEditSession<E extends EditableEntity>(
     if (generation === attemptGeneration.current) {
       if (!result.ok) {
         setSubmitIssues(result.issues);
+        setSubmitError(thrown);
         applyIssues(result.issues);
       } else {
         form.clearErrors();
@@ -270,6 +278,7 @@ export function useEntityEditSession<E extends EditableEntity>(
     access,
     isPending: isBuilding || commands.isPending,
     issues,
+    error: submitIssues.length > 0 ? (submitError ?? commands.error) : null,
     set,
     reset,
     submit,

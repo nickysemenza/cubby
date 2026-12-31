@@ -46,7 +46,7 @@ import { UnpinIcon } from "~/ui/icons/unpin.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Separator } from "~/ui/primitives/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
@@ -540,7 +540,7 @@ function OverviewTab({
           ) : null}
 
           {nodeError !== undefined ? (
-            <ErrorDisplay
+            <InlineLoadFailure
               error={nodeError}
               title="connections"
               onRetry={() => onExpand(selected)}
@@ -651,7 +651,7 @@ function ConnectionsTab({
                 ) : null}
               </Row>
               {item.error !== undefined ? (
-                <ErrorDisplay
+                <InlineLoadFailure
                   error={item.error}
                   title="this branch"
                   onRetry={() => onMoreBranch(item.branch)}
@@ -721,7 +721,7 @@ function PathsTab({
           ) : null}
 
           {error ? (
-            <ErrorDisplay error={error} title="path search" onRetry={onRetry} />
+            <InlineLoadFailure error={error} title="path search" onRetry={onRetry} />
           ) : null}
 
           {data?.paths.map((candidate, index) => {

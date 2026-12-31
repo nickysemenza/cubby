@@ -14,7 +14,7 @@ struct LocationDetectionView: View {
                 // The indicator's own label is the one visible and spoken loading text.
                 LoadingIndicator(label: "Reading the photo…").controlSize(.small)
             case .failed(let message):
-                LoadFailureView(title: "Couldn't read the photo", message: message) {
+                LoadFailureView(headline: "Couldn't read the photo.", message: message) {
                     await model.detect()
                 }
             case .ready:

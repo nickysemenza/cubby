@@ -31,7 +31,7 @@ import { PlantingIcon } from "~/ui/icons/planting.gen";
 import { TaskIcon } from "~/ui/icons/task.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 import { Toolbar } from "~/ui/surfaces/toolbar";
@@ -482,7 +482,7 @@ function PlanView({
       }
     >
       {error ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           title="garden records"
           onRetry={() => {

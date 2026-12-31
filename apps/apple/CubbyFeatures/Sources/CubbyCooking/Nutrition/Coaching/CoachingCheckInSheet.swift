@@ -84,7 +84,7 @@ package struct CoachingCheckInSheet: View {
                 } else if preview == nil, loadError == nil {
                     LoadingIndicator.screen(label: "Loading check-in")
                 } else if let loadError, preview == nil {
-                    LoadFailureView(title: "Couldn’t load check-in", message: loadError) {
+                    LoadFailureView(title: "check-in", message: loadError) {
                         await loadPreview()
                     }
                 } else if let preview {

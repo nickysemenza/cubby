@@ -7,7 +7,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 
-import { QueryErrorSheet } from "~/domains/plot/ui/analytics-chrome";
+import { QueryError } from "~/ui/primitives/error-display";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { shipment } from "~/integrations/tanstack-query/generated/domains/shipment.gen";
@@ -228,17 +228,7 @@ export function ShipmentsSalesPage() {
         </div>
 
         {query.isError ? (
-          <>
-            <QueryErrorSheet label="sales" error={query.error} />
-            <Button
-              className="mt-2"
-              size="sm"
-              variant="outline"
-              onClick={() => void query.refetch()}
-            >
-              Retry
-            </Button>
-          </>
+          <QueryError query={query} title="sales" />
         ) : !data || query.isPlaceholderData ? (
           <LoadingLine
             label="Loading sales…"

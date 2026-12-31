@@ -14,8 +14,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
-  QueryErrorSheet,
 } from "~/domains/plot/ui/analytics-chrome";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   PlotCanvas,
   type BreakdownDisplayMode,
@@ -547,6 +547,7 @@ function TimingTrendSection({
   timingTrendData,
   timingSummary,
   error,
+  onRetry,
   isUpdating,
   unfilteredLabel,
   displayedDeliveryFrom,
@@ -558,6 +559,7 @@ function TimingTrendSection({
   timingTrendData: PlotQueryOutput | undefined;
   timingSummary: TimingSummaryStats;
   error: unknown;
+  onRetry: () => void;
   isUpdating: boolean;
   unfilteredLabel: string | null;
   displayedDeliveryFrom: string;
@@ -567,7 +569,11 @@ function TimingTrendSection({
 }) {
   if (error) {
     return (
-      <QueryErrorSheet label={timingSpec.label.toLowerCase()} error={error} />
+      <InlineLoadFailure
+        title={timingSpec.label.toLowerCase()}
+        error={error}
+        onRetry={onRetry}
+      />
     );
   }
   if (!timingTrendData) {
@@ -647,6 +653,7 @@ function CarrierVolumeReportLink({
   search,
   totalShipments,
   volumeError,
+  onRetryVolume,
   isUpdating,
   unfilteredLabel,
   displayedActivityFrom,
@@ -655,13 +662,20 @@ function CarrierVolumeReportLink({
   search: ReturnType<typeof buildCarrierVolumeExploreSearch> | undefined;
   totalShipments: number | undefined;
   volumeError: unknown;
+  onRetryVolume: () => void;
   isUpdating: boolean;
   unfilteredLabel: string | null;
   displayedActivityFrom: string;
   displayedActivityTo: string;
 }) {
   if (volumeError) {
-    return <QueryErrorSheet label="carrier volume" error={volumeError} />;
+    return (
+      <InlineLoadFailure
+        title="carrier volume"
+        error={volumeError}
+        onRetry={onRetryVolume}
+      />
+    );
   }
   const period = formatHumanDateRange(
     displayedActivityFrom,
@@ -705,6 +719,7 @@ function CarrierVolumeReportLink({
 function StatusPlotSection({
   statusData,
   statusError,
+  onRetryStatus,
   statusUpdating,
   unfilteredLabel,
   displayedActivityFrom,
@@ -714,6 +729,7 @@ function StatusPlotSection({
 }: {
   statusData: PlotQueryOutput | undefined;
   statusError: unknown;
+  onRetryStatus: () => void;
   statusUpdating: boolean;
   unfilteredLabel: string | null;
   displayedActivityFrom: string;
@@ -752,7 +768,13 @@ function StatusPlotSection({
   }, [statusData]);
 
   if (statusError) {
-    return <QueryErrorSheet label="shipment status" error={statusError} />;
+    return (
+      <InlineLoadFailure
+        title="shipment status"
+        error={statusError}
+        onRetry={onRetryStatus}
+      />
+    );
   }
   if (!styledStatusData || statusPlotted.length === 0) return null;
   return (
@@ -1581,6 +1603,7 @@ export function ShipmentsInsights({
             timingTrendData={timingTrendData}
             timingSummary={timingSummary.overall}
             error={timingQuery.error}
+            onRetry={() => void timingQuery.refetch()}
             isUpdating={timingIsUpdating}
             unfilteredLabel={unfiltered.timing}
             displayedDeliveryFrom={displayedDeliveryFrom}
@@ -1624,6 +1647,7 @@ export function ShipmentsInsights({
                 : undefined
             }
             volumeError={carrierVolumeQuery.error}
+            onRetryVolume={() => void carrierVolumeQuery.refetch()}
             isUpdating={carrierVolumeIsUpdating}
             unfilteredLabel={unfiltered.activity}
             displayedActivityFrom={displayedActivityFrom}
@@ -1633,6 +1657,7 @@ export function ShipmentsInsights({
           <StatusPlotSection
             statusData={statusQuery.data}
             statusError={statusQuery.error}
+            onRetryStatus={() => void statusQuery.refetch()}
             statusUpdating={statusIsUpdating}
             unfilteredLabel={unfiltered.activity}
             displayedActivityFrom={displayedActivityFrom}
@@ -1652,6 +1677,7 @@ export function ShipmentsInsights({
             dateTo={displayedDeliveryTo}
             rowsData={matchedRowsData}
             error={rowsError}
+            onRetry={() => void rowsQuery.refetch()}
             isLoading={rowsIsLoading}
             isUpdating={rowsIsUpdating}
             inclusion={inclusion}

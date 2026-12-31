@@ -50,7 +50,7 @@ struct LocationPickerSheet: View {
                 if capture.locations.isEmpty, capture.loadingLocations {
                     LoadingIndicator(label: "Loading locations")
                 } else if capture.locations.isEmpty, let error = capture.locationError {
-                    LoadFailureView(title: "Couldn't load locations", message: error) {
+                    LoadFailureView(title: "locations", message: error) {
                         await capture.loadLocations()
                     }
                 } else if filtered.isEmpty, !query.isEmpty {

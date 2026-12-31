@@ -254,7 +254,7 @@ struct LocationGalleryListView: View {
         Group {
             // A failed refresh replaces the list too: a stale tree would misplace what moved.
             if let message = load.failure {
-                LoadFailureView(title: "Couldn't load view", message: message) { await reload() }
+                LoadFailureView(title: "view", message: message) { await reload() }
             } else if let lines = load.value {
                 list(lines)
             } else {

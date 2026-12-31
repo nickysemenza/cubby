@@ -132,7 +132,7 @@ struct AuditHistoryView: View {
             }
             if let error = history.error {
                 if history.entries.isEmpty {
-                    LoadFailureView(title: "Couldn’t load changes", message: error) {
+                    LoadFailureView(title: "changes", message: error) {
                         await history.load(
                             client: appModel.client, reset: true, sinceAt: sinceAt)
                     }
@@ -622,7 +622,7 @@ struct TodayContent: View {
                 pulseError: pulse?.failureForOutage,
                 events: today.events.state)
             {
-                LoadFailureView(title: "Couldn’t load Today", message: message, retry: onRefresh)
+                LoadFailureView(title: "Today", message: message, retry: onRefresh)
             } else {
                 #if os(macOS)
                     macDashboard

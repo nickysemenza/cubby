@@ -179,7 +179,7 @@ package struct CategoryCatalogView: View {
                         openSubcategory(child)
                     }
                 } else if canHaveSubcategories, let subError = subcategoriesLoad.failure {
-                    LoadFailureView(title: "Couldn't load subcategories", message: subError) {
+                    LoadFailureView(title: "subcategories", message: subError) {
                         await loadSubcategoriesIfNeeded()
                     }
                 } else if canHaveSubcategories, subcategoriesLoad.value == nil {
@@ -194,7 +194,7 @@ package struct CategoryCatalogView: View {
                 }
             }
         } else if let message = catalogLoad.failure {
-            LoadFailureView(title: "Couldn't load catalog", message: message) {
+            LoadFailureView(title: "catalog", message: message) {
                 await reload()
             }
         } else {

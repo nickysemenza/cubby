@@ -34,7 +34,7 @@ import {
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay, InlineLoadFailure } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -738,7 +738,7 @@ function TelemetryContent({
     if (loadError) return null;
     return (
       <div className="grid w-full min-w-0 gap-3">
-        <ErrorDisplay
+        <InlineLoadFailure
           error={new Error("Run telemetry unavailable")}
           title="run telemetry"
           onRetry={retryRun}

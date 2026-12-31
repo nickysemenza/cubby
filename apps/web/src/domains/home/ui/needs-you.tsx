@@ -10,7 +10,7 @@ import {
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
 import { Badge } from "~/ui/primitives/badge";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
@@ -105,7 +105,7 @@ function NeedsYouRows() {
   return (
     <NeedsYouSection alertCount={data.alertCount}>
       {summary.isError ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="Needs you refresh"
           error={summary.error}
           onRetry={() => void summary.refetch()}

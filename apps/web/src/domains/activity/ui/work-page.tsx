@@ -53,7 +53,7 @@ import { StageGlyph } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -532,7 +532,7 @@ function NeedsYouInbox({
       : undefined;
 
   const nextPageStatus = needs.isFetchNextPageError ? (
-    <ErrorDisplay
+    <InlineLoadFailure
       error={needs.error}
       title="Couldn’t load more questions"
       onRetry={() => void needs.fetchNextPage()}

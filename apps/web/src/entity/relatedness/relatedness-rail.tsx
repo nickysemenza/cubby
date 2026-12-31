@@ -9,7 +9,7 @@ import { RecordList } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -53,7 +53,10 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
         <QueryError query={query} title="related records" />
       ) : null}
       {refresh.error ? (
-        <ErrorDisplay live="alert" error={refresh.error} />
+        <ActionFailureNotice
+          title="Couldn't refresh similarity"
+          error={refresh.error}
+        />
       ) : null}
       {status === "unavailable" ? (
         <Description size="xs">

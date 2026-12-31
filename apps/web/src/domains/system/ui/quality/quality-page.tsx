@@ -15,7 +15,7 @@ import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { NightModeIcon } from "~/ui/icons/night-mode.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -318,7 +318,7 @@ export function QualityPage({
             </output>
           ) : null}
           {refresh.isError ? (
-            <ErrorDisplay title="a fresh snapshot" error={refresh.error} />
+            <InlineLoadFailure title="a fresh snapshot" error={refresh.error} />
           ) : null}
           {overview.data ? (
             <Pane

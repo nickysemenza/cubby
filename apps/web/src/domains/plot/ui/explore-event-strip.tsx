@@ -3,9 +3,9 @@ import type { PlotQueryOutput } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
 
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
-import { QueryErrorSheet } from "./analytics-chrome";
 import { EventBands } from "./event-insights";
 
 export function ExploreEventStrip({
@@ -22,8 +22,7 @@ export function ExploreEventStrip({
       member,
     }),
   );
-  if (events.error)
-    return <QueryErrorSheet label="Outings" error={events.error} />;
+  if (events.error) return <QueryError query={events} title="outings" />;
   return events.data ? (
     <EventBands data={events.data} buckets={data.buckets} />
   ) : (

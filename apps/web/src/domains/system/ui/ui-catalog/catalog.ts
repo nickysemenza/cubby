@@ -168,7 +168,7 @@ const SPECIMEN_SPECS = {
     ["loading-skeletons", "Loading skeletons"],
     ["progress-meter", undefined, { compact: true }],
     "empty-state",
-    ["error-display", "ErrorDisplay and failure notices"],
+    ["error-display", "InlineLoadFailure, LoadFailureView and ActionFailureNotice"],
     [
       "error-details",
       undefined,

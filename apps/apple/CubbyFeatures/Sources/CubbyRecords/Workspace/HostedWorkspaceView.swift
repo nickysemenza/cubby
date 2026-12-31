@@ -86,7 +86,7 @@ package struct HostedWorkspaceView: View {
                 if !host.ready && (isOffline || host.isOfflineError) {
                     offlineState(diagnostic: isOffline ? nil : host.error)
                 } else if let error = host.error {
-                    LoadFailureView(title: "Couldn’t load \(scopedTitle)", message: error) { start() }
+                    LoadFailureView(title: scopedTitle, message: error) { start() }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(CubbyTokens.canvas)
                 } else if !host.ready {

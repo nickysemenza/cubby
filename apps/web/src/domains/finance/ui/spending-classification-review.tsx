@@ -40,7 +40,10 @@ import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
@@ -542,7 +545,7 @@ function ClassificationReview({
           Cancel
         </Button>
       )}
-      {preview.error && <ErrorDisplay error={preview.error} />}
+      {preview.error && <InlineLoadFailure error={preview.error} />}
       {review && (
         <div className="space-y-3 border-t pt-4" aria-live="polite">
           {request.action === "productCategory" &&
@@ -587,7 +590,7 @@ function ClassificationReview({
                 ? "Saved"
                 : "Save reviewed change"}
           </Button>
-          {apply.error && <ErrorDisplay error={apply.error} live="alert" />}
+          {apply.error && <ActionFailureNotice error={apply.error} />}
         </div>
       )}
       {inverse && (!review || apply.isSuccess) && (
@@ -603,7 +606,9 @@ function ClassificationReview({
           </Button>
         </div>
       )}
-      {undo.error && <ErrorDisplay error={undo.error} live="alert" />}
+      {undo.error && (
+        <ActionFailureNotice title="Couldn't undo" error={undo.error} />
+      )}
     </div>
   );
 }
@@ -682,7 +687,7 @@ export function PurchaseDefaultReview({
   purchaseId: PurchaseShortcode;
 }) {
   const query = useQuery(entityDetailFor("purchase").queryOptions(purchaseId));
-  if (query.isError) return <ErrorDisplay error={query.error} />;
+  if (query.isError) return <InlineLoadFailure error={query.error} />;
   const record = query.data;
   if (!record)
     return query.isPending ? (

@@ -50,7 +50,7 @@ struct HealthArchiveView: View {
         Group {
             if status == nil && failed {
                 LoadFailureView(
-                    title: "Couldn’t load Health",
+                    title: "Health",
                     message: "Check your connection and try again."
                 ) {
                     await refresh(silent: false)

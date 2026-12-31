@@ -28,7 +28,7 @@ import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/r
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { Row } from "~/ui/surfaces/row";
@@ -224,7 +224,7 @@ export function RecomputeAction({
         }
       />
       {dryRunError ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="Recipe totals preview"
           error={dryRunError}
           live="alert"
@@ -322,7 +322,7 @@ function ReparseAction() {
         }
       />
       {dryRun.error ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="Recipe reparse preview"
           error={dryRun.error}
           live="alert"
@@ -441,7 +441,7 @@ function PruneAliasesAction() {
         }
       />
       {dryRun.error ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="Alias pruning preview"
           error={dryRun.error}
           live="alert"

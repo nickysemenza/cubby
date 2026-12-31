@@ -38,7 +38,7 @@ import {
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
 import { EnumPill } from "~/ui/primitives/enum-pill";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { SidePanel } from "~/ui/surfaces/side-panel";
@@ -580,7 +580,7 @@ export function AiRungInspector({
             Recent call latency
           </h3>
           {recentQuery.error ? (
-            <ErrorDisplay
+            <InlineLoadFailure
               error={recentQuery.error}
               onRetry={async () => {
                 await recentQuery.refetch();

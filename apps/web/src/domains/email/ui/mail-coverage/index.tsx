@@ -19,7 +19,7 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { shiftPlainDate } from "~/lib/household-date";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -95,7 +95,7 @@ function MailCoverageContent({
     <div className="min-w-0 space-y-3">
       {query.error ? (
         <div className="space-y-2">
-          <ErrorDisplay error={query.error} />
+          <InlineLoadFailure error={query.error} />
           <Button
             variant="outline"
             size="sm"

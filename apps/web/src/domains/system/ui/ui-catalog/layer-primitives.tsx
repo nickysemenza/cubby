@@ -71,7 +71,6 @@ import { ErrorDetails, ErrorDetailsBody } from "~/ui/primitives/error-details";
 import { openErrorDetailsDialog } from "~/ui/primitives/error-details-store";
 import {
   ActionFailureNotice,
-  ErrorDisplay,
   InlineLoadFailure,
   LoadFailureView,
 } from "~/ui/primitives/error-display";
@@ -919,20 +918,33 @@ const sampleError = new Error(
 function ErrorDisplaySpecimen() {
   return (
     <div className="space-y-4">
-      <Demo label="Inline ErrorDisplay" stack>
-        <ErrorDisplay error={sampleError} title="shelves" onRetry={() => {}} />
-        <ErrorDisplay error={sampleError} />
-      </Demo>
-      <Demo
-        label="LoadFailureView, InlineLoadFailure and ActionFailureNotice"
-        stack
-      >
-        <LoadFailureView title="spend" error={sampleError} onRetry={() => {}} />
+      <Demo label="InlineLoadFailure (titled, plain, retrying)" stack>
+        <InlineLoadFailure
+          error={sampleError}
+          title="shelves"
+          onRetry={() => {}}
+        />
         <InlineLoadFailure error={sampleError} onRetry={() => {}} />
+        <InlineLoadFailure
+          error={sampleError}
+          title="shelves"
+          onRetry={() => {}}
+          isRetrying
+        />
+      </Demo>
+      <Demo label="LoadFailureView and ActionFailureNotice" stack>
+        <LoadFailureView title="spend" error={sampleError} onRetry={() => {}} />
         <ActionFailureNotice
           title="Couldn't sync"
           error={sampleError}
           onRetry={() => {}}
+        />
+        <ActionFailureNotice
+          title="Couldn't save"
+          messages={[
+            "Purchase total does not match itemized expenses.",
+            "Choose a vendor before saving.",
+          ]}
         />
       </Demo>
     </div>

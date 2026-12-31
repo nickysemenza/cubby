@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
-  QueryErrorSheet,
 } from "~/domains/plot/ui/analytics-chrome";
+import { QueryError } from "~/ui/primitives/error-display";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
   buildExploreSearch,
@@ -79,7 +79,7 @@ export function PointsSpendingView({
         />
       </AnalyticsToolbar>
       {points.error ? (
-        <QueryErrorSheet label="points used" error={points.error} />
+        <QueryError query={points} title="points used" />
       ) : points.data ? (
         <PointsCharts data={points.data} />
       ) : (

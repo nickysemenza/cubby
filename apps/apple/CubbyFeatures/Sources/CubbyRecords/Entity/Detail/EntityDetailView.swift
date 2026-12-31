@@ -344,7 +344,7 @@ package struct EntityDetailView: View {
             case .unavailable(let message):
                 missingRecord(message, icon: entitySymbol(for: key))
             case .failed(let message):
-                LoadFailureView(title: "Couldn't load \(descriptor.singular)", message: message) {
+                LoadFailureView(title: descriptor.singular, message: message) {
                     await setup()
                 }
             case .loaded:

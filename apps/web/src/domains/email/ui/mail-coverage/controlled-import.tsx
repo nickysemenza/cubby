@@ -14,7 +14,10 @@ import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -112,7 +115,7 @@ function MatchPreviewResult({
           </div>
         ) : null}
       </div>
-      {enabled && error ? <ErrorDisplay error={error} /> : null}
+      {enabled && error ? <InlineLoadFailure error={error} /> : null}
     </>
   );
 }
@@ -204,7 +207,10 @@ function ControlledImportActions({
         ) : null}
       </div>
       {searchNow.error ? (
-        <ErrorDisplay error={searchNow.error} live="alert" />
+        <ActionFailureNotice
+          title="Couldn't search mailbox"
+          error={searchNow.error}
+        />
       ) : null}
 
       <p className="max-w-prose text-xs text-muted-foreground">
@@ -312,7 +318,16 @@ function ControlledImportActions({
       </div>
 
       {control.error ? (
-        <ErrorDisplay error={control.error} live="alert" />
+        <ActionFailureNotice
+          title="Couldn't start import"
+          error={control.error}
+        />
+      ) : null}
+      {resume.error ? (
+        <ActionFailureNotice
+          title="Couldn't resume import"
+          error={resume.error}
+        />
       ) : null}
       {control.data && row.controlledRun?.id !== control.data.run ? (
         <output className="flex flex-wrap items-center gap-2 text-sm">

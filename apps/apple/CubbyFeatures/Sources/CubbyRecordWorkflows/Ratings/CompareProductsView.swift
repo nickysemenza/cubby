@@ -28,7 +28,7 @@ struct CompareProductsView: View {
                     nothingLeft(tried: out.stats.totalItems)
                 }
             } else if let failure = model.match.failure {
-                LoadFailureView(title: "Couldn't load a comparison", message: failure) {
+                LoadFailureView(title: "a comparison", message: failure) {
                     await model.loadMatch()
                 }
             } else {
@@ -179,7 +179,7 @@ struct ProductRankingView: View {
                 RetainedLoadFailure(load: load) { await reload() }
                 list(rows)
             } else if let failure = load.failure {
-                LoadFailureView(title: "Couldn't load rankings", message: failure) { await reload() }
+                LoadFailureView(title: "rankings", message: failure) { await reload() }
             } else {
                 LoadingIndicator.screen(label: "Loading rankings")
             }

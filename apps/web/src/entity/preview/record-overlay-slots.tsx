@@ -6,6 +6,7 @@ import type { HoverPreviewEntity } from "./preview-entities";
 export type HoverPreviewRendererProps = {
   entity: HoverPreviewEntity;
   id: string;
+  seedName?: string;
 };
 
 type WorkbenchInspectorRendererProps = {

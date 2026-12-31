@@ -40,7 +40,7 @@ import {
 } from "~/ui/data-ink/graph-flow-primitives";
 import { buildUndirectedAdjacency } from "~/ui/data-ink/graph-layout-geometry";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
 import {
@@ -1517,7 +1517,7 @@ export function GraphMapCanvas({
         </FlowStudioShell>
       </GraphCanvasProvider>
       {error !== null && (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           title="the relationship graph layout"
           onRetry={() => setWorkerAttempt((old) => old + 1)}

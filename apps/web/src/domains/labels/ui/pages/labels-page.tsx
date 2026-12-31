@@ -26,7 +26,7 @@ import { PrintIcon } from "~/ui/icons/print.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 
@@ -228,7 +228,7 @@ export function LabelsPage() {
           <LoadingLine align="center" label="Loading labels…" />
         ) : error ? (
           <div className="space-y-3 py-6">
-            <ErrorDisplay error={error} />
+            <InlineLoadFailure error={error} />
             <Button variant="outline" onClick={() => void refetch()}>
               Retry label lookup
             </Button>
@@ -256,7 +256,7 @@ export function LabelsPage() {
                   onToggle={toggleHidden}
                 />
                 {qr.error ? (
-                  <ErrorDisplay
+                  <InlineLoadFailure
                     title="generating label QR codes"
                     error={qr.error}
                     live="alert"
