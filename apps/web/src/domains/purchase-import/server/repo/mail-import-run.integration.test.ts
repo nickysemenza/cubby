@@ -4155,6 +4155,80 @@ describe("newest-first pending admission", () => {
           },
         });
       });
+
+      // Failure: starting at 499 skipped IDs, two further refusals/failures
+      // followed by deadline expiry persisted 501 IDs and left done=false.
+      it("caps prioritySenders.skipped at 500 and marks done when the skip limit is reached before deadline expiry", async () => {
+        const { older } = await backlog();
+        const [first, second, third] = older;
+        expect(first && second && third).toBeTruthy();
+        for (const [index, candidate] of [third!, second!, first!].entries()) {
+          const shop = await createRepoEntity(ctx, "vendor", {
+            name: `Synthetic capped shop ${index}`,
+          });
+          await confirm({ shop, seller: candidate.sender! });
+        }
+        const seeded499 = Array.from({ length: 499 }, () =>
+          crypto.randomUUID(),
+        );
+
+        // Case 1: two failing candidates followed by deadline expiry.
+        let attempts = 0;
+        let expired = false;
+        const deadline = new Date();
+        deadline.getTime = () => (expired ? 0 : Date.now() + 25_000);
+        onStatement = (_, values) => {
+          const serialized = JSON.stringify(values ?? []);
+          if (
+            serialized.includes(first!.id) ||
+            serialized.includes(second!.id)
+          ) {
+            attempts++;
+            if (attempts >= 2) expired = true;
+            return Promise.reject(new Error("Synthetic cap failure"));
+          }
+        };
+        let result: Awaited<ReturnType<typeof importPendingEmails>>;
+        try {
+          result = await importPendingEmails(ctx.db, {
+            newestOnly: true,
+            pending: drained,
+            prioritySenders: { skipped: seeded499, alone: [], done: false },
+            claim: { deadline },
+          });
+        } finally {
+          onStatement = undefined;
+        }
+        expect(result.prioritySenders.skipped.length).toBeLessThanOrEqual(500);
+        expect(result.prioritySenders.skipped).toHaveLength(500);
+        expect(result.prioritySenders.done).toBe(true);
+        expect(attempts).toBe(1);
+
+        // Case 2: deadline expires right as the 500th skip is recorded.
+        let expiredOnFirst = false;
+        const deadline2 = new Date();
+        deadline2.getTime = () => (expiredOnFirst ? 0 : Date.now() + 25_000);
+        onStatement = (_, values) => {
+          if (JSON.stringify(values ?? []).includes(first!.id)) {
+            expiredOnFirst = true;
+            return Promise.reject(new Error("Synthetic cap failure on 500th"));
+          }
+        };
+        let result2: Awaited<ReturnType<typeof importPendingEmails>>;
+        try {
+          result2 = await importPendingEmails(ctx.db, {
+            newestOnly: true,
+            pending: drained,
+            prioritySenders: { skipped: seeded499, alone: [], done: false },
+            claim: { deadline: deadline2 },
+          });
+        } finally {
+          onStatement = undefined;
+        }
+        expect(expiredOnFirst).toBe(true);
+        expect(result2.prioritySenders.skipped).toHaveLength(500);
+        expect(result2.prioritySenders.done).toBe(true);
+      });
     });
 
     // Failure: another import took the last slot, admission returned nothing,

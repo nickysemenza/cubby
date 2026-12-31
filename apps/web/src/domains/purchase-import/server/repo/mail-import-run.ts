@@ -2874,7 +2874,9 @@ async function readPrioritySenderRechecks(
   mappings: readonly PrioritySenderMapping[],
   skipped: ReadonlySet<string>,
   claim?: PassDeadline,
+  limit = MAIL_IMPORT_SOURCE_CAP,
 ) {
+  if (limit <= 0) return [];
   const { identities, mailboxes } = await verifiedPrioritySenders(
     tx,
     mappings,
@@ -2917,7 +2919,7 @@ async function readPrioritySenderRechecks(
       sql`${emailTable.receivedAt} DESC NULLS LAST`,
       asc(emailTable.id),
     )
-    .limit(MAIL_IMPORT_SOURCE_CAP);
+    .limit(limit);
   return rows.flatMap((row) => {
     const mailbox = mailboxOf.get(mailboxKey(row));
     return mailbox ? [{ ...row, mailbox }] : [];
@@ -3381,13 +3383,27 @@ async function admitPrioritySenderRechecks(
   stopped: "interrupted" | "capacity" | null;
 }> {
   const drained = { skipped: [], alone: [], done: true };
-  const skipped = new Set(cursor.skipped);
+  const skipped = new Set<string>();
+  for (const id of cursor.skipped) {
+    if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT) break;
+    skipped.add(id);
+  }
+  const capReached = (): PrioritySenderCursor => ({
+    skipped: [...skipped],
+    alone: [],
+    done: true,
+  });
+  if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT)
+    return { cursor: capReached(), stopped: null };
   let alone = cursor.alone;
   /** The Emails of the last admission this page began. */
   let begun: readonly string[] = [];
   let progressed = false;
   const skip = (emailIds: readonly string[]) => {
-    for (const id of emailIds) skipped.add(id);
+    for (const id of emailIds) {
+      if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT) break;
+      skipped.add(id);
+    }
     progressed = true;
   };
   try {
@@ -3395,9 +3411,21 @@ async function admitPrioritySenderRechecks(
     if (!mappings.length) return { cursor: drained, stopped: null };
     const passClaim = claim && sharesPage ? halfPassPage(claim) : claim;
     while (skipped.size < PRIORITY_SENDER_SKIP_LIMIT) {
+      const batchLimit = Math.min(
+        MAIL_IMPORT_SOURCE_CAP,
+        PRIORITY_SENDER_SKIP_LIMIT - skipped.size,
+      );
+      if (batchLimit <= 0) return { cursor: capReached(), stopped: null };
       const rows = await withPassPageTransaction(
         db,
-        (tx) => readPrioritySenderRechecks(tx, mappings, skipped, passClaim),
+        (tx) =>
+          readPrioritySenderRechecks(
+            tx,
+            mappings,
+            skipped,
+            passClaim,
+            batchLimit,
+          ),
         passClaim,
         RETAINED_STATEMENT_MS,
         RETAINED_PAGE_TRANSACTION_MS,
@@ -3415,8 +3443,10 @@ async function admitPrioritySenderRechecks(
         errors,
       });
       for (const group of groups.values()) {
+        if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT) break;
         const { mailbox, sender, vendorId } = group[0]!;
         await admitBatch(group, async (items) => {
+          if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT) return [];
           // Emails the page had no time to begin are not held against them.
           checkPassPageTime(passClaim);
           begun = items.map(({ emailId }) => emailId);
@@ -3458,9 +3488,15 @@ async function admitPrioritySenderRechecks(
           }
         });
       }
-      if (rows.length < MAIL_IMPORT_SOURCE_CAP) break;
+      if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT)
+        return { cursor: capReached(), stopped: null };
+      if (rows.length < batchLimit) break;
     }
-    return { cursor: drained, stopped: null };
+    return {
+      cursor:
+        skipped.size >= PRIORITY_SENDER_SKIP_LIMIT ? capReached() : drained,
+      stopped: null,
+    };
   } catch (error) {
     const interrupted = error instanceof PassPageBudgetError;
     if (!interrupted && !(error instanceof MailImportCapacityReachedError)) {
@@ -3474,6 +3510,12 @@ async function admitPrioritySenderRechecks(
     if (interrupted && !progressed && begun.length) {
       if (begun.length === 1 && alone.includes(begun[0]!)) skip(begun);
       else alone = [...begun];
+    }
+    if (skipped.size >= PRIORITY_SENDER_SKIP_LIMIT) {
+      return {
+        cursor: capReached(),
+        stopped: interrupted ? null : "capacity",
+      };
     }
     return {
       cursor: { skipped: [...skipped], alone, done: false },

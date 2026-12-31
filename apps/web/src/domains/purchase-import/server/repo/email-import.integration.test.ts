@@ -38,6 +38,7 @@ import {
 } from "~/server/db/helpers/core";
 import {
   account,
+  appSettings,
   email as emailTable,
   ledgerParty,
   run as runTable,
@@ -53,6 +54,7 @@ import {
   setHouseholdReceiptLookup,
   setMailImport,
 } from "./mail-import-settings";
+import { MAIL_IMPORT_SETTINGS_ID } from "./mail-import-settings-sql";
 
 describe("selected Email import", () => {
   const ctx = withTestDb();
@@ -452,6 +454,155 @@ describe("selected Email import", () => {
     });
     expect(winner.ledgerPartyId).toBe(sibling.party.id);
     expect(loser.runIds).toHaveLength(2);
+  });
+
+  it("completes concurrent receipt lookups racing automatic mail import admission without deadlocking", async () => {
+    const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const siblingPartyId = parseEntityId("ledgerParty", sibling.party.id);
+    await setMailImport(ctx.db, {
+      mailboxId: siblingMailbox.mailboxId,
+      enabled: true,
+    });
+    const seedSiblingMailboxMail = async () => {
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: siblingPartyId,
+        mailboxId: siblingMailbox.mailboxId,
+        messageId: crypto.randomUUID(),
+        rawChecksum: "e".repeat(63) + Math.floor(Math.random() * 10),
+        sender: "orders@retailer.example.test",
+        subject: "Synthetic order confirmation",
+        receivedAt: new Date(),
+        content: {
+          bodyText: "Synthetic order total $12.00",
+          bodyHtml: null,
+          snippet: null,
+        },
+      });
+      await updateEmailStateWhere(
+        ctx.db,
+        { classification: "related" },
+        eq(emailTable.orderMailId, mail.id),
+      );
+      return mail;
+    };
+    const waiters = (count: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+          expect(rows[0]?.count).toBe(count);
+        },
+        { timeout: 1_500, interval: 20 },
+      );
+
+    // Barrier 1: holding AppSettings first queues lookup ahead of admission on
+    // AppSettings; an inverted lookup (AppSettings -> LedgerParty) deadlocks
+    // immediately against admission (LedgerParty -> AppSettings) upon release.
+    const mail1 = await seedSiblingMailboxMail();
+    const barrier1 = await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .select({ id: appSettings.id })
+        .from(appSettings)
+        .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID))
+        .for("update");
+      const looking = Promise.allSettled([
+        withTransactionDatabase(ctx.db, (lookup) =>
+          currentInvestigationConnection(
+            { db: lookup, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          ),
+        ),
+      ]);
+      await waiters(1);
+      const admitting = Promise.allSettled([
+        admitMailImport(ctx.db, {
+          ledgerPartyId: siblingPartyId,
+          userId: siblingUserId,
+          mailboxId: siblingMailbox.mailboxId,
+          messageIds: [mail1.id],
+          automatic: true,
+        }),
+      ]);
+      await waiters(2);
+      return { looking, admitting };
+    }).then(async (pending) => ({
+      found: (await pending.looking)[0],
+      admitted: (await pending.admitting)[0],
+    }));
+    expect(barrier1.found).toMatchObject({
+      status: "fulfilled",
+      value: { ledgerPartyId: sibling.party.id },
+    });
+    expect(barrier1.admitted).toMatchObject({ status: "fulfilled" });
+
+    // Barrier 2: holding the member's LedgerParty row first queues admission
+    // ahead of lookup; an inverted lookup would hold AppSettings while waiting
+    // on LedgerParty and deadlock once admission wakes.
+    const mail2 = await seedSiblingMailboxMail();
+    const barrier2 = await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(eq(ledgerParty.id, siblingPartyId))
+        .for("update");
+      const admitting = Promise.allSettled([
+        admitMailImport(ctx.db, {
+          ledgerPartyId: siblingPartyId,
+          userId: siblingUserId,
+          mailboxId: siblingMailbox.mailboxId,
+          messageIds: [mail2.id],
+          automatic: true,
+        }),
+      ]);
+      await waiters(1);
+      const looking = Promise.allSettled([
+        withTransactionDatabase(ctx.db, (lookup) =>
+          currentInvestigationConnection(
+            { db: lookup, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          ),
+        ),
+      ]);
+      await waiters(2);
+      return { looking, admitting };
+    }).then(async (pending) => ({
+      found: (await pending.looking)[0],
+      admitted: (await pending.admitting)[0],
+    }));
+    expect(barrier2.found).toMatchObject({
+      status: "fulfilled",
+      value: { ledgerPartyId: sibling.party.id },
+    });
+    expect(barrier2.admitted).toMatchObject({ status: "fulfilled" });
+
+    // Unconstrained concurrent runs across repeated races.
+    for (let i = 0; i < 4; i++) {
+      const mail = await seedSiblingMailboxMail();
+      const [found, admitted] = await Promise.allSettled([
+        withTransactionDatabase(ctx.db, (lookup) =>
+          currentInvestigationConnection(
+            { db: lookup, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          ),
+        ),
+        admitMailImport(ctx.db, {
+          ledgerPartyId: siblingPartyId,
+          userId: siblingUserId,
+          mailboxId: siblingMailbox.mailboxId,
+          messageIds: [mail.id],
+          automatic: true,
+        }),
+      ]);
+      expect(found).toMatchObject({
+        status: "fulfilled",
+        value: { ledgerPartyId: sibling.party.id },
+      });
+      expect(admitted).toMatchObject({ status: "fulfilled" });
+    }
   });
 
   it.each([
