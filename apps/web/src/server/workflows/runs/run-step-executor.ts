@@ -42,7 +42,10 @@ import type {
   PurchaseCoordinatorClaim,
 } from "~/domains/purchase-agent/server/service/environment";
 import { attachShopOrderLineThumbnails } from "~/domains/purchase-import/server/operations/line-thumbnails";
-import { hasEmailReadyForMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
+import {
+  hasEmailReadyForMailImport,
+  hasPrioritySenderRecheckCandidates,
+} from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
   readRun,
   writeRunningAttemptProgress,
@@ -2805,11 +2808,12 @@ export async function executeRunStepJob(
       outcome.status === "terminal" && outcome.runStatus === "completed";
     // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
     if (completed) await queueRunSummary(db, runId, { requireDelivery: true });
-    // A freed Mail import slot takes the next ready Email now.
+    // A freed Mail import slot takes the next ready Email or confirmed sender now.
     if (
       purpose === "mail_import" &&
       freesImportSlot(outcome) &&
-      (await hasEmailReadyForMailImport(db))
+      ((await hasEmailReadyForMailImport(db)) ||
+        (await hasPrioritySenderRecheckCandidates(db)))
     )
       await wakePurchaseDiscovery("mail_import_settled");
     // An import may have linked a receipt, and a repair that ended leaves room to
