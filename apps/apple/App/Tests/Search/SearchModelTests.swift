@@ -907,6 +907,7 @@ struct SearchModelTests {
             "serverRevision": "1",
             "items": items,
             "hasMore": false,
+            "hasPendingCommits": false,
             "nextCursor": "cur-1",
         ]
         let data = try JSONSerialization.data(withJSONObject: payload)

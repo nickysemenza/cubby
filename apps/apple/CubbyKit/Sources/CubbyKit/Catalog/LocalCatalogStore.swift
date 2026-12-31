@@ -28,6 +28,11 @@ public struct LocalCatalogScope: Hashable, Sendable {
         Self.fingerprint("\(hostKey)\u{001F}\(memberKey)\u{001F}\(schemaVersion)")
     }
 
+    /// True when this scope uses the temporary pre-account-resolution credential fallback key.
+    public var isCredentialScoped: Bool {
+        memberKey.hasPrefix("cred:")
+    }
+
     /// Deterministic 16-hex-char SHA-256 fingerprint for keying without leaking raw secrets/IDs.
     public static func fingerprint(_ value: String) -> String {
         let digest = SHA256.hash(data: Data(value.utf8))
@@ -173,6 +178,24 @@ public actor LocalCatalogStore {
         )
     }
 
+    /// Removes the SQLite database file and WAL/SHM/journal sidecars for `scope` if present.
+    public static func removeDatabaseFiles(for scope: LocalCatalogScope) {
+        guard let url = try? databaseURL(for: scope) else { return }
+        removeDatabaseFiles(at: url)
+    }
+
+    /// Removes a SQLite database file and its `-wal`, `-shm`, and `-journal` sidecars if present.
+    public static func removeDatabaseFiles(at fileURL: URL) {
+        let fm = FileManager.default
+        let basePath = fileURL.path(percentEncoded: false)
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = basePath + suffix
+            if fm.fileExists(atPath: path) {
+                try? fm.removeItem(atPath: path)
+            }
+        }
+    }
+
     /// Applies one `sync.catalogDelta` response page atomically in a single write transaction.
     ///
     /// - When `output.resetRequired == true`, wipes `catalog_item`, `catalog_fts`, and
@@ -205,17 +228,17 @@ public actor LocalCatalogStore {
             let insertItem = try db.cachedStatement(
                 sql: """
                     INSERT INTO catalog_item (
-                      entity_id, entity_kind, shortcode, title, subtitle, type_hint,
+                      entity_id, entity_kind, shortcode, title, normalized_title, subtitle, type_hint,
                       aliases_json, keywords_json, notes_preview, emoji, cover_image_key,
                       facts_json, revision
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """)
             let updateItem = try db.cachedStatement(
                 sql: """
                     UPDATE catalog_item SET
-                      entity_kind = ?, shortcode = ?, title = ?, subtitle = ?, type_hint = ?,
-                      aliases_json = ?, keywords_json = ?, notes_preview = ?, emoji = ?,
-                      cover_image_key = ?, facts_json = ?, revision = ?
+                      entity_kind = ?, shortcode = ?, title = ?, normalized_title = ?, subtitle = ?,
+                      type_hint = ?, aliases_json = ?, keywords_json = ?, notes_preview = ?,
+                      emoji = ?, cover_image_key = ?, facts_json = ?, revision = ?
                     WHERE rowid = ?
                     """)
             let deleteItemByRowID = try db.cachedStatement(
@@ -229,6 +252,13 @@ public actor LocalCatalogStore {
                     """)
             let deleteFTSByRowID = try db.cachedStatement(
                 sql: "DELETE FROM catalog_fts WHERE rowid = ?")
+            let deleteExactAliasesByEntityID = try db.cachedStatement(
+                sql: "DELETE FROM catalog_exact_alias WHERE entity_id = ?")
+            let insertExactAlias = try db.cachedStatement(
+                sql: """
+                    INSERT OR IGNORE INTO catalog_exact_alias (normalized_term, entity_id)
+                    VALUES (?, ?)
+                    """)
 
             let encoder = JSONEncoder()
             var upserted = 0
@@ -238,6 +268,11 @@ public actor LocalCatalogStore {
                 switch item {
                 case .upsert(let upsert):
                     let record = LocalCatalogItem(upsert)
+                    let normalizedTitle = LocalCatalogRanking.normalize(record.title)
+                    let exactTerms = Self.normalizedExactTerms(
+                        aliases: record.aliases,
+                        keywords: record.keywords
+                    )
                     let aliasesJSON = try Self.encodeStringArray(record.aliases, encoder: encoder)
                     let keywordsJSON = try Self.encodeStringArray(record.keywords, encoder: encoder)
                     let factsJSON = try Self.encodeStringArray(record.facts, encoder: encoder)
@@ -250,6 +285,7 @@ public actor LocalCatalogStore {
                             record.entityKind.rawValue,
                             record.shortcode,
                             record.title,
+                            normalizedTitle,
                             record.subtitle,
                             record.typeHint,
                             aliasesJSON,
@@ -272,12 +308,17 @@ public actor LocalCatalogStore {
                             factsText,
                             record.notesPreview,
                         ])
+                        try deleteExactAliasesByEntityID.execute(arguments: [record.entityId])
+                        for term in exactTerms {
+                            try insertExactAlias.execute(arguments: [term, record.entityId])
+                        }
                     } else {
                         try insertItem.execute(arguments: [
                             record.entityId,
                             record.entityKind.rawValue,
                             record.shortcode,
                             record.title,
+                            normalizedTitle,
                             record.subtitle,
                             record.typeHint,
                             aliasesJSON,
@@ -299,11 +340,15 @@ public actor LocalCatalogStore {
                             factsText,
                             record.notesPreview,
                         ])
+                        for term in exactTerms {
+                            try insertExactAlias.execute(arguments: [term, record.entityId])
+                        }
                     }
                     upserted += 1
 
                 case .delete(let delete):
                     if let existingRowID = try Int64.fetchOne(findRowID, arguments: [delete.entityId]) {
+                        try deleteExactAliasesByEntityID.execute(arguments: [delete.entityId])
                         try deleteFTSByRowID.execute(arguments: [existingRowID])
                         try deleteItemByRowID.execute(arguments: [existingRowID])
                         deleted += 1
@@ -345,14 +390,19 @@ public actor LocalCatalogStore {
         )
     }
 
-    /// Wipes every catalog row, FTS5 index entry, and sync cursor atomically (used on sign-out or
-    /// explicit reset).
-    public func clear() throws {
+    /// Wipes every catalog row, FTS5 index entry, and sync cursor atomically (used on sign-out,
+    /// credential-to-account scope transition, or explicit reset). When `removeFiles` is `true`,
+    /// also closes the underlying database pool and removes the SQLite file and WAL/SHM sidecars.
+    public func clear(removeFiles: Bool = false) throws {
         let scope = self.scope
         try dbWriter.write { db in
             try Self.wipeContents(in: db, scope: scope)
         }
         readyFlag.withLock { $0 = false }
+        if removeFiles, let fileURL {
+            try? dbWriter.close()
+            Self.removeDatabaseFiles(at: fileURL)
+        }
     }
 
     /// Runs a WAL checkpoint to flush pending frames back into the main SQLite file (useful for
@@ -440,12 +490,13 @@ public actor LocalCatalogStore {
         let queryTokens = LocalCatalogRanking.tokensFromNormalized(normalizedQuery)
         let ftsQuery = LocalCatalogRanking.fts5MatchQuery(for: capped)
         let candidateLimit = min(max(limit * 3, 60), 100)
+        let exactCandidateLimit = max(limit, 40)
 
         let candidates: [(item: LocalCatalogItem, bm25: Double)] = try dbWriter.read { db in
             var results: [(item: LocalCatalogItem, bm25: Double)] = []
             var seenEntityIDs: Set<String> = []
 
-            // 1. Exact shortcode fast path (O(log N) via `catalog_item_shortcode`).
+            // 1. Exact shortcode fast path (O(log N) via `idx_catalog_item_shortcode_nocase`).
             if LocalCatalogRanking.isShortcodeCandidate(normalizedQuery) {
                 let upperCode = normalizedQuery.uppercased()
                 let statement: Statement
@@ -453,12 +504,13 @@ public actor LocalCatalogStore {
                 if let entityScope {
                     statement = try db.cachedStatement(
                         sql: Self.itemSelectColumns
-                            + " FROM catalog_item WHERE shortcode = ? AND entity_kind = ? LIMIT 8"
+                            + " FROM catalog_item WHERE shortcode = ? COLLATE NOCASE AND entity_kind = ? LIMIT 8"
                     )
                     args = [upperCode, entityScope.rawValue]
                 } else {
                     statement = try db.cachedStatement(
-                        sql: Self.itemSelectColumns + " FROM catalog_item WHERE shortcode = ? LIMIT 8"
+                        sql: Self.itemSelectColumns
+                            + " FROM catalog_item WHERE shortcode = ? COLLATE NOCASE LIMIT 8"
                     )
                     args = [upperCode]
                 }
@@ -471,7 +523,54 @@ public actor LocalCatalogStore {
                 }
             }
 
-            // 2. Indexed FTS5 prefix scan ordered by weighted BM25 (title=10, aliases=6,
+            // 2. Exact normalized title fast path (O(log N) B-tree lookup) so exact title matches
+            //    with long notes are never excluded by FTS5 BM25 top-100 length normalization.
+            if !normalizedQuery.isEmpty {
+                let statement: Statement
+                let args: StatementArguments
+                if let entityScope {
+                    statement = try db.cachedStatement(
+                        sql: Self.itemSelectColumns
+                            + " FROM catalog_item WHERE entity_kind = ? AND normalized_title = ? LIMIT ?"
+                    )
+                    args = [entityScope.rawValue, normalizedQuery, exactCandidateLimit]
+                } else {
+                    statement = try db.cachedStatement(
+                        sql: Self.itemSelectColumns
+                            + " FROM catalog_item WHERE normalized_title = ? LIMIT ?"
+                    )
+                    args = [normalizedQuery, exactCandidateLimit]
+                }
+                let rows = try Row.fetchCursor(statement, arguments: args)
+                while let row = try rows.next() {
+                    let item = Self.decodeItem(from: row)
+                    if seenEntityIDs.insert(item.entityId).inserted {
+                        results.append((item, -500.0))
+                    }
+                }
+            }
+
+            // 3. Exact normalized alias/keyword fast path (O(log N) via `catalog_exact_alias` PK).
+            if !normalizedQuery.isEmpty {
+                let statement: Statement
+                let args: StatementArguments
+                if let entityScope {
+                    statement = try db.cachedStatement(sql: Self.exactAliasScopedSearchSQL)
+                    args = [normalizedQuery, entityScope.rawValue, exactCandidateLimit]
+                } else {
+                    statement = try db.cachedStatement(sql: Self.exactAliasUnscopedSearchSQL)
+                    args = [normalizedQuery, exactCandidateLimit]
+                }
+                let rows = try Row.fetchCursor(statement, arguments: args)
+                while let row = try rows.next() {
+                    let item = Self.decodeItem(from: row)
+                    if seenEntityIDs.insert(item.entityId).inserted {
+                        results.append((item, -250.0))
+                    }
+                }
+            }
+
+            // 4. Indexed FTS5 prefix scan ordered by weighted BM25 (title=10, aliases=6,
             //    keywords=5, subtitle=3, type_hint=2, facts=2, notes_preview=1).
             if let ftsQuery {
                 let statement: Statement
@@ -491,7 +590,7 @@ public actor LocalCatalogStore {
                     results.append((item, bm25Score))
                 }
             } else if results.isEmpty {
-                // 3. Pure-emoji query fallback (`unicode61` strips emoji as non-token chars).
+                // 5. Pure-emoji query fallback (`unicode61` strips emoji as non-token chars).
                 let hasEmoji = capped.unicodeScalars.contains {
                     $0.properties.isEmojiPresentation || $0.properties.isEmoji
                 }
@@ -608,6 +707,26 @@ public actor LocalCatalogStore {
                facts_json, revision
         """
 
+    private nonisolated static let exactAliasUnscopedSearchSQL = """
+        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
+               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
+               i.emoji, i.cover_image_key, i.facts_json, i.revision
+        FROM catalog_exact_alias a
+        JOIN catalog_item i ON i.entity_id = a.entity_id
+        WHERE a.normalized_term = ?
+        LIMIT ?
+        """
+
+    private nonisolated static let exactAliasScopedSearchSQL = """
+        SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
+               i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
+               i.emoji, i.cover_image_key, i.facts_json, i.revision
+        FROM catalog_exact_alias a
+        JOIN catalog_item i ON i.entity_id = a.entity_id
+        WHERE a.normalized_term = ? AND i.entity_kind = ?
+        LIMIT ?
+        """
+
     private nonisolated static let ftsUnscopedSearchSQL = """
         SELECT i.entity_id, i.entity_kind, i.shortcode, i.title, i.subtitle,
                i.type_hint, i.aliases_json, i.keywords_json, i.notes_preview,
@@ -672,6 +791,70 @@ public actor LocalCatalogStore {
                     """
             )
         }
+        migrator.registerMigration("v2_catalog_exact_lookup") { db in
+            try db.alter(table: "catalog_item") { table in
+                table.add(column: "normalized_title", .text).notNull().defaults(to: "")
+            }
+            try db.create(table: "catalog_exact_alias") { table in
+                table.column("normalized_term", .text).notNull()
+                table.column("entity_id", .text).notNull()
+                table.primaryKey(["normalized_term", "entity_id"])
+            }
+            try db.create(
+                index: "idx_catalog_exact_alias_entity_id",
+                on: "catalog_exact_alias",
+                columns: ["entity_id"]
+            )
+
+            // Backfill any pre-existing v1 rows so upgraded on-device caches stay accurate.
+            let updateNormalizedTitle = try db.cachedStatement(
+                sql: "UPDATE catalog_item SET normalized_title = ? WHERE rowid = ?"
+            )
+            let insertExactAlias = try db.cachedStatement(
+                sql: """
+                    INSERT OR IGNORE INTO catalog_exact_alias (normalized_term, entity_id)
+                    VALUES (?, ?)
+                    """
+            )
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT rowid, entity_id, title, aliases_json, keywords_json FROM catalog_item"
+            )
+            for row in rows {
+                let rowID: Int64 = row[0]
+                let entityID: String = row[1]
+                let title: String = row[2]
+                let aliasesJSON: String = row[3]
+                let keywordsJSON: String = row[4]
+                let normalizedTitle = LocalCatalogRanking.normalize(title)
+                try updateNormalizedTitle.execute(arguments: [normalizedTitle, rowID])
+                for term in Self.normalizedExactTerms(
+                    aliases: Self.decodeStringArray(aliasesJSON),
+                    keywords: Self.decodeStringArray(keywordsJSON)
+                ) {
+                    try insertExactAlias.execute(arguments: [term, entityID])
+                }
+            }
+
+            try db.execute(
+                sql: """
+                    CREATE INDEX IF NOT EXISTS idx_catalog_item_normalized_title
+                    ON catalog_item(normalized_title)
+                    """
+            )
+            try db.execute(
+                sql: """
+                    CREATE INDEX IF NOT EXISTS idx_catalog_item_kind_normalized_title
+                    ON catalog_item(entity_kind, normalized_title)
+                    """
+            )
+            try db.execute(
+                sql: """
+                    CREATE INDEX IF NOT EXISTS idx_catalog_item_shortcode_nocase
+                    ON catalog_item(shortcode COLLATE NOCASE)
+                    """
+            )
+        }
         return migrator
     }
 
@@ -700,10 +883,33 @@ public actor LocalCatalogStore {
     }
 
     private static func wipeContents(in db: Database, scope: LocalCatalogScope) throws {
+        try db.execute(sql: "DELETE FROM catalog_exact_alias")
         try db.execute(sql: "DELETE FROM catalog_fts")
         try db.execute(sql: "DELETE FROM catalog_item")
         try db.execute(sql: "DELETE FROM catalog_meta")
         try writeScopeMeta(scope, in: db)
+    }
+
+    private nonisolated static func normalizedExactTerms(
+        aliases: [String],
+        keywords: [String]
+    ) -> Set<String> {
+        guard !aliases.isEmpty || !keywords.isEmpty else { return [] }
+        var terms: Set<String> = []
+        terms.reserveCapacity(aliases.count + keywords.count)
+        for alias in aliases {
+            let normalized = LocalCatalogRanking.normalize(alias)
+            if !normalized.isEmpty {
+                terms.insert(normalized)
+            }
+        }
+        for keyword in keywords {
+            let normalized = LocalCatalogRanking.normalize(keyword)
+            if !normalized.isEmpty {
+                terms.insert(normalized)
+            }
+        }
+        return terms
     }
 
     private static func writeScopeMeta(_ scope: LocalCatalogScope, in db: Database) throws {

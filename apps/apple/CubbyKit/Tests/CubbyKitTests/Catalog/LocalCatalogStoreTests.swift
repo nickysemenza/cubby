@@ -326,6 +326,121 @@ struct LocalCatalogStoreTests {
         #expect(try store.searchGrouped("espresso", scope: .expense).isEmpty)
     }
 
+    @Test func exactTitleAndExactAliasBeatMoreThanOneHundredShorterBM25Competitors() async throws {
+        let store = try LocalCatalogStore.make(scope: defaultScope, inMemory: true)
+        let longNotes = String(
+            repeating: "Detailed botanical cultivation guidance for patio containers. ", count: 30)
+
+        var items: [[String: Any]] = [
+            Self.upsertDict(
+                entityKind: "plant",
+                entityId: "u-mint-exact",
+                shortcode: "PLT-MINT",
+                title: "Mint",
+                notesPreview: longNotes,
+                revision: "1"
+            ),
+            Self.upsertDict(
+                entityKind: "plant",
+                entityId: "u-alias-exact",
+                shortcode: "PLT-SPRM",
+                title: "Mentha Spicata Perennial",
+                aliases: ["Spearmint"],
+                keywords: ["herb-999"],
+                notesPreview: longNotes,
+                revision: "1"
+            ),
+        ]
+        for idx in 1...101 {
+            items.append(
+                Self.upsertDict(
+                    entityKind: "plant",
+                    entityId: "u-mint-\(idx)",
+                    shortcode: "PLT-\(String(format: "%04d", idx))",
+                    title: "Mint \(idx)",
+                    notesPreview: "Short.",
+                    revision: "1"
+                )
+            )
+            items.append(
+                Self.upsertDict(
+                    entityKind: "plant",
+                    entityId: "u-spearmint-\(idx)",
+                    shortcode: "PLT-\(String(format: "%04d", 1000 + idx))",
+                    title: "Spearmint \(idx)",
+                    notesPreview: "Short.",
+                    revision: "1"
+                )
+            )
+            items.append(
+                Self.upsertDict(
+                    entityKind: "plant",
+                    entityId: "u-herb-\(idx)",
+                    shortcode: "PLT-\(String(format: "%04d", 2000 + idx))",
+                    title: "herb-999 \(idx)",
+                    notesPreview: "Short.",
+                    revision: "1"
+                )
+            )
+        }
+
+        try await store.applyDelta(
+            Self.makeDeltaOutput(
+                serverRevision: "1",
+                hasMore: false,
+                nextCursor: "cur-1",
+                items: items
+            )
+        )
+
+        // Exact title `"Mint"` with long notes must never be evicted by 101 shorter `"Mint N"` rows.
+        let mintHits = try store.search("Mint", limit: 20)
+        #expect(mintHits.first?.hit.id == "PLT-MINT")
+        #expect(mintHits.first?.hit.matchKind == .exact)
+        #expect(mintHits.first?.hit.matchField == .title)
+        #expect(try store.search("  mint ", scope: .plant, limit: 20).first?.hit.id == "PLT-MINT")
+        #expect(try store.search("Mint", scope: .product, limit: 20).isEmpty)
+
+        // Exact alias and exact keyword with long notes must also beat 101 shorter competitors.
+        let aliasHits = try store.search("Spearmint", limit: 20)
+        #expect(aliasHits.first?.hit.id == "PLT-SPRM")
+        #expect(aliasHits.first?.hit.matchKind == .exact)
+        #expect(aliasHits.first?.hit.matchField == .alias)
+
+        let keywordHits = try store.search("herb-999", limit: 20)
+        #expect(keywordHits.first?.hit.id == "PLT-SPRM")
+        #expect(keywordHits.first?.hit.matchKind == .exact)
+        #expect(keywordHits.first?.hit.matchField == .keyword)
+
+        // Updating and deleting clean up `normalized_title` and `catalog_exact_alias` atomically.
+        try await store.applyDelta(
+            Self.makeDeltaOutput(
+                serverRevision: "2",
+                hasMore: false,
+                nextCursor: "cur-2",
+                items: [
+                    Self.upsertDict(
+                        entityKind: "plant",
+                        entityId: "u-alias-exact",
+                        shortcode: "PLT-SPRM",
+                        title: "Mentha Spicata Perennial",
+                        aliases: ["Garden Mint"],
+                        keywords: ["herb-777"],
+                        notesPreview: longNotes,
+                        revision: "2"
+                    ),
+                    Self.deleteDict(entityKind: "plant", entityId: "u-mint-exact", revision: "2"),
+                ]
+            )
+        )
+        #expect(!mintHits.isEmpty)
+        #expect(try store.search("Mint", limit: 20).first?.hit.id != "PLT-MINT")
+        #expect(try store.search("Spearmint", limit: 20).first?.hit.id != "PLT-SPRM")
+        #expect(try store.search("Garden Mint", limit: 20).first?.hit.id == "PLT-SPRM")
+        #expect(try store.search("herb-999", limit: 20).first?.hit.id != "PLT-SPRM")
+        #expect(try store.search("herb-777", limit: 20).first?.hit.id == "PLT-SPRM")
+    }
+
     @Test func benchmarkFiveThousandItemsSubFiveMillisecondQueryLatency() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("cubby-catalog-bench-\(UUID().uuidString)", isDirectory: true)
@@ -487,6 +602,7 @@ struct LocalCatalogStoreTests {
         schemaVersion: Int = 1,
         serverRevision: String,
         hasMore: Bool,
+        hasPendingCommits: Bool = false,
         nextCursor: String?,
         items: [[String: Any]]
     ) throws -> CatalogDeltaOutput {
@@ -495,6 +611,7 @@ struct LocalCatalogStoreTests {
             schemaVersion: schemaVersion,
             serverRevision: serverRevision,
             hasMore: hasMore,
+            hasPendingCommits: hasPendingCommits,
             nextCursor: nextCursor,
             items: items
         )
@@ -506,6 +623,7 @@ struct LocalCatalogStoreTests {
         schemaVersion: Int = 1,
         serverRevision: String,
         hasMore: Bool,
+        hasPendingCommits: Bool = false,
         nextCursor: String?,
         items: [[String: Any]]
     ) throws -> Data {
@@ -515,6 +633,7 @@ struct LocalCatalogStoreTests {
             "serverRevision": serverRevision,
             "items": items,
             "hasMore": hasMore,
+            "hasPendingCommits": hasPendingCommits,
             "nextCursor": nextCursor ?? NSNull(),
         ]
         return try JSONSerialization.data(withJSONObject: object)
@@ -713,5 +832,142 @@ struct LocalCatalogSyncCoordinatorTests {
         }
         _ = await broken.syncNow()
         #expect(reportedErrors.withLock { $0 } == [.resetLoopDetected(attempts: 3)])
+    }
+
+    @Test func hasPendingCommitsTriggersBoundedRetriesAndStopsOnceCleared() async throws {
+        let store = try LocalCatalogStore.make(scope: scope, inMemory: true)
+        let fetchCount = Mutex(0)
+        let recordedDelays = Mutex<[Duration]>([])
+        let clearedGate = Gate()
+
+        let coordinator = LocalCatalogSyncCoordinator(
+            store: store,
+            pendingCommitRetryDelays: [
+                .milliseconds(250),
+                .milliseconds(500),
+                .milliseconds(1_000),
+                .milliseconds(2_000),
+                .milliseconds(4_000),
+            ],
+            retrySleeper: { duration in
+                recordedDelays.withLock { $0.append(duration) }
+            }
+        ) { _ in
+            let attempt = fetchCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt < 3 {
+                return try LocalCatalogStoreTests.makeDeltaOutput(
+                    serverRevision: "10",
+                    hasMore: false,
+                    hasPendingCommits: true,
+                    nextCursor: "cur-10",
+                    items: []
+                )
+            }
+            clearedGate.signal()
+            return try LocalCatalogStoreTests.makeDeltaOutput(
+                serverRevision: "11",
+                hasMore: false,
+                hasPendingCommits: false,
+                nextCursor: "cur-11",
+                items: [
+                    LocalCatalogStoreTests.upsertDict(
+                        entityKind: "product",
+                        entityId: "u-late",
+                        shortcode: "PRD-LATE",
+                        title: "Committed Late Item",
+                        revision: "11"
+                    )
+                ]
+            )
+        }
+
+        let initialReport = await coordinator.syncNow()
+        #expect(initialReport?.hasPendingCommits == true)
+        await clearedGate.arrivals(1)
+        await coordinator.waitUntilIdle()
+
+        #expect(await coordinator.completedPassCount == 3)
+        #expect(await coordinator.hasScheduledPendingCommitRetry == false)
+        #expect(recordedDelays.withLock { $0 } == [.milliseconds(250), .milliseconds(500)])
+        #expect(try store.search("Committed Late").map(\.hit.id) == ["PRD-LATE"])
+    }
+
+    @Test func hasPendingCommitsExhaustsRetryBudgetAndCancelsOnStop() async throws {
+        // 1. Exhaust retry budget when `hasPendingCommits` stays true with no new items.
+        let store1 = try LocalCatalogStore.make(scope: scope, inMemory: true)
+        let recordedDelays = Mutex<[Duration]>([])
+        let fourthFetch = Gate()
+        let fetchCount1 = Mutex(0)
+        let delays: [Duration] = [.milliseconds(10), .milliseconds(20), .milliseconds(40)]
+
+        let bounded = LocalCatalogSyncCoordinator(
+            store: store1,
+            pendingCommitRetryDelays: delays,
+            retrySleeper: { duration in
+                recordedDelays.withLock { $0.append(duration) }
+            }
+        ) { _ in
+            let count = fetchCount1.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            if count == 4 { fourthFetch.signal() }
+            return try LocalCatalogStoreTests.makeDeltaOutput(
+                serverRevision: "20",
+                hasMore: false,
+                hasPendingCommits: true,
+                nextCursor: "cur-20",
+                items: []
+            )
+        }
+
+        _ = await bounded.syncNow()
+        await fourthFetch.arrivals(1)
+        await bounded.waitUntilIdle()
+
+        #expect(await bounded.completedPassCount == 4)
+        #expect(await bounded.hasScheduledPendingCommitRetry == false)
+        #expect(recordedDelays.withLock { $0 } == delays)
+
+        // 2. `stop()` cancels an in-flight retry sleep immediately and never fetches again.
+        let store2 = try LocalCatalogStore.make(scope: scope, inMemory: true)
+        let sleepHold = Gate()
+        defer { sleepHold.open() }
+        let sleepCancelled = Mutex(false)
+        let fetchCount2 = Mutex(0)
+
+        let stoppable = LocalCatalogSyncCoordinator(
+            store: store2,
+            pendingCommitRetryDelays: [.seconds(60)],
+            retrySleeper: { _ in
+                do {
+                    try await sleepHold.pass()
+                } catch is CancellationError {
+                    sleepCancelled.withLock { $0 = true }
+                    throw CancellationError()
+                }
+            }
+        ) { _ in
+            fetchCount2.withLock { $0 += 1 }
+            return try LocalCatalogStoreTests.makeDeltaOutput(
+                serverRevision: "30",
+                hasMore: false,
+                hasPendingCommits: true,
+                nextCursor: "cur-30",
+                items: []
+            )
+        }
+
+        _ = await stoppable.syncNow()
+        await sleepHold.arrivals(1)
+        #expect(await stoppable.hasScheduledPendingCommitRetry == true)
+
+        await stoppable.stop()
+        #expect(await stoppable.hasScheduledPendingCommitRetry == false)
+        #expect(sleepCancelled.withLock { $0 } == true)
+        #expect(fetchCount2.withLock { $0 } == 1)
     }
 }
