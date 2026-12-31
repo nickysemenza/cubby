@@ -1,4 +1,5 @@
 import { answerProducer } from "@cubby/schemas/field-provenance";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   mailboxDiscoveryProgress,
@@ -16,6 +17,12 @@ import { z } from "zod";
 
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import {
+  promoteMailboxMessageToEmail,
+  readExistingGmailMessageIds,
+} from "~/domains/purchase-import/server/repo/gmail/persistence";
+import type { GmailProvider } from "~/domains/purchase-import/server/repo/gmail/types";
+import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
 import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import {
   listAiUsageFilterOptions,
@@ -27,18 +34,25 @@ import {
   aiUsageDailyRollup,
   answer,
   auditLog,
+  dataExceptionRecord,
   decision,
   email,
   emailClassificationObservation,
+  emailPurchaseLink,
+  entityAttachment,
   image,
   imageProcessingEvent,
   imageProcessingJob,
   ledgerParty,
+  mailboxMessage,
   mailHandlingReceipt,
   orderMail,
+  purchase,
+  qualitySnapshot,
   run,
   runOperation,
   shipmentSourceCapture,
+  vendor,
 } from "~/server/db/schema";
 import {
   decodeGzipJson,
@@ -49,6 +63,7 @@ import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 import {
   compactEndedRunOperations,
   compactFinishedMailDiscoveryProgress,
+  compactOldUnrelatedEmails,
   pruneEndedMailHandlingReceipts,
   pruneOldClassificationObservations,
   pruneOldImageProcessingEvents,
@@ -3050,7 +3065,417 @@ describe("machinery retention", () => {
     expect(cursor).toBeNull();
     expect(visitedPhases).toContain("mailHandlingReceipts");
     expect(visitedPhases).toContain("emailClassificationObservations");
+    expect(visitedPhases).toContain("unrelatedEmails");
     expect(visitedPhases).toContain("imageProcessingEvents");
     expect(visitedPhases).toContain("shipmentSourceCaptures");
+  });
+
+  it("safely compacts >30d unreferenced unrelated Emails into MailboxMessage while protecting referenced, conflicted, uncertain, related, and <30d rows", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const mailboxId = "syn-compact-mailbox";
+    const oldAt = daysAgo(45);
+    const recentAt = daysAgo(10);
+
+    const [endedRun] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_discovery",
+        trigger: "manual",
+        status: "completed",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        startedAt: oldAt,
+        endedAt: oldAt,
+        createdAt: oldAt,
+      },
+    ]);
+    const [activeRun] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "running",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: oldAt,
+        createdAt: oldAt,
+      },
+    ]);
+    const [synVendor] = await insertEntityFixtures(ctx.db, vendor, "vendor", [
+      {
+        shortcode: generateShortcode("vendor"),
+        name: "Synthetic Compaction Vendor",
+      },
+    ]);
+    const [synPurchase] = await insertEntityFixtures(
+      ctx.db,
+      purchase,
+      "purchase",
+      [
+        {
+          shortcode: generateShortcode("purchase"),
+          vendorId: synVendor!.id,
+          date: "2026-10-01",
+          statedTotal: 1_000n,
+        },
+      ],
+    );
+    const [synImage] = await insertEntityFixtures(ctx.db, image, "image", [
+      {
+        shortcode: generateShortcode("image"),
+        key: "synthetic/email-attachment.jpg",
+        filename: "syn.jpg",
+        size: 123,
+        contentType: "image/jpeg",
+        status: "UPLOADED",
+      },
+    ]);
+    const [synOrderMail] = await db
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: party.id,
+        rawChecksum: "f".repeat(64),
+        hasRetainedText: false,
+        hasRetainedBody: false,
+      })
+      .returning({ id: orderMail.id });
+
+    const makeEmail = async (
+      messageId: string,
+      overrides: Partial<typeof email.$inferInsert> = {},
+    ) => {
+      const [row] = await insertEntityFixtures(ctx.db, email, "email", [
+        {
+          shortcode: generateShortcode("email"),
+          ledgerPartyId: party.id,
+          provider: "gmail",
+          mailboxId,
+          messageId,
+          threadId: `thread-${messageId}`,
+          sender: `Sender <${messageId}@news.example>`,
+          subject: `Subject for ${messageId}`,
+          receivedAt: oldAt,
+          checksum: await sha256Hex(messageId),
+          classification: "unrelated",
+          classificationStage: "rule",
+          classificationVersion: "v1",
+          status: "completed",
+          createdAt: oldAt,
+          updatedAt: oldAt,
+          ...overrides,
+        },
+      ]);
+      return row!;
+    };
+
+    // Eligible rows: >30d unrelated + completed/excluded with zero references
+    const eligibleCompleted = await makeEmail("compact-eligible-completed", {
+      runId: endedRun!.id,
+    });
+    const eligibleExcluded = await makeEmail("compact-eligible-excluded", {
+      status: "excluded",
+    });
+
+    // Attach dependent QualitySnapshot, SearchDocument, and non-referenced observation
+    // to eligibleCompleted so we prove they are cleaned up cleanly in the same txn.
+    await db.insert(qualitySnapshot).values({
+      entityId: eligibleCompleted.id,
+      kind: "email",
+      rulesVersion: 6,
+      checks: {},
+      computedAt: oldAt,
+    });
+    await db.execute(sql`
+      INSERT INTO "SearchDocument" ("entityId", "entityKind", title, body, "normalizedText", "sourceHash", "updatedAt")
+      VALUES (
+        ${eligibleCompleted.id}::uuid,
+        ${"email"},
+        ${eligibleCompleted.subject ?? "syn"},
+        ${"Synthetic unrelated newsletter"},
+        ${"synthetic unrelated newsletter"},
+        ${"syn-source-hash"},
+        ${oldAt.toISOString()}::timestamp
+      )
+    `);
+    await db.insert(emailClassificationObservation).values({
+      emailId: eligibleCompleted.id,
+      runId: endedRun!.id,
+      checksum: eligibleCompleted.checksum,
+      classification: "unrelated",
+      stage: "rule",
+      classificationVersion: "v1",
+      application: "applied",
+      createdAt: oldAt,
+    });
+
+    // Protected rows (NONE of these may be compacted):
+    const tooRecent = await makeEmail("keep-recent", {
+      receivedAt: recentAt,
+      createdAt: recentAt,
+      updatedAt: recentAt,
+    });
+    const relatedRow = await makeEmail("keep-related", {
+      classification: "related",
+    });
+    const uncertainRow = await makeEmail("keep-uncertain", {
+      classification: "uncertain",
+    });
+    const pendingRow = await makeEmail("keep-pending", {
+      status: "pending",
+    });
+    const withPurchaseLink = await makeEmail("keep-purchase-link");
+    await db.insert(emailPurchaseLink).values({
+      emailId: withPurchaseLink.id,
+      purchaseId: synPurchase!.id,
+      kind: "linked",
+    });
+    const withDecision = await makeEmail("keep-decision");
+    await db.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      subject: `email:${withDecision.id}`,
+      slot: "classification",
+      field: "classification",
+      value: "unrelated",
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    const withException = await makeEmail("keep-data-exception");
+    await db.insert(dataExceptionRecord).values({
+      entityKind: "email",
+      entityId: withException.id,
+      check: "email_relevance_undecided",
+      reason: "not_applicable",
+      note: "Synthetic waiver",
+    });
+    const withRunOperation = await makeEmail("keep-run-operation");
+    await db.insert(runOperation).values({
+      runId: endedRun!.id,
+      kind: "target_outcome",
+      operationId: `op-${withRunOperation.id}`,
+      inputFingerprint: `fp-${withRunOperation.id}`,
+      state: "completed",
+      result: {
+        target: {
+          entity: "email",
+          entityId: withRunOperation.id,
+          state: "completed",
+          outcome: "unrelated",
+          completedAt: oldAt.toISOString(),
+        },
+      },
+    });
+    const withReceipt = await makeEmail("keep-receipt");
+    await db.insert(mailHandlingReceipt).values({
+      runId: endedRun!.id,
+      emailId: withReceipt.id,
+      key: `syn-receipt-${withReceipt.id}`,
+      receipt: { kind: "classified" },
+    });
+    const withAttachment = await makeEmail("keep-attachment");
+    await db.insert(entityAttachment).values({
+      entityKind: "email",
+      entityId: withAttachment.id,
+      imageId: synImage!.id,
+    });
+    const withShipmentCapture = await makeEmail("keep-shipment-capture");
+    await db.insert(shipmentSourceCapture).values({
+      sourceKey: `syn-capture-${withShipmentCapture.id}`,
+      emailId: withShipmentCapture.id,
+      checksum: withShipmentCapture.checksum,
+      actorUserId: ctx.actor.userId,
+      source: {
+        kind: "email",
+        emailId: parseShortcodeFor("email", withShipmentCapture.shortcode),
+        checksum: withShipmentCapture.checksum,
+      },
+    });
+    const withOrderMail = await makeEmail("keep-order-mail", {
+      orderMailId: synOrderMail!.id,
+    });
+    const withActiveRun = await makeEmail("keep-active-run", {
+      runId: activeRun!.id,
+    });
+    const withUnverifiedDecision = await makeEmail("keep-unverified");
+    await db.insert(emailClassificationObservation).values({
+      emailId: withUnverifiedDecision.id,
+      runId: endedRun!.id,
+      checksum: withUnverifiedDecision.checksum,
+      classification: "unrelated",
+      stage: "model",
+      classificationVersion: "v1",
+      application: "unverified",
+      createdAt: oldAt,
+    });
+    const withConflict = await makeEmail("keep-conflict");
+    await db.insert(emailClassificationObservation).values({
+      emailId: withConflict.id,
+      runId: endedRun!.id,
+      checksum: withConflict.checksum,
+      classification: "unrelated",
+      stage: "model",
+      classificationVersion: "v1",
+      application: "applied",
+      conflict: {
+        kind: "member_disagreement",
+        memberClassification: "related",
+      } as never,
+      createdAt: oldAt,
+    });
+
+    const outcome = await compactOldUnrelatedEmails(ctx.db, { now });
+    expect(outcome).toEqual({ affected: 2, more: false });
+
+    // Eligible emails are gone from Email, QualitySnapshot, SearchDocument, and observations,
+    // tombstoned in Entity, and backfilled into MailboxMessage with emailId = NULL & compactedAt set.
+    const remainingIds = new Set(
+      (await db.select({ id: email.id }).from(email)).map((r) => r.id),
+    );
+    expect(remainingIds.has(eligibleCompleted.id)).toBe(false);
+    expect(remainingIds.has(eligibleExcluded.id)).toBe(false);
+    for (const kept of [
+      tooRecent,
+      relatedRow,
+      uncertainRow,
+      pendingRow,
+      withPurchaseLink,
+      withDecision,
+      withException,
+      withRunOperation,
+      withReceipt,
+      withAttachment,
+      withShipmentCapture,
+      withOrderMail,
+      withActiveRun,
+      withUnverifiedDecision,
+      withConflict,
+    ]) {
+      expect(remainingIds.has(kept.id), `Expected ${kept.messageId} kept`).toBe(
+        true,
+      );
+    }
+
+    const { rows: compactedSnapshots } = await db.execute<{ cnt: number }>(sql`
+      SELECT count(*)::int AS cnt FROM "QualitySnapshot"
+      WHERE "entityId" = ${eligibleCompleted.id}::uuid
+    `);
+    const { rows: compactedSearch } = await db.execute<{ cnt: number }>(sql`
+      SELECT count(*)::int AS cnt FROM "SearchDocument"
+      WHERE "entityId" = ${eligibleCompleted.id}::uuid
+    `);
+    const { rows: compactedEntity } = await db.execute<{
+      deletedAt: Date | null;
+    }>(sql`
+      SELECT "deletedAt" FROM "Entity"
+      WHERE id = ${eligibleCompleted.id}::uuid
+    `);
+    expect(compactedSnapshots[0]?.cnt).toBe(0);
+    expect(compactedSearch[0]?.cnt).toBe(0);
+    expect(compactedEntity[0]?.deletedAt).not.toBeNull();
+
+    const mmRows = await db.select().from(mailboxMessage);
+    const byMsg = new Map(mmRows.map((row) => [row.messageId, row]));
+    expect(byMsg.get("compact-eligible-completed")).toMatchObject({
+      ledgerPartyId: party.id,
+      provider: "gmail",
+      mailboxId,
+      messageId: "compact-eligible-completed",
+      threadId: "thread-compact-eligible-completed",
+      senderAddress: "compact-eligible-completed@news.example",
+      subject: "Subject for compact-eligible-completed",
+      classification: "unrelated",
+      classificationVersion: "v1",
+      checksum: eligibleCompleted.checksum,
+      emailId: null,
+      compactedAt: now,
+    });
+    expect(byMsg.get("compact-eligible-excluded")?.emailId).toBeNull();
+    expect(byMsg.get("compact-eligible-excluded")?.compactedAt).toEqual(now);
+
+    // 1. Gmail history sync skips compacted unrelated messages via MailboxMessage without re-fetching.
+    const seen = await readExistingGmailMessageIds(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageIds: [
+        "compact-eligible-completed",
+        "compact-eligible-excluded",
+        "brand-new-msg",
+      ],
+    });
+    expect([...seen].sort()).toEqual([
+      "compact-eligible-completed",
+      "compact-eligible-excluded",
+    ]);
+
+    const fetchedIds: string[] = [];
+    const provider: GmailProvider = {
+      getProfile: async () => ({ historyId: "200" }),
+      listMessages: async () => ({}),
+      listHistory: async () => ({}),
+      getAttachment: async () => ({ data: "" }),
+      getMessage: async (id) => {
+        fetchedIds.push(id);
+        return {
+          id,
+          internalDate: "1788220800000",
+          payload: {
+            mimeType: "text/plain",
+            headers: [
+              { name: "From", value: "orders@brandnew.example" },
+              { name: "Subject", value: "Synthetic order" },
+            ],
+            body: {
+              data: Buffer.from("Synthetic order").toString("base64url"),
+            },
+          },
+        };
+      },
+    };
+    await ingestGmailMessages(ctx.db, provider, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      historyAcquisition: true,
+      messageIds: ["compact-eligible-completed", "brand-new-msg"],
+    });
+    expect(fetchedIds).toEqual(["brand-new-msg"]);
+
+    // 2. Promoting / reclassifying a compacted MailboxMessage creates & links an Email transactionally
+    //    without losing recorded header/checksum provenance.
+    const promoted = await promoteMailboxMessageToEmail(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "compact-eligible-completed",
+      classification: "related",
+      classificationStage: "resolution",
+      classificationReason: "Member reclassified compacted message as order",
+      status: "pending",
+    });
+    expect(promoted.created).toBe(true);
+    expect(promoted.email).toMatchObject({
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "compact-eligible-completed",
+      threadId: "thread-compact-eligible-completed",
+      sender: "compact-eligible-completed@news.example",
+      subject: "Subject for compact-eligible-completed",
+      checksum: eligibleCompleted.checksum,
+      classification: "related",
+      classificationStage: "resolution",
+      status: "pending",
+    });
+    expect(promoted.mailboxMessage).toMatchObject({
+      messageId: "compact-eligible-completed",
+      emailId: promoted.email.id,
+      compactedAt: null,
+      classification: "related",
+    });
   });
 });

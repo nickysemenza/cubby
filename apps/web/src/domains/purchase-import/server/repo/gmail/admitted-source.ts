@@ -17,6 +17,10 @@ import {
   withEmailEvidenceWrite,
   type EmailEvidenceWriteScope,
 } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
+import {
+  readExistingGmailMessageIds,
+  recordMailboxMessagesBatch,
+} from "~/domains/purchase-import/server/repo/gmail/mailbox-message";
 import { runInGmailPublication } from "~/domains/purchase-import/server/repo/gmail/publication-context";
 import {
   saveReclassificationReceipt,
@@ -406,30 +410,23 @@ export async function publishHistoryAcquisitionBatch(
           reason: "removed" as const,
         })),
       };
-    const existing = new Set(
-      (
-        await tx
-          .select({ messageId: emailTable.messageId })
-          .from(emailTable)
-          .where(
-            and(
-              eq(emailTable.ledgerPartyId, partyId),
-              eq(emailTable.provider, "gmail"),
-              eq(emailTable.mailboxId, input.mailboxId),
-              inArray(
-                emailTable.messageId,
-                input.items.map((item) => item.messageId),
-              ),
-            ),
-          )
-          .for("update")
-      ).map((row) => row.messageId),
-    );
+    const messageIds = input.items.map((item) => item.messageId);
+    const existing = await readExistingGmailMessageIds(txDb, {
+      ledgerPartyId: input.ledgerPartyId,
+      mailboxId: input.mailboxId,
+      messageIds,
+    });
     const pending = input.items.filter((item) => !existing.has(item.messageId));
     if (!pending.length) return { published: [], declined: [] };
     const now = new Date();
     const parsedRunId = input.runId ? runEntityId.parse(input.runId) : null;
-    const prepared = pending.map((item) => {
+    const unrelatedItems = pending.filter(
+      (item) => item.classification === "unrelated",
+    );
+    const promotedItems = pending.filter(
+      (item) => item.classification !== "unrelated",
+    );
+    const prepared = promotedItems.map((item) => {
       const emailId = parseEntityId("email", crypto.randomUUID());
       const obsPayload = {
         emailId,
@@ -448,88 +445,119 @@ export async function publishHistoryAcquisitionBatch(
       const observationId = crypto.randomUUID();
       return { item, emailId, observationId, obsPayload };
     });
-    await insertManyWithShortcode(
-      tx,
-      "email",
-      prepared.map(({ item, emailId }) => ({
-        id: emailId,
-        ledgerPartyId: partyId,
-        provider: "gmail" as const,
+    if (prepared.length) {
+      await insertManyWithShortcode(
+        tx,
+        "email",
+        prepared.map(({ item, emailId }) => ({
+          id: emailId,
+          ledgerPartyId: partyId,
+          provider: "gmail" as const,
+          mailboxId: input.mailboxId,
+          messageId: item.messageId,
+          checksum: item.checksum,
+          sender: item.sender,
+          subject: item.subject,
+          receivedAt: item.receivedAt,
+          threadId: item.threadId,
+          historyId: item.historyId,
+          labelIds: [...item.labelIds],
+          executionPolicy: input.executionPolicy,
+          searchOrigin: "discovery" as const,
+          classification: item.classification,
+          classificationStage: item.stage,
+          classificationReason: item.reason,
+          classificationVersion: item.classificationVersion,
+          status: "pending" as const,
+        })),
+      );
+      await tx
+        .insert(emailClassificationObservation)
+        .values(
+          prepared.map(({ item, observationId, obsPayload }) => ({
+            ...obsPayload,
+            id: observationId,
+            publication: item.publication,
+            application: "applied" as const,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing();
+      if (requester?.purpose === "mail_discovery") {
+        const insertedRows = await tx
+          .select({
+            id: emailTable.id,
+            shortcode: emailTable.shortcode,
+            checksum: emailTable.checksum,
+            status: emailTable.status,
+            ledgerPartyId: emailTable.ledgerPartyId,
+            mailboxId: emailTable.mailboxId,
+          })
+          .from(emailTable)
+          .where(
+            inArray(
+              emailTable.id,
+              prepared.map(({ emailId }) => emailId),
+            ),
+          );
+        const byId = new Map(insertedRows.map((row) => [row.id, row]));
+        await recordDiscoveryEmailReceiptsBatch(
+          txDb,
+          requester,
+          input.mailboxId,
+          prepared.flatMap(({ emailId, observationId, item }) => {
+            const emailRow = byId.get(emailId);
+            return emailRow
+              ? [
+                  {
+                    email: emailRow,
+                    observation: {
+                      id: observationId,
+                      classification: item.classification,
+                      stage: item.stage,
+                    },
+                  },
+                ]
+              : [];
+          }),
+        );
+      }
+    }
+    // Record canonical mailbox identity for every discovered message in this
+    // batch: unrelated messages remain compact identity-only rows (emailId NULL,
+    // no Email/Entity/QualitySnapshot bloat), while uncertain/related messages
+    // link atomically to their newly promoted Email row.
+    await recordMailboxMessagesBatch(tx, [
+      ...unrelatedItems.map((item) => ({
+        ledgerPartyId: input.ledgerPartyId,
         mailboxId: input.mailboxId,
         messageId: item.messageId,
-        checksum: item.checksum,
-        sender: item.sender,
-        subject: item.subject,
-        receivedAt: item.receivedAt,
         threadId: item.threadId,
-        historyId: item.historyId,
-        labelIds: [...item.labelIds],
-        executionPolicy: input.executionPolicy,
-        searchOrigin: "discovery" as const,
+        internalDate: item.receivedAt,
+        senderAddress: item.sender,
+        subject: item.subject,
         classification: item.classification,
-        classificationStage: item.stage,
-        classificationReason: item.reason,
         classificationVersion: item.classificationVersion,
-        status:
-          item.classification === "unrelated"
-            ? ("completed" as const)
-            : ("pending" as const),
+        checksum: item.checksum,
+        emailId: null,
       })),
-    );
-    await tx
-      .insert(emailClassificationObservation)
-      .values(
-        prepared.map(({ item, observationId, obsPayload }) => ({
-          ...obsPayload,
-          id: observationId,
-          publication: item.publication,
-          application: "applied" as const,
-          createdAt: now,
-        })),
-      )
-      .onConflictDoNothing();
-    if (requester?.purpose === "mail_discovery") {
-      const insertedRows = await tx
-        .select({
-          id: emailTable.id,
-          shortcode: emailTable.shortcode,
-          checksum: emailTable.checksum,
-          status: emailTable.status,
-          ledgerPartyId: emailTable.ledgerPartyId,
-          mailboxId: emailTable.mailboxId,
-        })
-        .from(emailTable)
-        .where(
-          inArray(
-            emailTable.id,
-            prepared.map(({ emailId }) => emailId),
-          ),
-        );
-      const byId = new Map(insertedRows.map((row) => [row.id, row]));
-      await recordDiscoveryEmailReceiptsBatch(
-        txDb,
-        requester,
-        input.mailboxId,
-        prepared.flatMap(({ emailId, observationId, item }) => {
-          const emailRow = byId.get(emailId);
-          return emailRow
-            ? [
-                {
-                  email: emailRow,
-                  observation: {
-                    id: observationId,
-                    classification: item.classification,
-                    stage: item.stage,
-                  },
-                },
-              ]
-            : [];
-        }),
-      );
-    }
+      ...prepared.map(({ item, emailId }) => ({
+        ledgerPartyId: input.ledgerPartyId,
+        mailboxId: input.mailboxId,
+        messageId: item.messageId,
+        threadId: item.threadId,
+        internalDate: item.receivedAt,
+        senderAddress: item.sender,
+        subject: item.subject,
+        classification: item.classification,
+        classificationVersion: item.classificationVersion,
+        checksum: item.checksum,
+        emailId,
+      })),
+    ]);
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return {
-      published: prepared.map(({ item }) => ({
+      published: pending.map((item) => ({
         messageId: item.messageId,
         classification: item.classification,
       })),

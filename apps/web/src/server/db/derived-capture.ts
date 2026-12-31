@@ -13,6 +13,63 @@ import {
 export const membershipKey = (table: string) =>
   table === "TransactionImportRecord" ? "statementRowId" : undefined;
 
+/**
+ * High-churn telemetry, heartbeat, and operational columns on open-captured
+ * tables that no derived projection or data-quality evaluator reads. Filtered
+ * against every explicitly named `readColumns` and match column below so any
+ * future declaration that begins reading one automatically re-enables capture.
+ */
+const NON_SEMANTIC_DERIVED_CAPTURE_COLUMNS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  DeviceInstall: [
+    "appleIntelligenceAvailable",
+    "automaticWork",
+    "backgroundAlerts",
+    "bundle",
+    "lastSeenAt",
+    "osVersion",
+    "pushLastError",
+    "pushRegistration",
+    "remotePaused",
+    "updatedAt",
+  ],
+  Email: [
+    "executionPolicy",
+    "funnelPreviewState",
+    "historyId",
+    "importAttempts",
+    "labelIds",
+    "latestOutcomeDetail",
+    "projectionComputedAt",
+    "searchExpiresAt",
+    "searchOrigin",
+    "updatedAt",
+  ],
+  Run: [
+    "auditedAt",
+    "coordinatorStartedAt",
+    "dispatchError",
+    "dispatchEventId",
+    "heartbeatAt",
+    "imported",
+    "liveProgress",
+    "ordersSeen",
+    "progress",
+    "progressEventIds",
+    "progressHistory",
+    "skipped",
+    "updated",
+    "updatedAt",
+  ],
+};
+
+export function nonSemanticDerivedCaptureColumns(
+  table: string,
+): readonly string[] {
+  return NON_SEMANTIC_DERIVED_CAPTURE_COLUMNS[table] ?? [];
+}
+
 export type DerivedCaptureTable = {
   /** Columns whose change a reader declares; null means every column. */
   readonly watched: readonly string[] | null;
@@ -116,26 +173,35 @@ export function derivedCaptureTables(): ReadonlyMap<
     const inputs = byTable.get(table)!;
     const open = inputs.filter((input) => !input.columns);
     const named = new Set(inputs.flatMap((input) => readColumns(input) ?? []));
-    const ignored = open.length
-      ? [
-          ...open
-            .map((input) => new Set(input.except ?? []))
-            .reduce((all, next) => {
-              // Each set above is fresh, so narrowing the first in place is safe.
-              for (const column of all)
-                if (!next.has(column)) all.delete(column);
-              return all;
-            }),
-        ]
-          .filter((column) => !named.has(column))
-          .sort()
-      : [];
     const previous = new Set<string>();
+    const matchedColumns = new Set<string>();
     for (const input of inputs) {
       const match = singleMatch(input);
-      if (match && (match[0] !== "id" || input.json) && !input.targetWhere)
+      if (match && (match[0] !== "id" || input.json) && !input.targetWhere) {
         previous.add(previousKey(input, match[0]));
+        matchedColumns.add(match[0]);
+      }
+      for (const col of Object.keys(input.where ?? {})) {
+        matchedColumns.add(col);
+      }
     }
+    const ignored = open.length
+      ? [
+          ...new Set([
+            ...open
+              .map((input) => new Set(input.except ?? []))
+              .reduce((all, next) => {
+                // Each set above is fresh, so narrowing the first in place is safe.
+                for (const column of all)
+                  if (!next.has(column)) all.delete(column);
+                return all;
+              }),
+            ...nonSemanticDerivedCaptureColumns(table),
+          ]),
+        ]
+          .filter((column) => !named.has(column) && !matchedColumns.has(column))
+          .sort()
+      : [];
     // An unwatched column never reaches the trigger's changed list, so it
     // could move an owner unseen.
     const ownerKinds =

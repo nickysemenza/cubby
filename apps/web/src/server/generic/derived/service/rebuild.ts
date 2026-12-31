@@ -26,9 +26,8 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
-  assertSourceRevisionCommitFence,
   captureSourceRevisionFence,
-  isSourceRevisionFresh,
+  publishFencedProjectionObligation,
   StaleSourceRevision,
 } from "~/server/generic/derived/repo/write-capture";
 import type {
@@ -212,12 +211,6 @@ export async function rebuildSnapshotPage(
           : undefined;
         if (prepared !== undefined)
           publish = async (tx) => {
-            if (
-              revisionFence &&
-              !(await isSourceRevisionFresh(tx, revisionFence))
-            ) {
-              throw new StaleSourceRevision();
-            }
             const apply = (selected: readonly string[]) =>
               compute.publish(
                 tx,
@@ -225,13 +218,13 @@ export async function rebuildSnapshotPage(
                 prepared,
                 Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
               );
-            const started = revisions
-              ? await publishEditedResearch(tx, declaration, revisions, apply)
-              : await apply(ids);
-            if (revisionFence) {
-              await assertSourceRevisionCommitFence(tx, revisionFence);
-            }
-            return started;
+            const runPublish = () =>
+              revisions
+                ? publishEditedResearch(tx, declaration, revisions, apply)
+                : apply(ids);
+            return revisionFence
+              ? publishFencedProjectionObligation(tx, revisionFence, runPublish)
+              : runPublish();
           };
       } else {
         const values = ids.length ? await compute(db, ids) : new Map();

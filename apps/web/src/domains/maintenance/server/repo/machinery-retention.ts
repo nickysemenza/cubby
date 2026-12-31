@@ -2,6 +2,7 @@ import { AI_USAGE_RAW_RETENTION_DAYS } from "@cubby/schemas/ai-cost";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import {
   emailStatus,
+  mailboxClassification,
   mailboxClassificationStage,
   retainedMailContent,
   retainedMailClassificationWait,
@@ -11,12 +12,14 @@ import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import {
   buildCaptureSearchText,
   extractEmailCaptureEvidence,
   putShipmentCaptureContent,
 } from "~/domains/shipment/server/repo/capture-content-storage";
+import { senderAddress as extractSenderAddress } from "~/lib/vendor/domains";
 import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import {
   aiUsageRaw as u,
@@ -25,11 +28,17 @@ import {
 } from "~/server/ai/repo/ai-usage-aggregation";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { aiUsage, shipmentSourceCapture } from "~/server/db/schema";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  aiUsage,
+  mailboxMessage,
+  shipmentSourceCapture,
+} from "~/server/db/schema";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
+import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const utcTimestamp = (date: Date) => sql`${date.toISOString()}::timestamp`;
@@ -44,6 +53,8 @@ const COMPLETED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 14;
 const ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 30;
 /** Superseded or soft-deleted/excluded mail classification observations are pruned after this. */
 const CLASSIFICATION_OBSERVATION_RETENTION_DAYS = 14;
+/** Settled unreferenced unrelated `Email` rows compact into `MailboxMessage` after this. */
+const UNRELATED_EMAIL_COMPACTION_RETENTION_DAYS = 30;
 /** Non-receipt telemetry events on terminal ImageProcessingJobs are pruned after this. */
 const IMAGE_PROCESSING_EVENT_RETENTION_DAYS = 30;
 const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 7;
@@ -74,6 +85,11 @@ const TERMINAL_IMAGE_JOB_STATES = [
   imageProcessingJobState.enum.ready,
   imageProcessingJobState.enum.skipped,
   imageProcessingJobState.enum.failed,
+] as const;
+const COMPACTABLE_UNRELATED_EMAIL_STATUSES = [
+  emailStatus.enum.completed,
+  emailStatus.enum.deleted,
+  emailStatus.enum.excluded,
 ] as const;
 
 /**
@@ -151,6 +167,7 @@ type RetentionCounts = {
   runOperationsCompacted: number;
   mailHandlingReceiptsPruned: number;
   classificationObservationsPruned: number;
+  unrelatedEmailsCompacted: number;
   imageProcessingEventsPruned: number;
   shipmentCapturesOffloaded: number;
 };
@@ -165,6 +182,7 @@ const EMPTY_RETENTION_COUNTS: RetentionCounts = {
   runOperationsCompacted: 0,
   mailHandlingReceiptsPruned: 0,
   classificationObservationsPruned: 0,
+  unrelatedEmailsCompacted: 0,
   imageProcessingEventsPruned: 0,
   shipmentCapturesOffloaded: 0,
 };
@@ -987,6 +1005,312 @@ export async function pruneOldClassificationObservations(
   return { affected, more: affected >= batchSize };
 }
 
+type CompactableEmailRow = {
+  id: string;
+  ledgerPartyId: string;
+  provider: string;
+  mailboxId: string;
+  messageId: string;
+  threadId: string | null;
+  receivedAt: Date | null;
+  sender: string | null;
+  subject: string | null;
+  classification: typeof mailboxClassification.enum.unrelated;
+  classificationVersion: string | null;
+  checksum: string;
+  createdAt: Date;
+};
+
+/**
+ * Safely compact settled unrelated `Email` rows older than 30 days into
+ * compact canonical `MailboxMessage` rows (`emailId = NULL`, `compactedAt = now()`).
+ *
+ * Strictly preserved (never compacted):
+ * - any `Email` younger than 30 days (by `coalesce(receivedAt, createdAt)` or `updatedAt`)
+ * - any `related`, `uncertain`, or unclassified `Email`, or `resolution` stage
+ * - any `pending`, `researching`, or `unsettled` `Email`
+ * - any `Email` with an `OrderMail`, `EmailPurchaseLink`, `SourceOrderObservation`,
+ *   `Decision`, `DataException`, `RunOperation`, `MailHandlingReceipt`,
+ *   `EmailRetrievalFailure`, `EntityAttachment`, `EntityLink`, `ShipmentSourceCapture`,
+ *   `ShipmentTrackingLink`, open `NeedsYouQuestion`, active `Run`, `orderKeys`, or `trackingKeys`
+ * - any `Email` with a review conflict (`emailReviewConflictSql`), an unverified or
+ *   conflicted observation, or Wave 3 carrier-feed / isolated-exception guards.
+ */
+export async function compactOldUnrelatedEmails(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 500;
+  const cutoff = new Date(
+    now.getTime() - UNRELATED_EMAIL_COMPACTION_RETENTION_DAYS * DAY_MS,
+  );
+  const compacted = await withTransaction(db, async (tx) => {
+    const { rows: targets } = await tx.execute<CompactableEmailRow>(sql`
+      SELECT
+        "Email".id::text AS id,
+        "Email"."ledgerPartyId"::text AS "ledgerPartyId",
+        "Email".provider,
+        "Email"."mailboxId",
+        "Email"."messageId",
+        "Email"."threadId",
+        "Email"."receivedAt",
+        "Email".sender,
+        "Email".subject,
+        "Email".classification,
+        "Email"."classificationVersion",
+        "Email".checksum,
+        "Email"."createdAt"
+      FROM "Email"
+      WHERE "Email".classification = ${mailboxClassification.enum.unrelated}
+        AND "Email".status = ANY(${textArrayParam(COMPACTABLE_UNRELATED_EMAIL_STATUSES)})
+        AND "Email"."classificationStage" IS DISTINCT FROM ${mailboxClassificationStage.enum.resolution}
+        AND "Email"."orderMailId" IS NULL
+        AND coalesce("Email"."receivedAt", "Email"."createdAt") < ${utcTimestamp(cutoff)}
+        AND "Email"."updatedAt" < ${utcTimestamp(cutoff)}
+        AND (
+          "Email"."orderKeys" IS NULL
+          OR jsonb_typeof("Email"."orderKeys") <> 'array'
+          OR jsonb_array_length("Email"."orderKeys") = 0
+        )
+        AND (
+          "Email"."trackingKeys" IS NULL
+          OR jsonb_typeof("Email"."trackingKeys") <> 'array'
+          OR jsonb_array_length("Email"."trackingKeys") = 0
+        )
+        -- includes-deleted: soft-deleted Runs are no longer active and soft-deleted attachments/links still block compaction for provenance safety.
+        AND (
+          "Email"."runId" IS NULL
+          OR EXISTS (
+            -- includes-deleted: a soft-deleted Run is no longer in flight.
+            SELECT 1 FROM "Run" r
+            WHERE r.id = "Email"."runId"
+              AND (
+                r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+                OR r."deletedAt" IS NOT NULL
+              )
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "EmailPurchaseLink" l
+          WHERE l."emailId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "SourceOrderObservation" s
+          WHERE s."emailId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "MailHandlingReceipt" m
+          WHERE m."emailId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "EmailRetrievalFailure" f
+          WHERE f."emailId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "ShipmentSourceCapture" ssc
+          WHERE ssc."emailId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "ShipmentTrackingLink" stl
+          WHERE stl."emailId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "DataException" de
+          WHERE de."entityId" = "Email".id
+            AND de."entityKind" = ${"email"}
+        )
+        -- includes-deleted: preserve Emails that ever held an attachment.
+        AND NOT EXISTS (
+          SELECT 1 FROM "EntityAttachment" ea
+          WHERE ea."entityId" = "Email".id
+            AND ea."entityKind" = ${"email"}
+        )
+        -- includes-deleted: preserve Emails that ever held an entity link.
+        AND NOT EXISTS (
+          SELECT 1 FROM "EntityLink" el
+          WHERE el."fromEntityId" = "Email".id
+            OR el."toEntityId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "RunOperation" ro
+          WHERE ro."targetEntityId" = "Email".id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "NeedsYouQuestion" q
+          WHERE q."primaryEntityId" = "Email".id
+            AND q."primaryEntity" = ${"email"}
+            AND q.status = ${"open"}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "Decision" d
+          WHERE d.subject = 'email:' || "Email".id::text
+            OR d.other = 'email:' || "Email".id::text
+            OR d.other = "Email".id::text
+            OR (
+              jsonb_typeof(d.value) = 'object'
+              AND d.value->>'emailId' = "Email".id::text
+            )
+        )
+        -- includes-deleted: a soft-deleted Run is no longer in flight.
+        AND NOT EXISTS (
+          SELECT 1 FROM "EmailCandidateObservation" co
+          WHERE co."emailId" = "Email".id
+            AND co."runId" IS NOT NULL
+            -- includes-deleted: a soft-deleted Run is no longer in flight.
+            AND NOT EXISTS (
+              SELECT 1 FROM "Run" r
+              WHERE r.id = co."runId"
+                AND (
+                  r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+                  OR r."deletedAt" IS NOT NULL
+                )
+            )
+        )
+        -- includes-deleted: checks both live and soft-deleted Emails and Runs for observation safety.
+        AND NOT EXISTS (
+          SELECT 1 FROM "EmailClassificationObservation" o
+          WHERE o."emailId" = "Email".id
+            AND (
+              o.application = ${"unverified"}
+              OR o.conflict IS NOT NULL
+              OR (
+                o."runId" IS NOT NULL
+                -- includes-deleted: a soft-deleted Run is no longer in flight.
+                AND NOT EXISTS (
+                  SELECT 1 FROM "Run" r
+                  WHERE r.id = o."runId"
+                    AND (
+                      r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+                      OR r."deletedAt" IS NOT NULL
+                    )
+                )
+              )
+              OR EXISTS (
+                SELECT 1 FROM "Decision" d
+                WHERE jsonb_typeof(d.value) = 'object'
+                  AND (
+                    d.value->>'subjectId' = o.id::text
+                    OR d.value->>'observationId' = o.id::text
+                  )
+              )
+              OR EXISTS (
+                SELECT 1 FROM "MailHandlingReceipt" m
+                WHERE m."runId" = o."runId"
+                  AND jsonb_typeof(m.receipt) = 'object'
+                  AND m.receipt->>'observationId' = o.id::text
+              )
+              OR (
+                o.checksum IS NOT DISTINCT FROM "Email".checksum
+                AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
+                AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
+                AND "Email"."structuredSignals"->>'carrierFeed' IS NOT NULL
+              )
+              OR (
+                o.checksum IS NOT DISTINCT FROM "Email".checksum
+                AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
+                AND (
+                  starts_with(coalesce("Email"."classificationReason", ''), ${"Isolated classification exception: "})
+                  OR "Email"."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
+                )
+              )
+            )
+        )
+        AND NOT (${emailReviewConflictSql()})
+      ORDER BY coalesce("Email"."receivedAt", "Email"."createdAt") ASC, "Email".id ASC
+      LIMIT ${batchSize}
+      FOR UPDATE OF "Email" SKIP LOCKED
+    `);
+    if (targets.length === 0) return 0;
+
+    // 1. Backfill / upsert canonical MailboxMessage identities before removing Email rows.
+    await tx
+      .insert(mailboxMessage)
+      .values(
+        targets.map((row) => ({
+          ledgerPartyId:
+            row.ledgerPartyId as typeof mailboxMessage.$inferInsert.ledgerPartyId,
+          provider: row.provider,
+          mailboxId: row.mailboxId,
+          messageId: row.messageId,
+          threadId: row.threadId,
+          internalDate: row.receivedAt ? new Date(row.receivedAt) : null,
+          senderAddress:
+            extractSenderAddress(row.sender) ?? (row.sender?.trim() || null),
+          subject: row.subject?.trim() || null,
+          classification: row.classification,
+          classificationVersion: row.classificationVersion,
+          checksum: row.checksum,
+          emailId: null,
+          firstSeenAt: new Date(row.createdAt),
+          lastSeenAt: now,
+          compactedAt: now,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [
+          mailboxMessage.ledgerPartyId,
+          mailboxMessage.provider,
+          mailboxMessage.mailboxId,
+          mailboxMessage.messageId,
+        ],
+        set: {
+          threadId: sql`COALESCE(EXCLUDED."threadId", "MailboxMessage"."threadId")`,
+          internalDate: sql`COALESCE(EXCLUDED."internalDate", "MailboxMessage"."internalDate")`,
+          senderAddress: sql`COALESCE(EXCLUDED."senderAddress", "MailboxMessage"."senderAddress")`,
+          subject: sql`COALESCE(EXCLUDED."subject", "MailboxMessage"."subject")`,
+          classification: sql`COALESCE(EXCLUDED.classification, "MailboxMessage".classification)`,
+          classificationVersion: sql`COALESCE(EXCLUDED."classificationVersion", "MailboxMessage"."classificationVersion")`,
+          checksum: sql`COALESCE(EXCLUDED.checksum, "MailboxMessage".checksum)`,
+          emailId: null,
+          firstSeenAt: sql`LEAST("MailboxMessage"."firstSeenAt", EXCLUDED."firstSeenAt")`,
+          lastSeenAt: now,
+          compactedAt: now,
+        },
+      });
+
+    const targetIds = targets.map((row) => row.id);
+
+    // 2. Remove dependent projections, non-referenced observations, and the Email row
+    //    without triggering spurious derived-capture churn for compacted unrelated rows,
+    //    then tombstone Entity per ADR 0006.
+    await withoutDerivedCapture(tx, async () => {
+      await tx.execute(sql`
+        DELETE FROM "QualitySnapshot"
+        WHERE kind = ${"email"} AND "entityId" = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tx.execute(sql`
+        DELETE FROM "SearchDocument"
+        WHERE "entityKind" = ${"email"} AND "entityId" = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tx.execute(sql`
+        DELETE FROM "EmailCandidateObservation"
+        WHERE "emailId" = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tx.execute(sql`
+        DELETE FROM "EmailClassificationObservation"
+        WHERE "emailId" = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tx.execute(sql`
+        DELETE FROM "EmailTrackingRef"
+        WHERE "emailId" = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tx.execute(sql`
+        DELETE FROM "Email"
+        WHERE id = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tx.execute(sql`
+        UPDATE "Entity"
+        SET "deletedAt" = coalesce("deletedAt", ${utcTimestamp(now)})
+        WHERE id = ANY(${uuidArrayParam(targetIds)}) AND kind = ${"email"}
+      `);
+    });
+
+    return targets.length;
+  });
+  return { affected: compacted, more: compacted >= batchSize };
+}
+
 /**
  * Keyset-paged pruning of `ImageProcessingEvent` rows older than 30 days on
  * terminal jobs (`ready`, `skipped`, `failed`), walking `ImageProcessingEvent_prune_idx`.
@@ -1111,6 +1435,13 @@ const RETENTION_PHASES = [
     phase: "emailClassificationObservations",
     count: "classificationObservationsPruned",
     batch: (db, now) => pruneOldClassificationObservations(db, { now }),
+  },
+  {
+    // After observations/receipts: pruned receipts and observations release
+    // settled unrelated >30d Email rows for canonical MailboxMessage compaction.
+    phase: "unrelatedEmails",
+    count: "unrelatedEmailsCompacted",
+    batch: (db, now) => compactOldUnrelatedEmails(db, { now }),
   },
   {
     phase: "imageProcessingEvents",

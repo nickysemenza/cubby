@@ -313,6 +313,27 @@ const { definition, readSchemas } = defineEntityModel({
         },
       },
     }),
+    fkEdge({
+      column: "MailboxMessage.emailId",
+      from: "row:MailboxMessage",
+      to: "email",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "metadata",
+        label: "mailbox message identity",
+        description:
+          "Canonical mailbox message row linking back to a promoted Email entity.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Mailbox message identity clears emailId via ON DELETE SET NULL when an unrelated Email compacts.",
+        },
+      },
+    }),
   ],
 
   names: { singular: "Email", plural: "Emails" },

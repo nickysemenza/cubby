@@ -44,7 +44,10 @@ import {
   requestTargetSweep,
   withoutDerivedCapture,
 } from "~/server/generic/derived/repo/write-capture";
-import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
+import {
+  catchUpDerivedPage,
+  catchUpQualityPage,
+} from "~/server/generic/derived/service/catch-up";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
@@ -2167,5 +2170,77 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(dependentSweep).toBeDefined();
     expect(dependentSweep!.oldestAgeMs).toBeGreaterThanOrEqual(13 * 60_000);
     expect(status.health).toBe("warning");
+  });
+
+  it("carries explicit sourceVersion/capturedVersion on fences and fences catchUpQualityPage against concurrent source writes", async () => {
+    const db = unwrapDb(ctx.db);
+    const item = await project("quality catchup fence");
+    await drainAll();
+
+    // 1. Verify explicit sourceVersion / capturedVersion generation metadata.
+    await updateProjectCost(item.id, 250);
+    const capturedRows = await readCapturedWrites(ctx.db, 100);
+    const projectRow = capturedRows.find(
+      (row) => row.table === "Project" && row.entityId === item.id,
+    );
+    expect(projectRow).toBeDefined();
+    const fence = await captureSourceRevisionFence(
+      ctx.db,
+      ["Project"],
+      capturedRows,
+    );
+    expect(fence.sourceVersion).toBe(projectRow!.version);
+    expect(fence.capturedVersion).toBe(projectRow!.version);
+    expect(fence.tableSourceVersions["table:Project"]).toBe(
+      projectRow!.version,
+    );
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(true);
+
+    // Advancing source generation immediately invalidates the fence.
+    await updateProjectCost(item.id, 300);
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
+    await drainAll();
+
+    // 2. Remove the project's QualitySnapshot so catchUpQualityPage picks it up,
+    //    then mutate Project after prepare() and before publish() so the fence
+    //    refuses the stale quality snapshot and rewinds the cursor.
+    await db.execute(sql`
+      DELETE FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid
+    `);
+    const page = await catchUpQualityPage(ctx.db, {
+      phase: "quality",
+      qualityKind: "project",
+      processed: 0,
+    });
+    expect(page.publish).toBeDefined();
+
+    // Concurrent source write lands between prepare() and publish().
+    await updateProjectCost(item.id, 500);
+    await page.publish!(ctx.db);
+
+    // Stale publication was refused: snapshot was NOT written and cursor rewound cleanly.
+    const { rows: snapAfterFenced } = await db.execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
+    );
+    expect(snapAfterFenced).toEqual([]);
+    expect(page.done).toBe(false);
+    expect(page.availableAt).toBeInstanceOf(Date);
+    expect(page.cursor).toEqual(
+      expect.objectContaining({
+        phase: "quality",
+        qualityKind: "project",
+        processed: 0,
+      }),
+    );
+
+    // Next drain + catch-up converges cleanly.
+    await drainAll();
+    const { rows: snapAfterDrain } = await db.execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
+    );
+    expect(snapAfterDrain).toHaveLength(1);
   });
 });

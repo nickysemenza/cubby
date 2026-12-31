@@ -384,6 +384,12 @@ export type SourceRevisionFence = {
   readonly mode: SourceRevisionFenceMode;
   /** Contributing `table:<TableName>` compute keys read by the declaration. */
   readonly tableComputes: readonly string[];
+  /** Highest monotonic `DerivedDirtyTarget.version` observed across contributing tables at capture (`"0"` if empty). */
+  readonly sourceVersion: string;
+  /** Highest monotonic `DerivedDirtyTarget.version` among explicitly captured rows for this obligation (`null` for sweeps/rebuilds). */
+  readonly capturedVersion: string | null;
+  /** Per-table max monotonic `DerivedDirtyTarget.version` observed before compute (`"0"` if absent). */
+  readonly tableSourceVersions: Readonly<Record<string, string>>;
   /** Per-table deterministic `(entityId, version)` digest & row count observed before compute. */
   readonly tableDigests: Readonly<
     Record<string, { readonly count: string; readonly digest: string }>
@@ -405,6 +411,26 @@ export type SourceRevisionFence = {
    */
   readonly staleAtCapture: boolean;
 };
+
+/**
+ * Execute a projection refresh obligation inside an open publish transaction
+ * guarded by explicit conditional source-generation fencing before and after
+ * writing (non-blocking source-table advisory lock + freshness re-check).
+ * Throws `StaleSourceRevision` to roll back the publish savepoint if a
+ * concurrent write advanced source state before commit.
+ */
+export async function publishFencedProjectionObligation<T>(
+  tx: RepositoryQueryInput,
+  fence: SourceRevisionFence,
+  publish: (tx: RepositoryQueryInput) => Promise<T>,
+): Promise<T> {
+  if (!(await isSourceRevisionFresh(tx, fence))) {
+    throw new StaleSourceRevision();
+  }
+  const result = await publish(tx);
+  await assertSourceRevisionCommitFence(tx, fence);
+  return result;
+}
 
 /** Current monotonic versions of all active table-wide broad sentinel rows. */
 export async function readBroadSentinelVersions(
@@ -483,6 +509,7 @@ async function readSourceRevisions(
     compute: string;
     count: string;
     digest: string;
+    maxVersion: string;
     broadVersion: string;
     capturedAdvanced: boolean;
   }>(sql`
@@ -493,6 +520,7 @@ async function readSourceRevisions(
         md5(string_agg(d."entityId"::text || ':' || d.version::text, ',' ORDER BY d."entityId")),
         ''
       ) AS digest,
+      coalesce(max(d.version), 0)::text AS "maxVersion",
       coalesce(
         max(d.version) FILTER (WHERE d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid),
         0
@@ -506,6 +534,15 @@ async function readSourceRevisions(
     rows,
     capturedAdvanced: rows.some((row) => row.capturedAdvanced),
   };
+}
+
+function maxNumericVersion(versions: Iterable<string>): string {
+  let max = 0n;
+  for (const raw of versions) {
+    const value = BigInt(raw);
+    if (value > max) max = value;
+  }
+  return max.toString();
 }
 
 /**
@@ -525,6 +562,9 @@ export async function captureSourceRevisionFence(
     return {
       mode,
       tableComputes: [],
+      sourceVersion: "0",
+      capturedVersion: null,
+      tableSourceVersions: {},
       tableDigests: {},
       broadSentinelVersions: {},
       trackDrainXmin: false,
@@ -536,6 +576,9 @@ export async function captureSourceRevisionFence(
     return {
       mode,
       tableComputes: [],
+      sourceVersion: "0",
+      capturedVersion: null,
+      tableSourceVersions: {},
       tableDigests: {},
       broadSentinelVersions: {},
       trackDrainXmin: true,
@@ -548,11 +591,17 @@ export async function captureSourceRevisionFence(
   const relevantCapturedRows = capturedRows.filter((row) =>
     tableComputeSet.has(row.compute),
   );
+  const capturedVersion = relevantCapturedRows.length
+    ? maxNumericVersion(relevantCapturedRows.map((row) => row.version))
+    : null;
   const computes = [...tableComputeSet].sort();
   if (!computes.length) {
     return {
       mode,
       tableComputes: [],
+      sourceVersion: "0",
+      capturedVersion,
+      tableSourceVersions: {},
       tableDigests: {},
       broadSentinelVersions: {},
       trackDrainXmin,
@@ -565,14 +614,17 @@ export async function captureSourceRevisionFence(
     trackDrainXmin ? readDrainRowXmin(db) : Promise.resolve(null),
   ]);
   const tableDigests: Record<string, { count: string; digest: string }> = {};
+  const tableSourceVersions: Record<string, string> = {};
   const broadSentinelVersions: Record<string, string> = {};
   let staleAtCapture = capturedAdvanced;
   for (const compute of computes) {
     tableDigests[compute] = { count: "0", digest: "" };
+    tableSourceVersions[compute] = "0";
     broadSentinelVersions[compute] = broadBaseline?.get(compute) ?? "0";
   }
   for (const row of rows) {
     tableDigests[row.compute] = { count: row.count, digest: row.digest };
+    tableSourceVersions[row.compute] = row.maxVersion;
     if (!broadBaseline) {
       broadSentinelVersions[row.compute] = row.broadVersion;
     } else {
@@ -584,9 +636,13 @@ export async function captureSourceRevisionFence(
       if (advanced) staleAtCapture = true;
     }
   }
+  const sourceVersion = maxNumericVersion(Object.values(tableSourceVersions));
   return {
     mode,
     tableComputes: computes,
+    sourceVersion,
+    capturedVersion,
+    tableSourceVersions,
     tableDigests,
     broadSentinelVersions,
     trackDrainXmin,
@@ -632,11 +688,14 @@ export async function isSourceRevisionFresh(
         count: "0",
         digest: "",
       };
+      const expectedVersion = fence.tableSourceVersions[compute] ?? "0";
       const expectedBroad = fence.broadSentinelVersions[compute] ?? "0";
       const current = currentByCompute.get(compute);
       const currentCount = current?.count ?? "0";
       const currentDigest = current?.digest ?? "";
+      const currentVersion = current?.maxVersion ?? "0";
       const currentBroad = current?.broadVersion ?? "0";
+      if (BigInt(currentVersion) > BigInt(expectedVersion)) return false;
       if (BigInt(currentBroad) > BigInt(expectedBroad)) return false;
       if (currentCount !== expected.count || currentDigest !== expected.digest)
         return false;

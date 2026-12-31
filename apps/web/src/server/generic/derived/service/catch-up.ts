@@ -30,9 +30,8 @@ import {
   type DerivedCatchUpCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
-  assertSourceRevisionCommitFence,
   captureSourceRevisionFence,
-  isSourceRevisionFresh,
+  publishFencedProjectionObligation,
   StaleSourceRevision,
   type SourceRevisionFence,
 } from "~/server/generic/derived/repo/write-capture";
@@ -148,6 +147,13 @@ async function finishSearchPhase(
   };
 }
 
+function qualityTablesForKind(kind: (typeof scoredEntities)[number]): string[] {
+  const declaration = rebuildDeclarations().find(
+    (entry) => entry.compute === `quality.${kind}`,
+  );
+  return declaration ? contributingCaptureTables(declaration) : [];
+}
+
 /** This sweep owns only the missing and outdated check publications. */
 export async function catchUpQualityPage(
   db: Database,
@@ -171,33 +177,38 @@ export async function catchUpQualityPage(
   const { kind, ids } = page;
   const full = ids.length === limit;
   const next = full ? kind : scoredEntities[scoredEntities.indexOf(kind) + 1];
-  const result: DirectPageResult = {
-    cursor: {
-      phase: "quality",
-      processed: cursor.processed + ids.length,
-      ...(next && { qualityKind: next }),
-      ...(full && { afterQualityId: ids[ids.length - 1]! }),
-    },
+  const nextCursor: PageJson = {
+    phase: "quality",
+    processed: cursor.processed + ids.length,
+    ...(next && { qualityKind: next }),
+    ...(full && { afterQualityId: ids[ids.length - 1]! }),
+  };
+  const outcome: Pick<DirectPageResult, "cursor" | "done"> = {
+    cursor: nextCursor,
     done: !next,
   };
-  if (!ids.length) return result;
+  if (!ids.length) return outcome;
+  const revisionFence = await captureSourceRevisionFence(
+    db,
+    qualityTablesForKind(kind),
+    [],
+    undefined,
+    { trackDrainXmin: true },
+  );
   const rows = await prepareQualityPublications(db, kind, ids);
-  return {
-    ...result,
-    async publish(tx) {
-      await publishQualitySnapshots(tx, {
-        kind,
-        ids,
-        rows,
-        outdatedOnly: true,
-      });
-    },
-  };
+  return fencedCatchUpResult(outcome, cursor, revisionFence, async (tx) => {
+    await publishQualitySnapshots(tx, {
+      kind,
+      ids,
+      rows,
+      outdatedOnly: true,
+    });
+  });
 }
 
 function fencedCatchUpResult(
   outcome: Pick<DirectPageResult, "cursor" | "done">,
-  retryCursor: DerivedCatchUpCursor,
+  retryCursor: PageJson,
   revisionFence: SourceRevisionFence,
   publish: (tx: Database) => Promise<void>,
 ): DirectPageResult {
@@ -206,11 +217,11 @@ function fencedCatchUpResult(
     async publish(tx) {
       try {
         await publishSnapshotPage(tx, async (publishTx) => {
-          if (!(await isSourceRevisionFresh(publishTx, revisionFence))) {
-            throw new StaleSourceRevision();
-          }
-          await publish(publishTx);
-          await assertSourceRevisionCommitFence(publishTx, revisionFence);
+          await publishFencedProjectionObligation(
+            publishTx,
+            revisionFence,
+            () => publish(publishTx),
+          );
         });
       } catch (error) {
         if (!(error instanceof StaleSourceRevision)) throw error;

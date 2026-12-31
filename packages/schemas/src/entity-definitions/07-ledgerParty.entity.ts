@@ -755,6 +755,32 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "MailboxMessage.ledgerPartyId",
+      from: "row:MailboxMessage",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "metadata",
+        label: "mailbox messages",
+        description: "Canonical discovered mailbox message identities.",
+      },
+      order: 23,
+      onDelete: {
+        code: "block-mailbox-message",
+        effect: "block",
+        description: "Mailbox message identities retain their member scope.",
+      },
+      onMerge: {
+        code: "block-mailbox-message",
+        effect: "block",
+        description: "Mailbox message identity prevents member merges.",
+      },
+    }),
+    fkEdge({
       column: "OrderMail.ledgerPartyId",
       from: "row:OrderMail",
       to: "ledgerParty",
