@@ -42,6 +42,8 @@ describe("vendor account overview unmatched charge matching", () => {
       ["東京 珈琲", 1100n],
       ["東京・珈琲", 1200n],
       ["大阪茶屋", 1300n],
+      // Postgres drops this numeral; it still names a different store.
+      ["東京珈琲Ⅲ", 1350n],
       ["***", 1400n],
       ["", 1500n],
       [null, 1600n],

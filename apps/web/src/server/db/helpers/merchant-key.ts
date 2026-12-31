@@ -7,8 +7,8 @@ export const statementMerchantKeySql = (value: SQLWrapper) =>
   sql<string>`btrim(regexp_replace(lower(${value}), '\\s+', ' ', 'g'))`;
 
 /**
- * SQL twin of `compactStatementMerchantKey`, using ICU collation so Unicode
- * letters and digits are preserved instead of stripped to ASCII.
+ * Coarse SQL form of `compactStatementMerchantKey`. Postgres has no class for
+ * numerals such as `²` or `Ⅲ` and drops them, so confirm matches in TypeScript.
  */
 export const compactStatementMerchantKeySql = (value: SQLWrapper) =>
   sql<string>`regexp_replace(lower(${value} COLLATE "und-x-icu"), '[^[:alnum:]]+', '', 'g')`;

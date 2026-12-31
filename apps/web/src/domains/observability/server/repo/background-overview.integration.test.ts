@@ -78,7 +78,7 @@ import {
   buildOverviewRunRowsSql,
   buildProductAccountsSql,
   buildUnlinkedMailAccountsSql,
-  itemizationAccountsSnapshotKey,
+  ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY,
   MAIL_ACCOUNTS_SNAPSHOT_KEY,
   PAYMENT_MATCH_SNAPSHOT_KEY,
   productAccountsSnapshotKey,
@@ -3361,7 +3361,7 @@ describe("background overview and vendor account overview", () => {
 
     // Verify EXPLAIN plans for changed account queries compile cleanly and execute without error.
     const itemizePlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
-      sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10, memberA.userId)}`,
+      sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10)}`,
     );
     expect(itemizePlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
     const productPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
@@ -4598,7 +4598,10 @@ describe("background overview and vendor account overview", () => {
       party: { id: typeof memberA.partyId; shortcode: string } | null,
     ) => ({
       readSources: async () => ({
-        data: sourcesData,
+        data: {
+          ...sourcesData,
+          mailImportQueue: { ...sourcesData.mailImportQueue, activeRuns: 1 },
+        },
         computedAt: DAYTIME_NOW.toISOString(),
       }),
       readQuality: async () => ({
@@ -4702,6 +4705,10 @@ describe("background overview and vendor account overview", () => {
       cached.data!.goals.find((g) => g.id === "itemize_purchases")?.progress,
     ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
     // Live parts updated immediately without waiting for count cache expiry.
+    // The saved Sources copy still names an import that has since finished.
+    expect(
+      cached.data!.goals.find((g) => g.id === "import_order_email")?.state,
+    ).not.toBe("running");
     expect(cached.data!.activeNow.total).toBe(1);
     expect(cached.data!.activeNow.items[0]?.runId).toBe(liveRun.shortcode);
     expect(cached.data!.sharedLimits.openQuestions.totalCount).toBe(1);
@@ -4752,7 +4759,7 @@ describe("background overview and vendor account overview", () => {
       MAIL_ACCOUNTS_SNAPSHOT_KEY,
       PAYMENT_MATCH_SNAPSHOT_KEY,
       ACTIVE_PARCELS_SNAPSHOT_KEY,
-      itemizationAccountsSnapshotKey(memberA.userId),
+      ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY,
       productAccountsSnapshotKey(memberA.userId, true, memberA.partyId),
     ];
     for (const key of keysToAge) {
@@ -4782,6 +4789,8 @@ describe("background overview and vendor account overview", () => {
     ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
     expect(waitUntilTasks.length).toBeGreaterThan(0);
 
+    // Refreshes share one task, so they run in turn instead of filling the pool.
+    expect(waitUntilTasks).toHaveLength(1);
     await Promise.all(waitUntilTasks);
 
     // Subsequent read serves the refreshed counts (0 unmatched charges, 1/1 itemized), no longer stale,
@@ -4864,6 +4873,25 @@ describe("background overview and vendor account overview", () => {
     expect(
       afterFailedRefresh.data!.goals.find((g) => g.id === "match_payments")
         ?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+
+    // A failed manual Refresh also keeps the last good counts and their age.
+    const failedForce = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      {
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        forceRefresh: true,
+        now: DAYTIME_NOW,
+      },
+    );
+    expect(failedForce.meta.stale).toBe(true);
+    expect(failedForce.data!.inputComputedAt.paymentMatch).toBe(
+      new Date(DAYTIME_NOW.getTime() - 10 * 60_000).toISOString(),
+    );
+    expect(
+      failedForce.data!.goals.find((g) => g.id === "match_payments")?.progress,
     ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
 
     // 6. Cold failure must never save an empty snapshot and must not blank other inputs.

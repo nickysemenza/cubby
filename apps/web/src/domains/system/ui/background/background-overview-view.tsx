@@ -123,8 +123,11 @@ export function BackgroundOverviewView({
         forceRefresh: true,
         accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
       }),
-    onSuccess: (next) => {
-      queryClient.setQueryData(overviewQueryOptions().queryKey, next);
+    onSuccess: async (next) => {
+      const { queryKey } = overviewQueryOptions();
+      // An older read still in flight must not replace the refreshed counts.
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, next);
     },
     onError: (error: Error) => showErrorToast(error, "Refresh didn't finish"),
   });

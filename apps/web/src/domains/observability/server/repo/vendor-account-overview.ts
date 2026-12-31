@@ -277,12 +277,13 @@ export async function readVendorAccountOverview(
 
   const merchantKey = statementMerchantKey(identity.vendorName);
   const compactMerchantKey = compactStatementMerchantKey(identity.vendorName);
-  const chargeRow = (
+  const chargeRows = (
     await q.execute<{
+      merchant: string;
       unmatchedChargeCount: number;
       unmatchedTotalCents: number;
     }>(sql`
-      SELECT count(*)::int AS "unmatchedChargeCount", coalesce(sum(abs(t."amountMinor")), 0)::float8 AS "unmatchedTotalCents"
+      SELECT t.merchant, count(*)::int AS "unmatchedChargeCount", coalesce(sum(abs(t."amountMinor")), 0)::float8 AS "unmatchedTotalCents"
       FROM "FinancialTransaction" t
       LEFT JOIN "FinancialAccount" fa ON fa.id = t."accountId" AND ${notDeleted("fa")}
       WHERE ${notDeleted("t")} AND t.kind = ${financialTransactionKind.enum.purchase}
@@ -290,14 +291,22 @@ export async function readVendorAccountOverview(
         AND (fa."ledgerPartyId" IS NULL OR fa."ledgerPartyId" = ${identity.ledgerPartyId}::uuid)
         AND t.merchant IS NOT NULL
         AND ((${merchantKey !== ""} AND ${statementMerchantKeySql(sql`t.merchant`)} = ${merchantKey})
-          OR (${compactMerchantKey !== ""} AND ${compactStatementMerchantKeySql(sql`t.merchant`)} = ${compactMerchantKey}))
+          OR (${compactMerchantKey !== ""} AND ${compactStatementMerchantKeySql(sql`t.merchant`)} = ${compactStatementMerchantKeySql(sql`${identity.vendorName}::text`)}))
         AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."transactionId" = t.id AND ${notDeleted("a")})
         AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = t.shortcode AND ${notDeleted("e")})
+      GROUP BY t.merchant
     `)
-  ).rows[0];
+  ).rows.filter(
+    (row) => compactStatementMerchantKey(row.merchant) === compactMerchantKey,
+  );
   const paymentStats = {
-    unmatchedChargeCount: chargeRow?.unmatchedChargeCount ?? 0,
-    unmatchedTotalCents: Math.round(chargeRow?.unmatchedTotalCents ?? 0),
+    unmatchedChargeCount: chargeRows.reduce(
+      (total, row) => total + row.unmatchedChargeCount,
+      0,
+    ),
+    unmatchedTotalCents: Math.round(
+      chargeRows.reduce((total, row) => total + row.unmatchedTotalCents, 0),
+    ),
   };
   const paymentsProgress = countProgress(
     paymentStats.unmatchedChargeCount,

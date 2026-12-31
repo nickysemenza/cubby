@@ -203,11 +203,17 @@ function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
   const sources = (ctx.snapshot.mailboxes ?? []).map((mb) => {
     const done =
       mb.searchesTotal > 0 && mb.searchesCompleted >= mb.searchesTotal;
-    const memberRunning = ctx.activeItems.some(
-      (item) =>
-        item.goalId === "find_old_order_email" &&
-        item.memberShortcode === mb.memberShortcode,
-    );
+    // A Run names its member, not the mailbox, so it marks a row only when
+    // the member has a single mailbox; the goal itself still shows running.
+    const memberRunning =
+      ctx.snapshot.mailboxes?.filter(
+        (other) => other.memberShortcode === mb.memberShortcode,
+      ).length === 1 &&
+      ctx.activeItems.some(
+        (item) =>
+          item.goalId === "find_old_order_email" &&
+          item.memberShortcode === mb.memberShortcode,
+      );
     const state: GoalState = !on
       ? "off"
       : memberRunning

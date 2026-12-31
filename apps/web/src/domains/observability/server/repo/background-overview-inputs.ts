@@ -80,7 +80,11 @@ import { householdHour, householdLocalDate } from "~/lib/household-date";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { isoTimestampSql, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  isoTimestampSql,
+  textArrayParam,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -93,7 +97,10 @@ import { isDirectMember } from "~/server/lib/member-actor";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 import { createLogger } from "~/server/observability/log";
-import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
+import {
+  readWithNightSnapshot,
+  type ScheduleRefresh,
+} from "~/server/observability/snapshot-cache";
 
 import {
   goalProgressPointSchema,
@@ -142,11 +149,10 @@ type SnapshotPortResult<T> = {
 export const MAIL_ACCOUNTS_SNAPSHOT_KEY = "background-overview:mail-accounts";
 export const PAYMENT_MATCH_SNAPSHOT_KEY = "background-overview:payment-match";
 export const ACTIVE_PARCELS_SNAPSHOT_KEY = "background-overview:active-parcels";
+export const ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY =
+  "background-overview:itemization-accounts";
 
-/** Viewer-scoped saved slow count snapshot keys (`readWithNightSnapshot`). */
-export const itemizationAccountsSnapshotKey = (viewerUserId: string) =>
-  `background-overview:itemization-accounts:${viewerUserId}`;
-
+/** Failed Chrome reads are private to a member, so this saved copy is too. */
 export const productAccountsSnapshotKey = (
   viewerUserId: string,
   direct: boolean,
@@ -155,20 +161,22 @@ export const productAccountsSnapshotKey = (
   `background-overview:product-accounts:${viewerUserId}:${direct ? (viewerPartyId ?? "direct") : "shared"}`;
 
 export type BackgroundOverviewPorts = {
-  readSources: () => Promise<
-    SnapshotPortResult<NonNullable<SourcesOverview["data"]>>
-  >;
-  readQuality: () => Promise<
-    SnapshotPortResult<NonNullable<QualityOverview["data"]>>
-  >;
-  readPulse: () => Promise<
+  readSources: (
+    scheduleRefresh?: ScheduleRefresh,
+  ) => Promise<SnapshotPortResult<NonNullable<SourcesOverview["data"]>>>;
+  readQuality: (
+    scheduleRefresh?: ScheduleRefresh,
+  ) => Promise<SnapshotPortResult<NonNullable<QualityOverview["data"]>>>;
+  readPulse: (
+    scheduleRefresh?: ScheduleRefresh,
+  ) => Promise<
     SnapshotPortResult<
       NonNullable<HouseholdPulse["data"]> & { runsByHour?: number[] }
     >
   >;
-  readMailSearches: () => Promise<
-    SnapshotPortResult<z.infer<typeof mailboxSearchesSchema>>
-  >;
+  readMailSearches: (
+    scheduleRefresh?: ScheduleRefresh,
+  ) => Promise<SnapshotPortResult<z.infer<typeof mailboxSearchesSchema>>>;
   resolveParty: () => Promise<{ id: LedgerPartyId; shortcode: string } | null>;
 };
 
@@ -191,6 +199,7 @@ async function readSavedCount<T>(
   compute: () => Promise<T>,
   forceRefresh: boolean,
   db: Database,
+  scheduleRefresh?: ScheduleRefresh,
 ): Promise<SnapshotPortResult<T>> {
   try {
     const snap = await readWithNightSnapshot(
@@ -200,7 +209,7 @@ async function readSavedCount<T>(
       forceRefresh,
       true,
       db,
-      { nightForceRefresh: false },
+      { nightForceRefresh: false, scheduleRefresh, keepLastGood: true },
     );
     return {
       data: snap.data,
@@ -787,10 +796,7 @@ function buildBoundedRecentRunsSql(
  * (plus each returned account's latest finished visible repair status via
  * `Run_vendorAccount_started_idx`) from one consistent read.
  */
-export function buildItemizationAccountsSql(
-  accountLimit: number,
-  viewerUserId: string,
-) {
+export function buildItemizationAccountsSql(accountLimit: number) {
   return sql`
     WITH live_accounts AS (
       SELECT va.id, va.shortcode AS "vendorAccountShortcode",
@@ -828,33 +834,6 @@ export function buildItemizationAccountsSql(
         count(*) OVER ()::int AS "totalAccounts",
         row_number() OVER (ORDER BY "openCount" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC) AS rn
       FROM per_account
-    ),
-    top_accounts AS (
-      SELECT o.*,
-        coalesce(
-          latest_repair.status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}),
-          false
-        ) AS "latestRepairFailed"
-      FROM ordered o
-      LEFT JOIN LATERAL (
-        SELECT r.status
-        FROM "Run" r
-        WHERE r."vendorAccountId" = o."vendorAccountId"
-          AND ${notDeleted("r")}
-          AND r."retiredAt" IS NULL
-          AND ${workRunVisibleTo(sql`r`, viewerUserId)}
-          AND r.purpose = ${runPurpose.enum.purchase_repair}
-          AND coalesce(r.input->>'targetKind', '') <> ${"product"}
-          AND coalesce(r.input->>'kind', '') NOT IN (${"included_product_research"}, ${"product_research"})
-          AND r.status IN (
-            ${runStatus.enum.completed},
-            ${runStatus.enum.failed},
-            ${runStatus.enum.dispatch_failed}
-          )
-        ORDER BY r."startedAt" DESC, r.id DESC
-        LIMIT 1
-      ) latest_repair ON true
-      WHERE o.rn <= ${accountLimit}
     )
     SELECT
       coalesce((
@@ -869,12 +848,11 @@ export function buildItemizationAccountsSql(
             'total', o.total,
             'openCount', o."openCount",
             'countsShared', o."countsShared",
-            'totalAccounts', o."totalAccounts",
-            'latestRepairFailed', o."latestRepairFailed"
+            'totalAccounts', o."totalAccounts"
           )
           ORDER BY o.rn
         )
-        FROM top_accounts o
+        FROM ordered o WHERE o.rn <= ${accountLimit}
       ), '[]'::jsonb) AS rows,
       greatest(0, totals.total - totals.open)::int AS done,
       totals.total,
@@ -1052,6 +1030,36 @@ export function buildProductAccountsSql(
     FROM totals, incomplete_overlap io`;
 }
 
+/** Accounts whose latest finished order repair visible to the viewer failed. */
+function buildFailedRepairAccountsSql(
+  vendorAccountShortcodes: readonly string[],
+  viewerUserId: string,
+) {
+  return sql`
+    SELECT va.shortcode
+    FROM "VendorAccount" va
+    CROSS JOIN LATERAL (
+      SELECT r.status
+      FROM "Run" r
+      WHERE r."vendorAccountId" = va.id
+        AND ${notDeleted("r")}
+        AND r."retiredAt" IS NULL
+        AND ${workRunVisibleTo(sql`r`, viewerUserId)}
+        AND r.purpose = ${runPurpose.enum.purchase_repair}
+        AND coalesce(r.input->>'targetKind', '') <> ${"product"}
+        AND coalesce(r.input->>'kind', '') NOT IN (${"included_product_research"}, ${"product_research"})
+        AND r.status IN (
+          ${runStatus.enum.completed},
+          ${runStatus.enum.failed},
+          ${runStatus.enum.dispatch_failed}
+        )
+      ORDER BY r."startedAt" DESC, r.id DESC
+      LIMIT 1
+    ) latest_repair
+    WHERE va.shortcode = ANY(${textArrayParam([...vendorAccountShortcodes])})
+      AND latest_repair.status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed})`;
+}
+
 /** Real overview Run summary query (exported for EXPLAIN index tests). */
 export function buildOverviewRunRowsSql(params: {
   viewerUserId: string;
@@ -1151,7 +1159,7 @@ async function readOpenQuestionsSummary(
   try {
     const scopeParty = direct ? viewerPartyId : null;
     const directScope = direct && viewerPartyId !== null;
-    const [counts, [clusterRow]] = await Promise.all([
+    const [counts, [clusterRow]] = await settleAll([
       countOpenNeedsYouQuestions(db, scopeParty, null, directScope),
       repositoryQueries(db)
         .select({
@@ -1398,11 +1406,13 @@ export async function loadBackgroundOverviewSnapshot(
   options?: {
     readonly forceRefresh?: boolean;
     readonly onStaleInput?: () => void;
+    readonly scheduleRefresh?: ScheduleRefresh;
   },
 ): Promise<BackgroundOverviewSnapshot> {
   const q = repositoryQueries(db);
   const direct = isDirectMember(viewer);
   const forceRefresh = options?.forceRefresh ?? false;
+  const scheduleRefresh = options?.scheduleRefresh;
   const recentCutoff = new Date(
     now.getTime() - RECENT_WINDOW_DAYS * 86_400_000,
   ).toISOString();
@@ -1474,8 +1484,19 @@ export async function loadBackgroundOverviewSnapshot(
         other: boolean;
         activeTotal: number;
         stuckTotal: number;
+        mailImports: number;
+        mailImportsByMember: Record<string, number>;
       }>(sql`
+        WITH active_mail AS (
+          SELECT lp.shortcode, count(*)::int AS runs
+          FROM "Run" r LEFT JOIN "LedgerParty" lp ON lp.id = r."ledgerPartyId"
+          WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
+            AND r.status = ${runStatus.enum.running} AND r.purpose = ${runPurpose.enum.mail_import}
+          GROUP BY lp.shortcode
+        )
         SELECT
+          coalesce((SELECT sum(runs) FROM active_mail), 0)::int AS "mailImports",
+          coalesce((SELECT jsonb_object_agg(shortcode, runs) FROM active_mail WHERE shortcode IS NOT NULL), '{}'::jsonb) AS "mailImportsByMember",
           EXISTS (SELECT 1 FROM "Run" r WHERE ${notDeleted("r")} AND ${stuckRunWhere(now)} AND NOT (${workRunVisibleTo(sql`r`, viewer.userId)})) AS other,
           (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL AND r.status = ${runStatus.enum.running} AND ${workRunVisibleTo(sql`r`, viewer.userId)}) AS "activeTotal",
           (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND ${stuckRunWhere(now)} AND ${workRunVisibleTo(sql`r`, viewer.userId)}) AS "stuckTotal"`)
@@ -1537,12 +1558,7 @@ export async function loadBackgroundOverviewSnapshot(
         total: number;
         open: number;
         inNoRow: number;
-      }>(
-        buildItemizationAccountsSql(
-          BACKGROUND_ACCOUNT_LIMIT_MAX,
-          viewer.userId,
-        ),
-      )
+      }>(buildItemizationAccountsSql(BACKGROUND_ACCOUNT_LIMIT_MAX))
     ).rows[0];
     if (!res) {
       throw new Error("Itemization accounts query returned no row");
@@ -1684,6 +1700,27 @@ export async function loadBackgroundOverviewSnapshot(
     return { mailAccountRows, mailMemberSummary, mailSummary };
   };
 
+  const loadFailedRepairAccounts = async (
+    rows: readonly ItemizationAccountBucketRow[],
+  ): Promise<ReadonlySet<string>> => {
+    if (rows.length === 0) return new Set();
+    try {
+      const failed = await q.execute<{ shortcode: string }>(
+        buildFailedRepairAccountsSql(
+          rows.map((row) => row.vendorAccountShortcode),
+          viewer.userId,
+        ),
+      );
+      return new Set(failed.rows.map((row) => row.shortcode));
+    } catch (error) {
+      log.warn("Overview input unavailable", {
+        input: "latest order repairs",
+        error,
+      });
+      return new Set();
+    }
+  };
+
   const loadGoalProgressHistorySafe = async () => {
     try {
       return await readGoalProgressHistory(db, now);
@@ -1703,14 +1740,18 @@ export async function loadBackgroundOverviewSnapshot(
     direct ? await ports.resolveParty() : null,
   );
   const sourcesPromise = read(() =>
-    readOptionalPort("sources", ports.readSources),
+    readOptionalPort("sources", () => ports.readSources(scheduleRefresh)),
   );
   const qualityPromise = read(() =>
-    readOptionalPort("quality", ports.readQuality),
+    readOptionalPort("quality", () => ports.readQuality(scheduleRefresh)),
   );
-  const pulsePromise = read(() => readOptionalPort("pulse", ports.readPulse));
+  const pulsePromise = read(() =>
+    readOptionalPort("pulse", () => ports.readPulse(scheduleRefresh)),
+  );
   const mailSearchesPromise = read(() =>
-    readOptionalPort("mail searches", ports.readMailSearches),
+    readOptionalPort("mail searches", () =>
+      ports.readMailSearches(scheduleRefresh),
+    ),
   );
   const scheduledJobRunsPromise = read(() => loadScheduledJobRuns(db));
   const activeMembersPromise = read(async () =>
@@ -1739,13 +1780,18 @@ export async function loadBackgroundOverviewSnapshot(
   const itemizationAccountsPromise = read(() =>
     readSavedCount(
       "itemization accounts",
-      itemizationAccountsSnapshotKey(viewer.userId),
+      ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY,
       itemizationAccountsSnapshotSchema,
       computeItemizationAccounts,
       forceRefresh,
       db,
+      scheduleRefresh,
     ),
   );
+  const failedRepairAccountsPromise = (async () => {
+    const saved = await itemizationAccountsPromise;
+    return read(() => loadFailedRepairAccounts(saved.data?.rows ?? []));
+  })();
   const productAccountsPromise = (async () => {
     const vp = await viewerPartyPromise;
     return read(() =>
@@ -1756,6 +1802,7 @@ export async function loadBackgroundOverviewSnapshot(
         () => computeProductAccounts(vp),
         forceRefresh,
         db,
+        scheduleRefresh,
       ),
     );
   })();
@@ -1767,6 +1814,7 @@ export async function loadBackgroundOverviewSnapshot(
       computeMailAccounts,
       forceRefresh,
       db,
+      scheduleRefresh,
     ),
   );
   const browserReadsPromise = (async () => {
@@ -1785,7 +1833,7 @@ export async function loadBackgroundOverviewSnapshot(
       if (!existing || w.windowFrom < existing)
         receiptFloorByMember.set(w.ledgerPartyId, w.windowFrom);
     }
-    const entries = await Promise.all(
+    const entries = await settleAll(
       members.map(async (member) => {
         const status = await read(() =>
           readMemberShopBackfillStatus(db, member.id),
@@ -1819,6 +1867,7 @@ export async function loadBackgroundOverviewSnapshot(
       () => computeActiveParcelsCount(db, now),
       forceRefresh,
       db,
+      scheduleRefresh,
     ),
   );
   const paymentMatchPromise = read(() =>
@@ -1829,6 +1878,7 @@ export async function loadBackgroundOverviewSnapshot(
       () => readPaymentMatchSummary(db, BACKGROUND_ACCOUNT_LIMIT_MAX),
       forceRefresh,
       db,
+      scheduleRefresh,
     ),
   );
   const runsByHourPromise = read(() =>
@@ -1848,6 +1898,7 @@ export async function loadBackgroundOverviewSnapshot(
     { runRows, activeMailImportKeySet },
     productAccountsSnap,
     itemizationAccountsSnap,
+    failedRepairAccounts,
     mailAccountsSnap,
     { failedBrowserReads, latestProductBrowserSuccessAt },
     totalsRow,
@@ -1871,6 +1922,7 @@ export async function loadBackgroundOverviewSnapshot(
     runsPromise,
     productAccountsPromise,
     itemizationAccountsPromise,
+    failedRepairAccountsPromise,
     mailAccountsPromise,
     browserReadsPromise,
     totalsPromise,
@@ -1899,7 +1951,21 @@ export async function loadBackgroundOverviewSnapshot(
     options?.onStaleInput?.();
   }
 
-  const sources = sourcesRes.data;
+  // The saved Sources copy may name mail imports that have since finished.
+  const sources = sourcesRes.data && {
+    ...sourcesRes.data,
+    mailImportQueue: {
+      ...sourcesRes.data.mailImportQueue,
+      activeRuns: totalsRow?.mailImports ?? 0,
+    },
+    mailByMember: sourcesRes.data.mailByMember?.map((entry) => ({
+      ...entry,
+      queue: {
+        ...entry.queue,
+        activeRuns: totalsRow?.mailImportsByMember[entry.ledgerPartyId] ?? 0,
+      },
+    })),
+  };
   const quality = qualityRes.data;
   const pulse = pulseRes.data;
 
@@ -1912,7 +1978,14 @@ export async function loadBackgroundOverviewSnapshot(
 
   const itemizationAccountsRes = itemizationAccountsSnap.data
     ? {
-        rows: itemizationAccountsSnap.data.rows.slice(0, accountLimit),
+        rows: itemizationAccountsSnap.data.rows
+          .slice(0, accountLimit)
+          .map((row) => ({
+            ...row,
+            latestRepairFailed: failedRepairAccounts.has(
+              row.vendorAccountShortcode,
+            ),
+          })),
         overlap: itemizationAccountsSnap.data.overlap,
         totals: itemizationAccountsSnap.data.totals,
       }

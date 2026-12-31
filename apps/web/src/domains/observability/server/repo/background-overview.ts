@@ -23,6 +23,7 @@ import { readCronGate } from "~/domains/work/server/repo/read-cron-gate";
 import { projectScheduledJobs } from "~/domains/work/server/repo/scheduled-jobs";
 import { formatInstant } from "~/lib/date-format";
 import { quietHoursEnd } from "~/lib/household-date";
+import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
@@ -319,25 +320,39 @@ export async function readBackgroundOverview(
   const forceRefresh = options.forceRefresh ?? false;
   const gateRead = readCronGate();
   let staleInputs = false;
+  // Stale inputs refresh one at a time after the response, so a visit never
+  // fills the connection pool that live reads share.
+  const refreshes: (() => Promise<void>)[] = [];
 
   let snapshot = await readLiveWithNightSnapshot(
     overviewSnapshotKey(viewer),
     backgroundOverviewSnapshotSchema,
-    async () =>
-      loadBackgroundOverviewSnapshot(
-        db,
-        viewer,
-        ports,
-        gateRead,
-        BACKGROUND_ACCOUNT_LIMIT_MAX,
-        now,
-        {
-          forceRefresh,
-          onStaleInput: () => {
-            staleInputs = true;
+    async () => {
+      try {
+        return await loadBackgroundOverviewSnapshot(
+          db,
+          viewer,
+          ports,
+          gateRead,
+          BACKGROUND_ACCOUNT_LIMIT_MAX,
+          now,
+          {
+            forceRefresh,
+            onStaleInput: () => {
+              staleInputs = true;
+            },
+            scheduleRefresh: async (run) => {
+              refreshes.push(run);
+            },
           },
-        },
-      ),
+        );
+      } finally {
+        if (refreshes.length > 0)
+          await afterResponse(async () => {
+            for (const refresh of refreshes) await refresh();
+          });
+      }
+    },
     forceRefresh ? { minWriteIntervalMs: 0 } : undefined,
   );
 

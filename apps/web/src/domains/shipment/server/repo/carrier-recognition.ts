@@ -294,7 +294,10 @@ export function carrierFamilyName(name: string): Carrier {
 const sqlLiteral = (value: string) =>
   sql.raw(`'${value.replaceAll("'", "''")}'`);
 
-/** SQL twin of `carrierFamilyName`, derived from the same patterns and exclusions. */
+/**
+ * SQL twin of `carrierFamilyName`, derived from the same patterns and
+ * exclusions. `OFFSET 0` keeps Postgres from repeating the cleanup per pattern.
+ */
 export function carrierFamilyNameSql(value: SQLWrapper): SQL<string | null> {
   const normalized = sql`regexp_replace(btrim(regexp_replace(regexp_replace(lower(${value}), ${sqlLiteral(CARRIER_STRIP_CHARS_PATTERN)}, '', 'g'), ${sqlLiteral(CARRIER_SEPARATOR_PATTERN)}, ' ', 'g'), ' '), ${sqlLiteral(CARRIER_LABEL_PATTERN)}, '')`;
   const cases = sql.join(
@@ -306,5 +309,5 @@ export function carrierFamilyNameSql(value: SQLWrapper): SQL<string | null> {
   );
   return sql<
     string | null
-  >`(SELECT CASE WHEN _cf.w IS NULL OR _cf.w = '' OR _cf.w ~ ${sqlLiteral(NOT_A_CARRIER_PATTERN)} THEN NULL ${cases} ELSE NULL END FROM (SELECT ${normalized} AS w) _cf)`;
+  >`(SELECT CASE WHEN _cf.w IS NULL OR _cf.w = '' OR _cf.w ~ ${sqlLiteral(NOT_A_CARRIER_PATTERN)} THEN NULL ${cases} ELSE NULL END FROM (SELECT ${normalized} AS w OFFSET 0) _cf)`;
 }

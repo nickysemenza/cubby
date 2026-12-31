@@ -103,6 +103,7 @@ const memberHealthSnapshot = z.object({
 export function memberPulse(
   ctx: AuthenticatedOperationContext,
   forceRefresh = false,
+  snapshotOptions?: Parameters<typeof readHouseholdPulse>[6],
 ) {
   return readHouseholdPulse(
     ctx.auth.userId,
@@ -111,6 +112,7 @@ export function memberPulse(
     forceRefresh,
     !forceRefresh,
     isDirectMember(ctx.actorContext),
+    snapshotOptions,
   );
 }
 export const observabilityHandlers = implementOperationDomain(
@@ -199,7 +201,7 @@ export const observabilityHandlers = implementOperationDomain(
         ctx.db,
         ctx.actorContext,
         {
-          readSources: async () => {
+          readSources: async (scheduleRefresh) => {
             const snap = await readWithNightSnapshot(
               "sources",
               sourcesOverviewData,
@@ -215,7 +217,11 @@ export const observabilityHandlers = implementOperationDomain(
               input?.forceRefresh,
               true,
               ctx.db,
-              { nightForceRefresh: false },
+              {
+                nightForceRefresh: false,
+                scheduleRefresh,
+                keepLastGood: true,
+              },
             );
             return {
               data: snap.data,
@@ -223,7 +229,7 @@ export const observabilityHandlers = implementOperationDomain(
               stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
-          readQuality: async () => {
+          readQuality: async (scheduleRefresh) => {
             const snap = await readWithNightSnapshot(
               "quality",
               qualityOverviewData,
@@ -231,7 +237,11 @@ export const observabilityHandlers = implementOperationDomain(
               input?.forceRefresh,
               true,
               ctx.db,
-              { nightForceRefresh: false },
+              {
+                nightForceRefresh: false,
+                scheduleRefresh,
+                keepLastGood: true,
+              },
             );
             return {
               data: snap.data,
@@ -239,15 +249,18 @@ export const observabilityHandlers = implementOperationDomain(
               stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
-          readPulse: async () => {
-            const snap = await memberPulse(ctx, input?.forceRefresh);
+          readPulse: async (scheduleRefresh) => {
+            const snap = await memberPulse(ctx, input?.forceRefresh, {
+              scheduleRefresh,
+              keepLastGood: true,
+            });
             return {
               data: snap.data,
               computedAt: snap.meta.computedAt,
               stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
-          readMailSearches: async () => {
+          readMailSearches: async (scheduleRefresh) => {
             const snap = await readWithNightSnapshot(
               "mail-searches",
               mailboxSearchesSchema,
@@ -255,7 +268,11 @@ export const observabilityHandlers = implementOperationDomain(
               input?.forceRefresh,
               true,
               ctx.db,
-              { nightForceRefresh: false },
+              {
+                nightForceRefresh: false,
+                scheduleRefresh,
+                keepLastGood: true,
+              },
             );
             return {
               data: snap.data,

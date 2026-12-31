@@ -125,6 +125,9 @@ async function writePostgresSnapshot(
   }
 }
 
+/** Starts, or queues, a refresh that runs after the response. */
+export type ScheduleRefresh = (run: () => Promise<void>) => Promise<void>;
+
 export async function readWithNightSnapshot<T>(
   key: string,
   schema: z.ZodType<T>,
@@ -132,7 +135,13 @@ export async function readWithNightSnapshot<T>(
   forceRefresh = false,
   preferSnapshot = false,
   db?: Database,
-  options?: { readonly nightForceRefresh?: boolean },
+  options?: {
+    readonly nightForceRefresh?: boolean;
+    /** Lets a caller reading many snapshots bound their refreshes together. */
+    readonly scheduleRefresh?: ScheduleRefresh;
+    /** A failed forced refresh serves the last good copy instead of throwing. */
+    readonly keepLastGood?: boolean;
+  },
 ) {
   const now = new Date();
   const until = quietHoursEnd(now);
@@ -153,29 +162,30 @@ export async function readWithNightSnapshot<T>(
     port ? readDoSnapshot(port, key) : Promise.resolve(null),
   ]);
   const version = 1;
-  let cached: { data: T; computedAt: string; stale: boolean } | null = null;
-  for (const snapshot of snapshotsByFreshness(pgSnap, doSnap)) {
-    const stale =
-      snapshot.dirty ||
-      !(now.getTime() - parseComputedAtMs(snapshot.computedAt) < 300_000);
-    if (
-      snapshot.version !== version ||
-      (!serveNightSnapshot && (forceRefresh || (!preferSnapshot && stale)))
-    )
-      continue;
-    try {
-      const raw =
-        typeof snapshot.payload === "string"
-          ? JSON.parse(snapshot.payload)
-          : snapshot.payload;
-      const data = schema.parse(raw);
-      if (data === null) continue;
-      cached = { data, computedAt: snapshot.computedAt, stale };
-      break;
-    } catch (error) {
-      log.warn("Observability snapshot failed schema parse", { key, error });
+  const readCached = (acceptsStale: boolean) => {
+    for (const snapshot of snapshotsByFreshness(pgSnap, doSnap)) {
+      const stale =
+        snapshot.dirty ||
+        !(now.getTime() - parseComputedAtMs(snapshot.computedAt) < 300_000);
+      if (snapshot.version !== version || (stale && !acceptsStale)) continue;
+      try {
+        const raw =
+          typeof snapshot.payload === "string"
+            ? JSON.parse(snapshot.payload)
+            : snapshot.payload;
+        const data = schema.parse(raw);
+        if (data === null) continue;
+        return { data, computedAt: snapshot.computedAt, stale };
+      } catch (error) {
+        log.warn("Observability snapshot failed schema parse", { key, error });
+      }
     }
-  }
+    return null;
+  };
+  const cached =
+    forceRefresh && !serveNightSnapshot
+      ? null
+      : readCached(serveNightSnapshot || preferSnapshot);
   const flags = {
     nightMode,
     quietHoursActive: nightMode,
@@ -216,7 +226,8 @@ export async function readWithNightSnapshot<T>(
       now.getTime() >= backoffUntil
     ) {
       refreshing.add(key);
-      await afterResponse(async () => {
+      const scheduleRefresh = options?.scheduleRefresh ?? afterResponse;
+      await scheduleRefresh(async () => {
         try {
           const data = schema.parse(await compute());
           failedUntil.delete(key);
@@ -239,8 +250,25 @@ export async function readWithNightSnapshot<T>(
       },
     };
   }
-  // Parse strips fields outside the snapshot schema before they are stored.
-  const data = schema.parse(await compute());
+  let data: T;
+  try {
+    // Parse strips fields outside the snapshot schema before they are stored.
+    data = schema.parse(await compute());
+  } catch (error) {
+    const lastGood =
+      forceRefresh && options?.keepLastGood ? readCached(true) : null;
+    if (!lastGood) throw error;
+    log.warn("Observability snapshot refresh failed", { key, error });
+    return {
+      data: lastGood.data,
+      meta: {
+        ...flags,
+        stale: true,
+        computedAt: lastGood.computedAt,
+        fromCache: true,
+      },
+    };
+  }
   failedUntil.delete(key);
   // An older, slower scan cannot supersede a more recent result.
   const computedDate = now;
