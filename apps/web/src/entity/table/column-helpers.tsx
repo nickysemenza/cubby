@@ -165,6 +165,12 @@ export const rowImages = <T extends ImageRow>(row: T) =>
 
 const RECORD_CODE = /^[A-Z]{2,5}-[A-Z0-9]{2,}$/u;
 
+/** Whether the element, or anything in it, cuts its text off. */
+const isTruncated = (element: HTMLElement) =>
+  [element, ...element.querySelectorAll<HTMLElement>("*")].some(
+    (node) => node.scrollWidth > node.clientWidth + 1,
+  );
+
 /**
  * The title with its declared kind tag and second line. Dense rows put the
  * tag after the title, which truncates first so the tag stays; a column too
@@ -356,11 +362,20 @@ export function createNameColumn<T extends BaseRow>(
         ) : (
           label
         );
-      const nameWithTooltip = (label: string) => (
-        <LazyTooltip content={label}>
-          <span className="block truncate">{linkName(label)}</span>
-        </LazyTooltip>
-      );
+      // The tooltip only finishes a cut-off name; a hover preview already
+      // leads with the whole one.
+      const previews =
+        link && !options?.rowLink && isBrowserRoutedEntity(entity);
+      const nameWithTooltip = (label: string) => {
+        const name = <span className="block truncate">{linkName(label)}</span>;
+        return previews ? (
+          name
+        ) : (
+          <LazyTooltip content={label} when={isTruncated}>
+            {name}
+          </LazyTooltip>
+        );
+      };
       // Only wrap when a prefix or suffix is actually present — every other
       // entity's name column renders exactly as before (no extra markup).
       const wrapWithSuffix = (nameEl: ReactNode) =>

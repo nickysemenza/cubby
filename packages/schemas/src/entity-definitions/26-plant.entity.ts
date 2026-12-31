@@ -126,7 +126,11 @@ const searchFields = [
     kind: "text",
     nullable: true,
     control: { kind: "text" },
-    display: { list: false, mobile: { slot: "subtitle", priority: 10 } },
+    display: {
+      preview: true,
+      list: false,
+      mobile: { slot: "subtitle", priority: 10 },
+    },
     validation: defaultVal(optionalText, null),
   },
   breeding,
@@ -344,6 +348,7 @@ const { definition, readSchemas } = defineEntityModel({
           options: [...verdictOptions],
         },
         display: {
+          preview: true,
           columnGroup: "Garden plan",
           mobile: { slot: "trailing", priority: 10 },
           optionRole: "status",

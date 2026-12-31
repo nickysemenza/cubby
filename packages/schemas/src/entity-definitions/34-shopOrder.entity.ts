@@ -260,7 +260,7 @@ const { definition, readSchemas } = defineEntityModel({
       readField("ledgerPartyId", "identifier", shortcodeSchema("ledgerParty"), {
         column: true,
         reference: { entity: "ledgerParty" },
-        display: { listOrder: 11, columnLabel: "Member" },
+        display: { preview: true, listOrder: 11, columnLabel: "Member" },
       }),
       readField(
         "linkedPurchaseId",
@@ -270,7 +270,7 @@ const { definition, readSchemas } = defineEntityModel({
           column: true,
           nullable: true,
           reference: { entity: "purchase" },
-          display: { listOrder: 6, columnLabel: "Purchase" },
+          display: { preview: true, listOrder: 6, columnLabel: "Purchase" },
         },
       ),
       readField(
@@ -281,7 +281,7 @@ const { definition, readSchemas } = defineEntityModel({
           column: true,
           nullable: true,
           reference: { entity: "vendor" },
-          display: { listOrder: 2, columnLabel: "Vendor" },
+          display: { preview: true, listOrder: 2, columnLabel: "Vendor" },
         },
       ),
       readField(
@@ -358,7 +358,12 @@ const { definition, readSchemas } = defineEntityModel({
       readField("placedAt", "timestamp", dateTime.nullable(), {
         column: true,
         nullable: true,
-        display: { listOrder: 1, columnLabel: "Placed", format: "timestamp" },
+        display: {
+          preview: true,
+          listOrder: 1,
+          columnLabel: "Placed",
+          format: "timestamp",
+        },
       }),
       // Shop's order status mostly repeats Delivery; the Display menu keeps it.
       nullableText(
@@ -399,6 +404,7 @@ const { definition, readSchemas } = defineEntityModel({
             sources: [{ label: "Linked Shipments" }],
           },
           display: {
+            preview: true,
             listOrder: 6,
             columnLabel: "Tracked",
             optionRole: "status",
@@ -419,6 +425,7 @@ const { definition, readSchemas } = defineEntityModel({
       ),
       nullableText("currency", { listHidden: true }),
       amount("total", {
+        preview: true,
         listOrder: 4,
         columnLabel: "Total",
         format: "currency",

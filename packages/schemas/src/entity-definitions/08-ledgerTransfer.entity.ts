@@ -133,6 +133,7 @@ const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
         display: {
+          preview: true,
           columnGroup: "Transfer",
           width: "md",
           mobile: { slot: "title", priority: 0 },
@@ -146,6 +147,7 @@ const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
         display: {
+          preview: true,
           columnGroup: "Transfer",
           width: "md",
           mobile: { slot: "subtitle", priority: 10 },
@@ -161,6 +163,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "number",
         control: { kind: "number", renderer: "money" },
         display: {
+          preview: true,
           columnGroup: "Transfer",
           columnBar: true,
           width: "sm",
@@ -179,6 +182,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "date",
         control: { kind: "date" },
         display: {
+          preview: true,
           columnGroup: "Transfer",
           format: "plainDate",
           mobile: { slot: "meta", priority: 20 },

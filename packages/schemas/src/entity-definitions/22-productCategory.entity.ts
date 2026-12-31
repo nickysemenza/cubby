@@ -280,6 +280,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         reference: { entity: "spendingCategory" },
         display: {
+          preview: true,
           columnGroup: "Spending policy",
           columnLabel: "Spending",
         },
@@ -619,6 +620,7 @@ Rules:
           },
         },
         display: {
+          preview: true,
           listHidden: true,
           columnGroup: "Classification",
           width: "md",
@@ -859,6 +861,7 @@ Rules:
         key: "productCount",
         kind: "number",
         display: {
+          preview: true,
           columnGroup: "Catalog",
           columnBar: true,
           width: "sm",

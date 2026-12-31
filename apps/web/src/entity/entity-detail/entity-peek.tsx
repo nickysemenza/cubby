@@ -7,9 +7,8 @@ import { useState } from "react";
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityPreviewContent } from "~/entity/components/entity-preview-content";
-import { entityLabel } from "~/entity/entities";
+import { entityLabel, isBrowserRoutedEntity } from "~/entity/entities";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { MonogramTile } from "~/ui/domain/icon-tile";
 import { InspectorResizeHandle } from "~/ui/surfaces/floating-inspector";
@@ -89,7 +88,7 @@ export function EntityPeek({
       onOpenFull={onOpenFull}
     >
       <div className="grid min-w-0 gap-2">
-        {isHoverPreviewEntity(entity) ? (
+        {isBrowserRoutedEntity(entity) ? (
           <EntityPreviewContent
             key={`${entity}:${id}`}
             entity={entity}

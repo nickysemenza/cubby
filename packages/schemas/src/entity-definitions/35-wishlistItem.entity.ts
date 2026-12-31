@@ -92,10 +92,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "product" },
         control: entitySelect(),
-        display: {
-          list: false,
-          labelPath: "productName",
-        },
+        display: { preview: true, list: false, labelPath: "productName" },
         validation: requiredVal(productShortcode),
       },
       {
@@ -106,6 +103,7 @@ const { definition, readSchemas } = defineEntityModel({
         reference: { entity: "ledgerParty" },
         control: entitySelect(),
         display: {
+          preview: true,
           mobile: { slot: "subtitle", priority: 20 },
           columnGroup: "Wishlist",
           labelPath: "ledgerPartyName",
@@ -154,10 +152,7 @@ const { definition, readSchemas } = defineEntityModel({
         label: "Bought",
         nullable: true,
         control: { kind: "date" },
-        display: {
-          columnGroup: "Status",
-          format: "timestamp",
-        },
+        display: { preview: true, columnGroup: "Status", format: "timestamp" },
         validation: optionalVal(dateTime.nullable()),
       },
       {
@@ -217,6 +212,7 @@ const { definition, readSchemas } = defineEntityModel({
           description: "The linked Product's brand, if recorded.",
         },
         display: {
+          preview: true,
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Product",
         },
@@ -234,10 +230,7 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "wishlistItem.price",
           description: "The linked Product's price in dollars.",
         },
-        display: {
-          columnGroup: "Product",
-          format: "currency",
-        },
+        display: { preview: true, columnGroup: "Product", format: "currency" },
         validation: readOnly(z.number().nullable()),
       },
       {

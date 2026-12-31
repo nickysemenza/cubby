@@ -385,6 +385,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "Place hierarchy locality" }],
         },
         display: {
+          preview: true,
           columnGroup: "Location",
           mobile: { slot: "subtitle", priority: 10 },
         },
@@ -395,10 +396,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         control: { kind: "text" },
-        display: {
-          columnGroup: "Location",
-          list: false,
-        },
+        display: { preview: true, columnGroup: "Location", list: false },
         validation: defaultVal(optionalText, null),
       },
       {
@@ -465,6 +463,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "Outings at this place" }],
         },
         display: {
+          preview: true,
           columnGroup: "Activity",
           format: "count",
           width: "xs",

@@ -195,6 +195,7 @@ const { definition, readSchemas } = defineEntityModel({
         collection: { key: "value" },
         control: { kind: "specialized", renderer: "tag-list" },
         display: {
+          preview: true,
           columnGroup: "Identity",
           format: "join",
           mobile: { slot: "subtitle", priority: 10 },
@@ -285,6 +286,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "OutingSetArtist credits" }],
         },
         display: {
+          preview: true,
           columnGroup: "Activity",
           format: "count",
           width: "xs",

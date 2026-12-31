@@ -670,6 +670,7 @@ const { definition, readSchemas } = defineEntityModel({
         ...labelField("outcomeLine", "Recorded counts and end state"),
         label: "Outcome",
         display: {
+          preview: true,
           mobile: { slot: "subtitle", priority: 20 },
           listHidden: true,
         },
@@ -765,6 +766,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         display: {
+          preview: true,
           columnGroup: "Execution",
           priority: "essential",
           renderer: { list: "state" },
@@ -831,6 +833,7 @@ const { definition, readSchemas } = defineEntityModel({
         key: "chargedCost",
         kind: "number",
         display: {
+          preview: true,
           columnLabel: "AI cost",
           listHidden: true,
           priority: "optional",
@@ -971,6 +974,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         reference: { entity: "vendor" },
         display: {
+          preview: true,
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Scope",
           listHidden: true,
@@ -1015,6 +1019,7 @@ const { definition, readSchemas } = defineEntityModel({
         label: "Started",
         column: { defaultOverride: "now" },
         display: {
+          preview: true,
           columnGroup: "Execution",
           listHidden: true,
           format: "timestamp",

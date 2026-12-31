@@ -486,6 +486,7 @@ const { definition, readSchemas } = defineEntityModel({
         column: true,
         nullable: true,
         display: {
+          preview: true,
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Message",
         },
@@ -501,7 +502,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "timestamp",
         nullable: true,
         label: "Received",
-        display: { columnGroup: "Message", format: "timestamp" },
+        display: { preview: true, columnGroup: "Message", format: "timestamp" },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -618,7 +619,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         label: "Owner",
-        display: { list: false, labelPath: "ledgerPartyName" },
+        display: { preview: true, list: false, labelPath: "ledgerPartyName" },
         validation: readOnly(ledgerPartyShortcode),
       },
       {
@@ -824,6 +825,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         display: {
+          preview: true,
           columnGroup: "Import",
           width: "sm",
           optionRole: "status",

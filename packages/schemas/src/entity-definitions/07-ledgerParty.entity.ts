@@ -1158,6 +1158,7 @@ const { definition, readSchemas } = defineEntityModel({
           options: selectControlOptions.ledgerPartyKind,
         },
         display: {
+          preview: true,
           columnGroup: "Party",
           mobile: { slot: "subtitle", priority: 10 },
         },
@@ -1169,10 +1170,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "date",
         nullable: true,
         control: { kind: "date" },
-        display: {
-          columnGroup: "Party",
-          format: "plainDate",
-        },
+        display: { preview: true, columnGroup: "Party", format: "plainDate" },
         validation: optionalVal(plainDate.nullable()),
       },
       {

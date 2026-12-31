@@ -4,6 +4,7 @@ import {
   dataQuality,
 } from "@cubby/schemas/data-quality";
 import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
+import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
   imageUrlSummary,
@@ -64,7 +65,6 @@ import {
   type ManifestCardProps,
   PreviewIdentityHeader,
 } from "../preview/manifest-card";
-import type { HoverPreviewEntity } from "../preview/preview-entities";
 import { PreviewQuery } from "../preview/preview-query";
 
 type EntityPreviewDensity = "compact" | "rich";
@@ -133,7 +133,7 @@ function ResolvedManifestCard({
 // preview facts (`entityPreviewFacts`), inline related records, and quality.
 // usda-food keeps its own card: it is the external USDA catalog read by fdc_id.
 
-type ManifestPreviewEntity = Exclude<HoverPreviewEntity, "usda-food">;
+type ManifestPreviewEntity = Exclude<BrowserRoutedEntity, "usda-food">;
 
 const titleValue = z.string().nullish();
 const recordId = z.string();
@@ -613,7 +613,7 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
  */
 export function EntityPreviewContent(
   props: {
-    entity: HoverPreviewEntity;
+    entity: BrowserRoutedEntity;
     id: string;
   } & CompactPreviewPresentation,
 ) {
@@ -642,7 +642,7 @@ function RecordPreview({
   seedName,
   onNameResolved,
   onRecordResolved,
-}: { entity: HoverPreviewEntity; id: string } & CompactPreviewPresentation) {
+}: { entity: BrowserRoutedEntity; id: string } & CompactPreviewPresentation) {
   // usda-food is the external USDA catalog (fdc_id, no kernel get). Every
   // other entity is a uniform detail fetch, keyed here so switching entities
   // remounts rather than changing the query a single instance holds.

@@ -20,7 +20,6 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { graphRefKey } from "~/entity/relationships/entity-graph-state";
 import { GraphPathExplanation } from "~/entity/relationships/graph-paths-list";
@@ -478,7 +477,7 @@ function OverviewTab({
 
       {selected ? (
         <>
-          {isHoverPreviewEntity(selected.entityKind) ? (
+          {isBrowserRoutedEntity(selected.entityKind) ? (
             <EntityPreviewContent
               key={`${selected.entityKind}:${selected.entityId}`}
               entity={selected.entityKind}
