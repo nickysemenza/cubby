@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { EffectiveInventoryOwnership } from "@cubby/schemas/inventory-ownership";
 import type { RawInventoryDetail } from "@cubby/schemas/inventory-raw-read";
+import type { ProductColorFact } from "@cubby/schemas/product-color";
 
 import type { InventoryEntryDeepDB } from "~/domains/inventory/server/repo/types";
 import {
@@ -62,12 +63,14 @@ export const inventoryDetailProduct = (
   product: InventoryEntryDeepDB["product"],
   pricing: ProductPricing,
   displayImages: DisplayImageSummary[],
+  colorFact?: ProductColorFact | null,
 ): RawInventoryDetail["product"] => ({
   displayImages,
   ...mapDbProductToInventoryEmbed({
     ...product,
     effectivePrice: pricing.effectivePrice,
     primaryGtin: primaryGtinOf(product.externalIds),
+    colorFact,
   }),
   images: mapImages(product.images),
   externalIds: mapProductExternalIds(product.externalIds),

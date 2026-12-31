@@ -19,8 +19,13 @@ import { z } from "zod";
 import { DataQualityValue } from "~/entity/display/data-quality-value";
 import { entities, browserEntityDetailParams } from "~/entity/entities";
 import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-list";
+import type {
+  ShelfCardContext,
+  ShelfCardOverride,
+} from "~/entity/list-columns/types";
 import { useEntityMetadata } from "~/entity/metadata";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
+import type { ViewDefinition } from "~/entity/model/view-manifest";
 import { readPathValue } from "~/entity/read-path";
 import { EntityEmptyState } from "~/entity/table/entity-empty-states";
 import { ShelfCard, ShelfGrid } from "~/entity/table/shelf";
@@ -101,6 +106,10 @@ export function EntityShelf<TRow extends ShelfRow>({
   infiniteScroll,
   compact = false,
   contactSheet = false,
+  layout = "grid",
+  activeView,
+  columnFilters = [],
+  shelfCard,
   groupConfig,
   onInspect,
   onRowHover,
@@ -117,6 +126,13 @@ export function EntityShelf<TRow extends ShelfRow>({
   infiniteScroll?: InfiniteScrollControls;
   compact?: boolean;
   contactSheet?: boolean;
+  layout?: "grid" | "rows";
+  activeView?: ViewDefinition;
+  columnFilters?: ReadonlyArray<{ id: string; value: unknown }>;
+  shelfCard?: (
+    record: TRow,
+    context: ShelfCardContext,
+  ) => ShelfCardOverride | null;
   groupConfig?: GroupConfig;
   onInspect?: (record: TRow) => void;
   onRowHover?: (record: TRow) => void;
@@ -168,6 +184,7 @@ export function EntityShelf<TRow extends ShelfRow>({
         infiniteScroll={infiniteScroll}
         compact={compact}
         contactSheet={contactSheet}
+        layout={compact ? "grid" : layout}
         grouping={groupConfig}
         getItemId={(record) => record.id}
         onRetry={onRetry}
@@ -242,14 +259,17 @@ export function EntityShelf<TRow extends ShelfRow>({
               </LazyTooltip>
             );
           }
-          const cardMeta = recordCardMetadata(
-            queryClient,
-            entity,
-            record,
-            compact ? 1 : 5,
-          );
+          const override = shelfCard?.(record, {
+            activeView,
+            columnFilters,
+            compact,
+          });
+          const cardMeta = override
+            ? null
+            : recordCardMetadata(queryClient, entity, record, compact ? 1 : 5);
           const showQualityBadge =
-            cardMeta.quality != null && cardMeta.quality.missing > 0;
+            cardMeta?.quality != null && cardMeta.quality.missing > 0;
+          const resolvedTitle = override?.title ?? title;
           return (
             <ShelfCard
               key={record.id}
@@ -258,16 +278,20 @@ export function EntityShelf<TRow extends ShelfRow>({
               params={params}
               image={cover.url ?? undefined}
               extraCount={cover.count - 1}
-              title={title}
-              figure={cardMeta.figure?.node}
-              facts={cardMeta.facts}
+              title={resolvedTitle}
+              figure={override ? override.figure : cardMeta?.figure?.node}
+              specStrip={override?.specStrip}
+              facts={override ? override.facts : cardMeta?.facts}
               metaBadge={
-                showQualityBadge ? (
+                override ? (
+                  override.metaBadge
+                ) : showQualityBadge && cardMeta?.quality ? (
                   <DataQualityValue quality={cardMeta.quality} compact />
                 ) : undefined
               }
               entity={entity}
               compact={compact}
+              layout={compact ? "grid" : layout}
               onInspect={onInspect ? () => onInspect(record) : undefined}
               onRowHover={onRowHover ? () => onRowHover(record) : undefined}
               onRowHoverEnd={

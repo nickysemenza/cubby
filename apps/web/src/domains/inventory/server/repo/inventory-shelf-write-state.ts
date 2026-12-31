@@ -17,7 +17,7 @@ import {
   liveProductAndLocation,
   stockOnly,
 } from "~/server/db/computed/inventory-placement";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   decision,
@@ -133,10 +133,10 @@ export function loadInventoryShelfReminderLinks(
 
 /** Latest decision per field, including releases and same-value reassignments. */
 export async function loadInventoryShelfAssignments(
-  db: Database,
+  db: Database | DrizzleTransaction,
   ids: ProductId[],
 ) {
-  return getDb(db)
+  return unwrapDb(db)
     .selectDistinctOn([decision.subject, decision.slot], {
       id: decision.id,
       subject: decision.subject,

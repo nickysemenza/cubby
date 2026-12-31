@@ -5,6 +5,7 @@ import {
   GTIN_SOURCE,
 } from "@cubby/schemas/external-id";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
+import { garmentType } from "@cubby/schemas/garment";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   isDisplayableImageFile,
@@ -17,6 +18,11 @@ import type {
 } from "@cubby/schemas/inventory-fields";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
+import {
+  type ProductColorFact,
+  productColorFamily,
+  productSwatchHex,
+} from "@cubby/schemas/product-color";
 import {
   rawProductPickerItem,
   type RawProductPickerItem,
@@ -246,6 +252,7 @@ export const mapDbProductToInventoryEmbed = (
     category: RawProductCategorySummary | null;
     effectivePrice: number | null;
     primaryGtin: string | null;
+    colorFact?: ProductColorFact | null;
   },
 ): RawProductInventoryEmbed => ({
   id: parseShortcodeFor("product", productData.shortcode),
@@ -254,6 +261,16 @@ export const mapDbProductToInventoryEmbed = (
   fdc_id: productData.fdc_id,
   brandName: productData.brandName,
   model: productData.model,
+  size: productData.size,
+  color: productData.color,
+  colorFamily:
+    productColorFamily.safeParse(productData.colorFamily).data ?? null,
+  secondaryColorFamily:
+    productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
+  colorSwatchHex:
+    productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
+  colorFact: productData.colorFact ?? null,
+  garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
   notes: productData.notes,
   expectedQuantity: productData.expectedQuantity,
   category: productData.category,
@@ -270,6 +287,7 @@ export const mapDbProductToInventoryList = (
     category: RawProductCategorySummary | null;
     effectivePrice: number | null;
     primaryGtin: string | null;
+    colorFact?: ProductColorFact | null;
   },
 ): RawInventoryListProduct => ({
   id: parseShortcodeFor("product", productData.shortcode),
@@ -281,6 +299,16 @@ export const mapDbProductToInventoryList = (
   categoryFeature: productData.category?.feature ?? null,
   expectedQuantity: productData.expectedQuantity,
   model: productData.model,
+  size: productData.size,
+  color: productData.color,
+  colorFamily:
+    productColorFamily.safeParse(productData.colorFamily).data ?? null,
+  secondaryColorFamily:
+    productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
+  colorSwatchHex:
+    productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
+  colorFact: productData.colorFact ?? null,
+  garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
   price: productData.effectivePrice,
   usdaUnavailable: productData.usdaUnavailable,
 });
