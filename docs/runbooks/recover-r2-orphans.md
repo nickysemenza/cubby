@@ -42,5 +42,8 @@ means the object is still there.
   the bucket lifecycle rule `"Expire agent-turn replay cache after 24h"`
   (`prefix: "agent-turns/"`, `maxAge: 86400`), intentionally replacing immediate
   SQL deletion on settled Runs so cleanup costs zero R2 Class A `list` calls.
-- `db-offload/*` — immutable content-addressed gzipped JSON blobs referenced by
-  `ArchiveBlobPointer` values in Postgres JSONB columns.
+- `audit-log-blobs/*` — bulky `AuditLog.changes` fields (`aliases` /
+  `identityProof` on `>30d` `sourceTransactionRecord` updates) offloaded from
+  Postgres JSONB and referenced in place by `{ "__r2Archive": ArchiveBlobPointer }`
+  sentinels. Hydrated transparently on read; a missing or tampered object
+  degrades to a schema-valid `archived+unavailable` placeholder, never a crash.

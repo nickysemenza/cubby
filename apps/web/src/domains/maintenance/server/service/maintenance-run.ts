@@ -411,7 +411,10 @@ const RETENTION_ACTIONS = {
   emailClassificationObservations: "Pruning old classification observations",
   unrelatedEmails: "Compacting old unrelated Emails into MailboxMessage",
   imageProcessingEvents: "Pruning old image processing events",
+  imageProcessingReceiptDiagnostics:
+    "Compacting old image processing receipt diagnostics",
   shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
+  auditLogBlobs: "Offloading old AuditLog blobs to R2",
 } as const satisfies Record<MachineryRetentionPhase, string>;
 
 const runsStepCursor = z.object({
@@ -432,7 +435,13 @@ const runsStepCursor = z.object({
   classificationObservationsPruned: z.number().int().nonnegative().default(0),
   unrelatedEmailsCompacted: z.number().int().nonnegative().default(0),
   imageProcessingEventsPruned: z.number().int().nonnegative().default(0),
+  imageProcessingReceiptDiagnosticsCompacted: z
+    .number()
+    .int()
+    .nonnegative()
+    .default(0),
   shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
+  auditLogBlobsOffloaded: z.number().int().nonnegative().default(0),
   gateRetries: z.number().int().nonnegative().default(0),
 });
 
@@ -450,7 +459,9 @@ const RETENTION_COUNT_KEYS = [
   "classificationObservationsPruned",
   "unrelatedEmailsCompacted",
   "imageProcessingEventsPruned",
+  "imageProcessingReceiptDiagnosticsCompacted",
   "shipmentCapturesOffloaded",
+  "auditLogBlobsOffloaded",
 ] as const satisfies readonly (keyof RunsStepState)[];
 
 function runsStepMeta(state: RunsStepState) {
@@ -469,7 +480,10 @@ function runsStepMeta(state: RunsStepState) {
     classificationObservationsPruned: state.classificationObservationsPruned,
     unrelatedEmailsCompacted: state.unrelatedEmailsCompacted,
     imageProcessingEventsPruned: state.imageProcessingEventsPruned,
+    imageProcessingReceiptDiagnosticsCompacted:
+      state.imageProcessingReceiptDiagnosticsCompacted,
     shipmentCapturesOffloaded: state.shipmentCapturesOffloaded,
+    auditLogBlobsOffloaded: state.auditLogBlobsOffloaded,
   });
 }
 

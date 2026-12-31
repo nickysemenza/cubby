@@ -1,3 +1,4 @@
+import type { R2Bucket } from "@cloudflare/workers-types";
 import {
   auditEntitySchema,
   paidRetryAuditSubjects,
@@ -75,6 +76,7 @@ import {
   encodeAuditCursor,
   decodeAuditCursor,
 } from "./audit-log";
+import { hydrateArchivedAuditChanges } from "./audit-log-blob-archive";
 
 type AuditLogAction = z.infer<typeof auditLogActionSchema>;
 
@@ -372,19 +374,26 @@ export async function buildAuditLogQuery(
 export async function getAuditLog(
   db: Database,
   params: GetAuditLogParams,
+  options?: { archiveBucket?: R2Bucket | null },
 ): Promise<AuditLogListOut> {
   if (params.entityIds && params.entityIds.length === 0) return { entries: [] };
   const { query } = await buildAuditLogQuery(db, params);
   const entries = await query;
 
   const hasMore = entries.length > params.limit;
-  const returnEntries: AuditLogRow[] = (
-    hasMore ? entries.slice(0, params.limit) : entries
-  ).map((entry) => ({
+  const pageEntries = hasMore ? entries.slice(0, params.limit) : entries;
+  const hydratedChanges = await hydrateArchivedAuditChanges(
+    pageEntries.map((entry) => entry.changes),
+    { bucket: options?.archiveBucket },
+  );
+  const returnEntries: AuditLogRow[] = pageEntries.map((entry, index) => ({
     ...entry,
     action: auditActionSchema.parse(entry.action),
     channel: auditChannelSchema.parse(entry.channel),
-    changes: entry.changes == null ? null : readStoredChanges(entry.changes),
+    changes:
+      hydratedChanges[index] == null
+        ? null
+        : readStoredChanges(hydratedChanges[index]),
   }));
   const lastEntry = returnEntries.at(-1);
   const nextCursor =

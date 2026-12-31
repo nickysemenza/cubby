@@ -1,4 +1,6 @@
+import type { R2Bucket } from "@cloudflare/workers-types";
 import { AI_USAGE_RAW_RETENTION_DAYS } from "@cubby/schemas/ai-cost";
+import { auditEntitySchema, auditLogActionSchema } from "@cubby/schemas/audit";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import {
@@ -43,6 +45,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withInvocationDbReleased } from "~/server/db/request-scope";
 import {
   aiUsage,
   mailboxMessage,
@@ -51,6 +54,15 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
+import {
+  AUDIT_LOG_ARCHIVE_POINTER_KEY,
+  AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS,
+  auditLogAttemptBlobKey,
+  makeAuditLogArchivedField,
+  parseAuditLogBlobPointer,
+  uploadAndVerifyAuditLogBlob,
+} from "~/server/generic/audit-log/repo/audit-log-blob-archive";
+import { resolveArchiveBucket } from "~/server/generic/blob-storage/repo/archive-offload";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
 
@@ -70,8 +82,10 @@ const ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 30;
 const CLASSIFICATION_OBSERVATION_RETENTION_DAYS = 14;
 /** Settled unreferenced unrelated `Email` rows compact into `MailboxMessage` after this. */
 const UNRELATED_EMAIL_COMPACTION_RETENTION_DAYS = 30;
-/** Non-receipt telemetry events on terminal ImageProcessingJobs are pruned after this. */
+/** Non-receipt telemetry events and receipt diagnostics on terminal ImageProcessingJobs compact after this. */
 const IMAGE_PROCESSING_EVENT_RETENTION_DAYS = 30;
+/** Historical `sourceTransactionRecord` AuditLog blob fields offload to R2 after this. */
+const AUDIT_LOG_BLOB_OFFLOAD_RETENTION_DAYS = 30;
 const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 7;
 /** Documented 14-day checkpoint retention window for ended mail_discovery progress (ADR 0034). */
 const MAIL_DISCOVERY_PROGRESS_RETENTION_DAYS = 14;
@@ -121,6 +135,11 @@ const CLEARABLE_ENDED_RUN_OPERATION_KINDS = [
   "research_mail_choice",
   "research_mail_page",
   "research_mail_continuation",
+  "research_mail_read",
+  "research_web_search",
+  "research_web_read",
+  "browser_command",
+  "research_next",
   "private_product_capture_navigation",
   "product_capture_evidence",
   "browser.order_claim",
@@ -148,9 +167,11 @@ const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
 ] as const;
 
 /**
- * Active/needs_review Runs keep mid-turn replay receipts for 24h so an overnight
- * quiet-hours deferral (ADR 0030) never misses cache on resume; settled/deleted
- * Runs prune immediately. Legacy rows without `runId` keep 12h (>8h quiet hours).
+ * Active/paused Runs keep mid-turn replay receipts for 24h so an overnight
+ * quiet-hours deferral (ADR 0030) never misses cache on resume; ended
+ * (including `needs_review`, since retries always mint a new generation or
+ * successor Run) and soft-deleted Runs prune immediately. Legacy rows without
+ * `runId` keep 12h (>8h quiet hours).
  */
 const AGENT_TURN_ANSWER_RETENTION_HOURS = 24;
 const AGENT_TURN_LEGACY_ANSWER_RETENTION_HOURS = 12;
@@ -189,7 +210,9 @@ type RetentionCounts = {
   classificationObservationsPruned: number;
   unrelatedEmailsCompacted: number;
   imageProcessingEventsPruned: number;
+  imageProcessingReceiptDiagnosticsCompacted: number;
   shipmentCapturesOffloaded: number;
+  auditLogBlobsOffloaded: number;
 };
 
 const EMPTY_RETENTION_COUNTS: RetentionCounts = {
@@ -204,7 +227,9 @@ const EMPTY_RETENTION_COUNTS: RetentionCounts = {
   classificationObservationsPruned: 0,
   unrelatedEmailsCompacted: 0,
   imageProcessingEventsPruned: 0,
+  imageProcessingReceiptDiagnosticsCompacted: 0,
   shipmentCapturesOffloaded: 0,
+  auditLogBlobsOffloaded: 0,
 };
 
 export type MachineryRetentionPage = RetentionCounts & {
@@ -256,7 +281,7 @@ export async function pruneRetiredAndEphemeralAnswers(
                 SELECT 1 FROM "Run" r
                 WHERE r.id = a."runId"
                   AND (
-                    r.status = ANY(${textArrayParam(SETTLED_ENDED_RUN_STATUSES)})
+                    r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
                     OR r."deletedAt" IS NOT NULL
                   )
               )
@@ -1652,6 +1677,203 @@ export async function pruneOldImageProcessingEvents(
   return { affected, more, nextAfter };
 }
 
+/**
+ * Strip bulky `details->'diagnostics'` payloads from retained `execution.receipt`
+ * rows older than 30 days on terminal jobs (`ready`, `skipped`, `failed`),
+ * preserving receipt identity, `result`, `error`, `executor`, `inputKey`,
+ * timestamps, and `image.answer` rows.
+ */
+export async function compactOldImageProcessingReceiptDiagnostics(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(
+    now.getTime() - IMAGE_PROCESSING_EVENT_RETENTION_DAYS * DAY_MS,
+  );
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH targets AS (
+      SELECT e.id
+      FROM "ImageProcessingEvent" e
+      JOIN "ImageProcessingJob" j ON j.id = e."jobId"
+      WHERE e.event = 'execution.receipt'
+        AND e.event <> 'image.answer'
+        AND e."occurredAt" < ${utcTimestamp(cutoff)}
+        AND jsonb_typeof(e.details) = 'object'
+        AND e.details ? 'diagnostics'
+        AND j.state = ANY(${textArrayParam(TERMINAL_IMAGE_JOB_STATES)})
+      LIMIT ${batchSize}
+      FOR UPDATE OF e SKIP LOCKED
+    ),
+    stripped AS (
+      UPDATE "ImageProcessingEvent" e
+      SET details = e.details - 'diagnostics'
+      FROM targets t
+      WHERE e.id = t.id
+      RETURNING e.id
+    )
+    SELECT count(*)::int AS affected FROM stripped
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Offload bulky `aliases` and `identityProof` diffs on `>30d`
+ * `sourceTransactionRecord` `update` `AuditLog` rows to Private R2
+ * (`cubby-archive`), replacing only those top-level keys with `{ __r2Archive }`
+ * pointers after read-back verification so `audit-log-read` hydrates them
+ * transparently and `jsonb_object_keys(changes)` retains their field names.
+ */
+export async function offloadOldAuditLogBlobs(
+  db: Database,
+  options: {
+    now?: Date;
+    batchSize?: number;
+    bucket?: R2Bucket | null;
+  } = {},
+): Promise<RetentionBatchOutcome> {
+  const bucket = resolveArchiveBucket(options.bucket);
+  if (!bucket) return { affected: 0, more: false };
+
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 50;
+  const cutoff = new Date(
+    now.getTime() - AUDIT_LOG_BLOB_OFFLOAD_RETENTION_DAYS * DAY_MS,
+  );
+
+  const { rows: candidates } = await getDb(db).execute<{
+    id: string;
+    entityId: string;
+    changes: Record<string, unknown>;
+  }>(sql`
+    SELECT
+      a.id::text AS id,
+      a."entityId"::text AS "entityId",
+      a.changes
+    FROM "AuditLog" a
+    WHERE a."entityKind" = ${auditEntitySchema.enum.sourceTransactionRecord}
+      AND a.action = ${auditLogActionSchema.enum.update}
+      AND a."createdAt" < ${utcTimestamp(cutoff)}
+      AND jsonb_typeof(a.changes) = 'object'
+      AND (
+        (
+          a.changes ? 'aliases'
+          AND (
+            jsonb_typeof(a.changes->'aliases') <> 'object'
+            OR NOT (a.changes->'aliases' ? ${AUDIT_LOG_ARCHIVE_POINTER_KEY})
+          )
+        )
+        OR (
+          a.changes ? 'identityProof'
+          AND (
+            jsonb_typeof(a.changes->'identityProof') <> 'object'
+            OR NOT (a.changes->'identityProof' ? ${AUDIT_LOG_ARCHIVE_POINTER_KEY})
+          )
+        )
+      )
+    ORDER BY a."createdAt" ASC, a.id ASC
+    LIMIT ${batchSize}
+  `);
+
+  // Unique per-attempt keys mean nothing else can ever commit a pointer to our
+  // keys, so dropping them on failure or on a lost UPDATE race is race-free.
+  const dropAttemptKeys = async (keys: readonly string[]) => {
+    for (const key of keys) {
+      try {
+        await withInvocationDbReleased(() => bucket.delete(key));
+      } catch {
+        // SILENT: Leave the attempt orphan rather than crash the retention run.
+      }
+    }
+  };
+
+  let affected = 0;
+  for (const row of candidates) {
+    if (!row.changes || typeof row.changes !== "object") continue;
+    const fieldsToOffload = AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS.filter(
+      (field) =>
+        Object.hasOwn(row.changes, field) &&
+        parseAuditLogBlobPointer(row.changes[field]) === null,
+    );
+    if (fieldsToOffload.length === 0) continue;
+
+    const uploaded: Array<{
+      field: (typeof AUDIT_LOG_OFFLOADABLE_SOURCE_TX_FIELDS)[number];
+      key: string;
+      pointerJson: string;
+      originalJson: string;
+    }> = [];
+    try {
+      for (const field of fieldsToOffload) {
+        const attemptId = crypto.randomUUID();
+        const key = auditLogAttemptBlobKey(
+          row.entityId,
+          row.id,
+          field,
+          attemptId,
+        );
+        const { pointer } = await uploadAndVerifyAuditLogBlob(
+          bucket,
+          key,
+          row.changes[field],
+        );
+        uploaded.push({
+          field,
+          key,
+          pointerJson: JSON.stringify(makeAuditLogArchivedField(pointer)),
+          originalJson: JSON.stringify(row.changes[field]),
+        });
+      }
+    } catch (error) {
+      await dropAttemptKeys(uploaded.map((u) => u.key));
+      throw error;
+    }
+
+    let changesExpr = sql`a.changes`;
+    const fieldGuards = uploaded.map(({ field, pointerJson, originalJson }) => {
+      changesExpr = sql`jsonb_set(${changesExpr}, ARRAY[${field}], ${pointerJson}::jsonb, false)`;
+      // Original-value guard: refuses to swap the field if its current JSONB
+      // value drifted from what this worker uploaded. jsonb equality normalizes
+      // key ordering, so JSON.stringify output matches semantically.
+      return sql`(
+        a.changes ? ${field}
+        AND a.changes->${field} = ${originalJson}::jsonb
+        AND (
+          jsonb_typeof(a.changes->${field}) <> 'object'
+          OR NOT (a.changes->${field} ? ${AUDIT_LOG_ARCHIVE_POINTER_KEY})
+        )
+      )`;
+    });
+
+    try {
+      const { rows: updated } = await getDb(db).execute<{ id: string }>(sql`
+        UPDATE "AuditLog" a
+        SET changes = ${changesExpr}
+        WHERE a.id = ${row.id}::uuid
+          AND jsonb_typeof(a.changes) = 'object'
+          AND ${sql.join(fieldGuards, sql` AND `)}
+        RETURNING a.id::text AS id
+      `);
+      if (updated.length > 0) {
+        affected += updated.length;
+      } else {
+        await dropAttemptKeys(uploaded.map((u) => u.key));
+      }
+    } catch (error) {
+      await dropAttemptKeys(uploaded.map((u) => u.key));
+      throw error;
+    }
+  }
+
+  return { affected, more: candidates.length >= batchSize };
+}
+
+type RetentionBatchOptions = {
+  archiveBucket?: R2Bucket | null;
+};
+
 /** Retention drains each phase before the next starts. */
 const RETENTION_PHASES = [
   {
@@ -1714,9 +1936,22 @@ const RETENTION_PHASES = [
       pruneOldImageProcessingEvents(db, { now, after: imageEventsAfter }),
   },
   {
+    // After event pruning: strip diagnostics from retained >30d terminal receipts.
+    phase: "imageProcessingReceiptDiagnostics",
+    count: "imageProcessingReceiptDiagnosticsCompacted",
+    batch: (db, now) =>
+      compactOldImageProcessingReceiptDiagnostics(db, { now }),
+  },
+  {
     phase: "shipmentSourceCaptures",
     count: "shipmentCapturesOffloaded",
     batch: (db) => offloadLegacyShipmentSourceCaptures(db),
+  },
+  {
+    phase: "auditLogBlobs",
+    count: "auditLogBlobsOffloaded",
+    batch: (db, now, _imageEventsAfter, options) =>
+      offloadOldAuditLogBlobs(db, { now, bucket: options.archiveBucket }),
   },
 ] as const satisfies readonly {
   phase: string;
@@ -1725,6 +1960,7 @@ const RETENTION_PHASES = [
     db: Database,
     now: Date,
     imageEventsAfter: ImageEventPruneCursor | null,
+    options: RetentionBatchOptions,
   ) => Promise<
     RetentionBatchOutcome & { nextAfter?: ImageEventPruneCursor | null }
   >;
@@ -1768,6 +2004,7 @@ export async function runMachineryRetentionPage(
     cursor?: MachineryRetentionCursor | null;
     budgetMs?: number;
     continueOnError?: boolean;
+    archiveBucket?: R2Bucket | null;
   } = {},
 ): Promise<MachineryRetentionPage> {
   const now = options.now ?? new Date();
@@ -1785,13 +2022,16 @@ export async function runMachineryRetentionPage(
     options.cursor?.phase === "imageProcessingEvents"
       ? (options.cursor.imageEventsAfter ?? null)
       : null;
+  const batchOptions: RetentionBatchOptions = {
+    archiveBucket: options.archiveBucket,
+  };
   do {
     const entry = RETENTION_PHASES[index]!;
     let outcome: RetentionBatchOutcome & {
       nextAfter?: ImageEventPruneCursor | null;
     };
     try {
-      outcome = await entry.batch(db, now, imageEventsAfter);
+      outcome = await entry.batch(db, now, imageEventsAfter, batchOptions);
     } catch (error) {
       if (isHouseholdGateRefusal(error) || !options.continueOnError)
         throw error;

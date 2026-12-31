@@ -25,6 +25,10 @@ import { unwrapDb, runAfterCommit } from "~/server/db/helpers/core";
 import { kernelApplyProvenance } from "~/server/db/kernel-apply-context";
 import { auditLog } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import {
+  archivedFieldFallback,
+  parseAuditLogBlobPointer,
+} from "~/server/generic/audit-log/repo/audit-log-blob-archive";
 import { captureAuditId } from "~/server/generic/audit-log/repo/audit-receipts";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { admitBackgroundAlerts } from "~/server/generic/push/repo/admission";
@@ -66,6 +70,19 @@ const auditSightingChangesSchema = z.object({
   sightings: z.record(z.string(), z.record(z.string(), auditChangeSchema)),
 });
 
+function replaceUnhydratedArchivePointers(stored: unknown): unknown {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored))
+    return stored;
+  let replaced: Record<string, unknown> | null = null;
+  for (const [field, value] of Object.entries(stored)) {
+    const pointer = parseAuditLogBlobPointer(value);
+    if (!pointer) continue;
+    if (!replaced) replaced = { ...(stored as Record<string, unknown>) };
+    replaced[field] = archivedFieldFallback(pointer);
+  }
+  return replaced ?? stored;
+}
+
 /**
  * Stored `AuditLog.changes` as flat field diffs. An `ImageSighting` event is
  * stored on its Image as `{ sightings: { <sighting id>: <field diffs> } }`
@@ -75,7 +92,8 @@ const auditSightingChangesSchema = z.object({
  */
 export function readStoredChanges(stored: unknown) {
   const nested = auditSightingChangesSchema.safeParse(stored);
-  if (!nested.success) return auditChangesSchema.parse(stored);
+  if (!nested.success)
+    return auditChangesSchema.parse(replaceUnhydratedArchivePointers(stored));
   const fields = Object.values(nested.data.sightings).flatMap((diff) =>
     Object.entries(diff).map(
       ([field, change]) => [`sightings.${field}`, change] as const,
