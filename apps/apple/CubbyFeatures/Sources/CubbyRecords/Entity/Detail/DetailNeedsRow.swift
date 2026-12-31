@@ -308,23 +308,9 @@ private struct RecordNeedsYouQuestionRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            if question.isAlert || question.missingFact != nil {
-                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                    if question.isAlert {
-                        StatusPill(text: SharedCopy.NeedsYou.alert, tone: .signal)
-                        if let anomaly = question.anomaly {
-                            StatusPill(text: anomaly.codeLabel, tone: .urgency, symbol: .warning)
-                                .symbolVariant(.fill)
-                        }
-                    } else if question.missingFact != nil {
-                        StatusPill(text: SharedCopy.NeedsYou.missingFact, tone: .neutral)
-                    }
-                }
+            NeedsYouQuestionHeader(question: question) { prompt in
+                prompt.fixedSize(horizontal: false, vertical: true)
             }
-            Text(question.prompt ?? "Needs your answer")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(CubbyTokens.foreground)
-                .fixedSize(horizontal: false, vertical: true)
             if !counterparts.isEmpty {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     Text("vs")
@@ -359,9 +345,7 @@ private struct RecordNeedsYouQuestionRow: View {
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.foreground)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(missingFactDetail(fact))
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    NeedsYouMissingFactDetail(fact: fact)
                 }
             } else if let reason = question.reason, !reason.isEmpty {
                 Text(reason)
@@ -444,21 +428,6 @@ private struct RecordNeedsYouQuestionRow: View {
             return "\(anomaly.summary) · \(ValueFormat.currency(Double(abs(minor)) / 100))"
         }
         return anomaly.summary
-    }
-
-    private func missingFactDetail(_ fact: NeedsYouMissingFact) -> String {
-        var parts: [String] = []
-        if fact.materialityMinor > 0 {
-            parts.append(ValueFormat.currency(Double(fact.materialityMinor) / 100))
-        }
-        if fact.unblocksCount > 0 {
-            parts.append(
-                fact.unblocksCount == 1
-                    ? SharedCopy.NeedsYou.unblocksOne
-                    : SharedCopy.NeedsYou.unblocksMany(count: ValueFormat.count(fact.unblocksCount)))
-        }
-        parts.append(SharedCopy.NeedsYou.fromSupplier(supplier: fact.supplierLabel))
-        return parts.joined(separator: " · ")
     }
 }
 

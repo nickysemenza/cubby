@@ -9,6 +9,7 @@
 //! numbers on one page are a conflict. An opaque detail path naming another
 //! id is a navigation locator, kept apart as `orderLocatorUrl`.
 
+use crate::jsonld::{bare_origin_path, type_names};
 use crate::order_id::{
     add_order_id, extract_order_numbers, normalize_order_key, plausible_order_id,
 };
@@ -217,7 +218,6 @@ lazy_regex!(
     MULTI_RECORD_TITLE_HINT,
     r"(?i)(?-u:\b)(?:inbox|webmail|messages?|unread|threads?|search results|transactions?|activity|statements?)(?-u:\b)"
 );
-lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
 
 /// JSON-LD fields followed into nested nodes.
 const NESTED: [&str; 4] = ["@graph", "mainEntity", "partOfInvoice", "referencesOrder"];
@@ -271,20 +271,6 @@ fn order_numbers_of(json_ld: &[Value]) -> Vec<String> {
         json_ld_order_numbers(item, &mut found, 1);
     }
     found
-}
-
-/// The lower-cased local names of a node's `@type`.
-fn type_names(record: &Map<String, Value>) -> Vec<String> {
-    let types: Vec<&Value> = match record.get("@type") {
-        Some(Value::Array(items)) => items.iter().collect(),
-        Some(value) => vec![value],
-        None => vec![],
-    };
-    types
-        .into_iter()
-        .filter_map(Value::as_str)
-        .map(|name| TYPE_PREFIX.replace(name, "").to_lowercase())
-        .collect()
 }
 
 /// Whether a JSON-LD node is an Order or Invoice.
@@ -654,16 +640,7 @@ pub fn bare_url(value: Option<&str>) -> Option<String> {
     if !is_https_url(value) {
         return None;
     }
-    let url = Url::parse(value?).ok()?;
-    let decoded = decode_strict(url.path())?;
-    if decoded.iter().any(|form| form.contains('@')) {
-        return None;
-    }
-    Some(format!(
-        "{}{}",
-        url.origin().ascii_serialization(),
-        url.path()
-    ))
+    bare_origin_path(&Url::parse(value?).ok()?)
 }
 
 fn path_of(url: &Url) -> String {

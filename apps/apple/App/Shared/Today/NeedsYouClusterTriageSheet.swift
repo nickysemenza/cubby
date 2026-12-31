@@ -912,24 +912,11 @@ private struct NeedsYouQuestionCard: View {
         IridescentProposalFrame(active: suggestion != nil) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    if question.isAlert || question.missingFact != nil {
-                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                            if question.isAlert {
-                                StatusPill(text: SharedCopy.NeedsYou.alert, tone: .signal)
-                                if let anomaly = question.anomaly {
-                                    StatusPill(text: anomaly.codeLabel, tone: .urgency, symbol: .warning)
-                                        .symbolVariant(.fill)
-                                }
-                            } else if question.missingFact != nil {
-                                StatusPill(text: SharedCopy.NeedsYou.missingFact, tone: .neutral)
-                            }
-                        }
+                    NeedsYouQuestionHeader(question: question) { prompt in
+                        prompt
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityFocused(focus, equals: .question(question.id ?? ""))
                     }
-                    Text(question.prompt ?? "Needs your answer")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityFocused(focus, equals: .question(question.id ?? ""))
                 }
                 if let anomaly = question.anomaly {
                     NeedsYouAnomalySummary(anomaly: anomaly)
@@ -1090,9 +1077,7 @@ private struct NeedsYouMissingFactDetails: View {
                 Image(.unfiled)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
-            Text(detailLine)
-                .font(.caption)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            NeedsYouMissingFactDetail(fact: fact)
             if !fact.searchesTried.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs / 2) {
                     Text(SharedCopy.NeedsYou.alreadySearched)
@@ -1109,21 +1094,6 @@ private struct NeedsYouMissingFactDetails: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("needsYou.card.missingFact")
-    }
-
-    private var detailLine: String {
-        var parts: [String] = []
-        if fact.materialityMinor > 0 {
-            parts.append(ValueFormat.currency(Double(fact.materialityMinor) / 100))
-        }
-        if fact.unblocksCount > 0 {
-            parts.append(
-                fact.unblocksCount == 1
-                    ? SharedCopy.NeedsYou.unblocksOne
-                    : SharedCopy.NeedsYou.unblocksMany(count: ValueFormat.count(fact.unblocksCount)))
-        }
-        parts.append(SharedCopy.NeedsYou.fromSupplier(supplier: fact.supplierLabel))
-        return parts.joined(separator: " · ")
     }
 }
 

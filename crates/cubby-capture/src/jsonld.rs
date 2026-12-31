@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
+use url::Url;
 
 const NAMED: &[&str] = &["@type", "@id", "name"];
 const DESCRIBED: &[&str] = &["description", "url", "image"];
@@ -436,6 +437,20 @@ lazy_regex!(
 lazy_regex!(WEB_URL, r"(?i)^(?:https?:)?//");
 lazy_regex!(TYPE_PREFIX, format!("^{}*[/:#]", js::DOT));
 
+/// The lowercased local names of a node's `@type`.
+pub(crate) fn type_names(record: &Map<String, Value>) -> Vec<String> {
+    let types = match record.get("@type") {
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(value) => std::slice::from_ref(value),
+        None => &[],
+    };
+    types
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|name| TYPE_PREFIX.replace(name, "").to_lowercase())
+        .collect()
+}
+
 /// `raw` as origin and path, resolved against `base_url`, for the given
 /// schemes; `None` when it is not such a URL or when its path carries
 /// malformed percent-encoding or an email address (single- or double-encoded).
@@ -444,6 +459,12 @@ fn bare(raw: &str, base_url: Option<&str>, schemes: &[&str]) -> Option<String> {
     if !schemes.contains(&url.scheme()) || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
+    bare_origin_path(&url)
+}
+
+/// Origin and path of a URL whose scheme and credentials have already been
+/// checked. Rejects paths with invalid percent-encoding or an email address.
+pub(crate) fn bare_origin_path(url: &Url) -> Option<String> {
     let decoded = decode_strict(url.path())?;
     if decoded.iter().any(|form| form.contains('@')) {
         return None;
@@ -476,11 +497,7 @@ impl Scrubber<'_> {
             {
                 return None;
             }
-            let decoded_path = decode_strict(url.path())?;
-            if decoded_path.iter().any(|form| form.contains('@')) {
-                return None;
-            }
-            let mut out = format!("{}{}", url.origin().ascii_serialization(), url.path());
+            let mut out = bare_origin_path(&url)?;
             if let Some(frag) = url.fragment() {
                 let decoded_frag = decode_strict(frag)?;
                 if decoded_frag.iter().any(|form| form.contains('@')) {
@@ -493,19 +510,6 @@ impl Scrubber<'_> {
         }
         let bare = bare(trimmed, self.base_url, &["https", "http"])?;
         Some(Value::String(js::slice16(&bare, 2_000)))
-    }
-
-    fn types(record: &Map<String, Value>) -> Vec<String> {
-        let types: Vec<&Value> = match record.get("@type") {
-            Some(Value::Array(items)) => items.iter().collect(),
-            Some(value) => vec![value],
-            None => vec![],
-        };
-        types
-            .into_iter()
-            .filter_map(Value::as_str)
-            .map(|name| TYPE_PREFIX.replace(name, "").to_lowercase())
-            .collect()
     }
 
     /// A value with only allowlisted types and fields kept; `None` drops it.
@@ -538,7 +542,7 @@ impl Scrubber<'_> {
     }
 
     fn object(&self, record: &Map<String, Value>, field: &str, depth: usize) -> Option<Value> {
-        let declared: Vec<String> = Self::types(record)
+        let declared: Vec<String> = type_names(record)
             .iter()
             .map(|name| alias(name).to_owned())
             .collect();
