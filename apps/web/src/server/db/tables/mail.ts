@@ -279,6 +279,92 @@ export const mailboxCursor = pgTable(
   ],
 );
 
+/**
+ * Canonical mailbox message identity keyed by `(ledgerPartyId, provider,
+ * mailboxId, messageId)`. Retains compact discovery/classification provenance
+ * for every discovered Gmail message so history sync and duplicate discovery
+ * never depend on retaining bloated `Email` rows for unrelated mail, while
+ * supporting atomic transactional promotion to `Email` (`emailId`).
+ */
+export const mailboxMessage = pgTable(
+  "MailboxMessage",
+  {
+    id: pkUuid(),
+    ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
+    provider: text("provider").notNull().default("gmail"),
+    mailboxId: text("mailboxId").notNull(),
+    messageId: text("messageId").notNull(),
+    threadId: text("threadId"),
+    internalDate: timestamp("internalDate", { mode: "date" }),
+    senderAddress: text("senderAddress"),
+    subject: text("subject"),
+    classification: text("classification").$type<MailboxClassification>(),
+    classificationVersion: text("classificationVersion"),
+    checksum: text("checksum"),
+    emailId: uuid("emailId").$type<EntityId<"email">>(),
+    discoveryRunId: uuid("discoveryRunId").$type<EntityId<"run">>(),
+    firstSeenAt: timestamp("firstSeenAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+    lastSeenAt: timestamp("lastSeenAt", { mode: "date" })
+      .notNull()
+      .defaultNow(),
+    compactedAt: timestamp("compactedAt", { mode: "date" }),
+    providerRemovedAt: timestamp("providerRemovedAt", { mode: "date" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "MailboxMessage",
+        "ledgerPartyId",
+        getTableName(ledgerParty),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.ledgerPartyId],
+      foreignColumns: [ledgerParty.id],
+    }),
+    foreignKey({
+      name: ["MailboxMessage", "emailId", getTableName(email), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.emailId],
+      foreignColumns: [email.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: ["MailboxMessage", "discoveryRunId", getTableName(run), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.discoveryRunId],
+      foreignColumns: [run.id],
+    }).onDelete("set null"),
+    uniqueIndex("MailboxMessage_party_provider_mailbox_message_key").on(
+      table.ledgerPartyId,
+      table.provider,
+      table.mailboxId,
+      table.messageId,
+    ),
+    index("MailboxMessage_emailId_idx")
+      .on(table.emailId)
+      .where(sql`${table.emailId} IS NOT NULL`),
+    index("MailboxMessage_discoveryRunId_idx")
+      .on(table.discoveryRunId)
+      .where(sql`${table.discoveryRunId} IS NOT NULL`),
+    index("MailboxMessage_party_provider_mailbox_internalDate_idx").on(
+      table.ledgerPartyId,
+      table.provider,
+      table.mailboxId,
+      table.internalDate.desc(),
+    ),
+    check(
+      "MailboxMessage_classification_check",
+      sql`${table.classification} IS NULL OR ${table.classification} IN (${sqlEnumList(mailboxClassification)})`,
+    ),
+  ],
+);
+
 export const orderMail = pgTable(
   "OrderMail",
   {

@@ -672,6 +672,20 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "member-scoped mailbox synchronization checkpoint",
   },
+  "MailboxMessage.ledgerPartyId": {
+    classification: "metadata",
+    reason: "member-scoped canonical mailbox message identity",
+  },
+  "MailboxMessage.emailId": {
+    classification: "metadata",
+    reason:
+      "nullable promotion link from canonical mailbox message identity to an Email entity",
+  },
+  "MailboxMessage.discoveryRunId": {
+    classification: "metadata",
+    reason:
+      "nullable discovery Run attribution for canonical mailbox message identities",
+  },
   "OrderMail.ledgerPartyId": {
     classification: "metadata",
     reason: "member-scoped normalized mailbox evidence",

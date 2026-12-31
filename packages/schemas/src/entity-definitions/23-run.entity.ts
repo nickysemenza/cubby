@@ -261,6 +261,27 @@ const { definition, readSchemas } = defineEntityModel({
         description: "The Run that retains the mail handling receipt.",
       },
     }),
+    fkEdge({
+      column: "MailboxMessage.discoveryRunId",
+      from: "row:MailboxMessage",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "discovered mailbox messages",
+        description:
+          "Canonical mailbox message identities discovered by this Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Discovery membership clears discoveryRunId via ON DELETE SET NULL if a Run is hard-deleted.",
+        },
+      },
+    }),
 
     fkEdge({
       column: "Run.parentRunId",

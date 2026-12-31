@@ -281,5 +281,7 @@ describe("derived capture", () => {
       ignored: [],
       previous: ["purchaseId"],
     });
+    // Email.importAttempts drives reconcile-email's unresolved_exhausted state and must capture.
+    expect(tables.get("Email")?.ignored).not.toContain("importAttempts");
   });
 });

@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -12,7 +13,13 @@ import { entityStoredDerivedDeclarations } from "~/server/db/derived-declaration
 import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { getDb } from "~/server/db/helpers/core";
-import { entityLink, mealFoodEntry } from "~/server/db/schema";
+import {
+  deviceInstall,
+  email,
+  entityLink,
+  mealFoodEntry,
+  run,
+} from "~/server/db/schema";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
@@ -534,5 +541,159 @@ describe("derived write capture", () => {
         )
       ).toSorted(),
     ).toEqual([kit.id, part.id].toSorted());
+  });
+
+  it("suppresses derived capture on high-churn non-semantic columns and unchanged updates while preserving semantic invalidation parity", async () => {
+    const db = unwrapDb(ctx.db);
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic parity member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const hostDevice = await insertFieldsFixture(ctx.db, "device", {
+      name: "Synthetic phone",
+      platform: "ios",
+    });
+    const install = await insertFieldsFixture(ctx.db, "deviceInstall", {
+      deviceId: hostDevice.id,
+      installationId: "syn-install-parity",
+      appVersion: null,
+    });
+    const runRow = await insertFieldsFixture(ctx.db, "run", {
+      purpose: "mail_discovery",
+      trigger: "manual",
+      status: "running",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic Member",
+      actorEmail: "syn@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+    });
+    const mailRow = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      provider: "gmail",
+      mailboxId: "syn-parity-mailbox",
+      messageId: "syn-parity-msg",
+      checksum: "a".repeat(64),
+      classification: "uncertain",
+      status: "pending",
+    });
+    const prod = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic parity product",
+    });
+    await drainAll();
+    queue.messages.length = 0;
+
+    // 1. High-churn non-semantic updates and unchanged-column updates must emit
+    //    ZERO DerivedDirtyTarget rows (eliminating write amplification).
+    const liveEvent = {
+      generation: "gen-1",
+      sequence: 1,
+      eventId: "evt-1",
+      phase: "scanning",
+      currentItem: "Page 1",
+      awaitingApproval: false,
+      detail: "Scanning page 1",
+      createdAt: "2026-12-01T10:00:00Z",
+    };
+    await db
+      .update(run)
+      .set({
+        heartbeatAt: new Date("2026-12-01T10:00:00Z"),
+        liveProgress: liveEvent,
+        progressHistory: [liveEvent],
+        ordersSeen: 12,
+        imported: 3,
+        updated: 1,
+        skipped: 8,
+        updatedAt: new Date("2026-12-01T10:00:01Z"),
+      })
+      .where(sql`${run.id} = ${runRow.id}::uuid`);
+
+    await db
+      .update(deviceInstall)
+      .set({
+        lastSeenAt: new Date("2026-12-01T10:05:00Z"),
+        remotePaused: true,
+        pushLastError: "transient-apns",
+        updatedAt: new Date("2026-12-01T10:05:01Z"),
+      })
+      .where(sql`${deviceInstall.id} = ${install.id}::uuid`);
+
+    await db
+      .update(email)
+      .set({
+        historyId: "99999",
+        searchExpiresAt: new Date("2026-12-08T00:00:00Z"),
+        projectionComputedAt: new Date("2026-12-01T10:06:00Z"),
+        funnelPreviewState: "selected",
+        updatedAt: new Date("2026-12-01T10:06:01Z"),
+      })
+      .where(sql`${email.id} = ${mailRow.id}::uuid`);
+
+    // Unchanged value UPDATE on Product must also be a zero-capture no-op.
+    await db.execute(
+      sql`UPDATE "Product" SET name = name WHERE id = ${prod.id}::uuid`,
+    );
+
+    expect(await captured("Run")).toEqual([]);
+    expect(await captured("DeviceInstall")).toEqual([]);
+    expect(await captured("Email")).toEqual([]);
+    expect(await captured("Product")).toEqual([]);
+
+    // 2. Semantic mutations on each table MUST still capture and refresh derived
+    //    projections with exact parity.
+    await db
+      .update(deviceInstall)
+      .set({ appVersion: "2.99.0" })
+      .where(sql`${deviceInstall.id} = ${install.id}::uuid`);
+    await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(sql`${run.id} = ${runRow.id}::uuid`);
+    await db
+      .update(email)
+      .set({ classification: "unrelated", status: "completed" })
+      .where(sql`${email.id} = ${mailRow.id}::uuid`);
+
+    expect(await captured("DeviceInstall")).toHaveLength(1);
+    expect(await captured("Run")).toHaveLength(1);
+    expect(await captured("Email")).toHaveLength(1);
+
+    await drainAll();
+
+    // Email.importAttempts is semantic (drives reconcile-email unresolved_exhausted)
+    // and MUST capture a DerivedDirtyTarget row when updated.
+    await db
+      .update(email)
+      .set({ importAttempts: { revision: "a".repeat(64), count: 2 } })
+      .where(sql`${email.id} = ${mailRow.id}::uuid`);
+    expect(await captured("Email")).toHaveLength(1);
+
+    await drainAll();
+
+    const { rows: installSnap } = await db.execute<{
+      checks: Record<string, string>;
+    }>(sql`
+      SELECT checks FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.deviceInstall} AND "entityId" = ${install.id}::uuid
+    `);
+    expect(installSnap[0]?.checks?.device_install_version).toBe("pass");
+
+    const { rows: runSnap } = await db.execute<{
+      checks: Record<string, string>;
+    }>(sql`
+      SELECT checks FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.run} AND "entityId" = ${runRow.id}::uuid
+    `);
+    expect(runSnap[0]?.checks?.run_timeline).toBe("pass");
+
+    const { rows: emailSnap } = await db.execute<{
+      checks: Record<string, string>;
+    }>(sql`
+      SELECT checks FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.email} AND "entityId" = ${mailRow.id}::uuid
+    `);
+    expect(emailSnap[0]?.checks?.email_relevance_undecided).toBe("pass");
   });
 });

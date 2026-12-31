@@ -79,6 +79,7 @@ const qualityCursorSchema = z.object({
   qualityKind: z.enum(scoredEntities).optional(),
   afterQualityId: z.uuid().optional(),
   processed: z.int().nonnegative().default(0),
+  fenceRetries: z.int().nonnegative().default(0),
 });
 
 export function qualityCursor(raw: PageJson | null) {

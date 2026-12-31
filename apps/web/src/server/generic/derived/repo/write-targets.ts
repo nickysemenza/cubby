@@ -3,6 +3,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import {
   membershipKey,
+  nonSemanticDerivedCaptureColumns,
   previousKey,
   readColumns,
 } from "~/server/db/derived-capture";
@@ -42,10 +43,17 @@ export function inputReadsWrite(
 ): boolean {
   if (input.capture === false) return false;
   if (write.created) return true;
-  const relevant = write.columns.filter(
-    (column) => !input.except?.includes(column),
-  );
   const declared = readColumns(input);
+  const ignoredNonSemantic = declared
+    ? undefined
+    : nonSemanticDerivedCaptureColumns(input.table).filter(
+        (column) =>
+          !(column in input.match) && !(column in (input.where ?? {})),
+      );
+  const relevant = write.columns.filter(
+    (column) =>
+      !input.except?.includes(column) && !ignoredNonSemantic?.includes(column),
+  );
   return declared
     ? relevant.some((column) => declared.includes(column))
     : relevant.length > 0;

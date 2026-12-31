@@ -6,6 +6,7 @@ import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { compactOldUnrelatedEmails } from "~/domains/maintenance/server/repo/machinery-retention";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -17,9 +18,11 @@ import {
 import { unwrapDb } from "~/server/db/helpers/core";
 import {
   coachingReplayState,
+  email as emailTable,
   mealFoodEntry,
   mealRecipe,
 } from "~/server/db/schema";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   derivedSink,
   isDerivedSink,
@@ -44,7 +47,10 @@ import {
   requestTargetSweep,
   withoutDerivedCapture,
 } from "~/server/generic/derived/repo/write-capture";
-import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
+import {
+  catchUpDerivedPage,
+  catchUpQualityPage,
+} from "~/server/generic/derived/service/catch-up";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
@@ -2167,5 +2173,183 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(dependentSweep).toBeDefined();
     expect(dependentSweep!.oldestAgeMs).toBeGreaterThanOrEqual(13 * 60_000);
     expect(status.health).toBe("warning");
+  });
+
+  it("carries explicit sourceVersion/capturedVersion on fences and fences catchUpQualityPage against concurrent source writes", async () => {
+    const db = unwrapDb(ctx.db);
+    const item = await project("quality catchup fence");
+    await drainAll();
+
+    // 1. Verify explicit sourceVersion / capturedVersion generation metadata.
+    await updateProjectCost(item.id, 250);
+    const capturedRows = await readCapturedWrites(ctx.db, 100);
+    const projectRow = capturedRows.find(
+      (row) => row.table === "Project" && row.entityId === item.id,
+    );
+    expect(projectRow).toBeDefined();
+    const fence = await captureSourceRevisionFence(
+      ctx.db,
+      ["Project"],
+      capturedRows,
+    );
+    expect(fence.sourceVersion).toBe(projectRow!.version);
+    expect(fence.capturedVersion).toBe(projectRow!.version);
+    expect(fence.tableSourceVersions["table:Project"]).toBe(
+      projectRow!.version,
+    );
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(true);
+
+    // Advancing source generation immediately invalidates the fence.
+    await updateProjectCost(item.id, 300);
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
+    await drainAll();
+
+    // 2. Remove the project's QualitySnapshot so catchUpQualityPage picks it up,
+    //    then mutate Project after prepare() and before publish() so the fence
+    //    refuses the stale quality snapshot and rewinds the cursor.
+    await db.execute(sql`
+      DELETE FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid
+    `);
+    const page = await catchUpQualityPage(ctx.db, {
+      phase: "quality",
+      qualityKind: "project",
+      processed: 0,
+    });
+    expect(page.publish).toBeDefined();
+
+    // Concurrent source write lands between prepare() and publish().
+    await updateProjectCost(item.id, 500);
+    await page.publish!(ctx.db);
+
+    // Stale publication was refused: snapshot was NOT written and cursor rewound cleanly.
+    const { rows: snapAfterFenced } = await db.execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
+    );
+    expect(snapAfterFenced).toEqual([]);
+    expect(page.done).toBe(false);
+    expect(page.availableAt).toBeInstanceOf(Date);
+    expect(page.cursor).toEqual(
+      expect.objectContaining({
+        phase: "quality",
+        qualityKind: "project",
+        processed: 0,
+      }),
+    );
+
+    // Next drain + catch-up converges cleanly.
+    await drainAll();
+    const { rows: snapAfterDrain } = await db.execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${item.id}::uuid`,
+    );
+    expect(snapAfterDrain).toHaveLength(1);
+  });
+
+  it("does not livelock catchUpQualityPage on unrelated writes or drain ticks, bounds hot-target retries, and refuses republishing compacted Emails", async () => {
+    const db = unwrapDb(ctx.db);
+    const targetProject = await project("quality target no livelock");
+    const unrelatedProject = await project("quality unrelated writer");
+    await drainAll();
+
+    // 1. Delete only targetProject's QualitySnapshot so catchUpQualityPage picks it up.
+    await db.execute(sql`
+      DELETE FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${targetProject.id}::uuid
+    `);
+    const page1 = await catchUpQualityPage(ctx.db, {
+      phase: "quality",
+      qualityKind: "project",
+      processed: 0,
+    });
+    expect(page1.publish).toBeDefined();
+
+    // Concurrent unrelated write + full drain (advancing DerivedDrain.xmin and Project dirty state)
+    // MUST NOT fence targetProject's quality catch-up publication.
+    await updateProjectCost(unrelatedProject.id, 999);
+    await drainAll();
+    await page1.publish!(ctx.db);
+
+    const { rows: targetSnap } = await db.execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${targetProject.id}::uuid`,
+    );
+    expect(targetSnap).toHaveLength(1);
+    expect(page1.availableAt).toBeUndefined();
+
+    // 2. Bounded retry fallback: when cursor.fenceRetries reaches the retry limit,
+    //    mutating the same target still refuses stale publication AND advances cursor
+    //    instead of livelocking forever.
+    await db.execute(sql`
+      DELETE FROM "QualitySnapshot"
+      WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${targetProject.id}::uuid
+    `);
+    const pageBounded = await catchUpQualityPage(ctx.db, {
+      phase: "quality",
+      qualityKind: "project",
+      processed: 0,
+      fenceRetries: 2,
+    });
+    await updateProjectCost(targetProject.id, 777);
+    await pageBounded.publish!(ctx.db);
+
+    const { rows: skippedSnap } = await db.execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.project} AND "entityId" = ${targetProject.id}::uuid`,
+    );
+    expect(skippedSnap).toEqual([]);
+    expect(pageBounded.availableAt).toBeUndefined();
+    expect(pageBounded.cursor).not.toEqual(
+      expect.objectContaining({ qualityKind: "project", processed: 0 }),
+    );
+    await drainAll();
+
+    // 3. Compaction deletion fence: if an old unrelated Email is compacted between
+    //    catchUpQualityPage prepare() and publish(), NO QualitySnapshot is republished.
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic quality compaction member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const oldAt = new Date("2026-10-01T00:00:00Z");
+    const mailRow = await db.transaction((tx) =>
+      insertPayloadWithIdentity(tx, emailTable, "email", {
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-quality-fence-mailbox",
+        messageId: "syn-quality-fence-msg",
+        checksum: "e".repeat(64),
+        classification: "unrelated",
+        classificationStage: "rule",
+        classificationVersion: "v1",
+        status: "completed",
+        receivedAt: oldAt,
+        createdAt: oldAt,
+        updatedAt: oldAt,
+      }),
+    );
+
+    const emailPage = await catchUpQualityPage(ctx.db, {
+      phase: "quality",
+      qualityKind: "email",
+      processed: 0,
+    });
+    expect(emailPage.publish).toBeDefined();
+
+    const compacted = await compactOldUnrelatedEmails(ctx.db, {
+      now: new Date("2026-12-30T00:00:00Z"),
+    });
+    expect(compacted.affected).toBe(1);
+
+    await emailPage.publish!(ctx.db);
+
+    const { rows: compactedEmailSnap } = await db.execute<{
+      entityId: string;
+    }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "QualitySnapshot"
+          WHERE kind = ${entitySchema.enum.email} AND "entityId" = ${mailRow.id}::uuid`,
+    );
+    expect(compactedEmailSnap).toEqual([]);
   });
 });
