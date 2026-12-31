@@ -526,77 +526,12 @@ export function ApiKeySettings({
 
   return (
     <Stack gap="sm">
-      <RecordList
-        aria-label="API keys"
-        state={listState(apiKeys, "API keys could not be loaded")}
-        columns={[
-          { id: "created", label: "Created" },
-          { id: "used", label: "Last used" },
-          { id: "expires", label: "Expires" },
-        ]}
-        empty="No API keys."
-      >
-        {(apiKeys.data ?? []).map((key) => (
-          <RecordRow
-            key={key.id}
-            leading={<KeyIcon aria-hidden className="size-4" />}
-            primary={
-              <span className="truncate font-medium">
-                {key.name ?? "Unnamed key"}
-              </span>
-            }
-            secondary={
-              <span className="font-mono">
-                {key.start ?? key.prefix ?? ""}…
-              </span>
-            }
-            facts={[
-              {
-                id: "created",
-                label: "Created",
-                value: <DateDisplay timestamp={key.createdAt} />,
-              },
-              {
-                id: "used",
-                label: "Last used",
-                value: key.lastRequest ? (
-                  <DateDisplay timestamp={key.lastRequest} />
-                ) : (
-                  "Never"
-                ),
-              },
-              {
-                id: "expires",
-                label: "Expires",
-                value: key.expiresAt ? (
-                  <DateDisplay timestamp={key.expiresAt} />
-                ) : (
-                  "Never"
-                ),
-              },
-            ]}
-            actions={
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setPendingDelete(key)}
-              >
-                Delete
-              </Button>
-            }
-          />
-        ))}
-      </RecordList>
-      <ConfirmDialog
-        irreversible
-        title={`Delete ${pendingDelete?.name ?? "this key"}?`}
-        description="Scripts using this key stop working immediately. This cannot be undone."
-        action="Delete"
-        pendingAction="Deleting…"
-        pending={remove.isPending}
-        open={pendingDelete !== null}
-        onOpenChange={(open) => !open && setPendingDelete(null)}
-        onConfirm={() => pendingDelete && remove.mutate(pendingDelete.id)}
+      <ApiKeyList
+        apiKeys={apiKeys}
+        pendingDelete={pendingDelete}
+        setPendingDelete={setPendingDelete}
+        deleting={remove.isPending}
+        onDelete={remove.mutate}
       />
     </Stack>
   );
@@ -651,18 +586,51 @@ function OtherMemberApiKeySettings({ target }: { target: MemberTarget }) {
           }}
         />
       </Row>
+      <ApiKeyList
+        apiKeys={apiKeys}
+        memberName={target.name}
+        pendingDelete={pendingDelete}
+        setPendingDelete={setPendingDelete}
+        deleting={remove.isPending}
+        onDelete={(keyId) => remove.mutate({ member: target.shortcode, keyId })}
+      />
+    </Stack>
+  );
+}
+
+function ApiKeyList({
+  apiKeys,
+  memberName,
+  pendingDelete,
+  setPendingDelete,
+  deleting,
+  onDelete,
+}: {
+  apiKeys: UseQueryResult<ApiKey[]>;
+  memberName?: string;
+  pendingDelete: ApiKey | null;
+  setPendingDelete: (key: ApiKey | null) => void;
+  deleting: boolean;
+  onDelete: (keyId: string) => void;
+}) {
+  const keyOwner = memberName === undefined ? "this" : `${memberName}'s`;
+  const label = memberName === undefined ? "API keys" : `${keyOwner} API keys`;
+
+  return (
+    <>
       <RecordList
-        aria-label={`${target.name}'s API keys`}
-        state={listState(
-          apiKeys,
-          `${target.name}'s API keys could not be loaded`,
-        )}
+        aria-label={label}
+        state={listState(apiKeys, `${label} could not be loaded`)}
         columns={[
           { id: "created", label: "Created" },
           { id: "used", label: "Last used" },
           { id: "expires", label: "Expires" },
         ]}
-        empty={`No API keys for ${target.name}.`}
+        empty={
+          memberName === undefined
+            ? "No API keys."
+            : `No API keys for ${memberName}.`
+        }
       >
         {(apiKeys.data ?? []).map((key) => (
           <RecordRow
@@ -718,21 +686,15 @@ function OtherMemberApiKeySettings({ target }: { target: MemberTarget }) {
       <ConfirmDialog
         irreversible
         title={`Delete ${pendingDelete?.name ?? "this key"}?`}
-        description={`Scripts using ${target.name}'s key stop working immediately. This cannot be undone.`}
+        description={`Scripts using ${keyOwner} key stop working immediately. This cannot be undone.`}
         action="Delete"
         pendingAction="Deleting…"
-        pending={remove.isPending}
+        pending={deleting}
         open={pendingDelete !== null}
         onOpenChange={(open) => !open && setPendingDelete(null)}
-        onConfirm={() =>
-          pendingDelete &&
-          remove.mutate({
-            member: target.shortcode,
-            keyId: pendingDelete.id,
-          })
-        }
+        onConfirm={() => pendingDelete && onDelete(pendingDelete.id)}
       />
-    </Stack>
+    </>
   );
 }
 

@@ -152,7 +152,6 @@ const renderTable = (
         : [
             {
               key: field.key,
-              column: field.column,
               target:
                 field.reference === "user" ? "user" : exportOf(field.reference),
               targetColumn: field.referenceOptions?.column ?? "id",
@@ -167,7 +166,6 @@ const renderTable = (
         : [
             {
               key: column.key,
-              column: column.key,
               target:
                 column.reference === "user"
                   ? "user"
@@ -182,7 +180,7 @@ const renderTable = (
   const constraints = [
     ...columnReferences.map(
       (ref) =>
-        `foreignKey({name: [${JSON.stringify(table.name)}, ${JSON.stringify(ref.column)}, getTableName(${ref.target}), ${JSON.stringify(ref.targetColumn)}, "fk"].join("_").slice(0,63), columns:[table.${ref.key}], foreignColumns:[${ref.target}.${ref.targetColumn}]})${ref.onDelete ? `.onDelete(${JSON.stringify(ref.onDelete)})` : ""}${ref.onUpdate ? `.onUpdate(${JSON.stringify(ref.onUpdate)})` : ""}`,
+        `namedFk(table.${ref.key}, ${ref.target}.${ref.targetColumn})${ref.onDelete ? `.onDelete(${JSON.stringify(ref.onDelete)})` : ""}${ref.onUpdate ? `.onUpdate(${JSON.stringify(ref.onUpdate)})` : ""}`,
     ),
 
     // Whole-table on purpose, soft-deleted rows included: a code is never
@@ -373,7 +371,8 @@ export const renderEntityTableDefinitionsArtifact = (
     .join("");
   const sharedImports =
     'import { user } from "~/server/db/auth.schema";\n' +
-    'import { entityIdentity, entityIdentityFk } from "~/server/db/entity-identity-schema";\n';
+    'import { entityIdentity, entityIdentityFk } from "~/server/db/entity-identity-schema";\n' +
+    'import { namedFk } from "~/server/db/schema-primitives";\n';
   return rawSource(
     generatedHeader +
       storageColumnImportsFor(
@@ -381,7 +380,7 @@ export const renderEntityTableDefinitionsArtifact = (
         renderTypeImports(typeImports),
       ) +
       referencedImports(
-        'import { sql, getTableName } from "drizzle-orm";\n' +
+        'import { sql } from "drizzle-orm";\n' +
           'import { type AnyPgColumn, type PgTableExtraConfigValue, bigint, boolean, check, date, doublePrecision, foreignKey, index, integer, jsonb, pgTable, real, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";\n' +
           sharedImports +
           retainedImports,
@@ -587,9 +586,10 @@ export const renderIdentityStorageTablesArtifact = (
         source,
         renderTypeImports(declaredColumnTypeImports(tables)),
       ) +
-      'import { sql, getTableName } from "drizzle-orm";\n' +
+      'import { sql } from "drizzle-orm";\n' +
       referencedImports(
-        'import { type AnyPgColumn, type PgTableExtraConfigValue, bigint, boolean, check, date, doublePrecision, foreignKey, index, integer, jsonb, pgTable, real, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";\n',
+        'import { type AnyPgColumn, type PgTableExtraConfigValue, bigint, boolean, check, date, doublePrecision, foreignKey, index, integer, jsonb, pgTable, real, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";\n' +
+          'import { namedFk } from "~/server/db/schema-primitives";\n',
         source,
       ) +
       'import { entityIdentityFk } from "~/server/db/entity-identity-schema";\n\n' +

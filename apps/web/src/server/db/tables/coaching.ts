@@ -35,13 +35,12 @@ import {
   type WeightEvidenceSource,
 } from "@cubby/schemas/coaching";
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
-import { getTableName, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
   check,
   doublePrecision,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -56,6 +55,7 @@ import type { DiaryDayInput } from "~/lib/coaching-algorithm";
 import { user } from "~/server/db/auth.schema";
 import {
   baseTimestamps,
+  namedFk,
   pkUuid,
   softDeletedAt,
 } from "~/server/db/schema-primitives";
@@ -105,19 +105,7 @@ export const coachingProgram = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingProgram",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingProgram_live_member_effectiveFrom_key")
       .on(table.memberId, table.effectiveFrom)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -184,19 +172,7 @@ export const coachingDayReview = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingDayReview",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingDayReview_live_member_date_key")
       .on(table.memberId, table.date)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -248,19 +224,7 @@ export const coachingCheckIn = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingCheckIn",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingCheckIn_live_member_checkInDate_key")
       .on(table.memberId, table.checkInDate)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -337,19 +301,7 @@ export const coachingDailyState = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingDailyState",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingDailyState_member_date_key").on(
       table.memberId,
       table.date,
@@ -417,19 +369,7 @@ export const coachingHistoryRecord = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingHistoryRecord",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingHistoryRecord_identity_key").on(
       table.memberId,
       table.recordKind,
@@ -487,19 +427,7 @@ export const coachingHistoryBatch = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingHistoryBatch",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingHistoryBatch_member_batchKey_key").on(
       table.memberId,
       table.batchKey,
@@ -530,19 +458,7 @@ export const coachingDiaryDay = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingDiaryDay",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.memberId, ledgerParty.id),
     uniqueIndex("CoachingDiaryDay_member_date_key").on(
       table.memberId,
       table.date,
@@ -569,19 +485,7 @@ export const coachingReplayState = pgTable(
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CoachingReplayState",
-        "memberId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.memberId],
-      foreignColumns: [ledgerParty.id],
-    }).onDelete("cascade"),
+    namedFk(table.memberId, ledgerParty.id).onDelete("cascade"),
   ],
 );
 
