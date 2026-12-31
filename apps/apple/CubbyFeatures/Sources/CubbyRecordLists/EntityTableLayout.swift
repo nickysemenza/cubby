@@ -63,10 +63,13 @@ struct EntityTableTitleCell: View {
     let emoji: String?
     var shortcode: String? = nil
     var domain: AppDomain? = nil
+    var people: [PersonIdentity] = []
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            if imageURL == nil, emoji?.isEmpty ?? true, let domain {
+            if !people.isEmpty, emoji?.isEmpty ?? true {
+                PeopleMark(people: people, size: EntityTableLayout.thumbnailSize)
+            } else if imageURL == nil, emoji?.isEmpty ?? true, let domain {
                 MonogramTile(title: title, domain: domain, size: EntityTableLayout.thumbnailSize)
             } else {
                 MediaCover(url: imageURL, size: EntityTableLayout.thumbnailSize, symbol: symbol, emoji: emoji)

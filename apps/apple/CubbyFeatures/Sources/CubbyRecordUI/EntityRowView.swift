@@ -312,10 +312,21 @@ package struct EntityRowView: View {
         }
     }
 
-    private func rowPeople(imageURL: URL?) -> [PersonIdentity] {
+    /// Extracts person identities for a `ledgerParty` or `ledgerTransfer` row, resolving member
+    /// photos from the shared session roster without per-row fetches.
+    package static func people(
+        for key: EntityKey,
+        row: EntityRow,
+        imageURL: URL? = nil,
+        photoURL: (String?) -> URL?
+    ) -> [PersonIdentity] {
         switch key {
         case .ledgerParty:
-            return PeopleMark.people(key: key, id: row.id, title: row.title, imageURL: imageURL)
+            return PeopleMark.people(
+                key: key,
+                id: row.id,
+                title: row.title,
+                imageURL: imageURL ?? row.imageURL ?? photoURL(row.id))
         case .ledgerTransfer:
             let fromName =
                 row.raw.recordValue("fromPartyName")?.stringValue?
@@ -327,14 +338,22 @@ package struct EntityRowView: View {
                 let fromID = row.raw.recordValue("fromPartyId")?.stringValue
                 let toID = row.raw.recordValue("toPartyId")?.stringValue
                 return PeopleMark.deduplicated([
-                    PersonIdentity(id: fromID, name: fromName),
-                    PersonIdentity(id: toID, name: toName),
+                    PersonIdentity(id: fromID, name: fromName, imageURL: photoURL(fromID)),
+                    PersonIdentity(id: toID, name: toName, imageURL: photoURL(toID)),
                 ])
             }
             return PeopleMark.inTransferTitle(row.title)
         default:
             return []
         }
+    }
+
+    private func rowPeople(imageURL: URL?) -> [PersonIdentity] {
+        Self.people(
+            for: key,
+            row: row,
+            imageURL: imageURL,
+            photoURL: { appModel?.memberPhotos.photoURL(for: $0) })
     }
 
     private func noteLine(_ note: Note) -> some View {

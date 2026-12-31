@@ -321,14 +321,21 @@ struct CalendarMoneyText: View {
 struct CalendarPeople: View {
     let people: [CalendarCard.Person]
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 18
+    @Environment(AppModel.self) private var appModel: AppModel?
 
     var body: some View {
         if !people.isEmpty {
             HStack(spacing: -4) {
                 ForEach(people) { person in
-                    PeopleMark(person: PersonIdentity(id: person.id, name: person.name), size: size)
-                        .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
-                        .help(person.label)
+                    PeopleMark(
+                        person: PersonIdentity(
+                            id: person.id,
+                            name: person.name,
+                            imageURL: appModel?.memberPhotos.photoURL(for: person.id)),
+                        size: size
+                    )
+                    .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
+                    .help(person.label)
                 }
             }
             .fixedSize()
