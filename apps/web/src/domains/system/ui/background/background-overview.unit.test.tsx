@@ -819,14 +819,15 @@ describe("BackgroundOverviewView", () => {
     });
     await queryClient.fetchQuery(options);
     // Keep the query active (simulating a mounted BackgroundOverviewView).
-    const unsubscribe = queryClient
+    const activeQuery = queryClient
       .getQueryCache()
-      .find({ queryKey: options.queryKey })!
-      .addObserver({
-        onQueryUpdate: () => {},
-        options: { ...options, enabled: true },
-        listeners: new Set(),
-      } as never);
+      .find({ queryKey: options.queryKey })!;
+    const observer = {
+      onQueryUpdate: () => {},
+      options: { ...options, enabled: true },
+      listeners: new Set(),
+    } as never;
+    activeQuery.addObserver(observer);
     try {
       expect(overviewCalls).toHaveLength(1);
 
@@ -854,7 +855,7 @@ describe("BackgroundOverviewView", () => {
         .execute({ jobKey: "mailbox-discovery" });
       await waitFor(() => expect(overviewCalls).toHaveLength(4));
     } finally {
-      if (typeof unsubscribe === "function") unsubscribe();
+      activeQuery.removeObserver(observer);
       queryClient.clear();
     }
   });
