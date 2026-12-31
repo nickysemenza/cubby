@@ -95,9 +95,15 @@ package enum PhotoSweepScheduler {
 @MainActor
 @Observable
 package final class PhotoClassificationSweep {
-    /// Bumping this invalidates every prior classification (`PhotoAnalysisStore.ids(in:newerThan:)`
-    /// / `classifiedCount(newerThan:)` both filter on it) without a schema migration.
-    package static let classifyVersion = 1
+    /// Bumping this makes the sweep read every photo again (`classifiedLocalIdentifiers` and
+    /// `classifiedCount(newerThan:)` filter on it) without a schema migration.
+    /// 2: stored labels keep what `PhotoFoodGuess` reads, not only the top five.
+    package static let classifyVersion = 2
+
+    /// The oldest `classifyVersion` whose categories are still right. Bump it with
+    /// `classifyVersion` only when category matching changes, so a label-only change doesn't
+    /// empty the category filter while the library is read again.
+    package static let categoriesVersion = 1
 
     package struct Outcome: Sendable {
         package let categories: [String]

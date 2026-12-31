@@ -140,6 +140,16 @@ nonisolated package enum PhotoFoodGuess {
         return food >= joinConfidence && food >= rival ? food : nil
     }
 
+    /// Whether `confidence(in:)` could depend on this label, so a stored subset that keeps every
+    /// such label gives the same answer as the full list.
+    static func reads(_ classification: PhotoClassification) -> Bool {
+        classification.confidence >= joinConfidence
+            && routedLabels.contains(classification.identifier.lowercased())
+    }
+
+    private static let routedLabels = Set(
+        PhotoImportCatalog.routingPolicies.values.flatMap(\.classifierLabels).map { $0.lowercased() })
+
     /// The bar every other type suggestion already uses.
     package static func canStartMeal(_ confidence: Double) -> Bool {
         confidence >= PhotoEvidenceScorer.classifierMinimumConfidence

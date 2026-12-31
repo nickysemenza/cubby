@@ -147,7 +147,7 @@ final class PhotoPickerModel {
             guard let self else { return }
             do {
                 let members = try await analysisStore.ids(
-                    in: requestedCategory.key, newerThan: PhotoClassificationSweep.classifyVersion)
+                    in: requestedCategory.key, newerThan: PhotoClassificationSweep.categoriesVersion)
                 guard categoryGeneration == generation, !Task.isCancelled else { return }
                 category = requestedCategory
                 categoryMembers = members
