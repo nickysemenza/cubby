@@ -1,0 +1,55 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "cb24f876-7a8d-4989-927d-f2cdff663c33",
+  "prevIds": [
+    "f32c1daa-717a-4af9-840e-7174cd5d78d0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_value_emailId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_value_emailId_idx",
+        "n|idx|public.Decision_value_emailId_idx",
+        "e|idx|public.Decision_value_emailId_idx",
+        "n|rel|public.Decision_value_emailId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Decision",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Decision",
+        "name": "Decision_value_emailId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"value\" ->> 'emailId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"value\" ->> 'emailId') IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

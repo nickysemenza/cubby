@@ -97,12 +97,110 @@ describe("machinery retention", () => {
     return { id: party!.id, shortcode };
   };
 
-  it("prunes retired, expired semantic-query, and >24h purchase.agent-turn Answers while preserving AuditLog provenance and image raw costs", async () => {
+  it("prunes retired, expired semantic-query, >2h purchase.agent-turn, and settled-Run purchase.agent-turn Answers while preserving AuditLog provenance and image raw costs", async () => {
     const db = getDb(ctx.db);
     const hoursAgo = (hours: number) =>
       new Date(now.getTime() - hours * 60 * 60 * 1000);
     const party = await makeParty();
     const provenanceInputHash = "syn-ans-field-provenance";
+    const [
+      completedRun,
+      failedRun,
+      cancelledRun,
+      deletedRun,
+      needsReviewRun,
+      runningRun,
+    ] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "completed",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: hoursAgo(1),
+        endedAt: hoursAgo(0.5),
+        createdAt: hoursAgo(1),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "failed",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: hoursAgo(1),
+        endedAt: hoursAgo(0.5),
+        createdAt: hoursAgo(1),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "cancelled",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: hoursAgo(1),
+        endedAt: hoursAgo(0.5),
+        createdAt: hoursAgo(1),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "running",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: hoursAgo(1),
+        deletedAt: hoursAgo(0.5),
+        createdAt: hoursAgo(1),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "needs_review",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: hoursAgo(1),
+        endedAt: hoursAgo(0.5),
+        createdAt: hoursAgo(1),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "running",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: hoursAgo(1),
+        createdAt: hoursAgo(1),
+      },
+    ]);
     await db.insert(answer).values([
       {
         inputHash: "syn-ans-turn-old",
@@ -111,16 +209,76 @@ describe("machinery retention", () => {
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
-        createdAt: hoursAgo(26),
+        createdAt: hoursAgo(3),
       },
       {
-        inputHash: "syn-ans-turn-live",
+        inputHash: "syn-ans-turn-live-null-run",
         feature: "purchase.agent-turn",
         producer: "model",
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
-        createdAt: hoursAgo(12),
+        createdAt: hoursAgo(1),
+      },
+      {
+        inputHash: "syn-ans-turn-live-running",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: runningRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(1),
+      },
+      {
+        inputHash: "syn-ans-turn-live-needs-review",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: needsReviewRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(1),
+      },
+      {
+        inputHash: "syn-ans-turn-settled-completed",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: completedRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(1),
+      },
+      {
+        inputHash: "syn-ans-turn-settled-failed",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: failedRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(1),
+      },
+      {
+        inputHash: "syn-ans-turn-settled-cancelled",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: cancelledRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(1),
+      },
+      {
+        inputHash: "syn-ans-turn-settled-deleted",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: deletedRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(1),
       },
       {
         inputHash: "syn-ans-legacy",
@@ -205,7 +363,7 @@ describe("machinery retention", () => {
       .returning({ id: auditLog.id });
 
     const outcome = await pruneRetiredAndEphemeralAnswers(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 3, more: false });
+    expect(outcome).toEqual({ affected: 7, more: false });
 
     // Run a full retention page too and confirm AuditLog -> Answer join and image standardCostMicros survive.
     const page = await runMachineryRetentionPage(ctx.db, { now });
@@ -219,7 +377,9 @@ describe("machinery retention", () => {
       "syn-ans-image-cost",
       "syn-ans-live",
       "syn-ans-semantic-fresh",
-      "syn-ans-turn-live",
+      "syn-ans-turn-live-needs-review",
+      "syn-ans-turn-live-null-run",
+      "syn-ans-turn-live-running",
     ]);
 
     const joined = await db.execute<{
@@ -3218,50 +3378,54 @@ describe("machinery retention", () => {
       createdAt: oldAt,
     });
 
-    // Protected classification observations (Blocker 1): latest applied, latest
-    // automated, and publication-evidence rows MUST NOT be deleted and MUST
-    // block compaction of their parent Email.
-    const withLatestAppliedObs = await makeEmail("keep-latest-applied-obs");
-    const [latestAppliedObs] = await db
+    // Routine >14d automated `unrelated` observations (`applied`, `rule`/`decision`/`model`,
+    // and `publication` capture metadata) retire alongside their compacted Email into
+    // canonical `MailboxMessage` rather than blocking compaction forever.
+    const eligibleWithAppliedObs = await makeEmail(
+      "compact-eligible-applied-obs",
+    );
+    const [retiredAppliedObs] = await db
       .insert(emailClassificationObservation)
       .values({
-        emailId: withLatestAppliedObs.id,
+        emailId: eligibleWithAppliedObs.id,
         runId: endedRun!.id,
-        checksum: withLatestAppliedObs.checksum,
+        checksum: eligibleWithAppliedObs.checksum,
         classification: "unrelated",
-        stage: null,
+        stage: "model",
         classificationVersion: "v1",
         application: "applied",
         createdAt: oldAt,
       })
       .returning({ id: emailClassificationObservation.id });
-    const withLatestAutomatedObs = await makeEmail("keep-latest-automated-obs");
-    const [latestAutomatedObs] = await db
+    const eligibleWithAutomatedObs = await makeEmail(
+      "compact-eligible-automated-obs",
+    );
+    const [retiredAutomatedObs] = await db
       .insert(emailClassificationObservation)
       .values({
-        emailId: withLatestAutomatedObs.id,
+        emailId: eligibleWithAutomatedObs.id,
         runId: endedRun!.id,
-        checksum: withLatestAutomatedObs.checksum,
+        checksum: eligibleWithAutomatedObs.checksum,
         classification: "unrelated",
         stage: "rule",
         classificationVersion: "v1",
-        application: "observed",
+        application: "applied",
         createdAt: oldAt,
       })
       .returning({ id: emailClassificationObservation.id });
-    const withPublicationEvidenceObs = await makeEmail(
-      "keep-publication-evidence-obs",
+    const eligibleWithPublicationObs = await makeEmail(
+      "compact-eligible-publication-obs",
     );
-    const [publicationEvidenceObs] = await db
+    const [retiredPublicationObs] = await db
       .insert(emailClassificationObservation)
       .values({
-        emailId: withPublicationEvidenceObs.id,
+        emailId: eligibleWithPublicationObs.id,
         runId: endedRun!.id,
-        checksum: withPublicationEvidenceObs.checksum,
+        checksum: eligibleWithPublicationObs.checksum,
         classification: "unrelated",
-        stage: null,
+        stage: "decision",
         classificationVersion: "v1",
-        application: "observed",
+        application: "applied",
         publication: {
           logicalInputCapture: {
             version: "gmail-logical-inputs-v1",
@@ -3271,6 +3435,168 @@ describe("machinery retention", () => {
         createdAt: oldAt,
       })
       .returning({ id: emailClassificationObservation.id });
+
+    // Protected observation guards: recent (<14d), resolution, prior non-unrelated
+    // (`related` or `uncertain`), carrier-feed release guard, classification exception /
+    // invalid-evidence wait, `Decision.value->>'emailId'`, and `reimport-purchase`
+    // Decision MUST all block compaction and remain untouched.
+    const withRecentObs = await makeEmail("keep-recent-obs");
+    const [recentObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withRecentObs.id,
+        runId: endedRun!.id,
+        checksum: withRecentObs.checksum,
+        classification: "unrelated",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: recentAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withResolutionObs = await makeEmail("keep-resolution-obs");
+    const [resolutionObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withResolutionObs.id,
+        runId: endedRun!.id,
+        checksum: withResolutionObs.checksum,
+        classification: "unrelated",
+        stage: "resolution",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withPriorRelatedObs = await makeEmail("keep-prior-related-obs");
+    const [priorRelatedObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withPriorRelatedObs.id,
+        runId: endedRun!.id,
+        checksum: withPriorRelatedObs.checksum,
+        classification: "related",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "observed",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withPriorUncertainObs = await makeEmail("keep-prior-uncertain-obs");
+    const [priorUncertainObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withPriorUncertainObs.id,
+        runId: endedRun!.id,
+        checksum: withPriorUncertainObs.checksum,
+        classification: "uncertain",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "observed",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withCarrierFeedObs = await makeEmail("keep-carrier-feed-obs", {
+      structuredSignals: {
+        version: 1,
+        carrierFeed: "usps_informed_delivery",
+        letterOnly: false,
+        parcels: [],
+        orders: [],
+        trackingLinks: [],
+      },
+    });
+    const [carrierFeedObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withCarrierFeedObs.id,
+        runId: endedRun!.id,
+        checksum: withCarrierFeedObs.checksum,
+        classification: "unrelated",
+        stage: "rule",
+        reason: "A carrier feed lists the household's packages.",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withExceptionWait = await makeEmail("keep-exception-wait", {
+      classificationStage: "model",
+      classificationReason:
+        "Isolated classification exception: synthetic parse failure",
+    });
+    const [exceptionWaitObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withExceptionWait.id,
+        runId: endedRun!.id,
+        checksum: withExceptionWait.checksum,
+        classification: "unrelated",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withInvalidEvidenceWait = await makeEmail(
+      "keep-invalid-evidence-wait",
+      {
+        classificationStage: "model",
+        classificationReason: retainedMailClassificationWait.invalid_evidence,
+      },
+    );
+    const [invalidEvidenceObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withInvalidEvidenceWait.id,
+        runId: endedRun!.id,
+        checksum: withInvalidEvidenceWait.checksum,
+        classification: "unrelated",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withValueEmailIdDecision = await makeEmail(
+      "keep-value-emailid-decision",
+    );
+    await db.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      subject: `purchase:${synPurchase!.id}`,
+      slot: "evidence-email",
+      field: "evidence-email",
+      value: { emailId: withValueEmailIdDecision.id },
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    const withReimportObsDecision = await makeEmail(
+      "keep-reimport-obs-decision",
+    );
+    const [reimportObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withReimportObsDecision.id,
+        runId: endedRun!.id,
+        checksum: withReimportObsDecision.checksum,
+        classification: "unrelated",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    await db.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      subject: `purchase:${synPurchase!.id}`,
+      slot: "reimport-purchase",
+      field: "reimport-purchase",
+      value: { observationId: reimportObs!.id },
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
 
     // Protected active reclassification target (Blocker 4): Run.input->'emails'
     // on a non-terminal Run MUST block compaction.
@@ -3431,18 +3757,28 @@ describe("machinery retention", () => {
     expect(liveCountBefore).toBe(totalEmailsBefore);
 
     const outcome = await compactOldUnrelatedEmails(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 2, more: false });
+    expect(outcome).toEqual({ affected: 5, more: false });
 
-    // Eligible emails are gone from Email, QualitySnapshot, SearchDocument, and unprotected observations,
+    // Eligible emails are gone from Email, QualitySnapshot, SearchDocument, and routine unrelated observations,
     // tombstoned in Entity via tombstoneEntityIdentities (keeping EntityKindCount + Delta exact),
     // and backfilled into MailboxMessage with emailId = NULL & compactedAt set.
     const remainingIds = new Set(
       (await db.select({ id: email.id }).from(email)).map((r) => r.id),
     );
-    expect(await readLiveEmailEntityCount()).toBe(liveCountBefore - 2);
+    expect(await readLiveEmailEntityCount()).toBe(liveCountBefore - 5);
     expect(await readLiveEmailEntityCount()).toBe(remainingIds.size);
-    expect(remainingIds.has(eligibleCompleted.id)).toBe(false);
-    expect(remainingIds.has(eligibleExcluded.id)).toBe(false);
+    for (const compacted of [
+      eligibleCompleted,
+      eligibleExcluded,
+      eligibleWithAppliedObs,
+      eligibleWithAutomatedObs,
+      eligibleWithPublicationObs,
+    ]) {
+      expect(
+        remainingIds.has(compacted.id),
+        `Expected ${compacted.messageId} compacted`,
+      ).toBe(false);
+    }
     for (const kept of [
       tooRecent,
       relatedRow,
@@ -3459,9 +3795,15 @@ describe("machinery retention", () => {
       withActiveRun,
       withUnverifiedDecision,
       withConflict,
-      withLatestAppliedObs,
-      withLatestAutomatedObs,
-      withPublicationEvidenceObs,
+      withRecentObs,
+      withResolutionObs,
+      withPriorRelatedObs,
+      withPriorUncertainObs,
+      withCarrierFeedObs,
+      withExceptionWait,
+      withInvalidEvidenceWait,
+      withValueEmailIdDecision,
+      withReimportObsDecision,
       withActiveReclassifyTarget,
     ]) {
       expect(remainingIds.has(kept.id), `Expected ${kept.messageId} kept`).toBe(
@@ -3469,7 +3811,8 @@ describe("machinery retention", () => {
       );
     }
 
-    // Protected observations MUST still exist untouched.
+    // Routine observations on compacted emails were cleaned up, while protected
+    // observations on kept emails MUST still exist untouched.
     const remainingObsIds = new Set(
       (
         await db
@@ -3477,9 +3820,25 @@ describe("machinery retention", () => {
           .from(emailClassificationObservation)
       ).map((r) => r.id),
     );
-    expect(remainingObsIds.has(latestAppliedObs!.id)).toBe(true);
-    expect(remainingObsIds.has(latestAutomatedObs!.id)).toBe(true);
-    expect(remainingObsIds.has(publicationEvidenceObs!.id)).toBe(true);
+    for (const retiredId of [
+      retiredAppliedObs!.id,
+      retiredAutomatedObs!.id,
+      retiredPublicationObs!.id,
+    ]) {
+      expect(remainingObsIds.has(retiredId)).toBe(false);
+    }
+    for (const keptObsId of [
+      recentObs!.id,
+      resolutionObs!.id,
+      priorRelatedObs!.id,
+      priorUncertainObs!.id,
+      carrierFeedObs!.id,
+      exceptionWaitObs!.id,
+      invalidEvidenceObs!.id,
+      reimportObs!.id,
+    ]) {
+      expect(remainingObsIds.has(keptObsId)).toBe(true);
+    }
 
     const { rows: compactedSnapshots } = await db.execute<{ cnt: number }>(sql`
       SELECT count(*)::int AS cnt FROM "QualitySnapshot"
@@ -3517,6 +3876,18 @@ describe("machinery retention", () => {
     });
     expect(byMsg.get("compact-eligible-excluded")?.emailId).toBeNull();
     expect(byMsg.get("compact-eligible-excluded")?.compactedAt).toEqual(now);
+    for (const msgId of [
+      "compact-eligible-applied-obs",
+      "compact-eligible-automated-obs",
+      "compact-eligible-publication-obs",
+    ]) {
+      expect(byMsg.get(msgId)).toMatchObject({
+        messageId: msgId,
+        classification: "unrelated",
+        emailId: null,
+        compactedAt: now,
+      });
+    }
 
     // 1. Gmail history sync skips compacted unrelated messages via MailboxMessage without re-fetching.
     const seen = await readExistingGmailMessageIds(ctx.db, {

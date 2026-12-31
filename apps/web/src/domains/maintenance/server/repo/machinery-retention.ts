@@ -52,7 +52,8 @@ import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 const utcTimestamp = (date: Date) => sql`${date.toISOString()}::timestamp`;
 
 const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
@@ -144,8 +145,8 @@ const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
   "memberRequestedAt",
 ] as const;
 
-/** A Run evicted mid-turn replays its stored model turn within minutes; keep 24h. */
-const AGENT_TURN_ANSWER_RETENTION_DAYS = 1;
+/** A Run evicted mid-turn replays its stored model turn within minutes; keep 2h (or until its Run settles). */
+const AGENT_TURN_ANSWER_RETENTION_HOURS = 2;
 
 const RETIRED_ANSWER_FEATURES = ["entity.embedding"] as const;
 
@@ -221,7 +222,7 @@ export async function pruneRetiredAndEphemeralAnswers(
     now.getTime() - EPHEMERAL_ANSWER_RETENTION_DAYS * DAY_MS,
   );
   const turnCutoff = new Date(
-    now.getTime() - AGENT_TURN_ANSWER_RETENTION_DAYS * DAY_MS,
+    now.getTime() - AGENT_TURN_ANSWER_RETENTION_HOURS * HOUR_MS,
   );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH doomed AS (
@@ -230,7 +231,24 @@ export async function pruneRetiredAndEphemeralAnswers(
       WHERE a.feature = ANY(${textArrayParam(RETIRED_ANSWER_FEATURES)})
         OR a.feature LIKE ${"legacy:%"}
         OR (a.feature = ${"semantic-query"} AND a."createdAt" < ${utcTimestamp(cutoff)})
-        OR (a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a."createdAt" < ${utcTimestamp(turnCutoff)})
+        OR (
+          a.feature = ${PURCHASE_AGENT_TURN_FEATURE}
+          AND (
+            a."createdAt" < ${utcTimestamp(turnCutoff)}
+            OR (
+              a."runId" IS NOT NULL
+              -- includes-deleted: a soft-deleted Run will never replay a stored turn.
+              AND EXISTS (
+                SELECT 1 FROM "Run" r
+                WHERE r.id = a."runId"
+                  AND (
+                    r.status = ANY(${textArrayParam(SETTLED_ENDED_RUN_STATUSES)})
+                    OR r."deletedAt" IS NOT NULL
+                  )
+              )
+            )
+          )
+        )
       LIMIT ${batchSize}
       FOR UPDATE OF a SKIP LOCKED
     ),
@@ -1042,15 +1060,27 @@ type CompactableEmailRow = CompactableEmailCandidate & {
  * canonical mail locks (`withEmailEvidenceWrite` -> `email-reconcile` ->
  * `MailboxMessage` -> `Email`).
  *
+ * Unlike `pruneOldClassificationObservations`—which keeps latest `applied`,
+ * latest automated, and `publication`-bearing observations on live `Email`
+ * rows—`compactOldUnrelatedEmails` retires the entire settled >30d `unrelated`
+ * `Email` row into canonical `MailboxMessage` (preserving `(ledgerPartyId,
+ * provider, mailboxId, messageId, threadId, internalDate, senderAddress,
+ * subject, classification, classificationVersion, checksum)`). Routine >14d
+ * automated `unrelated` observations (`rule`/`decision`/`model`, including
+ * `applied` and `publication` capture metadata) therefore retire alongside the
+ * compacted `Email` rather than blocking compaction forever.
+ *
  * Strictly protects:
  * - any `Email` younger than 30 days or in non-settled / `resolution` / non-unrelated state
- * - any `Email` with `OrderMail`, links, observations, receipts, failures, attachments,
+ * - any `Email` in an active classification-exception or invalid-evidence wait
+ * - any `Email` with `OrderMail`, links, receipts, failures, attachments,
  *   shipment evidence, exceptions, decisions, open questions, or order/tracking keys
  * - any `Email` targeted by an active/non-terminal `Run` (`runId` or `Run.input->'emails'`)
- * - any `Email` that still has ANY protected `EmailClassificationObservation`
- *   (within 14d, `applied`, `unverified`, automated `rule`/`decision`/`model`,
- *   conflicted, carrying `publication` evidence, active-Run, or referenced by
- *   any `Decision` or `MailHandlingReceipt`) or a review conflict (`emailReviewConflictSql`).
+ * - any `Email` that has ANY protected `EmailClassificationObservation`
+ *   (within 14d, `unverified`, `resolution`, conflicted, non-`unrelated`
+ *   classification, active-Run, carrier-feed release guard, active exception /
+ *   invalid-evidence wait, or referenced by a `reimport-purchase` `Decision` or
+ *   `MailHandlingReceipt`) or a review conflict (`emailReviewConflictSql`).
  */
 function compactableUnrelatedEmailWhereSql(
   cutoff: Date,
@@ -1060,6 +1090,10 @@ function compactableUnrelatedEmailWhereSql(
     "Email".classification = ${mailboxClassification.enum.unrelated}
     AND "Email".status = ANY(${textArrayParam(COMPACTABLE_UNRELATED_EMAIL_STATUSES)})
     AND "Email"."classificationStage" IS DISTINCT FROM ${mailboxClassificationStage.enum.resolution}
+    AND NOT (
+      starts_with(coalesce("Email"."classificationReason", ''), ${"Isolated classification exception: "})
+      OR "Email"."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
+    )
     AND "Email"."orderMailId" IS NULL
     AND coalesce("Email"."receivedAt", "Email"."createdAt") < ${utcTimestamp(cutoff)}
     AND "Email"."updatedAt" < ${utcTimestamp(cutoff)}
@@ -1146,11 +1180,15 @@ function compactableUnrelatedEmailWhereSql(
       WHERE ea."entityId" = "Email".id
         AND ea."entityKind" = ${"email"}
     )
-    -- includes-deleted: preserve Emails that ever held an entity link.
+    -- includes-deleted: preserve Emails that ever held an entity link (split for indexed anti-joins).
     AND NOT EXISTS (
       SELECT 1 FROM "EntityLink" el
       WHERE el."fromEntityId" = "Email".id
-        OR el."toEntityId" = "Email".id
+    )
+    -- includes-deleted: preserve Emails that ever held an entity link (split for indexed anti-joins).
+    AND NOT EXISTS (
+      SELECT 1 FROM "EntityLink" el
+      WHERE el."toEntityId" = "Email".id
     )
     AND NOT EXISTS (
       SELECT 1 FROM "RunOperation" ro
@@ -1162,15 +1200,24 @@ function compactableUnrelatedEmailWhereSql(
         AND q."primaryEntity" = ${"email"}
         AND q.status = ${"open"}
     )
+    -- Split Decision checks into four indexed anti-joins (Decision_slot_idx,
+    -- Decision_other_idx, Decision_value_emailId_idx) to avoid full-table scans.
     AND NOT EXISTS (
       SELECT 1 FROM "Decision" d
       WHERE d.subject = 'email:' || "Email".id::text
-        OR d.other = 'email:' || "Email".id::text
-        OR d.other = "Email".id::text
-        OR (
-          jsonb_typeof(d.value) = 'object'
-          AND d.value->>'emailId' = "Email".id::text
-        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE d.other = 'email:' || "Email".id::text
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE d.other = "Email".id::text
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE (d.value ->> 'emailId') IS NOT NULL
+        AND (d.value ->> 'emailId') = "Email".id::text
     )
     -- includes-deleted: a soft-deleted Run is no longer in flight.
     AND NOT EXISTS (
@@ -1187,23 +1234,21 @@ function compactableUnrelatedEmailWhereSql(
             )
         )
     )
-    -- Protect EmailClassificationObservation rows (latest applied, latest automated
-    -- for emailReviewConflictSql, unverified, conflicted, publication evidence for
-    -- observations.ts dedup / ADR 0011, recent <14d, active-Run, or
-    -- Decision/MailHandlingReceipt referenced).
+    -- Retire routine >14d automated unrelated observations with the compacted Email,
+    -- while strictly blocking compaction if any observation is recent (<14d),
+    -- unverified, resolution, conflicted, non-unrelated, active-Run, carrier-feed
+    -- release guarded, exception/invalid-evidence guarded, or referenced by a
+    -- reimport-purchase Decision or MailHandlingReceipt.
     -- includes-deleted: checks both live and soft-deleted Runs for observation safety.
     AND NOT EXISTS (
       SELECT 1 FROM "EmailClassificationObservation" o
       WHERE o."emailId" = "Email".id
         AND (
           o."createdAt" >= ${utcTimestamp(observationCutoff)}
-          OR o.application IN (${"applied"}, ${"unverified"})
-          OR (
-            o.stage IS NOT NULL
-            AND o.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
-          )
+          OR o.application = ${"unverified"}
+          OR o.stage = ${mailboxClassificationStage.enum.resolution}
           OR o.conflict IS NOT NULL
-          OR (o.publication IS NOT NULL AND o.publication <> '{}'::jsonb)
+          OR o.classification IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
           OR (
             o."runId" IS NOT NULL
             -- includes-deleted: a soft-deleted Run is no longer in flight.
@@ -1216,13 +1261,26 @@ function compactableUnrelatedEmailWhereSql(
                 )
             )
           )
+          OR (
+            o.checksum IS NOT DISTINCT FROM "Email".checksum
+            AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
+            AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
+            AND "Email"."structuredSignals"->>'carrierFeed' IS NOT NULL
+          )
+          OR (
+            o.checksum IS NOT DISTINCT FROM "Email".checksum
+            AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
+            AND (
+              starts_with(coalesce("Email"."classificationReason", ''), ${"Isolated classification exception: "})
+              OR "Email"."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
+            )
+          )
           OR EXISTS (
             SELECT 1 FROM "Decision" d
-            WHERE jsonb_typeof(d.value) = 'object'
-              AND (
-                d.value->>'subjectId' = o.id::text
-                OR d.value->>'observationId' = o.id::text
-              )
+            WHERE d.channel = ${"assignment"}
+              AND d.field = 'reimport-purchase'
+              AND d.kind = ${"set"}
+              AND d.value->>'observationId' = o.id::text
           )
           OR EXISTS (
             SELECT 1 FROM "MailHandlingReceipt" m

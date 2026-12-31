@@ -119,6 +119,10 @@ export const decision = pgTable(
       .where(
         sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.kind} = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND ${table.field} LIKE 'review:%'`,
       ),
+    // Unrelated-Email compaction checks Decision.value->>'emailId' without scanning all of Decision.
+    index("Decision_value_emailId_idx")
+      .on(sql`(${table.value} ->> 'emailId')`)
+      .where(sql`(${table.value} ->> 'emailId') IS NOT NULL`),
     check(
       "Decision_retired_link_shape_check",
       sql`${table.subject} NOT LIKE 'connection/%'
