@@ -501,14 +501,7 @@ export function MeasuredSourceSection({
   onToggleOpen: () => void;
 }) {
   const rows = useMemo(() => accountRows(source, accounts), [source, accounts]);
-  const footnote = buildTableFootnote(
-    source.overlap,
-    source.accounts.reduce(
-      (sum, { measures }) =>
-        sum + (measures?.kind === "import_mail" ? measures.notImportable : 0),
-      0,
-    ),
-  );
+  const footnote = buildTableFootnote(source);
   const imageRefs = useMemo<EntityRef[]>(
     () =>
       source.memberShortcode
@@ -708,16 +701,24 @@ export function FallbackSourcesTable({
       header: "Status",
       width: "220px",
       cellClassName: "h-auto py-1.5 align-top whitespace-normal",
-      cell: (source) => (
-        <div className="flex flex-col gap-0.5">
-          <div>
-            <GoalStateBadge state={source.state} label={source.stateLabel} />
+      cell: (source) => {
+        const footnote = buildTableFootnote(source);
+        return (
+          <div className="flex flex-col gap-0.5">
+            <div>
+              <GoalStateBadge state={source.state} label={source.stateLabel} />
+            </div>
+            <p className="text-2xs leading-4 text-foreground-secondary">
+              {source.reason}
+            </p>
+            {footnote ? (
+              <p className="font-mono text-2xs leading-4 text-muted-foreground tabular-nums">
+                {footnote}
+              </p>
+            ) : null}
           </div>
-          <p className="text-2xs leading-4 text-foreground-secondary">
-            {source.reason}
-          </p>
-        </div>
-      ),
+        );
+      },
     },
     {
       id: "next",

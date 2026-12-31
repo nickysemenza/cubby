@@ -504,7 +504,14 @@ export function buildSyntheticBackgroundOverview(
               accounts: importAccounts,
               accountsTotal: importAccounts.length,
               accountsTruncated: false,
-              measures: null,
+              measures: {
+                kind: "import_mail",
+                waiting: 26,
+                triedNoOrder: 512,
+                failed: 4,
+                notImportable: 4,
+                lastImportAt: null,
+              },
               overlap: {
                 inSeveralRows: 5,
                 extraRowCount: 6,

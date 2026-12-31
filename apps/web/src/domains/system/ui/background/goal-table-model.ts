@@ -344,10 +344,13 @@ export const memberRows = (
  * Quiet footnote line under a table when records appear in multiple rows, in
  * no row, or cannot be imported. `extraRowCount` is intentionally never shown.
  */
-export function buildTableFootnote(
-  overlap: BackgroundGoalSource["overlap"],
-  notImportableSum: number,
-): string | null {
+export function buildTableFootnote({
+  overlap,
+  measures,
+}: Pick<BackgroundGoalSource, "overlap" | "measures">): string | null {
+  // The source's own total: summing rows would count a shared email twice.
+  const notImportable =
+    measures?.kind === "import_mail" ? measures.notImportable : 0;
   const parts: string[] = [];
   if (overlap && overlap.inSeveralRows > 0) {
     parts.push(
@@ -357,8 +360,8 @@ export function buildTableFootnote(
   if (overlap && overlap.inNoRow > 0) {
     parts.push(`${formatCount(overlap.inNoRow)} not tied to an account`);
   }
-  if (notImportableSum > 0) {
-    parts.push(`${formatCount(notImportableSum)} can't be imported`);
+  if (notImportable > 0) {
+    parts.push(`${formatCount(notImportable)} can't be imported`);
   }
   return parts.length > 0 ? parts.join(" · ") : null;
 }

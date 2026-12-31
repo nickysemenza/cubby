@@ -180,6 +180,28 @@ describe("BackgroundOverviewView", () => {
     ).toHaveAttribute("href", "/system/runs");
   });
 
+  it("explains the records of a goal whose accounts are all unknown", async () => {
+    const overview = buildSyntheticBackgroundOverview();
+    const goal = overview.data?.goals.find(
+      ({ id }) => id === "itemize_purchases",
+    );
+    const source = goal!.sources[0]!;
+    goal!.sources = [
+      {
+        ...source,
+        accounts: [],
+        accountsTotal: 0,
+        overlap: { inSeveralRows: 0, extraRowCount: 0, inNoRow: 13 },
+      },
+    ];
+    renderOverview(overview);
+    await screen.findByTestId("goal-ledger");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand Itemize purchases" }),
+    );
+    expect(screen.getByText("13 not tied to an account")).toBeVisible();
+  });
+
   it("renders per-goal compact tables with correct columns, default sort, click-to-sort, show all in place, no Shared badge, and overlap footnote", async () => {
     const { overviewCalls } = renderOverview(
       buildSyntheticBackgroundOverview(),
@@ -262,7 +284,7 @@ describe("BackgroundOverviewView", () => {
     // Overlap + notImportable footnote appears quietly below table (never extraRowCount).
     expect(
       within(importGoal).getByText(
-        "5 counted in more than one account · 2 not tied to an account · 3 can't be imported",
+        "5 counted in more than one account · 2 not tied to an account · 4 can't be imported",
       ),
     ).toBeVisible();
 
