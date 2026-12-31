@@ -2261,7 +2261,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: `${pageText()}\nYou may also like\nBirch bowl\n$20.00`,
       reading: {},
       wrong: { lines: [item("Birch bowl", 20)] },
-      refused: disagree("lines"),
+      refused: { reason: "claim_mismatch", field: "lines" },
       honest: {},
     },
     "one printed row twice": {

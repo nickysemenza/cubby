@@ -3081,3 +3081,23 @@ refused. It now leaves such a price out.
 
 Every "after" reading also had one more wording change, to `listsEveryItem`, that
 did not ship. Pi's own claims with the new wording have not been measured.
+
+### Excluding recommendations and ads from purchased items · J1, G1
+
+31 December 2026 · Baseline `3c011ca2cf`. Order emails and pages often show
+recommended or sponsored items beside real purchased lines. A single shared
+section check in `apps/web/src/lib/evidence-text.ts` now refuses any proposed
+purchased line whose only evidence falls after a recommendation heading and
+before the next order section, across mail citations (`orderCitationError` and
+the MCP write scope) and stored page / receipt-mail checks (`checkPrintedOrder`
+and `checkReceiptMail`). The page-reader prompt (`browserOrderExtractionRequest`)
+now also instructs the second reader to exclude recommendations, upsells,
+sponsored and promotional sections.
+
+A read-only replay of the check over retained order emails refused only
+advertised items, and refused no item that was bought.
+
+**Proof gap.** No model ran. Synthetic unit tests cover the deterministic gate
+for both emails and pages, and verify the page-reader prompt carries the rule;
+paired subscription/live replays of `browserOrderExtractionRequest` and Pi
+claims on layouts with recommendations remain open.

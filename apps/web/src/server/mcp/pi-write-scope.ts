@@ -36,7 +36,10 @@ import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { escapeRegExp } from "es-toolkit";
 import { z } from "zod";
 
-import { orderCitationError } from "~/lib/evidence-text";
+import {
+  orderCitationError,
+  recommendationLineError,
+} from "~/lib/evidence-text";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
@@ -542,7 +545,13 @@ async function checkMailScope(
     ["purchase_import.prepare", "purchase_import.commit"].includes(action)
   )
     throw noProof(claim.orderImportHold);
-  if (action === "purchase_import.prepare")
+  if (action === "purchase_import.prepare") {
+    const completeClaimText =
+      completeMailClaim.safeParse(result).success && printed
+        ? [claim.read?.subject, printed.preheader, printed.bodyText]
+            .filter(Boolean)
+            .join("\n")
+        : null;
     return checkPreparedSource(
       args,
       claimed,
@@ -568,7 +577,9 @@ async function checkMailScope(
       checkPackages,
       verifyLine,
       permittedOrderTarget,
+      completeClaimText,
     );
+  }
   if (action === "purchase_import.commit")
     return checkCommit(
       db,
@@ -971,6 +982,7 @@ async function checkPreparedSource(
   ) => Promise<void>,
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
+  completeClaimText: string | null = null,
 ) {
   const input = preparePurchaseImportInput.parse(args);
   for (const order of input.orders) {
@@ -1017,6 +1029,10 @@ async function checkPreparedSource(
         `orderId ${candidate.orderId} is not proven by this Email. Use an ID from known.orderIds. When that list is empty, import one order without a target or aliases and quote the body lines that print the exact ID and, with no other amount, the USD total. Otherwise retain the original for review with mail_resolve. Do not drop the ID or repeat this extraction.`,
       );
     for (const line of candidate?.lines ?? []) verifyLine(line);
+    if (candidate && completeClaimText) {
+      const adError = recommendationLineError(candidate, completeClaimText);
+      requireProof(!adError, adError ?? undefined);
+    }
     await checkPackages(
       candidate?.shipments ?? [],
       order.targetPurchaseId ?? null,
