@@ -613,6 +613,14 @@ const SPECIMEN_SPECS = {
       },
     ],
     [
+      "likely-duplicates-list",
+      "Likely duplicates list",
+      {
+        sourceFiles: ["entity/machinery/likely-duplicates-list.tsx"],
+        note: "Store pair with nested purchases, multi-donor purchase group, AI note, skipped row, folded Possible section, plus empty, loading and error states.",
+      },
+    ],
+    [
       "entity-action-verbs",
       "Action verbs, bulk bar and work actions",
       {

@@ -420,8 +420,8 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(storeGroup.rows[0]!.rank).toBe("likely");
     expect(storeGroup.rows[0]!.isMergeAvailable).toBe(false);
     expect(storeGroup.rows[0]!.aiNote).toBeNull();
-    expect(storeGroup.rows[0]!.evidence[0]!.text).toContain(
-      "Same normalized store name",
+    expect(storeGroup.rows[0]!.evidence[0]!.text).toBe(
+      "Same name, ignoring punctuation and endings like LLC",
     );
     expect(storeGroup.rows[0]!.members.map((m) => m.id).sort()).toEqual(
       [likelyA.shortcode, likelyB.shortcode].sort(),
@@ -430,7 +430,6 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       (m) => m.id === likelyA.shortcode,
     )!;
     expect(likelyMemberWithPurchase.facts).toEqual([
-      { key: "name", label: "Store", value: "Synthetic Maple Supply" },
       { key: "purchaseCount", label: "Purchases", value: "1 purchase" },
     ]);
 
@@ -534,9 +533,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry keeps both Stores and Purchases inactive until UI lands, with no merge hook yet.
+    // 1. Production registry enables Stores while keeping Purchases inactive, with no merge hook yet.
     const prodRegistry = await loadDuplicateTypeRegistry();
-    expect(prodRegistry.get("vendor")?.active).toBe(false);
+    expect(prodRegistry.get("vendor")?.active).toBe(true);
     expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(false);
     expect(prodRegistry.get("vendor")?.merge).toBeUndefined();
     expect(prodRegistry.get("vendor")?.volumeBudget).toBe(200);
@@ -598,9 +597,10 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       amountMinor: 3_250n,
     });
 
-    // Production sweep stays completely silent while both types are inactive.
+    // Production sweep runs active Stores while keeping inactive Purchases silent.
     const prodSweep = await sweepRegisteredDuplicatesPage(ctx.db, prodRegistry);
-    expect(prodSweep.page).toBeNull();
+    expect(prodSweep.page?.entity).toBe("vendor");
+    expect(prodSweep.page?.opened).toBe(1);
     expect(prodSweep.nextCursor).toBeNull();
 
     const silentEval = await evaluateDuplicateIds(
@@ -612,7 +612,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(silentEval.skippedInactive).toBe(true);
     expect(silentEval.opened).toBe(0);
 
-    // 2. With both types active in a test registry, sweep + evaluateIds open Store and Purchase rows.
+    // 2. With both types active in a test registry, evaluateIds + sweep open Purchase rows alongside Stores.
     const activePurchaseType: AnyDuplicateTypeEntry = {
       ...purchaseDuplicateType,
       active: true,
@@ -621,9 +621,6 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       activeVendorType,
       activePurchaseType,
     ]);
-
-    const vendorSwept = await sweepDuplicateTypePage(ctx.db, activeVendorType);
-    expect(vendorSwept.opened).toBe(1);
 
     const evalRes = await evaluateDuplicateIds(
       ctx.db,
@@ -652,7 +649,6 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       [donorA.shortcode, donorB.shortcode].sort(),
     );
     expect(targetMember.facts).toEqual([
-      { key: "store", label: "Store", value: "Synthetic Split Hardware" },
       { key: "date", label: "Date", value: "May 10, 2026" },
       { key: "total", label: "Total", value: "$50" },
       { key: "paymentStatus", label: "Payment", value: "Unpaid" },
@@ -669,7 +665,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .where(eq(needsYouQuestion.id, groupRow.id));
     expect(storedGroup!.secondaryEntityId).toBeNull();
     expect(storedGroup!.primaryEntityId).toBe(splitTarget.id);
-    expect(storedGroup!.prompt).toBe("Are these 3 Purchase records the same?");
+    expect(storedGroup!.prompt).toBe(
+      "Are these 3 Synthetic Split Hardware purchases the same?",
+    );
 
     // Verify cross-store Purchase pair carries `cause` pointing to the open Store duplicate row.
     const crossRow = purchaseGroup.rows.find((row) => row.kind === "pair")!;

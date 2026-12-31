@@ -7,6 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { DuplicateCompareBatchProvider } from "~/entity/machinery/duplicate-compare-data";
+import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
+import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
 import { comparedRefs } from "~/entity/machinery/needs-you-parts";
@@ -69,6 +71,19 @@ function sharedActions(items: readonly NeedsYouQuestionWire[]) {
  * and answered together with an action they all offer.
  */
 export function ClusterRecords({
+  cluster,
+  domain,
+}: {
+  cluster: string;
+  domain?: NeedsYouDomain;
+}) {
+  if (isLikelyDuplicatesCluster(cluster)) {
+    return <LikelyDuplicatesList domain={domain} />;
+  }
+  return <GenericClusterRecords cluster={cluster} domain={domain} />;
+}
+
+function GenericClusterRecords({
   cluster,
   domain,
 }: {

@@ -14,6 +14,12 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
+import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
+import {
+  filterDuplicatesListByDomain,
+  isLikelyDuplicatesCluster,
+  LIKELY_DUPLICATES_CLUSTER_KEY,
+} from "~/entity/machinery/likely-duplicates-model";
 import {
   AiSuggestionNote,
   bandUrgency,
@@ -29,6 +35,7 @@ import {
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
@@ -100,6 +107,138 @@ const EMPTY_FINANCE_BAND: Record<NeedsYouBand, string> = {
   missing_fact: "No finance missing facts are waiting on you.",
 };
 
+/** Quiet link to Possible duplicates outside Work counts when no likely/proof rows exist. */
+function PossibleDuplicatesLink({
+  queue,
+  band,
+  domain,
+}: {
+  queue?: readonly { readonly clusterKey: string }[];
+  band?: NeedsYouBand;
+  domain?: NeedsYouDomain;
+}) {
+  const hydrated = useHydrated();
+  const hidden =
+    band === "alert" ||
+    Boolean(queue?.some((item) => isLikelyDuplicatesCluster(item.clusterKey)));
+  const list = useQuery({
+    ...duplicates.list.queryOptions({}),
+    enabled: hydrated && !hidden,
+  });
+  const scoped = filterDuplicatesListByDomain(list.data, domain);
+  if (
+    hidden ||
+    !scoped ||
+    scoped.totalCount > 0 ||
+    scoped.possibleCount === 0
+  ) {
+    return null;
+  }
+  return (
+    <Link
+      to="/work"
+      search={{
+        cluster: LIKELY_DUPLICATES_CLUSTER_KEY,
+        ...(domain ? { domain } : {}),
+      }}
+      className="w-fit text-xs text-muted-foreground tabular-nums hover:text-foreground hover:underline"
+    >
+      {countLabel(scoped.possibleCount, "possible duplicate", {
+        formatted: true,
+      })}
+    </Link>
+  );
+}
+
+function NeedsYouInboxPane({
+  current,
+  isLikelyDuplicates,
+  domain,
+  now,
+  decision,
+  headingRef,
+  onSkip,
+  onOpenRecord,
+  onStarted,
+  repairApproveRef,
+}: {
+  current: NeedsYouQuestionWire;
+  isLikelyDuplicates: boolean;
+  domain?: NeedsYouDomain;
+  now: number | undefined;
+  decision: ReturnType<typeof useNeedsYouDecision>;
+  headingRef: RefObject<HTMLHeadingElement | null>;
+  onSkip: () => void;
+  onOpenRecord: () => void;
+  onStarted: (run: string) => void;
+  repairApproveRef: RefObject<(() => void) | null>;
+}) {
+  if (isLikelyDuplicates) {
+    return (
+      <div className="min-w-0">
+        <LikelyDuplicatesList
+          domain={domain}
+          headingRef={headingRef}
+          headerAside={
+            <>
+              <Button
+                size="xs"
+                variant="outline"
+                nativeButton={false}
+                render={
+                  <Link
+                    to="/work"
+                    search={{
+                      cluster: LIKELY_DUPLICATES_CLUSTER_KEY,
+                      ...(domain ? { domain } : {}),
+                    }}
+                  />
+                }
+              >
+                Open full list
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                aria-keyshortcuts="S"
+                onClick={onSkip}
+              >
+                <Kbd>S</Kbd>
+                Skip
+              </Button>
+            </>
+          }
+        />
+      </div>
+    );
+  }
+  return (
+    <>
+      <DecisionSheet
+        key={current.id}
+        item={current}
+        domain={domain}
+        now={now}
+        decision={decision}
+        headingRef={headingRef}
+        onSkip={onSkip}
+        onOpenRecord={onOpenRecord}
+        repairApproveRef={repairApproveRef}
+      />
+      <MemberPi
+        onStarted={onStarted}
+        key={current.clusterKey}
+        records={[
+          ...new Set([
+            current.primaryRef.id,
+            ...comparedRefs(current).map((ref) => ref.id),
+          ]),
+        ].slice(0, 20)}
+      />
+    </>
+  );
+}
+
 /**
  * Needs you in two bands: loud Alerts (real-world anomalies, listed first) and
  * quiet Missing facts, filterable by band and domain (`Everything` / `Finance`)
@@ -155,13 +294,21 @@ function NeedsYouInbox({
     }
     return item.unrankedActions ? undefined : inline[0];
   };
+  const isLikelyDuplicates = isLikelyDuplicatesCluster(current?.clusterKey);
   const approveDisabled = Boolean(
     current &&
-    !current.clusterKey.startsWith("nutrition-repair:") &&
-    !primaryActionFor(current),
+    (isLikelyDuplicates ||
+      (!current.clusterKey.startsWith("nutrition-repair:") &&
+        !primaryActionFor(current))),
   );
   const approve = () => {
-    if (needs.isPlaceholderData || !current || decision.pendingKey) return;
+    if (
+      needs.isPlaceholderData ||
+      !current ||
+      decision.pendingKey ||
+      isLikelyDuplicates
+    )
+      return;
     if (current.clusterKey.startsWith("nutrition-repair:")) {
       repairApproveRef.current?.();
       return;
@@ -169,10 +316,12 @@ function NeedsYouInbox({
     const action = primaryActionFor(current);
     if (action) decision.apply(current, action);
   };
-  const openRecord = () =>
+  const openRecord = () => {
+    if (isLikelyDuplicates) return;
     sheetRef.current
       ?.querySelector<HTMLAnchorElement>("[data-work-record] a[href]")
       ?.click();
+  };
 
   useScopedHotkeys(
     (event) => {
@@ -193,8 +342,10 @@ function NeedsYouInbox({
         if (event.repeat) return true;
         approve();
       } else if (key === "s") skip();
-      else if (key === "e") openRecord();
-      else return false;
+      else if (key === "e") {
+        if (isLikelyDuplicates) return false;
+        openRecord();
+      } else return false;
       return true;
     },
     { scopeRef: inboxRef },
@@ -216,15 +367,18 @@ function NeedsYouInbox({
         <section
           ref={inboxRef}
           aria-label="Needs you"
-          className="flex items-center gap-2 px-1 py-2 text-sm"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2 text-sm"
         >
-          <span aria-hidden className="size-1.5 rounded-full bg-primary" />
-          <div className="text-muted-foreground">
-            <h2 className="inline font-medium text-foreground">
-              Nothing needs you.
-            </h2>{" "}
-            Cubby will ask here when it does.
-          </div>
+          <span className="flex items-center gap-2">
+            <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+            <span className="text-muted-foreground">
+              <h2 className="inline font-medium text-foreground">
+                Nothing needs you.
+              </h2>{" "}
+              Cubby will ask here when it does.
+            </span>
+          </span>
+          <PossibleDuplicatesLink domain={domain} />
         </section>
       </>
     );
@@ -255,7 +409,9 @@ function NeedsYouInbox({
     <section
       ref={inboxRef}
       aria-labelledby="work-needs-you"
-      aria-keyshortcuts={approveDisabled ? "J K S E" : "J K A S E"}
+      aria-keyshortcuts={
+        isLikelyDuplicates ? "J K S" : approveDisabled ? "J K S E" : "J K A S E"
+      }
       className={cn(
         "grid min-w-0 grid-cols-1 items-start gap-3",
         !compact &&
@@ -391,32 +547,22 @@ function NeedsYouInbox({
           </Panel>
         )}
         {nextPageStatus}
+        <PossibleDuplicatesLink queue={queue} band={band} domain={domain} />
       </div>
       <div ref={sheetRef} className="min-w-0 scroll-mt-4">
         {current && !switching ? (
-          <>
-            <DecisionSheet
-              key={current.id}
-              item={current}
-              domain={domain}
-              now={now}
-              decision={decision}
-              headingRef={decisionHeadingRef}
-              onSkip={skip}
-              onOpenRecord={openRecord}
-              repairApproveRef={repairApproveRef}
-            />
-            <MemberPi
-              onStarted={onStarted}
-              key={current.clusterKey}
-              records={[
-                ...new Set([
-                  current.primaryRef.id,
-                  ...comparedRefs(current).map((ref) => ref.id),
-                ]),
-              ].slice(0, 20)}
-            />
-          </>
+          <NeedsYouInboxPane
+            current={current}
+            isLikelyDuplicates={isLikelyDuplicates}
+            domain={domain}
+            now={now}
+            decision={decision}
+            headingRef={decisionHeadingRef}
+            onSkip={skip}
+            onOpenRecord={openRecord}
+            onStarted={onStarted}
+            repairApproveRef={repairApproveRef}
+          />
         ) : null}
       </div>
     </section>
@@ -449,6 +595,9 @@ export function WorkQuestion({
   const item = read.data.items.find((row) => row.id === question);
   if (!item || decision.answered.has(question))
     return <output>This question is no longer open or available.</output>;
+  if (isLikelyDuplicatesCluster(item.clusterKey)) {
+    return <LikelyDuplicatesList domain={domain} />;
+  }
   return (
     <div ref={sheet} className="mx-auto w-full max-w-3xl">
       <DecisionSheet

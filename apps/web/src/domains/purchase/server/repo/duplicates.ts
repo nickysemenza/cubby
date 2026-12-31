@@ -1260,7 +1260,7 @@ function summarizePurchaseItems(record: PurchaseDuplicateRecord): string {
 
 /**
  * Set-based display facts declared for Purchases in `duplicates.list`:
- * store, date, total, paid or unpaid, and item summary.
+ * date, total, paid or unpaid, and item summary (store name is already on the record pill).
  */
 export async function loadPurchaseDuplicateDisplay(
   db: Database,
@@ -1278,7 +1278,6 @@ export async function loadPurchaseDuplicateDisplay(
       shortcode: record.shortcode,
       label: record.vendorName,
       facts: [
-        { key: "store", label: "Store", value: record.vendorName },
         {
           key: "date",
           label: "Date",

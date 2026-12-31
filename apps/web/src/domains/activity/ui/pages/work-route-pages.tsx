@@ -3,6 +3,8 @@ import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 
 import { HandledPage } from "~/domains/activity/ui/handled-page";
 import { WorkPage, WorkQuestion } from "~/domains/activity/ui/work-page";
+import { LikelyDuplicatesList } from "~/entity/machinery/likely-duplicates-list";
+import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { ClusterRecords } from "~/entity/machinery/needs-you";
 import { Page } from "~/entity/page/page";
 
@@ -31,10 +33,19 @@ export function WorkRoutePage() {
   const { from, cluster, question, tab, domain, piRecord, piRun } =
     workRoute.useSearch();
   const navigate = workRoute.useNavigate();
+  const isDuplicatesView = isLikelyDuplicatesCluster(cluster);
   return (
     <Page
       variant="list"
-      title={question ? "Review question" : cluster ? "Review group" : "Work"}
+      title={
+        isDuplicatesView
+          ? "Likely duplicates"
+          : question
+            ? "Review question"
+            : cluster
+              ? "Review group"
+              : "Work"
+      }
       layout="full"
       bodyGutter="standard"
     >
@@ -47,7 +58,9 @@ export function WorkRoutePage() {
           >
             Back to Needs you
           </Link>
-          {question ? (
+          {isDuplicatesView ? (
+            <LikelyDuplicatesList domain={domain} showHeader={false} />
+          ) : question ? (
             <WorkQuestion
               key={question}
               question={question}

@@ -13,6 +13,10 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
+import {
+  isLikelyDuplicatesCluster,
+  LIKELY_DUPLICATES_CLUSTER_KEY,
+} from "~/entity/machinery/likely-duplicates-model";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
   AiSuggestionNote,
@@ -67,6 +71,42 @@ export function NeedsYouCard({
     : null;
 
   const [showAllCandidates, setShowAllCandidates] = useState(false);
+
+  if (isLikelyDuplicatesCluster(item.clusterKey)) {
+    return (
+      <Panel
+        tone="default"
+        flush
+        className="flex flex-wrap items-center justify-between gap-2 border border-transparent px-3.5 py-3 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:shadow-xs"
+      >
+        <div className="min-w-0 flex-1 basis-48">
+          <strong className="block text-sm font-semibold text-foreground-strong">
+            Likely duplicates
+          </strong>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {countLabel(item.clusterCount, "match", { formatted: true })}
+          </span>
+        </div>
+        <Button
+          size="sm"
+          variant={primary ? "default" : "outline"}
+          className="rounded-full px-3"
+          nativeButton={false}
+          render={
+            <Link
+              to="/work"
+              search={{
+                cluster: LIKELY_DUPLICATES_CLUSTER_KEY,
+                ...(scopeDomain ? { domain: scopeDomain } : {}),
+              }}
+            />
+          }
+        >
+          Review {formatCount(item.clusterCount)}
+        </Button>
+      </Panel>
+    );
+  }
 
   return (
     <Panel

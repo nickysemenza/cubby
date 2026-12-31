@@ -465,7 +465,7 @@ type VendorDisplayRow = {
 
 /**
  * Set-based display facts declared for Stores in `duplicates.list`:
- * store name and number of live Purchases.
+ * number of live Purchases (the store name is already the record's pill label).
  */
 export async function loadVendorDuplicateDisplay(
   db: Database,
@@ -498,7 +498,6 @@ export async function loadVendorDuplicateDisplay(
       shortcode: row.shortcode,
       label: row.name,
       facts: [
-        { key: "name", label: "Store", value: row.name },
         {
           key: "purchaseCount",
           label: "Purchases",
@@ -517,13 +516,13 @@ export const VENDOR_DUPLICATE_OPEN_CAP = 200;
 
 /**
  * Store (Vendor) registration for the shared Likely duplicates list.
- * Kept inactive until the list screen ships; `merge` is omitted until merge undo exists.
+ * Active for keep-separate review; `merge` is omitted until merge undo exists.
  */
 export const vendorDuplicateType = defineDuplicateType({
   entity: "vendor",
   label: "Stores",
   singularLabel: "Store",
-  active: false,
+  active: true,
   volumeBudget: VENDOR_DUPLICATE_OPEN_CAP,
   detector: vendorDuplicateDetector,
   loadDisplay: loadVendorDuplicateDisplay,
