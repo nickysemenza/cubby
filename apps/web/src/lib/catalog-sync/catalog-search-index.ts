@@ -5,7 +5,7 @@ import type {
   SearchResultGroup,
   SearchableEntity,
 } from "@cubby/schemas/search";
-import type { CatalogSyncEntity } from "@cubby/schemas/sync";
+import { SEARCH_STOPWORDS, type CatalogSyncEntity } from "@cubby/schemas/sync";
 
 import { normalizeSearchText } from "~/lib/search-normalization";
 
@@ -14,22 +14,6 @@ import {
   resolveCatalogCoverUrl,
   type CatalogRecord,
 } from "./catalog-types";
-
-/**
- * PostgreSQL English stopwords mirrored from `search-tags.ts` so client query
- * parsing follows the same `parseLexicalQuery` rules as server lexical search.
- */
-const CATALOG_SEARCH_STOPWORDS: ReadonlySet<string> = new Set(
-  `i me my myself we our ours ourselves you your yours yourself yourselves he
-  him his himself she her hers herself it its itself they them their theirs
-  themselves what which who whom this that these those am is are was were be been
-  being have has had having do does did doing a an the and but if or because as
-  until while of at by for with about against between into through during before
-  after above below to from up down in out on off over under again further then
-  once here there when where why how all any both each few more most other some
-  such no nor not only own same so than too very s t can will just don should
-  now`.split(/\s+/u),
-);
 
 const MAX_PREFIX_INDEX_LEN = 4;
 const DEFAULT_SEARCH_LIMIT = 12;
@@ -63,14 +47,12 @@ function parseCatalogSearchQuery(
   const content: string[] = [];
   const seenContent = new Set<string>();
   for (const term of terms) {
-    if (!CATALOG_SEARCH_STOPWORDS.has(term) && !seenContent.has(term)) {
+    if (!SEARCH_STOPWORDS.has(term) && !seenContent.has(term)) {
       seenContent.add(term);
       content.push(term);
     }
   }
-  const bound = terms
-    .slice(0, -1)
-    .some((term) => CATALOG_SEARCH_STOPWORDS.has(term));
+  const bound = terms.slice(0, -1).some((term) => SEARCH_STOPWORDS.has(term));
   const oneName = content.length === 0 || (content.length === 1 && bound);
   const words = oneName ? terms : content;
   return {

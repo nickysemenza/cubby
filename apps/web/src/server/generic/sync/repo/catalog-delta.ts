@@ -222,6 +222,7 @@ function resetResponse(serverRevision: string): CatalogDeltaOutput {
     serverRevision,
     items: [],
     hasMore: false,
+    hasPendingCommits: false,
     nextCursor: null,
   };
 }
@@ -536,6 +537,7 @@ export async function readCatalogDelta(
     serverRevision,
     items,
     hasMore,
+    hasPendingCommits: false,
     nextCursor,
   };
 }
