@@ -318,7 +318,7 @@ impl ProductGraphs {
             .get_or_init(|| make_graph(&self.shared_pairs))
     }
 
-    pub(crate) fn product_graph(&self, index: usize) -> Option<&MeasureGraph> {
+    fn product_graph(&self, index: usize) -> Option<&MeasureGraph> {
         let product = self.products.get(index)?;
         if product.pairs.is_empty() {
             return Some(self.shared_graph());
@@ -708,24 +708,6 @@ impl ProductGraphs {
             }
         }
         Some((ResolvedConversion { measure, steps }, from_estimate))
-    }
-
-    /// Resolve `amounts` to money for one product in dialog conversions:
-    /// when `has_average_groups` is true (even if empty), only average-price
-    /// groups participate so replaced scalar or stored money edges can never
-    /// leak; when absent (legacy evidence), fall back to measured/stored/scalar.
-    pub(crate) fn dialog_money(
-        &self,
-        index: usize,
-        price: Option<f64>,
-        amounts: &[Measure],
-        has_average_groups: bool,
-    ) -> Option<ResolvedConversion> {
-        if has_average_groups {
-            self.resolve_average_money(index, amounts, None, true)
-        } else {
-            self.product_money(index, price, amounts, None, true)
-        }
     }
 
     fn resolve_average_money(

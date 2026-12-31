@@ -1,6 +1,4 @@
 import type {
-  AmountKind,
-  WAmountExplainedKinds,
   WAveragePrice,
   WFoodInput,
   WFoodState,
@@ -323,25 +321,6 @@ export const priceProductAmounts = (
     value != null && Number.isFinite(value) ? value : null,
   );
 };
-
-/**
- * Explain conversions from `amount` to every kind in `targetKinds` across one
- * or more products through the engine's isolated bidirectional resolver.
- */
-export const explainProductsAmountKinds = (
-  products: readonly ProductMappingInput[],
-  targetKinds: readonly AmountKind[],
-  amount: Amount,
-): WAmountExplainedKinds =>
-  wasm.explain_products_amount_kinds(
-    products.map(toProductWasmInput),
-    [...targetKinds],
-    {
-      value: amount.value,
-      unit: amount.unit,
-      ...(amount.upperValue != null ? { upper_value: amount.upperValue } : {}),
-    },
-  );
 
 /**
  * Aggregates unit mappings from all products for an entity with multiple products

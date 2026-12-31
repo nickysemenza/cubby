@@ -1,3 +1,4 @@
+import type { AmountKind } from "@cubby/recipebridge";
 import { testShortcode } from "@cubby/schemas/testing";
 import { manualUnitMapping } from "@cubby/schemas/unitmapping";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,7 +10,7 @@ import {
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
 
-import { ConversionDialog } from "./conversion-dialog";
+import { ConversionDialog, explainDialogAmount } from "./conversion-dialog";
 import { UnitMappingDisplay } from "./unit-mapping-display";
 import { UnitMappingGraph } from "./unit-mapping-graph";
 
@@ -91,364 +92,186 @@ it("keeps custom mass-prefixed units and hides recognized nutrient links by defa
   expect(screen.getByText("each ↔ kcal fat")).toBeTruthy();
 });
 
-it("resolves money via the average-aware engine for products passed through UnitMappingDisplay", () => {
-  const renderWithQuery = (ui: React.ReactElement) => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { enabled: false, retry: false } },
-    });
-    return render(
-      <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
-    );
-  };
-  // Product with $2 and $6 quotes: scalar `price` is $6, averaged price is $4/each.
-  const quotedProduct: ProductMappingInput = {
-    id: testShortcode("product", "PRD-Q001"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 1, unit: "cup" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: 6,
-    measuredPrices: [],
-    averagePrices: [{ unit: "each", price: 4, count: 2, estimated: false }],
-  };
-  const expensiveSibling: ProductMappingInput = {
-    id: testShortcode("product", "PRD-Q002"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 2, unit: "cup" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: 20,
-    measuredPrices: [],
-    averagePrices: [{ unit: "each", price: 20, count: 1, estimated: false }],
-  };
+const each = { value: 1, unit: "each" };
+const perEach = (price: number, count = 1) => ({
+  unit: "each",
+  price,
+  count,
+  estimated: false,
+});
+const syntheticProduct = (
+  id: string,
+  overrides: Partial<ProductMappingInput>,
+): ProductMappingInput => ({
+  id: testShortcode("product", id),
+  unitMappings: [manualUnitMapping(each, { value: 120, unit: "g" })],
+  food: null,
+  labelNutrition: null,
+  price: null,
+  measuredPrices: [],
+  averagePrices: [],
+  ...overrides,
+});
 
-  const { unmount } = renderWithQuery(
-    <UnitMappingDisplay
-      mappings={[
-        ...getAllUnitMappingsFromProduct(quotedProduct),
-        ...getAllUnitMappingsFromProduct(expensiveSibling),
-      ]}
-      products={[quotedProduct, expensiveSibling]}
-      kinds={["money"]}
-    />,
+/** Converted value for each kind, or null, exactly as the dialog resolves it. */
+const convert = (
+  products: readonly ProductMappingInput[],
+  value: number,
+  unit: string,
+  kinds: readonly AmountKind[],
+) =>
+  explainDialogAmount(
+    products.flatMap(getAllUnitMappingsFromProduct),
+    products,
+    kinds,
+    { value, unit },
+  ).map((entry) => entry.result?.value ?? null);
+
+// $2 and $6 quotes: the scalar price is the latest $6, the average is $4.
+const quoted = syntheticProduct("PRD-QUOTED", {
+  price: 6,
+  averagePrices: [perEach(4, 2)],
+});
+
+it.each([
+  ["empty average groups", []],
+  [
+    "an average that cannot reach weight",
+    [{ unit: "bunch", price: 3, count: 1, estimated: false }],
+  ],
+])("prices from a stored per-pound mapping with %s", (_, averagePrices) => {
+  const stored = syntheticProduct("PRD-STORED", {
+    unitMappings: [
+      manualUnitMapping({ value: 1, unit: "lb" }, { value: 4, unit: "dollar" }),
+    ],
+    averagePrices,
+  });
+  expect(convert([stored], 1, "oz", ["money"])[0]).toBeCloseTo(0.25, 5);
+  expect(convert([stored], 4, "dollar", ["weight"])[0]).toBeCloseTo(453.59, 1);
+});
+
+it("keeps nutrition for a linked food, from a weight and from money", () => {
+  const nourished = syntheticProduct("PRD-FOOD", {
+    averagePrices: [perEach(4)],
+    labelNutrition: {
+      servingGrams: 100,
+      nutrients: { kcal: 80, protein: 10 },
+      source: null,
+    },
+  });
+  const kinds: AmountKind[] = ["calories", "nutrient:g protein"];
+  expect(convert([nourished], 120, "g", kinds)).toEqual([96, 12]);
+  const [calories, protein] = convert([nourished], 4, "dollar", kinds);
+  expect(calories).toBeCloseTo(96, 2);
+  expect(protein).toBeCloseTo(12, 2);
+});
+
+it("chains physical mappings across linked products", () => {
+  const can = syntheticProduct("PRD-CAN", {
+    unitMappings: [
+      manualUnitMapping({ value: 1, unit: "can" }, { value: 2, unit: "cup" }),
+    ],
+  });
+  const dense = syntheticProduct("PRD-DENSE", {
+    unitMappings: [
+      manualUnitMapping({ value: 1, unit: "cup" }, { value: 120, unit: "g" }),
+    ],
+  });
+  expect(convert([can, dense], 1, "can", ["weight"])).toEqual([240]);
+});
+
+it("inverts the averaged price, in dollars or cents", () => {
+  expect(convert([quoted], 120, "g", ["money"])).toEqual([4]);
+  expect(convert([quoted], 4, "dollar", ["weight", "money"])).toEqual([120, 4]);
+  expect(convert([quoted], 400, "cents", ["weight", "money"])).toEqual([
+    120, 4,
+  ]);
+});
+
+it("prices a product that only has measured prices", () => {
+  const measured = syntheticProduct("PRD-MEASURED", {
+    unitMappings: [
+      manualUnitMapping({ value: 1, unit: "cup" }, { value: 8, unit: "oz" }),
+    ],
+    measuredPrices: [
+      {
+        price: 4,
+        amount: { value: 1, unit: "lb" },
+        basis: "saved",
+        id: testShortcode("price", "PRC-MEASURED"),
+        seller: null,
+        seenOn: "2026-04-01",
+        estimated: false,
+        receiptCount: null,
+      },
+    ],
+  });
+  expect(convert([measured], 1, "cup", ["money"])[0]).toBeCloseTo(2, 5);
+  const [grams, ml] = convert([measured], 2, "dollar", ["weight", "volume"]);
+  expect(grams).toBeCloseTo(226.8, 1);
+  expect(ml).toBeCloseTo(236.59, 1);
+});
+
+it("uses the cheapest linked product for each target", () => {
+  const expensive = syntheticProduct("PRD-EXPENSIVE", {
+    unitMappings: [
+      manualUnitMapping(each, { value: 120, unit: "g" }),
+      manualUnitMapping(each, { value: 1, unit: "cup" }),
+    ],
+    averagePrices: [perEach(10)],
+  });
+  const both = [expensive, quoted];
+  expect(convert(both, 120, "g", ["money"])).toEqual([4]);
+  expect(convert(both, 4, "dollar", ["weight"])).toEqual([120]);
+  // Only the expensive product knows its volume.
+  expect(convert(both, 1, "cup", ["money"])).toEqual([10]);
+  expect(convert(both, 10, "dollar", ["volume"])[0]).toBeCloseTo(236.59, 1);
+});
+
+it("has no money conversion for an unpriced product", () => {
+  const unpriced = syntheticProduct("PRD-UNPRICED", {});
+  expect(convert([unpriced], 1, "each", ["weight", "money"])).toEqual([
+    120,
+    null,
+  ]);
+  expect(convert([unpriced], 4, "dollar", ["weight"])).toEqual([null]);
+});
+
+it("uses the current price for old evidence without average groups", () => {
+  const old = syntheticProduct("PRD-OLD", { price: 6, averagePrices: null });
+  expect(convert([old], 120, "g", ["money"])).toEqual([6]);
+  expect(convert([old], 4, "dollar", ["weight"])).toEqual([80]);
+});
+
+it("cannot convert money when the cheapest average is $0", () => {
+  const free = syntheticProduct("PRD-FREE", { averagePrices: [perEach(0)] });
+  const both = [free, quoted];
+  expect(convert(both, 120, "g", ["money"])).toEqual([0]);
+  expect(convert(both, 4, "dollar", ["weight"])).toEqual([null]);
+});
+
+it("shows averaged prices for products passed through UnitMappingDisplay", () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <UnitMappingDisplay
+        mappings={getAllUnitMappingsFromProduct(quoted)}
+        products={[quoted]}
+        kinds={["weight", "money"]}
+      />
+    </QueryClientProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Convert" }));
   const dialog = screen.getByRole("dialog");
-  const results = within(dialog).getByRole("heading", {
-    name: "Conversion Results",
-  }).parentElement!;
-  expect(within(results).getByText("$4")).toBeTruthy();
-  expect(within(results).queryByText("$6")).toBeNull();
-  unmount();
-
-  // Measured-only product (no scalar `price` edge in mappings) still converts to money.
-  const measuredOnly: ProductMappingInput = {
-    id: testShortcode("product", "PRD-M001"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "cup" }, { value: 8, unit: "oz" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: null,
-    measuredPrices: [
-      {
-        price: 4,
-        amount: { value: 1, unit: "lb" },
-        basis: "saved",
-        id: testShortcode("price", "PRC-M001"),
-        seller: null,
-        seenOn: "2026-04-01",
-        estimated: false,
-        receiptCount: null,
-      },
-    ],
-    averagePrices: [{ unit: "lb", price: 4, count: 1, estimated: false }],
-  };
-
-  const { unmount: unmountMeasured } = renderWithQuery(
-    <UnitMappingDisplay
-      mappings={getAllUnitMappingsFromProduct(measuredOnly)}
-      products={[measuredOnly]}
-      kinds={["money"]}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-  const measuredDialog = screen.getByRole("dialog");
-  const measuredResults = within(measuredDialog).getByRole("heading", {
-    name: "Conversion Results",
-  }).parentElement!;
-  expect(within(measuredResults).getByText("$2")).toBeTruthy();
-  unmountMeasured();
-
-  // Sibling products must not pool mappings to invent a money conversion.
-  const unpricedWithCup: ProductMappingInput = {
-    id: testShortcode("product", "PRD-U001"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "cup" }, { value: 200, unit: "g" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: null,
-    measuredPrices: [],
-    averagePrices: [],
-  };
-  const pricedOnlyByEach: ProductMappingInput = {
-    id: testShortcode("product", "PRD-P001"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 200, unit: "g" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: 5,
-    measuredPrices: [],
-    averagePrices: [{ unit: "each", price: 5, count: 1, estimated: false }],
-  };
-  renderWithQuery(
-    <UnitMappingDisplay
-      mappings={[
-        ...getAllUnitMappingsFromProduct(unpricedWithCup),
-        ...getAllUnitMappingsFromProduct(pricedOnlyByEach),
-      ]}
-      products={[unpricedWithCup, pricedOnlyByEach]}
-      kinds={["money"]}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-  const isolatedDialog = screen.getByRole("dialog");
-  const isolatedResults = within(isolatedDialog).getByRole("heading", {
-    name: "Conversion Results",
-  }).parentElement!;
-  expect(within(isolatedResults).getByText("Not convertible")).toBeTruthy();
-});
-
-it("keeps money conversions strictly inverse in both directions across averaged, measured, multi-product, unpriced, and legacy inputs", () => {
-  const renderWithQuery = (ui: React.ReactElement) => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { enabled: false, retry: false } },
+  const enter = (value: string, unit: string) => {
+    const amountValue = within(dialog).getByLabelText("Amount Value");
+    fireEvent.change(amountValue, { target: { value } });
+    fireEvent.blur(amountValue);
+    fireEvent.change(within(dialog).getByLabelText("Amount Unit"), {
+      target: { value: unit },
     });
-    return render(
-      <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
-    );
+    return within(dialog).getByRole("heading", { name: "Conversion Results" })
+      .parentElement!;
   };
-
-  const setDialogAmount = (
-    dialog: HTMLElement,
-    value: string,
-    unit: string,
-  ) => {
-    const valueInput = within(dialog).getByLabelText("Amount Value");
-    const unitInput = within(dialog).getByLabelText("Amount Unit");
-    fireEvent.change(valueInput, { target: { value } });
-    fireEvent.blur(valueInput);
-    fireEvent.change(unitInput, { target: { value: unit } });
-  };
-
-  const readRowText = (dialog: HTMLElement, label: string) => {
-    const results = within(dialog).getByRole("heading", {
-      name: "Conversion Results",
-    }).parentElement!;
-    const labelNode = within(results).getByText(label);
-    return labelNode.closest(".border-b")?.textContent ?? "";
-  };
-
-  // (1) One product with $2 and $6 quotes (avg $4/each) and 1 each = 120 g,
-  //     plus a replaced stored money edge (1 cup = $1) that must never take part.
-  const quotedProduct: ProductMappingInput = {
-    id: testShortcode("product", "PRD-BID1"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 120, unit: "g" }),
-      manualUnitMapping(
-        { value: 1, unit: "cup" },
-        { value: 1, unit: "dollar" },
-      ),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: 6,
-    measuredPrices: [],
-    averagePrices: [{ unit: "each", price: 4, count: 2, estimated: false }],
-  };
-  {
-    const { unmount } = renderWithQuery(
-      <UnitMappingDisplay
-        mappings={getAllUnitMappingsFromProduct(quotedProduct)}
-        products={[quotedProduct]}
-        kinds={["weight", "volume", "money"]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-    const dialog = screen.getByRole("dialog");
-
-    setDialogAmount(dialog, "120", "g");
-    expect(readRowText(dialog, "Money")).toContain("$4");
-    expect(readRowText(dialog, "Money")).not.toContain("$6");
-
-    // Reverse: $4 must give 120 g (not 80 g from the scalar $6 edge), and no $1/cup leak.
-    setDialogAmount(dialog, "4", "dollar");
-    expect(readRowText(dialog, "Weight")).toContain("120 g");
-    expect(readRowText(dialog, "Weight")).not.toContain("80 g");
-    expect(readRowText(dialog, "Volume")).toContain("Not convertible");
-
-    setDialogAmount(dialog, "1", "cup");
-    expect(readRowText(dialog, "Money")).toContain("Not convertible");
-    unmount();
-  }
-
-  // (2) Product with only measured prices ($4/lb, 1 cup = 8 oz, price: null).
-  const measuredOnly: ProductMappingInput = {
-    id: testShortcode("product", "PRD-BID2"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "cup" }, { value: 8, unit: "oz" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: null,
-    measuredPrices: [
-      {
-        price: 4,
-        amount: { value: 1, unit: "lb" },
-        basis: "saved",
-        id: testShortcode("price", "PRC-BID2"),
-        seller: null,
-        seenOn: "2026-04-01",
-        estimated: false,
-        receiptCount: null,
-      },
-    ],
-    averagePrices: [{ unit: "lb", price: 4, count: 1, estimated: false }],
-  };
-  {
-    const { unmount } = renderWithQuery(
-      <UnitMappingDisplay
-        mappings={getAllUnitMappingsFromProduct(measuredOnly)}
-        products={[measuredOnly]}
-        kinds={["weight", "volume", "money"]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-    const dialog = screen.getByRole("dialog");
-
-    setDialogAmount(dialog, "1", "cup");
-    expect(readRowText(dialog, "Money")).toContain("$2");
-
-    setDialogAmount(dialog, "2", "dollar");
-    expect(readRowText(dialog, "Weight")).toMatch(/226\.8\s*g|226\.796\s*g/);
-    expect(readRowText(dialog, "Volume")).toMatch(
-      /236\.59\s*ml|236\.588\s*ml|236\.6\s*ml/,
-    );
-    unmount();
-  }
-
-  // (3) Two linked products with different averages: cheaper ($4 for 120 g) wins
-  //     in both directions, and the more expensive ($10 for 120 g) does not pool.
-  const expensiveSibling: ProductMappingInput = {
-    id: testShortcode("product", "PRD-BID3"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 120, unit: "g" }),
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 1, unit: "cup" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: 10,
-    measuredPrices: [],
-    averagePrices: [{ unit: "each", price: 10, count: 1, estimated: false }],
-  };
-  {
-    const { unmount } = renderWithQuery(
-      <UnitMappingDisplay
-        mappings={[
-          ...getAllUnitMappingsFromProduct(quotedProduct),
-          ...getAllUnitMappingsFromProduct(expensiveSibling),
-        ]}
-        products={[quotedProduct, expensiveSibling]}
-        kinds={["weight", "volume", "money"]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-    const dialog = screen.getByRole("dialog");
-
-    // Forward & reverse on weight: quotedProduct ($4/120 g) wins over expensiveSibling ($10/120 g).
-    setDialogAmount(dialog, "120", "g");
-    expect(readRowText(dialog, "Money")).toContain("$4");
-
-    setDialogAmount(dialog, "4", "dollar");
-    expect(readRowText(dialog, "Weight")).toContain("120 g");
-
-    // Forward & reverse on volume: only expensiveSibling converts cup ($10/cup), no pooling.
-    setDialogAmount(dialog, "1", "cup");
-    expect(readRowText(dialog, "Money")).toContain("$10");
-
-    setDialogAmount(dialog, "10", "dollar");
-    expect(readRowText(dialog, "Volume")).toMatch(
-      /236\.59\s*ml|236\.588\s*ml|236\.6\s*ml/,
-    );
-    unmount();
-  }
-
-  // (4) Unpriced product: physical conversions work, money is not convertible in either direction.
-  const unpriced: ProductMappingInput = {
-    id: testShortcode("product", "PRD-BID4"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 120, unit: "g" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: null,
-    measuredPrices: [],
-    averagePrices: [],
-  };
-  {
-    const { unmount } = renderWithQuery(
-      <UnitMappingDisplay
-        mappings={getAllUnitMappingsFromProduct(unpriced)}
-        products={[unpriced]}
-        kinds={["weight", "money"]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-    const dialog = screen.getByRole("dialog");
-
-    setDialogAmount(dialog, "1", "each");
-    expect(readRowText(dialog, "Weight")).toContain("120 g");
-    expect(readRowText(dialog, "Money")).toContain("Not convertible");
-
-    setDialogAmount(dialog, "4", "dollar");
-    expect(readRowText(dialog, "Weight")).toContain("Not convertible");
-    unmount();
-  }
-
-  // (5) Old evidence without averagePrices keeps scalar fallback consistently in both directions.
-  const legacy: ProductMappingInput = {
-    id: testShortcode("product", "PRD-BID5"),
-    unitMappings: [
-      manualUnitMapping({ value: 1, unit: "each" }, { value: 120, unit: "g" }),
-    ],
-    food: null,
-    labelNutrition: null,
-    price: 6,
-    measuredPrices: [],
-  };
-  {
-    const { unmount } = renderWithQuery(
-      <UnitMappingDisplay
-        mappings={getAllUnitMappingsFromProduct(legacy)}
-        products={[legacy]}
-        kinds={["weight", "money"]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Convert" }));
-    const dialog = screen.getByRole("dialog");
-
-    setDialogAmount(dialog, "120", "g");
-    expect(readRowText(dialog, "Money")).toContain("$6");
-
-    setDialogAmount(dialog, "6", "dollar");
-    expect(readRowText(dialog, "Weight")).toContain("120 g");
-
-    setDialogAmount(dialog, "4", "dollar");
-    expect(readRowText(dialog, "Weight")).toContain("80 g");
-    unmount();
-  }
+  expect(within(enter("120", "g")).getByText("$4")).toBeTruthy();
+  expect(within(enter("4", "dollar")).getByText("120 g")).toBeTruthy();
 });
