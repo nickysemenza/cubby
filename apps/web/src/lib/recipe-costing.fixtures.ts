@@ -76,7 +76,6 @@ export const makeProduct = (
   labelImageCount: 0,
   labelImages: [],
   model: null,
-  sizeSystem: null,
   size: null,
   color: null,
   colorFamily: null,

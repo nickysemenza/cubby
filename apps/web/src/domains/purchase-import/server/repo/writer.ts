@@ -17,6 +17,7 @@ import {
   type ImportWriterInput,
   type CommitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { and, eq, or, sql, desc } from "drizzle-orm";
 
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
@@ -258,6 +259,7 @@ async function readLearnedIdentifiers(
 
 export type ProductApparelFields = {
   size?: string | null;
+  /** Legacy retained-evidence input; folded into `size` before writing. */
   sizeSystem?: string | null;
   color?: string | null;
   fit?: string | null;
@@ -266,7 +268,6 @@ export type ProductApparelFields = {
 
 const APPAREL_FIELD_KEYS = [
   "size",
-  "sizeSystem",
   "color",
   "fit",
   "materialComposition",
@@ -278,7 +279,10 @@ export function extractApparelFields(
 ): Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> {
   const fields: Partial<Record<(typeof APPAREL_FIELD_KEYS)[number], string>> =
     {};
+  const foldedSize = combineLegacySize(input.size, input.sizeSystem);
+  if (foldedSize) fields.size = foldedSize;
   for (const key of APPAREL_FIELD_KEYS) {
+    if (key === "size") continue;
     const trimmed = input[key]?.trim();
     if (trimmed) fields[key] = trimmed;
   }
@@ -364,7 +368,6 @@ const identityColumns = {
   brandId: product.brandId,
   model: product.model,
   size: product.size,
-  sizeSystem: product.sizeSystem,
   color: product.color,
   fit: product.fit,
   materialComposition: product.materialComposition,
@@ -573,7 +576,6 @@ export function lineProductResolver(
       ))
     ) {
       delete patch.size;
-      delete patch.sizeSystem;
     }
     const { brandId: _brandId, ...columns } = patch;
     if (!Object.keys(patch).length) return;

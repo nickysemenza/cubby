@@ -151,11 +151,16 @@ describe("purchase import structured apparel fields", () => {
     });
     expect(extractApparelFields(parsed)).toEqual({
       size: "M",
-      sizeSystem: "Alpha",
       color: "Slate",
       fit: "Regular",
       materialComposition: "100% Recycled Nylon",
     });
+    expect(
+      extractApparelFields({
+        size: "38",
+        sizeSystem: "IT",
+      }),
+    ).toEqual({ size: "IT 38" });
   });
 
   it("never writes title-regex guesses to Product columns when explicit fields are absent", () => {

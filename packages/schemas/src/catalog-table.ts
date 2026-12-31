@@ -97,6 +97,8 @@ const catalogTableSectionOutSchema = z.object({
   showFinishColumn: z.boolean(),
   /** Families to filter by, matching any of a row's `color.families`. Empty when filtering would not help. */
   colorFilter: z.array(colorFamilyShade),
+  /** Exact size labels to filter by, sorted naturally without converting scales. Empty when filtering would not help. */
+  sizeFilter: z.array(z.string()),
   specColumns: z.array(
     catalogTableColumnSchema.extend({ align: z.enum(["start", "end"]) }),
   ),

@@ -527,4 +527,70 @@ describe("provenStructuredKey", () => {
     );
     expect(provenStructuredKey(jacket({ size: null }))).toBeNull();
   });
+
+  it("distinguishes shoe scales, gendered US scales, non-standard widths, and compound tags", () => {
+    // US M 8 vs US W 8 conflict on same number.
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "US M 8" }),
+        jacket({ size: "US W 8" }),
+      ),
+    ).toMatchObject({ proven: false, conflicts: ["size"] });
+
+    // Non-standard width (`Wide` / `EE`) never merges with standard width, while `M`/`D` stays standard.
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "US 9 Wide" }),
+        jacket({ size: "US 9" }),
+      ),
+    ).toMatchObject({ proven: false, conflicts: ["size"] });
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "US 9 M" }),
+        jacket({ size: "US 9" }),
+      ).proven,
+    ).toBe(true);
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "US 9 2E" }),
+        jacket({ size: "US 9 EE" }),
+      ).proven,
+    ).toBe(true);
+
+    // IT / FR / AU / DE scales are recognized without conflicting across different physical scales.
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "IT 38" }),
+        jacket({ size: "IT 39" }),
+      ),
+    ).toMatchObject({ proven: false, conflicts: ["size"] });
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "IT 38" }),
+        jacket({ size: "US 8" }),
+      ),
+    ).toMatchObject({ proven: false, variantConflict: false });
+
+    // Compact `M8` does not invent `US`, and compound labels preserve their slash boundary.
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "M8" }),
+        jacket({ size: "US 8" }),
+      ).proven,
+    ).toBe(false);
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "EU 38/39" }),
+        jacket({ size: "EU 38" }),
+      ).proven,
+    ).toBe(false);
+
+    // Consumable quantity equivalence remains intact (`16 oz` vs `1 lb`).
+    expect(
+      evaluateProvenIdentityMatch(
+        jacket({ size: "16 oz" }),
+        jacket({ size: "1 lb" }),
+      ).proven,
+    ).toBe(true);
+  });
 });

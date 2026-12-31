@@ -33,7 +33,6 @@ const agreed = (
   model: null,
   color: null,
   size: null,
-  sizeSystem: null,
   ...fields,
 });
 
@@ -49,7 +48,6 @@ const pageRow = (row: {
   model: null,
   color: null,
   size: null,
-  sizeSystem: null,
   attributes: {},
 });
 
@@ -91,10 +89,7 @@ describe("structured identity backfill page", () => {
       .map(pageRow)
       .sort((a, b) => a.id.localeCompare(b.id));
     const identities = new Map([
-      [
-        shell.id,
-        agreed({ brandId, model: "TS-100", size: "M", sizeSystem: "US" }),
-      ],
+      [shell.id, agreed({ brandId, model: "TS-100", size: "US M" })],
       [fleece.id, agreed({ model: "FL-2", color: "Navy" })],
       [peer.id, agreed({ brandId, color: "Olive" })],
     ]);
@@ -120,8 +115,7 @@ describe("structured identity backfill page", () => {
     expect(after.get(shell.id)).toMatchObject({
       brandId,
       model: "TS-100",
-      size: "M",
-      sizeSystem: "US",
+      size: "US M",
     });
     expect(after.get(fleece.id)).toMatchObject({ model: "FL-2", color: null });
     expect(after.get(peer.id)).toMatchObject({

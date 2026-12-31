@@ -69,7 +69,6 @@ const COMPARE_FIELDS: Readonly<Record<CompareEntity, readonly string[]>> = {
     "price",
     "primaryGtin",
     "size",
-    "sizeSystem",
   ],
   vendor: [
     "aliases",

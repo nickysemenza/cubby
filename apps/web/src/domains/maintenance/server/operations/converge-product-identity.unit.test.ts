@@ -31,7 +31,6 @@ const empty = {
   model: null,
   color: null,
   size: null,
-  sizeSystem: null,
 };
 
 describe("agreedStructuredIdentity", () => {
@@ -47,7 +46,6 @@ describe("agreedStructuredIdentity", () => {
       model: "A-1234",
       color: "Navy",
       size: "M",
-      sizeSystem: null,
     });
   });
 
@@ -77,13 +75,13 @@ describe("agreedStructuredIdentity", () => {
         line({ size: "8", sizeSystem: "US" }),
         line({ size: "8", sizeSystem: "UK" }),
       ]),
-    ).toMatchObject({ size: null, sizeSystem: null });
+    ).toMatchObject({ size: null });
     expect(
       agreedStructuredIdentity([
         line({ size: "8" }),
         line({ size: "8", sizeSystem: "US" }),
       ]),
-    ).toMatchObject({ size: "8", sizeSystem: "US" });
+    ).toMatchObject({ size: "US 8" });
   });
 
   it("returns nothing without lines", () => {
@@ -97,10 +95,9 @@ describe("planStructuredBackfill", () => {
     model: "A-1234",
     color: "Navy",
     size: "32x30",
-    sizeSystem: "waist",
   };
 
-  it("fills only empty fields, with the size system riding on size", () => {
+  it("fills only empty fields", () => {
     expect(
       planStructuredBackfill(
         { ...empty, color: "Black" },
@@ -112,7 +109,6 @@ describe("planStructuredBackfill", () => {
         brandId: BRAND_A,
         model: "A-1234",
         size: "32x30",
-        sizeSystem: "waist",
       },
       held: [],
     });

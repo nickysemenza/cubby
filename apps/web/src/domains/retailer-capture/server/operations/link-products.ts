@@ -37,7 +37,10 @@ import {
   leavesVariantUnstated,
   type ProvenIdentityFields,
 } from "~/domains/product/server/repo/proven-identity";
-import { productRows } from "~/domains/product/server/repo/repair-products";
+import {
+  normalizeProductSnapshotRow,
+  productRows,
+} from "~/domains/product/server/repo/repair-products";
 import {
   lineProductName,
   namesStock,
@@ -834,7 +837,6 @@ async function weighListing(
     shortcode: string;
     name: string;
     size: string | null;
-    sizeSystem: string | null;
     color: string | null;
     model: string | null;
     attributes: ProvenIdentityFields["attributes"];
@@ -907,7 +909,7 @@ async function weighListing(
         AND bool_or(same AND "productId" IS NOT NULL)
         AND NOT bool_or("productId" IS NULL AND ${productLinkHeld(sql`past.id`)})
     ), item AS (
-      SELECT item.id, item.shortcode, item.name, item.size, item."sizeSystem",
+      SELECT item.id, item.shortcode, item.name, item.size,
         item.color, item.model, item.attributes,
         ${effectiveFieldSql("productCategory", "ratingProfile", { id: sql`item."categoryId"` })} AS "ratingProfile",
         held.url, held.barcode, held.issued,
@@ -1377,7 +1379,9 @@ export async function undoProductLink(
     ? await productRows(tx, [undo.productShortcode ?? ""])
     : [];
   const kept = new Set(rows.map(digestValue));
-  const changed = line.createdRows.filter((row) => !kept.has(digestValue(row)));
+  const changed = line.createdRows.filter(
+    (row) => !kept.has(digestValue(normalizeProductSnapshotRow(row))),
+  );
   if (changed.some(({ id }) => id !== undo.after?.productId))
     constraintViolation(
       "The codes or listing saved with this link were changed since. Undo is refused.",

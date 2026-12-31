@@ -1264,7 +1264,6 @@ const isApparelFieldKey = (
 const APPAREL_FIELD_FALLBACK_LABEL: Record<PhotoApparelFieldKey, string> = {
   color: "Color",
   size: "Size",
-  sizeSystem: "Size system",
   fit: "Fit",
   materialComposition: "Material composition",
   careInstructions: "Care instructions",
@@ -1295,7 +1294,6 @@ function existingProductApparel(
   return {
     color: product?.color ?? null,
     size: product?.size ?? null,
-    sizeSystem: product?.sizeSystem ?? null,
     fit: product?.fit ?? null,
     materialComposition: product?.materialComposition ?? null,
     careInstructions: product?.careInstructions ?? null,
@@ -2157,7 +2155,6 @@ function ProductPanel({
               {renderCreateField("size")}
               {renderCreateField("color")}
               {renderCreateField("model")}
-              {renderCreateField("sizeSystem")}
               {renderCreateField("fit")}
               {renderCreateField("materialComposition")}
               {renderCreateField("careInstructions")}

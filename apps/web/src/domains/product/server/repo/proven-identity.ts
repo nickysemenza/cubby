@@ -178,8 +178,21 @@ const ALPHA_SIZE_VALUES = new Set(Object.values(ALPHA_SIZE_MAP));
 const SIZE_SYSTEM_MAP: Readonly<Record<string, string>> = {
   us: "us",
   usa: "us",
+  usw: "us_w",
+  uswomen: "us_w",
+  uswomens: "us_w",
+  usm: "us_m",
+  usmen: "us_m",
+  usmens: "us_m",
   eu: "eu",
   eur: "eu",
+  it: "it",
+  ita: "it",
+  fr: "fr",
+  fra: "fr",
+  au: "au",
+  aus: "au",
+  de: "de",
   uk: "uk",
   jp: "jp",
   jpn: "jp",
@@ -189,6 +202,32 @@ const SIZE_SYSTEM_MAP: Readonly<Record<string, string>> = {
   numeric: "numeric",
   waist: "waist",
 };
+
+const WIDTH_MODIFIER_MAP: Readonly<Record<string, string | null>> = {
+  m: null,
+  d: null,
+  regular: null,
+  w: "wide",
+  wide: "wide",
+  "2e": "ee",
+  ee: "ee",
+  "4e": "4e",
+  eeee: "4e",
+  "x-wide": "4e",
+  xwide: "4e",
+  "extra wide": "4e",
+  n: "narrow",
+  narrow: "narrow",
+  b: "b",
+  c: "c",
+  e: "e",
+};
+
+function canonicalWidthModifier(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const key = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  return WIDTH_MODIFIER_MAP[key] ?? null;
+}
 
 function canonicalColorWord(word: string): string {
   const lower = word.toLowerCase();
@@ -397,25 +436,51 @@ export function normalizeSizeValue(
   }
   const apparelSize = normalizeFractionText(cleaned);
 
-  // Waist x length (e.g. "W32 L30", "32x30", "32 / 30")
-  const waistLength = apparelSize.match(/^w?(\d{2})\s*[x×/\s]\s*l?(\d{2})$/);
-  if (waistLength?.[1] && waistLength[2]) {
+  // Waist x length (e.g. "W32 L30", "32x30", "32 / 30"). Avoid misreading EU
+  // dual shoe sizes like "38/39" as waist x inseam.
+  const waistLength = apparelSize.match(/^w?(\d{2})\s*([x×/\s])\s*l?(\d{2})$/);
+  if (
+    waistLength?.[1] &&
+    waistLength[2] &&
+    waistLength[3] &&
+    (waistLength[2] !== "/" ||
+      (Number(waistLength[1]) >= 24 &&
+        Number(waistLength[1]) <= 48 &&
+        Number(waistLength[3]) >= 26 &&
+        Number(waistLength[3]) <= 38))
+  ) {
     return {
-      size: `${waistLength[1]}x${waistLength[2]}`,
+      size: `${waistLength[1]}x${waistLength[3]}`,
       sizeSystem: systemHint ?? "waist",
     };
   }
 
-  // System-prefixed numeric size (e.g. "US 9.5", "EU 42", "UK 8M")
+  // System-prefixed numeric size (e.g. "US 9.5", "US W 8", "IT 38", "UK 8 Wide")
   const prefixed = apparelSize.match(
-    /^(us|usa|eu|eur|uk|jp|jpn|cm)\s*[:#-]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/,
+    /^(us\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn|cm)\s*[:#-]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*(extra\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/,
   );
   if (prefixed?.[1] && prefixed[2]) {
     const parsedSystem = normalizeSizeSystem(prefixed[1]);
+    const width = canonicalWidthModifier(prefixed[3]);
+    const num = String(Number(prefixed[2]));
     return {
-      size: String(Number(prefixed[2])),
+      size: width ? `${num} ${width}` : num,
       sizeSystem: systemHint ?? parsedSystem,
     };
+  }
+
+  // System-prefixed alpha size (e.g. "US XS", "UK S", "EU M")
+  const prefixedAlpha = apparelSize.match(
+    /^(us\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn)\s*[:#-]?\s*([a-z0-9 -]+)$/,
+  );
+  if (prefixedAlpha?.[1] && prefixedAlpha[2]) {
+    const alpha = ALPHA_SIZE_MAP[prefixedAlpha[2].trim()];
+    if (alpha) {
+      return {
+        size: alpha,
+        sizeSystem: systemHint ?? normalizeSizeSystem(prefixedAlpha[1]),
+      };
+    }
   }
 
   // Alpha size (e.g. "M", "Large", "XL", "One Size")
@@ -424,17 +489,21 @@ export function normalizeSizeValue(
     return { size: alphaDirect, sizeSystem: systemHint ?? "alpha" };
   }
 
-  // Plain numeric size with optional standard shoe width M/D (e.g. "9", "9.5", "9M", "42")
-  const numeric = apparelSize.match(/^(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/);
+  // Plain numeric size with optional shoe width (e.g. "9", "9.5", "9M", "9 Wide", "42")
+  const numeric = apparelSize.match(
+    /^(\d{1,3}(?:\.\d+)?)(?:\s*(extra\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/,
+  );
   if (numeric?.[1]) {
+    const width = canonicalWidthModifier(numeric[2]);
+    const num = String(Number(numeric[1]));
     return {
-      size: String(Number(numeric[1])),
+      size: width ? `${num} ${width}` : num,
       sizeSystem: systemHint,
     };
   }
 
   return {
-    size: apparelSize.replace(/[^a-z0-9.x]+/g, ""),
+    size: apparelSize.replace(/\s*\/\s*/g, "/").replace(/[^a-z0-9.x/]+/g, ""),
     sizeSystem: systemHint,
   };
 }
@@ -448,20 +517,23 @@ export function extractSizeFromText(text: string): {
     splitCamelCase(text).replace(/\b\d+(?:\.\d+)?\s*%/g, " "),
   );
 
-  // 1. Explicit labeled size ("Size 9", "Size: M", "Sz XL", "Size 32x30")
+  // 1. Explicit labeled size ("Size 9", "Size: M", "Sz XL", "Size 32x30", "Size IT 38")
   const labeled = prepared.match(
-    /\b(?:size|sz)\s*[:#-]?\s*((?:us|eu|uk|jp)\s*\d{1,2}(?:\.\d+)?|\d{2}\s*[x×/]\s*\d{2}|\d{1,2}(?:\.\d+)?(?:\s*[md])?|extra\s+extra\s+(?:small|large)|extra\s+(?:small|large)|one\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)\b/i,
+    /\b(?:size|sz)\s*[:#-]?\s*((?:us\s+[wm]|us|eu|it|fr|au|de|uk|jp)\s*\d{1,2}(?:\.\d+)?(?:\s*(?:wide|narrow|2e|ee|[md]))?|\d{2}\s*[x×/]\s*\d{2}|\d{1,2}(?:\.\d+)?(?:\s*(?:wide|narrow|2e|ee|[md]))?|extra\s+extra\s+(?:small|large)|extra\s+(?:small|large)|one\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)\b/i,
   );
   if (labeled?.[1]) {
     return normalizeSizeValue(labeled[1]);
   }
 
-  // 2. System-prefixed numeric size ("US 9.5", "EU 42", "UK 8")
+  // 2. System-prefixed numeric size ("US 9.5", "US W 8", "IT 38", "EU 42", "UK 8")
   const systemPrefixed = prepared.match(
-    /\b(us|eu|uk|jp)\s*[:#-]?\s*(\d{1,2}(?:\.\d+)?)(?:\s*[md])?\b/i,
+    /\b(us\s+[wm]|us|eu|it|fr|au|de|uk|jp)\s*[:#-]?\s*(\d{1,2}(?:\.\d+)?)(?:\s*(wide|narrow|2e|ee|[md]))?\b/i,
   );
   if (systemPrefixed?.[1] && systemPrefixed[2]) {
-    return normalizeSizeValue(`${systemPrefixed[1]} ${systemPrefixed[2]}`);
+    const suffix = systemPrefixed[3] ? ` ${systemPrefixed[3]}` : "";
+    return normalizeSizeValue(
+      `${systemPrefixed[1]} ${systemPrefixed[2]}${suffix}`,
+    );
   }
 
   // 3. Apparel waist x inseam ("W32 L30", "32x30", "32/30")
@@ -506,7 +578,8 @@ export function compareNormalizedSize(
     }
   }
   if (a.size === b.size) {
-    // Same value: if both specify different non-alpha numeric systems (e.g. US 8 vs UK 8), they disagree.
+    // Same value: if both specify different non-alpha numeric systems (e.g. US 8 vs UK 8, US M 8 vs US W 8), they disagree.
+    // An unqualified `us` vs gender-qualified `us_m`/`us_w` is ambiguous (neither proven equal nor proven conflicting).
     if (
       a.sizeSystem &&
       b.sizeSystem &&
@@ -514,6 +587,10 @@ export function compareNormalizedSize(
       a.sizeSystem !== "alpha" &&
       b.sizeSystem !== "alpha"
     ) {
+      const pair = [a.sizeSystem, b.sizeSystem].sort().join(":");
+      if (pair === "us:us_m" || pair === "us:us_w") {
+        return "unknown";
+      }
       return "different";
     }
     return "same";
@@ -1274,7 +1351,6 @@ const productIdentityColumns = {
   model: product.model,
   color: product.color,
   size: product.size,
-  sizeSystem: product.sizeSystem,
   fit: product.fit,
   ...productVariantColumns,
 };

@@ -387,4 +387,26 @@ struct InventoryShelfStateTests {
             InventoryShelfMarkerSelection.normalizedTag(" \u{FEFF}Re\u{301}pair\t  Later\n")
                 == "Répair Later")
     }
+
+    @Test func sizeScaleChipsPrefixSwapAndToggleWithoutDroppingWidthsOrFractions() {
+        #expect(InventoryShelfSizeScale.apply("US", to: "") == "US ")
+        #expect(InventoryShelfSizeScale.apply("US W", to: "7.5 M") == "US W 7.5 M")
+        #expect(InventoryShelfSizeScale.apply("EU", to: "US W 7.5 M") == "EU 7.5 M")
+        #expect(InventoryShelfSizeScale.apply("EU", to: "EU 7.5 M") == "7.5 M")
+        #expect(InventoryShelfSizeScale.apply("IT", to: "7½ Wide") == "IT 7½ Wide")
+        #expect(InventoryShelfSizeScale.activeChip(in: "US W 7.5") == "US W")
+        #expect(InventoryShelfSizeScale.activeChip(in: "IT 38") == "IT")
+        #expect(InventoryShelfSizeScale.activeChip(in: "M") == nil)
+    }
+
+    @Test func clearingFiltersAndFullListAccountForSizeFilter() {
+        var query = InventoryShelfQuery(
+            savedViewID: "wardrobe", scope: .me, text: "", size: "size:it 38")
+        #expect(query.hasFilters)
+        #expect(query.fullList(savedView: nil).omitted.contains("size"))
+
+        query.clearFilters()
+        #expect(query.size == nil)
+        #expect(!query.hasFilters)
+    }
 }

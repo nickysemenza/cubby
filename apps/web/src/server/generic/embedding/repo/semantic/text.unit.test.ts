@@ -7,7 +7,6 @@ describe("apparel search text", () => {
     const productText = buildProductEmbeddingText({
       name: "Synthetic top",
       size: "M",
-      sizeSystem: "Alpha",
       color: "Midnight",
       fit: "relaxed",
       materialComposition: "100% linen",
@@ -17,7 +16,6 @@ describe("apparel search text", () => {
     const expected = [
       "product: Synthetic top",
       "size: M",
-      "size system: Alpha",
       "color: Midnight",
       "fit: relaxed",
       "material: 100% linen",
@@ -33,7 +31,6 @@ describe("apparel search text", () => {
       buildProductEmbeddingText({
         name: "Synthetic top",
         size: null,
-        sizeSystem: undefined,
         color: "  ",
         fit: "",
         materialComposition: null,

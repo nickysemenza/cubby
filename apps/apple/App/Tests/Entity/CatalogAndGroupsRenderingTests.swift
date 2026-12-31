@@ -43,6 +43,7 @@ struct CatalogAndGroupsRenderingTests {
               "showColorColumn": false,
               "showFinishColumn": false,
               "colorFilter": [],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "size", "label": "Size", "kind": "length", "align": "end" },
                 { "key": "fittingType", "label": "Fitting Type", "kind": "text", "align": "start" },
@@ -257,6 +258,7 @@ struct CatalogAndGroupsRenderingTests {
                 { "family": "White", "hex": "#F5F5F3" }, { "family": "Red", "hex": "#B9323B" },
                 { "family": "Blue", "hex": "#4779AB" }, { "family": "Gold", "hex": "#B69542" }
               ],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "material", "label": "Material", "kind": "text", "align": "start" }
               ],
@@ -520,6 +522,7 @@ struct CatalogAndGroupsRenderingTests {
               "showColorColumn": false,
               "showFinishColumn": false,
               "colorFilter": [],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "size", "label": "Size", "kind": "length", "align": "end" },
                 { "key": "material", "label": "Material", "kind": "text", "align": "start" }

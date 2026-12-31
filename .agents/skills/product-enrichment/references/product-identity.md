@@ -131,7 +131,7 @@ For Purchase and Expense duplicates, follow the
 
 Prefer the purchase Product as `keepId` when it carries paid itemized evidence.
 The photo name folds into `aliases`, and its images merge into the gallery.
-Merge carries empty scalar/apparel fields (`color`, `size`, `sizeSystem`, `fit`,
+Merge carries empty scalar/apparel fields (`color`, `size`, `fit`,
 `materialComposition`) respecting keeper `kind: "none"` clears, refuses distinct
 canonical models (`A-1234` == `A1234`), and converges `sourceExpenseId` links.
 Rename to `Brand Model — Color, Size` if the vendor title is worse.

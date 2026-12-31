@@ -124,13 +124,13 @@ export function readPrintedSizes(
   const raw = [
     ...cleaned.matchAll(
       new RegExp(
-        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us|eu|uk|jp)\\s+(?=[a-z]))?((?:(?:us|eu|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*(?:[mdw]|e{1,3}))?|${ALPHA_TOKEN})(?![\\w.]|['’]\\w)`,
+        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s+(?=[a-z]))?((?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*(?:[mdw]|e{1,3}))?|${ALPHA_TOKEN})(?![\\w.]|['’]\\w)`,
         "gi",
       ),
     ),
     ...cleaned.matchAll(
       new RegExp(
-        `\\b((?:us|eu|uk|jp)\\s*[:#-]?\\s*${NUMBER_TOKEN})(?![\\w.])`,
+        `\\b((?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*[:#-]?\\s*${NUMBER_TOKEN})(?![\\w.])`,
         "gi",
       ),
     ),
@@ -202,7 +202,10 @@ export function relateSizes(
 
 function sizeText({ size, sizeSystem }: SizeReading): string {
   if (ALPHA_SIZE.test(size!)) return size!.toUpperCase();
-  return sizeSystem && ["us", "eu", "uk", "jp", "cm"].includes(sizeSystem)
+  if (sizeSystem === "us_w") return `US W ${size}`;
+  if (sizeSystem === "us_m") return `US M ${size}`;
+  return sizeSystem &&
+    ["us", "eu", "it", "fr", "au", "de", "uk", "jp", "cm"].includes(sizeSystem)
     ? `${sizeSystem.toUpperCase()} ${size}`
     : size!;
 }

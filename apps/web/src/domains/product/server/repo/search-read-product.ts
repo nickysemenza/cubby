@@ -83,7 +83,6 @@ async function loadEmbeddingText(
       name: product.name,
       model: product.model,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       color: productSearchBodyColorSql(product),
       fit: product.fit,
       materialComposition: product.materialComposition,

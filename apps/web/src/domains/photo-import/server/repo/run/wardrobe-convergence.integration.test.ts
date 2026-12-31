@@ -184,7 +184,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       ctx.db,
       photoProduct!.id,
       {
-        sizeSystem: "Alpha",
         size: "M",
         color: "Slate",
         fit: "Regular",
@@ -632,7 +631,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       model: "PF-200",
       color: "Grey",
       size: "Medium",
-      sizeSystem: "Alpha",
     });
     // Same Brand and model, no recorded color or size: reviewable, never proof.
     await insertWithShortcode(ctx.db, "product", {
@@ -1113,7 +1111,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       model: "SP-400",
       color: "Olive",
       size: "M",
-      sizeSystem: "Alpha",
     });
     const first = await convergeOpenPhotoProposalsForProducts(ctx.db, {
       productIds: [productA.id],
@@ -1134,7 +1131,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       model: "SP-400",
       color: "Olive",
       size: "M",
-      sizeSystem: "Alpha",
     });
     const rival = await convergeOpenPhotoProposalsForProducts(ctx.db, {
       productIds: [productB.id],
@@ -1378,7 +1374,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       model: "LM-50",
       color: "Slate",
       size: "M",
-      sizeSystem: "Alpha",
     });
     const loser = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic Loom Crewneck Duplicate",
@@ -1386,7 +1381,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       model: "LM-50",
       color: "Slate",
       size: "M",
-      sizeSystem: "Alpha",
       fit: "Regular",
       materialComposition: "100% Merino Wool",
     });
@@ -1508,7 +1502,6 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
     expect(keeperAfter).toMatchObject({
       color: "Slate",
       size: "M",
-      sizeSystem: "Alpha",
       fit: null,
       materialComposition: "100% Merino Wool",
     });

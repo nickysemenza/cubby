@@ -15,6 +15,7 @@ import {
 import { inventoryTag, inventoryTagGroup } from "./inventory-tags";
 import { productColorFact } from "./color";
 import { productColorFamily, productSwatchHex } from "./product-color";
+import { SIZE_LABEL_MAX } from "./size";
 import { withNativeMeta } from "./values/native-schema-meta";
 
 const scope = z
@@ -45,6 +46,12 @@ export const inventoryShelfInput = z.object({
   color: facetFilter(colorFamily).optional(),
   includeNearbyColors: z.boolean().optional(),
   type: facetFilter(type).optional(),
+  size: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SIZE_LABEL_MAX + 16)
+    .optional(),
   tag: inventoryTag.optional(),
   category: productCategoryShortcode.optional(),
   offset: count.optional(),
@@ -138,12 +145,14 @@ export const inventoryShelfOut = z.object({
     makers: z.array(facetChoice),
     colors: z.array(facetChoice),
     types: z.array(facetChoice),
+    sizes: z.array(facetChoice),
     tags: z.array(facetChoice),
     categories: z.array(facetChoice),
   }),
   choices: z.object({
     types: z.array(type),
     colors: z.array(colorFamily),
+    sizeScales: z.array(z.string()),
   }),
 });
 export type InventoryShelfOut = z.infer<typeof inventoryShelfOut>;
@@ -155,7 +164,7 @@ const correction = z
     type: type.nullable().optional(),
     colorFamily: colorFamily.nullable().optional(),
     secondaryColorFamily: colorFamily.nullable().optional(),
-    size: z.string().trim().min(1).max(120).nullable().optional(),
+    size: z.string().trim().min(1).max(SIZE_LABEL_MAX).nullable().optional(),
     makerId: vendorShortcode.nullable().optional(),
     confirmShared: z.boolean().optional(),
     separateQuantity: z.number().int().positive().optional(),

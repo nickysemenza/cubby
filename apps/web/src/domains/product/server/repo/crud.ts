@@ -1743,7 +1743,6 @@ export async function createProvenProduct(
       {
         name: data.name,
         size: data.size,
-        sizeSystem: data.sizeSystem,
         model: data.model,
         color: data.color,
         categoryId: data.categoryId,
@@ -2025,7 +2024,6 @@ export const productAuditFields = [
 const CLEARABLE_FACTS = [
   "model",
   "size",
-  "sizeSystem",
   "color",
   "fit",
   "materialComposition",
@@ -2118,7 +2116,6 @@ export async function followUpProductUpdates(
       "aliases",
       "brandId",
       "model",
-      "sizeSystem",
       "size",
       "color",
       "fit",

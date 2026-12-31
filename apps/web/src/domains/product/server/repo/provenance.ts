@@ -83,7 +83,6 @@ export async function loadProductProvenance(
   const [productRow] = await client
     .select({
       model: product.model,
-      sizeSystem: product.sizeSystem,
       size: product.size,
       color: product.color,
       fit: product.fit,
@@ -443,7 +442,6 @@ export function buildProductApparelFacts(
   code: string,
   subject: EntityRef,
   productRow: {
-    sizeSystem: string | null;
     size: string | null;
     color: string | null;
     fit: string | null;
@@ -452,7 +450,6 @@ export function buildProductApparelFacts(
 ): ProvenanceFactRow[] {
   const fields = [
     { key: "size", label: "Size" },
-    { key: "sizeSystem", label: "Size system" },
     { key: "color", label: "Color" },
     { key: "fit", label: "Fit" },
   ] as const;

@@ -417,6 +417,11 @@
             if facet == .maker, let selectedMaker, selectedMaker.id == value {
                 return selectedMaker.name
             }
+            if facet == .size {
+                if value == "@unknown" { return "No size" }
+                if value.hasPrefix("size:") { return String(value.dropFirst(5)) }
+                return value
+            }
             return facet == .tag ? value : facet.title
         }
 
@@ -468,6 +473,9 @@
             } editColor: {
                 searchFocused = false
                 edit = InventoryShelfEditorRequest(item: item, section: .color)
+            } editSize: {
+                searchFocused = false
+                edit = InventoryShelfEditorRequest(item: item, section: .size)
             } action: {
                 if let quickAction {
                     Button {

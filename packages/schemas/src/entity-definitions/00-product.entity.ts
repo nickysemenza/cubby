@@ -53,6 +53,7 @@ import { productAttributes } from "../product-rating-profiles.js";
 import { money } from "@cubby/schemas/money";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
 import { garmentType } from "../garment";
+import { SIZE_LABEL_MAX } from "../size";
 import { productColorFamily, productSwatchHex } from "../product-color";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import {
@@ -90,6 +91,19 @@ const clearableText = optionalVal(
     .string()
     .nullable()
     .overwrite((value) => (value?.trim() ? value : null)),
+);
+const clearableSizeLabel = optionalVal(
+  z
+    .string()
+    .nullable()
+    .overwrite((value) => {
+      const trimmed = value?.trim();
+      return trimmed ? trimmed : null;
+    })
+    .refine(
+      (value) => value === null || value.length <= SIZE_LABEL_MAX,
+      `Size label must be at most ${SIZE_LABEL_MAX} characters`,
+    ),
 );
 const kitComponentHop = {
   table: KIT_COMPONENT_LINK.table,
@@ -160,7 +174,6 @@ const captureFields = [
   "tags",
   "brandId",
   "model",
-  "sizeSystem",
   "size",
   // Families and shades are edited beside the color, through the color tools.
   "color",
@@ -1190,36 +1203,24 @@ Rules:
           validation: clearableText,
         },
         {
-          key: "sizeSystem",
-          column: true,
-          explanation: {
-            ruleId: "product.size-system",
-            description:
-              "The sizing system used for this apparel or wearable product (e.g. US, EU, UK, Alpha).",
-            sourceDependencies: [
-              { path: "sizeSystem", label: "Stored size system" },
-            ],
-          },
-          kind: "text",
-          nullable: true,
-          control: { kind: "text", width: "half" },
-          display: { columnGroup: "Apparel", width: "sm", listHidden: true },
-          validation: clearableText,
-        },
-        {
           key: "size",
           column: true,
           explanation: {
             ruleId: "product.size",
             description:
-              "The garment or wearable size for this exact product variant.",
+              "The printed size label for this exact product variant (e.g. US 7.5, IT 38, UK 6, M, 32x30).",
             sourceDependencies: [{ path: "size", label: "Stored size" }],
           },
           kind: "text",
           nullable: true,
-          control: { kind: "text", width: "half" },
-          display: { columnGroup: "Apparel", width: "sm", listHidden: true },
-          validation: clearableText,
+          control: { kind: "text", renderer: "product-size", width: "half" },
+          display: {
+            columnGroup: "Apparel",
+            width: "sm",
+            listHidden: true,
+            renderer: { detail: "product-size" },
+          },
+          validation: clearableSizeLabel,
         },
         {
           key: "color",

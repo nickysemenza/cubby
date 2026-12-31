@@ -45,22 +45,26 @@ public struct CatalogSortState: Hashable, Sendable {
     }
 }
 
-/// Active filter chips per spec column and color family (OR within a column, AND across columns).
+/// Active filter chips per spec column, color family, and exact size label (OR within a column, AND across columns).
 public struct CatalogFilterState: Hashable, Sendable {
     public private(set) var selections: [String: Set<String>]
     public private(set) var colorFamilies: Set<ProductColorFamily>
+    public private(set) var sizes: Set<String>
 
     public init(
-        _ selections: [String: Set<String>] = [:], colorFamilies: Set<ProductColorFamily> = []
+        _ selections: [String: Set<String>] = [:],
+        colorFamilies: Set<ProductColorFamily> = [],
+        sizes: Set<String> = []
     ) {
         self.selections = selections.filter { !$0.value.isEmpty }
         self.colorFamilies = colorFamilies
+        self.sizes = sizes
     }
 
-    public var isEmpty: Bool { selections.isEmpty && colorFamilies.isEmpty }
+    public var isEmpty: Bool { selections.isEmpty && colorFamilies.isEmpty && sizes.isEmpty }
 
     public var activeCount: Int {
-        selections.values.reduce(colorFamilies.count) { $0 + $1.count }
+        selections.values.reduce(colorFamilies.count + sizes.count) { $0 + $1.count }
     }
 
     public func isSelected(_ value: String, in columnKey: String) -> Bool {
@@ -85,9 +89,16 @@ public struct CatalogFilterState: Hashable, Sendable {
         }
     }
 
+    public mutating func toggle(size: String) {
+        if sizes.remove(size) == nil {
+            sizes.insert(size)
+        }
+    }
+
     public mutating func clear() {
         selections = [:]
         colorFamilies = []
+        sizes = []
     }
 }
 
@@ -528,6 +539,12 @@ public enum CatalogTableModel {
 
     // MARK: - Private helpers
 
+    private static func normalizedSizeKey(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let collapsed = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return collapsed.isEmpty ? nil : collapsed.lowercased()
+    }
+
     private static func rowMatchesFilters(
         _ row: ProductCatalogOutTablesItemRowsItem,
         filters: CatalogFilterState
@@ -539,6 +556,12 @@ public enum CatalogTableModel {
                 ?? cell?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let matchValue, !matchValue.isEmpty else { return false }
             if !selected.contains(matchValue) { return false }
+        }
+        if !filters.sizes.isEmpty {
+            let rowSize = normalizedSizeKey(row.specs["size"]?.text ?? row.size)
+            guard let rowSize else { return false }
+            let wanted = Set(filters.sizes.compactMap(normalizedSizeKey))
+            if !wanted.contains(rowSize) { return false }
         }
         guard !filters.colorFamilies.isEmpty else { return true }
         return row.color.map { !filters.colorFamilies.isDisjoint(with: $0.families) } ?? false
