@@ -42,6 +42,7 @@ import {
 } from "~/server/generic/duplicates/storage";
 import { runUndoMerge } from "~/server/generic/merge/operations/merge-undo.server";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 describe("Shared Likely duplicates backend (Postgres integration)", () => {
   const ctx = withTestDb();
@@ -105,6 +106,61 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     ...vendorDuplicateType,
     active: true,
   };
+
+  it("lists a Purchase pair from captured writes and keeps an unrelated open pair", async () => {
+    const registry = await loadDuplicateTypeRegistry();
+    const account = await makeBankAccount();
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Drain Supplies",
+    });
+    const earlier = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-05-02",
+      orderId: "SYN-EARLIER",
+      statedTotal: 1_200n,
+    });
+    const earlierBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: store.id,
+      date: "2026-05-02",
+      amountMinor: 1_200n,
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      date: "2026-05-18",
+      orderId: "SYN-ARRIVING",
+      statedTotal: 2_300n,
+    });
+    const listedPairs = async () => {
+      const list = await readLikelyDuplicatesList(ctx.db, registry);
+      return list.groups
+        .find((group) => group.entity === "purchase")
+        ?.rows.map((row) => row.members.map((member) => member.id).sort());
+    };
+
+    const existingPair = [earlier.shortcode, earlierBank.shortcode].sort();
+    const drain = () =>
+      executeBackgroundJobV4(ctx.db, { version: 4, kind: "derived_drain" });
+    await drain();
+    expect(await listedPairs()).toEqual([existingPair]);
+
+    const arrivingBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: store.id,
+      date: "2026-05-18",
+      amountMinor: 2_300n,
+    });
+    expect(await listedPairs()).toEqual([existingPair]);
+    await drain();
+    await drain();
+    expect(await listedPairs()).toEqual(
+      expect.arrayContaining([
+        existingPair,
+        [order.shortcode, arrivingBank.shortcode].sort(),
+      ]),
+    );
+    expect(await listedPairs()).toHaveLength(2);
+  });
 
   it("enforces lifecycle: idempotent zero-write re-runs, auto-close, reopen when matching again on the same facts, and permanent member separation", async () => {
     const { party, actor } = await createMemberContext();

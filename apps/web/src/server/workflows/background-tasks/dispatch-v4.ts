@@ -1631,6 +1631,18 @@ async function runDerivedDrainJob(
         },
         afterRefresh: async (writes, broadTables) => {
           await runDerivedDrainObligations(db, writes, broadTables);
+          const [
+            { loadDuplicateTypeRegistry },
+            { evaluateCapturedDuplicateWrites },
+          ] = await Promise.all([
+            import("~/server/entity-kernel/plugins"),
+            import("~/server/generic/duplicates/incremental"),
+          ]);
+          await evaluateCapturedDuplicateWrites(
+            db,
+            await loadDuplicateTypeRegistry(),
+            writes,
+          );
         },
       }),
     );
