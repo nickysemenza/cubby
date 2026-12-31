@@ -68,6 +68,8 @@ const NON_ENTITY_FK_TARGETS = {
     "one occasion members tried a Product, read only through ranking.experiences",
   HealthStream:
     "one member's history of one type, read only through the Health archive",
+  HealthArchiveSegment:
+    "immutable R2 archive segment manifest for one HealthStream month, read only through the Health archive",
   CoachingProgram:
     "private program versions referenced by weekly coaching decisions",
   BrowserCompanionGrant:

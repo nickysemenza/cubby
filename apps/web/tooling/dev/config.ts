@@ -94,6 +94,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
       HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: bindings.text("0"),
       HYPERDRIVE_BACKGROUND: localHyperdrive(),
       MEDIA_BUCKET: bindings.r2({ name: `${name}-storage` }),
+      ARCHIVE_BUCKET: bindings.r2({ name: `${name}-archive` }),
       USDA_RELEASES: bindings.r2({ name: `${name}-usda-releases` }),
       BACKGROUND_QUEUE: bindings.queue({ name: queues.background }),
       TELEMETRY_QUEUE: bindings.queue({ name: queues.telemetry }),
