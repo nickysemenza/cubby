@@ -13,6 +13,8 @@
       "model": null,
       "size": null,
       "color": null,
+      "colorSwatchHex": null,
+      "colorFact": null,
       "fit": null,
       "materialComposition": null,
       "careInstructions": null,
@@ -404,6 +406,75 @@
               }
             }
           }
+        },
+        "colorFamily": {
+          "current": {
+            "assignment": null,
+            "controls": {
+              "kind": "editable",
+              "canSetNone": true,
+              "canConfirm": false,
+              "reset": {
+                "kind": "unavailable"
+              }
+            }
+          },
+          "result": {
+            "kind": "live",
+            "decision": {
+              "outcome": {
+                "kind": "empty",
+                "reason": "unset"
+              },
+              "provenance": null
+            }
+          }
+        },
+        "secondaryColorFamily": {
+          "current": {
+            "assignment": null,
+            "controls": {
+              "kind": "editable",
+              "canSetNone": true,
+              "canConfirm": false,
+              "reset": {
+                "kind": "unavailable"
+              }
+            }
+          },
+          "result": {
+            "kind": "live",
+            "decision": {
+              "outcome": {
+                "kind": "empty",
+                "reason": "unset"
+              },
+              "provenance": null
+            }
+          }
+        },
+        "garmentType": {
+          "current": {
+            "assignment": null,
+            "controls": {
+              "kind": "editable",
+              "canSetNone": true,
+              "canConfirm": false,
+              "reset": {
+                "kind": "unavailable"
+              }
+            }
+          },
+          "result": {
+            "kind": "live",
+            "decision": {
+              "outcome": {
+                "kind": "empty",
+                "reason": "unset"
+              },
+              "provenance": null
+            }
+          }
         }
       }
     },
@@ -639,6 +710,8 @@
       "model": null,
       "size": null,
       "color": null,
+      "colorSwatchHex": null,
+      "colorFact": null,
       "fit": null,
       "materialComposition": null,
       "careInstructions": null,
@@ -779,6 +852,75 @@
               "provenance": {
                 "kind": "computed"
               }
+            }
+          }
+        },
+        "colorFamily": {
+          "current": {
+            "assignment": null,
+            "controls": {
+              "kind": "editable",
+              "canSetNone": true,
+              "canConfirm": false,
+              "reset": {
+                "kind": "unavailable"
+              }
+            }
+          },
+          "result": {
+            "kind": "live",
+            "decision": {
+              "outcome": {
+                "kind": "empty",
+                "reason": "unset"
+              },
+              "provenance": null
+            }
+          }
+        },
+        "secondaryColorFamily": {
+          "current": {
+            "assignment": null,
+            "controls": {
+              "kind": "editable",
+              "canSetNone": true,
+              "canConfirm": false,
+              "reset": {
+                "kind": "unavailable"
+              }
+            }
+          },
+          "result": {
+            "kind": "live",
+            "decision": {
+              "outcome": {
+                "kind": "empty",
+                "reason": "unset"
+              },
+              "provenance": null
+            }
+          }
+        },
+        "garmentType": {
+          "current": {
+            "assignment": null,
+            "controls": {
+              "kind": "editable",
+              "canSetNone": true,
+              "canConfirm": false,
+              "reset": {
+                "kind": "unavailable"
+              }
+            }
+          },
+          "result": {
+            "kind": "live",
+            "decision": {
+              "outcome": {
+                "kind": "empty",
+                "reason": "unset"
+              },
+              "provenance": null
             }
           }
         }

@@ -9,6 +9,7 @@ import type {
   UseEntityListOptions,
   UseEntityListReturn,
 } from "~/entity/hooks/use-entity-list";
+import type { ViewDefinition } from "~/entity/model/view-manifest";
 import type { ListWorkbenchProps } from "~/entity/table/list-workbench";
 import type {
   createCubbyColumnCollection,
@@ -48,6 +49,27 @@ export type ListOverrideWorkbenchProps<TData extends BaseListRow> = Partial<
     | "verticalAlign"
   >
 >;
+
+export interface ShelfCardFactItem {
+  key: string;
+  label?: string;
+  node: ReactNode;
+  isNote?: boolean;
+}
+
+export interface ShelfCardOverride {
+  title?: string;
+  figure?: ReactNode;
+  specStrip?: ReactNode;
+  facts?: readonly ShelfCardFactItem[];
+  metaBadge?: ReactNode;
+}
+
+export interface ShelfCardContext {
+  activeView?: ViewDefinition;
+  columnFilters: ReadonlyArray<{ id: string; value: unknown }>;
+  compact: boolean;
+}
 
 /**
  * One entity's hand-written list pieces — everything the declaration cannot
@@ -94,6 +116,11 @@ export interface EntityListOverrideResult<
   ) => ReactNode;
   /** Chrome rendered above the table, given the mounted list model. */
   above?: (list: UseEntityListReturn<TData, TFilters, TRow>) => ReactNode;
+  /** Optional custom shelf card metadata driven by entity-specific projections. */
+  shelfCard?: (
+    row: TData,
+    context: ShelfCardContext,
+  ) => ShelfCardOverride | null;
   /** Dialogs and other chrome rendered under the table. */
   below?: (list: UseEntityListReturn<TData, TFilters, TRow>) => ReactNode;
   /** A provider the whole list body renders inside. */

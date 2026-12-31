@@ -5,6 +5,7 @@ import {
   GTIN_SOURCE,
 } from "@cubby/schemas/external-id";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
+import { garmentType } from "@cubby/schemas/garment";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   isDisplayableImageFile,
@@ -17,6 +18,12 @@ import type {
 } from "@cubby/schemas/inventory-fields";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
+import {
+  type ProductColorFact,
+  productColorFamily,
+  productSwatchHex,
+  standardProductSwatch,
+} from "@cubby/schemas/product-color";
 import {
   rawProductPickerItem,
   type RawProductPickerItem,
@@ -240,12 +247,45 @@ export const dbProductToPickerItemAPI = (
   });
 };
 
+function fallbackInventoryColorFact(
+  productData: Pick<
+    typeof product.$inferSelect,
+    "color" | "colorFamily" | "secondaryColorFamily" | "colorSwatchHex"
+  >,
+): ProductColorFact | null {
+  const name = productData.color?.trim() ? productData.color.trim() : null;
+  const primary = productColorFamily.safeParse(productData.colorFamily).data;
+  const secondary = productColorFamily.safeParse(
+    productData.secondaryColorFamily,
+  ).data;
+  const families = [primary, secondary].filter(
+    (family): family is NonNullable<typeof family> => family != null,
+  );
+  const ownHex = productSwatchHex.safeParse(productData.colorSwatchHex).data;
+  if (!name && families.length === 0 && !ownHex) return null;
+  const hexes: string[] = [];
+  if (ownHex) hexes.push(ownHex);
+  else if (primary) hexes.push(standardProductSwatch(primary));
+  if (secondary && secondary !== primary && hexes.length < 2) {
+    hexes.push(standardProductSwatch(secondary));
+  }
+  return {
+    name,
+    families,
+    pattern:
+      hexes.length >= 2 ? "split" : hexes.length === 1 ? "solid" : "unknown",
+    hexes,
+    from: ownHex ? "product" : primary ? "family" : null,
+  };
+}
+
 export const mapDbProductToInventoryEmbed = (
   productData: typeof product.$inferSelect & {
     brandName: string | null;
     category: RawProductCategorySummary | null;
     effectivePrice: number | null;
     primaryGtin: string | null;
+    colorFact?: ProductColorFact | null;
   },
 ): RawProductInventoryEmbed => ({
   id: parseShortcodeFor("product", productData.shortcode),
@@ -254,6 +294,19 @@ export const mapDbProductToInventoryEmbed = (
   fdc_id: productData.fdc_id,
   brandName: productData.brandName,
   model: productData.model,
+  size: productData.size,
+  color: productData.color,
+  colorFamily:
+    productColorFamily.safeParse(productData.colorFamily).data ?? null,
+  secondaryColorFamily:
+    productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
+  colorSwatchHex:
+    productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
+  colorFact:
+    productData.colorFact !== undefined
+      ? productData.colorFact
+      : fallbackInventoryColorFact(productData),
+  garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
   notes: productData.notes,
   expectedQuantity: productData.expectedQuantity,
   category: productData.category,
@@ -270,6 +323,7 @@ export const mapDbProductToInventoryList = (
     category: RawProductCategorySummary | null;
     effectivePrice: number | null;
     primaryGtin: string | null;
+    colorFact?: ProductColorFact | null;
   },
 ): RawInventoryListProduct => ({
   id: parseShortcodeFor("product", productData.shortcode),
@@ -281,6 +335,19 @@ export const mapDbProductToInventoryList = (
   categoryFeature: productData.category?.feature ?? null,
   expectedQuantity: productData.expectedQuantity,
   model: productData.model,
+  size: productData.size,
+  color: productData.color,
+  colorFamily:
+    productColorFamily.safeParse(productData.colorFamily).data ?? null,
+  secondaryColorFamily:
+    productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
+  colorSwatchHex:
+    productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
+  colorFact:
+    productData.colorFact !== undefined
+      ? productData.colorFact
+      : fallbackInventoryColorFact(productData),
+  garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
   price: productData.effectivePrice,
   usdaUnavailable: productData.usdaUnavailable,
 });

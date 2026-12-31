@@ -21,6 +21,8 @@ import {
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
+import { resolveProductColor } from "~/domains/color/server/policy/resolve-color";
+import { loadColorBook } from "~/domains/color/server/repo/color";
 import { inventoryCatalogGrouping } from "~/domains/inventory/server/repo/catalog-grouping";
 import { inventorySearch } from "~/domains/inventory/server/repo/search-read-inventory";
 import {
@@ -175,6 +177,34 @@ export const checkUniqueProductDuplicate = async (
   return null;
 };
 
+type LoadedColorBook = Awaited<ReturnType<typeof loadColorBook>>;
+
+const resolveInventoryProductColor = (
+  colors: LoadedColorBook,
+  p: Pick<
+    typeof product.$inferSelect,
+    | "brandId"
+    | "color"
+    | "colorFamily"
+    | "secondaryColorFamily"
+    | "colorSwatchHex"
+  >,
+) => {
+  const fact = resolveProductColor(colors, {
+    brandId: p.brandId,
+    color: p.color,
+    colorFamily: p.colorFamily,
+    secondaryColorFamily: p.secondaryColorFamily,
+    colorSwatchHex: p.colorSwatchHex,
+  });
+  return fact.name ||
+    fact.families.length > 0 ||
+    fact.hexes.length > 0 ||
+    fact.drawing
+    ? fact
+    : null;
+};
+
 /** The stored valuation (ADR 0021): rows, sort, filter and totals read one figure. */
 const storedValuation = storedDerivedSql(
   "inventory",
@@ -302,7 +332,7 @@ export const inventoryScaffold = listScaffold<
             ...relations.inventory.full,
           },
         );
-        const [pricing, images] = await Promise.all([
+        const [pricing, images, colors] = await Promise.all([
           loadProductPricing(
             db,
             related.map((entry) => entry.product),
@@ -314,11 +344,13 @@ export const inventoryScaffold = listScaffold<
               entityId: entry.product.id,
             })),
           ),
+          loadColorBook(db),
         ]);
         return {
           byId: new Map(related.map((row) => [row.id, row])),
           pricing,
           images,
+          colors,
         };
       });
       const references = bind.batch(async ({ db, rows, idPage }) => {
@@ -347,16 +379,20 @@ export const inventoryScaffold = listScaffold<
             ...relations.inventory.list,
           },
         );
-        const prices = await loadStoredDerived(
-          db,
-          "product",
-          [...new Set(related.map((row) => row.productId))],
-          ["price"],
-        );
+        const [prices, colors] = await Promise.all([
+          loadStoredDerived(
+            db,
+            "product",
+            [...new Set(related.map((row) => row.productId))],
+            ["price"],
+          ),
+          loadColorBook(db),
+        ]);
         return {
           kind: "list" as const,
           byId: new Map(related.map((row) => [row.id, row])),
           prices,
+          colors,
         };
       });
       return [
@@ -434,6 +470,10 @@ export const inventoryScaffold = listScaffold<
                     entry.product.id,
                   ).effectivePrice,
                   primaryGtin: primaryGtinOf(entry.product.externalIds),
+                  colorFact: resolveInventoryProductColor(
+                    loaded.loaded.colors,
+                    entry.product,
+                  ),
                 }),
               };
             }
@@ -459,6 +499,10 @@ export const inventoryScaffold = listScaffold<
                   entry.product,
                 ),
                 primaryGtin: primaryGtinOf(entry.product.externalIds),
+                colorFact: resolveInventoryProductColor(
+                  loaded.colors,
+                  entry.product,
+                ),
               }),
             };
           },
@@ -474,6 +518,7 @@ export const inventoryScaffold = listScaffold<
                 requireLoadedProductPricing(loaded.pricing, entry.product.id),
                 loaded.images.get(entityRefKey("product", entry.product.id)) ??
                   [],
+                resolveInventoryProductColor(loaded.colors, entry.product),
               ),
             };
           },

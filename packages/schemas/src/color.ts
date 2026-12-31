@@ -2,7 +2,21 @@ import { z } from "zod";
 
 import { productShortcode, vendorShortcode } from "./identifiers";
 import { imageUrlSummary } from "./image-summary";
-import { productColorFamily, productSwatchHex } from "./product-color";
+import {
+  productColorDrawing,
+  productColorFact,
+  productColorFamily,
+  productSwatchHex,
+  type ProductColorDrawing,
+  type ProductColorFact,
+} from "./product-color";
+
+export {
+  productColorDrawing,
+  productColorFact,
+  type ProductColorDrawing,
+  type ProductColorFact,
+};
 
 /**
  * A color name and the shade it stands for. With a brand it is that brand's
@@ -20,44 +34,6 @@ export type ColorSource = z.infer<typeof colorSource>;
 
 export const COLOR_NAME_MAX = 120;
 const colorName = z.string().trim().min(1).max(COLOR_NAME_MAX);
-
-/** A swatch that needs more than one or two flat shades. */
-export const productColorDrawing = z
-  .object({
-    /** `clear`, `rainbow` and the prints name what to draw; `segments` lists three or four shades. */
-    kind: z.enum([
-      "clear",
-      "rainbow",
-      "segments",
-      "stripe",
-      "plaid",
-      "dots",
-      "leopard",
-      "snake",
-    ]),
-    /** Shades to draw with, the main one first. Empty for `clear` and `rainbow`. */
-    hexes: z.array(productSwatchHex).max(4),
-  })
-  .meta({ id: "ProductColorDrawing" });
-export type ProductColorDrawing = z.infer<typeof productColorDrawing>;
-
-/** The finished color every client draws (ADR 0040). */
-export const productColorFact = z
-  .object({
-    /** The product's own color text, shown exactly as stored. */
-    name: z.string().nullable(),
-    /** Families to filter and group by; the first is the main one. */
-    families: z.array(productColorFamily),
-    /** `solid` draws one shade, `split` two; `many` and `unknown` draw none. */
-    pattern: z.enum(["solid", "split", "many", "unknown"]),
-    hexes: z.array(productSwatchHex).max(2),
-    /** Replaces `pattern` and `hexes` when set. Older apps draw those instead. */
-    drawing: productColorDrawing.nullish(),
-    /** Which level supplied the shade. */
-    from: z.enum(["product", "brand", "word", "family"]).nullable(),
-  })
-  .meta({ id: "ProductColorFact" });
-export type ProductColorFact = z.infer<typeof productColorFact>;
 
 export const colorFamilyShade = z
   .object({ family: productColorFamily, hex: productSwatchHex })

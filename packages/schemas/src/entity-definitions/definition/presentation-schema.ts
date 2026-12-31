@@ -28,6 +28,7 @@ const inventoryPresentationSchema = z.strictObject({
       "category",
       "location",
       "quantity",
+      "valuation",
       "artists",
       "productTags",
       "owner",

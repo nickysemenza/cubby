@@ -44,6 +44,13 @@ export interface ViewDefinition {
   layout?: ViewLayout;
   /** The list view (`?view=`) the saved view opens in. */
   view?: string;
+  /** Optional declarative shelf layout and card field list shared with Apple. */
+  inventoryPresentation?: NonNullable<
+    Extract<
+      DeclaredView,
+      { inventoryPresentation?: unknown }
+    >["inventoryPresentation"]
+  >;
   /** The `model.grouping` choice (`?groupBy=`) the saved view opens with. */
   groupBy?: ListGroupBy[];
   /** The Pivot cell share (`?share=`) the saved view opens with. */
@@ -75,6 +82,9 @@ export const toViewDefinition = (view: DeclaredView): ViewDefinition => {
       columnVisibility: { ...view.layout.columnVisibility },
     };
   if (view.view) definition.view = view.view;
+  if ("inventoryPresentation" in view && view.inventoryPresentation) {
+    definition.inventoryPresentation = view.inventoryPresentation;
+  }
   if (view.groupBy)
     definition.groupBy = view.groupBy.map((group) => ({ ...group }));
   if ("share" in view && view.share) definition.share = view.share;
@@ -139,5 +149,19 @@ export function isViewActive<T>(
     view.sort.every(
       (s, i) => sorting[i]?.id === s.id && sorting[i]?.desc === s.desc,
     )
+  );
+}
+
+/**
+ * The saved view whose filters match the active list filters (a re-sorted view
+ * stays active, matching `SavedViewTabs`).
+ */
+export function activeSavedViewFor<T>(
+  views: readonly ViewDefinition[],
+  columnFilters: ReadonlyArray<{ id: string; value: T | ViewFilterValue }>,
+  sorting: ReadonlyArray<{ id: string; desc: boolean }>,
+): ViewDefinition | undefined {
+  return views.find((view) =>
+    isViewActive(view, columnFilters, view.sort ?? sorting),
   );
 }

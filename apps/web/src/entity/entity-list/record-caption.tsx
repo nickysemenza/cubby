@@ -55,6 +55,13 @@ interface RecordCardMetadata {
   quality?: { status: DataQuality["status"]; missing: number };
 }
 
+/** Single-unit "1 each" adds visual noise on shelf cards; keep multi-unit or measured amounts. */
+export function isSingleUnitEachAmount(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const amount = value as { value?: unknown; unit?: unknown };
+  return amount.value === 1 && amount.unit === "each";
+}
+
 function isEmptyCardValue(value: unknown, format?: string | null): boolean {
   if (
     value == null ||
@@ -62,6 +69,9 @@ function isEmptyCardValue(value: unknown, format?: string | null): boolean {
     value === false ||
     (Array.isArray(value) && value.length === 0)
   ) {
+    return true;
+  }
+  if (format === "amount" && isSingleUnitEachAmount(value)) {
     return true;
   }
   // Skip zero counts (e.g. 0 expenses) so cards prioritize real recorded facts.
@@ -96,6 +106,46 @@ function storedCardValue(
   return resolved !== undefined
     ? resolved
     : readPathValue(row, field.readKey ?? field.key);
+}
+
+type CardFigureKind = "currency" | "amount" | null;
+
+function cardFigureKind(field: DisplayField): CardFigureKind {
+  if (
+    field.display.format === "currency" ||
+    field.display.format === "signedCurrency" ||
+    field.control?.renderer === "money"
+  ) {
+    return "currency";
+  }
+  if (field.display.format === "amount") return "amount";
+  return null;
+}
+
+function resolveCardTextOverride(
+  row: object,
+  field: DisplayField,
+  resolution: ReturnType<typeof fieldResolutionFor>,
+): { skip: true } | { skip: false; text: string | null } {
+  const reference = readDisplayReferenceField(row, field);
+  if (reference) {
+    return reference.items.length === 0
+      ? { skip: true }
+      : { skip: false, text: null };
+  }
+  const rawValue = storedCardValue(row, field, resolution);
+  if (isEmptyCardValue(rawValue, field.display.format)) return { skip: true };
+  if (field.kind === "number" && rawValue === 0) return { skip: true };
+  if (field.kind === "json" && field.display.format === null) {
+    if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
+      return { skip: true };
+    }
+    return {
+      skip: false,
+      text: field.display.valueOptions?.length ? null : rawValue,
+    };
+  }
+  return { skip: false, text: null };
 }
 
 /**
@@ -158,10 +208,11 @@ export function recordCardMetadata(
   );
 
   let figure: RecordCardFact | undefined;
+  let figureIsCurrency = false;
   const facts: RecordCardFact[] = [];
 
   for (const key of candidateKeys) {
-    if (figure && facts.length >= maxFacts) break;
+    if (figure && figureIsCurrency && facts.length >= maxFacts) break;
     const field = fieldsByKey.get(key);
     if (!field) continue;
     if (
@@ -177,34 +228,22 @@ export function recordCardMetadata(
     const resolution = fieldResolutionFor(row, field.key);
     if (resolution?.result.kind === "missing") continue;
 
-    let jsonTextValue: string | null = null;
-    const reference = readDisplayReferenceField(row, field);
-    if (reference) {
-      if (reference.items.length === 0) continue;
-    } else {
-      const rawValue = storedCardValue(row, field, resolution);
-      if (isEmptyCardValue(rawValue, field.display.format)) continue;
-      if (field.kind === "number" && rawValue === 0) continue;
-      if (field.kind === "json" && field.display.format === null) {
-        if (typeof rawValue !== "string" || rawValue.trim().length === 0)
-          continue;
-        // A value from a listed set prints its label, never the stored code.
-        if (!field.display.valueOptions?.length) jsonTextValue = rawValue;
-      }
+    const extracted = resolveCardTextOverride(row, field, resolution);
+    if (extracted.skip) continue;
+
+    const figKind = cardFigureKind(field);
+    if (figKind === "currency" && figureIsCurrency) continue;
+    if (
+      figKind !== "currency" &&
+      !(figKind === "amount" && !figure) &&
+      facts.length >= maxFacts
+    ) {
+      continue;
     }
 
-    const isFigure =
-      field.display.format === "currency" ||
-      field.display.format === "signedCurrency" ||
-      field.display.format === "amount" ||
-      field.control?.renderer === "money";
-
-    if (isFigure && figure) continue;
-    if (!isFigure && facts.length >= maxFacts) continue;
-
     const node =
-      jsonTextValue !== null
-        ? jsonTextValue
+      extracted.text !== null
+        ? extracted.text
         : renderCompactFieldValue(queryClient, entity, row, field, {
             singleLine: true,
           });
@@ -217,11 +256,21 @@ export function recordCardMetadata(
       label,
       node,
       needsLabel:
-        !isFigure && (field.kind === "number" || field.kind === "boolean"),
+        figKind === null &&
+        (field.kind === "number" || field.kind === "boolean"),
       isNote: field.key === "note",
     };
-    if (isFigure) figure = fact;
-    else facts.push(fact);
+    if (figKind === "currency") {
+      if (figure && !figureIsCurrency && facts.length < maxFacts) {
+        facts.push(figure);
+      }
+      figure = fact;
+      figureIsCurrency = true;
+    } else if (figKind === "amount" && !figure) {
+      figure = fact;
+    } else if (facts.length < maxFacts) {
+      facts.push(fact);
+    }
   }
 
   const qualityEnvelope = fieldResolutionFor(row, "dataQuality");
