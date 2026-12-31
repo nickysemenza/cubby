@@ -270,25 +270,39 @@ private struct TimelineControlsBar: View {
     let isLoading: Bool
     let onChange: (EntityTimelineQuery) -> Void
 
+    private static var householdCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = HouseholdDay.timeZone
+        return calendar
+    }
+
     private func date(from plain: String?) -> Date? {
         guard let plain, !plain.isEmpty else { return nil }
-        return PlainDate(rawValue: plain).date()
+        return HouseholdDay.date(from: plain)
     }
 
     var body: some View {
+        let fromDate = date(from: query.from)
+        let toDate = date(from: query.to)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                boundControl(label: "From", value: query.from) { newValue in
-                    var next = query
-                    next.from = newValue
-                    next.pageIndex = 0
-                    onChange(next)
+                boundControl(
+                    label: "From",
+                    selected: fromDate,
+                    minDate: nil,
+                    maxDate: toDate,
+                    initialValue: { query.initialFromDate() }
+                ) { newValue in
+                    onChange(query.settingFrom(newValue))
                 }
-                boundControl(label: "To", value: query.to) { newValue in
-                    var next = query
-                    next.to = newValue
-                    next.pageIndex = 0
-                    onChange(next)
+                boundControl(
+                    label: "To",
+                    selected: toDate,
+                    minDate: fromDate,
+                    maxDate: nil,
+                    initialValue: { query.initialToDate() }
+                ) { newValue in
+                    onChange(query.settingTo(newValue))
                 }
                 Picker(
                     "Order",
@@ -330,20 +344,30 @@ private struct TimelineControlsBar: View {
     @ViewBuilder
     private func boundControl(
         label: String,
-        value: String?,
+        selected: Date?,
+        minDate: Date?,
+        maxDate: Date?,
+        initialValue: @escaping () -> String,
         onUpdate: @escaping (String?) -> Void
     ) -> some View {
-        if let selected = date(from: value) {
+        if let selected {
+            let binding = Binding<Date>(
+                get: { selected },
+                set: { onUpdate(HouseholdDay.string(for: $0)) }
+            )
             HStack(spacing: CubbyTokens.Space.xs) {
-                DatePicker(
-                    label,
-                    selection: Binding(
-                        get: { selected },
-                        set: { onUpdate(PlainDate($0).rawValue) }
-                    ),
-                    displayedComponents: .date
-                )
+                Group {
+                    if let minDate {
+                        DatePicker(label, selection: binding, in: minDate..., displayedComponents: .date)
+                    } else if let maxDate {
+                        DatePicker(label, selection: binding, in: ...maxDate, displayedComponents: .date)
+                    } else {
+                        DatePicker(label, selection: binding, displayedComponents: .date)
+                    }
+                }
                 .datePickerStyle(.compact)
+                .environment(\.calendar, Self.householdCalendar)
+                .environment(\.timeZone, HouseholdDay.timeZone)
                 .font(.caption)
                 .disabled(isLoading)
                 Button {
@@ -359,7 +383,7 @@ private struct TimelineControlsBar: View {
             }
         } else {
             Button("\(label)…") {
-                onUpdate(PlainDate(.now).rawValue)
+                onUpdate(initialValue())
             }
             .font(.caption)
             .buttonStyle(.bordered)

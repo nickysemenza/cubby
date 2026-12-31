@@ -34,6 +34,46 @@ public struct EntityTimelineQuery: Hashable, Sendable {
         self.pageIndex = pageIndex
         self.pageSize = pageSize
     }
+
+    /// Initial `From` day in the household timezone, clamped to `to` when `to` is earlier than today.
+    public func initialFromDate(now: Date = .now) -> String {
+        let today = HouseholdDay.string(for: now)
+        if let to, !to.isEmpty, today > to { return to }
+        return today
+    }
+
+    /// Initial `To` day in the household timezone, clamped to `from` when `from` is later than today.
+    public func initialToDate(now: Date = .now) -> String {
+        let today = HouseholdDay.string(for: now)
+        if let from, !from.isEmpty, today < from { return from }
+        return today
+    }
+
+    /// Returns an updated query with `from` set and `to` clamped so `from <= to`, resetting to page 0.
+    public func settingFrom(_ newFrom: String?) -> EntityTimelineQuery {
+        var next = self
+        next.from = newFrom
+        if let newFrom, let existingTo = next.to, !newFrom.isEmpty, !existingTo.isEmpty,
+            newFrom > existingTo
+        {
+            next.to = newFrom
+        }
+        next.pageIndex = 0
+        return next
+    }
+
+    /// Returns an updated query with `to` set and `from` clamped so `from <= to`, resetting to page 0.
+    public func settingTo(_ newTo: String?) -> EntityTimelineQuery {
+        var next = self
+        next.to = newTo
+        if let newTo, let existingFrom = next.from, !newTo.isEmpty, !existingFrom.isEmpty,
+            newTo < existingFrom
+        {
+            next.from = newTo
+        }
+        next.pageIndex = 0
+        return next
+    }
 }
 
 /// Thrown when a catalog entity does not support the requested kernel action.
