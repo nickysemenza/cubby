@@ -268,7 +268,7 @@ export const EMAIL_IMPORT_OUTCOME_STAGE = {
 } as const satisfies Record<EmailImportOutcome, KernelStage>;
 
 /** The import's stage; the detailed outcome remains its own filter. */
-export const EMAIL_IMPORT_OUTCOME_LABEL = {
+const EMAIL_IMPORT_OUTCOME_LABEL = {
   imported: "Done",
   linked: "Done",
   waiting: "Waiting",
@@ -280,6 +280,18 @@ export const EMAIL_IMPORT_OUTCOME_LABEL = {
   unrelated: "Ended",
   not_imported: "Waiting",
 } as const satisfies Record<EmailImportOutcome, string>;
+
+/**
+ * Outcome stage label for a viewer. When another member owns the Email,
+ * `needs_member` names that owner instead of addressing the viewer.
+ */
+export const emailImportOutcomeLabel = (
+  outcome: EmailImportOutcome,
+  ownerName?: string | null,
+): string =>
+  outcome === "needs_member" && ownerName
+    ? `Needs ${ownerName}`
+    : EMAIL_IMPORT_OUTCOME_LABEL[outcome];
 
 /**
  * Who can settle the unresolved outcome. The Work queue may route a
@@ -373,14 +385,20 @@ export const mailImportWaitingOnOut = z.discriminatedUnion("kind", [
   }),
 ]);
 
-/** The member-facing name of an open import gap: an Evidence wait or a Member hold. */
+/**
+ * The member-facing name of an open import gap: an Evidence wait or a Member hold.
+ * When another member owns the Email, names the owner instead of addressing the viewer.
+ */
 export const mailImportGapLabel = (
   category: z.infer<typeof mailImportGapCategory>,
+  ownerName?: string | null,
 ): string | null =>
   category === "missing_evidence"
     ? "Waiting for evidence"
     : category === "identity_ambiguity" || category === "member_decision"
-      ? "Your call"
+      ? ownerName
+        ? `${ownerName}'s call`
+        : "Your call"
       : null;
 
 /** The Email's import outcome with the reason a member or agent reads beside it. */
