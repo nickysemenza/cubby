@@ -66,6 +66,7 @@ function uniqueStoreLabels(stores: readonly string[]): string[] {
 /**
  * Formats the Cubby tab group title for idle, working (with one or several
  * store names), and alert states while preserving the existing status markers.
+ * @public Read by the extension-page test.
  */
 export function formatTabGroupTitle(
   state: GroupState,

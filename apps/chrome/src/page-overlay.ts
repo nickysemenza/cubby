@@ -357,11 +357,6 @@ export function activeReadingTabStores(): Map<number, string | undefined> {
   return active;
 }
 
-/** Tab IDs currently being read by at least one live `PageRead`. */
-export function activeReadingTabs(): Set<number> {
-  return new Set(activeReadingTabStores().keys());
-}
-
 const wanted = (tabId: number) =>
   [...reads].some((r) => r.tabId === tabId && !r.stopped && !r.over);
 

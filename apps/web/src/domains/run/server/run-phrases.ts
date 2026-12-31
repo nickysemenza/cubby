@@ -285,7 +285,7 @@ function sweepWorkGoal(input: unknown): WorkGoalId {
  * one purpose serves more than one goal. Runs that serve no household goal
  * directly map to `system_upkeep` ("System upkeep").
  */
-export function deriveWorkGoal(
+function deriveWorkGoal(
   row: Pick<WorkIdentityRow, "purpose" | "input" | "progress" | "vendorId">,
 ): WorkGoalId {
   const purpose = purposeOf(row);
@@ -421,10 +421,7 @@ const mailSourceCount = (input: unknown) => {
 };
 
 /** "{Verb} {object}": what the Run does, never who ran it. */
-export function runTitle(
-  row: WorkIdentityRow,
-  context: WorkIdentityContext,
-): string {
+function runTitle(row: WorkIdentityRow, context: WorkIdentityContext): string {
   const purpose = purposeOf(row);
   const total = context.workProgress?.current.total ?? null;
   const unit = context.workProgress?.current.unit ?? null;
