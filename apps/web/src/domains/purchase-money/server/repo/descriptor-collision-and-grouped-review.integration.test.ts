@@ -50,12 +50,13 @@ import {
   task,
   vendor as vendorTable,
 } from "~/server/db/schema";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import {
-  findUnsettledOrdersWithBankDuplicates,
-  findUnsettledOrdersWithBankDuplicatesDetailed,
-} from "~/server/generic/problems/repo/detectors-integrity";
+  needsYouCandidates,
+  needsYouQuestionStatus,
+} from "~/server/db/tables/needs-you";
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "~/server/generic/duplicates/storage";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
+import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 describe("descriptor collision checks and grouped duplicate-settlement review", () => {
@@ -242,24 +243,22 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       confirmsMerchant: true,
     });
 
-    // Grouped detector surfaces the cross-Vendor candidate with requiresNonConfirmingMerchant: true.
-    const problems = await findUnsettledOrdersWithBankDuplicates(ctx.db);
-    expect(problems).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          orderPurchaseId: carrierOrder.shortcode,
-          remainingCapacityMinor: 42000,
-          candidates: [
-            expect.objectContaining({
-              bankPurchaseIds: [portalLump.shortcode],
-              signedDeltaMinor: 0,
-              vendorRelation: "cross_vendor",
-              requiresNonConfirmingMerchant: true,
-            }),
-          ],
-        }),
-      ]),
+    const [carrierGroup] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: carrierOrder.id },
     );
+    expect(carrierGroup?.item).toMatchObject({
+      orderPurchaseId: carrierOrder.shortcode,
+      remainingCapacityMinor: 42000,
+      candidates: [
+        expect.objectContaining({
+          bankPurchaseIds: [portalLump.shortcode],
+          signedDeltaMinor: 0,
+          vendorRelation: "cross_vendor",
+          requiresNonConfirmingMerchant: true,
+        }),
+      ],
+    });
 
     // Digest-validated review links the portal charge to the carrier order with confirmsMerchant: false.
     const opened = await openGroupedDuplicateSettlementReview(
@@ -470,9 +469,11 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(liveTxs.find((t) => t.id === plusCentTx.id)?.amount).toBe(4001n);
     expect(liveTxs.find((t) => t.id === minusCentTx.id)?.amount).toBe(3999n);
 
-    // Grouped Problems detector surfaces BOTH +1c and -1c candidates with signed deltas.
-    const problems = await findUnsettledOrdersWithBankDuplicates(ctx.db);
-    const group = problems.find((p) => p.orderPurchaseId === order.shortcode);
+    const [detected] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: order.id },
+    );
+    const group = detected?.item;
     expect(group).toBeDefined();
     expect(group!.competingCandidateCount).toBe(2);
     expect(group!.candidates).toEqual(
@@ -487,10 +488,6 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
         }),
       ]),
     );
-    expect(group!.recommendedActions).toEqual([
-      "retrieve_final_receipt",
-      "keep_distinct",
-    ]);
 
     // Review card was automatically materialized by reconcilePurchaseOrder, offering
     // final-receipt retrieval, per-group keep distinct, and "Keep all distinct", never blind reconciliation.
@@ -571,7 +568,9 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       },
       { memberPartyId: refreshedCard!.memberPartyId },
     );
-    expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
+    expect(await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db)).toEqual(
+      [],
+    );
   });
 
   it("keeps the same review when a reimbursement makes gross allocations equal the order total", async () => {
@@ -731,10 +730,11 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       amountMinor: 3500n,
     });
 
-    const problems = await findUnsettledOrdersWithBankDuplicates(ctx.db);
-    const partialGroup = problems.find(
-      (p) => p.orderPurchaseId === partialOrder.shortcode,
+    const [detected] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: partialOrder.id },
     );
+    const partialGroup = detected?.item;
     expect(partialGroup).toBeDefined();
     expect(partialGroup).toMatchObject({
       orderTotalMinor: 10000,
@@ -826,7 +826,9 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
         ),
       );
     expect(liveLumps).toHaveLength(0);
-    expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
+    expect(await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db)).toEqual(
+      [],
+    );
   });
 
   it("refuses unpriced order lines with a stated total and expected transactions when computing capacity", async () => {
@@ -1477,6 +1479,40 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect((await orderCards()).map(({ id }) => id).sort()).toEqual(
       cardsBeforeCatchUp.map(({ id }) => id).sort(),
     );
+
+    // Once the Likely duplicates list shows the pair, the card is hidden but stays open.
+    const [storedCard] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, orderCard!.id));
+    const [compared] = needsYouCandidates(storedCard!.metadata);
+    const [listedRow] = await getDb(ctx.db)
+      .insert(needsYouQuestion)
+      .values({
+        dedupeKey: "likely-duplicate:synthetic",
+        clusterKey: LIKELY_DUPLICATES_CLUSTER_KEY,
+        kind: "duplicate_or_conflict",
+        prompt: "Synthetic listed pair",
+        primaryEntity: "purchase",
+        primaryEntityId: storedCard!.primaryEntityId,
+        primaryShortcode: storedCard!.primaryShortcode,
+        actions: [],
+        metadata: {
+          duplicateList: {
+            rank: "likely",
+            members: {
+              kind: "pair",
+              memberIds: [storedCard!.primaryEntityId, compared!.id],
+            },
+          },
+        },
+      })
+      .returning({ id: needsYouQuestion.id });
+    expect(await orderCards()).toEqual([]);
+    await getDb(ctx.db)
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, listedRow!.id));
+    expect((await orderCards()).map(({ id }) => id)).toContain(orderCard!.id);
 
     // Per-group keep distinct rejects only plusOneLump and refreshes card with exactLump remaining.
     const perGroupDistinct = orderCard!.actions.find(

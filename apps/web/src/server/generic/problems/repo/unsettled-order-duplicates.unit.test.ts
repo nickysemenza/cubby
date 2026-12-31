@@ -114,10 +114,6 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     expect(group!.item.ambiguityReasons).toEqual(
       expect.arrayContaining(["multiple_candidates", "amount_delta"]),
     );
-    expect(group!.item.recommendedActions).toEqual([
-      "retrieve_final_receipt",
-      "keep_distinct",
-    ]);
   });
 
   it("matches partially settled orders against remaining unallocated capacity and detects delayed forward-window charges", () => {
@@ -219,9 +215,6 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     expect(overflowGroup!.item.subsetSearchOverflow).toBe(true);
     expect(overflowGroup!.item.ambiguityReasons).toContain(
       "subset_search_overflow",
-    );
-    expect(overflowGroup!.item.recommendedActions).toContain(
-      "retrieve_final_receipt",
     );
   });
 
@@ -456,7 +449,6 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     expect(group).toBeDefined();
     expect(group!.item.subsetSearchOverflow).toBe(true);
     expect(group!.item.ambiguityReasons).toContain("subset_search_overflow");
-    expect(group!.item.recommendedActions).toContain("retrieve_final_receipt");
     expect(group!.overflowLumps).toHaveLength(5);
   });
 

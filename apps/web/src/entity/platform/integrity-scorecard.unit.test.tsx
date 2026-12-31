@@ -30,8 +30,6 @@ const ZERO_BY_TYPE: ProblemsCount["byType"] = {
   dependencyCycles: 0,
   incompleteTransactionImports: 0,
   duplicateSettledMoney: 0,
-  duplicateIssuerOrderIds: 0,
-  unsettledOrdersWithBankDuplicates: 0,
   shipmentFulfillmentAnomalies: 0,
   cancellationConservationViolations: 0,
   conflictingOrderLineDecisions: 0,

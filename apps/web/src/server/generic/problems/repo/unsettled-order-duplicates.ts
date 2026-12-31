@@ -13,20 +13,19 @@ import {
 import {
   parseEntityId,
   parseShortcodeFor,
+  purchaseShortcode,
+  vendorShortcode,
   type ExpenseId,
   type FinancialAccountId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
-import {
-  problemDetectors,
-  type ProblemItem,
-} from "@cubby/schemas/problems-raw-read";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import {
   compactStatementMerchantKey,
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
 } from "@cubby/schemas/statement-answers";
 import { and, eq, ne, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -167,9 +166,79 @@ type OverflowLumpSummary = {
   amountMinor: number;
 };
 
+const groupedSettlementReview = z.object({
+  orderPurchaseId: purchaseShortcode,
+  orderDate: z.string().min(1),
+  // Null for an order without a total, line or payment yet.
+  orderTotalMinor: z.number().int().nullable(),
+  settledMinor: z.number().int(),
+  remainingCapacityMinor: z.number().int().nullable(),
+  isPartiallySettled: z.boolean(),
+  reviewDigest: z.string().min(1),
+  candidates: z.array(
+    z.object({
+      candidateKey: z.string().min(1),
+      bankPurchaseIds: z.array(purchaseShortcode).min(1),
+      lumps: z
+        .array(
+          z.object({
+            purchaseId: purchaseShortcode,
+            vendorId: vendorShortcode,
+            vendorName: z.string().min(1),
+            date: z.string().min(1),
+            amountMinor: z.number().int(),
+            dayOffsetFromOrder: z.number().int(),
+          }),
+        )
+        .min(1),
+      bankTotalMinor: z.number().int(),
+      signedDeltaMinor: z.number().int(),
+      vendorRelation: z.enum([
+        "same_vendor",
+        "compact_name_collision",
+        "cross_vendor",
+      ]),
+      isMultiLump: z.boolean(),
+      isDelayed: z.boolean(),
+      evidenceReasons: z
+        .array(
+          z.enum([
+            "same_vendor",
+            "compact_name_collision",
+            "cross_vendor",
+            "order_corroborated",
+            "exact_amount",
+            "amount_delta",
+            "multi_lump_subset",
+            "partially_settled_order",
+            "delayed_settlement",
+          ]),
+        )
+        .min(1),
+      requiresNonConfirmingMerchant: z.boolean(),
+    }),
+  ),
+  competingCandidateCount: z.number().int().nonnegative(),
+  subsetSearchOverflow: z.boolean(),
+  ambiguityReasons: z.array(
+    z.enum([
+      "multiple_candidates",
+      "subset_search_overflow",
+      "amount_delta",
+      "cross_vendor_candidate",
+      "compact_name_collision",
+      "delayed_settlement",
+      "multi_lump_subset",
+    ]),
+  ),
+  description: z.string().min(1),
+});
+
+type GroupedSettlementReview = z.infer<typeof groupedSettlementReview>;
+
 export type GroupedDuplicateSettlementResult = {
   orderUuid: string;
-  item: ProblemItem<"unsettledOrdersWithBankDuplicates">;
+  item: GroupedSettlementReview;
   lumpUuidsByShortcode: Map<string, string>;
   overflowLumps: OverflowLumpSummary[];
   /** The order has nothing yet, so a charge brings its own spending along. */
@@ -178,13 +247,9 @@ export type GroupedDuplicateSettlementResult = {
 
 type VendorRelation = "same_vendor" | "compact_name_collision" | "cross_vendor";
 type EvidenceReason =
-  ProblemItem<"unsettledOrdersWithBankDuplicates">["candidates"][number]["evidenceReasons"][number];
-type AmbiguityReason =
-  ProblemItem<"unsettledOrdersWithBankDuplicates">["ambiguityReasons"][number];
-type ReviewActionKind =
-  ProblemItem<"unsettledOrdersWithBankDuplicates">["recommendedActions"][number];
-type Candidate =
-  ProblemItem<"unsettledOrdersWithBankDuplicates">["candidates"][number];
+  GroupedSettlementReview["candidates"][number]["evidenceReasons"][number];
+type AmbiguityReason = GroupedSettlementReview["ambiguityReasons"][number];
+type Candidate = GroupedSettlementReview["candidates"][number];
 
 const VENDOR_RELATION_RANK: Record<VendorRelation, number> = {
   same_vendor: 0,
@@ -715,14 +780,11 @@ function searchPoolSubsets(
   return subsetSearchOverflow;
 }
 
-export function summarizeAmbiguityAndActions(
+export function summarizeAmbiguity(
   shownCandidates: readonly Candidate[],
   competingCandidateCount: number,
   subsetSearchOverflow: boolean,
-): {
-  ambiguityReasons: AmbiguityReason[];
-  recommendedActions: ReviewActionKind[];
-} {
+): AmbiguityReason[] {
   const ambiguityReasons: AmbiguityReason[] = [];
   if (competingCandidateCount > 1) ambiguityReasons.push("multiple_candidates");
   if (subsetSearchOverflow) ambiguityReasons.push("subset_search_overflow");
@@ -744,20 +806,7 @@ export function summarizeAmbiguityAndActions(
     ambiguityReasons.push("multi_lump_subset");
   }
 
-  const recommendedActions: ReviewActionKind[] = [];
-  if (
-    shownCandidates.some((c) => c.signedDeltaMinor !== 0) ||
-    subsetSearchOverflow ||
-    shownCandidates.length === 0
-  ) {
-    recommendedActions.push("retrieve_final_receipt");
-  }
-  if (shownCandidates.some((c) => c.signedDeltaMinor === 0)) {
-    recommendedActions.push("reconcile_with_evidence");
-  }
-  recommendedActions.push("keep_distinct");
-
-  return { ambiguityReasons, recommendedActions };
+  return ambiguityReasons;
 }
 
 function buildOrderGroupDescription(
@@ -943,12 +992,11 @@ export function buildGroupedDuplicateSettlementCandidates(
     const shownBuilt = sortedBuilt.slice(0, config.maxCandidatesPerOrder);
     const shownCandidates = shownBuilt.map((entry) => entry.candidate);
 
-    const { ambiguityReasons, recommendedActions } =
-      summarizeAmbiguityAndActions(
-        shownCandidates,
-        competingCandidateCount,
-        subsetSearchOverflow,
-      );
+    const ambiguityReasons = summarizeAmbiguity(
+      shownCandidates,
+      competingCandidateCount,
+      subsetSearchOverflow,
+    );
 
     const orderedOverflowLumps = [...overflowLumpById.values()].toSorted(
       (a, b) =>
@@ -956,7 +1004,6 @@ export function buildGroupedDuplicateSettlementCandidates(
     );
 
     const orderPurchaseId = parseShortcodeFor("purchase", order.shortcode);
-    const vendorId = parseShortcodeFor("vendor", order.vendorShortcode);
     const totals = order.empty
       ? {
           orderTotalMinor: order.empty.mailedTotalMinor,
@@ -1005,9 +1052,7 @@ export function buildGroupedDuplicateSettlementCandidates(
       })),
     });
 
-    const item = problemDetectors.unsettledOrdersWithBankDuplicates.item.parse({
-      vendorId,
-      vendorName: order.vendorName,
+    const item = groupedSettlementReview.parse({
       orderPurchaseId,
       orderDate: order.date,
       ...totals,
@@ -1018,7 +1063,6 @@ export function buildGroupedDuplicateSettlementCandidates(
       competingCandidateCount,
       subsetSearchOverflow,
       ambiguityReasons,
-      recommendedActions,
       description: buildOrderGroupDescription(
         order,
         orderPurchaseId,
@@ -1771,7 +1815,6 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
   options?: {
     orderPurchaseId?: string;
     config?: GroupedDuplicateSettlementConfig;
-    limit?: number | null;
   },
 ): Promise<GroupedDuplicateSettlementResult[]> {
   const hooks = await loadIntegrityProblemHooks();
@@ -1928,8 +1971,5 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
     options?.config,
   );
 
-  const limit = options?.limit === undefined ? ROW_CAP : options.limit;
-  return options?.orderPurchaseId || limit === null
-    ? grouped
-    : grouped.slice(0, limit);
+  return options?.orderPurchaseId ? grouped : grouped.slice(0, ROW_CAP);
 }

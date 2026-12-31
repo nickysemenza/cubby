@@ -19,5 +19,3 @@ export const financialTransactionWorkOwners = (id: SQL) =>
 export const allocationCohort = "financialTransactionAllocationDefects";
 
 export const settlementCohort = "purchaseFinancialSettlementMismatches";
-export const duplicateSpendCohort = "duplicateSpendCandidates";
-export const duplicatePurchaseCohort = "duplicatePurchaseCandidates";
