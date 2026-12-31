@@ -108,58 +108,73 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         day: String, slot: String?, points: [Point], context: Context, forNewMeal: Bool,
         savedPlaceID: String? = nil, savedPlace: SavedPlace? = nil,
         savedChargeID: String? = nil, savedCharge: Charge? = nil
-    ) async -> Suggestion {
+    ) async throws -> Suggestion {
         guard let origin = points.first, points.allSatisfy(Self.isUsable) else { return .init() }
-        let available = context.charges.map(Charge.fromContext)
-        let candidates =
-            if let savedCharge,
-                !available.contains(where: {
-                    $0.sourceTransactionRecordId == savedCharge.sourceTransactionRecordId
-                })
-            { available + [savedCharge] } else { available }
-        let charges = candidates.filter {
+        var available = context.charges.map(Charge.fromContext)
+        if let savedCharge,
+            !available.contains(where: {
+                $0.sourceTransactionRecordId == savedCharge.sourceTransactionRecordId
+            })
+        {
+            available.append(savedCharge)
+        }
+        let charges = available.filter {
             Self.includesCharge(on: $0.statementDate, for: day)
                 && (savedChargeID == nil || savedChargeID == $0.sourceTransactionRecordId)
         }
-        let terms = Suggestion.unique(charges.flatMap(\.searchTerms)).filter { !Self.normalized($0).isEmpty }
-        var found: [String: [Venue]] = [:]
-        // Bound parallel MapKit work and stop starting searches when the visible window changes.
-        for start in stride(from: 0, to: terms.count, by: 3) {
-            guard !Task.isCancelled else { return .init() }
-            let batch = terms[start..<min(start + 3, terms.count)]
-            await withTaskGroup(of: (String, [Venue]).self) { group in
-                for term in batch {
-                    group.addTask {
-                        (term, (try? await search.search(term, near: origin)) ?? [])
+        let atHome =
+            context.home.map { home in
+                let point = Point(latitude: home.lat, longitude: home.lng)
+                let radius =
+                    home.radiusMeters > 0 ? home.radiusMeters : SharedConstants.mealHomeFallbackRadiusMeters
+                return points.allSatisfy { Self.distance($0, point) <= radius }
+            } ?? false
+        var pairs: [Pair] = []
+        var needMaps: [Charge] = []
+        for charge in charges {
+            if let place = charge.matchedPlace, let lat = place.latitude, let lng = place.longitude {
+                let venue = Venue(name: place.name, point: .init(latitude: lat, longitude: lng))
+                if Self.supports(venue, points: points) {
+                    if (savedPlaceID == nil || savedPlaceID == place.placeId),
+                        charge.searchTerms.contains(where: { Self.agrees(venue.name, $0) })
+                    {
+                        pairs.append(.init(venue: venue, charge: charge, placeID: place.placeId))
                     }
+                    continue
                 }
-                for await (term, venues) in group { found[term] = venues }
+            }
+            if !atHome { needMaps.append(charge) }
+        }
+        let terms = Suggestion.unique(needMaps.flatMap(\.searchTerms)).filter { !Self.normalized($0).isEmpty }
+        var found: [String: [Venue]] = [:]
+        for start in stride(from: 0, to: terms.count, by: 3) {
+            try Task.checkCancellation()
+            let batch = terms[start..<min(start + 3, terms.count)]
+            try await withThrowingTaskGroup(of: (String, [Venue]).self) { group in
+                for term in batch {
+                    group.addTask { (term, try await search.search(term, near: origin)) }
+                }
+                for try await (term, venues) in group { found[term] = venues }
             }
         }
         let radius = SharedConstants.mealRestaurantMatchRadiusMeters
-        var pairs: [Pair] = []
-        for charge in charges {
+        for charge in needMaps {
             for term in charge.searchTerms {
-                for venue in found[term] ?? [] where Self.agrees(venue, with: term) {
+                for venue in found[term] ?? [] where Self.agrees(venue.name, term) {
                     guard Self.supports(venue, points: points) else { continue }
-                    let savedMatch = savedPlace.flatMap { place in
-                        Self.agrees(venue, with: place.name)
+                    let placeID = savedPlace.flatMap { place in
+                        Self.agrees(venue.name, place.name)
                             && Self.distance(venue.point, place.point) <= radius
                             ? place.id : nil
                     }
-                    let placeID = savedMatch ?? Self.knownPlace(for: venue, charge: charge)
-                    if let savedPlaceID, placeID != savedPlaceID { continue }
+                    if savedPlaceID != nil && savedPlaceID != placeID { continue }
                     let pair = Pair(venue: venue, charge: charge, placeID: placeID)
                     if !pairs.contains(pair) { pairs.append(pair) }
                 }
             }
         }
         guard pairs.isEmpty else { return .init(pairs: pairs) }
-        guard forNewMeal, let home = context.home else { return .init() }
-        let homePoint = Point(latitude: home.lat, longitude: home.lng)
-        let homeRadius =
-            home.radiusMeters > 0 ? home.radiusMeters : SharedConstants.mealHomeFallbackRadiusMeters
-        guard points.allSatisfy({ Self.distance($0, homePoint) <= homeRadius }) else { return .init() }
+        guard forNewMeal, atHome else { return .init() }
         let recipes = context.recentRecipes.sorted {
             let left = slot != nil && $0.mealType?.rawValue == slot
             let right = slot != nil && $1.mealType?.rawValue == slot
@@ -179,24 +194,22 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         return statementDate.rawValue == day || statementDate == PlainDate(next, in: .gmt)
     }
 
-    private static func knownPlace(for venue: Venue, charge: Charge) -> String? {
-        guard let place = charge.matchedPlace,
-            let lat = place.latitude, let lng = place.longitude,
-            agrees(venue, with: place.name),
-            distance(venue.point, .init(latitude: lat, longitude: lng))
-                <= SharedConstants.mealRestaurantMatchRadiusMeters
-        else { return nil }
-        return place.placeId
-    }
+    private static let genericWords: Set<Substring> = [
+        "the", "a", "and", "of", "restaurant", "cafe", "coffee", "bar", "grill", "kitchen", "bakery",
+        "market", "co", "company", "inc", "llc", "group", "family", "house", "food", "foods", "pizza",
+        "burger", "burgers", "diner", "brewing", "sf",
+    ]
 
-    private static func agrees(_ venue: Venue, with term: String) -> Bool {
-        let name = normalized(venue.name)
+    static func agrees(_ venueName: String, _ term: String) -> Bool {
+        let name = normalized(venueName)
         let query = normalized(term)
-        guard !name.isEmpty && !query.isEmpty else { return false }
-        if name == query { return true }
-        let city = venue.city.map(normalized) ?? ""
-        guard !city.isEmpty else { return false }
-        return name == "\(query) \(city)" || query == "\(name) \(city)"
+        guard !name.isEmpty, !query.isEmpty else { return false }
+        let left = name.split(separator: " ").filter { !genericWords.contains($0) }
+        let right = query.split(separator: " ").filter { !genericWords.contains($0) }
+        guard !left.isEmpty, !right.isEmpty else { return name == query }
+        return zip(left.prefix(2), right.prefix(2)).allSatisfy { lhs, rhs in
+            lhs == rhs || (lhs.count >= 4 && rhs.count >= 4 && (lhs.hasPrefix(rhs) || rhs.hasPrefix(lhs)))
+        }
     }
 
     private static func normalized(_ value: String) -> String {
@@ -239,7 +252,12 @@ actor PhotoMealMapsSearch: PhotoMealPlaceSearching {
         let area: String
     }
 
+    private let lookup: @Sendable (String, Point) async throws -> [Venue]
     private var cache: [Key: [Venue]] = [:]
+
+    init(lookup: @escaping @Sendable (String, Point) async throws -> [Venue] = localSearch) {
+        self.lookup = lookup
+    }
     private var pending: [Key: Task<[Venue], any Error>] = [:]
     private var lanes: [Task<[Venue], any Error>?] = [nil, nil, nil]
     private var nextLane = 0
@@ -256,7 +274,7 @@ actor PhotoMealMapsSearch: PhotoMealPlaceSearching {
         let previous = lanes[nextLane]
         let work = Task {
             _ = await previous?.result
-            return try await Self.localSearch(term, near: point)
+            return try await lookup(term, point)
         }
         lanes[nextLane] = work
         nextLane = (nextLane + 1) % lanes.count
@@ -275,11 +293,23 @@ actor PhotoMealMapsSearch: PhotoMealPlaceSearching {
         request.naturalLanguageQuery = term
         request.resultTypes = .pointOfInterest
         request.pointOfInterestFilter = .init(including: [
-            .restaurant, .cafe, .bakery, .brewery, .winery, .foodMarket,
+            .restaurant, .cafe, .bakery, .brewery, .winery, .foodMarket, .nightlife,
         ])
         request.region = .init(
             center: .init(latitude: point.latitude, longitude: point.longitude),
             latitudinalMeters: radius * 6, longitudinalMeters: radius * 6)
+        for delay in [Duration.seconds(1), .seconds(2)] {
+            do {
+                return try await mapVenues(for: request)
+            } catch let error as MKError where error.code == .loadingThrottled {
+                try await Task.sleep(for: delay)
+            }
+        }
+        return try await mapVenues(for: request)
+    }
+
+    @MainActor
+    private static func mapVenues(for request: MKLocalSearch.Request) async throws -> [Venue] {
         let response: MKLocalSearch.Response
         do {
             response = try await MKLocalSearch(request: request).start()

@@ -98,8 +98,9 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
         return (venue != nil || saved.place != nil) && (charge != nil || saved.charge != nil)
     }
 
-    package func linkInput(mealID: String, afterReading current: JSONValue? = nil) -> MealLinkRestaurantInput?
-    {
+    package func linkInput(
+        mealID: String, afterReading current: JSONValue? = nil, actionID: UUID = UUID()
+    ) -> MealLinkRestaurantInput? {
         guard canLink else { return nil }
         var placeID = venue.flatMap { restaurant.placeID(for: $0, charge: charge) }
         var chargeID = charge?.sourceTransactionRecordId
@@ -124,7 +125,7 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
                 ?? venue?.linkPlace
         else { return nil }
         return .init(
-            idempotencyKey: "photo-shelf-link:\(mealID)",
+            idempotencyKey: actionID.uuidString,
             mealId: mealID, sourceTransactionRecordId: chargeID, place: place,
             setName: name.map { .value($0) } ?? .absent)
     }

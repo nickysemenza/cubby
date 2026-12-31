@@ -38,8 +38,8 @@ package final class PhotoMealShelfModel {
     }
 
     private struct RestaurantResult {
-        let inputs: [RestaurantInput]
-        let cards: [PhotoMealCard]
+        let input: RestaurantInput
+        let card: PhotoMealCard?
     }
 
     @ObservationIgnored private let restaurantMatcher = PhotoMealRestaurantMatcher(
@@ -48,7 +48,7 @@ package final class PhotoMealShelfModel {
     @ObservationIgnored private var restaurantDirty = false
     @ObservationIgnored private var attemptedContext: Set<Date> = []
     @ObservationIgnored private var contexts: [Date: MealPhotoShelfContextOutput] = [:]
-    @ObservationIgnored private var restaurantResults: [Date: RestaurantResult] = [:]
+    @ObservationIgnored private var restaurantResults: [Date: [RestaurantResult]] = [:]
     @ObservationIgnored private var linkedHandOffs: [String: String] = [:]
     @ObservationIgnored private var linkedPlaceDetails: [String: PhotoMealRestaurantMatcher.SavedPlace] = [:]
     @ObservationIgnored private var linkedChargeDetails: [String: PhotoMealRestaurantMatcher.Charge] = [:]
@@ -341,11 +341,17 @@ package final class PhotoMealShelfModel {
                 base.map {
                     RestaurantInput(card: $0, points: $0.photos.compactMap { point(for: $0.id) })
                 } + linkedInputs(context, days: window.days, month: month)
-            guard inputs != restaurantResults[month]?.inputs else { continue }
-            var decorated: [PhotoMealCard] = []
+            let prior = Dictionary(
+                (restaurantResults[month] ?? []).map { ($0.input.card.id, $0) },
+                uniquingKeysWith: { first, _ in first })
+            var results: [RestaurantResult] = []
             for input in inputs {
                 guard !Task.isCancelled else { return }
                 let card = input.card
+                if let cached = prior[card.id], cached.input == input {
+                    results.append(cached)
+                    continue
+                }
                 let savedPlace: String?
                 let savedCharge: String?
                 if case .linked(_, _, _, let place, let charge) = card.destination {
@@ -363,16 +369,18 @@ package final class PhotoMealShelfModel {
                     {
                         await linkedCharge(savedCharge, client: client)
                     } else { nil as PhotoMealRestaurantMatcher.Charge? }
-                let suggestion = await restaurantMatcher.suggest(
+                let suggestion = try? await restaurantMatcher.suggest(
                     day: card.day, slot: card.slot, points: input.points, context: context,
                     forNewMeal: card.isNew, savedPlaceID: savedPlace, savedPlace: place,
                     savedChargeID: savedCharge, savedCharge: charge)
-                if !card.isLinked || !suggestion.venues.isEmpty {
-                    decorated.append(card.suggesting(suggestion))
-                }
+                // A failed Maps request leaves this card eligible for the next scheduled pass.
+                guard let suggestion else { continue }
+                let decoration =
+                    card.isLinked && suggestion.venues.isEmpty ? nil : card.suggesting(suggestion)
+                results.append(.init(input: input, card: decoration))
             }
             guard !Task.isCancelled else { return }
-            restaurantResults[month] = .init(inputs: inputs, cards: decorated)
+            restaurantResults[month] = results
             publish()
         }
     }
@@ -491,7 +499,7 @@ package final class PhotoMealShelfModel {
     private func publish() {
         var next = cards
         for (month, result) in computed {
-            let enriched = restaurantResults[month]?.cards ?? []
+            let enriched = restaurantResults[month]?.compactMap(\.card) ?? []
             let byID = Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let base = result.cards.map { card in
                 guard let decoration = byID[card.id], decoration.photos == card.photos,

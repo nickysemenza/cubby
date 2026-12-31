@@ -165,7 +165,8 @@ private struct PhotoCommitToast: View {
             case .linkFailure:
                 Text("Couldn’t save meal details")
                 Spacer(minLength: 0)
-                Button("OK") { coordinator.linkFailure = false }
+                Button("Retry") { coordinator.retryLink() }
+                Button("Dismiss") { coordinator.dismissLinkFailure() }
             case .saving(let job):
                 LoadingIndicator.spinner(label: "Saving", hiddenFromAccessibility: true)
                 Text("Adding to \(job.title)").lineLimit(1)

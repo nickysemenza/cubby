@@ -61,7 +61,8 @@ package final class PhotoCommitCoordinator {
 
     package let queue: PendingPhotoCommitQueue
     package private(set) var linkUndos: [LinkUndo] = []
-    package var linkFailure = false
+    package var linkFailure: Bool { failedLink != nil }
+    private var failedLink: MealLinkRestaurantInput?
     package private(set) var uploads: [Upload] = []
     package var failure: Failure?
     package var lastAttached: Attached?
@@ -162,6 +163,7 @@ package final class PhotoCommitCoordinator {
     ) -> Bool {
         let id = input.mealId
         guard let appModel, appModel.canContinuePhotoImports, links[id] == nil else { return false }
+        if failedLink?.mealId == id { failedLink = nil }
         let session = appModel.sessionGeneration
         let client = appModel.client
         let delay = afterUndo ? queue.undoWindow : .zero
@@ -184,12 +186,19 @@ package final class PhotoCommitCoordinator {
                 // The card can be used again. Do not expose charge or location data in an error.
                 guard !Task.isCancelled, appModel.sessionGeneration == session else { return }
                 onReturned()
-                if afterUndo { linkFailure = true }
+                if afterUndo { failedLink = input }
             }
         }
         links[id] = .init(task: task, onReturned: onReturned)
         return true
     }
+
+    package func retryLink() {
+        guard let failedLink else { return }
+        linkMeal(failedLink, afterUndo: true)
+    }
+
+    package func dismissLinkFailure() { failedLink = nil }
 
     package func undoLink(_ id: String) {
         guard linkUndos.contains(where: { $0.id == id }), let work = links.removeValue(forKey: id)
@@ -241,7 +250,7 @@ package final class PhotoCommitCoordinator {
         for work in links.values { work.task.cancel() }
         links = [:]
         linkUndos = []
-        linkFailure = false
+        failedLink = nil
         staging = [:]
         uploads = []
         handOffs = [:]

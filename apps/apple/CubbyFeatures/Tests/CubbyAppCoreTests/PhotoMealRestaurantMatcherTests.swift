@@ -51,14 +51,14 @@ struct PhotoMealRestaurantMatcherTests {
     private func match(
         venues: [Matcher.Venue], context: Matcher.Context, points: [Point]? = nil,
         day: String? = nil, forNewMeal: Bool = true
-    ) async -> Matcher.Suggestion {
-        await Matcher(search: Maps(venues: venues)).suggest(
+    ) async throws -> Matcher.Suggestion {
+        try await Matcher(search: Maps(venues: venues)).suggest(
             day: day ?? self.day, slot: "dinner", points: points ?? [photo],
             context: context, forNewMeal: forNewMeal)
     }
 
     @Test func agreementNamesAndLinksTheNewMeal() async throws {
-        let suggestion = await match(
+        let suggestion = try await match(
             venues: [venue()], context: try context([charge()]),
             points: [photo, .init(latitude: 10.0001, longitude: 20)])
         let card = PhotoMealCard(
@@ -83,15 +83,15 @@ struct PhotoMealRestaurantMatcherTests {
 
     @Test func distanceNameAndSittingMustAgree() async throws {
         let context = try context([charge()])
-        #expect(await match(venues: [venue(lat: 10.002)], context: context).venues.isEmpty)
-        #expect(await match(venues: [venue("Sample Diner")], context: context).venues.isEmpty)
+        #expect(try await match(venues: [venue(lat: 10.002)], context: context).venues.isEmpty)
+        #expect(try await match(venues: [venue("Example Diner")], context: context).venues.isEmpty)
         #expect(
-            await match(
+            try await match(
                 venues: [venue()], context: context,
                 points: [photo, .init(latitude: 10.002, longitude: 20)]
             ).venues.isEmpty)
         #expect(
-            await match(
+            try await match(
                 venues: [venue()], context: context,
                 points: [
                     .init(
@@ -102,10 +102,11 @@ struct PhotoMealRestaurantMatcherTests {
     }
 
     @Test func twoChargesTwoVenuesAndAmbiguousGroupsRequireChoice() async throws {
-        let twoCharges = await match(
+        let twoCharges = try await match(
             venues: [venue()], context: try context([charge(), charge("STR-other")]))
-        let twoVenues = await match(venues: [venue(), venue(lat: 10.0003)], context: try context([charge()]))
-        let ambiguous = await match(venues: [venue()], context: try context([charge(ambiguous: true)]))
+        let twoVenues = try await match(
+            venues: [venue(), venue(lat: 10.0003)], context: try context([charge()]))
+        let ambiguous = try await match(venues: [venue()], context: try context([charge(ambiguous: true)]))
         #expect(twoCharges.charges.count == 2)
         #expect(twoVenues.venues.count == 2)
         #expect(ambiguous.charges.count == 1)
@@ -126,7 +127,7 @@ struct PhotoMealRestaurantMatcherTests {
             charge("STR-next", date: "2026-10-13"), charge("STR-prior", date: "2026-10-11"),
             charge("STR-later", date: "2026-10-14"),
         ])
-        let suggestion = await match(venues: [venue()], context: candidates, day: localDay)
+        let suggestion = try await match(venues: [venue()], context: candidates, day: localDay)
         #expect(suggestion.automaticCharge?.sourceTransactionRecordId == "STR-next")
     }
 
@@ -135,8 +136,8 @@ struct PhotoMealRestaurantMatcherTests {
             ["recipeId": "RCP-\($0)", "name": "Recipe \($0)", "date": "2026-10-0\($0)", "mealType": "dinner"]
         }
         let home = try context([], home: true, recipes: recipes)
-        #expect(await match(venues: [], context: home, points: []).isHome == false)
-        let suggestion = await match(venues: [], context: home)
+        #expect(try await match(venues: [], context: home, points: []).isHome == false)
+        let suggestion = try await match(venues: [], context: home)
         var card = PhotoMealCard(destination: .new, day: day, slot: "dinner", photos: []).suggesting(
             suggestion)
         #expect(card.title == "Dinner at home")
@@ -146,7 +147,8 @@ struct PhotoMealRestaurantMatcherTests {
     }
 
     @Test func photographedMealsNameOnlyWhenBlankAndReuseTheLinkKey() async throws {
-        let suggestion = await match(venues: [venue()], context: try context([charge()]), forNewMeal: false)
+        let suggestion = try await match(
+            venues: [venue()], context: try context([charge()]), forNewMeal: false)
         let unnamed = PhotoMealCard(
             destination: .linked(
                 mealID: "MEA-fixture", title: "Dinner", storedName: nil,
@@ -161,8 +163,11 @@ struct PhotoMealRestaurantMatcherTests {
         ).suggesting(suggestion)
         #expect(unnamed.title == "Name this Sample Café – Midtown")
         #expect(named.title == "Link charge")
-        let first = try #require(unnamed.linkInput(mealID: unnamed.id))
-        let retry = try #require(unnamed.linkInput(mealID: unnamed.id))
+        let actionID = UUID()
+        let first = try #require(unnamed.linkInput(mealID: unnamed.id, actionID: actionID))
+        let retry = try #require(unnamed.linkInput(mealID: unnamed.id, actionID: actionID))
+        let later = try #require(unnamed.linkInput(mealID: unnamed.id))
+        #expect(later.idempotencyKey != first.idempotencyKey)
         #expect(first.idempotencyKey == retry.idempotencyKey)
         #expect(first == retry)
         let encoder = JSONEncoder()
@@ -172,6 +177,67 @@ struct PhotoMealRestaurantMatcherTests {
         #expect(firstBody["setName"] == .string("Sample Café – Midtown"))
         #expect(namedBody["setName"] == nil)
         #expect(first.idempotencyKey != namedInput.idempotencyKey)
+    }
+
+    @Test func shortenedNamesAgreeWithoutTreatingDifferentNamesAsAliases() {
+        #expect(Matcher.agrees("Hazel Juniper", "HAZEL JUNI"))
+        #expect(Matcher.agrees("Juniper Hearth", "JUNIPER"))
+        #expect(Matcher.agrees("Hazel Juniper Northside", "Hazel Juniper"))
+        #expect(!Matcher.agrees("Hazel Juniper", "Hazel Jasmine"))
+        #expect(!Matcher.agrees("The Cafe", "Coffee House"))
+        #expect(Matcher.agrees("The Café", "THE CAFE"))
+    }
+
+    private actor Lookup {
+        private(set) var count = 0
+        var failFirst: Bool = false
+        init(failFirst: Bool = false) { self.failFirst = failFirst }
+
+        func run() throws -> [Matcher.Venue] {
+            count += 1
+            if failFirst && count == 1 { throw URLError(.timedOut) }
+            return []
+        }
+    }
+
+    @Test func atHomeSkipsMapsForNewAndPhotographedMealsAndUsesNearbyKnownPlaces() async throws {
+        let lookup = Lookup()
+        let matcher = Matcher(search: PhotoMealMapsSearch { _, _ in try await lookup.run() })
+        let atHome = try context([charge()], home: true)
+        for forNewMeal in [true, false] {
+            let result = try await matcher.suggest(
+                day: day, slot: "dinner", points: [photo], context: atHome, forNewMeal: forNewMeal)
+            #expect(result.isHome == forNewMeal)
+            #expect(result.venues.isEmpty)
+        }
+        var known = charge()
+        known["matchedPlace"] = [
+            "placeId": "PLC-example", "name": "Sample Café", "latitude": 10, "longitude": 20,
+        ]
+        for home in [true, false] {
+            let result = try await matcher.suggest(
+                day: day, slot: "dinner", points: [photo],
+                context: try context([known], home: home), forNewMeal: false)
+            let venue = try #require(result.automaticVenue)
+            #expect(result.placeID(for: venue, charge: result.automaticCharge) == "PLC-example")
+        }
+        #expect(await lookup.count == 0)
+    }
+
+    @Test func aFailedMapsSearchIsRetriedOnTheNextPassAndAnEmptyResultIsCached() async throws {
+        let lookup = Lookup(failFirst: true)
+        let matcher = Matcher(search: PhotoMealMapsSearch { _, _ in try await lookup.run() })
+        let context = try context([charge()])
+        await #expect(throws: URLError.self) {
+            try await matcher.suggest(
+                day: day, slot: "dinner", points: [photo], context: context, forNewMeal: true)
+        }
+        for _ in 0..<2 {
+            let result = try await matcher.suggest(
+                day: day, slot: "dinner", points: [photo], context: context, forNewMeal: true)
+            #expect(result.venues.isEmpty)
+        }
+        #expect(await lookup.count == 2)
     }
 
     @MainActor
