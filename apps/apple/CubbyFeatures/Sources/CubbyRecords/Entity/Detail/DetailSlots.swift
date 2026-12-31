@@ -199,6 +199,12 @@ private struct ProductJourneySummaryView: View {
 
     private var onHandUnits: Double? { quantityEnvelope?.effectiveValue?.doubleValue }
 
+    /// Stock recorded in units that cannot be counted, such as `1 oz`.
+    private var onHandUnitsLabel: String? {
+        (try? JSONValue(encoding: product.fields.onHandUnitsLabel)).flatMap(FieldEnvelope.init)?
+            .effectiveValue?.stringValue
+    }
+
     private var quantityEmptyLabel: String {
         guard let field = EntityCatalog[.product].field("onHandUnits") else {
             return FieldEnvelopePresentation.unavailableLabel
@@ -234,7 +240,7 @@ private struct ProductJourneySummaryView: View {
                         icon: onHandUnits <= 0 ? .notStarted : .success
                     )
                 } else {
-                    Text("Inventory quantity: \(quantityEmptyLabel)")
+                    Text("Inventory quantity: \(onHandUnitsLabel ?? quantityEmptyLabel)")
                         .foregroundStyle(.secondary)
                 }
             }

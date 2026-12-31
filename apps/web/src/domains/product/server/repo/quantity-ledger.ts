@@ -35,6 +35,11 @@ import {
   projectionRows,
   unitWeighted,
 } from "~/domains/product/server/repo/kit-projection";
+import {
+  onHandLabel,
+  packSizesFromLines,
+  quantityLabel,
+} from "~/domains/product/server/repo/quantity-label";
 import { deriveProductQuantitySummary } from "~/domains/product/server/repo/quantity-summary";
 import {
   serviceProductIdSql,
@@ -48,6 +53,7 @@ import {
   expensePackCount,
   expensePackCountSql,
   expenseSignedPackCountSql,
+  expenseSignedQuantitySql,
 } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
@@ -72,6 +78,9 @@ export const EMPTY_QUANTITY_LEDGER: QuantityLedger = {
   expectedQuantity: 0,
   unknownAcquisitionLines: 0,
   unknownExitLines: 0,
+  measuredAcquisitionLines: 0,
+  measuredExitLines: 0,
+  label: "0",
   locationCount: 0,
 };
 
@@ -81,6 +90,17 @@ const projectedQuantityRowSchema = z.object({
   exitedUnits: z.number(),
   unknownAcquisitionLines: z.number().int(),
   unknownExitLines: z.number().int(),
+  measuredAcquisitionLines: z.number().int(),
+  measuredExitLines: z.number().int(),
+  lines: z
+    .array(
+      z.object({
+        name: z.string().nullable(),
+        quantity: z.number().nullable(),
+        unit: z.string().nullable(),
+      }),
+    )
+    .nullable(),
   ledgerLines: z.number().int(),
   ownExpectedQuantity: z.number(),
   hasKitContributions: z.boolean(),
@@ -89,23 +109,40 @@ const projectedQuantityRowSchema = z.object({
 const QUANTITY_PACK_COUNT = expensePackCountSql("kqe");
 const QUANTITY_ACQUISITION = expenseAcquisitionSql("kqe");
 
-/** Own ledger contributions use signed known quantities only; kit projection is intentionally excluded. */
+/**
+ * Own ledger contributions use signed known quantities only; kit projection is intentionally excluded.
+ * `uncounted` lines have no pack count, so no balance over them is complete. `measured` are the weighed ones among them.
+ */
 const QUANTITY_OWN_MEASURES = `COALESCE(sum(GREATEST(${expenseSignedPackCountSql("kqe")}, 0)), 0) AS "acquiredUnits",
          COALESCE(sum(-LEAST(${expenseSignedPackCountSql("kqe")}, 0)), 0) AS "exitedUnits",
-         count(*) FILTER (WHERE ${QUANTITY_PACK_COUNT} IS NULL AND ${QUANTITY_ACQUISITION} IS TRUE) AS "unknownAcquisitionLines",
-         count(*) FILTER (WHERE ${QUANTITY_PACK_COUNT} IS NULL AND ${QUANTITY_ACQUISITION} IS NOT TRUE) AS "unknownExitLines",
+         count(*) FILTER (WHERE ${QUANTITY_PACK_COUNT} IS NULL AND ${QUANTITY_ACQUISITION} IS TRUE) AS "uncountedAcquisitionLines",
+         count(*) FILTER (WHERE ${QUANTITY_PACK_COUNT} IS NULL AND ${QUANTITY_ACQUISITION} IS NOT TRUE) AS "uncountedExitLines",
+         count(*) FILTER (WHERE kqe."productQuantityUnit" IS NOT NULL AND ${QUANTITY_ACQUISITION} IS TRUE) AS "measuredAcquisitionLines",
+         count(*) FILTER (WHERE kqe."productQuantityUnit" IS NOT NULL AND ${QUANTITY_ACQUISITION} IS NOT TRUE) AS "measuredExitLines",
          count(*) AS "ledgerLines"`;
 const QUANTITY_OWN_PREDICATES = `NOT ${serviceProductSqlText('kqe."productId"')} AND ${liveAliasSqlText("kqe")} AND ${actualExpenseSql("kqe")} AND NOT EXISTS (SELECT 1 FROM "Purchase" kqp WHERE kqp.id = kqe."purchaseId" AND ${liveAliasSqlText("kqp")} AND kqp."lifecycleDisposition" = 'cancelled')`;
 const QUANTITY_OWN_AGGREGATE = `SELECT ${QUANTITY_OWN_MEASURES}
     FROM "Expense" kqe
    WHERE kqe."productId" = ka."productId" AND ${QUANTITY_OWN_PREDICATES}`;
 
+/** The target's own lines, oldest first, for the quantity label. */
+const QUANTITY_OWN_LINES = `(SELECT jsonb_agg(jsonb_build_object(
+             'name', kqe.name,
+             'quantity', ${expenseSignedQuantitySql("kqe")},
+             'unit', kqe."productQuantityUnit"
+           ) ORDER BY kqe.date NULLS LAST, kqe.id)
+      FROM "Expense" kqe
+     WHERE kqe."productId" = ka.target AND ${QUANTITY_OWN_PREDICATES})`;
+
 const QUANTITY_PROJECTION_FROM = kitProjectionFrom(QUANTITY_OWN_AGGREGATE);
 
 const PROJECTED_ACQUIRED = `CASE WHEN bool_or(${serviceProductSqlText("ka.target")}) THEN 0 ELSE ${unitWeighted('"acquiredUnits"')} END`;
 const PROJECTED_EXITED = `CASE WHEN bool_or(${serviceProductSqlText("ka.target")}) THEN 0 ELSE ${unitWeighted('"exitedUnits"')} END`;
 const PROJECTED_EXPECTED = `COALESCE(${PROJECTED_ACQUIRED} - ${PROJECTED_EXITED}, 0)::double precision`;
-const PROJECTED_COMPARABLE_HISTORY = `COALESCE(sum(ko."unknownAcquisitionLines") + sum(ko."unknownExitLines"), 0) = 0 AND COALESCE(${PROJECTED_ACQUIRED} + ${PROJECTED_EXITED}, 0) > 0`;
+const PROJECTED_COMPARABLE_HISTORY = `COALESCE(sum(ko."uncountedAcquisitionLines") + sum(ko."uncountedExitLines"), 0) = 0 AND COALESCE(${PROJECTED_ACQUIRED} + ${PROJECTED_EXITED}, 0) > 0`;
+/** A kit's own weight says nothing about one part, so only the Product's weighed lines are known. */
+const PROJECTED_UNKNOWN_ACQUISITIONS = `(COALESCE(sum(ko."uncountedAcquisitionLines"), 0) - COALESCE(${ownOnly('"measuredAcquisitionLines"')}, 0))::int`;
+const PROJECTED_UNKNOWN_EXITS = `(COALESCE(sum(ko."uncountedExitLines"), 0) - COALESCE(${ownOnly('"measuredExitLines"')}, 0))::int`;
 
 /**
  * Correlated scalar for Product root-list sorting and filtering.
@@ -137,11 +174,11 @@ export const productsWithKnownExits = sql`
   )
   SELECT DISTINCT id FROM exits`;
 
-/** Nonpositive projected balance with no unquantified acquisitions. */
+/** Nonpositive projected balance with no uncounted acquisitions. */
 export const knownNonpositiveQuantitySql = (productAlias = '"product"') =>
   `(${kitAncestorCteText(kitSeedForProductAlias(productAlias))}
     SELECT ${PROJECTED_EXPECTED} <= 0
-      AND COALESCE(sum(ko."unknownAcquisitionLines"), 0)::int = 0
+      AND COALESCE(sum(ko."uncountedAcquisitionLines"), 0)::int = 0
     ${QUANTITY_PROJECTION_FROM})`;
 
 /** A complete quantity history whose recorded exits account for every acquisition. */
@@ -153,7 +190,7 @@ export const fullyExitedQuantitySql = (productAlias: string) =>
 /** Projected unquantified acquisition and exit lines together. */
 export const unknownQuantityLinesSql = (productAlias = '"product"') =>
   `(${kitAncestorCteText(kitSeedForProductAlias(productAlias))}
-    SELECT COALESCE(sum(ko."unknownAcquisitionLines") + sum(ko."unknownExitLines"), 0)::int
+    SELECT ${PROJECTED_UNKNOWN_ACQUISITIONS} + ${PROJECTED_UNKNOWN_EXITS}
     ${QUANTITY_PROJECTION_FROM})`;
 
 const onHandUnitsProjection = (
@@ -222,8 +259,11 @@ export const loadProductQuantityProjections = async (
     SELECT ka.target AS "productId",
            COALESCE(${sql.raw(PROJECTED_ACQUIRED)}, 0)::double precision AS "acquiredUnits",
            COALESCE(${sql.raw(PROJECTED_EXITED)}, 0)::double precision AS "exitedUnits",
-           COALESCE(${sql.raw(`sum(ko."unknownAcquisitionLines")`)}, 0)::int AS "unknownAcquisitionLines",
-           COALESCE(${sql.raw(`sum(ko."unknownExitLines")`)}, 0)::int AS "unknownExitLines",
+           ${sql.raw(PROJECTED_UNKNOWN_ACQUISITIONS)} AS "unknownAcquisitionLines",
+           ${sql.raw(PROJECTED_UNKNOWN_EXITS)} AS "unknownExitLines",
+           COALESCE(${sql.raw(ownOnly('"measuredAcquisitionLines"'))}, 0)::int AS "measuredAcquisitionLines",
+           COALESCE(${sql.raw(ownOnly('"measuredExitLines"'))}, 0)::int AS "measuredExitLines",
+           ${sql.raw(QUANTITY_OWN_LINES)} AS "lines",
            COALESCE(sum(ko."ledgerLines"), 0)::int AS "ledgerLines",
            COALESCE(${sql.raw(ownOnly(`"acquiredUnits"`))} - ${sql.raw(ownOnly(`"exitedUnits"`))}, 0)::double precision AS "ownExpectedQuantity",
            COALESCE(bool_or(ka.depth > 0 AND ko."ledgerLines" > 0), false) AS "hasKitContributions"
@@ -255,6 +295,7 @@ export const loadProductQuantityProjections = async (
     locationCounts.set(row.productId, Number(row.locationCount));
   }
 
+  const sizes = packSizesFromLines(rows.flatMap((row) => row.lines ?? []));
   const byProduct = new Map<ProductId, ProductQuantityProjection>();
   for (const row of rows) {
     const ledgerLines = Number(row.ledgerLines);
@@ -269,6 +310,14 @@ export const loadProductQuantityProjections = async (
         unknownAcquisitionLines:
           ledgerLines === 0 ? 0 : Number(row.unknownAcquisitionLines),
         unknownExitLines: ledgerLines === 0 ? 0 : Number(row.unknownExitLines),
+        measuredAcquisitionLines: row.measuredAcquisitionLines,
+        measuredExitLines: row.measuredExitLines,
+        label: quantityLabel({
+          units: acquiredUnits - exitedUnits,
+          lines: row.lines ?? [],
+          sizes,
+          complete: !row.hasKitContributions,
+        }),
         locationCount,
       },
       hasLedgerOrLocations: ledgerLines > 0 || locationCount > 0,
@@ -399,6 +448,8 @@ export const loadProductMovementExpenseDetails = async (
       expenseDate: expense.date,
       cost: expenseCostDollarsSql(),
       quantity: expensePackCount(),
+      weight: sql<number | null>`abs(${expense.productQuantity})`,
+      weightUnit: expense.productQuantityUnit,
       quantityDirection: sql<number | null>`sign(${expense.productQuantity})`,
       future: expense.future,
       lineKind: expense.lineKind,
@@ -435,6 +486,7 @@ const placementRowSchema = z.object({
   name: z.string(),
   onHand: z.number(),
   onHandUnits: z.number().nullable(),
+  amounts: z.array(z.object({ value: z.number(), unit: z.string() })),
 });
 
 /** One bounded stock aggregate and one ancestor batch for the whole page.
@@ -449,6 +501,7 @@ export const loadProductPlacementFacts = async (
     {
       primaryPlacement: z.infer<typeof productPrimaryPlacement>;
       onHandUnits: number | null;
+      onHandUnitsLabel: string | null;
     }
   >
 > => {
@@ -460,12 +513,12 @@ export const loadProductPlacementFacts = async (
     await unwrapDb(db).execute(sql`
     WITH stock AS (
       SELECT i."productId", i."locationId", i."amountValue"::double precision AS quantity,
-        i."amountUnit" <> 'each' AS noncount, i."updatedAt" AS activity
+        i."amountUnit" AS unit, i."amountUnit" <> 'each' AS noncount, i."updatedAt" AS activity
       FROM "InventoryEntry" i
       JOIN "Location" l ON l.id = i."locationId" AND ${notDeleted(stockLocation)}
       WHERE ${notDeleted(stockInventory)} AND i."productId" = ANY(${uuidArrayParam(ids)})
       UNION ALL
-      SELECT l."productId", l.id, 1::double precision, false, l."updatedAt"
+      SELECT l."productId", l.id, 1::double precision, 'each', false, l."updatedAt"
       FROM "Location" l
       WHERE ${notDeleted(stockLocation)} AND l."productId" = ANY(${uuidArrayParam(ids)})
     ), places AS (
@@ -482,7 +535,10 @@ export const loadProductPlacementFacts = async (
       JOIN "Product" p ON p.id = places."productId" AND ${notDeleted(stockProduct)}
       WHERE NOT ${serviceProductIdSql(sql`p.id`)}
     )
-    SELECT "productId", "locationId", shortcode, name, "onHand", "onHandUnits"
+    SELECT "productId", "locationId", shortcode, name, "onHand", "onHandUnits",
+      (SELECT jsonb_agg(jsonb_build_object('value', a.value, 'unit', a.unit) ORDER BY a.unit)
+         FROM (SELECT sum(stock.quantity) AS value, stock.unit FROM stock
+                WHERE stock."productId" = ranked."productId" GROUP BY stock.unit) a) AS amounts
     FROM ranked WHERE rank = 1
   `),
     placementRowSchema,
@@ -504,6 +560,10 @@ export const loadProductPlacementFacts = async (
           onHand: row.onHand,
         },
         onHandUnits: row.onHandUnits,
+        onHandUnitsLabel: onHandLabel(
+          row.amounts.map((amount) => ({ amount })),
+          0,
+        ),
       },
     ]),
   );

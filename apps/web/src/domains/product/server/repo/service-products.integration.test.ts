@@ -167,6 +167,9 @@ describe("category-based service Products", () => {
       const canonical = entityFieldEnvelopeSchemas.product.detail.parse(
         read.item,
       );
+      expect(canonical.fields.onHandUnitsLabel.result).toMatchObject({
+        kind: "live",
+      });
       expect(canonical.fields.price).toMatchObject({
         current: {
           assignment: null,

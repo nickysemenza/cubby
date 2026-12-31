@@ -132,6 +132,7 @@ export async function productSellersReport(
 
 const productStockRowSchema = z.object({
   onHandUnits: z.number().nullable(),
+  onHandUnitsLabel: z.string().nullable(),
   categoryFeature: productCategoryFeature.nullable(),
 });
 
@@ -145,6 +146,7 @@ async function readProductStockRow(db: Database, code: string) {
     projection: selectedListProjection(productRepositoryReadSchema, [
       "id",
       "onHandUnits",
+      "onHandUnitsLabel",
       "categoryFeature",
     ]),
   });
@@ -198,10 +200,12 @@ async function readStockedLocations(
 export function buildProductStockSummaryBlocks({
   code,
   onHandUnits,
+  onHandUnitsLabel,
   locations,
 }: {
   code: string;
   onHandUnits: number | null;
+  onHandUnitsLabel: string | null;
   locations: readonly StockedLocation[];
 }): ReportBlock[] {
   return [
@@ -212,7 +216,10 @@ export function buildProductStockSummaryBlocks({
           label: "Estimated units on hand",
           icon: "inventory",
           value: onHandUnits,
-          format: "count",
+          // Stock in other units, such as `1 oz`, has words but no count.
+          ...(onHandUnits === null && onHandUnitsLabel !== null
+            ? { format: "text", text: onHandUnitsLabel }
+            : { format: "count" }),
         },
       ],
     },
@@ -257,6 +264,7 @@ export async function productStockSummary(
   return buildProductStockSummaryBlocks({
     code,
     onHandUnits: product.onHandUnits,
+    onHandUnitsLabel: product.onHandUnitsLabel,
     locations: await readStockedLocations(db, productId),
   });
 }

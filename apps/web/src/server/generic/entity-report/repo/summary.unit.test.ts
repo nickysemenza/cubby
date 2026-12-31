@@ -8,6 +8,7 @@ describe("buildProductStockSummaryBlocks", () => {
     const blocks = buildProductStockSummaryBlocks({
       code: "PRD-2345",
       onHandUnits: 1,
+      onHandUnitsLabel: "1",
       locations: [
         {
           id: "LOC-2345",
@@ -32,6 +33,18 @@ describe("buildProductStockSummaryBlocks", () => {
           lines: [{ text: "Home › Bedroom", tone: "muted" }],
         },
       ],
+    });
+  });
+
+  it("words stock that has no count", () => {
+    const [stats] = buildProductStockSummaryBlocks({
+      code: "PRD-2345",
+      onHandUnits: null,
+      onHandUnitsLabel: "1 oz",
+      locations: [],
+    });
+    expect(stats).toMatchObject({
+      figures: [{ value: null, format: "text", text: "1 oz" }],
     });
   });
 });

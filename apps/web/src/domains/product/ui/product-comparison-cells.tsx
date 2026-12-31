@@ -58,9 +58,23 @@ export function ComparisonFact({
   );
 }
 
-export function ComparisonStock({ units }: { units: number | null }) {
-  return units === null ? <NoneValue /> : formatUnits(units);
+export function ComparisonStock({
+  product,
+}: {
+  product: { onHandUnits: number | null; onHandUnitsLabel?: string | null };
+}) {
+  return onHandText(product) ?? <NoneValue />;
 }
+
+/** Stock as recorded: a count, or words such as `1 oz` when it is not one. */
+export const onHandText = ({
+  onHandUnits,
+  onHandUnitsLabel,
+}: {
+  onHandUnits: number | null;
+  onHandUnitsLabel?: string | null | undefined;
+}): string | null =>
+  onHandUnitsLabel ?? (onHandUnits === null ? null : formatUnits(onHandUnits));
 
 function ComparisonPrice({
   value,

@@ -30,7 +30,7 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
-import { wasm, wasmServerFormat } from "~/server/wasm";
+import { wasm } from "~/server/wasm";
 
 /** From the first separator on: the second color of "Olive / White". */
 const SECOND_COLOR = String.raw`\s*(\mw/|[/&+,]|\m(and|with)\M).*$`;
@@ -171,11 +171,9 @@ export const productSearch = {
         id,
         [
           placement.primaryPlacement.path,
-          ...(placement.onHandUnits === null
+          ...(placement.onHandUnitsLabel === null
             ? []
-            : [
-                `${wasmServerFormat.format_number(placement.onHandUnits)} on hand`,
-              ]),
+            : [`${placement.onHandUnitsLabel} on hand`]),
         ],
       ]),
     );

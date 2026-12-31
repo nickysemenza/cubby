@@ -95,6 +95,7 @@ const VERSIONS: ProductVersionsOut = {
           },
           imageUrl: swatch("#35689c"),
           onHandUnits: 1.5,
+          onHandUnitsLabel: "1.5",
           lastPaid: paid(18),
         }),
         version("mug-rust", {
@@ -128,6 +129,7 @@ const VERSIONS: ProductVersionsOut = {
           label: "16 oz",
           facts: { amount: { value: "16 oz", from: "size" } },
           onHandUnits: 2,
+          onHandUnitsLabel: "2",
           lastPaid: paid(12),
           unitPrice: { price: 0.75, unit: "oz", label: "$0.75/oz" },
         }),

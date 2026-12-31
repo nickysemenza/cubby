@@ -189,3 +189,31 @@ it("names the kit a part was bought in, apart from the part's own orders", async
     harness.dispose();
   }
 });
+
+it("shows a weighed purchase as bought beside the total in words", async () => {
+  const harness = createEditorBrowserTestHarness();
+  try {
+    render(
+      <ProductPurchasedCell
+        purchased={{
+          knownUnitCount: 1,
+          orderCount: 2,
+          unknownQuantityCount: 0,
+          quantityLabel: "3.92 oz",
+          lines: [
+            { ...lines[0]!, quantity: null, weight: "0.12 lb" },
+            { ...lines[1]!, quantity: 1 },
+          ],
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "3.92 oz · 2 orders" }),
+    );
+    expect(screen.getByText("0.12 lb")).toBeVisible();
+    expect(screen.queryByText("Unknown")).toBeNull();
+  } finally {
+    harness.dispose();
+  }
+});

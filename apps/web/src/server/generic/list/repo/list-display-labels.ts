@@ -50,11 +50,11 @@ import { wasmServerFormat } from "~/server/wasm";
 export const expectedQuantityLabel = (
   ledger: Pick<
     ProductQuantityLedgerOut,
-    "expectedQuantity" | "unknownAcquisitionLines" | "unknownExitLines"
+    "label" | "unknownAcquisitionLines" | "unknownExitLines"
   >,
 ): string =>
   [
-    wasmServerFormat.format_number(ledger.expectedQuantity),
+    ledger.label,
     ledger.unknownAcquisitionLines > 0
       ? `+${ledger.unknownAcquisitionLines}?`
       : null,

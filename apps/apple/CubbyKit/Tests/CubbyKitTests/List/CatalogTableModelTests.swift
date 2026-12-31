@@ -43,7 +43,7 @@ struct CatalogTableModelTests {
                   "sizeSortValue": 0.5,
                   "lastPrice": 8.5,
                   "lastPriceDate": "2026-04-01",
-                  "onHandUnits": 4,
+                  "onHandUnits": 4, "onHandUnitsLabel": "4",
                   "photoUrl": null,
                   "specs": {
                     "diameter": { "text": "1/2 in", "sortValue": 0.5, "filterOption": "1/2 in" },
@@ -63,7 +63,7 @@ struct CatalogTableModelTests {
                   "sizeSortValue": 0.75,
                   "lastPrice": 10.25,
                   "lastPriceDate": "2026-04-02",
-                  "onHandUnits": 2,
+                  "onHandUnits": 2, "onHandUnitsLabel": "2",
                   "photoUrl": null,
                   "specs": {
                     "diameter": { "text": "3/4 IN.", "sortValue": 0.75, "filterOption": "3/4 in" },

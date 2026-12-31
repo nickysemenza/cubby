@@ -36,10 +36,12 @@ import {
 } from "./pricing";
 import { loadProductPurchased } from "./product-purchased";
 import {
+  fullyExitedQuantitySql,
   loadProductQuantityLedgers,
   loadProductQuantitySummaries,
   onHandUnitsSql,
   quantityVarianceSql,
+  unknownQuantityLinesSql,
 } from "./quantity-ledger";
 
 /**
@@ -78,7 +80,7 @@ describe("loadProductQuantityLedgers", () => {
       productQuantity,
     });
 
-  it("keeps measured acquisitions and exits out of pack counts and prices", async () => {
+  it("states measured acquisitions and exits by weight, apart from pack counts and prices", async () => {
     const product = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic packaged and loose item",
     });
@@ -104,8 +106,11 @@ describe("loadProductQuantityLedgers", () => {
       acquiredUnits: 2,
       exitedUnits: 0,
       expectedQuantity: 2,
-      unknownAcquisitionLines: 1,
-      unknownExitLines: 1,
+      unknownAcquisitionLines: 0,
+      unknownExitLines: 0,
+      measuredAcquisitionLines: 1,
+      measuredExitLines: 1,
+      label: "2 + 600 g",
     });
     for (const wholeCatalog of [false, true]) {
       const pricing = await loadProductPricing(ctx.db, [{ id: product.id }], {
@@ -137,14 +142,55 @@ describe("loadProductQuantityLedgers", () => {
       (await loadProductPurchased(ctx.db, [product.id])).get(product.id),
     ).toMatchObject({
       knownUnitCount: 2,
-      unknownQuantityCount: 1,
+      unknownQuantityCount: 0,
+      quantityLabel: "2 units + 750 g",
       lines: [
         expect.objectContaining({
           expenseId: measured.shortcode,
           quantity: null,
+          weight: "750 g",
         }),
         expect.objectContaining({ expenseId: counted.shortcode, quantity: 2 }),
       ],
+    });
+  });
+
+  it("weighs packs by the size each purchase names", async () => {
+    const product = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic spice",
+    });
+    const [pack, bulk] = [
+      await insertAcquisition(product.id, 1, 400n, "2026-03-01"),
+      await insertAcquisition(product.id, 0.12, 500n, "2026-03-02"),
+    ];
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET name = 'Synthetic spice, 2 oz' WHERE id = ${pack.id}`);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Expense" SET "productQuantityUnit" = ${productQuantityUnitSchema.enum.pound}
+      WHERE id = ${bulk.id}`);
+
+    expect(await ledgerFor(product.id)).toMatchObject({
+      acquiredUnits: 1,
+      unknownAcquisitionLines: 0,
+      label: "3.92 oz",
+    });
+    expect(
+      (await loadProductPurchased(ctx.db, [product.id])).get(product.id)
+        ?.quantityLabel,
+    ).toBe("3.92 oz");
+    // The weighed line still has no pack count, so nothing may conclude
+    // from the balance that the Product is gone.
+    const [comparable] = await getDb(ctx.db).execute(
+      sql`SELECT ${sql.raw(quantityVarianceSql('"Product"'))} AS variance,
+                 ${sql.raw(unknownQuantityLinesSql('"Product"'))} AS unknown,
+                 ${sql.raw(fullyExitedQuantitySql('"Product"'))} AS exited
+            FROM "Product" WHERE id = ${product.id}`,
+      "objects",
+    );
+    expect(comparable).toMatchObject({
+      variance: null,
+      unknown: 0,
+      exited: false,
     });
   });
 
@@ -274,7 +320,11 @@ describe("loadProductQuantityLedgers", () => {
       (await loadProductQuantitySummaries(ctx.db, [product.entityId])).get(
         product.entityId,
       ),
-    ).toMatchObject({ onHandUnits: null, quantityVariance: null });
+    ).toMatchObject({
+      onHandUnits: null,
+      onHandUnitsLabel: "2 kg",
+      quantityVariance: null,
+    });
     await getDb(ctx.db).execute(
       sql`UPDATE "InventoryEntry" SET "amountUnit"='each' WHERE "productId"=${product.entityId}`,
     );
@@ -331,7 +381,7 @@ describe("loadProductQuantityLedgers", () => {
       productQuantity: 2,
     });
 
-    expect(await ledgerFor(prod.entityId)).toEqual({
+    expect(await ledgerFor(prod.entityId)).toMatchObject({
       acquiredUnits: 10,
       exitedUnits: 8,
       expectedQuantity: 2,
@@ -380,7 +430,7 @@ describe("loadProductQuantityLedgers", () => {
       ).count;
     expect(await matching("positive")).toBe(1);
     expect(await matching("negative")).toBe(0);
-    expect(await ledgerFor(coil.entityId)).toEqual({
+    expect(await ledgerFor(coil.entityId)).toMatchObject({
       acquiredUnits: 1,
       exitedUnits: 0.5,
       expectedQuantity: 0.5,

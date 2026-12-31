@@ -33,6 +33,14 @@ export const productQuantityLedgerOut = z.object({
   unknownAcquisitionLines: z.number().int().nonnegative(),
   unknownExitLines: z.number().int().nonnegative(),
   /**
+   * Lines recorded by weight. Their quantity is known, but it is not a number
+   * of packs, so the totals above leave it out and stock is not compared.
+   */
+  measuredAcquisitionLines: z.number().int().nonnegative(),
+  measuredExitLines: z.number().int().nonnegative(),
+  /** Known quantity in words, such as `3 (6 oz)`, `3.92 oz` or `7 + 2.15 lb`. */
+  label: z.string(),
+  /**
    * Locations that ARE an instance of this product — a bin, tote or rack in
    * service rather than stock on a shelf.
    *
@@ -48,22 +56,26 @@ export type ProductQuantityLedgerOut = z.infer<typeof productQuantityLedgerOut>;
 export const productPickerOnHandOut = z.discriminatedUnion("state", [
   z.object({ state: z.literal("none") }),
   z.object({ state: z.literal("counted"), units: z.number() }),
-  z.object({ state: z.literal("mixed") }),
+  z.object({ state: z.literal("mixed"), label: z.string() }),
 ]);
 export type ProductPickerOnHandOut = z.infer<typeof productPickerOnHandOut>;
 
 /** A null unit projection distinguishes absence from incompatible stock only with live counts. */
 export function classifyProductOnHand({
   units,
+  label,
   inventoryCount,
   locationCount,
 }: {
   units: number | null;
+  label: string | null;
   inventoryCount: number;
   locationCount: number;
 }): ProductPickerOnHandOut {
   if (inventoryCount === 0 && locationCount === 0) return { state: "none" };
-  return units === null ? { state: "mixed" } : { state: "counted", units };
+  return units === null
+    ? { state: "mixed", label: label ?? "Mixed units" }
+    : { state: "counted", units };
 }
 
 const productIngredientOut = z
@@ -133,6 +145,8 @@ export const productQuantityFields = {
   quantityLedger: productQuantityLedgerOut,
   ledgerExpectedQuantity: z.number().nullish(),
   onHandUnits: z.number().nullable(),
+  /** Stock as recorded, in every unit it was recorded in. */
+  onHandUnitsLabel: z.string().nullable(),
   quantityVariance: z.number().nullable(),
 };
 

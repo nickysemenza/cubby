@@ -81,6 +81,8 @@ const catalogRowOutSchema = z.object({
   unitPricePosition: pricePosition.optional(),
   purchased: productPurchased.optional(),
   onHandUnits: z.number().nullable(),
+  /** Stock as recorded, such as `1 oz`. */
+  onHandUnitsLabel: z.string().nullish(),
   photoUrl: z.string().nullable(),
   specs: z.record(z.string(), catalogSpecCellOutSchema),
   group: z.object({ id: z.string(), title: z.string() }).nullable(),
