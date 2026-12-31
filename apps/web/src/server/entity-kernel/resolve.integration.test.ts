@@ -464,6 +464,19 @@ describe("entity kernel resolve", () => {
       name: "Oven Tray",
       notes: "heavy duty baking sheet",
     });
+    await seed({
+      name: "Cloud Atlas",
+      notes: "painted under clear skies and dying embers",
+    });
+    const shared256 = "p".repeat(256);
+    await seed({
+      name: "Ultra Long Prefix A",
+      aliases: [`${shared256}alpha`],
+    });
+    await seed({
+      name: "Ultra Long Prefix B",
+      aliases: [`${shared256}beta`],
+    });
 
     // Exact-similarity Tier 0 ties broken by ts_rank_cd, normalizedText similarity, name, shortcode.
     for (let i = 1; i <= 5; i++) {
@@ -555,6 +568,10 @@ describe("entity kernel resolve", () => {
       "microprocessorb",
       "runn",
       "baki",
+      "ski",
+      "skie",
+      "dy",
+      `${shared256}b`,
       "shared-tie-token",
       "deleted phantom",
       "orphanedtoken",
@@ -616,6 +633,18 @@ describe("entity kernel resolve", () => {
     expect(mainResults.get("baki")?.candidates.map((c) => c.name)).toContain(
       "Oven Tray",
     );
+    expect(mainResults.get("ski")?.candidates.map((c) => c.name)).toContain(
+      "Cloud Atlas",
+    );
+    expect(mainResults.get("skie")?.candidates.map((c) => c.name)).toContain(
+      "Cloud Atlas",
+    );
+    expect(mainResults.get("dy")?.candidates.map((c) => c.name)).toContain(
+      "Cloud Atlas",
+    );
+    expect(
+      mainResults.get(`${shared256}b`)?.candidates.map((c) => c.name),
+    ).toEqual(["Ultra Long Prefix B"]);
     expect(mainResults.get("kombuhca ginger")?.candidates[0]?.name).toBe(
       "Fermented Kombucha Ginger",
     );
@@ -659,7 +688,7 @@ describe("entity kernel resolve", () => {
   });
 
   it("finds lexical ingredient candidates through SearchDocument nameTags and noteTags", async () => {
-    const [ing, longAlpha, longBeta, stopwordIng] =
+    const [ing, longAlpha, longBeta, stopwordIng, microprocessedIng] =
       await insertManyWithShortcode(ctx.db, "ingredient", [
         {
           name: "Synthetic Citrus Zest",
@@ -677,10 +706,20 @@ describe("entity kernel resolve", () => {
           name: "The Special Salt",
           aliases: [],
         },
+        {
+          name: "Synthetic Plain Herb",
+          aliases: ["microprocessed botanical"],
+        },
       ]);
-    if (!ing || !longAlpha || !longBeta || !stopwordIng)
+    if (!ing || !longAlpha || !longBeta || !stopwordIng || !microprocessedIng)
       throw new Error("expected inserted ingredients");
-    for (const row of [ing, longAlpha, longBeta, stopwordIng])
+    for (const row of [
+      ing,
+      longAlpha,
+      longBeta,
+      stopwordIng,
+      microprocessedIng,
+    ])
       await refreshSearchDocument(ctx.db, "ingredient", row.id);
 
     const hits = await findLexicalIngredientCandidatesBatch(ctx.db, [
@@ -688,6 +727,7 @@ describe("entity kernel resolve", () => {
       "bergam",
       "infusion",
       "microprocessorb",
+      "microprocessing",
       "the zzzunmatched",
       "---",
       "unmatchedxyz",
@@ -698,6 +738,7 @@ describe("entity kernel resolve", () => {
     expect(hits.get("microprocessorb")?.map((c) => c.id)).toEqual([
       longBeta.id,
     ]);
+    expect(hits.get("microprocessing")).toBeUndefined();
     expect(hits.get("the zzzunmatched")?.map((c) => c.id)).toContain(
       stopwordIng.id,
     );
@@ -706,11 +747,11 @@ describe("entity kernel resolve", () => {
   });
 
   it("finds lexical recipe candidates through SearchDocument nameTags and noteTags", async () => {
-    const [first, excluded, runningRecipe, shortRunRecipe] =
+    const [first, excluded, runningRecipe, shortRunRecipe, processedRecipe] =
       await insertManyWithShortcode(ctx.db, "recipe", [
         {
           name: "Synthetic Veloute Base",
-          notes: "Silky chervil reduction with tarragon",
+          notes: "Silky chervil reduction with tarragon under clear skies",
         },
         {
           name: "Synthetic Veloute Excluded",
@@ -724,10 +765,26 @@ describe("entity kernel resolve", () => {
           name: "Synthetic Quick Broth",
           notes: "Simple run through a sieve",
         },
+        {
+          name: "Synthetic Processed Sauce",
+          notes: "microprocessed emulsion base",
+        },
       ]);
-    if (!first || !excluded || !runningRecipe || !shortRunRecipe)
+    if (
+      !first ||
+      !excluded ||
+      !runningRecipe ||
+      !shortRunRecipe ||
+      !processedRecipe
+    )
       throw new Error("expected inserted recipes");
-    for (const row of [first, excluded, runningRecipe, shortRunRecipe])
+    for (const row of [
+      first,
+      excluded,
+      runningRecipe,
+      shortRunRecipe,
+      processedRecipe,
+    ])
       await refreshSearchDocument(ctx.db, "recipe", row.id);
 
     const hits = await findLexicalRecipeCandidatesBatch(
@@ -735,8 +792,10 @@ describe("entity kernel resolve", () => {
       [
         "velou",
         "cherv",
-        "reductions",
+        "reducti",
+        "ski",
         "runn",
+        "microprocessing",
         "the zzzunmatched",
         "---",
         "unmatchedxyz",
@@ -746,8 +805,10 @@ describe("entity kernel resolve", () => {
     );
     expect(hits.get("velou")?.map((c) => c.id)).toEqual([first.id]);
     expect(hits.get("cherv")?.map((c) => c.id)).toEqual([first.id]);
-    expect(hits.get("reductions")?.map((c) => c.id)).toEqual([first.id]);
+    expect(hits.get("reducti")?.map((c) => c.id)).toEqual([first.id]);
+    expect(hits.get("ski")?.map((c) => c.id)).toEqual([first.id]);
     expect(hits.get("runn")?.map((c) => c.id)).toEqual([runningRecipe.id]);
+    expect(hits.get("microprocessing")).toBeUndefined();
     expect(hits.get("the zzzunmatched")?.map((c) => c.id)).toContain(
       runningRecipe.id,
     );

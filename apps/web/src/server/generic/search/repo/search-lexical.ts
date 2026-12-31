@@ -560,7 +560,6 @@ export function describeLexicalMatch(
 
 const SEARCH_VECTOR_PART_CHARS = 24_000;
 const ANY_TOKEN_WORD_CHARS = 64;
-const ANY_PREFIX_TERM_CHARS = 256;
 const MAX_STEM_SUFFIX_CHARS = 16;
 
 const STOPWORD_PREFIXES: ReadonlySet<string> = (() => {
@@ -609,27 +608,31 @@ export const searchDocumentNotesSimpleVectorSql = (alias: string): SQL => {
 
 /**
  * Any-token prefix `tsquery` text (`t1:* | t2:* | ...`) over all normalized
- * query terms, including stopwords. Matches legacy `searchVector` semantics.
+ * query terms, including stopwords. Matches legacy `searchVector` semantics
+ * without truncating long prefixes.
  */
 export const buildAnyPrefixTsQuery = (query: string): string =>
   searchTerms(query)
-    .map(
-      (term) =>
-        `${Array.from(term).slice(0, ANY_PREFIX_TERM_CHARS).join("")}:*`,
-    )
+    .map((term) => `${term}:*`)
     .join(" | ");
 
 /**
  * Exact English stem candidates that a partial word prefix `word` could belong
  * to when `noteTags` (or `nameTags` `s`-lexemes) stores only the stemmed root
  * (e.g., `"runn"` -> `"run"` for `"running"`, `"baki"` -> `"bake"` for
- * `"baking"`, `"reducti"` -> `"reduct"` for `"reduction"`).
+ * `"baking"`, `"ski"` -> `"sky"` for `"skies"`, `"dy"` -> `"die"` for
+ * `"dying"`, `"reducti"` -> `"reduct"` for `"reduction"`).
  */
 function noteStemCandidates(word: string): string[] {
   const chars = Array.from(word);
-  if (chars.length < 3) return [];
+  if (chars.length < 2) return [];
   const lastChar = chars.at(-1) ?? "";
   if (!/[a-z]/u.test(lastChar)) return [];
+  const out = new Set<string>();
+  if (word.startsWith("dy")) out.add("die");
+  else if (word.startsWith("ly")) out.add("lie");
+  else if (word.startsWith("ty")) out.add("tie");
+  if (chars.length < 3) return [...out];
   let lastDigit = -1;
   for (let i = chars.length - 1; i >= 0; i--) {
     if (/[0-9]/u.test(chars[i]!)) {
@@ -642,20 +645,23 @@ function noteStemCandidates(word: string): string[] {
     lastDigit + 1,
     chars.length - MAX_STEM_SUFFIX_CHARS,
   );
-  const out = new Set<string>();
-  for (let end = minLen; end < chars.length; end++) {
+  for (let end = minLen; end <= chars.length; end++) {
     const prefix = chars.slice(0, end).join("");
-    out.add(prefix);
-    out.add(`${prefix}e`);
+    if (end < chars.length) {
+      out.add(prefix);
+      out.add(`${prefix}e`);
+    }
+    if (prefix.endsWith("i") && end >= 3) {
+      out.add(`${prefix.slice(0, -1)}y`);
+    } else if (prefix.endsWith("y") && end >= 3) {
+      out.add(`${prefix.slice(0, -1)}i`);
+    }
   }
   for (let i = Math.max(2, lastDigit + 1); i < chars.length - 1; i++) {
     if (chars[i] === "y") {
       out.add(`${chars.slice(0, i).join("")}i`);
     }
   }
-  if (word.startsWith("dy")) out.add("die");
-  else if (word.startsWith("ly")) out.add("lie");
-  else if (word.startsWith("ty")) out.add("tie");
   return [...out];
 }
 
@@ -831,10 +837,11 @@ export function anyTokenTagMatchSql(
       sql`${searchDocumentNotesSimpleVectorSql(alias)} @@ to_tsquery('simple', ${spec.stopwordTsQuery})`,
     );
   }
-  const exactTsQuery =
-    spec.noteWords.length > 0
-      ? sql`(to_tsquery('simple', ${spec.anyPrefixTsQuery}) || to_tsquery('english', ${spec.noteWords.join(" | ")}))`
-      : sql`to_tsquery('simple', ${spec.anyPrefixTsQuery})`;
+  // Match legacy `searchVector @@ to_tsquery('simple', buildAnyPrefixTsQuery(query))`:
+  // `searchDocumentVectorSql` already indexes both simple and English lexemes, so
+  // keeping the verification query in the `simple` dictionary prevents false
+  // positives like `microprocessing` matching `microprocessed`.
+  const exactTsQuery = sql`to_tsquery('simple', ${spec.anyPrefixTsQuery})`;
   return sql`((${sql.join(recallBranches, sql` OR `)}) AND ${searchDocumentVectorSql(alias)} @@ ${exactTsQuery})`;
 }
 
