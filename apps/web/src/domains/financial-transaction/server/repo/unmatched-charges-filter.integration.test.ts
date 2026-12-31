@@ -22,6 +22,7 @@ import {
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
+import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { getDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
 
@@ -151,6 +152,12 @@ describe("unmatched purchase charge filters", () => {
       status: "pending",
       amount: 31,
     });
+    const alexAcmeTabNewline = await createCharge({
+      accountId: alexCard.id,
+      merchant: "\tAcme\n",
+      status: "posted",
+      amount: 21,
+    });
 
     // 2. Similarly named merchant must not collide with exact "Acme".
     const alexAcmeMarket = await createCharge({
@@ -236,6 +243,12 @@ describe("unmatched purchase charge filters", () => {
       status: "posted",
       amount: 13,
     });
+    const alexBlankTabNewline = await createCharge({
+      accountId: alexCard.id,
+      merchant: " \t\n ",
+      status: "posted",
+      amount: 13,
+    });
     await createCharge({
       accountId: alexCard.id,
       merchant: null,
@@ -264,7 +277,7 @@ describe("unmatched purchase charge filters", () => {
       count: number;
     }>(sql`
       SELECT
-        nullif(btrim(t."merchant"), '') AS merchant,
+        nullif(${trimTextSql(sql`t."merchant"`)}, '') AS merchant,
         ${financialTransactionAccountOwnerSql("t")} AS owner,
         count(*)::int AS count
       FROM "FinancialTransaction" t
@@ -282,10 +295,14 @@ describe("unmatched purchase charge filters", () => {
     const cases = [
       {
         label:
-          "Alex exact Acme (card + checking, excluding Market/void/expected/booked/linked/Sam)",
+          "Alex exact Acme (card + checking, trimmed spaces/tabs/newlines, excluding Market/void/expected/booked/linked/Sam)",
         merchant: "Acme",
         owner: alex.id,
-        expectedIds: [alexAcme1.output.id, alexAcme2.output.id],
+        expectedIds: [
+          alexAcme1.output.id,
+          alexAcme2.output.id,
+          alexAcmeTabNewline.output.id,
+        ],
       },
       {
         label: "Alex similarly named Acme Market",
@@ -307,6 +324,7 @@ describe("unmatched purchase charge filters", () => {
           alexBlankNull.output.id,
           alexBlankEmpty.output.id,
           alexBlankSpaces.output.id,
+          alexBlankTabNewline.output.id,
         ],
       },
       {

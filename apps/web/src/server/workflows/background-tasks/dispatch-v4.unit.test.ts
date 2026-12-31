@@ -39,6 +39,10 @@ const {
   reconcilePendingHealthTombstones,
   archivePendingHealthReadings,
   drainPendingHealthArchiveDeletions,
+  launchMaintenanceRun,
+  reconcileOverdueSourceReminders,
+  discoverNutritionRepairs,
+  recordDailyGoalProgress,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
   flagExpensiveQueries: vi.fn(async () => {}),
@@ -99,6 +103,10 @@ const {
     failedCount: 0,
     failedKeys: [],
   })),
+  launchMaintenanceRun: vi.fn(async () => ({ runId: "RUN-MAINT1" })),
+  reconcileOverdueSourceReminders: vi.fn(async () => {}),
+  discoverNutritionRepairs: vi.fn(async () => {}),
+  recordDailyGoalProgress: vi.fn(async () => []),
 }));
 class LocationHasNoImagesToAnalyzeError extends Error {}
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- drives WorkDeferredError handling in location_inventory without model calls.
@@ -168,6 +176,22 @@ vi.mock("~/domains/health/server/repo/archive", () => ({
 vi.mock("~/domains/health/server/repo/health-archive-r2", () => ({
   archivePendingHealthReadings,
   drainPendingHealthArchiveDeletions,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates daily-maintenance enqueueing without running full maintenance DB writes.
+vi.mock("~/domains/maintenance/server/service/maintenance.service", () => ({
+  launchMaintenanceRun,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates daily-maintenance enqueueing from reminder SQL.
+vi.mock("~/domains/observability/server/repo/source-freshness", () => ({
+  reconcileOverdueSourceReminders,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates daily-maintenance enqueueing from nutrition discovery SQL.
+vi.mock("~/domains/work/server/repo/nutrition-repair-discovery", () => ({
+  discoverNutritionRepairs,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- verifies daily_goal_progress handler and confirms daily-maintenance never invokes it inline.
+vi.mock("~/domains/observability/server/repo/goal-progress-day", () => ({
+  recordDailyGoalProgress,
 }));
 
 afterEach(() => {
@@ -1062,5 +1086,78 @@ describe("multi-page singleton sweep loop", () => {
     expect(reconcilePendingHealthTombstones).toHaveBeenCalledTimes(1);
     expect(archivePendingHealthReadings).toHaveBeenCalledTimes(1);
     expect(drainPendingHealthArchiveDeletions).toHaveBeenCalledTimes(2);
+  });
+
+  it("enqueues daily_goal_progress best-effort from daily-maintenance instead of running it inline", async () => {
+    const noonPt = householdDateTime("2026-12-08", 12 * 60);
+    vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+    const sent: unknown[] = [];
+    const send = vi.fn(async (body: unknown) => {
+      sent.push(body);
+    });
+    const { env } = makeCronGateEnv({ send });
+
+    await withCfEnv(env, () =>
+      executeBackgroundJobV4(mockWhereDatabase(), {
+        version: 4,
+        kind: "scheduled_job",
+        jobKey: "daily-maintenance",
+      }),
+    );
+    expect(recordDailyGoalProgress).not.toHaveBeenCalled();
+    expect(sent).toContainEqual({
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+
+    // If enqueuing daily_goal_progress throws, daily-maintenance must still succeed.
+    const failingSend = vi.fn(async (body: unknown) => {
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "kind" in body &&
+        body.kind === "daily_goal_progress"
+      ) {
+        throw new Error("Synthetic queue failure");
+      }
+    });
+    const failingEnv = makeCronGateEnv({ send: failingSend }).env;
+    await expect(
+      withCfEnv(failingEnv, () =>
+        executeBackgroundJobV4(mockWhereDatabase(), {
+          version: 4,
+          kind: "scheduled_job",
+          jobKey: "daily-maintenance",
+        }),
+      ),
+    ).resolves.toBeUndefined();
+    expect(recordDailyGoalProgress).not.toHaveBeenCalled();
+  });
+
+  it("guards daily_goal_progress during quiet hours (23:00-07:00 PT) and runs it during daytime", async () => {
+    const nightPt = householdDateTime("2026-12-08", 1 * 60);
+    vi.useFakeTimers({ toFake: ["Date"], now: nightPt });
+    await executeBackgroundJobV4(mockWhereDatabase(), {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    expect(recordDailyGoalProgress).not.toHaveBeenCalled();
+
+    const lateNightPt = householdDateTime("2026-12-08", 23 * 60 + 15);
+    vi.setSystemTime(lateNightPt);
+    await executeBackgroundJobV4(mockWhereDatabase(), {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    expect(recordDailyGoalProgress).not.toHaveBeenCalled();
+
+    const noonPt = householdDateTime("2026-12-08", 12 * 60);
+    vi.setSystemTime(noonPt);
+    const db = mockWhereDatabase();
+    await executeBackgroundJobV4(db, {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    expect(recordDailyGoalProgress).toHaveBeenCalledExactlyOnceWith(db);
   });
 });

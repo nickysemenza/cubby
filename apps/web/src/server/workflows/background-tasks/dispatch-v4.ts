@@ -1320,9 +1320,14 @@ async function runScheduledJob(
           new USDAClient(requestUsdaRelease()),
         );
         try {
-          await recordDailyGoalProgress(db);
+          await enqueueBackgroundJob({
+            version: 4,
+            kind: "daily_goal_progress",
+          });
         } catch (error) {
-          log.warn("daily_goal_progress_failed", { error });
+          log.warn("daily_goal_progress_enqueue_failed", {
+            error: getErrorMessage(error),
+          });
         }
         if (quality.status === "rejected") throw quality.reason;
         if (conversions.status === "rejected") throw conversions.reason;
@@ -2006,6 +2011,10 @@ async function runBackgroundJobV4(
         emailId: parseEntityId("email", message.emailId),
         sender: message.sender,
       });
+      return;
+    case "daily_goal_progress":
+      if (quietHoursEnd()) return;
+      await recordDailyGoalProgress(db);
       return;
     default: {
       const unreachable: never = message;

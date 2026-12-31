@@ -1614,4 +1614,316 @@ describe("quiet-hours zero-Postgres reads", () => {
     expect(defaultPayments.sources[0]?.accountsTotal).toBe(15);
     expect(defaultPayments.sources[0]?.accountsTruncated).toBe(true);
   });
+
+  it("uses live itemization/product totals over stale quality, preserves unknown on failed read, projects itemize row status, flags malformed mail coverage, and reports upkeep failure text once", () => {
+    const emptyRunsByHour = Array.from({ length: 24 }, (_, i) => ({
+      hourStart: new Date(
+        NIGHT_INSTANT.getTime() - (23 - i) * 3_600_000,
+      ).toISOString(),
+      count: 0,
+      quiet: false,
+      partial: i === 23,
+    }));
+    const memberCode = "LPY-FX222";
+    const baseSnapshot = {
+      directMember: true,
+      viewerPartyShortcode: memberCode,
+      accountLimit: 10,
+      historyEnabledAt: "2026-12-01T00:00:00.000Z",
+      inputComputedAt: {
+        sources: "2026-12-05T06:50:00.000Z",
+        quality: "2026-12-05T06:45:00.000Z",
+        pulse: "2026-12-05T06:52:00.000Z",
+        mailSearches: "2026-12-05T06:51:00.000Z",
+      },
+      memberUserToShortcode: {},
+      memberNameByCode: { [memberCode]: "Member Fix" },
+      mailboxes: [
+        {
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          mailboxOrdinal: 1,
+          lastPolledAt: "2026-12-05T06:40:00.000Z",
+          searchesCompleted: 0,
+          searchesTotal: 0,
+          coverageInvalid: true,
+        },
+      ],
+      shopBackfills: [],
+      scheduledJobRuns: [],
+      sources: null,
+      quality: {
+        entityScorecard: [
+          {
+            entityType: "purchase" as const,
+            label: "Purchase",
+            totalRecords: 10,
+            open: 5,
+            satisfied: 5,
+            excepted: 0,
+            notApplicable: 0,
+            unassessed: 2,
+            completeRecords: 5,
+            unavailableRecords: 0,
+            completenessPct: 50,
+            blockers: {
+              researchGaps: 0,
+              needsYou: 0,
+              waitingEvidence: 0,
+              diagnosticGaps: 0,
+              terminalExempt: 0,
+            },
+            checkCounts: {
+              // Stale cached scorecard says 5 open out of 10.
+              purchase_itemization: { open: 5, applicable: 10 },
+            },
+          },
+          {
+            entityType: "product" as const,
+            label: "Product",
+            totalRecords: 20,
+            open: 10,
+            satisfied: 10,
+            excepted: 0,
+            notApplicable: 0,
+            unassessed: 3,
+            completeRecords: 10,
+            unavailableRecords: 0,
+            completenessPct: 50,
+            blockers: {
+              researchGaps: 4,
+              needsYou: 0,
+              waitingEvidence: 1,
+              diagnosticGaps: 0,
+              terminalExempt: 0,
+            },
+            checkCounts: {},
+          },
+        ],
+      },
+      recipesMissingNutritionCount: null,
+      activeParcelsCount: null,
+      paymentMatchStats: null,
+      activeTotal: 2,
+      activeItems: [
+        {
+          runId: "RUN-AC222" as const,
+          purpose: "purchase_repair" as const,
+          goalId: "itemize_purchases" as const,
+          goalLabel: "Itemize purchases",
+          subject: "Store Running",
+          reason: "Repairing",
+          startedAt: "2026-12-05T06:55:00.000Z",
+          memberShortcode: memberCode as `LPY-${string}`,
+          vendorAccountId: "VACCT-RN222" as const,
+          vendorId: "VEN-RN222" as const,
+          holdsCoordinatorSlot: true,
+          stalled: false,
+        },
+        {
+          runId: "RUN-ST222" as const,
+          purpose: "purchase_repair" as const,
+          goalId: "itemize_purchases" as const,
+          goalLabel: "Itemize purchases",
+          subject: "Store Stalled",
+          reason: "Repairing",
+          startedAt: "2026-12-05T06:00:00.000Z",
+          memberShortcode: memberCode as `LPY-${string}`,
+          vendorAccountId: "VACCT-ST222" as const,
+          vendorId: "VEN-ST222" as const,
+          holdsCoordinatorSlot: true,
+          stalled: true,
+        },
+      ],
+      activeItemRunIds: {
+        "RUN-AC222": "50000000-0000-4000-8000-000000000011",
+        "RUN-ST222": "50000000-0000-4000-8000-000000000012",
+      },
+      activeMailImportKeys: [],
+      slotHoldersById: {},
+      recentEvents: [],
+      browserFailedEvents: [],
+      latestProductBrowserSuccessAt: null,
+      stuckRunItems: [],
+      stuckRunsTotal: 0,
+      otherMemberStuckWork: false,
+      chrome: {
+        connectedBrowsers: 1,
+        activeGrants: 1,
+        lastSeenAt: "2026-12-05T06:55:00.000Z",
+        unattendedEnabledMembers: 1,
+      },
+      openQuestions: null,
+      itemizationAccountRows: [
+        {
+          vendorAccountShortcode: "VACCT-RN222",
+          vendorShortcode: "VEN-RN222",
+          vendorName: "Store Running",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 3,
+          total: 4,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: true,
+        },
+        {
+          vendorAccountShortcode: "VACCT-ST222",
+          vendorShortcode: "VEN-ST222",
+          vendorName: "Store Stalled",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 2,
+          total: 3,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: false,
+        },
+        {
+          vendorAccountShortcode: "VACCT-FD222",
+          vendorShortcode: "VEN-FD222",
+          vendorName: "Store Failed",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 1,
+          total: 2,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: true,
+        },
+        {
+          vendorAccountShortcode: "VACCT-WT222",
+          vendorShortcode: "VEN-WT222",
+          vendorName: "Store Waiting",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 0,
+          total: 1,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: false,
+        },
+      ],
+      itemizationOverlap: { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 },
+      itemizationTotals: { done: 8, total: 12, open: 4 },
+      productAccountRows: [],
+      productOverlap: { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 },
+      productTotals: { done: 20, total: 20, open: 0 },
+      mailAccountRows: [],
+      runsByHour: emptyRunsByHour,
+    };
+
+    const gateWithUpkeepFailure = makeCronGateStatus({
+      activeSlots: {},
+      activeSlotHolders: {},
+      jobs: [
+        {
+          jobKey: "daily-maintenance",
+          lastSlot: "2026-12-04",
+          lastStatus: "error",
+          lastStartedAtMs: NIGHT_INSTANT.getTime() - 60_000,
+          lastFinishedAtMs: NIGHT_INSTANT.getTime() - 30_000,
+          lastError: "Synthetic upkeep failure message",
+          updatedAtMs: NIGHT_INSTANT.getTime() - 30_000,
+        },
+      ],
+      gates: [],
+    });
+
+    const projected = projectBackgroundOverview(
+      backgroundOverviewSnapshotSchema.parse(baseSnapshot),
+      gateWithUpkeepFailure,
+      NIGHT_INSTANT,
+    );
+
+    // Fix 1: Live totals (8/12, 4 open) override stale quality scorecard (5/10, 5 open),
+    // while scorecard-only unassessed detail is retained.
+    const itemize = projected.goals.find((g) => g.id === "itemize_purchases")!;
+    expect(itemize.progress).toMatchObject({
+      kind: "fraction",
+      done: 8,
+      total: 12,
+    });
+    expect(itemize.progress.detail).toContain("4 still need items");
+    expect(itemize.progress.detail).toContain("2 unassessed");
+    expect(itemize.reason).toContain("4 of 12");
+    expect(itemize.sources[0]?.progress).toMatchObject({
+      kind: "fraction",
+      done: 8,
+      total: 12,
+    });
+
+    // Live product totals (20/20, 0 open) mark research_products done despite stale scorecard (10/20).
+    const research = projected.goals.find((g) => g.id === "research_products")!;
+    expect(research.progress).toMatchObject({
+      kind: "fraction",
+      done: 20,
+      total: 20,
+    });
+    expect(research.state).toBe("done");
+    expect(research.sources).toEqual([]);
+
+    // Fix 3: Itemize row statuses project running -> Repairing, stalled -> paused/Stalled,
+    // latestRepairFailed -> failed/Failed, else waiting.
+    const itemizeById = new Map<
+      string,
+      (typeof itemize.sources)[0]["accounts"][number]
+    >(itemize.sources[0]!.accounts.map((a) => [String(a.vendorAccountId), a]));
+    expect(itemizeById.get("VACCT-RN222")).toMatchObject({
+      state: "running",
+      stateLabel: "Repairing",
+    });
+    expect(itemizeById.get("VACCT-ST222")).toMatchObject({
+      state: "paused",
+      stateLabel: "Stalled",
+    });
+    expect(itemizeById.get("VACCT-FD222")).toMatchObject({
+      state: "failed",
+      stateLabel: "Failed",
+    });
+    expect(itemizeById.get("VACCT-WT222")).toMatchObject({
+      state: "waiting",
+      stateLabel: "1 left",
+    });
+
+    // Fix 7: Malformed mailbox coverage shows find_old_order_email as unavailable (unknown), not zero.
+    const oldMail = projected.goals.find(
+      (g) => g.id === "find_old_order_email",
+    )!;
+    expect(oldMail.state).toBe("unknown");
+    expect(oldMail.progress).toMatchObject({
+      kind: "freshness",
+      label: "Unavailable",
+    });
+
+    // Fix 9: System upkeep puts failure text once, in the goal blocker only.
+    const upkeep = projected.goals.find((g) => g.id === "system_upkeep")!;
+    expect(upkeep.state).toBe("failed");
+    expect(upkeep.blocker?.summary).toContain(
+      "Synthetic upkeep failure message",
+    );
+    expect(upkeep.reason).not.toContain("Synthetic upkeep failure message");
+    expect(upkeep.sources.every((s) => s.blocker === null)).toBe(true);
+
+    // Fix 1 (failed read -> unknown): explicit null live totals yield unknown even when quality scorecard exists.
+    const failedLiveRead = projectBackgroundOverview(
+      backgroundOverviewSnapshotSchema.parse({
+        ...baseSnapshot,
+        itemizationTotals: null,
+        productTotals: null,
+      }),
+      gateWithUpkeepFailure,
+      NIGHT_INSTANT,
+    );
+    expect(
+      failedLiveRead.goals.find((g) => g.id === "itemize_purchases")?.state,
+    ).toBe("unknown");
+    expect(
+      failedLiveRead.goals.find((g) => g.id === "research_products")?.state,
+    ).toBe("unknown");
+  });
 });

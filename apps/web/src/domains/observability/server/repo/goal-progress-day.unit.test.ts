@@ -130,6 +130,38 @@ describe("computeGoalTrend", () => {
     ).toBeNull();
   });
 
+  it("returns null estimatedFinishDay when live open exceeds the last saved open or recent saved days are flat", () => {
+    // Open counts 100, 80, 60, 40, 30 with live open 90 -> live spiked above last saved 30.
+    const steadyHistory: GoalProgressPoint[] = [
+      { day: "2026-12-24", done: 100, total: 200 },
+      { day: "2026-12-26", done: 120, total: 200 },
+      { day: "2026-12-28", done: 140, total: 200 },
+      { day: "2026-12-30", done: 160, total: 200 },
+      { day: "2026-12-31", done: 170, total: 200 },
+    ];
+    expect(
+      computeGoalTrend(steadyHistory, { done: 110, total: 200 }, today)
+        ?.estimatedFinishDay,
+    ).toBeNull();
+
+    // Open counts 100, 30, 30, 30, 30 -> recent saved days are flat (no real decline).
+    const flatRecent: GoalProgressPoint[] = [
+      { day: "2026-12-24", done: 100, total: 200 },
+      { day: "2026-12-26", done: 170, total: 200 },
+      { day: "2026-12-28", done: 170, total: 200 },
+      { day: "2026-12-30", done: 170, total: 200 },
+      { day: "2026-12-31", done: 170, total: 200 },
+    ];
+    expect(
+      computeGoalTrend(flatRecent, { done: 170, total: 200 }, today)
+        ?.estimatedFinishDay,
+    ).toBeNull();
+    expect(
+      computeGoalTrend(flatRecent, { done: 175, total: 200 }, today)
+        ?.estimatedFinishDay,
+    ).toBeNull();
+  });
+
   it("returns null estimatedFinishDay when already complete or more than 365 days out", () => {
     const points: GoalProgressPoint[] = [
       { day: "2026-12-24", done: 100, total: 200 },
@@ -167,9 +199,63 @@ describe("computeHouseholdGoalFractions", () => {
         emailFunnel: null,
         attachmentSearch: null,
         qualityScorecard: null,
+        itemizationTotals: null,
+        productResearchTotals: null,
         paymentMatchStats: null,
       }),
     ).toEqual([]);
+  });
+
+  it("omits find_old_order_email when any mailbox has malformed coverage and prefers explicit live totals over stale scorecard", () => {
+    const result = computeHouseholdGoalFractions({
+      mailboxes: [
+        { searchesCompleted: 5, searchesTotal: 10 },
+        { searchesCompleted: 0, searchesTotal: 0, coverageInvalid: true },
+      ],
+      qualityScorecard: [
+        {
+          entityType: "purchase",
+          totalRecords: 20,
+          completeRecords: 12,
+          checkCounts: {
+            purchase_itemization: { open: 10, applicable: 20 },
+          },
+        },
+        {
+          entityType: "product",
+          totalRecords: 60,
+          completeRecords: 10,
+        },
+      ],
+      itemizationTotals: { done: 19, total: 20 },
+      productResearchTotals: { done: 55, total: 60 },
+    });
+    expect(result).toEqual([
+      { goalId: "itemize_purchases", done: 19, total: 20 },
+      { goalId: "research_products", done: 55, total: 60 },
+    ]);
+
+    // Explicit null live totals omit the goals rather than falling back to the stale scorecard.
+    const failedLive = computeHouseholdGoalFractions({
+      qualityScorecard: [
+        {
+          entityType: "purchase",
+          totalRecords: 20,
+          completeRecords: 12,
+          checkCounts: {
+            purchase_itemization: { open: 10, applicable: 20 },
+          },
+        },
+        {
+          entityType: "product",
+          totalRecords: 60,
+          completeRecords: 10,
+        },
+      ],
+      itemizationTotals: null,
+      productResearchTotals: null,
+    });
+    expect(failedLive).toEqual([]);
   });
 
   it("computes all 8 household-wide fraction goals from shared inputs", () => {

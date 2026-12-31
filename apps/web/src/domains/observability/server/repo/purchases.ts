@@ -23,6 +23,7 @@ import {
   dirtyPurchaseSnapshotIdsSql,
 } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { readRetailerShortlist } from "~/domains/work/server/repo/retailer-shortlist";
+import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -176,31 +177,21 @@ export async function readPaymentMatchStats(
   };
 }
 
-/**
- * Single-pass payment match totals + full unmatched merchant breakdown grouped
- * by `(trimmed raw bank merchant, account owner)` for the Background work
- * `match_payments` goal, capped at `merchantLimit`. Uses the shared
- * `unmatchedPurchaseChargeSql` and `financialTransactionAccountOwnerSql` rules
- * so row links filter the exact same population.
- */
-export async function readPaymentMatchSummary(
-  db: Database,
+/** SQL builder for {@link readPaymentMatchSummary} (exported for EXPLAIN verification). */
+export function buildPaymentMatchSummarySql(
   merchantLimit: number = BACKGROUND_ACCOUNT_LIMIT_MAX,
-): Promise<PaymentMatchSummary> {
-  const { rows } = await repositoryQueries(db).execute<{
-    total: number;
-    unmatched: number;
-    merchantsTotal: number;
-    merchants: UnmatchedMerchantRow[];
-  }>(sql`
+) {
+  return sql`
     WITH base AS MATERIALIZED (
       SELECT
         t.id,
-        nullif(btrim(t.merchant), '') AS merchant,
+        nullif(${trimTextSql(sql`t.merchant`)}, '') AS merchant,
+        mv.id AS "liveMerchantVendorId",
         abs(t."amountMinor") AS amount,
         ${unmatchedPurchaseChargeSql("t")} AS is_unmatched,
         ${financialTransactionAccountOwnerSql("t")} AS "ownerShortcode"
       FROM "FinancialTransaction" t
+      LEFT JOIN "Vendor" mv ON mv.id = t."merchantVendorId" AND ${notDeleted("mv")}
       WHERE ${notDeleted("t")}
         AND t.kind = ${financialTransactionKind.enum.purchase}
         AND t.status NOT IN (${financialTransactionStatus.enum.void}, ${financialTransactionStatus.enum.expected})
@@ -211,23 +202,40 @@ export async function readPaymentMatchSummary(
         count(*) FILTER (WHERE is_unmatched)::int AS unmatched
       FROM base
     ),
-    grouped AS (
+    grouped_raw AS (
       SELECT
         b.merchant,
         b."ownerShortcode" AS "memberShortcode",
-        v.shortcode AS "vendorShortcode",
-        v.name AS "vendorName",
+        CASE
+          WHEN count(DISTINCT b."liveMerchantVendorId") = 1
+          THEN (array_agg(b."liveMerchantVendorId") FILTER (WHERE b."liveMerchantVendorId" IS NOT NULL))[1]
+          ELSE NULL
+        END AS "storedVendorId",
         count(*)::int AS charges,
         round(coalesce(sum(b.amount), 0))::bigint AS "totalCents"
       FROM base b
+      WHERE b.is_unmatched
+      GROUP BY b.merchant, b."ownerShortcode"
+    ),
+    grouped AS (
+      SELECT
+        g.merchant,
+        g."memberShortcode",
+        coalesce(sv.shortcode, nv.shortcode) AS "vendorShortcode",
+        coalesce(sv.name, nv.name) AS "vendorName",
+        g.charges,
+        g."totalCents"
+      FROM grouped_raw g
+      LEFT JOIN "Vendor" sv ON sv.id = g."storedVendorId" AND ${notDeleted("sv")}
       LEFT JOIN LATERAL (
         SELECT min(vn.name) AS name, min(vn.shortcode) AS shortcode
         FROM "Vendor" vn
-        WHERE b.merchant IS NOT NULL AND ${notDeleted("vn")} AND lower(vn.name) = lower(b.merchant)
+        WHERE g."storedVendorId" IS NULL
+          AND g.merchant IS NOT NULL
+          AND ${notDeleted("vn")}
+          AND lower(vn.name) = lower(g.merchant)
         HAVING count(*) = 1
-      ) v ON true
-      WHERE b.is_unmatched
-      GROUP BY b.merchant, b."ownerShortcode", v.shortcode, v.name
+      ) nv ON true
     ),
     ordered AS (
       SELECT *,
@@ -256,7 +264,26 @@ export async function readPaymentMatchSummary(
         FROM ordered o
         WHERE o.rn <= ${merchantLimit}
       ), '[]'::jsonb) AS merchants
-    FROM totals`);
+    FROM totals`;
+}
+
+/**
+ * Single-pass payment match totals + full unmatched merchant breakdown grouped
+ * by `(trimmed raw bank merchant, account owner)` for the Background work
+ * `match_payments` goal, capped at `merchantLimit`. Uses the shared
+ * `unmatchedPurchaseChargeSql` and `financialTransactionAccountOwnerSql` rules
+ * so row links filter the exact same population.
+ */
+export async function readPaymentMatchSummary(
+  db: Database,
+  merchantLimit: number = BACKGROUND_ACCOUNT_LIMIT_MAX,
+): Promise<PaymentMatchSummary> {
+  const { rows } = await repositoryQueries(db).execute<{
+    total: number;
+    unmatched: number;
+    merchantsTotal: number;
+    merchants: UnmatchedMerchantRow[];
+  }>(buildPaymentMatchSummarySql(merchantLimit));
   const row = rows[0];
   const total = row?.total ?? 0;
   const unmatched = row?.unmatched ?? 0;
@@ -280,7 +307,7 @@ export async function readRecovery(db: Database) {
     db,
     shape.orderRecoveryInbox.element,
     sql`WITH charges AS (
- SELECT coalesce(nullif(btrim(t.merchant),''),${"Unknown merchant"}) AS merchant,
+ SELECT coalesce(nullif(${trimTextSql(sql`t.merchant`)}, ''), ${"Unknown merchant"}) AS merchant,
   t."amountMinor" AS amount,
   ${financialTransactionAccountOwnerSql("t")} AS "ownerShortcode"
  FROM "FinancialTransaction" t

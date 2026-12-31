@@ -202,7 +202,7 @@ export const financialTransactionScaffold = listScaffold(
     derived: {
       // An unnamed merchant leads a descending list.
       merchant: { sql: sql`${financialTransaction.merchant}`, nulls: "high" },
-      merchantExact: sql`NULLIF(btrim(${financialTransaction.merchant}), '')`,
+      merchantExact: sql`NULLIF(${trimTextSql(financialTransaction.merchant)}, '')`,
       effectiveDate,
       cardholderId: recordPartyField(
         "financialTransaction",

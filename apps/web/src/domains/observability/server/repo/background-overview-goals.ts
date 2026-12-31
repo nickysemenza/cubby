@@ -172,11 +172,15 @@ function wrapAccounts(
 
 function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
   const on = ctx.snapshot.historyEnabledAt !== null;
+  const hasInvalidCoverage =
+    ctx.snapshot.mailboxes?.some((mb) => mb.coverageInvalid === true) ?? false;
   const fraction = findOldMailFraction(ctx.snapshot.mailboxes);
-  if (on && !fraction) {
+  if (hasInvalidCoverage || (on && !fraction)) {
     return unknownGoal(
       "find_old_order_email",
-      "Mail search progress is unavailable.",
+      hasInvalidCoverage
+        ? "Mail search coverage could not be read."
+        : "Mail search progress is unavailable.",
     );
   }
   const doneTotal = fraction?.done ?? 0;
@@ -684,30 +688,81 @@ function buildItemizePurchasesGoal(
   ctx: GoalProjectionContext,
   card: ScorecardEntry | undefined,
 ): BackgroundGoalEntry {
-  const item = card?.checkCounts?.purchase_itemization;
-  const fraction = itemizePurchasesFraction(card);
-  if (!card || !item || !fraction) {
+  const snapshotTotals = ctx.snapshot.itemizationTotals;
+  let totals: { done: number; total: number; open: number } | null;
+  if (snapshotTotals === null) {
+    totals = null;
+  } else if (snapshotTotals !== undefined) {
+    totals = snapshotTotals;
+  } else {
+    // Older retained snapshots written before live `itemizationTotals` fall back to the quality scorecard.
+    const item = card?.checkCounts?.purchase_itemization;
+    const legacyFraction = itemizePurchasesFraction(card);
+    totals =
+      item && legacyFraction
+        ? {
+            done: legacyFraction.done,
+            total: legacyFraction.total,
+            open: item.open,
+          }
+        : null;
+  }
+  const fraction = itemizePurchasesFraction(totals);
+  if (!totals || !fraction) {
     return unknownGoal(
       "itemize_purchases",
-      "Quality snapshot is unavailable.",
+      "Purchase itemization totals are unavailable.",
       {
         blocker: qBlocker(ctx),
         nextAt: ctx.quietUntilIso,
       },
     );
   }
-  const acct = card.checkCounts?.purchase_vendor_account;
+  const acct = card?.checkCounts?.purchase_vendor_account;
+  const unassessed = card?.unassessed ?? 0;
   const noChrome = ctx.snapshot.chrome.connectedBrowsers === 0;
+  const activeRepairByAccount = new Map<string, { stalled: boolean }>();
+  for (const active of ctx.activeItems) {
+    if (active.goalId !== "itemize_purchases" || !active.vendorAccountId) {
+      continue;
+    }
+    const existing = activeRepairByAccount.get(active.vendorAccountId);
+    activeRepairByAccount.set(active.vendorAccountId, {
+      stalled: existing ? existing.stalled && active.stalled : active.stalled,
+    });
+  }
   const allRows = ctx.snapshot.itemizationAccountRows;
   const accountsTotal = allRows[0]?.totalAccounts ?? allRows.length;
-  const accounts = allRows.slice(0, ctx.accountLimit).map((a) =>
-    bucketAccount(a, {
+  const accounts = allRows.slice(0, ctx.accountLimit).map((a) => {
+    const activeRepair = activeRepairByAccount.get(a.vendorAccountShortcode);
+    const acctState: GoalState = activeRepair
+      ? activeRepair.stalled
+        ? "paused"
+        : "running"
+      : a.latestRepairFailed
+        ? "failed"
+        : "waiting";
+    const acctStateLabel = activeRepair
+      ? activeRepair.stalled
+        ? "Stalled"
+        : "Repairing"
+      : a.latestRepairFailed
+        ? "Failed"
+        : `${fc(a.openCount)} left`;
+    const acctReason = activeRepair
+      ? activeRepair.stalled
+        ? "Order repair appears stalled without a recent heartbeat."
+        : "Repairing unitemized purchases now."
+      : a.latestRepairFailed
+        ? "Latest order repair failed."
+        : `${countLabel(a.openCount, "checked purchase", { formatted: true })} still need line items.`;
+    return bucketAccount(a, {
       progress: fractionProgress(a.done, a.total, "itemized", {
         detail: `${fc(a.openCount)} left`,
       }),
-      state: "waiting",
-      stateLabel: `${fc(a.openCount)} left`,
-      reason: `${countLabel(a.openCount, "checked purchase", { formatted: true })} still need line items.`,
+      state: acctState,
+      stateLabel: acctStateLabel,
+      reason: acctReason,
       blocker: noChrome ? "Chrome not connected" : null,
       measures: {
         kind: "itemize",
@@ -715,16 +770,12 @@ function buildItemizePurchasesGoal(
         missing: a.openCount,
         total: a.total,
       },
-    }),
-  );
-  const state = workState(
-    ctx,
-    "itemize_purchases",
-    item.open > 0 || card.unassessed > 0 || card.unavailableRecords > 0,
-  );
+    });
+  });
+  const state = workState(ctx, "itemize_purchases", totals.open > 0);
   const blocker =
     qBlocker(ctx) ??
-    (noChrome && item.open > 0
+    (noChrome && totals.open > 0
       ? makeBlocker(
           "No Chrome browser connected",
           "chrome",
@@ -744,7 +795,7 @@ function buildItemizePurchasesGoal(
       fraction.total,
       "purchases itemized",
       {
-        detail: `${fc(item.open)} still need items${card.unassessed > 0 ? ` · ${fc(card.unassessed)} unassessed` : ""}`,
+        detail: `${fc(totals.open)} still need items${unassessed > 0 ? ` · ${fc(unassessed)} unassessed` : ""}`,
       },
     ),
     secondaryMeasure: acct
@@ -758,11 +809,9 @@ function buildItemizePurchasesGoal(
       : null,
     state,
     reason:
-      item.open > 0
-        ? `${fc(item.open)} of ${fc(item.applicable)} checked purchases still need items.`
-        : card.unassessed > 0
-          ? `${fc(card.unassessed)} purchases have not been assessed yet.`
-          : "All checked purchases are itemized.",
+      totals.open > 0
+        ? `${fc(totals.open)} of ${fc(totals.total)} checked purchases still need items.`
+        : "All checked purchases are itemized.",
     blocker,
     nextAt: ctx.quietUntilIso,
     overlapNote: null,
@@ -775,8 +824,8 @@ function buildItemizePurchasesGoal(
         fraction.total,
         "purchases itemized",
       ),
-      state: item.open > 0 ? "waiting" : "done",
-      stateLabel: item.open > 0 ? `${fc(item.open)} left` : "Caught up",
+      state: totals.open > 0 ? "waiting" : "done",
+      stateLabel: totals.open > 0 ? `${fc(totals.open)} left` : "Caught up",
       reason: "Eligible for Chrome order repair when Chrome is open and idle.",
       blocker: qLabel(ctx),
       nextAt: ctx.quietUntilIso,
@@ -903,11 +952,29 @@ function buildResearchProductsGoal(
   product: ScorecardEntry | undefined,
 ): BackgroundGoalEntry {
   const coverJob = ctx.jobByKey.get("product-cover-lookup");
-  const fraction = researchProductsFraction(product);
-  if (!product || !fraction) {
+  const snapshotTotals = ctx.snapshot.productTotals;
+  let totals: { done: number; total: number; open: number } | null;
+  if (snapshotTotals === null) {
+    totals = null;
+  } else if (snapshotTotals !== undefined) {
+    totals = snapshotTotals;
+  } else {
+    // Older retained snapshots written before live `productTotals` fall back to the quality scorecard.
+    const legacyFraction = researchProductsFraction(product);
+    totals =
+      product && legacyFraction
+        ? {
+            done: legacyFraction.done,
+            total: legacyFraction.total,
+            open: Math.max(0, legacyFraction.total - legacyFraction.done),
+          }
+        : null;
+  }
+  const fraction = researchProductsFraction(totals);
+  if (!totals || !fraction) {
     return unknownGoal(
       "research_products",
-      "Quality snapshot is unavailable.",
+      "Product research totals are unavailable.",
       {
         blocker: qBlocker(ctx),
         nextAt: coverJob?.nextRunAt ?? null,
@@ -953,17 +1020,11 @@ function buildResearchProductsGoal(
       },
     });
   });
-  const { researchGaps, waitingEvidence } = product.blockers;
-  const incompleteProducts = Math.max(
-    0,
-    product.totalRecords - product.completeRecords,
-  );
-  const incomplete =
-    researchGaps > 0 ||
-    waitingEvidence > 0 ||
-    product.unassessed > 0 ||
-    product.unavailableRecords > 0 ||
-    incompleteProducts > 0;
+  const researchGaps = product?.blockers.researchGaps ?? 0;
+  const waitingEvidence = product?.blockers.waitingEvidence ?? 0;
+  const unassessed = product?.unassessed ?? 0;
+  const incompleteProducts = totals.open;
+  const incomplete = incompleteProducts > 0;
   const state: GoalState = isRunning(ctx, "research_products")
     ? "running"
     : activeFailure
@@ -979,24 +1040,29 @@ function buildResearchProductsGoal(
         "chrome",
       )
     : (qBlocker(ctx) ??
-      (waitingEvidence > 0
+      (incomplete && waitingEvidence > 0
         ? makeBlocker(`${fc(waitingEvidence)} waiting for evidence`, "system")
         : null));
+  const detail = !incomplete
+    ? null
+    : product
+      ? `${fc(researchGaps)} research gaps · ${fc(waitingEvidence)} waiting for evidence${unassessed > 0 ? ` · ${fc(unassessed)} unassessed` : ""}`
+      : `${fc(incompleteProducts)} incomplete`;
   return makeGoal({
     id: "research_products",
     progress: fractionProgress(
       fraction.done,
       fraction.total,
       "products complete",
-      {
-        detail: `${fc(researchGaps)} research gaps · ${fc(waitingEvidence)} waiting for evidence${product.unassessed > 0 ? ` · ${fc(product.unassessed)} unassessed` : ""}`,
-      },
+      { detail },
     ),
     state,
     stateLabel: activeFailure
       ? `Failed ${clock(activeFailure.at, ctx.now)}`
       : goalStateLabel(state),
-    reason: `${fc(researchGaps)} open research gaps, ${fc(waitingEvidence)} waiting for evidence, ${fc(product.unassessed)} unassessed.`,
+    reason: incomplete
+      ? `${fc(incompleteProducts)} of ${fc(totals.total)} products still incomplete.`
+      : "All products are complete.",
     blocker,
     nextAt: coverJob?.nextRunAt ?? null,
     overlapNote: null,
@@ -1277,7 +1343,7 @@ function buildSystemUpkeepGoal(
       state: sState,
       stateLabel: goalStateLabel(sState, { done: "Done" }),
       reason: job.description,
-      blocker: job.lastError,
+      blocker: null,
       nextAt: job.nextRunAt,
     });
   });
@@ -1292,13 +1358,20 @@ function buildSystemUpkeepGoal(
     state,
     stateLabel: goalStateLabel(state, { done: "Healthy" }),
     reason: failed
-      ? `${failed.label} failed: ${failed.lastError ?? "see Runs"}.`
+      ? "Scheduled maintenance needs attention."
       : running
         ? `${running.label} is running.`
         : anyUnobserved
           ? "One or more upkeep jobs have unobserved status."
           : "Scheduled maintenance and recovery jobs are healthy.",
-    blocker: failed ? makeBlocker(`${failed.label} failed`, "system") : null,
+    blocker: failed
+      ? makeBlocker(
+          failed.lastError
+            ? `${failed.label} failed: ${failed.lastError}`
+            : `${failed.label} failed`,
+          "system",
+        )
+      : null,
     nextAt,
     sources,
   });

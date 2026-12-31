@@ -35,6 +35,7 @@ import {
   auditLog,
   deviceAlertDelivery,
   email as emailTable,
+  financialTransaction,
   financialTransactionAllocation,
   goalProgressDay,
   mailboxCursor,
@@ -47,10 +48,13 @@ import {
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { readBackgroundOverview } from "./background-overview";
 import {
+  buildItemizationAccountsSql,
   buildOverviewRunRowsSql,
+  buildProductAccountsSql,
   buildUnlinkedMailAccountsSql,
   readMailboxSearches,
 } from "./background-overview-inputs";
@@ -59,6 +63,7 @@ import {
   upsertDailyGoalProgress,
 } from "./goal-progress-day";
 import { readHouseholdPulse } from "./household-pulse";
+import { buildPaymentMatchSummarySql } from "./purchases";
 import { readQualityOverview } from "./quality";
 import { readSourcesOverview } from "./sources";
 import {
@@ -1296,10 +1301,17 @@ describe("background overview and vendor account overview", () => {
       degradedOverview.data!.goals.find((g) => g.id === "sort_retained_mail")
         ?.state,
     ).toBe("unknown");
+    // Itemize and research read their own live totals directly from Postgres,
+    // so a Quality snapshot outage degrades scorecard-only details without
+    // losing their live totals; nutrition still requires the quality scorecard.
     expect(
       degradedOverview.data!.goals.find((g) => g.id === "itemize_purchases")
         ?.state,
-    ).toBe("unknown");
+    ).not.toBe("unknown");
+    expect(
+      degradedOverview.data!.goals.find((g) => g.id === "research_products")
+        ?.state,
+    ).not.toBe("unknown");
     expect(
       degradedOverview.data!.goals.find((g) => g.id === "nutrition")?.state,
     ).toBe("unknown");
@@ -2437,5 +2449,842 @@ describe("background overview and vendor account overview", () => {
       sql`EXPLAIN (FORMAT JSON) ${buildUnlinkedMailAccountsSql(10, bucketCtx)}`,
     );
     expect(bucketPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+  });
+
+  it("reconciles live itemize/research totals against stale quality, counts distinct latest-failed incomplete products, projects itemize repair row states, prefers consistent stored merchantVendorId with trimTextSql, preserves saved progress on malformed mailbox coverage, and runs daily_goal_progress idempotently", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+    const memberA = await seedMember(
+      ctx.db,
+      "rfma1",
+      "Member Review A",
+      "609876543210987654321",
+    );
+    const memberB = await seedMember(
+      ctx.db,
+      "rfmb2",
+      "Member Review B",
+      "609876543210987654322",
+    );
+    await setHistoricalMailImport(ctx.db, true);
+
+    const [
+      vendorRun,
+      vendorStall,
+      vendorFail,
+      vendorCleared,
+      vendorNameMatch,
+      vendorOther,
+    ] = await Promise.all([
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Repair Run" }),
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Repair Stall" }),
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Repair Fail" }),
+      insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Repair Cleared",
+      }),
+      insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Unique Store",
+      }),
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Alt Vendor" }),
+    ]);
+
+    const [acctRun, acctStall, acctFail, acctCleared] = await Promise.all([
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorRun.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorStall.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorFail.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorCleared.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+    ]);
+
+    // 1. Itemize purchases: 4 accounts each with 1 gap purchase + 1 unassigned gap + 1 passed purchase
+    //    -> live totals: total=6, open=5, done=1, inNoRow=1; sum(rows open)=4; 4 + 1 = 5.
+    const [pRun, pStall, pFail, pCleared, pUnassigned, pDone] =
+      await Promise.all([
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorRun.id,
+          vendorAccountId: acctRun.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorStall.id,
+          vendorAccountId: acctStall.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorFail.id,
+          vendorAccountId: acctFail.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorCleared.id,
+          vendorAccountId: acctCleared.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorRun.id,
+          vendorAccountId: null,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorRun.id,
+          vendorAccountId: acctRun.id,
+          date: "2026-12-03",
+        }),
+      ]);
+    const purchaseRulesVersion = storedEntryFor("purchase").rulesVersion;
+    await q.insert(qualitySnapshot).values([
+      {
+        entityId: pRun.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pStall.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pFail.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pCleared.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pUnassigned.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pDone.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "pass" },
+      },
+    ]);
+
+    // Itemize repair runs for the 4 accounts (Fix 3):
+    const repairBase = {
+      purpose: "purchase_repair" as const,
+      trigger: "scheduled" as const,
+      cause: "scheduled" as const,
+      actorUserId: memberA.userId,
+      actorName: "Member Review A",
+      actorEmail: "rfma1@example.test",
+      actorLedgerPartyShortcode: memberA.partyShortcode,
+      actorLedgerPartyName: "Member Review A",
+      actorLedgerPartyKind: "member" as const,
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      ledgerPartyId: memberA.partyId,
+    };
+    // Account 1: active running (fresh heartbeat) -> Repairing.
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "running",
+      vendorId: vendorRun.id,
+      vendorAccountId: acctRun.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 2 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 30_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctRun.id,
+      }),
+    });
+    // Account 2: active running but stalled (stale updatedAt > 20m ago) -> paused / Stalled.
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "running",
+      vendorId: vendorStall.id,
+      vendorAccountId: acctStall.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 45 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 40 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctStall.id,
+      }),
+    });
+    // Account 3: earlier completed, then newer failed -> failed / Failed.
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "completed",
+      vendorId: vendorFail.id,
+      vendorAccountId: acctFail.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 60 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctFail.id,
+      }),
+    });
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "failed",
+      vendorId: vendorFail.id,
+      vendorAccountId: acctFail.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctFail.id,
+      }),
+    });
+    // Account 4: earlier failed, then newer completed -> waiting (cleared).
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "failed",
+      vendorId: vendorCleared.id,
+      vendorAccountId: acctCleared.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 60 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctCleared.id,
+      }),
+    });
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "completed",
+      vendorId: vendorCleared.id,
+      vendorAccountId: acctCleared.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctCleared.id,
+      }),
+    });
+
+    // 2. Research products (Fix 2):
+    //    - prodMultiFail (incomplete, bought on acctRun): 2 failed commands -> counts as 1 distinct product.
+    //    - prodCleared (incomplete, bought on acctRun): failed then usable completed -> cleared (0).
+    //    - prodChallenge (incomplete, bought on acctRun): failed then completed with challenge -> still failed (1).
+    //    - prodComplete (complete, bought on acctRun): failed command -> excluded because complete (0).
+    //    - prodUnbought (incomplete, NOT bought on acctRun): failed command referencing acctRun -> excluded (0).
+    const [
+      prodMultiFail,
+      prodCleared,
+      prodChallenge,
+      prodComplete,
+      prodUnbought,
+    ] = await Promise.all([
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Multi-Fail Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Cleared Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Challenge Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Complete Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Unbought Product",
+      }),
+    ]);
+    const allPassProductChecks = Object.fromEntries(
+      dataChecksByEntity.product.options.map((check) => [
+        check,
+        "pass" as const,
+      ]),
+    );
+    await q.insert(qualitySnapshot).values({
+      entityId: prodComplete.id,
+      kind: "product",
+      rulesVersion: storedEntryFor("product").rulesVersion,
+      checks: allPassProductChecks,
+    });
+    for (const prod of [
+      prodMultiFail,
+      prodCleared,
+      prodChallenge,
+      prodComplete,
+    ]) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        purchaseId: pRun.id,
+        productId: prod.id,
+        name: prod.name,
+        cost: 500n,
+        costType: "materials",
+        lineKind: "principal",
+        date: "2026-12-03",
+      });
+    }
+    const seedProductRun = (productId: string, minutesAgo: number) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "product_enrichment",
+        trigger: "scheduled",
+        cause: "scheduled",
+        status: "completed",
+        actorUserId: memberA.userId,
+        actorName: "Member Review A",
+        actorEmail: "rfma1@example.test",
+        actorLedgerPartyShortcode: memberA.partyShortcode,
+        actorLedgerPartyName: "Member Review A",
+        actorLedgerPartyKind: "member",
+        coordinatorModel: "synthetic-model",
+        ledgerPartyId: memberA.partyId,
+        vendorId: vendorRun.id,
+        vendorAccountId: acctRun.id,
+        startedAt: new Date(DAYTIME_NOW.getTime() - minutesAgo * 60_000),
+        endedAt: new Date(DAYTIME_NOW.getTime() - (minutesAgo - 1) * 60_000),
+        updatedAt: new Date(DAYTIME_NOW.getTime() - (minutesAgo - 1) * 60_000),
+        input: fromPartial({
+          kind: CAPTURE_PRODUCT_KIND,
+          productId,
+        }),
+      });
+    const [runMultiFail, runCleared, runChallenge, runComplete, runUnbought] =
+      await Promise.all([
+        seedProductRun(prodMultiFail.id, 30),
+        seedProductRun(prodCleared.id, 28),
+        seedProductRun(prodChallenge.id, 26),
+        seedProductRun(prodComplete.id, 24),
+        seedProductRun(prodUnbought.id, 22),
+      ]);
+    const okObservation = {
+      url: "https://repair-run.example/item/1",
+      finalUrl: "https://repair-run.example/item/1",
+      origin: "https://repair-run.example",
+      title: "Synthetic Item",
+      kind: "product" as const,
+      headings: ["Synthetic Item"],
+      text: "Synthetic Item",
+      tables: [],
+      identifiers: {},
+      links: [],
+      images: [],
+      challenge: { detected: false },
+      truncated: false,
+      observedAt: new Date(DAYTIME_NOW.getTime() - 5 * 60_000).toISOString(),
+    };
+    await q.insert(browserAgentCommand).values([
+      {
+        runId: runMultiFail.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-mf-1",
+        piTaskId: "task-mf-1",
+        kind: "read",
+        url: "https://repair-run.example/item/mf-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 25 * 60_000),
+      },
+      {
+        runId: runMultiFail.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-mf-2",
+        piTaskId: "task-mf-2",
+        kind: "read",
+        url: "https://repair-run.example/item/mf-2",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      },
+      {
+        runId: runCleared.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-cl-1",
+        piTaskId: "task-cl-1",
+        kind: "read",
+        url: "https://repair-run.example/item/cl-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+      },
+      {
+        runId: runCleared.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-cl-2",
+        piTaskId: "task-cl-2",
+        kind: "read",
+        url: "https://repair-run.example/item/cl-2",
+        expectedHost: "repair-run.example",
+        status: "completed",
+        observation: okObservation,
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+      },
+      {
+        runId: runChallenge.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-ch-1",
+        piTaskId: "task-ch-1",
+        kind: "read",
+        url: "https://repair-run.example/item/ch-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 16 * 60_000),
+      },
+      {
+        runId: runChallenge.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-ch-2",
+        piTaskId: "task-ch-2",
+        kind: "read",
+        url: "https://repair-run.example/item/ch-2",
+        expectedHost: "repair-run.example",
+        status: "completed",
+        observation: {
+          ...okObservation,
+          challenge: { detected: true, reason: "captcha" as const },
+        },
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 8 * 60_000),
+      },
+      {
+        runId: runComplete.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-co-1",
+        piTaskId: "task-co-1",
+        kind: "read",
+        url: "https://repair-run.example/item/co-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 14 * 60_000),
+      },
+      {
+        runId: runUnbought.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-ub-1",
+        piTaskId: "task-ub-1",
+        kind: "read",
+        url: "https://repair-run.example/item/ub-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 12 * 60_000),
+      },
+    ]);
+
+    // 3. Payment merchant trimming (Fix 4) + consistent stored merchantVendorId (Fix 5):
+    const finAcct = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Review Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: memberA.partyId,
+    });
+    // Consistent stored merchantVendorId across a tab/newline-padded group (one set, one null).
+    const storedTx1 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "\tCORNER CAFE POS #9\n",
+      amount: 1500n,
+    });
+    await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "CORNER CAFE POS #9",
+      amount: 2500n,
+    });
+    await q
+      .update(financialTransaction)
+      .set({ merchantVendorId: vendorRun.id })
+      .where(eq(financialTransaction.id, storedTx1.id));
+
+    // Conflicting stored merchantVendorId on a group whose text matches vendorNameMatch -> falls back to unique name match.
+    const conflictTx1 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: `  ${vendorNameMatch.name}\t`,
+      amount: 1000n,
+    });
+    const conflictTx2 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: vendorNameMatch.name,
+      amount: 1200n,
+    });
+    await q
+      .update(financialTransaction)
+      .set({ merchantVendorId: vendorRun.id })
+      .where(eq(financialTransaction.id, conflictTx1.id));
+    await q
+      .update(financialTransaction)
+      .set({ merchantVendorId: vendorOther.id })
+      .where(eq(financialTransaction.id, conflictTx2.id));
+
+    // Tab/newline whitespace-only merchant collapses into merchant: null.
+    await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: " \t\n ",
+      amount: 900n,
+    });
+
+    // 4. Malformed mailbox coverage (Fix 7):
+    //    Seed a good saved point for today, then write malformed JSON to Member A's MailboxCursor.coverage.
+    await q.insert(goalProgressDay).values({
+      goalId: "find_old_order_email",
+      day: "2026-12-04",
+      done: 5,
+      total: 10,
+      recordedAt: new Date(DAYTIME_NOW.getTime() - 60_000),
+    });
+    await q.insert(mailboxCursor).values({
+      ledgerPartyId: memberA.partyId,
+      provider: "gmail",
+      mailboxId: "609876543210987654321",
+      coverage: { broken: "not-a-valid-coverage-object" } as never,
+    });
+
+    const searchedMailboxes = await readMailboxSearches(ctx.db, DAYTIME_NOW);
+    const mbA = searchedMailboxes.find(
+      (m) => m.memberShortcode === memberA.partyShortcode,
+    );
+    const mbB = searchedMailboxes.find(
+      (m) => m.memberShortcode === memberB.partyShortcode,
+    );
+    expect(mbA?.coverageInvalid).toBe(true);
+    // Absent coverage (no cursor row for memberB) is NOT invalid.
+    expect(mbB?.coverageInvalid).toBeUndefined();
+
+    // Fix 6 + Fix 7: execute daily_goal_progress twice (idempotent), preserving saved find_old_order_email (5/10).
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    const savedToday = await q
+      .select()
+      .from(goalProgressDay)
+      .where(eq(goalProgressDay.day, "2026-12-04"));
+    const savedByGoal = new Map(savedToday.map((r) => [r.goalId, r]));
+    expect(savedByGoal.get("find_old_order_email")).toMatchObject({
+      done: 5,
+      total: 10,
+    });
+    expect(savedByGoal.get("itemize_purchases")).toMatchObject({
+      done: 1,
+      total: 6,
+    });
+    expect(savedByGoal.get("research_products")).toMatchObject({
+      done: 1,
+      total: 5,
+    });
+
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      activeSlotHolders: {},
+      sweeps: [],
+    });
+
+    // Deliberately stale quality snapshot (Fix 1): says 0 open purchases & 0 incomplete products
+    // while live DB has 5 open purchases & 4 incomplete products.
+    const staleQuality = await readQualityOverview(ctx.db);
+    const staleQualityModified = {
+      ...staleQuality,
+      entityScorecard: staleQuality.entityScorecard.map((entry) =>
+        entry.entityType === "purchase"
+          ? {
+              ...entry,
+              unassessed: 2,
+              checkCounts: {
+                ...entry.checkCounts,
+                purchase_itemization: { open: 0, applicable: 99 },
+              },
+            }
+          : entry.entityType === "product"
+            ? {
+                ...entry,
+                totalRecords: 99,
+                completeRecords: 99,
+                unassessed: 0,
+              }
+            : entry,
+      ),
+    };
+    const ports = {
+      readSources: async () => ({
+        data: await readSourcesOverview(
+          ctx.db,
+          {
+            shopGate: async () => ({
+              provider: "shop",
+              connected: false,
+              status: "open",
+              retryAt: null,
+              streak: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              lastUpstream429At: null,
+              lastErrorDetail: null,
+              updatedAt: null,
+            }),
+            parcelAccount: async () => null,
+          },
+          DAYTIME_NOW,
+        ),
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readQuality: async () => ({
+        data: staleQualityModified,
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readPulse: async () => ({ data: null, computedAt: null }),
+      readMailSearches: async () => ({
+        data: searchedMailboxes,
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      resolveParty: async () => ({
+        id: memberA.partyId,
+        shortcode: memberA.partyShortcode,
+      }),
+    };
+
+    const overviewA = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      ports,
+      {
+        now: DAYTIME_NOW,
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+      },
+    );
+    const dataA = overviewA.data!;
+
+    // Fix 1: itemize_purchases matches live totals (1/6, 5 open) and reconciles exactly, ignoring stale 99/99 scorecard.
+    const itemizeGoal = dataA.goals.find((g) => g.id === "itemize_purchases")!;
+    expect(itemizeGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 1,
+      total: 6,
+    });
+    expect(itemizeGoal.state).toBe("running");
+    expect(itemizeGoal.reason).toContain("5 of 6");
+    expect(itemizeGoal.progress.detail).toContain("2 unassessed");
+    const itemizeSrc = itemizeGoal.sources[0]!;
+    const itemizeOpenSum = itemizeSrc.accounts.reduce(
+      (sum, a) =>
+        sum + (a.measures?.kind === "itemize" ? a.measures.missing : 0),
+      0,
+    );
+    expect(
+      itemizeOpenSum -
+        (itemizeSrc.overlap?.extraRowCount ?? 0) +
+        (itemizeSrc.overlap?.inNoRow ?? 0),
+    ).toBe(5);
+
+    // Fix 3: Itemize row statuses for Member A.
+    const itemizeAcctById = new Map(
+      itemizeSrc.accounts.map((a) => [a.vendorAccountId, a]),
+    );
+    expect(itemizeAcctById.get(acctRun.shortcode)).toMatchObject({
+      state: "running",
+      stateLabel: "Repairing",
+    });
+    expect(itemizeAcctById.get(acctStall.shortcode)).toMatchObject({
+      state: "paused",
+      stateLabel: "Stalled",
+    });
+    expect(itemizeAcctById.get(acctFail.shortcode)).toMatchObject({
+      state: "failed",
+      stateLabel: "Failed",
+    });
+    expect(itemizeAcctById.get(acctCleared.shortcode)).toMatchObject({
+      state: "waiting",
+    });
+
+    // Fix 1 & 2: research_products matches live totals (1/5, 4 open), reconciles exactly, and failed === 2
+    // (prodMultiFail + prodChallenge; prodCleared cleared, prodComplete excluded, prodUnbought excluded).
+    const researchGoal = dataA.goals.find((g) => g.id === "research_products")!;
+    expect(researchGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 1,
+      total: 5,
+    });
+    expect(researchGoal.sources[0]?.progress).toMatchObject({
+      kind: "count",
+      value: 4,
+    });
+    const researchSrc = researchGoal.sources[0]!;
+    const researchOpenSum = researchSrc.accounts.reduce(
+      (sum, a) => sum + (a.measures?.kind === "research" ? a.measures.left : 0),
+      0,
+    );
+    expect(
+      researchOpenSum -
+        (researchSrc.overlap?.extraRowCount ?? 0) +
+        (researchSrc.overlap?.inNoRow ?? 0),
+    ).toBe(4);
+    expect(
+      researchSrc.accounts.find((a) => a.vendorAccountId === acctRun.shortcode)
+        ?.measures,
+    ).toEqual({
+      kind: "research",
+      researched: 1,
+      left: 3,
+      failed: 2,
+      total: 4,
+    });
+
+    // Fix 4 & 5: Merchant grouping uses trimTextSql and prefers consistent stored merchantVendorId.
+    const paymentsSrc = dataA.goals.find((g) => g.id === "match_payments")!
+      .sources[0]!;
+    const storedVendorRow = paymentsSrc.accounts.find(
+      (a) =>
+        a.measures?.kind === "charges" &&
+        a.measures.merchant === "CORNER CAFE POS #9",
+    );
+    expect(storedVendorRow).toMatchObject({
+      vendorId: vendorRun.shortcode,
+      label: vendorRun.name,
+      measures: {
+        kind: "charges",
+        charges: 2,
+        totalCents: 4000,
+        merchant: "CORNER CAFE POS #9",
+      },
+    });
+    const conflictFallbackRow = paymentsSrc.accounts.find(
+      (a) =>
+        a.measures?.kind === "charges" &&
+        a.measures.merchant === vendorNameMatch.name,
+    );
+    expect(conflictFallbackRow).toMatchObject({
+      vendorId: vendorNameMatch.shortcode,
+      label: vendorNameMatch.name,
+      measures: {
+        kind: "charges",
+        charges: 2,
+        totalCents: 2200,
+        merchant: vendorNameMatch.name,
+      },
+    });
+    const blankRow = paymentsSrc.accounts.find(
+      (a) => a.measures?.kind === "charges" && a.measures.merchant === null,
+    );
+    expect(blankRow?.measures).toEqual({
+      kind: "charges",
+      charges: 1,
+      totalCents: 900,
+      merchant: null,
+    });
+
+    // Fix 7: Malformed mailbox coverage renders find_old_order_email as unknown (unavailable), not zero.
+    const oldMailGoal = dataA.goals.find(
+      (g) => g.id === "find_old_order_email",
+    )!;
+    expect(oldMailGoal.state).toBe("unknown");
+    expect(oldMailGoal.progress).toMatchObject({
+      kind: "freshness",
+      label: "Unavailable",
+    });
+
+    // Privacy check (Fix 2 & Fix 3): Member B sees waiting on Member A's itemize rows and null failed on research rows.
+    const overviewB = await readBackgroundOverview(
+      ctx.db,
+      memberB.actor,
+      {
+        ...ports,
+        resolveParty: async () => ({
+          id: memberB.partyId,
+          shortcode: memberB.partyShortcode,
+        }),
+      },
+      { now: DAYTIME_NOW, accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+    );
+    const itemizeB = overviewB.data!.goals.find(
+      (g) => g.id === "itemize_purchases",
+    )!;
+    expect(
+      itemizeB.sources[0]!.accounts.every((a) => a.state === "waiting"),
+    ).toBe(true);
+    const researchB = overviewB.data!.goals.find(
+      (g) => g.id === "research_products",
+    )!;
+    expect(
+      researchB.sources[0]!.accounts.every(
+        (a) => a.measures?.kind === "research" && a.measures.failed === null,
+      ),
+    ).toBe(true);
+
+    // Verify EXPLAIN plans for changed account queries compile cleanly and execute without error.
+    const itemizePlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+      sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10, memberA.userId)}`,
+    );
+    expect(itemizePlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+    const productPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+      sql`EXPLAIN (FORMAT JSON) ${buildProductAccountsSql(10, {
+        userId: memberA.userId,
+        partyId: memberA.partyId,
+      })}`,
+    );
+    expect(productPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+    const paymentsPlan = await q.execute<{
+      "QUERY PLAN": { Plan: PlanNode }[];
+    }>(sql`EXPLAIN (FORMAT JSON) ${buildPaymentMatchSummarySql(10)}`);
+    expect(paymentsPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
   });
 });

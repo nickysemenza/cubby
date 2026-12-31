@@ -221,6 +221,12 @@ const vendorSenderQuestionSyncJobSchema = z.strictObject({
   sender: z.string().nullable(),
 });
 
+/** Record today's household goal progress snapshot outside `daily-maintenance`. */
+const dailyGoalProgressJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("daily_goal_progress"),
+});
+
 export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
@@ -269,6 +275,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   parcelRegisterShipmentJobSchema,
   messageIntakeProcessJobSchema,
   vendorSenderQuestionSyncJobSchema,
+  dailyGoalProgressJobSchema,
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;

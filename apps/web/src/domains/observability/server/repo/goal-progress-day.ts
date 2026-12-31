@@ -12,7 +12,11 @@ import { createLogger } from "~/server/observability/log";
 import { readCohorts } from "./cohorts";
 import { readAttachmentSearch } from "./coverage";
 import { readEmailFunnels } from "./email";
-import { readMailboxSearches } from "./overview-shared";
+import {
+  readItemizationTotals,
+  readMailboxSearches,
+  readProductResearchTotals,
+} from "./overview-shared";
 import { readPaymentMatchStats } from "./purchases";
 
 const log = createLogger("goal-progress-day");
@@ -46,7 +50,11 @@ type QualityScorecardRow = {
 
 export type HouseholdGoalFractionInputs = {
   mailboxes?:
-    | readonly { searchesCompleted: number; searchesTotal: number }[]
+    | readonly {
+        searchesCompleted: number;
+        searchesTotal: number;
+        coverageInvalid?: boolean;
+      }[]
     | null;
   emailFunnel?: {
     known: number;
@@ -62,6 +70,8 @@ export type HouseholdGoalFractionInputs = {
     textVectorsMissing: number;
   } | null;
   qualityScorecard?: readonly QualityScorecardRow[] | null;
+  itemizationTotals?: GoalFraction | null;
+  productResearchTotals?: GoalFraction | null;
   paymentMatchStats?: {
     totalPurchaseCharges: number;
     matchedPurchaseCharges: number;
@@ -78,6 +88,7 @@ export function findOldMailFraction(
   mailboxes: HouseholdGoalFractionInputs["mailboxes"],
 ): GoalFraction | null {
   if (!mailboxes) return null;
+  if (mailboxes.some((mb) => mb.coverageInvalid === true)) return null;
   let done = 0;
   let total = 0;
   for (const mb of mailboxes) {
@@ -123,9 +134,13 @@ export function importOrderEmailFraction(
 
 /** Single-owner fraction calculation for `itemize_purchases`. */
 export function itemizePurchasesFraction(
-  purchaseCard: QualityScorecardRow | null | undefined,
+  source: GoalFraction | QualityScorecardRow | null | undefined,
 ): GoalFraction | null {
-  const item = purchaseCard?.checkCounts?.purchase_itemization;
+  if (!source) return null;
+  if ("done" in source && "total" in source) {
+    return safeFraction(source.done, source.total);
+  }
+  const item = source.checkCounts?.purchase_itemization;
   if (!item) return null;
   return safeFraction(
     Math.max(0, item.applicable - item.open),
@@ -146,10 +161,13 @@ export function matchPaymentsFraction(
 
 /** Single-owner fraction calculation for `research_products`. */
 export function researchProductsFraction(
-  productCard: QualityScorecardRow | null | undefined,
+  source: GoalFraction | QualityScorecardRow | null | undefined,
 ): GoalFraction | null {
-  if (!productCard) return null;
-  return safeFraction(productCard.completeRecords, productCard.totalRecords);
+  if (!source) return null;
+  if ("done" in source && "total" in source) {
+    return safeFraction(source.done, source.total);
+  }
+  return safeFraction(source.completeRecords, source.totalRecords);
 }
 
 /** Single-owner fraction calculation for `nutrition` (food products). */
@@ -193,9 +211,23 @@ export function computeHouseholdGoalFractions(
     ["find_old_order_email", findOldMailFraction(inputs.mailboxes)],
     ["sort_retained_mail", sortRetainedMailFraction(inputs.emailFunnel)],
     ["import_order_email", importOrderEmailFraction(inputs.emailFunnel)],
-    ["itemize_purchases", itemizePurchasesFraction(byEntity.get("purchase"))],
+    [
+      "itemize_purchases",
+      itemizePurchasesFraction(
+        inputs.itemizationTotals !== undefined
+          ? inputs.itemizationTotals
+          : byEntity.get("purchase"),
+      ),
+    ],
     ["match_payments", matchPaymentsFraction(inputs.paymentMatchStats)],
-    ["research_products", researchProductsFraction(byEntity.get("product"))],
+    [
+      "research_products",
+      researchProductsFraction(
+        inputs.productResearchTotals !== undefined
+          ? inputs.productResearchTotals
+          : byEntity.get("product"),
+      ),
+    ],
     ["nutrition", nutritionFraction(byEntity.get("product"))],
     ["photos_and_search", photosAndSearchFraction(inputs.attachmentSearch)],
   ];
@@ -230,7 +262,8 @@ const openWork = (p: GoalFraction): number => Math.max(0, p.total - p.done);
  * - `doneChange` and `openChange` compare `sinceDay` to the current live value.
  * - `estimatedFinishDay` is `null` unless at least 5 saved days span at least
  *   7 days, current open work is > 0, net open fell over the window (so a
- *   growing total never invents a finish date), open work did not rise across
+ *   growing total never invents a finish date), current live open is no higher
+ *   than the last saved open count, open work declined (and never rose) across
  *   the most recent 3 saved days, and the linear projection is <= 365 days out.
  */
 export function computeGoalTrend(
@@ -268,13 +301,15 @@ export function computeGoalTrend(
       GoalProgressPoint,
       GoalProgressPoint,
     ];
-    const recentDidNotRise =
-      openWork(r1) <= openWork(r0) && openWork(r2) <= openWork(r1);
+    const recentDeclined =
+      openWork(r1) <= openWork(r0) &&
+      openWork(r2) <= openWork(r1) &&
+      openWork(r2) < openWork(r0);
     if (
       spanDays >= MIN_ESTIMATE_SPAN_DAYS &&
       netOpenDrop > 0 &&
-      currentOpen < firstOpen &&
-      recentDidNotRise
+      currentOpen <= lastOpen &&
+      recentDeclined
     ) {
       const netDailyRate = netOpenDrop / spanDays;
       const daysRemaining = Math.ceil(currentOpen / netDailyRate);
@@ -374,9 +409,9 @@ async function readSafe<T>(
 }
 
 /**
- * Viewer-independent daily progress recorder invoked from the daytime
- * `daily-maintenance` scheduled job. Each input degrades independently so a
- * missing input writes nothing for its goals rather than zero.
+ * Viewer-independent daily progress recorder invoked from the dedicated
+ * `daily_goal_progress` background queue job. Each input degrades independently
+ * so a missing input writes nothing for its goals rather than zero.
  */
 export async function recordDailyGoalProgress(
   db: Database,
@@ -390,6 +425,12 @@ export async function recordDailyGoalProgress(
     readAttachmentSearch(db),
   );
   const cohorts = await readSafe("quality_cohorts", () => readCohorts(db));
+  const itemizationTotals = await readSafe("itemization_totals", () =>
+    readItemizationTotals(db),
+  );
+  const productResearchTotals = await readSafe("product_research_totals", () =>
+    readProductResearchTotals(db),
+  );
   const paymentMatchStats = await readSafe("payment_match_stats", () =>
     readPaymentMatchStats(db),
   );
@@ -408,6 +449,8 @@ export async function recordDailyGoalProgress(
         : null,
       attachmentSearch,
       qualityScorecard: cohorts?.entityScorecard ?? null,
+      itemizationTotals,
+      productResearchTotals,
       paymentMatchStats,
     },
     now,
