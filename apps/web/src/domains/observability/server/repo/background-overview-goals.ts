@@ -225,13 +225,13 @@ function buildReadNewMailGoal(
       progress: freshnessProgress(
         mb.lastPolledAt,
         mb.lastPolledAt
-          ? `Checked ${clock(mb.lastPolledAt)}`
+          ? `Checked ${clock(mb.lastPolledAt, ctx.now)}`
           : "Not yet checked",
       ),
       state: mb.lastPolledAt ? "done" : "waiting",
       stateLabel: mb.lastPolledAt ? "Current" : "Pending",
       reason: mb.lastPolledAt
-        ? `Last polled at ${clock(mb.lastPolledAt)}.`
+        ? `Last polled at ${clock(mb.lastPolledAt, ctx.now)}.`
         : "No incremental poll recorded yet.",
       blocker: qLabel(ctx),
       nextAt: job?.nextRunAt ?? null,
@@ -239,24 +239,28 @@ function buildReadNewMailGoal(
   );
   const state = scheduledState(ctx, job, Boolean(gate));
   const reason = gate
-    ? `${gate.label} paused until ${clock(gate.blockedUntil)}.`
+    ? `${gate.label} paused until ${clock(gate.blockedUntil, ctx.now)}.`
     : state === "unknown"
       ? "Scheduler status unavailable."
       : checkedAt
-        ? `Last mailbox check succeeded at ${clock(checkedAt)}.`
+        ? `Last mailbox check succeeded at ${clock(checkedAt, ctx.now)}.`
         : "Waiting for next scheduled Gmail poll.";
   return makeGoal({
     id: "read_new_mail",
     progress: freshnessProgress(
       checkedAt,
-      checkedAt ? `Checked ${clock(checkedAt)}` : "Not yet checked",
-      job?.nextRunAt ? `Next check ${clock(job.nextRunAt)}` : null,
+      checkedAt ? `Checked ${clock(checkedAt, ctx.now)}` : "Not yet checked",
+      job?.nextRunAt ? `Next check ${clock(job.nextRunAt, ctx.now)}` : null,
     ),
     state,
     stateLabel: goalStateLabel(state, { paused: "Rate limited" }),
     reason,
     blocker: gate
-      ? rateLimitBlocker(`${gate.label} rate limited`, gate.blockedUntil)
+      ? rateLimitBlocker(
+          `${gate.label} rate limited`,
+          gate.blockedUntil,
+          ctx.now,
+        )
       : qBlocker(ctx),
     nextAt: gate?.blockedUntil ?? job?.nextRunAt ?? null,
     sources,
@@ -525,12 +529,12 @@ function buildShopOrderHistoryGoal(
     state,
     stateLabel: goalStateLabel(state, { paused: "Rate limited" }),
     reason: rateLimited
-      ? `Shop rate limited; retry at ${clock(retryAt)}.`
+      ? `Shop rate limited; retry at ${clock(retryAt, ctx.now)}.`
       : oldest
         ? `Oldest Shop order reached is ${day(oldest)}.`
         : "Waiting for next Shop sync.",
     blocker: rateLimited
-      ? rateLimitBlocker("Shop provider rate limit", retryAt)
+      ? rateLimitBlocker("Shop provider rate limit", retryAt, ctx.now)
       : qBlocker(ctx),
     nextAt: retryAt ?? job?.nextRunAt ?? null,
     sources,
@@ -780,10 +784,10 @@ function buildResearchProductsGoal(
     ),
     state,
     stateLabel: activeFailure
-      ? `Failed ${clock(activeFailure.at)}`
+      ? `Failed ${clock(activeFailure.at, ctx.now)}`
       : goalStateLabel(state),
     reason: activeFailure
-      ? `${activeFailure.subject}: ${activeFailure.outcome ?? "failed"}.`
+      ? `${activeFailure.subject}: ${activeFailure.outcome ?? "Failed."}`
       : `${fc(researchGaps)} open research gaps, ${fc(waitingEvidence)} waiting for evidence, ${fc(product.unassessed)} unassessed.`,
     blocker,
     nextAt: coverJob?.nextRunAt ?? null,
@@ -888,7 +892,7 @@ function buildParcelsGoal(
     progress: freshnessProgress(
       checkedAt,
       checkedAt
-        ? `Checked ${clock(checkedAt)} · ${fc(active)} active`
+        ? `Checked ${clock(checkedAt, ctx.now)} · ${fc(active)} active`
         : `${fc(active)} active`,
       contents && contents.applicable > 0
         ? `${fc(contents.open)} of ${fc(contents.applicable)} delivered missing contents`
@@ -906,13 +910,17 @@ function buildParcelsGoal(
     state,
     stateLabel:
       state === "waiting" && checkedAt
-        ? `Checked ${clock(checkedAt)}`
+        ? `Checked ${clock(checkedAt, ctx.now)}`
         : goalStateLabel(state, { paused: "Rate limited" }),
     reason: gate
-      ? `${gate.label} rate limited until ${clock(gate.blockedUntil)}.`
+      ? `${gate.label} rate limited until ${clock(gate.blockedUntil, ctx.now)}.`
       : `${countLabel(active, "active parcel")} tracked${contents ? `; ${fc(contents.open)} delivered parcels still missing contents` : ""}.`,
     blocker: gate
-      ? rateLimitBlocker("Parcel provider rate limit", gate.blockedUntil)
+      ? rateLimitBlocker(
+          "Parcel provider rate limit",
+          gate.blockedUntil,
+          ctx.now,
+        )
       : qBlocker(ctx),
     nextAt: gate?.blockedUntil ?? job?.nextRunAt ?? null,
   });
@@ -1061,7 +1069,7 @@ function buildSystemUpkeepGoal(
       progress: freshnessProgress(
         job.lastDoneAt,
         job.lastDoneAt
-          ? `Done ${clock(job.lastDoneAt)}`
+          ? `Done ${clock(job.lastDoneAt, ctx.now)}`
           : job.outcome === "never"
             ? "Never run"
             : job.outcome,
@@ -1077,7 +1085,9 @@ function buildSystemUpkeepGoal(
     id: SYSTEM_UPKEEP_GOAL_ID,
     progress: freshnessProgress(
       lastDone,
-      lastDone ? `Last upkeep ${clock(lastDone)}` : "No upkeep run recorded",
+      lastDone
+        ? `Last upkeep ${clock(lastDone, ctx.now)}`
+        : "No upkeep run recorded",
     ),
     state,
     stateLabel: goalStateLabel(state, { done: "Healthy" }),
