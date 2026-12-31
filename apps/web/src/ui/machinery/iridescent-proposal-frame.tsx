@@ -1,3 +1,4 @@
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
@@ -14,7 +15,7 @@ import type { ComponentPropsWithoutRef, ReactNode } from "react";
  */
 export function IridescentProposalFrame({
   active = true,
-  label = "Suggested",
+  label = SHARED_COPY.proposal.suggested,
   showLabel = false,
   className,
   innerClassName,

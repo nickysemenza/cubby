@@ -14,6 +14,7 @@ import {
   formatPlotValue,
 } from "~/domains/plot/ui/plot-format";
 import { PlotSeriesRoleBadge } from "~/domains/plot/ui/plot-legend";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
@@ -59,8 +60,12 @@ import {
   type ShipmentTimingViewSpec,
 } from "./shipment-timing-model";
 
-/** Carrier or merchant identity mark: mapped logo when present, initials or neutral icon otherwise. */
-function VendorMark({
+/**
+ * Carrier or merchant identity mark for shipment timing rows: shares
+ * `EntityIdentityMark` image and fallback treatment without per-row entity fetches,
+ * preserving unresolved, other, and multiple-merchant states.
+ */
+function ShipmentPartyMark({
   name,
   logoUrl,
   kind,
@@ -69,44 +74,49 @@ function VendorMark({
   logoUrl?: string | null;
   kind: "named" | "other" | "unresolved" | "multiple";
 }) {
-  if (logoUrl && kind === "named") {
-    return (
-      <img
-        src={logoUrl}
-        alt=""
-        aria-hidden="true"
-        className="size-4 shrink-0 rounded-[4px] border border-hairline-soft bg-sheet object-contain"
-        loading="lazy"
-      />
-    );
-  }
   if (kind === "unresolved") {
     return (
-      <span
-        aria-hidden="true"
-        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-fill-2 text-muted-foreground"
-      >
-        <UnknownIcon className="size-3" />
-      </span>
+      <EntityIdentityMark
+        entity="vendor"
+        name={name}
+        size="inline"
+        displayImage={null}
+        fallback={
+          <span className="inline-flex size-full items-center justify-center rounded-chip bg-fill-2 text-muted-foreground">
+            <UnknownIcon className="size-3" />
+          </span>
+        }
+      />
     );
   }
   if (kind === "other" || kind === "multiple") {
     return (
-      <span
-        aria-hidden="true"
-        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-fill-2 text-muted-foreground"
-      >
-        <ShipmentIcon className="size-3" />
-      </span>
+      <EntityIdentityMark
+        entity="shipment"
+        name={name}
+        size="inline"
+        displayImage={null}
+        fallback={
+          <span className="inline-flex size-full items-center justify-center rounded-chip bg-fill-2 text-muted-foreground">
+            <ShipmentIcon className="size-3" />
+          </span>
+        }
+      />
     );
   }
   return (
-    <span
-      aria-hidden="true"
-      className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-fill-2 font-mono text-2xs font-semibold text-foreground-secondary"
-    >
-      {entityInitials(name)}
-    </span>
+    <EntityIdentityMark
+      entity="vendor"
+      name={name}
+      size="inline"
+      displayImage={logoUrl ? { url: logoUrl } : null}
+      preview={false}
+      fallback={
+        <span className="inline-flex size-full items-center justify-center rounded-chip bg-fill-2 font-mono text-2xs font-semibold text-foreground-secondary">
+          {entityInitials(name)}
+        </span>
+      }
+    />
   );
 }
 
@@ -359,7 +369,7 @@ export function CarrierBreakdownTable({
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <ChartSwatch color={row.color} />
-                    <VendorMark
+                    <ShipmentPartyMark
                       name={row.label}
                       logoUrl={logoUrl}
                       kind={markKind}
@@ -641,14 +651,14 @@ function ShipmentContributingRow({
       <TableCell className="whitespace-nowrap">
         {isMultiMerchant ? (
           <span className="inline-flex items-center gap-1.5">
-            <VendorMark name="Multiple merchants" kind="multiple" />
+            <ShipmentPartyMark name="Multiple merchants" kind="multiple" />
             <Badge variant="secondary" size="xs">
               Multiple merchants
             </Badge>
           </span>
         ) : row.merchantId && row.merchantName ? (
           <span className="inline-flex items-center gap-1.5">
-            <VendorMark
+            <ShipmentPartyMark
               name={row.merchantName}
               logoUrl={row.merchantLogoUrl}
               kind="named"
@@ -666,7 +676,7 @@ function ShipmentContributingRow({
       </TableCell>
       <TableCell className="whitespace-nowrap">
         <span className="inline-flex items-center gap-1.5">
-          <VendorMark
+          <ShipmentPartyMark
             name={row.carrierName}
             logoUrl={row.carrierLogoUrl}
             kind={row.carrierId ? "named" : "unresolved"}

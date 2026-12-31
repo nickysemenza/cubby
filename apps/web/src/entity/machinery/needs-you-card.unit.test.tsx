@@ -300,7 +300,7 @@ describe("NeedsYouCard bands", () => {
       ),
     ).toBeInTheDocument();
     expect(note).toHaveTextContent("$1,250");
-    expect(note).toHaveTextContent("unblocks 7 rows");
+    expect(note).toHaveTextContent("unblocks 7 records");
     expect(within(note).getByText("Emails within 3 days")).toBeInTheDocument();
     expect(
       within(note).getByText("Orders at the same amount"),

@@ -19,6 +19,38 @@ export const SHARED_COPY = {
   cooking: {
     kitchenMode: "Kitchen mode",
   },
+  needsYou: {
+    alert: "Alert",
+    missingFact: "Missing fact",
+    suggests: "Suggests {action}",
+    fromSupplier: "from {supplier}",
+    unblocksOne: "unblocks 1 record",
+    unblocksMany: "unblocks {count} records",
+    alreadySearched: "Already searched:",
+    fastestFix: "Fastest fix",
+  },
+  qualityException: {
+    exempt: "Exempt…",
+    editException: "Edit exception",
+    accept: "Accept exception",
+    reopenCheck: "Reopen check",
+    clear: "Clear exception",
+    reason: "Reason",
+    note: "Note",
+    notePlaceholder: "What did you check, and what did you find?",
+  },
+  proposal: {
+    suggested: "Suggested",
+  },
+  calendar: {
+    recurringEvent: "Recurring event",
+    sharedCalendar: "Shared",
+  },
+  rawEvidence: {
+    copyJson: "Copy JSON",
+    copyMatches: "Copy matches",
+    copyLines: "Copy lines",
+  },
 } as const satisfies Record<string, Record<string, string>>;
 
 type Slots<Template extends string> =

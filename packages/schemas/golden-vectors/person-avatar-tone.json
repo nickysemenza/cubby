@@ -1,0 +1,43 @@
+{
+  "_doc": "Deterministic person-to-color tone index (0..7, matching --category-1..8 on web and CubbyTokens.categoryRamp on Apple) and initials extraction for PersonAvatar (web) and PeopleMark (Apple). Only a stable person ID (such as a ledgerParty shortcode or user ID) is hashed; a bare name renders plain initials without hashing.",
+  "toneCount": 8,
+  "tones": [
+    { "id": "", "toneIndex": 0 },
+    { "id": "LPY-4K7M", "toneIndex": 3 },
+    { "id": "LPY-9X2P", "toneIndex": 3 },
+    { "id": "LPY-ABCD", "toneIndex": 6 },
+    { "id": "LPY-0001", "toneIndex": 7 },
+    { "id": "LPY-1111", "toneIndex": 0 },
+    { "id": "LPY-2222", "toneIndex": 0 },
+    { "id": "LPY-3333", "toneIndex": 0 },
+    { "id": "person-a", "toneIndex": 1 },
+    { "id": "person-b", "toneIndex": 2 },
+    { "id": "person-c", "toneIndex": 3 },
+    { "id": "person-d", "toneIndex": 4 },
+    { "id": "member-tone-0", "toneIndex": 0 },
+    { "id": "member-tone-1", "toneIndex": 1 },
+    { "id": "member-tone-2", "toneIndex": 2 },
+    { "id": "member-tone-3", "toneIndex": 3 },
+    { "id": "member-tone-4", "toneIndex": 4 },
+    { "id": "member-tone-5", "toneIndex": 5 },
+    { "id": "member-tone-6", "toneIndex": 6 },
+    { "id": "member-tone-7", "toneIndex": 7 },
+    { "id": "polygenelubricants", "toneIndex": 0 },
+    { "id": "東京", "toneIndex": 3 },
+    { "id": "😀", "toneIndex": 3 }
+  ],
+  "initials": [
+    { "name": "Alex Rivera", "initials": "AR" },
+    { "name": "Sam", "initials": "SA" },
+    { "name": "Sam · Household", "initials": "SA" },
+    { "name": "Avery Jordan Moss", "initials": "AM" },
+    { "name": "   ", "initials": "?" },
+    { "name": "—", "initials": "?" },
+    { "name": "李", "initials": "李" },
+    { "name": "Ada - Lovelace", "initials": "AL" },
+    { "name": "  Blake   Moss  ", "initials": "BM" },
+    { "name": "A", "initials": "A" },
+    { "name": "Élodie Dupont", "initials": "ÉD" },
+    { "name": "3M User", "initials": "3U" }
+  ]
+}

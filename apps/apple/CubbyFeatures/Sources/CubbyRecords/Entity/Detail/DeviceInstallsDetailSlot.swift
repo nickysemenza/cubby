@@ -86,9 +86,51 @@ struct DeviceInstallsDetailSlot: View {
         }
     }
 
+    private enum InstallDisplayStatus {
+        case paused
+        case updateRequired
+        case inactive
+        case active
+
+        var label: String {
+            switch self {
+            case .paused: "Paused"
+            case .updateRequired: "Update required"
+            case .inactive: "Inactive"
+            case .active: "Active"
+            }
+        }
+
+        var tone: StatusPill.Tone {
+            switch self {
+            case .paused, .inactive: .neutral
+            case .updateRequired: .warning
+            case .active: .positive
+            }
+        }
+
+        var dotColor: Color {
+            switch self {
+            case .paused, .inactive: CubbyTokens.graphiteSecondary
+            case .updateRequired: CubbyTokens.warning
+            case .active: CubbyTokens.positive
+            }
+        }
+
+        var isHollowDot: Bool { self == .inactive }
+    }
+
+    private func displayStatus(for install: EntityRow) -> InstallDisplayStatus {
+        if isPaused(install) { return .paused }
+        if install.raw.recordValue("updateRequired")?.boolValue == true { return .updateRequired }
+        if install.raw.recordValue("inactive")?.boolValue == true { return .inactive }
+        return .active
+    }
+
     @ViewBuilder
     private func installRow(_ install: EntityRow) -> some View {
         let paused = isPaused(install)
+        let status = displayStatus(for: install)
         let displayTitle =
             install.raw.recordValue("displayName")?.stringValue
             ?? install.title
@@ -97,11 +139,29 @@ struct DeviceInstallsDetailSlot: View {
         let details = metadataLine(for: install)
 
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            Group {
+                if status.isHollowDot {
+                    Circle()
+                        .strokeBorder(status.dotColor, lineWidth: 1.5)
+                } else {
+                    Circle()
+                        .fill(status.dotColor)
+                }
+            }
+            .frame(width: 8, height: 8)
+            .accessibilityLabel(status.label)
+
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(ref: ref, style: .inline)
                     if isCurrent {
                         CurrentDeviceBadge(label: "This app")
+                    }
+                    if status == .updateRequired || status == .inactive {
+                        StatusPill(
+                            text: status.label,
+                            tone: status.tone,
+                            symbol: status == .updateRequired ? .warning : nil)
                     }
                 }
                 if !details.isEmpty {
@@ -124,7 +184,8 @@ struct DeviceInstallsDetailSlot: View {
             )
             .labelsHidden()
             .disabled(busyIDs.contains(install.id) || settingAllPaused)
-            .accessibilityLabel("\(displayTitle), \(paused ? "Paused" : "Active")")
+            .accessibilityLabel("\(paused ? "Resume" : "Pause") \(displayTitle)")
+            .accessibilityValue(status.label)
             .accessibilityIdentifier("device.installs.toggle.\(install.id)")
         }
     }

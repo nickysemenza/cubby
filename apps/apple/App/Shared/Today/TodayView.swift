@@ -227,11 +227,13 @@ struct AuditEntryRow: View {
 
     private var content: some View {
         let key = EntityKey(rawValue: entry.entityKind.rawValue)
+        let imageURL = entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) }
         return CompactEntityRow(
             title: entry.entityName ?? entry.entityKind.rawValue.capitalized,
-            imageURL: entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) },
+            imageURL: imageURL,
             symbol: key.map { EntityCatalog[$0].icon } ?? .history,
-            people: PeopleMark.people(key: key, title: entry.entityName ?? "")
+            people: PeopleMark.people(
+                key: key, id: entry.entityId, title: entry.entityName ?? "", imageURL: imageURL)
         ) {
             let kind = key.map { EntityCatalog[$0].singular } ?? entry.entityKind.rawValue
             HStack(spacing: CubbyTokens.Space.xs) {
@@ -1079,7 +1081,7 @@ struct TodayContent: View {
     @ViewBuilder
     private func eventGroup(@ViewBuilder content: () -> some View) -> some View {
         #if os(macOS)
-            MacTodayGroup(title: "Calendar", content: content)
+            TodayGroup(title: "Calendar", content: content)
         #else
             TodayGroup(section: .events, content: content)
         #endif
@@ -1261,7 +1263,7 @@ struct TodayContent: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                 if let pulse { statusLine(pulse) }
                 if let needsYou, needsYou.showsAlertsOrStatus {
-                    MacTodayGroup(title: TodaySection.needsYou.rawValue) {
+                    TodayGroup(section: .needsYou) {
                         NeedsYouRows(
                             model: needsYou,
                             maxPriorityGroups: Self.todayPriorityLimit,
@@ -1269,9 +1271,9 @@ struct TodayContent: View {
                     }
                 }
                 eventsSection
-                MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
+                TodayGroup(section: .tasks, detail: taskStats) { taskContent }
                 if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
-                    MacTodayGroup(title: TodaySection.needsYou.rawValue) {
+                    TodayGroup(section: .needsYou) {
                         NeedsYouRows(
                             model: needsYou,
                             maxPriorityGroups: Self.todayPriorityLimit,
@@ -1279,14 +1281,14 @@ struct TodayContent: View {
                     }
                 }
                 if let pulse, pulse.hasArrivals {
-                    MacTodayGroup(
-                        title: TodaySection.arriving.rawValue,
+                    TodayGroup(
+                        section: .arriving,
                         orders: pulse.hasOtherArrivals ? $orders : nil
                     ) { arrivingContent(pulse) }
                 }
-                MacTodayGroup(title: TodaySection.work.rawValue) { workLinks }
+                TodayGroup(section: .work) { workLinks }
                 if !browseEntities.isEmpty {
-                    MacTodayGroup(title: TodaySection.browse.rawValue) { browseRecordsContent }
+                    TodayGroup(section: .browse) { browseRecordsContent }
                 }
             }
         }
@@ -1294,18 +1296,18 @@ struct TodayContent: View {
         private var macRightColumn: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                 if let pulse {
-                    MacTodayGroup(title: TodaySection.handled.rawValue) { handledContent(pulse) }
+                    TodayGroup(section: .handled) { handledContent(pulse) }
                     if let update = pulse.data?.whereIsMyUpdate {
                         whereIsMyUpdateCard(update)
                     }
                 }
                 if !pinned.isEmpty {
-                    MacTodayGroup(title: TodaySection.views.rawValue) { pinnedViewLinks }
+                    TodayGroup(section: .views) { pinnedViewLinks }
                 }
-                MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
-                MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
+                TodayGroup(section: .meals) { mealContent }
+                TodayGroup(section: .nutrition) { nutritionContent }
                 if let trends {
-                    MacTodayGroup(title: TodaySection.trends.title) { TodayTrendRows(model: trends) }
+                    TodayGroup(section: .trends) { TodayTrendRows(model: trends) }
                 }
             }
         }
@@ -1407,82 +1409,76 @@ extension View {
     }
 }
 
-#if os(iOS)
-    /// One iPhone and iPad Today section: a plain heading over a single zero-padding sheet whose
-    /// rows part on hairlines, sitting directly on the canvas (no tray around the sheet).
-    private struct TodayGroup<Content: View>: View {
-        let section: TodaySection
-        /// Set where the section shows someone's orders, for the Mine and Everyone switch.
-        var orders: Binding<OrderScope>?
-        @ViewBuilder let content: Content
+/// One Today section shared across iOS and macOS: a heading (with optional quiet stats and order
+/// scope picker) over grouped rows separated by hairlines on a hairline sheet.
+private struct TodayGroup<Content: View>: View {
+    let title: String
+    var detail: [ReportPresentation.Figure] = []
+    /// Set where the section shows someone's orders, for the Mine and Everyone switch.
+    var orders: Binding<OrderScope>?
+    @ViewBuilder let content: Content
 
-        var body: some View {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader(section.title) {
-                    if let orders { OrderScopePicker(selection: orders) }
-                }
-                .padding(.horizontal, CubbyTokens.Space.xs)
-                SheetCard(padding: 0, spacing: 0) {
-                    Group(subviews: content) { rows in
-                        let firstID = rows.first?.id
-                        ForEach(rows) { row in
-                            if row.id != firstID { SheetCardDivider() }
-                            row
-                                .padding(.horizontal, CubbyTokens.Space.md)
-                                .padding(.vertical, CubbyTokens.Space.xs)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+    init(
+        title: String,
+        detail: [ReportPresentation.Figure] = [],
+        orders: Binding<OrderScope>? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.detail = detail
+        self.orders = orders
+        self.content = content()
+    }
+
+    init(
+        section: TodaySection,
+        detail: [ReportPresentation.Figure] = [],
+        orders: Binding<OrderScope>? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(title: section.title, detail: detail, orders: orders, content: content)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            header
+            SheetCard(padding: 0, spacing: 0) {
+                Group(subviews: content) { rows in
+                    let firstID = rows.first?.id
+                    ForEach(rows) { row in
+                        if row.id != firstID { SheetCardDivider() }
+                        row
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
         }
     }
-#endif
 
-#if os(macOS)
-    /// One Mac Today section: a plain system header (with optional quiet detail) over grouped rows
-    /// separated by hairlines, on the content surface a grouped Form uses.
-    private struct MacTodayGroup<Content: View>: View {
-        let title: String
-        var detail: [ReportPresentation.Figure] = []
-        /// Set where the section shows someone's orders, for the Mine and Everyone switch.
-        var orders: Binding<OrderScope>?
-        @ViewBuilder let content: Content
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    Text(title).font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    ForEach(detail) { figure in
-                        AttributeLabel("\(figure.label) \(figure.text)", icon: figure.icon)
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    if let orders { OrderScopePicker(selection: orders) }
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    Group(subviews: content) { rows in
-                        let firstID = rows.first?.id
-                        ForEach(rows) { row in
-                            if row.id != firstID { Divider() }
-                            row.padding(.vertical, CubbyTokens.Space.xs)
-                        }
-                    }
-                }
-                .padding(.horizontal, CubbyTokens.Space.md)
-                .padding(.vertical, CubbyTokens.Space.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .fill(CubbyTokens.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
-                )
+    @ViewBuilder private var header: some View {
+        #if os(iOS)
+            CubbySectionHeader(title) {
+                headerTrailing
             }
-        }
+            .padding(.horizontal, CubbyTokens.Space.xs)
+        #else
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Text(title).font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                headerTrailing
+            }
+        #endif
     }
-#endif
+
+    @ViewBuilder private var headerTrailing: some View {
+        ForEach(detail) { figure in
+            AttributeLabel("\(figure.label) \(figure.text)", icon: figure.icon)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        if let orders { OrderScopePicker(selection: orders) }
+    }
+}

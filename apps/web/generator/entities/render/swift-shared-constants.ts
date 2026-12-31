@@ -25,7 +25,10 @@ import {
 } from "@cubby/schemas/coaching";
 import { MERGE_IMPACT_LABELS } from "@cubby/schemas/entity-integrity";
 import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
-import { NEEDS_YOU_ANOMALY_LABELS } from "@cubby/schemas/needs-you";
+import {
+  NEEDS_YOU_ANOMALY_LABELS,
+  NEEDS_YOU_SUPPLIER_LABELS,
+} from "@cubby/schemas/needs-you";
 import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
 import {
   LATE_LOGGING_SLOT,
@@ -367,6 +370,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         Object.entries({
           shipmentStatusLabels: SHIPMENT_STATUS_LABELS,
           needsYouAnomalyLabels: NEEDS_YOU_ANOMALY_LABELS,
+          needsYouSupplierLabels: NEEDS_YOU_SUPPLIER_LABELS,
           mergeImpactLabels: MERGE_IMPACT_LABELS,
           entityTimelineKindLabels: ENTITY_TIMELINE_KIND_LABELS,
           coachingRecommendationLabels: CHECK_IN_RECOMMENDATION_LABELS,

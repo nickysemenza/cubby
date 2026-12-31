@@ -16,6 +16,9 @@ package struct StatusPill: View {
         case positive
         case warning
         case destructive
+        case signal
+        case urgency
+        case proposal
 
         package var color: Color {
             switch self {
@@ -23,6 +26,9 @@ package struct StatusPill: View {
             case .positive: CubbyTokens.positive
             case .warning: CubbyTokens.warning
             case .destructive: CubbyTokens.destructive
+            case .signal: CubbyTokens.signal
+            case .urgency: CubbyTokens.urgency
+            case .proposal: CubbyTokens.proposalBorder
             }
         }
     }
@@ -67,7 +73,7 @@ package struct StatusPill: View {
         switch voice {
         case .condition(let text, let tone, let color, let symbol, let category):
             ConditionPill(
-                text: text, ink: color ?? tone.color, symbol: symbol, category: category,
+                text: text, tone: tone, ink: color ?? tone.color, symbol: symbol, category: category,
                 isNeutral: category || (color == nil && tone == .neutral))
         case .state(let state, let size, let trailing):
             StatePill(state: state, size: size, trailing: trailing)
@@ -79,33 +85,51 @@ package struct StatusPill: View {
 
 private struct ConditionPill: View {
     let text: String
+    let tone: StatusPill.Tone
     let ink: Color
     let symbol: CubbyIcon?
     let category: Bool
     let isNeutral: Bool
+
+    private var isSolidSignal: Bool { tone == .signal && !category }
+
+    private var foreground: Color {
+        if isSolidSignal { return CubbyTokens.signalInk }
+        if tone == .proposal && !category { return CubbyTokens.foreground }
+        if isNeutral { return CubbyTokens.foreground }
+        return ink.mix(with: CubbyTokens.foreground, by: 0.35, in: .device)
+    }
+
+    private var fill: Color {
+        if isSolidSignal { return CubbyTokens.signal }
+        if tone == .urgency && !category { return CubbyTokens.urgencySurface }
+        if tone == .proposal && !category { return CubbyTokens.proposalSurface }
+        return ink.opacity(category ? 0.12 : (isNeutral ? 0.06 : 0.1))
+    }
+
+    private var stroke: Color {
+        if isSolidSignal { return .clear }
+        if tone == .proposal && !category { return CubbyTokens.proposalBorder }
+        return ink.opacity(isNeutral ? 0.3 : 0.45)
+    }
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
             if let symbol {
                 Image(symbol)
                     .imageScale(.small)
-                    .foregroundStyle(ink)
+                    .foregroundStyle(isSolidSignal ? CubbyTokens.signalInk : ink)
                     .accessibilityHidden(true)
             }
             Text(text)
         }
         .font(.caption.weight(.medium))
-        .foregroundStyle(
-            isNeutral
-                ? CubbyTokens.foreground
-                : ink.mix(with: CubbyTokens.foreground, by: 0.35, in: .device)
-        )
+        .foregroundStyle(foreground)
         .padding(.horizontal, CubbyTokens.Space.sm)
         .padding(.vertical, CubbyTokens.Space.xs)
-        .background(Capsule().fill(ink.opacity(category ? 0.12 : (isNeutral ? 0.06 : 0.1))))
+        .background(Capsule().fill(fill))
         .overlay(
-            Capsule().strokeBorder(
-                ink.opacity(isNeutral ? 0.3 : 0.45), lineWidth: CubbyTokens.hairlineWidth)
+            Capsule().strokeBorder(stroke, lineWidth: CubbyTokens.hairlineWidth)
         )
         .fixedSize(horizontal: false, vertical: true)
     }

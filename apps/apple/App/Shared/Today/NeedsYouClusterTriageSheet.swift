@@ -782,30 +782,31 @@ struct NeedsYouClusterTriageSheet: View {
     /// One file that would answer many open records at once. Uploading happens on web, where the
     /// evidence importer lives.
     private func suggestedDropCallout(_ drop: NeedsYouClusterTriageModel.SuggestedDrop) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            Label {
-                Text(
-                    drop.unblocksCount > 1
-                        ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
-                        : "One file clears this"
-                )
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(CubbyTokens.foreground)
-            } icon: {
-                Image(.inbox)
-                    .foregroundStyle(CubbyTokens.interaction)
+        IridescentProposalFrame(active: true, showLabel: true, label: SharedCopy.Proposal.suggested) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Label {
+                    Text(
+                        drop.unblocksCount > 1
+                            ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
+                            : "One file clears this"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                } icon: {
+                    Image(.inbox)
+                        .foregroundStyle(CubbyTokens.interaction)
+                }
+                Text(drop.text)
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+                OpenOnWebButton(
+                    target: .route(path: "/work", query: model.webQuery),
+                    label: "Upload on web")
             }
-            Text(drop.text)
-                .font(.subheadline)
-                .foregroundStyle(CubbyTokens.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-            OpenOnWebButton(
-                target: .route(path: "/work", query: model.webQuery),
-                label: "Upload on web")
+            .padding(CubbyTokens.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(CubbyTokens.Space.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .sunroomSurface(.sheet, fill: CubbyTokens.proposalSurface)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("needsYou.cluster.suggestedDrop")
     }
@@ -872,7 +873,7 @@ struct NeedsYouClusterTriageSheet: View {
             }
         }
         .padding(CubbyTokens.Space.md)
-        .sunroomSurface(.sheet, fill: CubbyTokens.proposalSurface)
+        .iridescentProposal(model.suggestedActionID != nil)
     }
 
     private func answerSelected() {
@@ -906,22 +907,32 @@ private struct NeedsYouQuestionCard: View {
             ?? question.actions.first(where: { $0.kind == .acknowledgeAlert })?.id
     }
 
+    private var suggestedAction: NeedsYouAction? {
+        guard let id = suggestion?.actionId else { return nil }
+        return question.actions.first { $0.id == id }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if question.isAlert || question.missingFact != nil {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                        if question.isAlert {
+                            StatusPill(text: SharedCopy.NeedsYou.alert, tone: .signal)
+                            if let anomaly = question.anomaly {
+                                StatusPill(text: anomaly.codeLabel, tone: .urgency, symbol: .warning)
+                                    .symbolVariant(.fill)
+                            }
+                        } else if question.missingFact != nil {
+                            StatusPill(text: SharedCopy.NeedsYou.missingFact, tone: .neutral)
+                        }
+                    }
+                }
                 Text(question.prompt ?? "Needs your answer")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityFocused(focus, equals: .question(question.id ?? ""))
-                if let anomaly = question.anomaly {
-                    StatusPill(
-                        text: anomaly.codeLabel, tone: .warning, symbol: .warning
-                    ).symbolVariant(.fill)
-                } else if question.isAlert {
-                    StatusPill(text: "Alert", tone: .warning, symbol: .warning).symbolVariant(.fill)
-                }
-                if let suggestion { NeedsYouAIBadge(confidence: suggestion.confidence) }
             }
             if let anomaly = question.anomaly {
                 NeedsYouAnomalySummary(anomaly: anomaly)
@@ -943,11 +954,27 @@ private struct NeedsYouQuestionCard: View {
             if let fact = question.missingFact {
                 NeedsYouMissingFactDetails(fact: fact)
             }
-            if let suggestion, !suggestion.rationale.isEmpty {
-                Text(suggestion.rationale)
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let suggestion {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                        NeedsYouAIBadge(confidence: suggestion.confidence)
+                        if let suggestedAction {
+                            Text(
+                                SharedCopy.NeedsYou.suggests(
+                                    action: question.label(
+                                        for: suggestedAction, naming: appModel.referenceName))
+                            )
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CubbyTokens.foreground)
+                        }
+                    }
+                    if !suggestion.rationale.isEmpty {
+                        Text(suggestion.rationale)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: CubbyTokens.Space.sm) { actionButtons }
@@ -960,7 +987,7 @@ private struct NeedsYouQuestionCard: View {
         }
         .padding(CubbyTokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sunroomSurface(.sheet)
+        .iridescentProposal(suggestion != nil)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("needsYou.card.\(question.id ?? "unknown")")
     }
@@ -1058,10 +1085,17 @@ private struct NeedsYouMissingFactDetails: View {
                 .font(.caption)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             if !fact.searchesTried.isEmpty {
-                Text("Already searched: \(fact.searchesTried.joined(separator: ", "))")
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs / 2) {
+                    Text(SharedCopy.NeedsYou.alreadySearched)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    ForEach(fact.searchesTried, id: \.self) { search in
+                        Text("• \(search)")
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -1069,26 +1103,29 @@ private struct NeedsYouMissingFactDetails: View {
     }
 
     private var detailLine: String {
-        var parts = ["From: \(fact.supplierLabel)"]
+        var parts: [String] = []
+        if fact.materialityMinor > 0 {
+            parts.append(ValueFormat.currency(Double(fact.materialityMinor) / 100))
+        }
         if fact.unblocksCount > 0 {
             parts.append(
                 fact.unblocksCount == 1
-                    ? "unblocks 1 record" : "unblocks \(ValueFormat.count(fact.unblocksCount)) records")
+                    ? SharedCopy.NeedsYou.unblocksOne
+                    : SharedCopy.NeedsYou.unblocksMany(count: ValueFormat.count(fact.unblocksCount)))
         }
-        if fact.materialityMinor > 0 {
-            parts.append("\(ValueFormat.currency(Double(fact.materialityMinor) / 100)) at stake")
-        }
+        parts.append(SharedCopy.NeedsYou.fromSupplier(supplier: fact.supplierLabel))
         return parts.joined(separator: " · ")
     }
 }
 
-/// A subtle "AI · 92%" pill for a suggestion's confidence.
+/// A proposal-tinted "AI · 92%" pill for a suggestion's confidence.
 struct NeedsYouAIBadge: View {
     let confidence: Double
 
     var body: some View {
         StatusPill(
             text: "AI · \(confidence.formatted(.percent.precision(.fractionLength(0))))",
+            tone: .proposal,
             symbol: .ai
         )
         .accessibilityLabel(

@@ -24,12 +24,18 @@ package struct EntityIdentityMark: View {
     }
 
     package var body: some View {
+        let resolved = ref.resolved(in: appModel)
         let emoji =
             needsEmoji
             ? appModel?.referenceTitles.title(for: ref.entity, id: ref.targetID)?.emoji : ref.emoji
         Group {
             if let emoji, !emoji.isEmpty {
                 Text(emoji).font(.system(size: size * scale * 0.85))
+            } else if ref.entity == .ledgerParty {
+                PeopleMark(
+                    person: PersonIdentity(
+                        id: ref.targetID, name: resolved.label, imageURL: ref.imageURL),
+                    size: size * scale)
             } else if let url = ref.imageURL {
                 MediaCover(
                     url: url, size: size * scale, symbol: entitySymbol(for: ref.entity), contentMode: .fill

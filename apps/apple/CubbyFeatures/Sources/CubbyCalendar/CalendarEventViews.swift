@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
@@ -96,9 +97,23 @@ package struct CalendarEventRow: View {
 package struct CalendarEventDetail: View {
     let entry: CalendarEntry
     @Environment(\.openURL) private var openURL
+    @Environment(AppModel.self) private var appModel: AppModel?
 
     package init(entry: CalendarEntry) {
         self.entry = entry
+    }
+
+    private func ownerLabel(for calendar: CalendarEventSourceBadge) -> String {
+        guard let memberId = calendar.memberId, !memberId.isEmpty else {
+            return SharedCopy.Calendar.sharedCalendar
+        }
+        guard
+            let fullName = appModel?.referenceTitles.title(for: .ledgerParty, id: memberId)?.title
+                .trimmingCharacters(in: .whitespacesAndNewlines), !fullName.isEmpty
+        else {
+            return "Member"
+        }
+        return fullName.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? fullName
     }
 
     package var body: some View {
@@ -127,14 +142,13 @@ package struct CalendarEventDetail: View {
                     Label(location, systemImage: CubbyIcon.location.systemName)
                 }
                 if entry.isRecurring {
-                    Text("Recurring")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    StatusPill(text: SharedCopy.Calendar.recurringEvent)
                 }
                 ForEach(entry.eventCalendars) { calendar in
                     let color = Color(calendarHex: calendar.hexColor) ?? CalendarStyle.color(.event)
                     Label {
-                        Text(calendar.name).foregroundStyle(.primary)
+                        Text("\(calendar.name) · \(ownerLabel(for: calendar))")
+                            .foregroundStyle(.primary)
                     } icon: {
                         Circle().fill(color).frame(width: 8, height: 8)
                     }
@@ -154,5 +168,12 @@ package struct CalendarEventDetail: View {
             .padding(CubbyTokens.Space.md)
         }
         .navigationTitle("Event")
+        .task(id: entry.eventCalendars) {
+            for calendar in entry.eventCalendars {
+                if let memberId = calendar.memberId, !memberId.isEmpty {
+                    appModel?.referenceTitles.request(.ledgerParty, id: memberId)
+                }
+            }
+        }
     }
 }

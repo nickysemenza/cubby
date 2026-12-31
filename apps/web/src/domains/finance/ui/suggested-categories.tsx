@@ -30,10 +30,9 @@ import {
 } from "react";
 import { z } from "zod";
 
-import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordEmoji } from "~/entity/components/record-emoji";
-import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
+import { VendorMark } from "~/entity/components/vendor-cell";
 import { Page } from "~/entity/page/page";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
@@ -1080,22 +1079,6 @@ function acceptNote(seller: UnconfirmedSeller, leftOut: boolean) {
     : null;
 }
 
-function SellerMark({ id, name }: { id: VendorShortcode; name: string }) {
-  const displayImage = useEntityDisplayImage({
-    entityKind: "vendor",
-    entityId: id,
-  });
-  return (
-    <EntityIdentityMark
-      entity="vendor"
-      id={id}
-      name={name}
-      displayImage={displayImage}
-      size="row"
-    />
-  );
-}
-
 function SellerHeader({
   seller,
   action,
@@ -1122,7 +1105,11 @@ function SellerHeader({
         seller &&
         (seller.vendor ? (
           <span className="flex min-w-0 items-center gap-2">
-            <SellerMark {...seller.vendor} />
+            <VendorMark
+              vendorId={seller.vendor.id}
+              vendor={seller.vendor.name}
+              size="row"
+            />
             <EntityRefLink entity="vendor" {...seller.vendor} bare />
           </span>
         ) : (

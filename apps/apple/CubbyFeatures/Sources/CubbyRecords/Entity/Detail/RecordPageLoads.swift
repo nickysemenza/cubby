@@ -52,6 +52,8 @@ final class RecordPageLoadStore {
     /// What a section that reads for itself last reported (`relation:products` from the catalog).
     private(set) var customLoads: [String: ReadLoad] = [:]
     private(set) var timeline = RecordPageRead<EntityTimelineOut>()
+    private(set) var timelineQuery = EntityTimelineQuery()
+    private(set) var isLoadingTimeline = false
     private(set) var activity = RecordPageRead<[DetailActivityEvent]>()
     private(set) var activityCursor: String?
     private(set) var olderActivityError: String?
@@ -588,10 +590,21 @@ final class RecordPageLoadStore {
 
     func loadTimeline(client: CubbyClient) async {
         guard descriptor.key.nativeActions.contains(.timeline) else { return }
+        isLoadingTimeline = true
+        defer { isLoadingTimeline = false }
+        let query = timelineQuery
         timeline.settle(
             await attempt("timeline") {
-                try await client.timeline(descriptor, filters: EntityFilterState(["ids": [recordID]]))
+                try await client.timeline(
+                    descriptor,
+                    filters: EntityFilterState(["ids": [recordID]]),
+                    query: query)
             })
+    }
+
+    func updateTimelineQuery(_ next: EntityTimelineQuery, client: CubbyClient) async {
+        timelineQuery = next
+        await loadTimeline(client: client)
     }
 
     func loadActivity(client: CubbyClient) async {

@@ -14,8 +14,8 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     package var imageURL: URL?
     package var symbol: CubbyIcon
     package var emoji: String?
-    /// Drawn as initials when the record has no image or emoji of its own.
-    package var people: [String]
+    /// Drawn as initials or circular photo when the record has no emoji of its own.
+    package var people: [PersonIdentity]
     package var thumbnailSize: CGFloat
     package var titleIdentifier: String
     package var titleLineLimit: Int?
@@ -32,7 +32,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         imageURL: URL? = nil,
         symbol: CubbyIcon = .emptySlot,
         emoji: String? = nil,
-        people: [String] = [],
+        people: [PersonIdentity] = [],
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
@@ -60,7 +60,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
             alignment: .center,
             spacing: RecordRowMetrics.columnSpacing
         ) {
-            if imageURL == nil, emoji == nil, showsFallbackImage, !people.isEmpty {
+            if emoji == nil, showsFallbackImage, !people.isEmpty {
                 PeopleMark(people: people, size: thumbnailSize)
             } else if imageURL != nil || emoji != nil || showsFallbackImage {
                 MediaCover(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)

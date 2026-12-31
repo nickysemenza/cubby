@@ -88,10 +88,16 @@ function NeedsYouRows() {
   const remaining = data.items.filter(
     (item) => !decision.answered.has(item.id),
   );
-  const priority = remaining
-    .filter(isNeedsYouAlert)
-    .slice(0, TODAY_PRIORITY_ROWS);
-  const laterGroups = Math.max(0, data.clusterCount - priority.length);
+  const priority: typeof remaining = [];
+  const visibleClusters = new Set<string>();
+  for (const item of remaining) {
+    if (!isNeedsYouAlert(item)) continue;
+    if (visibleClusters.has(item.clusterKey)) continue;
+    if (visibleClusters.size >= TODAY_PRIORITY_ROWS) break;
+    visibleClusters.add(item.clusterKey);
+    priority.push(item);
+  }
+  const laterGroups = Math.max(0, data.clusterCount - visibleClusters.size);
   const clear = data.totalCount === 0 && !summary.isError;
   const optionalOnly =
     data.alertCount === 0 && data.missingFactCount > 0 && !summary.isError;

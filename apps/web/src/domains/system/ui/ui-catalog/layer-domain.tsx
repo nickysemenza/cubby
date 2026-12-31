@@ -22,7 +22,11 @@ import { Image, ImagePreviewCard } from "~/ui/domain/image";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 import { MediaCover } from "~/ui/domain/media-cover";
-import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
+import {
+  KindExplanation,
+  KindTag,
+  OptionGlyph,
+} from "~/ui/domain/option-glyph";
 import { PersonAvatar, UnknownPersonValue } from "~/ui/domain/person-avatar";
 import { PhoneRows } from "~/ui/domain/phone-rows";
 import {
@@ -432,6 +436,19 @@ function OptionGlyphSpecimen() {
         <KindTag option={{ label: "Return", glyph: "delete" }} />
         <KindTag option={{ label: "Gift" }} />
       </Demo>
+      <Demo label="KindExplanation">
+        <KindExplanation
+          option={{ label: "Mail import" }}
+          explanation={{
+            targets: "Configured household mailboxes with order receipts.",
+            exclusions: "Unrelated messages are not retained as purchases.",
+            effects: "Stages purchase evidence and links matching vendors.",
+            dependencies: "An active mailbox connection.",
+            cost: "Uses household AI budget for receipt extraction.",
+            recovery: "Re-running skips already imported message IDs.",
+          }}
+        />
+      </Demo>
     </div>
   );
 }
@@ -510,9 +527,10 @@ function PersonAvatarSpecimen() {
         { id: "person-a", name: f.personName },
         { id: "person-b", name: "Jordan Rivera" },
         { id: "person-c", name: "李" },
+        { id: null, name: "Avery Lane" },
       ].map((person) => (
         <span
-          key={person.id}
+          key={person.id ?? person.name}
           className="inline-flex min-w-0 items-center gap-1.5 text-sm"
         >
           <PersonAvatar id={person.id} name={person.name} />

@@ -192,6 +192,7 @@ public final class GenericEntityListModel {
     private var foldedGroupGeneration = 0
     public private(set) var timeline: EntityTimelineOut?
     public private(set) var timelineError: String?
+    public private(set) var timelineQuery = EntityTimelineQuery()
     public private(set) var isLoadingTimeline = false
 
     /// Optional rich search state supplied by the host when the entity declares a primary search
@@ -680,6 +681,7 @@ public final class GenericEntityListModel {
         timelineGeneration += 1
         timeline = nil
         timelineError = nil
+        timelineQuery.pageIndex = 0
         isLoadingTimeline = false
         if let searchPage = newSource.searchPage, let searchModel {
             searchModel.setLoader(searchPage, discardingRows: true)
@@ -775,6 +777,7 @@ public final class GenericEntityListModel {
         timelineGeneration += 1
         timeline = nil
         timelineError = nil
+        timelineQuery.pageIndex = 0
         isLoadingTimeline = false
         searchModel?.setLoader(
             Self.searchLoader(
@@ -972,6 +975,7 @@ public final class GenericEntityListModel {
         timelineGeneration += 1
         timeline = nil
         timelineError = nil
+        timelineQuery.pageIndex = 0
         isLoadingTimeline = false
         meta = nil
         if source == nil {
@@ -1015,6 +1019,12 @@ public final class GenericEntityListModel {
         if newView == .timeline, timeline == nil, !isLoadingTimeline { await loadTimeline() }
     }
 
+    /// Updates timeline date range, sort order, or page and reloads.
+    public func updateTimelineQuery(_ next: EntityTimelineQuery) async {
+        timelineQuery = next
+        await loadTimeline()
+    }
+
     /// `resources.<entity>.timeline` for the active filters. No-op for an entity without one or
     /// a list fed by an injected source, whose scope the declared filters do not describe.
     public func loadTimeline() async {
@@ -1027,7 +1037,7 @@ public final class GenericEntityListModel {
         isLoadingTimeline = true
         timelineError = nil
         do {
-            let result = try await client.timeline(descriptor, filters: filters)
+            let result = try await client.timeline(descriptor, filters: filters, query: timelineQuery)
             guard generation == timelineGeneration else { return }
             timeline = result
         } catch {

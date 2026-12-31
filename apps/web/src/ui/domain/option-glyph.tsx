@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import type { Icon, IconWeight } from "~/ui/icon";
 import { Badge } from "~/ui/primitives/badge";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
   EAGER,
@@ -133,5 +134,54 @@ export function KindTag({
       ) : null}
       {option.label}
     </Badge>
+  );
+}
+
+export interface KindOptionExplanation {
+  targets: string;
+  exclusions: string;
+  effects: string;
+  dependencies: string;
+  cost: string;
+  recovery: string;
+}
+
+const KIND_EXPLANATION_FACTS: readonly {
+  key: keyof KindOptionExplanation;
+  label: string;
+}[] = [
+  { key: "targets", label: "Works on" },
+  { key: "exclusions", label: "Leaves out" },
+  { key: "effects", label: "Effects" },
+  { key: "dependencies", label: "Needs" },
+  { key: "cost", label: "Cost" },
+  { key: "recovery", label: "Recovery" },
+];
+
+/**
+ * The kind option's declared explanation, folded behind one line: what it
+ * targets and leaves out, its effects, dependencies, cost and recovery.
+ * Mirrors Apple `KindExplanation` in `StatusPill.swift`.
+ */
+export function KindExplanation({
+  option,
+  explanation,
+}: {
+  option: { label: string };
+  explanation: KindOptionExplanation;
+}) {
+  return (
+    <Disclosure summary={`About ${option.label}`}>
+      <dl className="grid gap-2 pt-1 text-sm">
+        {KIND_EXPLANATION_FACTS.map(({ key, label }) => (
+          <div key={key} className="grid gap-0.5">
+            <dt className="text-xs font-medium text-muted-foreground">
+              {label}
+            </dt>
+            <dd className="text-foreground">{explanation[key]}</dd>
+          </div>
+        ))}
+      </dl>
+    </Disclosure>
   );
 }
