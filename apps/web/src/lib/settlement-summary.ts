@@ -8,7 +8,7 @@ type SettlementFigure =
   | { label: string; amount: null; text: string };
 
 interface SettlementSummary {
-  /** The bank and the expenses disagree, with the amount. */
+  /** The bank and the expenses disagree, or can't be compared, with the amount. */
   mismatch: string | null;
   figures: SettlementFigure[];
   /** Quiet lines under the figures. */
@@ -17,8 +17,23 @@ interface SettlementSummary {
 
 const cents = (amount: number) => Math.round(amount * 100);
 
-const mismatchText = ({ status, delta }: FinancialReconciliationSummary) => {
+/**
+ * `delta` leaves unverified money out while "Posted" includes it, so with any
+ * unverified the difference is not a shortfall and is never given as one.
+ */
+const mismatchText = ({
+  status,
+  delta,
+  unverifiedPostedTotal: unverified,
+}: FinancialReconciliationSummary) => {
   if (status !== "mismatch") return null;
+  if (unverified !== undefined) {
+    const fact =
+      unverified === 0
+        ? "The linked bank transactions can't be compared with the expenses yet."
+        : `${formatCurrency(Math.abs(unverified))} of the posted amount is unverified, so it can't be compared with the expenses yet.`;
+    return `${fact} Check how the linked transactions are split between purchases.`;
+  }
   const fact =
     delta === null || delta === 0
       ? "The linked bank transactions don't match the expenses."
@@ -26,11 +41,15 @@ const mismatchText = ({ status, delta }: FinancialReconciliationSummary) => {
   return `${fact} Check for a missing expense, payment or refund.`;
 };
 
-/** What the expenses still leave to settle, unless the mismatch gives the same amount. */
+/**
+ * What the expenses still leave to settle, unless the mismatch gives the same
+ * amount or unverified money leaves it unknown.
+ */
 const remainderFigure = ({
   expectedRemainder: remainder,
   delta,
   status,
+  unverifiedPostedTotal: unverified,
 }: FinancialReconciliationSummary): SettlementFigure[] => {
   if (remainder === 0) return [];
   if (remainder === null)
@@ -41,7 +60,10 @@ const remainderFigure = ({
         text: "An expense has no price yet",
       },
     ];
-  if (status === "mismatch" && delta !== null && cents(remainder + delta) === 0)
+  if (
+    unverified !== undefined ||
+    (status === "mismatch" && delta !== null && cents(remainder + delta) === 0)
+  )
     return [];
   return [
     {

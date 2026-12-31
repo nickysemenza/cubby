@@ -60,6 +60,29 @@ it("says a mismatch once, in words", () => {
   ).toContain("$5 more than the expenses");
 });
 
+it("names unverified money instead of calling it a shortfall", () => {
+  // $60 of expenses, $40 posted, none of it verified.
+  const broken = settlementSummary(
+    settlement({
+      status: "mismatch",
+      postedTotal: 40,
+      projectedTotal: 40,
+      expectedRemainder: 60,
+      unverifiedPostedTotal: 40,
+      delta: -60,
+    }),
+  );
+  expect(broken.mismatch).toBe(
+    "$40 of the posted amount is unverified, so it can't be compared with the expenses yet. Check how the linked transactions are split between purchases.",
+  );
+  expect(broken.figures).toEqual([{ label: "Posted", amount: 40 }]);
+  const unposted = settlementSummary(
+    settlement({ status: "mismatch", unverifiedPostedTotal: 0, delta: -60 }),
+  ).mismatch;
+  expect(unposted).toContain("can't be compared with the expenses yet");
+  expect(unposted).not.toContain("$");
+});
+
 it("says how much of the remainder the bank still holds", () => {
   expect(
     settlementSummary(settlement({ pendingShipmentAmount: 15 })).notes[0],

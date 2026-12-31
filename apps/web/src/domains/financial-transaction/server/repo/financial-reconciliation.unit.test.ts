@@ -200,6 +200,16 @@ describe("expected settlement remainder", () => {
         ...receipt,
         verifiedPostedTotal: 0,
       }),
-    ).toMatchObject({ status: "mismatch", expectedRemainder: 60 });
+    ).toMatchObject({
+      status: "mismatch",
+      expectedRemainder: 60,
+      unverifiedPostedTotal: 40,
+    });
+    expect(
+      calculateFinancialReconciliation({ ...receipt, brokenAllocation: true }),
+    ).toMatchObject({ status: "mismatch", unverifiedPostedTotal: 0 });
+    expect(calculateFinancialReconciliation(receipt)).not.toHaveProperty(
+      "unverifiedPostedTotal",
+    );
   });
 });
