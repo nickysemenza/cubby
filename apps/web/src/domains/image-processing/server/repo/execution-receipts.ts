@@ -16,7 +16,7 @@ export const receipt = z.object({
   executor: activityExecutor.nullable(),
   assignedUserId: z.string().nullable(),
   assignedConnectionId: z.string().nullable(),
-  diagnostics: z.unknown(),
+  diagnostics: z.unknown().optional(),
   result: z.unknown(),
   error: z.string().nullable(),
   startedAt: z.string(),

@@ -1,9 +1,11 @@
 import type { R2Bucket, R2Conditional } from "@cloudflare/workers-types";
+import { sha256HexSchema } from "@cubby/schemas/identifier-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { getArchiveBucket } from "~/server/cf-env";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
+import { canonicalJson } from "~/server/lib/canonical-json";
 
 import { decodeGzipBytes, encodeGzipBytes } from "./blob-storage";
 
@@ -97,10 +99,18 @@ export async function readArchiveJsonBlob<T>(
     schema: z.ZodType<T>;
     validate?: (value: T) => boolean;
     expectedSha256?: string;
+    expectedBytes?: number;
     releaseDb?: boolean;
   },
 ): Promise<ReadArchiveJsonResult<T>> {
-  const { key, schema, validate, expectedSha256, releaseDb = true } = options;
+  const {
+    key,
+    schema,
+    validate,
+    expectedSha256,
+    expectedBytes,
+    releaseDb = true,
+  } = options;
   let fetched: { bytes: Uint8Array; etag: string } | null;
   try {
     fetched = await runArchiveIo(releaseDb, async () => {
@@ -123,6 +133,17 @@ export async function readArchiveJsonBlob<T>(
       etag: fetched.etag,
       reason: "decompress",
       error,
+    };
+  }
+
+  if (expectedBytes !== undefined && plain.byteLength !== expectedBytes) {
+    return {
+      status: "corrupt",
+      etag: fetched.etag,
+      reason: "checksum",
+      error: new Error(
+        `Byte length mismatch for archive object ${key} (expected ${expectedBytes}, got ${plain.byteLength})`,
+      ),
     };
   }
 
@@ -349,4 +370,280 @@ export async function publishArchiveJsonOnce<T>(
     value,
     error: new Error(`Concurrent archive publication conflict on ${key}`),
   };
+}
+
+/**
+ * Pointer written into a Postgres JSONB field in place of a bulky value that
+ * has been offloaded to private `ARCHIVE_BUCKET`. Recorded under the sentinel
+ * `__r2Archive` key so SQL predicates can detect offloaded fields in place.
+ */
+export const ARCHIVE_POINTER_KEY = "__r2Archive";
+
+export const archiveBlobPointerSchema = z.object({
+  version: z.literal(1),
+  key: z.string().min(1),
+  sha256: sha256HexSchema,
+  bytes: z.number().int().nonnegative(),
+});
+export type ArchiveBlobPointer = z.infer<typeof archiveBlobPointerSchema>;
+
+const archivedFieldSchema = z.object({
+  [ARCHIVE_POINTER_KEY]: archiveBlobPointerSchema,
+});
+
+/** Wrap a pointer into the sentinel-keyed object stored in Postgres JSONB. */
+export function makeArchivedFieldPointer(pointer: ArchiveBlobPointer): {
+  [ARCHIVE_POINTER_KEY]: ArchiveBlobPointer;
+} {
+  return { [ARCHIVE_POINTER_KEY]: pointer };
+}
+
+/** Return the archive pointer stored on this JSONB field, or `null` otherwise. */
+export function parseArchivedFieldPointer(
+  value: unknown,
+): ArchiveBlobPointer | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (!(ARCHIVE_POINTER_KEY in value)) return null;
+  const parsed = archivedFieldSchema.safeParse(value);
+  return parsed.success ? parsed.data[ARCHIVE_POINTER_KEY] : null;
+}
+
+/**
+ * Canonicalize `value`, gzip + SHA-256 it, upload under `key`, and verify by
+ * reading the stored object back. All R2 I/O runs inside
+ * `withInvocationDbReleased` by default so network latency never holds a Neon
+ * pool connection. Returns the resulting pointer and whether the key already
+ * had an object in R2 before this upload.
+ *
+ * Immutable per-attempt keys should pass `onlyIf: { etagDoesNotMatch: "*" }`
+ * so concurrent writers can never clobber another attempt's object, and
+ * `cleanupOnFailure: true` so a read-back verification failure drops the
+ * just-uploaded orphan from R2 before rethrowing.
+ */
+export async function putAndVerifyArchiveJsonBlob(
+  bucket: R2Bucket,
+  options: {
+    key: string;
+    value: unknown;
+    customMetadata?: Record<string, string>;
+    releaseDb?: boolean;
+    onlyIf?: R2Conditional;
+    cleanupOnFailure?: boolean;
+  },
+): Promise<{ pointer: ArchiveBlobPointer; existedBefore: boolean }> {
+  const {
+    key,
+    value,
+    customMetadata,
+    releaseDb = true,
+    onlyIf,
+    cleanupOnFailure = false,
+  } = options;
+  const canonical = canonicalJson(z.json().parse(value));
+  const canonicalBytes = encoder.encode(canonical);
+  const bytes = canonicalBytes.byteLength;
+  const [sha256, compressed] = await Promise.all([
+    sha256Hex(canonicalBytes),
+    encodeGzipBytes(canonicalBytes),
+  ]);
+
+  return runArchiveIo(releaseDb, async () => {
+    const existedBefore = (await bucket.head(key)) !== null;
+
+    const putResult = await bucket.put(key, compressed, {
+      httpMetadata: {
+        contentType: "application/json",
+        contentEncoding: "gzip",
+      },
+      customMetadata: {
+        ...customMetadata,
+        sha256,
+        uncompressedBytes: String(bytes),
+      },
+      ...(onlyIf ? { onlyIf } : {}),
+    });
+    if (!putResult) {
+      throw new Error(
+        `Archive R2 upload precondition failed for ${key} (object already exists)`,
+      );
+    }
+
+    try {
+      const verified = await bucket.get(key);
+      if (!verified) {
+        throw new Error(
+          `Archive R2 verification: missing object after put for ${key}`,
+        );
+      }
+      const storedBytes = new Uint8Array(await verified.arrayBuffer());
+      const plain = await decodeGzipBytes(storedBytes);
+      if (plain.byteLength !== bytes) {
+        throw new Error(
+          `Archive R2 verification byte length mismatch for ${key} (expected ${bytes}, got ${plain.byteLength})`,
+        );
+      }
+      const actualSha256 = await sha256Hex(plain);
+      if (actualSha256 !== sha256) {
+        throw new Error(
+          `Archive R2 verification SHA-256 mismatch for ${key} (expected ${sha256}, got ${actualSha256})`,
+        );
+      }
+
+      return {
+        pointer: { version: 1, key, sha256, bytes },
+        existedBefore,
+      };
+    } catch (error) {
+      if (cleanupOnFailure && !existedBefore) {
+        // SILENT: Verification failed AFTER our put committed a fresh object;
+        // best-effort delete drops the orphan before rethrowing the original
+        // error. Suppresses delete errors so the verification error is preserved.
+        try {
+          await bucket.delete(key);
+        } catch {
+          // SILENT: Leave the orphan rather than losing the underlying
+          // verification error (which is about to be rethrown).
+        }
+      }
+      throw error;
+    }
+  });
+}
+
+type FetchedArchiveBytes =
+  | { status: "hit"; plain: Uint8Array; sha256: string }
+  | { status: "miss" }
+  | { status: "error" };
+
+/**
+ * Transparently hydrate any `{ __r2Archive: ... }` pointer fields across a
+ * batch of JSONB records. Fetches each unique pointer key once with bounded
+ * concurrency, then independently verifies the uncompressed byte length and
+ * SHA-256 of EACH pointer (never reuses one pointer's verification result for
+ * another) against the fetched bytes, optionally `parseValue`s the restored
+ * JSON, and swaps in `fallback(pointer)` when the bucket is unbound, the
+ * object is missing, unreadable, tampered with, or fails domain parsing. A
+ * successfully resolved JSON `null` survives hydration as `null` (not
+ * replaced by `fallback`). Records without any archive pointers pass through
+ * untouched with zero R2 calls.
+ */
+export async function hydrateArchivedJsonFields<T, V>(
+  records: readonly T[],
+  options: {
+    bucket?: R2Bucket | null;
+    concurrency?: number;
+    parseValue?: (raw: unknown, pointer: ArchiveBlobPointer) => V;
+    fallback: (pointer: ArchiveBlobPointer) => V;
+    releaseDb?: boolean;
+  },
+): Promise<T[]> {
+  const { concurrency = 8, parseValue, fallback, releaseDb = true } = options;
+
+  const pointersByEntry: Array<
+    Array<{ field: string; pointer: ArchiveBlobPointer }>
+  > = [];
+  const uniqueKeys: string[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const record of records) {
+    const entryPointers: Array<{
+      field: string;
+      pointer: ArchiveBlobPointer;
+    }> = [];
+    if (record && typeof record === "object" && !Array.isArray(record)) {
+      for (const [field, value] of Object.entries(record)) {
+        const pointer = parseArchivedFieldPointer(value);
+        if (!pointer) continue;
+        entryPointers.push({ field, pointer });
+        if (!seenKeys.has(pointer.key)) {
+          seenKeys.add(pointer.key);
+          uniqueKeys.push(pointer.key);
+        }
+      }
+    }
+    pointersByEntry.push(entryPointers);
+  }
+
+  if (uniqueKeys.length === 0) return [...records];
+
+  const bucket = resolveArchiveBucket(options.bucket);
+  const fetchedByKey = new Map<string, FetchedArchiveBytes>();
+
+  if (bucket) {
+    const workerCount = Math.min(Math.max(1, concurrency), uniqueKeys.length);
+    let cursor = 0;
+    await runArchiveIo(releaseDb, async () => {
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          for (;;) {
+            const index = cursor++;
+            const key = uniqueKeys[index];
+            if (!key) return;
+            try {
+              const obj = await bucket.get(key);
+              if (!obj) {
+                fetchedByKey.set(key, { status: "miss" });
+                continue;
+              }
+              const compressed = new Uint8Array(await obj.arrayBuffer());
+              let plain: Uint8Array;
+              try {
+                plain = await decodeGzipBytes(compressed);
+              } catch {
+                // SILENT: A corrupt gzip body falls through to fallback via the
+                // tagged error status; every pointer sharing this key fails.
+                fetchedByKey.set(key, { status: "error" });
+                continue;
+              }
+              const sha256 = await sha256Hex(plain);
+              fetchedByKey.set(key, { status: "hit", plain, sha256 });
+            } catch {
+              // SILENT: Transient R2 fetch error flows into fallback via the
+              // tagged error status for every pointer sharing this key.
+              fetchedByKey.set(key, { status: "error" });
+            }
+          }
+        }),
+      );
+    });
+  }
+
+  const resolvePointer = (
+    pointer: ArchiveBlobPointer,
+  ): { ok: true; value: V } | { ok: false } => {
+    if (!bucket) return { ok: false };
+    const fetched = fetchedByKey.get(pointer.key);
+    if (!fetched || fetched.status !== "hit") return { ok: false };
+    if (fetched.plain.byteLength !== pointer.bytes) return { ok: false };
+    if (fetched.sha256 !== pointer.sha256) return { ok: false };
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(decoder.decode(fetched.plain));
+    } catch {
+      return { ok: false };
+    }
+    try {
+      return {
+        ok: true,
+        value: parseValue ? parseValue(decoded, pointer) : (decoded as V),
+      };
+    } catch {
+      // SILENT: Fall back to the structured placeholder when a stored object
+      // is unparsable in the domain schema.
+      return { ok: false };
+    }
+  };
+
+  return records.map((record, index) => {
+    const entryPointers = pointersByEntry[index];
+    if (!entryPointers || entryPointers.length === 0) return record;
+    const hydrated: Record<string, unknown> = {
+      ...(record as Record<string, unknown>),
+    };
+    for (const { field, pointer } of entryPointers) {
+      const resolved = resolvePointer(pointer);
+      hydrated[field] = resolved.ok ? resolved.value : fallback(pointer);
+    }
+    return hydrated as T;
+  });
 }

@@ -1,5 +1,6 @@
+import { auditLogListOut } from "@cubby/schemas/audit";
 import { answerProducer } from "@cubby/schemas/field-provenance";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   mailboxDiscoveryProgress,
@@ -12,11 +13,15 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import {
+  imageExecutionReceiptsForJobs,
+  receipt as imageExecutionReceiptSchema,
+} from "~/domains/image-processing/server/repo/execution-receipts";
 import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import {
   promoteMailboxMessageToEmail,
@@ -27,10 +32,12 @@ import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-
 import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
 import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import {
   listAiUsageFilterOptions,
   summarizeAiUsage,
 } from "~/server/ai/repo/ai-usage";
+import * as dbCore from "~/server/db/helpers/core";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   aiUsage,
@@ -43,6 +50,7 @@ import {
   emailClassificationObservation,
   emailPurchaseLink,
   entityAttachment,
+  externalSource,
   image,
   imageProcessingEvent,
   imageProcessingJob,
@@ -59,15 +67,24 @@ import {
 } from "~/server/db/schema";
 import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
+  AUDIT_LOG_ARCHIVE_POINTER_KEY,
+  AUDIT_LOG_BLOB_ARCHIVE_PREFIX,
+  parseAuditLogBlobPointer,
+} from "~/server/generic/audit-log/repo/audit-log-blob-archive";
+import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
+import {
   decodeGzipJson,
   productionBlobStorage,
 } from "~/server/generic/blob-storage/repo/blob-storage";
+import { createMemoryR2Bucket } from "~/server/generic/blob-storage/repo/memory-r2-bucket";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 import {
   compactEndedRunOperations,
   compactFinishedMailDiscoveryProgress,
+  compactOldImageProcessingReceiptDiagnostics,
   compactOldUnrelatedEmails,
+  offloadOldAuditLogBlobs,
   pruneEndedMailHandlingReceipts,
   pruneOldClassificationObservations,
   pruneOldImageProcessingEvents,
@@ -376,7 +393,7 @@ describe("machinery retention", () => {
       .returning({ id: auditLog.id });
 
     const outcome = await pruneRetiredAndEphemeralAnswers(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 8, more: false });
+    expect(outcome).toEqual({ affected: 9, more: false });
 
     // Run a full retention page too and confirm AuditLog -> Answer join and image standardCostMicros survive.
     const page = await runMachineryRetentionPage(ctx.db, { now });
@@ -391,7 +408,6 @@ describe("machinery retention", () => {
       "syn-ans-live",
       "syn-ans-semantic-fresh",
       "syn-ans-turn-legacy-quiet-hours",
-      "syn-ans-turn-live-needs-review",
       "syn-ans-turn-running-quiet-hours",
     ]);
 
@@ -4414,5 +4430,1035 @@ describe("machinery retention", () => {
 
     const reviewDecisions = await db.select({ id: decision.id }).from(decision);
     expect(reviewDecisions).toEqual([]);
+  });
+
+  it("strips diagnostics on >30d terminal ImageProcessingEvent execution.receipt rows while preserving receipt fields, recent/active receipts, and image.answer", async () => {
+    const db = getDb(ctx.db);
+    const [img, pendingImg] = await insertEntityFixtures(
+      ctx.db,
+      image,
+      "image",
+      [
+        {
+          shortcode: generateShortcode("image"),
+          key: `tests/retention/${crypto.randomUUID()}.jpg`,
+          filename: "synthetic-diag.jpg",
+          contentType: "image/jpeg",
+          size: 256,
+          status: "UPLOADED",
+        },
+        {
+          shortcode: generateShortcode("image"),
+          key: `tests/retention/${crypto.randomUUID()}.jpg`,
+          filename: "synthetic-diag-pending.jpg",
+          contentType: "image/jpeg",
+          size: 256,
+          status: "UPLOADED",
+        },
+      ],
+    );
+    const [readyJob, skippedJob, failedJob, pendingJob] =
+      await insertEntityFixtures(ctx.db, imageProcessingJob, "imageJob", [
+        {
+          shortcode: generateShortcode("imageJob"),
+          imageId: img!.id,
+          kind: "describe_image",
+          state: "ready",
+          processorRevision: 1,
+          sourceContentHash: "1".repeat(64),
+          lane: "cloud",
+        },
+        {
+          shortcode: generateShortcode("imageJob"),
+          imageId: img!.id,
+          kind: "subject_lift",
+          state: "skipped",
+          processorRevision: 1,
+          sourceContentHash: "2".repeat(64),
+          lane: "device",
+        },
+        {
+          shortcode: generateShortcode("imageJob"),
+          imageId: img!.id,
+          kind: "identify_image",
+          state: "failed",
+          processorRevision: 1,
+          sourceContentHash: "3".repeat(64),
+          lane: "cloud",
+        },
+        {
+          shortcode: generateShortcode("imageJob"),
+          imageId: pendingImg!.id,
+          kind: "describe_image",
+          state: "pending",
+          processorRevision: 1,
+          sourceContentHash: "4".repeat(64),
+          lane: "cloud",
+        },
+      ]);
+
+    const makeReceiptDetails = (
+      jobId: string,
+      attemptId: string,
+      overrides: Record<string, unknown> = {},
+    ) => ({
+      id: attemptId,
+      jobId,
+      number: 2,
+      submissionId: crypto.randomUUID(),
+      inputKey: `tests/inputs/${attemptId}.jpg`,
+      state: "ready",
+      executor: {
+        kind: "cloud" as const,
+        name: "AI Gateway",
+        platform: "cloud" as const,
+        deviceId: null,
+        osVersion: null,
+        appVersion: null,
+      },
+      assignedUserId: ctx.actor.userId,
+      assignedConnectionId: "conn-syn-1",
+      diagnostics: {
+        userPrompt: "x".repeat(2_048),
+        systemPrompts: ["synthetic prompt"],
+        normalizationRevision: 1,
+      },
+      result: { summary: "Synthetic item description" },
+      error: null,
+      startedAt: daysAgo(45).toISOString(),
+      completedAt: daysAgo(45).toISOString(),
+      ...overrides,
+    });
+
+    const readyAttemptId = crypto.randomUUID();
+    const skippedAttemptId = crypto.randomUUID();
+    const failedAttemptId = crypto.randomUUID();
+    const recentAttemptId = crypto.randomUUID();
+    const pendingAttemptId = crypto.randomUUID();
+
+    const readyDetails = makeReceiptDetails(readyJob!.id, readyAttemptId);
+    const skippedDetails = makeReceiptDetails(
+      skippedJob!.id,
+      skippedAttemptId,
+      {
+        state: "skipped",
+        result: { status: "skipped", reason: "no_subject" },
+      },
+    );
+    const failedDetails = makeReceiptDetails(failedJob!.id, failedAttemptId, {
+      state: "failed",
+      result: null,
+      error: "Synthetic upstream timeout",
+    });
+    const recentDetails = makeReceiptDetails(readyJob!.id, recentAttemptId, {
+      startedAt: daysAgo(5).toISOString(),
+      completedAt: daysAgo(5).toISOString(),
+    });
+    const pendingDetails = makeReceiptDetails(
+      pendingJob!.id,
+      pendingAttemptId,
+      {
+        state: "running",
+        completedAt: null,
+      },
+    );
+
+    await db.insert(imageProcessingEvent).values([
+      // Stripped: >30d terminal receipts (ready, skipped, failed).
+      {
+        jobId: readyJob!.id,
+        eventKey: `${readyAttemptId}:receipt:1`,
+        event: "execution.receipt",
+        details: readyDetails,
+        occurredAt: daysAgo(45),
+      },
+      {
+        jobId: skippedJob!.id,
+        eventKey: `${skippedAttemptId}:receipt:1`,
+        event: "execution.receipt",
+        details: skippedDetails,
+        occurredAt: daysAgo(40),
+      },
+      {
+        jobId: failedJob!.id,
+        eventKey: `${failedAttemptId}:receipt:1`,
+        event: "execution.receipt",
+        details: failedDetails,
+        occurredAt: daysAgo(35),
+      },
+      // Kept: <30d terminal receipt.
+      {
+        jobId: readyJob!.id,
+        eventKey: `${recentAttemptId}:receipt:1`,
+        event: "execution.receipt",
+        details: recentDetails,
+        occurredAt: daysAgo(5),
+      },
+      // Kept: >30d non-terminal (pending) job receipt.
+      {
+        jobId: pendingJob!.id,
+        eventKey: `${pendingAttemptId}:receipt:1`,
+        event: "execution.receipt",
+        details: pendingDetails,
+        occurredAt: daysAgo(45),
+      },
+      // Kept: image.answer row is never modified even if details contains diagnostics.
+      {
+        jobId: readyJob!.id,
+        eventKey: `${readyAttemptId}:answer`,
+        event: "image.answer",
+        details: { summary: "kept", diagnostics: { keep: true } },
+        occurredAt: daysAgo(60),
+      },
+    ]);
+
+    const first = await compactOldImageProcessingReceiptDiagnostics(ctx.db, {
+      now,
+      batchSize: 2,
+    });
+    expect(first).toEqual({ affected: 2, more: true });
+    const second = await compactOldImageProcessingReceiptDiagnostics(ctx.db, {
+      now,
+      batchSize: 2,
+    });
+    expect(second).toEqual({ affected: 1, more: false });
+
+    // Strictly idempotent.
+    expect(
+      await compactOldImageProcessingReceiptDiagnostics(ctx.db, { now }),
+    ).toEqual({ affected: 0, more: false });
+
+    const byKey = new Map(
+      (
+        await db
+          .select({
+            eventKey: imageProcessingEvent.eventKey,
+            details: imageProcessingEvent.details,
+          })
+          .from(imageProcessingEvent)
+      ).map((row) => [row.eventKey, row.details as Record<string, unknown>]),
+    );
+
+    // Stripped receipts keep every non-diagnostics field and still satisfy receipt schema.
+    const { diagnostics: _readyDiag, ...expectedReady } = readyDetails;
+    expect(byKey.get(`${readyAttemptId}:receipt:1`)).toEqual(expectedReady);
+    expect(
+      imageExecutionReceiptSchema.safeParse(
+        byKey.get(`${readyAttemptId}:receipt:1`),
+      ).success,
+    ).toBe(true);
+
+    const { diagnostics: _skippedDiag, ...expectedSkipped } = skippedDetails;
+    expect(byKey.get(`${skippedAttemptId}:receipt:1`)).toEqual(expectedSkipped);
+
+    const { diagnostics: _failedDiag, ...expectedFailed } = failedDetails;
+    expect(byKey.get(`${failedAttemptId}:receipt:1`)).toEqual(expectedFailed);
+
+    // Projection reader continues to work cleanly with NULL diagnostics.
+    const projected = imageExecutionReceiptsForJobs([
+      readyJob!.id,
+      failedJob!.id,
+    ]);
+    const projectedRows = await db.select().from(projected);
+    const projectedReady = projectedRows.find((r) => r.id === readyAttemptId);
+    expect(projectedReady?.diagnostics).toBeNull();
+    expect(projectedReady?.result).toEqual(readyDetails.result);
+    expect(projectedReady?.inputKey).toBe(readyDetails.inputKey);
+    expect(projectedReady?.executor).toEqual(readyDetails.executor);
+    const projectedFailed = projectedRows.find((r) => r.id === failedAttemptId);
+    expect(projectedFailed?.diagnostics).toBeNull();
+    expect(projectedFailed?.error).toBe("Synthetic upstream timeout");
+
+    // Recent receipt, non-terminal receipt, and image.answer keep diagnostics intact.
+    expect(byKey.get(`${recentAttemptId}:receipt:1`)).toEqual(recentDetails);
+    expect(byKey.get(`${pendingAttemptId}:receipt:1`)).toEqual(pendingDetails);
+    expect(byKey.get(`${readyAttemptId}:answer`)).toEqual({
+      summary: "kept",
+      diagnostics: { keep: true },
+    });
+
+    // Running through full retention page drains idempotently with zero failures.
+    const page = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: { phase: "imageProcessingReceiptDiagnostics" },
+      budgetMs: 30_000,
+    });
+    expect(page.imageProcessingReceiptDiagnosticsCompacted).toBe(0);
+    expect(page.more).toBe(false);
+    expect(page.failures).toEqual([]);
+  });
+
+  it("clears legacy ended RunOperation research and browser kinds past window while preserving active and recent Runs", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const [
+      oldCompletedRun,
+      recentNeedsReviewRun,
+      oldNeedsReviewRun,
+      activeRun,
+    ] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "completed",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: daysAgo(20),
+        endedAt: daysAgo(20),
+        createdAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "needs_review",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: daysAgo(20),
+        endedAt: daysAgo(20),
+        createdAt: daysAgo(20),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "needs_review",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: daysAgo(35),
+        endedAt: daysAgo(35),
+        createdAt: daysAgo(35),
+      },
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_import",
+        trigger: "manual",
+        status: "running",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        startedAt: daysAgo(40),
+        createdAt: daysAgo(40),
+      },
+    ]);
+
+    const legacyKinds = [
+      "research_mail_read",
+      "research_web_search",
+      "research_web_read",
+      "browser_command",
+      "research_next",
+    ] as const;
+
+    const inserted = await db
+      .insert(runOperation)
+      .values([
+        ...legacyKinds.map((kind) => ({
+          runId: oldCompletedRun!.id,
+          operationId: `completed-${kind}`,
+          kind,
+          inputFingerprint: `fp-completed-${kind}`,
+          state: "completed",
+          result: { kind, payload: "synthetic-ended" },
+        })),
+        ...legacyKinds.map((kind) => ({
+          runId: oldNeedsReviewRun!.id,
+          operationId: `old-review-${kind}`,
+          kind,
+          inputFingerprint: `fp-old-review-${kind}`,
+          state: "completed",
+          result: { kind, payload: "synthetic-old-review" },
+        })),
+        ...legacyKinds.map((kind) => ({
+          runId: recentNeedsReviewRun!.id,
+          operationId: `recent-review-${kind}`,
+          kind,
+          inputFingerprint: `fp-recent-review-${kind}`,
+          state: "completed",
+          result: { kind, payload: "synthetic-recent-review" },
+        })),
+        ...legacyKinds.map((kind) => ({
+          runId: activeRun!.id,
+          operationId: `active-${kind}`,
+          kind,
+          inputFingerprint: `fp-active-${kind}`,
+          state: "completed",
+          result: { kind, payload: "synthetic-active" },
+        })),
+      ])
+      .returning({
+        operationId: runOperation.operationId,
+      });
+    expect(inserted).toHaveLength(legacyKinds.length * 4);
+
+    const outcome = await compactEndedRunOperations(ctx.db, { now });
+    expect(outcome).toEqual({ affected: legacyKinds.length * 2, more: false });
+
+    const byOp = new Map(
+      (
+        await db
+          .select({
+            operationId: runOperation.operationId,
+            result: runOperation.result,
+          })
+          .from(runOperation)
+      ).map((r) => [r.operationId, r.result]),
+    );
+
+    for (const kind of legacyKinds) {
+      expect(byOp.get(`completed-${kind}`)).toBeNull();
+      expect(byOp.get(`old-review-${kind}`)).toBeNull();
+      expect(byOp.get(`recent-review-${kind}`)).toEqual({
+        kind,
+        payload: "synthetic-recent-review",
+      });
+      expect(byOp.get(`active-${kind}`)).toEqual({
+        kind,
+        payload: "synthetic-active",
+      });
+    }
+
+    expect(await compactEndedRunOperations(ctx.db, { now })).toEqual({
+      affected: 0,
+      more: false,
+    });
+  });
+
+  it("offloads >30d sourceTransactionRecord AuditLog aliases/identityProof blobs to Private R2 with transparent read-back and safe fallback", async () => {
+    const db = getDb(ctx.db);
+    const mem = createMemoryR2Bucket();
+    const party = await makeParty();
+
+    await db
+      .insert(externalSource)
+      .values({ slug: "synthetic-audit-blob", label: "Synthetic Audit Blob" })
+      .onConflictDoNothing();
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "synthetic-audit-blob",
+      label: "Synthetic blob import",
+      fingerprint: "synthetic-blob-import",
+    });
+    const recordId = parseEntityId(
+      "sourceTransactionRecord",
+      crypto.randomUUID(),
+    );
+    const sourceRecord = await insertWithShortcode(
+      ctx.db,
+      "sourceTransactionRecord",
+      {
+        id: recordId,
+        eventId: recordId,
+        identityKind: "reviewed",
+        identityScope: "synthetic-audit-blob",
+        source: "synthetic-audit-blob",
+        batchId: batch.id,
+        accountDescriptor: "Synthetic card",
+        statementDate: "2026-01-10",
+        amount: 2500n,
+        providerAmount: 2500n,
+        rawDescription: "Synthetic merchant line",
+        factFingerprint: "synthetic-audit-blob-fact",
+      },
+    );
+
+    const originalAliasesDiff = {
+      from: ["syn-alias-1", "syn-alias-2"],
+      to: ["syn-alias-1", "syn-alias-2", "syn-alias-3"],
+    };
+    const originalIdentityProofDiff = {
+      from: null,
+      to: {
+        strategy: "synthetic-consolidation",
+        matchedKeys: ["key-a", "key-b"],
+      },
+    };
+    const originalStatusDiff = { from: "observed", to: "reconciled" };
+
+    const [oldUpdateRow, oldCreateRow, recentUpdateRow, otherEntityRow] =
+      await db
+        .insert(auditLog)
+        .values([
+          // Offloaded: >30d sourceTransactionRecord update with aliases, identityProof, and sibling key.
+          {
+            entityKind: "sourceTransactionRecord",
+            entityId: sourceRecord.id,
+            action: "update",
+            userId: ctx.actor.userId,
+            changes: {
+              aliases: originalAliasesDiff,
+              identityProof: originalIdentityProofDiff,
+              status: originalStatusDiff,
+            },
+            createdAt: daysAgo(45),
+          },
+          // Preserved: create action is not targeted.
+          {
+            entityKind: "sourceTransactionRecord",
+            entityId: sourceRecord.id,
+            action: "create",
+            userId: ctx.actor.userId,
+            changes: {
+              aliases: originalAliasesDiff,
+            },
+            createdAt: daysAgo(45),
+          },
+          // Preserved: <30d update row stays inline in Postgres.
+          {
+            entityKind: "sourceTransactionRecord",
+            entityId: sourceRecord.id,
+            action: "update",
+            userId: ctx.actor.userId,
+            changes: {
+              aliases: originalAliasesDiff,
+            },
+            createdAt: daysAgo(10),
+          },
+          // Preserved: non-sourceTransactionRecord entity is never offloaded.
+          {
+            entityKind: "ledgerParty",
+            entityId: party.id,
+            action: "update",
+            userId: ctx.actor.userId,
+            changes: {
+              aliases: originalAliasesDiff,
+              name: { from: "Before", to: "After" },
+            },
+            createdAt: daysAgo(45),
+          },
+        ])
+        .returning({ id: auditLog.id });
+
+    // Missing R2 bucket must no-op safely without modifying Postgres.
+    expect(
+      await offloadOldAuditLogBlobs(ctx.db, { now, bucket: null }),
+    ).toEqual({ affected: 0, more: false });
+
+    const beforeOffloadRow = (
+      await db.execute<{ changes: Record<string, unknown> }>(sql`
+        SELECT changes FROM "AuditLog" WHERE id = ${oldUpdateRow!.id}::uuid
+      `)
+    ).rows[0]!;
+    expect(beforeOffloadRow.changes.aliases).toEqual(originalAliasesDiff);
+
+    // Offload through runMachineryRetentionPage with memory R2 bucket.
+    const page = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: { phase: "auditLogBlobs" },
+      archiveBucket: mem.bucket,
+      budgetMs: 30_000,
+    });
+    expect(page.auditLogBlobsOffloaded).toBe(1);
+    expect(page.more).toBe(false);
+    expect(page.failures).toEqual([]);
+
+    // Verify stored Postgres pointers, preserved sibling keys, and preserved top-level keys.
+    const storedAfter = (
+      await db.execute<{
+        changes: Record<string, unknown>;
+        keys: string[];
+      }>(sql`
+        SELECT
+          changes,
+          (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(changes) k) AS keys
+        FROM "AuditLog"
+        WHERE id = ${oldUpdateRow!.id}::uuid
+      `)
+    ).rows[0]!;
+    expect(storedAfter.keys).toEqual(["aliases", "identityProof", "status"]);
+    expect(storedAfter.changes.status).toEqual(originalStatusDiff);
+
+    const aliasesPointer = parseAuditLogBlobPointer(
+      storedAfter.changes.aliases,
+    );
+    const proofPointer = parseAuditLogBlobPointer(
+      storedAfter.changes.identityProof,
+    );
+    expect(aliasesPointer).not.toBeNull();
+    expect(proofPointer).not.toBeNull();
+    // Per-attempt keys end in `/<attemptId>.json.gz` under the row + field prefix.
+    const attemptKeyPattern = (field: string) =>
+      new RegExp(
+        `^${AUDIT_LOG_BLOB_ARCHIVE_PREFIX}/${sourceRecord.id}/${oldUpdateRow!.id}/${field}/[0-9a-f-]{36}\\.json\\.gz$`,
+      );
+    expect(aliasesPointer!.key).toMatch(attemptKeyPattern("aliases"));
+    expect(proofPointer!.key).toMatch(attemptKeyPattern("identityProof"));
+    expect(mem.keys()).toEqual([aliasesPointer!.key, proofPointer!.key].sort());
+    expect(mem.store.get(aliasesPointer!.key)?.httpMetadata).toEqual({
+      contentType: "application/json",
+      contentEncoding: "gzip",
+    });
+
+    // Untouched rows remain inline.
+    for (const keptId of [
+      oldCreateRow!.id,
+      recentUpdateRow!.id,
+      otherEntityRow!.id,
+    ]) {
+      const kept = (
+        await db.execute<{ changes: Record<string, unknown> }>(sql`
+          SELECT changes FROM "AuditLog" WHERE id = ${keptId}::uuid
+        `)
+      ).rows[0]!;
+      expect(kept.changes.aliases).toEqual(originalAliasesDiff);
+      expect(parseAuditLogBlobPointer(kept.changes.aliases)).toBeNull();
+    }
+
+    // Strictly idempotent on second run.
+    expect(
+      await offloadOldAuditLogBlobs(ctx.db, { now, bucket: mem.bucket }),
+    ).toEqual({ affected: 0, more: false });
+
+    // Transparent read-back via getAuditLog restores exact original diffs.
+    const hydrated = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: sourceRecord.id,
+        action: "update",
+        limit: 10,
+      },
+      { archiveBucket: mem.bucket },
+    );
+    expect(auditLogListOut.safeParse(hydrated).success).toBe(true);
+    const hydratedOld = hydrated.entries.find(
+      (entry) => entry.changes?.status !== undefined,
+    );
+    expect(hydratedOld?.changes).toEqual({
+      aliases: originalAliasesDiff,
+      identityProof: originalIdentityProofDiff,
+      status: originalStatusDiff,
+    });
+
+    // Missing R2 bucket on read-back returns clean schema-valid fallback without crashing.
+    const fallbackNoBucket = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: sourceRecord.id,
+        action: "update",
+        limit: 10,
+      },
+      { archiveBucket: null },
+    );
+    expect(auditLogListOut.safeParse(fallbackNoBucket).success).toBe(true);
+    const fallbackOld = fallbackNoBucket.entries.find(
+      (entry) => entry.changes?.status !== undefined,
+    );
+    expect(fallbackOld?.changes).toEqual({
+      aliases: {
+        to: {
+          archived: true,
+          unavailable: true,
+          key: aliasesPointer!.key,
+          bytes: aliasesPointer!.bytes,
+        },
+      },
+      identityProof: {
+        to: {
+          archived: true,
+          unavailable: true,
+          key: proofPointer!.key,
+          bytes: proofPointer!.bytes,
+        },
+      },
+      status: originalStatusDiff,
+    });
+
+    // Corrupted / SHA-256-mismatched R2 object falls back cleanly while intact sibling still hydrates.
+    const corrupted = mem.store.get(aliasesPointer!.key)!;
+    corrupted.bytes = new Uint8Array(
+      new TextEncoder().encode(JSON.stringify({ tampered: true })).buffer,
+    );
+    const partialFallback = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: sourceRecord.id,
+        action: "update",
+        limit: 10,
+      },
+      { archiveBucket: mem.bucket },
+    );
+    expect(auditLogListOut.safeParse(partialFallback).success).toBe(true);
+    const partialOld = partialFallback.entries.find(
+      (entry) => entry.changes?.status !== undefined,
+    );
+    expect(partialOld?.changes).toEqual({
+      aliases: {
+        to: {
+          archived: true,
+          unavailable: true,
+          key: aliasesPointer!.key,
+          bytes: aliasesPointer!.bytes,
+        },
+      },
+      identityProof: originalIdentityProofDiff,
+      status: originalStatusDiff,
+    });
+
+    // Verify stored JSONB actually uses the expected pointer key name and prefix.
+    expect(
+      aliasesPointer!.key.startsWith(`${AUDIT_LOG_BLOB_ARCHIVE_PREFIX}/`),
+    ).toBe(true);
+    expect(
+      Object.hasOwn(
+        storedAfter.changes.aliases as object,
+        AUDIT_LOG_ARCHIVE_POINTER_KEY,
+      ),
+    ).toBe(true);
+  });
+
+  it("P1 #1: re-resolves getDb(db) for every query so a background pool rotated across R2 I/O never gets reused", async () => {
+    const db = getDb(ctx.db);
+    const mem = createMemoryR2Bucket();
+
+    await db
+      .insert(externalSource)
+      .values({
+        slug: "synthetic-audit-reresolve",
+        label: "Synthetic Audit Re-resolve",
+      })
+      .onConflictDoNothing();
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "synthetic-audit-reresolve",
+      label: "Synthetic reresolve import",
+      fingerprint: "synthetic-reresolve-import",
+    });
+
+    const makeOldUpdateRow = async (
+      tag: string,
+    ): Promise<{ id: string; entityId: string }> => {
+      const recId = parseEntityId(
+        "sourceTransactionRecord",
+        crypto.randomUUID(),
+      );
+      const rec = await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+        id: recId,
+        eventId: recId,
+        identityKind: "reviewed",
+        identityScope: "synthetic-audit-reresolve",
+        source: "synthetic-audit-reresolve",
+        batchId: batch.id,
+        accountDescriptor: `Reresolve card ${tag}`,
+        statementDate: "2026-01-10",
+        amount: 2500n,
+        providerAmount: 2500n,
+        rawDescription: `Reresolve ${tag}`,
+        factFingerprint: `synthetic-reresolve-${tag}-fact`,
+      });
+      const [auditRow] = await db
+        .insert(auditLog)
+        .values([
+          {
+            entityKind: "sourceTransactionRecord",
+            entityId: rec.id,
+            action: "update",
+            userId: ctx.actor.userId,
+            changes: {
+              aliases: { from: [`a-${tag}`], to: [`a-${tag}`, `b-${tag}`] },
+              identityProof: {
+                from: null,
+                to: { strategy: `reresolve-${tag}` },
+              },
+            },
+            createdAt: daysAgo(45),
+          },
+        ])
+        .returning({ id: auditLog.id });
+      return { id: auditRow!.id, entityId: rec.id };
+    };
+
+    const rowA = await makeOldUpdateRow("A");
+    const rowB = await makeOldUpdateRow("B");
+
+    const getDbSpy = vi.spyOn(dbCore, "getDb");
+    try {
+      const result = await offloadOldAuditLogBlobs(ctx.db, {
+        now,
+        bucket: mem.bucket,
+      });
+      expect(result).toEqual({ affected: 2, more: false });
+      // 1 candidate SELECT + 1 UPDATE per offloaded row = 3 minimum. If
+      // someone re-captures `const database = getDb(db)` across R2 uploads,
+      // this drops to a single call and the regression trips.
+      expect(getDbSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      getDbSpy.mockRestore();
+    }
+
+    // Both rows ended up with pointers, so the offload actually ran.
+    for (const r of [rowA, rowB]) {
+      const stored = (
+        await db.execute<{ changes: Record<string, unknown> }>(sql`
+          SELECT changes FROM "AuditLog" WHERE id = ${r.id}::uuid
+        `)
+      ).rows[0]!;
+      expect(parseAuditLogBlobPointer(stored.changes.aliases)).not.toBeNull();
+      expect(
+        parseAuditLogBlobPointer(stored.changes.identityProof),
+      ).not.toBeNull();
+    }
+  });
+
+  it("P1 #2: Worker A cleans up only its own attempt keys when field 2 upload fails, leaving Worker B's committed R2 objects intact", async () => {
+    const db = getDb(ctx.db);
+    const mem = createMemoryR2Bucket();
+
+    await db
+      .insert(externalSource)
+      .values({
+        slug: "synthetic-audit-race",
+        label: "Synthetic Audit Race",
+      })
+      .onConflictDoNothing();
+    const batch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "synthetic-audit-race",
+      label: "Synthetic race import",
+      fingerprint: "synthetic-race-import",
+    });
+
+    const makeOldUpdateRow = async (
+      tag: string,
+    ): Promise<{ id: string; entityId: string }> => {
+      const recId = parseEntityId(
+        "sourceTransactionRecord",
+        crypto.randomUUID(),
+      );
+      const rec = await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+        id: recId,
+        eventId: recId,
+        identityKind: "reviewed",
+        identityScope: "synthetic-audit-race",
+        source: "synthetic-audit-race",
+        batchId: batch.id,
+        accountDescriptor: `Race card ${tag}`,
+        statementDate: "2026-01-10",
+        amount: 2500n,
+        providerAmount: 2500n,
+        rawDescription: `Race ${tag}`,
+        factFingerprint: `synthetic-race-${tag}-fact`,
+      });
+      const [auditRow] = await db
+        .insert(auditLog)
+        .values([
+          {
+            entityKind: "sourceTransactionRecord",
+            entityId: rec.id,
+            action: "update",
+            userId: ctx.actor.userId,
+            changes: {
+              aliases: { from: [`r-${tag}`], to: [`r-${tag}`, `s-${tag}`] },
+              identityProof: {
+                from: null,
+                to: { strategy: `race-${tag}` },
+              },
+            },
+            createdAt: daysAgo(45),
+          },
+        ])
+        .returning({ id: auditLog.id });
+      return { id: auditRow!.id, entityId: rec.id };
+    };
+
+    // Case 1: True competing-writes race on the SAME AuditLog row.
+    // Both Worker A and Worker B select row X before either commits: we pause
+    // Worker A right after its first R2 put while Worker B selects, uploads,
+    // and commits row X. Worker A then finishes uploading, executes its
+    // conditional UPDATE (0 rows returned), and drops ONLY Worker A's own
+    // unique attempt keys — leaving Worker B's committed pointers intact and
+    // hydrating cleanly.
+    const rowX = await makeOldUpdateRow("X");
+    const originalPut = mem.bucket.put.bind(mem.bucket);
+    const workerAKeys: string[] = [];
+    const workerBKeys: string[] = [];
+    const workerBResults: Array<
+      Awaited<ReturnType<typeof offloadOldAuditLogBlobs>>
+    > = [];
+    let enteredWorkerB = false;
+    let inWorkerB = false;
+
+    const racePutSpy = vi
+      .spyOn(mem.bucket, "put")
+      .mockImplementation(
+        async (
+          key: Parameters<typeof mem.bucket.put>[0],
+          value: Parameters<typeof mem.bucket.put>[1],
+          options?: Parameters<typeof mem.bucket.put>[2],
+        ) => {
+          const result = await originalPut(key, value, options);
+          if (key.includes(`/${rowX.id}/`)) {
+            if (inWorkerB) {
+              workerBKeys.push(key);
+            } else {
+              workerAKeys.push(key);
+              if (!enteredWorkerB && workerAKeys.length === 1) {
+                // Interleave Worker B on the exact same row before Worker A
+                // updates Postgres.
+                enteredWorkerB = true;
+                inWorkerB = true;
+                try {
+                  workerBResults.push(
+                    await offloadOldAuditLogBlobs(ctx.db, {
+                      now,
+                      bucket: mem.bucket,
+                    }),
+                  );
+                } finally {
+                  inWorkerB = false;
+                }
+              }
+            }
+          }
+          return result;
+        },
+      );
+
+    let workerAResult: Awaited<ReturnType<typeof offloadOldAuditLogBlobs>>;
+    try {
+      workerAResult = await offloadOldAuditLogBlobs(ctx.db, {
+        now,
+        bucket: mem.bucket,
+      });
+    } finally {
+      racePutSpy.mockRestore();
+    }
+
+    expect(workerBResults).toHaveLength(1);
+    expect(workerBResults[0]?.affected).toBe(1);
+    expect(workerBKeys).toHaveLength(2);
+    // Worker A's conditional UPDATE matched 0 rows because Worker B won.
+    expect(workerAResult.affected).toBe(0);
+    expect(workerAKeys).toHaveLength(2);
+    // Every Worker A attempt key was cleaned up; every Worker B key survives.
+    for (const aKey of workerAKeys) {
+      expect(mem.store.has(aKey)).toBe(false);
+    }
+    for (const bKey of workerBKeys) {
+      expect(mem.store.has(bKey)).toBe(true);
+    }
+    // Exactly Worker B's 2 committed objects survive in R2 and hydrate cleanly.
+    expect(mem.store.size).toBe(2);
+    const hydratedRowX = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: rowX.entityId,
+        limit: 10,
+      },
+      { archiveBucket: mem.bucket },
+    );
+    expect(hydratedRowX.entries).toHaveLength(1);
+    expect(hydratedRowX.entries[0]?.changes).toEqual({
+      aliases: { from: ["r-X"], to: ["r-X", "s-X"] },
+      identityProof: { from: null, to: { strategy: "race-X" } },
+    });
+
+    // Case 2: Uncertain-commit UPDATE failure (e.g. lost connection after
+    // Postgres committed the UPDATE) MUST preserve uploaded attempt objects so
+    // committed pointers never lose their R2 backing blobs.
+    const rowZ = await makeOldUpdateRow("Z");
+    const keysBeforeZ = new Set(mem.store.keys());
+    const realDb = getDb(ctx.db);
+    const origExecute = realDb.execute.bind(realDb);
+    const executeSpy = vi
+      .spyOn(realDb, "execute")
+      .mockImplementation(async (query) => {
+        const res = await origExecute(query);
+        const rows = "rows" in res ? res.rows : [];
+        // Simulate connection drop AFTER Postgres committed the UPDATE
+        // (the UPDATE returns `{ id }` only, whereas the SELECT includes `changes`).
+        if (
+          rows.length === 1 &&
+          !("changes" in (rows[0] as Record<string, unknown>)) &&
+          (rows[0] as { id?: string }).id === rowZ.id
+        ) {
+          throw new Error("simulated connection reset after commit");
+        }
+        return res;
+      });
+    try {
+      await expect(
+        offloadOldAuditLogBlobs(ctx.db, { now, bucket: mem.bucket }),
+      ).rejects.toThrow(/simulated connection reset after commit/);
+    } finally {
+      executeSpy.mockRestore();
+    }
+    const keysForZ = [...mem.store.keys()].filter((k) => !keysBeforeZ.has(k));
+    expect(keysForZ).toHaveLength(2);
+    const hydratedRowZ = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: rowZ.entityId,
+        limit: 10,
+      },
+      { archiveBucket: mem.bucket },
+    );
+    expect(hydratedRowZ.entries).toHaveLength(1);
+    expect(hydratedRowZ.entries[0]?.changes).toEqual({
+      aliases: { from: ["r-Z"], to: ["r-Z", "s-Z"] },
+      identityProof: { from: null, to: { strategy: "race-Z" } },
+    });
+
+    // Case 3: Upload error on field 2 (before UPDATE is ever sent) drops
+    // Worker A's field-1 attempt key and leaves row Y inline.
+    const rowY = await makeOldUpdateRow("Y");
+    let putCount = 0;
+    const workerYAttemptKeys: string[] = [];
+    const putSpy = vi
+      .spyOn(mem.bucket, "put")
+      .mockImplementation(
+        async (
+          key: Parameters<typeof mem.bucket.put>[0],
+          value: Parameters<typeof mem.bucket.put>[1],
+          options?: Parameters<typeof mem.bucket.put>[2],
+        ) => {
+          putCount++;
+          if (key.includes(`/${rowY.id}/`)) {
+            workerYAttemptKeys.push(key);
+            if (putCount === 2) {
+              throw new Error("simulated R2 outage on field 2");
+            }
+          }
+          return originalPut(key, value, options);
+        },
+      );
+
+    try {
+      await expect(
+        offloadOldAuditLogBlobs(ctx.db, { now, bucket: mem.bucket }),
+      ).rejects.toThrow(/simulated R2 outage on field 2/);
+    } finally {
+      putSpy.mockRestore();
+    }
+
+    expect(workerYAttemptKeys).toHaveLength(2);
+    expect(mem.store.has(workerYAttemptKeys[0]!)).toBe(false);
+    // Row Y is still inline (no partial pointer committed).
+    const rowYAfter = (
+      await db.execute<{ changes: Record<string, unknown> }>(sql`
+        SELECT changes FROM "AuditLog" WHERE id = ${rowY.id}::uuid
+      `)
+    ).rows[0]!;
+    expect(parseAuditLogBlobPointer(rowYAfter.changes.aliases)).toBeNull();
+    expect(
+      parseAuditLogBlobPointer(rowYAfter.changes.identityProof),
+    ).toBeNull();
   });
 });
