@@ -420,6 +420,7 @@ export function buildUnlinkedMailAccountsSql(
   accountLimit: number,
   bucketContext: MailImportBucketContext = {
     importerRevision: "",
+    importerAttemptedEmailIds: [],
     enabledMailboxKeys: [],
     verifiedSenderEmailIds: [],
     verifiedStandingPurchaserEmailIds: [],

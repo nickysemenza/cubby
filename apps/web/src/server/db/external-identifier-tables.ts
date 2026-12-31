@@ -3,6 +3,7 @@ import {
   type EntityExternalIdKind,
 } from "@cubby/schemas/external-id";
 import type { VendorId } from "@cubby/schemas/identifiers";
+import { NORMALIZED_ORDER_ID_SQL } from "@cubby/schemas/purchase-order-identity";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -105,5 +106,11 @@ export const entityExternalId = pgTable(
       .on(table.entityId, table.source, table.kind)
       .where(sql`${table.isPrimary} AND ${table.deletedAt} IS NULL`),
     index("EntityExternalId_entityId_idx").on(table.entityId),
+    // An email waiting on an order looks it up by its normalized number.
+    index("EntityExternalId_order_hash_idx")
+      .on(
+        sql`md5(${sql.raw(NORMALIZED_ORDER_ID_SQL[0])}${table.externalId}${sql.raw(NORMALIZED_ORDER_ID_SQL[1])})`,
+      )
+      .where(sql`${table.deletedAt} IS NULL`),
   ],
 );
