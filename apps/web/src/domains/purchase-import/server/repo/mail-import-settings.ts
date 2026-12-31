@@ -4,7 +4,7 @@ import {
   type MailImportSettings,
   type SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import { MAIL_IMPORT_SETTINGS_ID } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
@@ -121,7 +121,6 @@ export async function setHistoricalMailImport(db: Database, enabled: boolean) {
 
 export type ReceiptLookupConnectionsOptions = {
   lock?: boolean;
-  partyIds?: readonly LedgerPartyId[];
   lockParty?: boolean;
 };
 
@@ -136,7 +135,6 @@ export async function receiptLookupConnections(
       : lockOrOptions;
   const lock = options.lock ?? false;
   const lockParty = options.lockParty ?? true;
-  if (options.partyIds && options.partyIds.length === 0) return [];
   const query = getDb(db)
     .select({
       connectionId: account.id,
@@ -160,12 +158,9 @@ export async function receiptLookupConnections(
         eq(account.providerId, "google"),
         isNotNull(ledgerParty.userId),
         mailboxId === undefined ? undefined : eq(account.accountId, mailboxId),
-        options.partyIds === undefined
-          ? undefined
-          : inArray(ledgerParty.id, options.partyIds),
       ),
     )
-    .orderBy(ledgerParty.name, account.accountId);
+    .orderBy(ledgerParty.name, account.accountId, account.id);
   if (!lock) return await query;
   return lockParty
     ? await query.for("share", { of: [ledgerParty, account] })
@@ -212,7 +207,7 @@ export async function setHouseholdReceiptLookup(
     const [connection, duplicate] = await receiptLookupConnections(
       tx,
       input.mailboxId,
-      { lock: true, partyIds: [owner.ledgerPartyId], lockParty: false },
+      { lock: true, lockParty: false },
     );
     if (
       !connection ||

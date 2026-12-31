@@ -991,6 +991,274 @@ describe("selected Email import", () => {
     expect(afterRollback?.ledgerPartyId).toBe(postRollbackPartyId);
   });
 
+  it("promotes held parties from released savepoints without locking a newly inserted member after AppSettings", async () => {
+    const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+
+    const seedLateMember = async (suffix: string, mailboxId: string) => {
+      const lateUserId = testUserId(`synthetic-promoted-late-${suffix}`);
+      const latePartyId = parseEntityId("ledgerParty", crypto.randomUUID());
+      const lateConnectionId = crypto.randomUUID();
+      await getDb(ctx.db)
+        .insert(user)
+        .values({
+          id: lateUserId,
+          name: `Synthetic promoted late ${suffix}`,
+          email: `promoted-late-${suffix}@example.test`,
+          emailVerified: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        id: latePartyId,
+        name: `Synthetic promoted late ${suffix}`,
+        kind: "member",
+        userId: lateUserId,
+      });
+      await getDb(ctx.db).insert(account).values({
+        id: lateConnectionId,
+        accountId: mailboxId,
+        providerId: "google",
+        userId: lateUserId,
+        scope: GMAIL_READONLY_SCOPE,
+        updatedAt: new Date(),
+      });
+      return {
+        latePartyId,
+        lateMailbox: {
+          mailboxId,
+          connectionId: lateConnectionId,
+          anchor: { kind: "tracking" as const, value: "1Z1234567891234567" },
+        },
+      };
+    };
+
+    const withLockedParty = async <T>(
+      partyId: ReturnType<typeof parseEntityId<"ledgerParty">>,
+      work: () => Promise<T>,
+    ): Promise<T> => {
+      let holderLocked!: () => void;
+      const holderReady = new Promise<void>((resolve) => {
+        holderLocked = resolve;
+      });
+      let releaseHolder!: () => void;
+      const holderDone = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      const holder = withTransaction(ctx.db, async (tx) => {
+        await tx
+          .select({ id: ledgerParty.id })
+          .from(ledgerParty)
+          .where(eq(ledgerParty.id, partyId))
+          .for("update");
+        holderLocked();
+        await holderDone;
+      });
+      await holderReady;
+      try {
+        return await work();
+      } finally {
+        releaseHolder();
+        await holder;
+      }
+    };
+
+    // 1-deep: child savepoint acquires locks and releases cleanly; parent
+    // reuses promoted heldParties without locking a newly inserted member.
+    const oneDeep = await withTransactionDatabase(ctx.db, async (outerTx) => {
+      const fromChild = await withTransactionDatabase(
+        outerTx,
+        async (childTx) =>
+          findInvestigationConnection(
+            { db: childTx, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          ),
+      );
+      const { latePartyId, lateMailbox } = await seedLateMember(
+        "one-deep",
+        "synthetic-promoted-late-1",
+      );
+      return withLockedParty(latePartyId, async () => {
+        await getDb(outerTx).execute(
+          sql`SELECT set_config('lock_timeout', '500', true)`,
+        );
+        const reused = await findInvestigationConnection(
+          { db: outerTx, userId: ctx.actor.userId },
+          siblingMailbox,
+          true,
+        );
+        const late = await findInvestigationConnection(
+          { db: outerTx, userId: ctx.actor.userId },
+          lateMailbox,
+          true,
+        );
+        return { fromChild, reused, late };
+      });
+    });
+
+    expect(oneDeep.fromChild?.ledgerPartyId).toBe(sibling.party.id);
+    expect(oneDeep.reused?.ledgerPartyId).toBe(sibling.party.id);
+    expect(oneDeep.late).toBeNull();
+
+    // 2-deep: grandchild savepoint releases -> parent savepoint releases ->
+    // grandparent reuses promoted heldParties without locking a new member.
+    const twoDeep = await withTransactionDatabase(
+      ctx.db,
+      async (grandparentTx) => {
+        const fromGrandchild = await withTransactionDatabase(
+          grandparentTx,
+          async (parentTx) =>
+            withTransactionDatabase(parentTx, async (childTx) =>
+              findInvestigationConnection(
+                { db: childTx, userId: ctx.actor.userId },
+                siblingMailbox,
+                true,
+              ),
+            ),
+        );
+        const { latePartyId, lateMailbox } = await seedLateMember(
+          "two-deep",
+          "synthetic-promoted-late-2",
+        );
+        return withLockedParty(latePartyId, async () => {
+          await getDb(grandparentTx).execute(
+            sql`SELECT set_config('lock_timeout', '500', true)`,
+          );
+          const reused = await findInvestigationConnection(
+            { db: grandparentTx, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          );
+          const late = await findInvestigationConnection(
+            { db: grandparentTx, userId: ctx.actor.userId },
+            lateMailbox,
+            true,
+          );
+          return { fromGrandchild, reused, late };
+        });
+      },
+    );
+
+    expect(twoDeep.fromGrandchild?.ledgerPartyId).toBe(sibling.party.id);
+    expect(twoDeep.reused?.ledgerPartyId).toBe(sibling.party.id);
+    expect(twoDeep.late).toBeNull();
+  });
+
+  it("rejects globally ambiguous duplicate mailboxes without locking another member's LedgerParty after AppSettings", async () => {
+    const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const siblingPartyId = parseEntityId("ledgerParty", sibling.party.id);
+
+    const seedDuplicateMember = async (suffix: string, mailboxId: string) => {
+      const dupUserId = testUserId(`synthetic-dup-mailbox-${suffix}`);
+      const dupPartyId = parseEntityId("ledgerParty", crypto.randomUUID());
+      await getDb(ctx.db)
+        .insert(user)
+        .values({
+          id: dupUserId,
+          name: `Synthetic duplicate mailbox ${suffix}`,
+          email: `dup-mailbox-${suffix}@example.test`,
+          emailVerified: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        id: dupPartyId,
+        name: `Synthetic duplicate mailbox ${suffix}`,
+        kind: "member",
+        userId: dupUserId,
+      });
+      await getDb(ctx.db).insert(account).values({
+        id: crypto.randomUUID(),
+        accountId: mailboxId,
+        providerId: "google",
+        userId: dupUserId,
+        scope: GMAIL_READONLY_SCOPE,
+        updatedAt: new Date(),
+      });
+      return { dupUserId, dupPartyId };
+    };
+
+    const withLockedParty = async <T>(
+      partyId: ReturnType<typeof parseEntityId<"ledgerParty">>,
+      work: () => Promise<T>,
+    ): Promise<T> => {
+      let holderLocked!: () => void;
+      const holderReady = new Promise<void>((resolve) => {
+        holderLocked = resolve;
+      });
+      let releaseHolder!: () => void;
+      const holderDone = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      const holder = withTransaction(ctx.db, async (tx) => {
+        await tx
+          .select({ id: ledgerParty.id })
+          .from(ledgerParty)
+          .where(eq(ledgerParty.id, partyId))
+          .for("update");
+        holderLocked();
+        await holderDone;
+      });
+      await holderReady;
+      try {
+        return await work();
+      } finally {
+        releaseHolder();
+        await holder;
+      }
+    };
+
+    // Case 1: findInvestigationConnection(..., true) rejects a late-connected
+    // member with a duplicate account row for the SAME mailboxId without
+    // locking the late member's LedgerParty after AppSettings.
+    const lateLookup = await withTransactionDatabase(
+      ctx.db,
+      async (outerTx) => {
+        const beforeDuplicate = await findInvestigationConnection(
+          { db: outerTx, userId: ctx.actor.userId },
+          siblingMailbox,
+          true,
+        );
+        const { dupPartyId } = await seedDuplicateMember(
+          "late-investigation",
+          siblingMailbox.mailboxId,
+        );
+        const afterDuplicate = await withLockedParty(dupPartyId, async () => {
+          await getDb(outerTx).execute(
+            sql`SELECT set_config('lock_timeout', '500', true)`,
+          );
+          return findInvestigationConnection(
+            { db: outerTx, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          );
+        });
+        return { beforeDuplicate, afterDuplicate, dupPartyId };
+      },
+    );
+
+    expect(lateLookup.beforeDuplicate?.ledgerPartyId).toBe(sibling.party.id);
+    expect(lateLookup.afterDuplicate).toBeNull();
+
+    // Case 2: setHouseholdReceiptLookup rejects the ambiguous mailbox cleanly
+    // while another transaction holds FOR UPDATE on the duplicate member's
+    // LedgerParty row (proving no LedgerParty lock is taken after AppSettings).
+    await withLockedParty(lateLookup.dupPartyId, async () => {
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await getDb(tx).execute(
+            sql`SELECT set_config('lock_timeout', '500', true)`,
+          );
+          await setHouseholdReceiptLookup(
+            tx,
+            { mailboxId: siblingMailbox.mailboxId, enabled: false },
+            { userId: siblingUserId, ledgerPartyId: siblingPartyId },
+          );
+        }),
+      ).rejects.toThrow(/not connected to this member/u);
+    });
+  });
+
   it.each([
     { whose: "another member's", classification: "uncertain" as const },
     { whose: "the caller's own", classification: "unrelated" as const },

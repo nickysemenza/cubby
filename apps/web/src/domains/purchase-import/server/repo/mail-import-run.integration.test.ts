@@ -4282,6 +4282,57 @@ describe("newest-first pending admission", () => {
         );
         expect(result.prioritySenders.alone).toEqual([]);
         expect(result.prioritySenders.done).toBe(true);
+
+        // Oversized persisted `alone` (>50) with <500 skipped: deduplicated,
+        // stripped of skipped IDs, and bounded to MAIL_IMPORT_SOURCE_CAP (50).
+        const skippedPair = [crypto.randomUUID(), crypto.randomUUID()];
+        const distinctAlone60 = Array.from({ length: 60 }, () =>
+          crypto.randomUUID(),
+        );
+        const messyAlone = [
+          skippedPair[0]!,
+          distinctAlone60[0]!,
+          distinctAlone60[0]!,
+          skippedPair[1]!,
+          ...distinctAlone60,
+        ];
+        const parsedAlone = prioritySenderCursor.parse({
+          skipped: skippedPair,
+          alone: messyAlone,
+          done: false,
+        });
+        expect(parsedAlone).toEqual({
+          skipped: skippedPair,
+          alone: distinctAlone60.slice(0, 50),
+          done: false,
+        });
+        expect(
+          prioritySenderCursor.parse({
+            skipped: skippedPair,
+            alone: messyAlone,
+            done: true,
+          }),
+        ).toEqual({
+          skipped: skippedPair,
+          alone: [],
+          done: true,
+        });
+
+        const capacityWithAlone = await importPendingEmails(ctx.db, {
+          pending: drained,
+          prioritySenders: {
+            skipped: skippedPair,
+            alone: messyAlone,
+            done: false,
+          },
+        });
+        expect(capacityWithAlone.capacityReached).toBe(true);
+        expect(capacityWithAlone.prioritySenders.skipped).toEqual(skippedPair);
+        expect(capacityWithAlone.prioritySenders.alone).toHaveLength(50);
+        expect(capacityWithAlone.prioritySenders.alone).toEqual(
+          distinctAlone60.slice(0, 50),
+        );
+        expect(capacityWithAlone.prioritySenders.done).toBe(false);
       });
     });
 

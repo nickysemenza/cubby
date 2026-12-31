@@ -31,6 +31,7 @@ import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  repositoryOnSavepointRelease as onSavepointRelease,
   repositoryParentDatabase as parentTransactionDatabase,
   repositoryQueries as getDb,
 } from "~/server/db/repository-access.boundary";
@@ -189,6 +190,23 @@ function heldPartiesFor(db: Database) {
   return undefined;
 }
 
+function recordHeldInvestigationParties(
+  client: object,
+  held: ReadonlyMap<LedgerPartyId, string>,
+): void {
+  const existing = heldInvestigationParties.get(client);
+  const merged = existing
+    ? new Map<LedgerPartyId, string>([...existing, ...held])
+    : held;
+  heldInvestigationParties.set(client, merged);
+  if (!existing) {
+    onSavepointRelease(client, (parentClient) => {
+      const current = heldInvestigationParties.get(client);
+      if (current) recordHeldInvestigationParties(parentClient, current);
+    });
+  }
+}
+
 /**
  * Lock every live household member in one ascending id-ordered statement
  * `FOR NO KEY UPDATE` before locking `AppSettings`, matching the global
@@ -220,7 +238,8 @@ async function lockInvestigationParties({
         party.userId ? [[party.id, party.userId] as const] : [],
       ),
     );
-    if ("rollback" in client) heldInvestigationParties.set(client, held);
+    if ("rollback" in client && held.size > 0)
+      recordHeldInvestigationParties(client, held);
   }
   return [...held.values()].includes(userId) ? new Set(held.keys()) : null;
 }
@@ -238,13 +257,13 @@ export async function findInvestigationConnection(
   const heldParties = lock ? await lockInvestigationParties(ctx) : null;
   if (lock && (!heldParties || heldParties.size === 0)) return null;
   const settings = lock ? await readMailImportSettings(db, true) : null;
-  // Filter to parties already locked before AppSettings and lock only
-  // `account`, eliminating both READ COMMITTED TOCTOU and out-of-order
-  // LedgerParty locks.
+  // Lock only `account` across all live-member connections for this mailboxId
+  // so global duplicate-mailbox detection stays intact without taking any
+  // LedgerParty lock after AppSettings, then verify the matched party was
+  // already locked before AppSettings.
   const [connection, duplicate] = heldParties
     ? await receiptLookupConnections(db, mailboxId, {
         lock: true,
-        partyIds: [...heldParties],
         lockParty: false,
       })
     : await receiptLookupConnections(db, mailboxId);
@@ -255,6 +274,7 @@ export async function findInvestigationConnection(
     !supportsReceiptLookup(connection)
   )
     return null;
+  if (heldParties && !heldParties.has(connection.ledgerPartyId)) return null;
   if (connection.userId === userId) return connection;
   if (!sharedQuery || !(await isInvestigationMember(ctx))) return null;
   const grants = (settings ?? (await readMailImportSettings(db)))

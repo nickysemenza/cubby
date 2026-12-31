@@ -3071,17 +3071,21 @@ export const prioritySenderCursor = z
       0,
       PRIORITY_SENDER_SKIP_LIMIT,
     );
-    if (uniqueSkipped.length >= PRIORITY_SENDER_SKIP_LIMIT) {
+    if (done || uniqueSkipped.length >= PRIORITY_SENDER_SKIP_LIMIT) {
       return {
         skipped: uniqueSkipped,
         alone: [],
         done: true,
       };
     }
+    const skippedSet = new Set(uniqueSkipped);
+    const uniqueAlone = [...new Set(alone)]
+      .filter((id) => !skippedSet.has(id))
+      .slice(0, MAIL_IMPORT_SOURCE_CAP);
     return {
       skipped: uniqueSkipped,
-      alone,
-      done,
+      alone: uniqueAlone,
+      done: false,
     };
   });
 
@@ -3537,7 +3541,13 @@ async function admitPrioritySenderRechecks(
       };
     }
     return {
-      cursor: { skipped: [...skipped], alone, done: false },
+      cursor: {
+        skipped: [...skipped],
+        alone: alone
+          .filter((id) => !skipped.has(id))
+          .slice(0, MAIL_IMPORT_SOURCE_CAP),
+        done: false,
+      },
       stopped: interrupted ? "interrupted" : "capacity",
     };
   }

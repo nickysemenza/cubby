@@ -215,6 +215,25 @@ export async function validateSavepoint(savepoint: Database): Promise<void> {
   await flushBeforeCommitQueue(tx, due);
 }
 
+type SavepointReleaseCallback = (parentClient: object) => void;
+const savepointReleaseCallbacks = new WeakMap<
+  object,
+  SavepointReleaseCallback[]
+>();
+
+/**
+ * Register a callback to run with the enclosing transaction client when a
+ * nested savepoint releases cleanly. Discarded on rollback or on a top-level
+ * transaction commit.
+ */
+export function onSavepointRelease(
+  tx: object,
+  callback: SavepointReleaseCallback,
+): void {
+  const callbacks = savepointReleaseCallbacks.get(tx);
+  if (callbacks) callbacks.push(callback);
+}
+
 /**
  * Run a native Drizzle transaction or savepoint with its own child before-commit
  * queue so deferred validations behave identically to `withTransaction`:
@@ -236,16 +255,28 @@ export async function withBeforeCommitSavepoint<T>(
   const parentBefore =
     beforeCommitQueues.get(parent) ?? beforeCommitQueues.get(client);
   const childBefore: BeforeCommitEntry[] = [];
+  const isNested = "rollback" in client;
+  const releaseCallbacks: SavepointReleaseCallback[] = [];
   const result = await client.transaction(async (tx) => {
     beforeCommitQueues.set(tx, childBefore);
-    const value = await run(tx);
-    if (!parentBefore) {
-      // SAFETY: `client` is a native Drizzle pool/transaction whose callback
-      // yields a `DrizzleTransaction` projected as `RepositoryQueryTransaction`.
-      await flushBeforeCommitQueue(tx as DrizzleTransaction, childBefore);
+    if (isNested) savepointReleaseCallbacks.set(tx, releaseCallbacks);
+    try {
+      const value = await run(tx);
+      if (!parentBefore) {
+        // SAFETY: `client` is a native Drizzle pool/transaction whose callback
+        // yields a `DrizzleTransaction` projected as `RepositoryQueryTransaction`.
+        await flushBeforeCommitQueue(tx as DrizzleTransaction, childBefore);
+      }
+      return value;
+    } finally {
+      savepointReleaseCallbacks.delete(tx);
     }
-    return value;
   });
+  if (isNested) {
+    for (const callback of releaseCallbacks) {
+      callback(client);
+    }
+  }
   if (parentBefore) {
     for (const entry of childBefore) enrollBeforeCommit(parentBefore, entry);
   }
@@ -432,12 +463,15 @@ export const withTransaction = async <T>(
     const client = getDb(db);
     if (isTransaction(client)) instrumentTransactionForMoneyLock(client);
     let admission: ReturnType<typeof transactionGateAdmissions.get>;
+    const releaseCallbacks: SavepointReleaseCallback[] = [];
     const transaction = client.transaction(async (tx) => {
       instrumentTransactionForMoneyLock(tx);
       afterCommitQueues.set(tx, pending);
       committedChanges.set(tx, changes);
       beforeCommitQueues.set(tx, before);
       transactionParents.set(tx, db);
+      if (isTransaction(client))
+        savepointReleaseCallbacks.set(tx, releaseCallbacks);
       try {
         const value = await fn(tx);
         if (!parentBefore) {
@@ -452,17 +486,22 @@ export const withTransaction = async <T>(
         throw error;
       } finally {
         admission = transactionGateAdmissions.get(tx);
+        savepointReleaseCallbacks.delete(tx);
         transactionParents.delete(tx);
       }
     }, config);
     try {
       const result = await transaction;
       // Money-lock savepoint promotion is owned exclusively by the instrumented
-      // transaction wrapper (`money-lock-state.ts`); mirror gate admission here.
+      // transaction wrapper (`money-lock-state.ts`); mirror gate admission and
+      // savepoint-release hooks here.
       if (isTransaction(client)) {
         if (admission?.acquiredAt != null) {
           transactionGateAdmissions.set(client, admission);
           admission = undefined;
+        }
+        for (const callback of releaseCallbacks) {
+          callback(client);
         }
       }
       return result;

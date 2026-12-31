@@ -9,6 +9,7 @@ import type {
 import type { Database } from "~/server/db/database";
 import {
   getDb,
+  onSavepointRelease,
   parentTransactionDatabase,
   withBeforeCommitSavepoint,
   withTransaction,
@@ -80,6 +81,13 @@ export function repositoryParentDatabase(
   db: RepositoryQueryInput,
 ): Database | undefined {
   return parentTransactionDatabase(db);
+}
+
+export function repositoryOnSavepointRelease(
+  tx: object,
+  callback: (parentClient: object) => void,
+): void {
+  onSavepointRelease(tx, callback);
 }
 
 export function repositoryQueries(
