@@ -225,6 +225,19 @@ function findSharedItem(
   return null;
 }
 
+/** Each Purchase has an item the other lacks, so one shared item proves little. */
+function haveDifferentItems(
+  left: PurchaseDuplicateRecord,
+  right: PurchaseDuplicateRecord,
+): boolean {
+  const hasOwnItem = (
+    own: PurchaseDuplicateRecord,
+    other: PurchaseDuplicateRecord,
+  ) =>
+    own.items.some((item) => !findSharedItem({ ...own, items: [item] }, other));
+  return hasOwnItem(left, right) && hasOwnItem(right, left);
+}
+
 function collectCommonVetoes(
   records: readonly PurchaseDuplicateRecord[],
   markedDistinct: boolean,
@@ -662,7 +675,7 @@ function evaluateAmountAndDateEvidence(
     daysApart <= PURCHASE_SAME_ITEM_SAME_DAY_WINDOW_DAYS
   ) {
     const sharedItem = findSharedItem(left, right);
-    if (sharedItem) {
+    if (sharedItem && !haveDifferentItems(left, right)) {
       items.push({
         code: "same_item_same_total_same_day",
         weight: "strong",

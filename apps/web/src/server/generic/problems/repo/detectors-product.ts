@@ -8,7 +8,7 @@ import {
 /**
  * Product-centric Problems detectors.
  *
- * Duplicate brand-and-model products, orphaned (no-inventory) products, products with no
+ * Orphaned (no-inventory) products, products with no
  * conversion/price coverage, fresh-UPC enrichment candidates, the shared
  * effective-mapping synthesis, plus the coverage data pull
  * and linked-product-id lookup the service layer composes.
@@ -37,7 +37,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { groupBy, uniq } from "es-toolkit";
+import { uniq } from "es-toolkit";
 
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { householdLocalDate } from "~/lib/household-date";
@@ -55,7 +55,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import {
-  entityExternalId,
   entityLink,
   expense,
   ingredient,
@@ -201,89 +200,6 @@ export const findToolsUsedOutsideOwnership = async (
       a.projectName.localeCompare(b.projectName) ||
       a.name.localeCompare(b.name),
   );
-};
-
-/**
- * Live Products sharing one brand and exact model. Product merge refuses two
- * distinct recorded models, so every group this returns is mergeable unless
- * retained variant-conflict evidence says otherwise.
- */
-export const findDuplicateProductIdentities = async (
-  db: Database,
-): Promise<ProblemItem<"duplicateProductIdentities">[]> => {
-  const client = getDb(db);
-  const groups = client
-    .select({ brandId: product.brandId, model: product.model })
-    .from(product)
-    .where(
-      and(
-        notDeleted(product),
-        isNotNull(product.brandId),
-        isNotNull(product.model),
-        sql`btrim(${product.model}) <> ''`,
-      ),
-    )
-    .groupBy(product.brandId, product.model)
-    .having(sql`count(*) > 1`)
-    .as("duplicate_product_identity_groups");
-  const rows = (
-    await client
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        brandId: product.brandId,
-        brandName: productBrandNameSql(product.brandId),
-        model: product.model,
-      })
-      .from(product)
-      .innerJoin(
-        groups,
-        and(
-          eq(groups.brandId, product.brandId),
-          eq(groups.model, product.model),
-        ),
-      )
-      .where(notDeleted(product))
-      .orderBy(product.brandId, product.model, product.createdAt, product.id)
-  ).filter(
-    (row) => !isMiscProduct(row.name) && !isUnknownBrandName(row.brandName),
-  );
-  const clusters = Object.values(
-    groupBy(rows, (row) => JSON.stringify([row.brandId, row.model])),
-  ).filter((members) => members.length > 1);
-  const ids = clusters.flat().map((row) => row.id);
-  const { loadAllGtins } = await loadProductProblemHooks();
-  const gtins = await loadAllGtins(db, ids);
-  const sources = new Map<ProductId, string[]>();
-  if (ids.length)
-    for (const row of await client
-      .selectDistinct({
-        productId: entityExternalId.entityId,
-        source: entityExternalId.source,
-      })
-      .from(entityExternalId)
-      .where(
-        and(
-          eq(entityExternalId.entityKind, "product"),
-          inArray(entityExternalId.entityId, ids),
-          notDeleted(entityExternalId),
-        ),
-      )
-      .orderBy(entityExternalId.source)) {
-      const productId = parseEntityId("product", row.productId);
-      sources.set(productId, [...(sources.get(productId) ?? []), row.source]);
-    }
-  return clusters.map((members) => ({
-    brandName: members[0]!.brandName,
-    model: members[0]!.model ?? "",
-    products: members.map((row) => ({
-      id: parseShortcodeFor("product", row.shortcode),
-      name: row.name,
-      gtins: gtins.get(row.id) ?? [],
-      sources: sources.get(row.id) ?? [],
-    })),
-  }));
 };
 
 // Synthesize a product's *effective* conversion edges (stored mappings + price

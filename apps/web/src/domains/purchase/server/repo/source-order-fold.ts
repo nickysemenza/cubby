@@ -19,6 +19,7 @@ import {
   rejectPurchaseEventWhere,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { withInTransactionForeignPurchaseFx } from "~/domains/fx/server/repo/fx-snap";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import {
   duplicateSourceOrderReplay,
@@ -65,6 +66,7 @@ import {
   financialTransaction,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { withWriteReceipt } from "~/server/db/write-recorder";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
@@ -257,79 +259,104 @@ export async function mergeDuplicateOrderSources(
       undefined,
       review,
     );
-    if (plan.decisions.length) {
-      const actorKind =
-        actor.channel === "system"
-          ? ("system" as const)
-          : actor.agentId
-            ? ("agent" as const)
-            : ("member" as const);
-      await q.insert(decision).values(
-        plan.decisions.map((item) => {
-          if (item.channel === "identity") {
-            const [subject, other] = [item.subject, item.field].sort();
-            return {
-              channel: "identity" as const,
-              kind: "same" as const,
-              subject: subject!,
-              slot: other!,
-              field: null,
-              value: null,
-              other: other!,
-              actorKind,
-              actorId: actor.agentId ?? actor.userId,
-            };
-          }
-          return {
-            channel: "assignment" as const,
-            kind: "set" as const,
-            subject: item.subject,
-            slot: item.field,
-            field: item.field,
-            value: item.value ?? null,
-            other: null,
-            actorKind,
-            actorId: actor.agentId ?? actor.userId,
-          };
-        }),
-      );
-    }
-    for (const { to, carry } of plan.pairs) {
-      if (!Object.keys(carry).length) continue;
-      await updatePurchaseEventWhere(
-        database,
-        "expense",
-        {
-          ...(carry.bookingTransactionCode
-            ? { bookingTransactionCode: carry.bookingTransactionCode }
-            : {}),
-          ...(carry.spendingCategoryId
-            ? {
-                spendingCategoryId: parseEntityId(
-                  "spendingCategory",
-                  carry.spendingCategoryId,
-                ),
-              }
-            : {}),
-          ...(carry.trade ? { trade: tradeSchema.parse(carry.trade) } : {}),
-        },
-        eq(expense.id, to.id),
-        actor,
-      );
-    }
-    await rejectPurchaseEventWhere(
+    await withWriteReceipt(
       database,
-      "expense",
-      inArray(
-        expense.id,
-        plan.duplicateLines.map((row) => row.id),
-      ),
-      actor,
+      {
+        entityKind: "purchase",
+        survivorId,
+        donorIds: [duplicateId],
+        actor,
+      },
+      (receiptId) =>
+        withInTransactionForeignPurchaseFx(database, actor, async () => {
+          if (plan.decisions.length) {
+            const actorKind =
+              actor.channel === "system"
+                ? ("system" as const)
+                : actor.agentId
+                  ? ("agent" as const)
+                  : ("member" as const);
+            await q.insert(decision).values(
+              plan.decisions.map((item) => {
+                if (item.channel === "identity") {
+                  const [subject, other] = [item.subject, item.field].sort();
+                  return {
+                    channel: "identity" as const,
+                    kind: "same" as const,
+                    subject: subject!,
+                    slot: other!,
+                    field: null,
+                    value: null,
+                    other: other!,
+                    actorKind,
+                    actorId: actor.agentId ?? actor.userId,
+                  };
+                }
+                return {
+                  channel: "assignment" as const,
+                  kind: "set" as const,
+                  subject: item.subject,
+                  slot: item.field,
+                  field: item.field,
+                  value: item.value ?? null,
+                  other: null,
+                  actorKind,
+                  actorId: actor.agentId ?? actor.userId,
+                };
+              }),
+            );
+          }
+          for (const { to, carry } of plan.pairs) {
+            if (!Object.keys(carry).length) continue;
+            await updatePurchaseEventWhere(
+              database,
+              "expense",
+              {
+                ...(carry.bookingTransactionCode
+                  ? { bookingTransactionCode: carry.bookingTransactionCode }
+                  : {}),
+                ...(carry.spendingCategoryId
+                  ? {
+                      spendingCategoryId: parseEntityId(
+                        "spendingCategory",
+                        carry.spendingCategoryId,
+                      ),
+                    }
+                  : {}),
+                ...(carry.trade
+                  ? { trade: tradeSchema.parse(carry.trade) }
+                  : {}),
+              },
+              eq(expense.id, to.id),
+              actor,
+            );
+          }
+          await rejectPurchaseEventWhere(
+            database,
+            "expense",
+            inArray(
+              expense.id,
+              plan.duplicateLines.map((row) => row.id),
+            ),
+            actor,
+          );
+          await withTransaction(database, (tx) =>
+            foldCharge(tx, duplicateId, survivorId, actor),
+          );
+          await verifyDuplicateSourceOrder(database, plan, actor, !!review);
+          await logAuditEntries(database, actor, [
+            {
+              entityKind: "purchase",
+              entityId: survivorId,
+              action: "update",
+              changes: {
+                mergedFrom: { from: null, to: [duplicateId] },
+                mergeReceiptId: { from: null, to: receiptId },
+              },
+            },
+          ]);
+        }),
     );
-    await withTransaction(database, (tx) =>
-      foldCharge(tx, duplicateId, survivorId, actor),
-    );
-    await verifyDuplicateSourceOrder(database, plan, actor, !!review);
     return sourceOrderMergeReceipt.parse({
       status: "applied",
       survivorPurchaseId: first.shortcode,

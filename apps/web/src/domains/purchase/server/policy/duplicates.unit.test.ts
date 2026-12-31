@@ -1008,6 +1008,25 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       codes: ["same_item_same_total_same_day"],
     });
 
+    // One shared item, but each Purchase has another the other lacks -> nothing.
+    expect(
+      evalRank(
+        pair(
+          {
+            ...left,
+            items: [...left.items, { productId: null, title: "Green Tea" }],
+          },
+          {
+            ...rightSameDay,
+            items: [
+              ...rightSameDay.items,
+              { productId: null, title: "Dark Chocolate" },
+            ],
+          },
+        ),
+      ).rank,
+    ).toBe("none");
+
     // Shared Product on a different day -> nothing.
     expect(
       evalRank(pair(left, { ...rightSameDay, date: "2026-03-11" })).rank,

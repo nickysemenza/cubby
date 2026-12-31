@@ -18,7 +18,6 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { IntegrityScorecard } from "./integrity-scorecard";
 
 const ZERO_BY_TYPE: ProblemsCount["byType"] = {
-  duplicateProductIdentities: 0,
   orphanedProducts: 0,
   unconnectedEntities: 0,
   toolsUsedOutsideOwnership: 0,
@@ -31,8 +30,6 @@ const ZERO_BY_TYPE: ProblemsCount["byType"] = {
   dependencyCycles: 0,
   incompleteTransactionImports: 0,
   duplicateSettledMoney: 0,
-  duplicateIssuerOrderIds: 0,
-  unsettledOrdersWithBankDuplicates: 0,
   shipmentFulfillmentAnomalies: 0,
   cancellationConservationViolations: 0,
   conflictingOrderLineDecisions: 0,

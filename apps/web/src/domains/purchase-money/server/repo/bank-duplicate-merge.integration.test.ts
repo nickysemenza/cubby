@@ -44,7 +44,7 @@ import {
   decisionCurrentState,
 } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
-import { findUnsettledOrdersWithBankDuplicates } from "~/server/generic/problems/repo/detectors-integrity";
+import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { convergeFinancialEvidence } from "./financial-convergence";
@@ -697,23 +697,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     });
 
     // Before the final receipt reconciles: detector flags the grouped candidate, and attribution report explains the missing funder.
-    const beforeProblems = await findUnsettledOrdersWithBankDuplicates(ctx.db);
-    expect(beforeProblems).toEqual(
-      expect.arrayContaining([
+    const [beforeGroup] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: orderPurchase.id },
+    );
+    expect(beforeGroup?.item).toMatchObject({
+      orderPurchaseId: orderPurchase.shortcode,
+      orderTotalMinor: 2150,
+      remainingCapacityMinor: 2150,
+      candidates: expect.arrayContaining([
         expect.objectContaining({
-          orderPurchaseId: orderPurchase.shortcode,
-          orderTotalMinor: 2150,
-          remainingCapacityMinor: 2150,
-          candidates: expect.arrayContaining([
-            expect.objectContaining({
-              bankPurchaseIds: [bankLumpPurchase.shortcode],
-              bankTotalMinor: 2240,
-              signedDeltaMinor: 90,
-            }),
-          ]),
+          bankPurchaseIds: [bankLumpPurchase.shortcode],
+          bankTotalMinor: 2240,
+          signedDeltaMinor: 90,
         }),
       ]),
-    );
+    });
     const beforeReport = await expenseAttributionSummary(
       ctx.db,
       beansLine.shortcode,
@@ -875,7 +874,9 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     });
 
     // After the merge: detector clears and attribution report derives the funder.
-    expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
+    expect(await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db)).toEqual(
+      [],
+    );
     const afterReport = await expenseAttributionSummary(
       ctx.db,
       beansLine.shortcode,
@@ -1379,9 +1380,11 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       actorId: ctx.actor.userId,
     });
     expect(
-      (await findUnsettledOrdersWithBankDuplicates(ctx.db)).some(
-        (p) => p.orderPurchaseId === orderDup.shortcode,
-      ),
+      (
+        await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+          orderPurchaseId: orderDup.id,
+        })
+      ).length > 0,
     ).toBe(false);
     await db.insert(decision).values({
       channel: "identity",
@@ -1394,9 +1397,11 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       actorId: ctx.actor.userId,
     });
     expect(
-      (await findUnsettledOrdersWithBankDuplicates(ctx.db)).some(
-        (p) => p.orderPurchaseId === orderDup.shortcode,
-      ),
+      (
+        await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+          orderPurchaseId: orderDup.id,
+        })
+      ).length > 0,
     ).toBe(true);
   });
 

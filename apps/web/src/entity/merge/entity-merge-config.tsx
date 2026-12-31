@@ -6,7 +6,6 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { displayGtin } from "@cubby/schemas/external-id";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { productShortcode } from "@cubby/schemas/identifiers";
-import { duplicateProductIdentitySchema } from "@cubby/schemas/problems";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { z } from "zod";
 
@@ -23,16 +22,15 @@ interface NamedMergeRow extends MergeDisplayRow {
   name: string;
 }
 
-const productMergeRowSchema = z.union([
-  duplicateProductIdentitySchema.shape.products.element,
-  // List rows may omit the barcode until relation enrichment completes.
-  productListItemOut.pick({ id: true, name: true }).extend({
+// List rows may omit the barcode until relation enrichment completes.
+const productMergeRowSchema = productListItemOut
+  .pick({ id: true, name: true })
+  .extend({
     fields: productListItemOut.shape.fields
       .pick({ primaryGtin: true })
       .partial()
       .optional(),
-  }),
-]);
+  });
 type ProductMergeRow = z.output<typeof productMergeRowSchema>;
 
 const vendorMergeRowSchema = vendorFieldEnvelopeSchemas.list
@@ -101,24 +99,13 @@ const bespokeMergeConfigs: Partial<
     isRow: isProductMergeRow,
     rowLabel: (row) => <span className="truncate">{row.name}</span>,
     rowStat: (row) => {
-      const primaryGtin =
-        "fields" in row && row.fields?.primaryGtin
-          ? fieldValueOf(row.fields.primaryGtin)
-          : null;
-      const gtins =
-        "gtins" in row ? row.gtins : primaryGtin ? [primaryGtin] : [];
+      const primaryGtin = row.fields?.primaryGtin
+        ? fieldValueOf(row.fields.primaryGtin)
+        : null;
       return (
         <>
-          {gtins.length > 0 && (
-            <span>UPC {gtins.map(displayGtin).join(", ")}</span>
-          )}
-          <span>
-            {"sources" in row
-              ? row.sources.length > 0
-                ? row.sources.join(", ")
-                : "no external ids"
-              : "Review external identities in the merge preview"}
-          </span>
+          {primaryGtin && <span>UPC {displayGtin(primaryGtin)}</span>}
+          <span>Review external identities in the merge preview</span>
         </>
       );
     },

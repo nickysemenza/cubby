@@ -14,29 +14,6 @@ import {
  */
 export const derivedProblemQueries = [
   defineProblem({
-    key: "duplicateProductIdentities",
-    problemClass: PROBLEM_CLASS.duplicateProductIdentities,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Each result is a brand and model group, not one product.",
-    },
-    freshness: { kind: "live" },
-    title: "Duplicate product identities",
-    description:
-      "Live, non-miscellaneous Products with a known brand and a nonblank model that share both values.",
-    emptyMessage: "No Products in this check share a brand and model.",
-    source: {
-      kind: "derived",
-      diagnostic: "duplicate-product-identities",
-      grain: "group",
-      operations: [
-        { label: "Group by brand and model" },
-        { label: "Keep groups of 2+ products" },
-      ],
-    },
-  }),
-  defineProblem({
     key: "orphanedProducts",
     quality: { rowChecks: [{ entity: "product", check: "product_orphaned" }] },
     problemClass: PROBLEM_CLASS.orphanedProducts,
@@ -230,65 +207,6 @@ export const derivedProblemQueries = [
       operations: [
         { label: "Sum live allocations per bank transaction" },
         { label: "Group live bookings by provider identity" },
-      ],
-    },
-  }),
-  defineProblem({
-    key: "duplicateIssuerOrderIds",
-    problemClass: PROBLEM_CLASS.duplicateIssuerOrderIds,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason:
-        "Each result is a group of Purchases sharing one issuer order ID.",
-    },
-    freshness: { kind: "live" },
-    title: "Duplicate issuer order IDs",
-    description:
-      "Live Purchases under the same Vendor sharing a normalized order ID regardless of date or stated total.",
-    emptyMessage: "No duplicate issuer-scoped order IDs found.",
-    source: {
-      kind: "derived",
-      diagnostic: "duplicate-issuer-order-ids",
-      grain: "group",
-      operations: [
-        { label: "Normalize non-empty Purchase order IDs per Vendor" },
-        { label: "Exclude pairs with explicit distinct decisions" },
-      ],
-    },
-  }),
-  defineProblem({
-    key: "unsettledOrdersWithBankDuplicates",
-    problemClass: PROBLEM_CLASS.unsettledOrdersWithBankDuplicates,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason:
-        "Each result groups candidate bank-booked lump Purchases (including multi-lump subsets and competing alternatives) for one unsettled or partially settled order Purchase.",
-    },
-    freshness: { kind: "live" },
-    title: "Unsettled orders with nearby bank duplicates",
-    description:
-      "Unsettled or partially settled itemized order Purchases with grouped bank-booked lump candidates (signed USD deltas, multi-lump subsets, compact-name or cross-Vendor charges, and delayed postings).",
-    emptyMessage:
-      "No unsettled or partially settled order Purchases with nearby bank-booked duplicate candidates found.",
-    source: {
-      kind: "derived",
-      diagnostic: "unsettled-orders-with-bank-duplicates",
-      grain: "group",
-      operations: [
-        {
-          label:
-            "Find unsettled or partially settled itemized accepted-order Purchases with remaining capacity",
-        },
-        {
-          label:
-            "Group single- and multi-lump bank duplicate candidates (same-Vendor, compact-name, cross-Vendor, delayed)",
-        },
-        {
-          label:
-            "Exclude pairs with current explicit distinct decisions and flag subset overflow as ambiguity",
-        },
       ],
     },
   }),

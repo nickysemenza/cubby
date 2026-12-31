@@ -171,6 +171,32 @@ export const isPossibleDuplicateQuestionSql = (alias: string): SQL<boolean> =>
   sql<boolean>`coalesce(${sql.identifier(alias)}.metadata->'duplicateList'->>'rank' = ${sqlEnumConstant(duplicateListRankSchema, "possible")}, false)`;
 
 /**
+ * An older duplicate card whose records the Likely duplicates list already
+ * shows. The row stays open, because automatic matching reads it before it
+ * links a charge, but a member is asked in one place only.
+ */
+const isAskedInDuplicateList = sql<boolean>`(
+  ${needsYouQuestion.kind} = ${sqlEnumConstant(needsYouKindSchema, "duplicate_or_conflict")}
+  AND NOT coalesce(${needsYouQuestion.metadata} ? 'duplicateList', false)
+  AND EXISTS (
+    SELECT 1 FROM ${needsYouQuestion} listed
+    WHERE listed.status = ${sqlEnumConstant(needsYouQuestionStatus, "open")}
+      AND listed."primaryEntity" = ${needsYouQuestion.primaryEntity}
+      AND listed.metadata ? 'duplicateList'
+      AND NOT ${isPossibleDuplicateQuestionSql("listed")}
+      AND jsonb_path_exists(listed.metadata->'duplicateList'->'members', '$.** ? (@ == $id)', jsonb_build_object('id', ${needsYouQuestion.primaryEntityId}::text))
+      AND EXISTS (
+        SELECT 1 FROM (
+          SELECT ${needsYouQuestion.secondaryEntityId}::text AS id
+          UNION ALL
+          SELECT compared->>'id' FROM jsonb_array_elements(coalesce(${needsYouQuestion.metadata}->'candidates', '[]'::jsonb)) compared
+        ) other
+        WHERE jsonb_path_exists(listed.metadata->'duplicateList'->'members', '$.** ? (@ == $id)', jsonb_build_object('id', other.id))
+      )
+  )
+)`;
+
+/**
  * Open questions this viewer may see. `directMember` says the member is acting
  * (`isDirectMember`), which opens every ordinary question in the household;
  * without it a viewer gets shared questions and `memberPartyId`'s own. Repair
@@ -191,6 +217,7 @@ export const openQuestionForMember = (
     options?.includePossibleDuplicates
       ? undefined
       : not(isPossibleDuplicateQuestion),
+    not(isAskedInDuplicateList),
     or(
       and(
         not(isRepairQuestion),

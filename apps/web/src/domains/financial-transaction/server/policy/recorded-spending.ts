@@ -139,7 +139,7 @@ export function capacityBookingFacts(
   };
 }
 
-function isInvalidLinkedSettlement(
+export function isInvalidLinkedSettlement(
   entry: CapacityRead["settlements"][number],
 ): boolean {
   return (

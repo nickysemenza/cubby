@@ -29,12 +29,6 @@ const openProblemListAction = lazy(() =>
     "OpenProblemListAction",
   ),
 );
-const duplicateProductMergeAction = lazy(() =>
-  named(
-    import("~/domains/product/ui/product-problem-actions"),
-    "DuplicateProductMergeAction",
-  ),
-);
 const orphanedProductDeleteAction = lazy(() =>
   named(
     import("~/domains/product/ui/product-problem-actions"),
@@ -68,7 +62,6 @@ const workActions: WorkActionTable = {
     ),
   },
   problems: {
-    duplicateProductIdentities: { merge: duplicateProductMergeAction },
     orphanedProducts: { delete: orphanedProductDeleteAction },
     duplicateVendors: { merge: duplicateVendorMergeAction },
     ingredientsWithPartialCoverage: {

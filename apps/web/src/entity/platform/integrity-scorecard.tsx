@@ -191,19 +191,6 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
         "Multiple vendor records representing one business with split spend.",
       remediation: { kind: "route", to: "/work", label: "Review in Work" },
     },
-    duplicateProductIdentities: {
-      group: "hygiene",
-      title: "Duplicate product identities",
-      description: "Live products sharing the same brand and model.",
-      remediation: { kind: "route", to: "/work", label: "Review in Work" },
-    },
-    duplicateIssuerOrderIds: {
-      group: "hygiene",
-      title: "Duplicate issuer order IDs",
-      description:
-        "Live purchases under one vendor sharing a normalized order ID.",
-      remediation: { kind: "route", to: "/work", label: "Review in Work" },
-    },
     orphanedProducts: {
       group: "hygiene",
       title: "Orphaned products",
@@ -249,13 +236,6 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
     },
 
     // --- Standing coverage backlogs ---
-    unsettledOrdersWithBankDuplicates: {
-      group: "coverage",
-      title: "Unsettled orders with nearby bank duplicates",
-      description:
-        "Unsettled or partially settled itemized orders with grouped bank-booked lump candidates (signed USD deltas, multi-lump subsets, compact-name/cross-Vendor charges, or delayed postings).",
-      remediation: { kind: "route", to: "/work", label: "Review in Work" },
-    },
     weightSoldProducts: {
       group: "coverage",
       title: "Weight-sold products without weight mapping",
@@ -304,14 +284,11 @@ const DISPLAY_ORDER: readonly ProblemKey[] = [
   "toolsUsedOutsideOwnership",
   "productsWithIslandedMappings",
   "duplicateVendors",
-  "duplicateProductIdentities",
-  "duplicateIssuerOrderIds",
   "orphanedProducts",
   "unconnectedEntities",
   "shipmentFulfillmentAnomalies",
   "cookbookSourceCoverageGaps",
   "ingredientsWithPartialCoverage",
-  "unsettledOrdersWithBankDuplicates",
   "weightSoldProducts",
   "productsWithTitleDerivableSize",
   "productsWithBetterUpcData",

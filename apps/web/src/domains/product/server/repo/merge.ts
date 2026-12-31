@@ -227,6 +227,10 @@ type ProductCarriedValues = Partial<Pick<ProductMergeRow, CarriedColumn>>;
 interface ProductMergeSummary {
   /** The survivor, as a public shortcode. */
   keepId: ProductShortcode;
+  /** The survivor's display name. */
+  keepName: string;
+  /** Sealed write-recorder receipt id for undo. */
+  receiptId: string;
   /** The merged-away products. Their codes stay permanent tombstones. */
   deletedIds: ProductShortcode[];
   /** Rows `finalizeMerge` actually soft-deleted — measured, not `mergeIds.length`. */
@@ -1496,7 +1500,7 @@ export const mergeProducts = async (
 
   return await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
-    const { value } = await withWriteReceipt(
+    const { receiptId, value } = await withWriteReceipt(
       tx,
       {
         entityKind: "product",
@@ -1533,7 +1537,7 @@ export const mergeProducts = async (
         );
         const { keeper, losers } = plan;
         if (losers.length === 0) {
-          return emptySummary(keeper.shortcode, keepId);
+          return emptySummary(keeper.shortcode, keepId, keeper.name);
         }
         if (options?.verifyUnderLock) {
           await options.verifyUnderLock(txDb, { keeper, losers });
@@ -1543,6 +1547,7 @@ export const mergeProducts = async (
         const summary: ProductMergeSummary = emptySummary(
           keeper.shortcode,
           keepId,
+          keeper.name,
         );
         summary.deletedIds = losers.map((row) =>
           parseShortcodeFor("product", row.shortcode),
@@ -1664,15 +1669,18 @@ export const mergeProducts = async (
         return summary;
       },
     );
-    return value;
+    return { ...value, receiptId };
   });
 };
 
 const emptySummary = (
   shortcode: string,
   keepEntityId: ProductId,
+  keepName: string,
 ): ProductMergeSummary => ({
   keepId: parseShortcodeFor("product", shortcode),
+  keepName,
+  receiptId: "",
   deletedIds: [],
   merged: 0,
   keepEntityId,

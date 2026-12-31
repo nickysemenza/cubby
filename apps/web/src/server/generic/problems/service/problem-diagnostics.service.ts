@@ -30,15 +30,12 @@ import {
   findUnappliedOrderCancellations,
   findCookbookSourceCoverageGaps,
   findDependencyCycles,
-  findDuplicateIssuerOrderIds,
-  findUnsettledOrdersWithBankDuplicates,
   findDuplicateSettledMoney,
   sampleReferentialLivenessViolations,
   findShipmentFulfillmentAnomalies,
 } from "~/server/generic/problems/repo/detectors-integrity";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
 import {
-  findDuplicateProductIdentities,
   findOrphanedProducts,
   findProductIdentifiersOutsideIssuer,
   findProductsWithInvalidBarcodes,
@@ -194,9 +191,6 @@ export const diagnosticAdapters = {
   "products-with-invalid-barcodes": listed((db) =>
     findProductsWithInvalidBarcodes(db),
   ),
-  "duplicate-product-identities": listed((db) =>
-    findDuplicateProductIdentities(db),
-  ),
   "orphaned-products": listed((db) => findOrphanedProducts(db)),
   "unconnected-entities": {
     sample: async (db, _options, limit) => {
@@ -235,12 +229,6 @@ export const diagnosticAdapters = {
   },
   "duplicate-settled-money": listed((db) =>
     findDuplicateSettledMoney(db, null),
-  ),
-  "duplicate-issuer-order-ids": listed((db) =>
-    findDuplicateIssuerOrderIds(db, null),
-  ),
-  "unsettled-orders-with-bank-duplicates": listed((db) =>
-    findUnsettledOrdersWithBankDuplicates(db, null),
   ),
   "shipment-fulfillment-anomalies": {
     sample: async (db, _options, limit) => ({
