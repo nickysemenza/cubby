@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import type { DrizzleTransaction } from "~/server/db";
+
 import {
   chooseOrderShipment,
   deriveEffectiveDeliveryStatus,
   deriveShipmentDeliveryState,
   resolveDeliveryEstimate,
+  resolveOrderShipmentTargetsFromStates,
 } from "./delivery-state";
 import { datedDeliveryEstimate } from "./estimate";
 
@@ -277,5 +280,55 @@ describe("chooseOrderShipment", () => {
         unshippedRemain: false,
       }),
     ).toEqual({ kind: "none" });
+  });
+});
+
+describe("resolveOrderShipmentTargetsFromStates", () => {
+  it("preserves partial-order purchase lookup when reached shipment IDs are uppercase", async () => {
+    const shipmentId = "00000000-0000-4000-8000-00000000abcd";
+    const purchaseId = "00000000-0000-4000-8000-00000000ef01";
+    const state = deriveShipmentDeliveryState(
+      row({
+        id: shipmentId,
+        shortcode: "SHIP-UPPER",
+        purchaseId,
+        lastEventDay: "2026-12-01",
+      }),
+      "2026-12-09",
+    );
+    const states = new Map([[shipmentId, state]]);
+    const observedPurchaseParams: string[] = [];
+    const fakeTx = {
+      rollback: () => {
+        throw new Error("rollback not expected");
+      },
+      execute: async (query: { queryChunks?: unknown[] }) => {
+        const chunks = JSON.stringify(query);
+        observedPurchaseParams.push(chunks);
+        // Simulate uncovered items only when the shipment's purchaseId is passed in.
+        return [{ partial: false, uncovered: chunks.includes(purchaseId) }];
+      },
+    } as unknown as DrizzleTransaction;
+
+    const lowerResult = await resolveOrderShipmentTargetsFromStates(
+      fakeTx,
+      {},
+      { shipmentIds: [shipmentId], shopOrderIds: [] },
+      states,
+    );
+    const upperResult = await resolveOrderShipmentTargetsFromStates(
+      fakeTx,
+      {},
+      { shipmentIds: [shipmentId.toUpperCase()], shopOrderIds: [] },
+      states,
+    );
+
+    expect(lowerResult).toEqual({
+      kind: "ambiguous",
+      candidates: ["SHIP-UPPER"],
+      reason: "partial_order",
+    });
+    expect(upperResult).toEqual(lowerResult);
+    expect(observedPurchaseParams).toHaveLength(2);
   });
 });

@@ -945,8 +945,10 @@ export async function resolveOrderShipmentTargetsFromStates(
   reached: { shipmentIds: string[]; shopOrderIds: string[] },
   states: ReadonlyMap<string, ShipmentDeliveryState>,
 ): Promise<OrderShipmentMatch> {
+  const stateFor = (id: string) =>
+    states.get(id) ?? states.get(id.toLowerCase());
   const open = reached.shipmentIds.flatMap((id) => {
-    const state = states.get(id) ?? states.get(id.toLowerCase());
+    const state = stateFor(id);
     return state?.lifecycle === "active" ? [state] : [];
   });
   if (!open.length) return { kind: "none" };
@@ -979,7 +981,7 @@ export async function resolveOrderShipmentTargetsFromStates(
             ...new Set([
               ...(input.purchaseIds ?? []),
               ...reached.shipmentIds.flatMap((id) => {
-                const purchaseId = states.get(id)?.purchaseId;
+                const purchaseId = stateFor(id)?.purchaseId;
                 return purchaseId ? [purchaseId] : [];
               }),
             ]),

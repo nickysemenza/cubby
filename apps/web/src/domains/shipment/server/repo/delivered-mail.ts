@@ -229,7 +229,15 @@ type PrecomputedDeliveredTarget = {
 };
 
 const deliveredTargetKey = (item: PendingDeliveredOrderMail) =>
-  `${item.email.id}:${item.purchase.id}`;
+  `${item.email.id.toLowerCase()}:${item.purchase.id.toLowerCase()}`;
+
+const mailAndPartyKey = (orderMailId: string, ledgerPartyId: string) =>
+  `${orderMailId.toLowerCase()}:${ledgerPartyId.toLowerCase()}`;
+
+const deliveryStateFor = (
+  states: ReadonlyMap<string, ShipmentDeliveryState>,
+  id: string,
+) => states.get(id) ?? states.get(id.toLowerCase());
 
 /**
  * Batch-preflights a page of pending `delivered` order Emails in constant O(1)
@@ -260,12 +268,12 @@ export async function preflightDeliveredOrderMailTargets(
     orderMailIds,
   });
   const rowByMailAndParty = new Map(
-    rows.map((row) => [`${row.id}:${row.ledgerPartyId}`, row]),
+    rows.map((row) => [mailAndPartyKey(row.id, row.ledgerPartyId), row]),
   );
 
   const withRows = dated.flatMap((item) => {
     const row = rowByMailAndParty.get(
-      `${item.email.orderMailId}:${item.email.ledgerPartyId}`,
+      mailAndPartyKey(item.email.orderMailId, item.email.ledgerPartyId),
     );
     return row ? [{ item, row }] : [];
   });
@@ -304,7 +312,7 @@ export async function preflightDeliveredOrderMailTargets(
     const reached = reachedByKey.get(deliveredTargetKey(item));
     if (!reached?.shipmentIds.length) continue;
     const hasOpen = reached.shipmentIds.some(
-      (id) => states.get(id)?.lifecycle === "active",
+      (id) => deliveryStateFor(states, id)?.lifecycle === "active",
     );
     if (!hasOpen) continue;
     candidates.push({
