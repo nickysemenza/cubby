@@ -35,7 +35,7 @@ const { definition, readSchemas } = defineEntityModel({
     emptyState: {
       title: "No prices yet",
       description:
-        "Record what a Seller charges for a Product. It counts toward the Product's unit price and helps split a kit's cost across its parts.",
+        "Record what a Seller charges for a Product. Prices help work out the Product's unit price, and prices per item help split a kit's cost across its parts.",
       actionLabel: "Add Price",
     },
     sections: [

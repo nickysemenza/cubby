@@ -20,7 +20,7 @@ it("shows a five-cent checkout overage despite subtraction rounding", () => {
   render(<DualCostCell emphasize="used" usedCost={1.1} checkoutCost={1.15} />);
   expect(screen.getByText("(buy ~$1.15)")).toBeTruthy();
   fireEvent.pointerEnter(screen.getByText("~$1.10").parentElement!);
-  expect(screen.getByText("Package overage")).toBeTruthy();
+  expect(screen.getByText("Difference")).toBeTruthy();
   expect(screen.getByText("+$0.05")).toBeTruthy();
 });
 

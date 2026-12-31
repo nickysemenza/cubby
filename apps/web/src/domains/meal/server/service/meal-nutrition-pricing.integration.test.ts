@@ -1,5 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -249,5 +249,23 @@ describe("diary product costing from average prices", () => {
       status: "complete",
       lower: 4,
     });
+
+    // Another snapshot of the same prices is behind: the diary must not read it.
+    await getDb(ctx.db).execute(sql`
+      UPDATE "ProductReadSnapshot"
+      SET "readFacts" = jsonb_set("readFacts", '{pricing,averagePrices}',
+        '[{"unit":"each","price":3,"count":1,"estimated":false}]'::jsonb)
+      WHERE "entityId" = (SELECT id FROM "Product" WHERE shortcode = ${looseOnion.id})`);
+    const behind = await getMealNutrition(
+      ctx.db,
+      { mealId: mealCode },
+      noopUsdaClient,
+    );
+    expect(
+      behind.people[0]?.foods.find(
+        (food) =>
+          food.sourceKind === "product" && food.productId === looseOnion.id,
+      )?.totals.cost,
+    ).toMatchObject({ status: "complete", lower: 5 });
   });
 });

@@ -6,15 +6,11 @@ import { isMeaningfulCostDelta } from "~/lib/quantity-presentation-core";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
- * Checkout minus used. Both cover the same amount left to buy, so a lower
- * checkout means this package is cheaper than the average price, not a saving
- * from the pantry.
+ * Checkout minus used. Both cover the same amount left to buy, so either sign
+ * can come from this package's price as well as from leftovers.
  */
-function deltaBreakdown(delta: number) {
-  return delta < 0
-    ? { label: "Difference", value: `-${formatCurrency(-delta)}` }
-    : { label: "Package overage", value: `+${formatCurrency(delta)}` };
-}
+const signedDifference = (delta: number) =>
+  `${delta < 0 ? "-" : "+"}${formatCurrency(Math.abs(delta))}`;
 
 /**
  * Shared dual-cost readout used across Shopping List, Meal detail, and Recipe
@@ -38,7 +34,7 @@ export function DualCostSummaryInline({
       ? "Unknown"
       : `~${formatCurrency(summary.usedTotal)}${summary.usedUnknownCount > 0 ? " (partial)" : ""}`;
   const checkoutText = `~${formatCurrency(summary.checkoutTotal)}`;
-  const breakdown = deltaBreakdown(summary.overageDelta);
+  const difference = signedDifference(summary.overageDelta);
 
   // A partial checkout total is shown beside the used total, with what it omits.
   const anyCheckout = summary.checkoutUnknownCount < summary.pricedCount;
@@ -111,9 +107,9 @@ export function DualCostSummaryInline({
                   {checkoutText}
                 </span>
 
-                <span className="text-background/75">{breakdown.label}</span>
+                <span className="text-background/75">Difference</span>
                 <span className="text-right font-mono text-background/75 tabular-nums">
-                  {breakdown.value}
+                  {difference}
                 </span>
               </>
             ) : null}
@@ -182,7 +178,7 @@ export function DualCostCell({
     delta,
     Math.max(Math.abs(effectiveUsed), Math.abs(effectiveCheckout)),
   );
-  const breakdown = deltaBreakdown(delta);
+  const difference = signedDifference(delta);
 
   const primary = emphasize === "checkout" ? effectiveCheckout : effectiveUsed;
   const secondary =
@@ -221,9 +217,9 @@ export function DualCostCell({
             ~{formatCurrency(effectiveCheckout)}
           </span>
 
-          <span className="text-background/75">{breakdown.label}</span>
+          <span className="text-background/75">Difference</span>
           <span className="text-right font-mono text-background/75 tabular-nums">
-            {breakdown.value}
+            {difference}
           </span>
         </div>
       }

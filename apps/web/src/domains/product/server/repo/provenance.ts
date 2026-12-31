@@ -714,7 +714,7 @@ function buildProductPriceFact(
   }
   return makeFactRow({
     id: "unit-price",
-    label: "Price paid & spend",
+    label: "Price & spend",
     effectiveValue: candidates.find((c) => c.status === "won")?.value ?? null,
     // The valuation `price` field: its check (`product_price`) is placed there.
     whyField: "price",

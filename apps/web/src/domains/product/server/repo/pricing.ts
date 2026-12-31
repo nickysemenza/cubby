@@ -67,6 +67,7 @@ import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
 import {
+  loadStoredDerived,
   storedDerivedSql,
   type StoredDerivedRead,
 } from "~/server/generic/derived/repo/read";
@@ -1245,4 +1246,46 @@ export function storedProductAveragePrices(
   const parsed = storedPriceEvidenceAverage.safeParse(read.evidence);
   if (!parsed.success || parsed.data.averagePrices == null) return undefined;
   return parsed.data.averagePrices;
+}
+
+/**
+ * The published prices costing uses, by shortcode. A diary Product and its
+ * Ingredient read the same publication, so they cannot cost differently while
+ * another snapshot waits to refresh.
+ */
+export async function loadStoredCostingPrices(
+  db: Database,
+  shortcodes: readonly string[],
+) {
+  const rows = await unwrapDb(db)
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      service: serviceCategorySql(sql`${product.categoryId}`),
+    })
+    .from(product)
+    .where(
+      and(inArray(product.shortcode, [...shortcodes]), notDeleted(product)),
+    );
+  const stored = await loadStoredDerived(
+    db,
+    "product",
+    rows.map((row) => row.id),
+    ["price"],
+    { includeEvidence: true },
+  );
+  return new Map(
+    rows.map(({ id, shortcode, service }) => {
+      const row = { id, service: Boolean(service) };
+      const averagePrices = storedProductAveragePrices(stored, row);
+      return [
+        shortcode,
+        {
+          pricing: { effectivePrice: storedProductPrice(stored, row) },
+          measuredPrices: storedProductMeasuredPrices(stored, row),
+          ...(averagePrices !== undefined ? { averagePrices } : {}),
+        },
+      ] as const;
+    }),
+  );
 }
