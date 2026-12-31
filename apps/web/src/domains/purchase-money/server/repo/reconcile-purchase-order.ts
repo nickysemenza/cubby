@@ -10762,6 +10762,7 @@ async function bindFoldSources(
     if (id === observation.id || input.supersededIds?.has(id)) continue;
     assertFoldResult(
       await reconcileOrderObservationTarget(tx, id, actor, input.windowDays),
+      survivorRow.id,
     );
   }
 }

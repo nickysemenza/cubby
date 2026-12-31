@@ -1,5 +1,5 @@
 import type { PurchaseId } from "@cubby/schemas/identifiers";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import {
   acceptedOrders,
@@ -7,8 +7,14 @@ import {
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import type { ReconcilePurchaseOrderResult } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
+import {
+  expense,
+  financialTransactionAllocation,
+  purchase,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 type Order = typeof sourceOrderObservation.$inferSelect;
@@ -40,18 +46,86 @@ export async function readFoldSources(
   return [...sources.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/**
+ * The one Purchase holding every line, payment and accepted document of a
+ * merge, all of it final, or null when the other side holds bookings too or
+ * any booking is planned or cancelled. Read before the fold moves anything.
+ */
+export async function oneSideHoldsAllBookings(
+  db: Database,
+  ids: PurchaseId[],
+  sources: readonly Pick<Order, "purchaseId" | "extraction">[],
+): Promise<PurchaseId | null> {
+  if (!sources.length) return null;
+  const q = repositoryQueries(db);
+  const [orders, lines, allocations] = await Promise.all([
+    q
+      .select({ disposition: purchase.lifecycleDisposition })
+      .from(purchase)
+      .where(inArray(purchase.id, ids)),
+    q
+      .selectDistinct({
+        purchaseId: expense.purchaseId,
+        future: expense.future,
+      })
+      .from(expense)
+      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense))),
+    q
+      .selectDistinct({ purchaseId: financialTransactionAllocation.purchaseId })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.purchaseId, ids),
+          notDeleted(financialTransactionAllocation),
+        ),
+      ),
+  ]);
+  const holders = new Set(
+    [...lines, ...allocations, ...sources].map((row) => row.purchaseId),
+  );
+  const [holder] = holders;
+  return holders.size === 1 &&
+    holder &&
+    lines.length > 0 &&
+    !lines.some((line) => line.future) &&
+    !orders.some((order) => order.disposition === "cancelled") &&
+    !sources.some(
+      (source) => source.extraction.candidate?.sourceEvent === "cancelled",
+    )
+    ? holder
+    : null;
+}
+
 // A decision conflict can appear as a waiting outcome. Check the original
 // result so a pending question cannot make a destructive merge succeed.
-export function assertFoldResult(result: ReconcilePurchaseOrderResult) {
+export function foldResultRefusal(
+  result: ReconcilePurchaseOrderResult,
+  survivorId: PurchaseId,
+): string | null {
+  // A document that no longer finds its own Purchase books a second one.
   if (
-    result.kind === "conflict" ||
-    result.kind === "conservation_mismatch" ||
-    result.kind === "ambiguous"
+    "purchaseId" in result &&
+    result.purchaseId &&
+    result.purchaseId !== survivorId
   )
-    throw createAppError(
-      "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-      "Duplicate source ownership did not reconcile. Review the accepted documents and their line assignments.",
-    );
+    return "other_purchase";
+  if (result.kind === "conflict" || result.kind === "conservation_mismatch")
+    return `${result.kind}:${result.reason}`;
+  return result.kind === "ambiguous" ? "ambiguous" : null;
+}
+
+export function assertFoldResult(
+  result: ReconcilePurchaseOrderResult,
+  survivorId: PurchaseId,
+) {
+  const reason = foldResultRefusal(result, survivorId);
+  if (!reason) return;
+  throw createAppError(
+    "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+    reason === "other_purchase"
+      ? "An accepted document settled on another Purchase. Review its vendor and order number before merging."
+      : "Duplicate source ownership did not reconcile. Review the accepted documents and their line assignments.",
+  );
 }
 
 export async function verifyFoldBindings(

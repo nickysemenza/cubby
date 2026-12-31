@@ -44,11 +44,15 @@ import {
 } from "~/domains/purchase/server/repo/booking-fold-lines";
 import {
   assertFoldResult,
+  foldResultRefusal,
   verifyFoldBindings,
 } from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import type { Database } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { withTransaction } from "~/server/db/helpers/core";
+import {
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -66,7 +70,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
 type DirectDecisionRow = {
@@ -748,16 +752,102 @@ export type DuplicateSourceOrderPlan = Awaited<
   ReturnType<typeof planDuplicateSourceOrder>
 >;
 
-export async function settleFoldSources(
+class RollbackProbe extends Error {}
+
+async function measureFoldRefusals(
   db: Database,
   sources: DuplicateSourceOrderPlan["sources"],
   actor: ActorContext,
   survivorId: PurchaseId,
 ) {
+  const refusals = new Map<string, { reason: string; error: unknown }>();
+  for (const source of sources) {
+    let reason: string | null = null;
+    try {
+      const outcomes = await withTransactionDatabase(db, (step) =>
+        settleOrderEvidence(step, [source], { actor }),
+      );
+      for (const { result } of outcomes) {
+        reason = foldResultRefusal(result, survivorId);
+        assertFoldResult(result, survivorId);
+      }
+    } catch (error) {
+      if (
+        !(error instanceof AppError) ||
+        !(
+          error.reason === "PURCHASE_SOURCE_CONVERGENCE_REFUSED" ||
+          error.reason === "EXTERNAL_ID_CONFLICT"
+        )
+      )
+        throw error;
+      refusals.set(source.id, {
+        reason: reason ?? `error:${error.reason}`,
+        error,
+      });
+    }
+  }
+  return refusals;
+}
+
+// Settle on the single pre-merge owner inside a rolled-back savepoint so
+// fallback only excuses documents that already refused for the same reason.
+export async function probeFoldSourceRefusals(
+  db: Database,
+  sources: DuplicateSourceOrderPlan["sources"],
+  actor: ActorContext,
+  ownerId: PurchaseId,
+) {
+  let prior = new Map<string, string>();
+  try {
+    await withTransactionDatabase(db, async (savepoint) => {
+      prior = new Map(
+        [
+          ...(await measureFoldRefusals(savepoint, sources, actor, ownerId)),
+        ].map(([id, { reason }]) => [id, reason]),
+      );
+      throw new RollbackProbe();
+    });
+  } catch (error) {
+    if (!(error instanceof RollbackProbe)) throw error;
+  }
+  return prior;
+}
+
+export async function settleFoldSources(
+  db: Database,
+  sources: DuplicateSourceOrderPlan["sources"],
+  actor: ActorContext,
+  survivorId: PurchaseId,
+  priorRefusals?: ReadonlyMap<string, string>,
+) {
   if (!sources.length) return;
-  const outcomes = await settleOrderEvidence(db, sources, { actor });
-  for (const outcome of outcomes) assertFoldResult(outcome.result);
-  await verifyFoldBindings(db, sources, survivorId);
+  if (!priorRefusals?.size) {
+    const outcomes = await settleOrderEvidence(db, sources, { actor });
+    for (const outcome of outcomes)
+      assertFoldResult(outcome.result, survivorId);
+    await verifyFoldBindings(db, sources, survivorId);
+    return;
+  }
+  try {
+    await withTransactionDatabase(db, async (savepoint) => {
+      const refusals = await measureFoldRefusals(
+        savepoint,
+        sources,
+        actor,
+        survivorId,
+      );
+      if (!refusals.size)
+        return verifyFoldBindings(savepoint, sources, survivorId);
+      for (const [id, { reason, error }] of refusals)
+        if (priorRefusals.get(id) !== reason) throw error;
+      throw new RollbackProbe();
+    });
+  } catch (error) {
+    if (!(error instanceof RollbackProbe)) throw error;
+    // Every refusing document already refused for the same reason before the
+    // fold. Leave them as they were; the merge only has to keep them attached.
+    await verifyFoldBindings(db, sources, survivorId);
+  }
 }
 
 export async function verifyDuplicateSourceOrder(

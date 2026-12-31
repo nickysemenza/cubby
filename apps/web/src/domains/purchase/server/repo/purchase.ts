@@ -161,7 +161,10 @@ import {
   type PurchaseFinancialAggregate,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
-import { readFoldSources } from "~/domains/purchase/server/repo/purchase-fold-evidence";
+import {
+  oneSideHoldsAllBookings,
+  readFoldSources,
+} from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import {
   firstProductPills,
   loadShipmentsByPurchaseIds,
@@ -180,6 +183,7 @@ import { resolveSplitPartClassification } from "~/domains/purchase/server/repo/p
 import { purchaseSearch } from "~/domains/purchase/server/repo/search-read-purchase";
 import {
   mergeDuplicateOrderSources,
+  probeFoldSourceRefusals,
   settleFoldSources,
 } from "~/domains/purchase/server/repo/source-order-fold";
 import {
@@ -3332,6 +3336,14 @@ export const mergePurchases = async (
       [keepId, ...losers],
       observationId,
     );
+    const soleOwnerId = await oneSideHoldsAllBookings(
+      database,
+      [keepId, ...losers],
+      sources,
+    );
+    const priorRefusals = soleOwnerId
+      ? await probeFoldSourceRefusals(database, sources, actor, soleOwnerId)
+      : undefined;
     const orderedTargets = [
       keeper,
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
@@ -3420,7 +3432,7 @@ export const mergePurchases = async (
       .where(eq(purchase.id, keepId));
     if (survivor && followsFx(survivor))
       await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
-    await settleFoldSources(database, sources, actor, keepId);
+    await settleFoldSources(database, sources, actor, keepId, priorRefusals);
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
     const codesById = new Map(rows.map((row) => [row.id, row.shortcode]));
     return losers.map((id) =>
