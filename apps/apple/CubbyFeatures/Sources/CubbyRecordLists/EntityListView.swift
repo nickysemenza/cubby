@@ -1887,7 +1887,11 @@ package struct EntityListView: View {
             imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
             emoji: descriptor.recordEmoji(in: row),
             shortcode: descriptor.shortcodePrefix != nil ? row.id : nil,
-            domain: key.domain
+            domain: key.domain,
+            people: EntityRowView.people(
+                for: key,
+                row: row,
+                photoURL: { appModel.memberPhotos.photoURL(for: $0) })
         )
         .entityTableCell()
         .accessibilityElement(children: .combine)

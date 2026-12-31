@@ -233,7 +233,11 @@ struct AuditEntryRow: View {
             imageURL: imageURL,
             symbol: key.map { EntityCatalog[$0].icon } ?? .history,
             people: PeopleMark.people(
-                key: key, id: entry.entityId, title: entry.entityName ?? "", imageURL: imageURL)
+                key: key,
+                id: entry.entityId,
+                title: entry.entityName ?? "",
+                imageURL: imageURL
+                    ?? (key == .ledgerParty ? appModel.memberPhotos.photoURL(for: entry.entityId) : nil))
         ) {
             let kind = key.map { EntityCatalog[$0].singular } ?? entry.entityKind.rawValue
             HStack(spacing: CubbyTokens.Space.xs) {

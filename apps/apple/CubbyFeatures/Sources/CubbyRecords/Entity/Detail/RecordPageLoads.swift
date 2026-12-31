@@ -54,6 +54,7 @@ final class RecordPageLoadStore {
     private(set) var timeline = RecordPageRead<EntityTimelineOut>()
     private(set) var timelineQuery = EntityTimelineQuery()
     private(set) var isLoadingTimeline = false
+    private var timelineGeneration = 0
     private(set) var activity = RecordPageRead<[DetailActivityEvent]>()
     private(set) var activityCursor: String?
     private(set) var olderActivityError: String?
@@ -590,16 +591,19 @@ final class RecordPageLoadStore {
 
     func loadTimeline(client: CubbyClient) async {
         guard descriptor.key.nativeActions.contains(.timeline) else { return }
+        timelineGeneration += 1
+        let generation = timelineGeneration
         isLoadingTimeline = true
-        defer { isLoadingTimeline = false }
         let query = timelineQuery
-        timeline.settle(
-            await attempt("timeline") {
-                try await client.timeline(
-                    descriptor,
-                    filters: EntityFilterState(["ids": [recordID]]),
-                    query: query)
-            })
+        let result = await attempt("timeline") {
+            try await client.timeline(
+                descriptor,
+                filters: EntityFilterState(["ids": [recordID]]),
+                query: query)
+        }
+        guard generation == timelineGeneration else { return }
+        timeline.settle(result)
+        isLoadingTimeline = false
     }
 
     func updateTimelineQuery(_ next: EntityTimelineQuery, client: CubbyClient) async {

@@ -1008,9 +1008,7 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private var needsCard: some View {
-        if !(quality?.failing ?? []).isEmpty || quality?.error != nil
-            || !recordNeedsYou.openQuestions.isEmpty || recordNeedsYou.error != nil
-        {
+        if !(quality?.failing ?? []).isEmpty || quality?.error != nil || recordNeedsYou.hasContent {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
                 DetailNeedsRow(
                     descriptor: descriptor, row: row, quality: quality, needsYou: recordNeedsYou)

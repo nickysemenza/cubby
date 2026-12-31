@@ -57,8 +57,14 @@ struct EntityInspectorRail: View {
     }
 
     private var header: some View {
-        HStack(spacing: CubbyTokens.Space.sm) {
-            if row.imageURL != nil {
+        let people = EntityRowView.people(
+            for: descriptor.key,
+            row: row,
+            photoURL: { appModel.memberPhotos.photoURL(for: $0) })
+        return HStack(spacing: CubbyTokens.Space.sm) {
+            if !people.isEmpty {
+                PeopleMark(people: people, size: 40)
+            } else if row.imageURL != nil {
                 MediaCover(url: row.imageURL, size: 40, symbol: descriptor.recordSymbol(in: row))
             } else {
                 MonogramTile(title: row.title, domain: descriptor.key.domain, size: 40)

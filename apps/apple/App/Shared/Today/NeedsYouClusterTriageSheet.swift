@@ -782,30 +782,26 @@ struct NeedsYouClusterTriageSheet: View {
     /// One file that would answer many open records at once. Uploading happens on web, where the
     /// evidence importer lives.
     private func suggestedDropCallout(_ drop: NeedsYouClusterTriageModel.SuggestedDrop) -> some View {
-        IridescentProposalFrame(active: true, showLabel: true, label: SharedCopy.Proposal.suggested) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                Label {
-                    Text(
-                        drop.unblocksCount > 1
-                            ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
-                            : "One file clears this"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.foreground)
-                } icon: {
-                    Image(.inbox)
-                        .foregroundStyle(CubbyTokens.interaction)
-                }
-                Text(drop.text)
-                    .font(.subheadline)
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                OpenOnWebButton(
-                    target: .route(path: "/work", query: model.webQuery),
-                    label: "Upload on web")
+        SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
+            Label {
+                Text(
+                    drop.unblocksCount > 1
+                        ? "One file clears \(ValueFormat.count(drop.unblocksCount)) records"
+                        : "One file clears this"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.foreground)
+            } icon: {
+                Image(.inbox)
+                    .foregroundStyle(CubbyTokens.interaction)
             }
-            .padding(CubbyTokens.Space.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(drop.text)
+                .font(.subheadline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+            OpenOnWebButton(
+                target: .route(path: "/work", query: model.webQuery),
+                label: "Upload on web")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("needsYou.cluster.suggestedDrop")
@@ -913,92 +909,94 @@ private struct NeedsYouQuestionCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                if question.isAlert || question.missingFact != nil {
-                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                        if question.isAlert {
-                            StatusPill(text: SharedCopy.NeedsYou.alert, tone: .signal)
-                            if let anomaly = question.anomaly {
-                                StatusPill(text: anomaly.codeLabel, tone: .urgency, symbol: .warning)
-                                    .symbolVariant(.fill)
+        IridescentProposalFrame(active: suggestion != nil) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    if question.isAlert || question.missingFact != nil {
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                            if question.isAlert {
+                                StatusPill(text: SharedCopy.NeedsYou.alert, tone: .signal)
+                                if let anomaly = question.anomaly {
+                                    StatusPill(text: anomaly.codeLabel, tone: .urgency, symbol: .warning)
+                                        .symbolVariant(.fill)
+                                }
+                            } else if question.missingFact != nil {
+                                StatusPill(text: SharedCopy.NeedsYou.missingFact, tone: .neutral)
                             }
-                        } else if question.missingFact != nil {
-                            StatusPill(text: SharedCopy.NeedsYou.missingFact, tone: .neutral)
                         }
                     }
-                }
-                Text(question.prompt ?? "Needs your answer")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityFocused(focus, equals: .question(question.id ?? ""))
-            }
-            if let anomaly = question.anomaly {
-                NeedsYouAnomalySummary(anomaly: anomaly)
-            }
-            if let primary = question.primaryRef {
-                NeedsYouRefChip(ref: primary)
-            }
-            if let sender = question.senderAddress, let vendor = question.secondaryRef,
-                !question.isDuplicateOrConflict
-            {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(sender)
-                        .font(.caption.monospaced())
+                    Text(question.prompt ?? "Needs your answer")
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(CubbyTokens.foreground)
-                        .textSelection(.enabled)
-                    NeedsYouRefChip(ref: vendor)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityFocused(focus, equals: .question(question.id ?? ""))
                 }
-            }
-            let candidates = question.candidateRefs
-            if !candidates.isEmpty {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(
-                        candidates.count == 1 ? "Compared with" : "Compared with \(candidates.count) records"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    ForEach(candidates, id: \.id) { NeedsYouRefChip(ref: $0) }
+                if let anomaly = question.anomaly {
+                    NeedsYouAnomalySummary(anomaly: anomaly)
                 }
-            }
-            if let fact = question.missingFact {
-                NeedsYouMissingFactDetails(fact: fact)
-            }
-            if let suggestion {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                        NeedsYouAIBadge(confidence: suggestion.confidence)
-                        if let suggestedAction {
-                            Text(
-                                SharedCopy.NeedsYou.suggests(
-                                    action: question.label(
-                                        for: suggestedAction, naming: appModel.referenceName))
-                            )
-                            .font(.caption.weight(.medium))
+                if let primary = question.primaryRef {
+                    NeedsYouRefChip(ref: primary)
+                }
+                if let sender = question.senderAddress, let vendor = question.secondaryRef,
+                    !question.isDuplicateOrConflict
+                {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(sender)
+                            .font(.caption.monospaced())
                             .foregroundStyle(CubbyTokens.foreground)
+                            .textSelection(.enabled)
+                        NeedsYouRefChip(ref: vendor)
+                    }
+                }
+                let candidates = question.candidateRefs
+                if !candidates.isEmpty {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(
+                            candidates.count == 1
+                                ? "Compared with" : "Compared with \(candidates.count) records"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        ForEach(candidates, id: \.id) { NeedsYouRefChip(ref: $0) }
+                    }
+                }
+                if let fact = question.missingFact {
+                    NeedsYouMissingFactDetails(fact: fact)
+                }
+                if let suggestion {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                            NeedsYouAIBadge(confidence: suggestion.confidence)
+                            if let suggestedAction {
+                                Text(
+                                    SharedCopy.NeedsYou.suggests(
+                                        action: question.label(
+                                            for: suggestedAction, naming: appModel.referenceName))
+                                )
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CubbyTokens.foreground)
+                            }
+                        }
+                        if !suggestion.rationale.isEmpty {
+                            Text(suggestion.rationale)
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if !suggestion.rationale.isEmpty {
-                        Text(suggestion.rationale)
-                            .font(.caption)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CubbyTokens.Space.sm) { actionButtons }
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) { actionButtons }
+                }
+                .disabled(isAnswering || disabled)
+                .overlay(alignment: .trailing) {
+                    if isAnswering { LoadingIndicator.spinner(label: "Saving answer") }
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: CubbyTokens.Space.sm) { actionButtons }
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) { actionButtons }
-            }
-            .disabled(isAnswering || disabled)
-            .overlay(alignment: .trailing) {
-                if isAnswering { LoadingIndicator.spinner(label: "Saving answer") }
-            }
+            .padding(CubbyTokens.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(CubbyTokens.Space.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .iridescentProposal(suggestion != nil)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("needsYou.card.\(question.id ?? "unknown")")
     }

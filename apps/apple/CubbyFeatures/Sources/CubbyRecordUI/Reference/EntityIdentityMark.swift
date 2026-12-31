@@ -34,8 +34,15 @@ package struct EntityIdentityMark: View {
             } else if ref.entity == .ledgerParty {
                 PeopleMark(
                     person: PersonIdentity(
-                        id: ref.targetID, name: resolved.label, imageURL: ref.imageURL),
+                        id: ref.targetID,
+                        name: resolved.label,
+                        imageURL: ref.imageURL ?? appModel?.memberPhotos.photoURL(for: ref.targetID)),
                     size: size * scale)
+            } else if ref.entity == .ledgerTransfer,
+                let transferPeople = Optional(PeopleMark.inTransferTitle(resolved.label)),
+                !transferPeople.isEmpty
+            {
+                PeopleMark(people: transferPeople, size: size * scale)
             } else if let url = ref.imageURL {
                 MediaCover(
                     url: url, size: size * scale, symbol: entitySymbol(for: ref.entity), contentMode: .fill

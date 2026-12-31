@@ -7,13 +7,14 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 /// Loads and answers open `NeedsYouQuestion` rows for one record (`workQueue.forRecord`).
-@Observable
+@MainActor @Observable
 final class RecordNeedsYouModel {
     private(set) var questions: [NeedsYouQuestionWire] = []
     private(set) var answeredIDs: Set<String> = []
     private(set) var answeringID: String?
     private(set) var error: String?
     private(set) var actionError: String?
+    private(set) var notice: String?
     private var loadedRecordID: String?
 
     var openQuestions: [NeedsYouQuestionWire] {
@@ -21,6 +22,21 @@ final class RecordNeedsYouModel {
             guard let id = question.id else { return true }
             return !answeredIDs.contains(id)
         }
+    }
+
+    var hasContent: Bool {
+        !openQuestions.isEmpty || error != nil || actionError != nil || notice != nil
+    }
+
+    /// True only when this question has a non-nil ID matching the in-flight answer request.
+    func isAnswering(_ question: NeedsYouQuestionWire) -> Bool {
+        guard let id = question.id else { return false }
+        return answeringID == id
+    }
+
+    /// Unknown question kinds carry no ID and must never offer answer buttons.
+    static func canAnswer(_ question: NeedsYouQuestionWire) -> Bool {
+        question.id != nil && !question.actions.isEmpty
     }
 
     func load(recordID: String, descriptor: EntityDescriptor, client: CubbyClient) async {
@@ -35,6 +51,7 @@ final class RecordNeedsYouModel {
             answeredIDs = []
             error = nil
             actionError = nil
+            notice = nil
         }
         do {
             let items = try await client.recordNeedsYou(id: recordID)
@@ -51,23 +68,49 @@ final class RecordNeedsYouModel {
     func answer(
         _ question: NeedsYouQuestionWire,
         with action: NeedsYouAction,
+        client: CubbyClient,
+        recordID: String,
+        descriptor: EntityDescriptor,
+        onMutation: (() -> Void)? = nil
+    ) async {
+        guard Self.canAnswer(question), let questionID = question.id, answeringID == nil else {
+            return
+        }
+        answeringID = questionID
+        actionError = nil
+        notice = nil
+        defer { answeringID = nil }
+        do {
+            let result = try await client.decideNeedsYou(questionId: questionID, actionId: action.id)
+            answeredIDs.insert(questionID)
+            let trimmedNotice = result.notice?.trimmingCharacters(in: .whitespacesAndNewlines)
+            notice = (trimmedNotice?.isEmpty == false) ? trimmedNotice : nil
+            onMutation?()
+            await load(recordID: recordID, descriptor: descriptor, client: client)
+        } catch  where Task.isCancelled || error.isCancellation {
+        } catch {
+            let message = error.userMessage
+            Diagnostics.report(error, context: "recordPage.needsYou.decide")
+            await load(recordID: recordID, descriptor: descriptor, client: client)
+            actionError = message
+        }
+    }
+
+    func answer(
+        _ question: NeedsYouQuestionWire,
+        with action: NeedsYouAction,
         appModel: AppModel,
         recordID: String,
         descriptor: EntityDescriptor
     ) async {
-        guard let questionID = question.id, answeringID == nil else { return }
-        answeringID = questionID
-        actionError = nil
-        defer { answeringID = nil }
-        do {
-            _ = try await appModel.client.decideNeedsYou(questionId: questionID, actionId: action.id)
-            answeredIDs.insert(questionID)
+        await answer(
+            question,
+            with: action,
+            client: appModel.client,
+            recordID: recordID,
+            descriptor: descriptor
+        ) {
             appModel.recordEntityMutation(keys: [descriptor.key])
-            await load(recordID: recordID, descriptor: descriptor, client: appModel.client)
-        } catch  where Task.isCancelled || error.isCancellation {
-        } catch {
-            actionError = error.userMessage
-            Diagnostics.report(error, context: "recordPage.needsYou.decide")
         }
     }
 }
@@ -88,6 +131,7 @@ struct DetailNeedsRow: View {
     private var openQuestions: [NeedsYouQuestionWire] { needsYou?.openQuestions ?? [] }
     private var failing: [DetailQualityModel.Check] { quality?.failing ?? [] }
     private var count: Int { openQuestions.count + failing.count }
+    private var notice: String? { needsYou?.notice }
     private var errors: [String] {
         [needsYou?.error, needsYou?.actionError, quality?.error].compactMap { $0 }
     }
@@ -97,12 +141,15 @@ struct DetailNeedsRow: View {
         let names =
             openQuestions.map { $0.prompt ?? $0.kindLabel }
             + failing.map(\.label)
-        let shown = names.prefix(2).joined(separator: ", ")
-        return names.count > 2 ? "\(shown), +\(names.count - 2)" : shown
+        if !names.isEmpty {
+            let shown = names.prefix(2).joined(separator: ", ")
+            return names.count > 2 ? "\(shown), +\(names.count - 2)" : shown
+        }
+        return errors.first ?? notice ?? ""
     }
 
     var body: some View {
-        if count > 0 || !errors.isEmpty {
+        if count > 0 || !errors.isEmpty || notice != nil {
             DisclosureGroup(isExpanded: $expanded) {
                 items
             } label: {
@@ -168,7 +215,7 @@ struct DetailNeedsRow: View {
             RecordNeedsYouQuestionRow(
                 question: question,
                 recordID: row.id,
-                isAnswering: needsYou?.answeringID == question.id,
+                isAnswering: needsYou?.isAnswering(question) ?? false,
                 disabled: needsYou?.answeringID != nil
             ) { action in
                 guard let needsYou else { return }
@@ -181,6 +228,13 @@ struct DetailNeedsRow: View {
                         descriptor: descriptor)
                 }
             }
+        }
+        if let notice {
+            Label(notice, icon: .approve)
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail.needs.notice")
         }
         ForEach(failing) { check in
             Button {
@@ -341,26 +395,35 @@ private struct RecordNeedsYouQuestionRow: View {
                 }
             }
             WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                ForEach(question.actions, id: \.id) { action in
-                    let label = question.label(for: action, naming: refName)
-                    if action.kind == .uploadEvidence, let qid = question.id {
-                        OpenOnWebButton(
-                            target: .route(
-                                path: "/work", query: [URLQueryItem(name: "question", value: qid)]),
-                            label: label)
-                    } else if action.id == recommendedActionID {
-                        Button(label) { onAnswer(action) }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                    } else {
-                        Button(label) { onAnswer(action) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                if RecordNeedsYouModel.canAnswer(question), let qid = question.id {
+                    ForEach(question.actions, id: \.id) { action in
+                        let label = question.label(for: action, naming: refName)
+                        if action.kind == .uploadEvidence {
+                            OpenOnWebButton(
+                                target: .route(path: "/work", query: ["question": qid]),
+                                label: label)
+                        } else if action.id == recommendedActionID {
+                            Button(label) { onAnswer(action) }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                        } else {
+                            Button(label) { onAnswer(action) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
                     }
+                } else if question.id == nil {
+                    Text("Update Cubby or review on web to answer this question.")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 if let qid = question.id {
                     OpenOnWebButton(
-                        target: .route(path: "/work", query: [URLQueryItem(name: "question", value: qid)]),
+                        target: .route(path: "/work", query: ["question": qid]),
+                        label: "Review in Work")
+                } else {
+                    OpenOnWebButton(
+                        target: .route(path: "/work"),
                         label: "Review in Work")
                 }
             }

@@ -71,8 +71,10 @@ export const ledgerPartyContract = defineContract(
   {
     /** Every signed-in login and the member ledger party it represents. */
     memberLogins: query({
+      exposure: "view",
       input: z.null(),
       output: memberLogins,
+      native: true,
     }),
     /** Links (or unlinks) one login to a member ledger party. */
     setMemberLogin: mutation({
