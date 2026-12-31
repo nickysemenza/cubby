@@ -612,6 +612,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           mobile: { slot: "subtitle", priority: 10 },
+          listOrder: 3,
           priority: "essential",
           labelPath: "whyLine.title",
           detailLabelPath: "whyLine.title",
@@ -654,6 +655,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnGroup: "Results",
+          listHidden: true,
           priority: "essential",
           // Native, which draws no meter yet, prints the current phase's label.
           labelPath: "workProgress.current.label",
@@ -768,6 +770,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           preview: true,
           columnGroup: "Execution",
+          listOrder: 1,
           priority: "essential",
           renderer: { list: "state" },
           optionRole: "status",
@@ -783,7 +786,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         kind: "timestamp",
         label: "Activity",
-        display: { columnGroup: "Execution" },
+        display: { columnGroup: "Execution", listOrder: 4 },
         validation: readOnly(z.iso.datetime().nullable().default(null)),
       },
       {
@@ -835,7 +838,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           preview: true,
           columnLabel: "AI cost",
-          listHidden: true,
+          listOrder: 5,
           priority: "optional",
           format: "currency",
           labelPath: "chargedCostLabel",
@@ -977,7 +980,7 @@ const { definition, readSchemas } = defineEntityModel({
           preview: true,
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Scope",
-          listHidden: true,
+          listOrder: 2,
           labelPath: "vendorName",
         },
         validation: readOnly(vendorShortcode.nullable()),

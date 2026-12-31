@@ -153,20 +153,28 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
-        fields: [
-          "startDate",
-          "endDate",
-          "placeId",
-          "projectId",
-          "publicSlug",
-          "notes",
-        ],
+        fields: ["startDate", "endDate", "placeId", "projectId", "publicSlug"],
       },
     ],
     detail: {},
     list: {
+      embeddedColumns: [
+        "kind",
+        "placeId",
+        "startDate",
+        "endDate",
+        "projectId",
+        "setCount",
+      ],
       rail: [{ field: "setCount" }],
     },
     edit: {

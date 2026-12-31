@@ -384,6 +384,13 @@ const { definition, readSchemas } = defineEntityModel(
         ],
       },
       list: {
+        embeddedColumns: [
+          "servings",
+          "tags",
+          "totalMinutes",
+          "costTotal",
+          "caloriesTotal",
+        ],
         rail: [{ field: "totalMinutes" }, { field: "servings" }],
         savedViews: [
           {

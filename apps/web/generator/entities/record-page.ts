@@ -814,18 +814,21 @@ const tableActions = (
 const relationBody = (
   section: DeclaredRelationSection & Pick<CompiledSection, "plan">,
   missingPlan: () => never,
-): SectionBody => ({
-  kind: "relation",
-  relation: section.relation,
-  contextFields: section.contextFields,
-  createLabel: section.createLabel,
-  filter: section.filter,
-  columns: section.columns,
-  prefill: section.prefill,
-  sort: section.sort,
-  limit: section.limit,
-  groupBy: section.groupBy,
-  empty: section.empty,
-  derived: section.derived,
-  plan: section.plan ?? missingPlan(),
-});
+): SectionBody => {
+  const plan = section.plan ?? missingPlan();
+  return {
+    kind: "relation",
+    relation: section.relation,
+    contextFields: section.contextFields,
+    createLabel: section.createLabel,
+    filter: section.filter,
+    columns: plan.columns ?? section.columns,
+    prefill: section.prefill,
+    sort: section.sort,
+    limit: section.limit,
+    groupBy: section.groupBy,
+    empty: section.empty,
+    derived: section.derived,
+    plan,
+  };
+};

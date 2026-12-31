@@ -294,6 +294,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: "stored-updates",
@@ -302,6 +309,9 @@ const { definition, readSchemas } = defineEntityModel({
     sameOutput: [["field:displayName", "field:name"]],
     detail: {
       activityRelations: [{ relation: "plantings", dateField: "sowedOn" }],
+    },
+    list: {
+      embeddedColumns: ["verdict", "gardenGuideKey"],
     },
   },
   model: {

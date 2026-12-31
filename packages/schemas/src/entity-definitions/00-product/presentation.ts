@@ -53,7 +53,6 @@ export const productPresentation = defineEntityPresentation({
       whenEmpty: "create:inventory",
       contextFields: ["stockStatus"],
       filter: { descriptor: "productId" },
-      columns: ["amount", "placement", "ownerLedgerPartyId", "verifiedAt"],
     },
     {
       kind: "report",
@@ -68,14 +67,6 @@ export const productPresentation = defineEntityPresentation({
       relation: "prices",
       whenEmpty: "create:price",
       filter: { descriptor: "productId" },
-      columns: [
-        "vendorId",
-        "seenOn",
-        "price",
-        "amount",
-        "unitPrice",
-        "estimated",
-      ],
       sort: { field: "seenOn", direction: "desc" },
     },
     {
@@ -108,7 +99,6 @@ export const productPresentation = defineEntityPresentation({
       title: "Tasks",
       relation: "tasks",
       filter: { descriptor: "subjectProductId" },
-      columns: ["name", "status", "dueDate", "trade"],
       sort: { field: "dueDate", direction: "desc" },
     },
     {
@@ -141,7 +131,6 @@ export const productPresentation = defineEntityPresentation({
       weight: "evidence",
       selfReporting: true,
       filter: { descriptor: "productId" },
-      columns: ["receivedAt", "sender", "linkState"],
       sort: { field: "linkState", direction: "asc" },
     },
     {
@@ -241,6 +230,7 @@ export const productPresentation = defineEntityPresentation({
       kind: "facts",
       id: "notes",
       title: "Notes",
+      weight: "content",
       fields: ["notes"],
     },
   ],
@@ -281,6 +271,13 @@ export const productPresentation = defineEntityPresentation({
     },
   },
   list: {
+    embeddedColumns: [
+      "categoryId",
+      "brandId",
+      "owners",
+      "cost",
+      "expenseTotal",
+    ],
     views: [
       "table",
       "shelf",

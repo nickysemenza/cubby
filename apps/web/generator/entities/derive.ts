@@ -375,11 +375,7 @@ export const deriveRelationSections = (
         title: relation.label,
         relation: relation.key,
         filter,
-        columns: target.fieldModel.fields
-          // A flat read key keeps the embedded table to scalar facts; the
-          // path-read and renderer-built columns belong to the full list.
-          .filter((field) => field.display.list && field.readKey !== null)
-          .map((field) => field.display.columnId ?? field.key),
+        columns: null,
         prefill: filterOverride?.prefill ?? null,
         sort: null,
         limit: null,

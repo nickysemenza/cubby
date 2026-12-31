@@ -1035,6 +1035,7 @@ const { definition, readSchemas } = defineEntityModel(
             sources: [{ entity: "inventory" }, { entity: "location" }],
           },
           display: {
+            listOrder: 7,
             width: "md",
             readPath: "primaryPlacement.path",
             detailLabelPath: "primaryPlacement.path",
@@ -1164,9 +1165,9 @@ Rules:
             icon: "brand",
             columnGroup: "Catalog",
             labelPath: "brandName",
+            listOrder: 2,
             width: "md",
             mobile: { slot: "subtitle", priority: 20 },
-            listHidden: true,
           },
           validation: defaultVal(vendorShortcode.nullable(), null),
         },
@@ -1478,6 +1479,7 @@ Rules:
           }),
           display: {
             columnGroup: "Catalog",
+            listOrder: 1,
             width: "md",
             renderer: { detail: "product-category" },
             mobile: { slot: "subtitle", priority: 30 },
@@ -1639,6 +1641,7 @@ Rules:
           kind: "json",
           display: {
             columnGroup: "Purchasing",
+            listOrder: 4,
             format: "currency",
             summary: "avg",
             readPath: "cost.amount",
@@ -1932,6 +1935,7 @@ Rules:
           nullable: true,
           display: {
             columnGroup: "Catalog",
+            listHidden: true,
             width: "sm",
             renderer: { detail: "product-primary-gtin" },
           },
@@ -1977,6 +1981,7 @@ Rules:
           // Display-only: the list query exposes no server sort for this value.
           display: {
             columnGroup: "Purchasing",
+            listHidden: true,
             labelPath: "unitPriceLabel",
             detailLabelPath: "unitPriceDetailLabel",
             width: "lg",
@@ -2164,8 +2169,7 @@ Rules:
           display: {
             columnGroup: "Stock",
             columnLabel: "Owner",
-            // Owner follows Where, ahead of catalog and price columns.
-            listOrder: 4,
+            listOrder: 3,
             width: "md",
             format: "resolvedList",
             emptyLabel: "Owner unknown",
@@ -2207,8 +2211,8 @@ Rules:
           display: {
             columnGroup: "Purchasing",
             columnBar: true,
+            listOrder: 5,
             preview: true,
-            listHidden: true,
             width: "sm",
             format: "signedCurrency",
             mobile: { slot: "trailing", priority: 5 },
@@ -2443,6 +2447,7 @@ Rules:
           display: {
             columnGroup: "Purchasing",
             columnLabel: "Purchased",
+            listOrder: 6,
             format: "plainDate",
             mobile: { slot: "meta", priority: 55 },
           },
@@ -2468,6 +2473,7 @@ Rules:
           display: {
             columnGroup: "Purchasing",
             columnBar: true,
+            listHidden: true,
             width: "sm",
             mobile: { slot: "meta", priority: 50, interactive: true },
           },
@@ -2493,9 +2499,9 @@ Rules:
           nullable: true,
           display: {
             columnGroup: "Stock",
+            listOrder: 8,
             preview: true,
             detail: false,
-            listHidden: true,
             mobile: { slot: "trailing", priority: 0 },
           },
           provenance: {

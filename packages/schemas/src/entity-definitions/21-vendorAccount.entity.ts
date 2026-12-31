@@ -160,6 +160,13 @@ const { definition, readSchemas } = defineEntityModel({
   identifiers: { brand: "VendorAccountId", shortcode: "VACCT-" },
   presentation: {
     list: {
+      embeddedColumns: [
+        "vendorId",
+        "ledgerPartyId",
+        "purchaseCount",
+        "lastRunAt",
+        "lastSuccessAt",
+      ],
       primarySearch: {
         key: "displayName",
         placeholder: "Search vendor accounts...",
@@ -183,7 +190,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "purchases",
         weight: "answer",
         filter: { descriptor: "vendorAccountId" },
-        columns: ["products", "date", "statedTotal"],
         whenEmpty: "create:purchase",
       },
       {
@@ -192,7 +198,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Emails",
         relation: "emails",
         filter: { descriptor: "vendorAccountId" },
-        columns: ["receivedAt", "sender", "linkState", "purchaseLinks"],
         // Linked, then suggestions to act on, then dismissals, newest first.
         sort: { field: "linkState", direction: "asc" },
       },
@@ -202,7 +207,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Runs",
         relation: "runs",
         filter: { descriptor: "vendorAccountId" },
-        columns: ["purpose", "status", "outcomeLine", "startedAt"],
         weight: "evidence",
       },
       {

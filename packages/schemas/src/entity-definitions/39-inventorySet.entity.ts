@@ -139,7 +139,9 @@ const { definition } = defineEntityModel({
           "Wardrobe shows the selected pieces with their stock availability.",
       },
     },
-    list: {},
+    list: {
+      embeddedColumns: ["authorMemberId"],
+    },
   },
   model: {
     sort: { fields: ["name", "updatedAt"] },

@@ -144,11 +144,12 @@ const STRUCTURED_VALUE_RENDERERS = [
 export const SHARED_LIST_RENDERERS = ["state", "progress"] as const;
 
 /**
- * The detail rows for the same two fields: `StateBadge` and a block `ProgressMeter`. The web
+ * The detail rows for the same two fields, plus `json`, which prints a stored structure as is.
+ * The two draw as `StateBadge` and a block `ProgressMeter`. The web
  * draws them for the fields `presentation.state` and `presentation.progress` name even when no
  * declaration names the id; native draws them in the record header through the same views.
  */
-export const SHARED_DETAIL_RENDERERS = ["state", "progress"] as const;
+export const SHARED_DETAIL_RENDERERS = ["state", "progress", "json"] as const;
 
 /** Whether a structured editor needs an input schema, including fields native hands off to web. */
 export const drawsFromValueSchema = (

@@ -213,7 +213,6 @@ const { definition, readSchemas } = defineEntityModel({
         relation: "children",
         weight: "answer",
         filter: { descriptor: "parentId" },
-        columns: ["name", "itemizationExpectation", "productExpectation"],
         whenEmpty: "create:spendingCategory",
       },
       {
@@ -222,7 +221,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Purchases",
         relation: "purchases",
         filter: { descriptor: "spendingCategoryId" },
-        columns: ["products", "date", "statedTotal"],
       },
       {
         // Only expenses filed here themselves, not through their purchase.
@@ -231,7 +229,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Expense overrides",
         relation: "expenses",
         filter: { descriptor: "spendingCategoryId" },
-        columns: ["name", "cost", "date", "purchaseId"],
       },
       {
         kind: "relation",
@@ -239,7 +236,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Transactions",
         relation: "transactions",
         filter: { descriptor: "spendingCategoryId" },
-        columns: ["amount", "transactionDate", "accountId", "purchaseId"],
       },
       {
         kind: "relation",
@@ -247,7 +243,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Vendors",
         relation: "vendors",
         filter: { descriptor: "defaultSpendingCategoryId" },
-        columns: ["name", "purchaseCount", "spend", "latestPurchaseDate"],
       },
       {
         kind: "relation",
@@ -255,7 +250,6 @@ const { definition, readSchemas } = defineEntityModel({
         title: "Item categories",
         relation: "item-categories",
         filter: { descriptor: "effectiveSpendingCategory" },
-        columns: ["name", "productCount", "stockTracked"],
       },
       {
         kind: "figures",
@@ -296,6 +290,11 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "itemizationExpectation",
+        "productExpectation",
+        "productCategories",
+      ],
       savedViews: [
         {
           id: "needs-policies",

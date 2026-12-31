@@ -260,6 +260,13 @@ const { definition, readSchemas } = defineEntityModel({
       quickFields: ["status", "assigneeId"],
     },
     list: {
+      embeddedColumns: [
+        "status",
+        "assigneeId",
+        "dueDate",
+        "projectId",
+        "trade",
+      ],
       // A project page's embedded task list: tasks whose effective project
       // its project filters select.
       scopes: { projectScope: { via: "project", filters: "project" } },

@@ -376,6 +376,14 @@ const fieldReadAvailability = (
     )?.path;
     return { available: missingInput === undefined, missingInput };
   }
+  // `z.json()` resolves to no single type, and the `json` renderer prints any, so presence is enough.
+  if (surface === "detail" && renderer === "json")
+    return {
+      available:
+        schema instanceof z.ZodObject &&
+        Object.hasOwn(schema.shape, field.readKey ?? field.key),
+      missingInput: undefined,
+    };
   const path = valuePath(field, schema, surface);
   return {
     available:
@@ -1251,6 +1259,7 @@ export const compilePresentation = (
         list.tree === null || fieldModel.hierarchy === null
           ? null
           : { parentField: fieldModel.hierarchy.parentField, ...list.tree },
+      embeddedColumns: list.embeddedColumns,
       layoutRevision: list.layoutRevision,
       actions: [
         ...list.actions,
@@ -1340,9 +1349,9 @@ const relationDefaultSort = (
   return { field: sort.default, direction: sort.direction };
 };
 
-const validateRelationPresentation = (
+const validateRelationColumns = (
   target: CompiledEntity,
-  section: RelationSection,
+  columns: readonly string[],
   context: string,
 ) => {
   const listColumns = new Set(
@@ -1350,12 +1359,28 @@ const validateRelationPresentation = (
       .filter((field) => field.display.list)
       .map((field) => field.display.columnId ?? field.key),
   );
-  for (const column of section.columns ?? []) {
+  const seen = new Set<string>();
+  for (const column of columns) {
     if (!listColumns.has(column))
       throw new EntityDeclarationError(
         `${context} column ${column} is not a list column of ${target.key}.`,
       );
+    if (seen.has(column))
+      throw new EntityDeclarationError(`${context} repeats column ${column}.`);
+    seen.add(column);
   }
+};
+
+const validateRelationPresentation = (
+  target: CompiledEntity,
+  section: RelationSection,
+  context: string,
+) => {
+  validateRelationColumns(
+    target,
+    section.columns ?? section.plan?.columns ?? [],
+    context,
+  );
   if (section.sort !== null) {
     const sortable = new Set(target.fieldModel.sort?.fields ?? []);
     if (!sortable.has(section.sort.field))
@@ -1414,6 +1439,13 @@ export const validateRelationSections = (
 ) => {
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
   for (const entity of entities) {
+    if (entity.inspector.list.embeddedColumns !== null) {
+      validateRelationColumns(
+        entity,
+        entity.inspector.list.embeddedColumns,
+        `${entity.key}.presentation.list.embeddedColumns`,
+      );
+    }
     for (const chart of connectionOutputs(entity)) {
       const routes = chart.viewKey.startsWith("relation:")
         ? [[chart.viewKey.slice(9)]]
@@ -1573,6 +1605,25 @@ export function resolveRelationSectionPlans(
           );
         const backReference =
           direct?.reference?.entity === entity.key ? direct : undefined;
+        const backReferenceColumn = backReference
+          ? (backReference.display.columnId ?? backReference.key)
+          : null;
+        let resolvedColumns: readonly string[];
+        if (section.columns !== null) {
+          resolvedColumns = section.columns;
+        } else {
+          const embeddedColumns = target.inspector.list.embeddedColumns;
+          if (embeddedColumns === null)
+            throw new EntityDeclarationError(
+              `${context}: ${target.key} declares no presentation.list.embeddedColumns; declare embeddedColumns on ${target.key} or explicit columns on the section.`,
+            );
+          resolvedColumns =
+            backReferenceColumn === null
+              ? [...embeddedColumns]
+              : embeddedColumns.filter(
+                  (column) => column !== backReferenceColumn,
+                );
+        }
         return {
           ...section,
           plan: relationSectionPlanSchema.parse({
@@ -1590,14 +1641,12 @@ export function resolveRelationSectionPlans(
                   }
                 : null,
             seedMultiple: seedField?.reference?.multiple === true,
-            columns: section.columns,
+            columns: resolvedColumns,
             sort: section.sort ?? relationDefaultSort(target, context),
             limit: section.limit,
             pageSize: section.limit ?? 50,
             groupBy: section.groupBy,
-            backReferenceColumn: backReference
-              ? (backReference.display.columnId ?? backReference.key)
-              : null,
+            backReferenceColumn,
             derived: relation.provenance.kind === "derived",
           }),
         };

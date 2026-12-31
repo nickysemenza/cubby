@@ -74,6 +74,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: "stored-updates",
@@ -95,6 +102,14 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "observedOn",
+        "kind",
+        "locationId",
+        "plantings",
+        "harvestAmount",
+        "notes",
+      ],
       rail: [{ field: "observedOn" }],
       timeline: { fields: ["observedOn"] },
     },

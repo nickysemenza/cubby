@@ -45,6 +45,7 @@ import {
 import {
   expenseShortcode,
   financialTransactionShortcode,
+  ledgerPartyShortcode,
   outingShortcode,
   productShortcode,
   projectShortcode,
@@ -247,6 +248,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Booking",
           columnLabel: "Category",
+          listOrder: 4,
           renderer: { detail: "expense-spending-category" },
           mobile: { slot: "meta", priority: 19 },
         },
@@ -412,6 +414,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Booking",
           columnBar: true,
+          listOrder: 2,
           format: "currency",
           mobile: { slot: "trailing", priority: 1 },
         },
@@ -458,6 +461,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnGroup: "Booking",
+          listOrder: 1,
           format: "plainDate",
           mobile: { slot: "subtitle", priority: 15 },
         },
@@ -539,6 +543,7 @@ Rules:
         },
         display: {
           columnGroup: "Booking",
+          listHidden: true,
           mobile: { slot: "meta", priority: 20 },
         },
         explanation: {
@@ -575,6 +580,7 @@ Rules:
         },
         display: {
           columnGroup: "Booking",
+          listHidden: true,
           width: "sm",
           mobile: { slot: "meta", priority: 60 },
         },
@@ -612,7 +618,7 @@ Rules:
         kind: "text",
         nullable: true,
         control: { kind: "text", renderer: "url" },
-        display: { columnGroup: "Evidence", width: "xs" },
+        display: { columnGroup: "Evidence", listHidden: true, width: "xs" },
         validation: defaultVal(z.string().nullable(), null),
       },
       {
@@ -621,7 +627,7 @@ Rules:
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
-        display: { columnGroup: "Evidence", width: "xl" },
+        display: { columnGroup: "Evidence", listHidden: true, width: "xl" },
         validation: defaultVal(z.string().nullable(), null),
       },
       {
@@ -654,6 +660,7 @@ Rules:
         },
         display: {
           columnGroup: "Links",
+          listOrder: 6,
           renderer: { detail: "expense-project" },
           width: "md",
           mobile: { slot: "meta", priority: 40, interactive: true },
@@ -727,6 +734,7 @@ Rules:
         },
         display: {
           columnGroup: "Links",
+          listOrder: 5,
           width: "md",
           mobile: { slot: "meta", priority: 45, interactive: true },
         },
@@ -911,10 +919,26 @@ Rules:
             "purchaseDate",
           ],
           columnGroup: "Links",
+          listOrder: 3,
           labelPath: "purchaseDisplayLabel",
         },
         validation: defaultVal(purchaseShortcode.nullable(), null),
       },
+      readField("purchaserId", "identifier", ledgerPartyShortcode.nullable(), {
+        reference: { entity: "ledgerParty" },
+        nullable: true,
+        description: "Effective purchaser of the Expense's Purchase.",
+        display: {
+          detail: false,
+          columnGroup: "Booking",
+          listOrder: 7,
+          labelPath: "purchaserName",
+          mobile: { slot: "meta", priority: 25 },
+        },
+      }),
+      readField("purchaserName", "text", z.string().nullable(), {
+        nullable: true,
+      }),
       hiddenField(
         "effectiveBeneficiaries",
         "json",
