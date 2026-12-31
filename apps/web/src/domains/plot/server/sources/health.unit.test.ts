@@ -245,141 +245,185 @@ describe("readDailyHealthQuantity body-composition rules", () => {
     from: string,
     through: string,
     nextDay: string,
+    rolledUpV2 = false,
   ) {
+    const queries: Array<{ text: string; params: unknown[] }> = [];
     const client = drizzle({
       client: {
         query: async (query: { text: string }, params: unknown[]) => {
           if (/from "HealthStream"/i.test(query.text)) {
-            return { rows: [[42, true]], rowCount: 1 };
+            return { rows: [[42, rolledUpV2]], rowCount: 1 };
           }
-          // Older rollups lost source identity, so these metrics must use the
-          // raw aggregate even when the stream reports completed day rollups.
-          expect(query.text).toMatch(/from "HealthReading"/i);
-          expect(query.text).toMatch(
-            /"HealthReading"."start" >= \$\d+::timestamp/,
-          );
-          expect(query.text).toMatch(
-            /"HealthReading"."start" < \$\d+::timestamp/,
-          );
-          expect(params).toEqual(
-            expect.arrayContaining([
-              householdDateTime(from).toISOString(),
-              householdDateTime(nextDay).toISOString(),
-              from,
-              through,
-            ]),
-          );
+          queries.push({ text: query.text, params });
+          if (rolledUpV2) {
+            const byDate = new Map<
+              string,
+              {
+                source: string;
+                unit: string;
+                sum: number;
+                count: number;
+              }[]
+            >();
+            for (const row of rawDays) {
+              const list = byDate.get(row.day) ?? [];
+              list.push({
+                source: row.source,
+                unit: row.unit,
+                sum: row.sum,
+                count: row.count,
+              });
+              byDate.set(row.day, list);
+            }
+            const rows = [...byDate.entries()].map(([day, bySourceUnit]) => [
+              day,
+              { bySourceUnit },
+            ]);
+            return { rows, rowCount: rows.length };
+          }
           return { rows: rawDays, rowCount: rawDays.length };
         },
       } as never,
     });
-    return createDatabase(() => ({
+    const db = createDatabase(() => ({
       client,
       withConnection: (fn) => fn(client),
     }));
+    const assertQuerySource = () => {
+      expect(queries).toHaveLength(1);
+      const q = queries[0]!;
+      expect(q.text).toMatch(
+        rolledUpV2 ? /from "HealthDay"/i : /from "HealthReading"/i,
+      );
+      expect(q.params).toEqual(
+        expect.arrayContaining(
+          rolledUpV2
+            ? [from, through]
+            : [
+                householdDateTime(from).toISOString(),
+                householdDateTime(nextDay).toISOString(),
+                from,
+                through,
+              ],
+        ),
+      );
+    };
+    return { db, assertQuerySource };
   }
 
-  it("prefers InBody over competing sources on the same day for body fat %", async () => {
-    const db = mockHealthDb(
-      [
-        // Another app appears first with a higher sum, but InBody must win.
-        {
-          day: "2026-03-10",
-          source: "com.sbs.diet",
-          unit: "%",
-          sum: 0.19,
-          count: 1,
-        },
-        {
-          day: "2026-03-10",
-          source: "com.inbody.inbody2014",
-          unit: "%",
-          sum: 0.155,
-          count: 1,
-        },
-        {
-          day: "2026-03-11",
-          source: "com.sbs.diet",
-          unit: "%",
-          sum: 0.18,
-          count: 1,
-        },
-      ],
-      "2026-03-01",
-      "2026-03-31",
-      "2026-04-01",
-    );
+  it.each([false, true])(
+    "prefers InBody over competing sources on the same day for body fat %% (rolledUpV2=%s)",
+    async (rolledUpV2) => {
+      const { db, assertQuerySource } = mockHealthDb(
+        [
+          // Another app appears first with a higher sum, but InBody must win.
+          {
+            day: "2026-03-10",
+            source: "com.sbs.diet",
+            unit: "%",
+            sum: 0.19,
+            count: 1,
+          },
+          {
+            day: "2026-03-10",
+            source: "com.inbody.inbody2014",
+            unit: "%",
+            sum: 0.155,
+            count: 1,
+          },
+          {
+            day: "2026-03-11",
+            source: "com.sbs.diet",
+            unit: "%",
+            sum: 0.18,
+            count: 1,
+          },
+        ],
+        "2026-03-01",
+        "2026-03-31",
+        "2026-04-01",
+        rolledUpV2,
+      );
 
-    const { byDay, unit } = await readDailyHealthQuantity(
-      db,
-      memberId,
-      "HKQuantityTypeIdentifierBodyFatPercentage",
-      "2026-03-01",
-      "2026-03-31",
-    );
+      const { byDay, unit } = await readDailyHealthQuantity(
+        db,
+        memberId,
+        "HKQuantityTypeIdentifierBodyFatPercentage",
+        "2026-03-01",
+        "2026-03-31",
+      );
 
-    expect(unit).toBe("%");
-    expect(byDay.get("2026-03-10")).toBeCloseTo(15.5, 4);
-    expect(byDay.get("2026-03-11")).toBeCloseTo(18.0, 4);
-  });
+      assertQuerySource();
+      expect(unit).toBe("%");
+      expect(byDay.get("2026-03-10")).toBeCloseTo(15.5, 4);
+      expect(byDay.get("2026-03-11")).toBeCloseTo(18.0, 4);
+    },
+  );
 
-  it("normalizes LeanBodyMass from lb to kg and preserves BMI count readings", async () => {
-    const leanDb = mockHealthDb(
-      [
-        {
-          day: "2026-12-10",
-          source: "com.inbody.inbody2014",
-          unit: "kg",
-          sum: 61.3,
-          count: 1,
-        },
-        {
-          day: "2026-12-11",
-          source: "com.other.scale",
-          unit: "lb",
-          sum: 132.277,
-          count: 1,
-        },
-      ],
-      "2026-12-01",
-      "2026-12-31",
-      "2027-01-01",
-    );
+  it.each([false, true])(
+    "normalizes LeanBodyMass from lb to kg and preserves BMI count readings (rolledUpV2=%s)",
+    async (rolledUpV2) => {
+      const leanMock = mockHealthDb(
+        [
+          {
+            day: "2026-12-10",
+            source: "com.inbody.inbody2014",
+            unit: "kg",
+            sum: 61.3,
+            count: 1,
+          },
+          {
+            day: "2026-12-11",
+            source: "com.other.scale",
+            unit: "lb",
+            sum: 132.277,
+            count: 1,
+          },
+        ],
+        "2026-12-01",
+        "2026-12-31",
+        "2027-01-01",
+        rolledUpV2,
+      );
 
-    const lean = await readDailyHealthQuantity(
-      leanDb,
-      memberId,
-      "HKQuantityTypeIdentifierLeanBodyMass",
-      "2026-12-01",
-      "2026-12-31",
-    );
-    expect(lean.unit).toBe("kg");
-    expect(lean.byDay.get("2026-12-10")).toBeCloseTo(61.3, 4);
-    expect(lean.byDay.get("2026-12-11")).toBeCloseTo(60.0, 2);
+      const lean = await readDailyHealthQuantity(
+        leanMock.db,
+        memberId,
+        "HKQuantityTypeIdentifierLeanBodyMass",
+        "2026-12-01",
+        "2026-12-31",
+      );
+      leanMock.assertQuerySource();
+      expect(lean.unit).toBe("kg");
+      expect(lean.byDay.get("2026-12-10")).toBeCloseTo(61.3, 4);
+      expect(lean.byDay.get("2026-12-11")).toBeCloseTo(60.0, 2);
 
-    const bmiDb = mockHealthDb(
-      [
-        {
-          day: "2026-12-10",
-          source: "com.inbody.inbody2014",
-          unit: "count",
-          sum: 23.1,
-          count: 1,
-        },
-      ],
-      "2026-12-01",
-      "2026-12-31",
-      "2027-01-01",
-    );
+      const bmiMock = mockHealthDb(
+        [
+          {
+            day: "2026-12-10",
+            source: "com.inbody.inbody2014",
+            unit: "count",
+            sum: 23.1,
+            count: 1,
+          },
+        ],
+        "2026-12-01",
+        "2026-12-31",
+        "2027-01-01",
+        rolledUpV2,
+      );
 
-    const bmi = await readDailyHealthQuantity(
-      bmiDb,
-      memberId,
-      "HKQuantityTypeIdentifierBodyMassIndex",
-      "2026-12-01",
-      "2026-12-31",
-    );
-    expect(bmi.unit).toBe("count");
-    expect(bmi.byDay.get("2026-12-10")).toBeCloseTo(23.1, 4);
-  });
+      const bmi = await readDailyHealthQuantity(
+        bmiMock.db,
+        memberId,
+        "HKQuantityTypeIdentifierBodyMassIndex",
+        "2026-12-01",
+        "2026-12-31",
+      );
+      bmiMock.assertQuerySource();
+      expect(bmi.unit).toBe("count");
+      expect(bmi.byDay.get("2026-12-10")).toBeCloseTo(23.1, 4);
+    },
+  );
 });

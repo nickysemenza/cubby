@@ -25,6 +25,10 @@ import { expenseSignedPackCountSql } from "~/server/db/computed/expense-aggregat
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  CURRENT_HEALTH_ROLLUP_VERSION,
+  type HealthDayStages,
+} from "~/server/db/tables/health";
 
 import type { DateRange } from "../review";
 import type { AttendedSet, Visit } from "./attendance";
@@ -161,17 +165,25 @@ export async function recordedYears(viewer: Viewer, today: string) {
       UNION ALL SELECT ${runDay} FROM "Run" r WHERE ${runs}
       UNION ALL SELECT daily.date::date FROM "HealthStream" stream
         JOIN "HealthDay" daily ON daily."streamId" = stream.id
-        WHERE stream."memberId" = ${viewer.party} AND stream.type IN ${quantities} AND stream."daysRolledUp"
+        WHERE stream."memberId" = ${viewer.party} AND stream.type IN ${quantities}
+          AND stream."daysRolledUp" AND stream."rollupVersion" >= ${CURRENT_HEALTH_ROLLUP_VERSION}
           AND jsonb_array_length(coalesce(daily.stages->'bySourceUnit', '[]'::jsonb)) > 0
       UNION ALL SELECT ${healthDay} FROM "HealthStream" stream
         JOIN "HealthReading" reading ON reading."streamId" = stream.id
         WHERE stream."memberId" = ${viewer.party} AND stream.type IN ${quantities}
-          AND NOT stream."daysRolledUp" AND reading.value IS NOT NULL
+          AND NOT (stream."daysRolledUp" AND stream."rollupVersion" >= ${CURRENT_HEALTH_ROLLUP_VERSION})
+          AND reading.value IS NOT NULL
+      UNION ALL SELECT daily.date::date FROM "HealthStream" stream
+        JOIN "HealthDay" daily ON daily."streamId" = stream.id
+        WHERE stream."memberId" = ${viewer.party} AND stream.type = ${healthTypes.sleep}
+          AND stream."daysRolledUp" AND stream."rollupVersion" >= ${CURRENT_HEALTH_ROLLUP_VERSION}
+          AND jsonb_array_length(coalesce(daily.stages->'sleep'->'asleepIntervals', '[]'::jsonb)) > 0
       UNION ALL SELECT boundaries.day FROM "HealthStream" stream
         JOIN "HealthReading" reading ON reading."streamId" = stream.id
         CROSS JOIN LATERAL (VALUES (${wakeDay(sql`reading.start`)}),
           (${wakeDay(sql`(reading."end" - interval '1 microsecond')`)})) boundaries(day)
         WHERE stream."memberId" = ${viewer.party} AND stream.type = ${healthTypes.sleep}
+          AND NOT (stream."daysRolledUp" AND stream."rollupVersion" >= ${CURRENT_HEALTH_ROLLUP_VERSION})
           AND reading."end" > reading."start"
           AND reading.label IN (${sql.join(
             ASLEEP_STAGE_KEYS.map((stage) => sql`${stage}`),
@@ -328,16 +340,52 @@ export async function readSleepSamples(
   viewer: Viewer,
   { from, to }: DateRange,
 ) {
+  const db = repositoryQueries(viewer.db);
+  const { rows: streamRows } = await db.execute<{
+    id: number;
+    daysRolledUp: boolean;
+    rollupVersion: number;
+  }>(sql`
+    SELECT id, "daysRolledUp", "rollupVersion"
+    FROM "HealthStream"
+    WHERE "memberId" = ${viewer.party} AND type = ${healthTypes.sleep}
+    LIMIT 1
+  `);
+  const sleepStream = streamRows[0];
+  if (!sleepStream) return [];
+
+  if (
+    sleepStream.daysRolledUp &&
+    Number(sleepStream.rollupVersion) >= CURRENT_HEALTH_ROLLUP_VERSION
+  ) {
+    const { rows: dayRows } = await db.execute<{
+      stages: HealthDayStages | null;
+    }>(sql`
+      SELECT stages
+      FROM "HealthDay"
+      WHERE "streamId" = ${sleepStream.id}
+        AND date BETWEEN ${from} AND ${to}
+      ORDER BY date ASC
+    `);
+    return dayRows.flatMap((row) =>
+      (row.stages?.sleep?.asleepIntervals ?? []).map((iv) => ({
+        start: new Date(iv.start),
+        end: new Date(iv.end),
+        label: "asleepUnspecified",
+      })),
+    );
+  }
+
   const start = householdDateTime(shiftPlainDate(from, -2)).toISOString();
   const end = householdDateTime(shiftPlainDate(to, 2)).toISOString();
-  const { rows } = await repositoryQueries(viewer.db).execute<{
+  const { rows } = await db.execute<{
     start: Date;
     end: Date;
     label: string;
   }>(sql`
     SELECT reading.start, reading."end", reading.label
-    FROM "HealthStream" stream JOIN "HealthReading" reading ON reading."streamId" = stream.id
-    WHERE stream."memberId" = ${viewer.party} AND stream.type = ${healthTypes.sleep}
+    FROM "HealthReading" reading
+    WHERE reading."streamId" = ${sleepStream.id}
       AND reading.label IS NOT NULL AND reading.start IS NOT NULL AND reading."end" IS NOT NULL
       AND reading.start <= reading."end"
       AND tsrange(reading.start, reading."end", '[]') && tsrange((${start}::timestamptz AT TIME ZONE 'UTC'), (${end}::timestamptz AT TIME ZONE 'UTC'), '[)')

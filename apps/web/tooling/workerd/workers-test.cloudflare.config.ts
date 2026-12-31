@@ -43,6 +43,7 @@ const testWorker = defineWorker({
     }),
     USDA_RELEASES: bindings.r2({ name: "cubby-usda-releases-test" }),
     MEDIA_BUCKET: bindings.r2({ name: "cubby-media-test" }),
+    ARCHIVE_BUCKET: bindings.r2({ name: "cubby-archive-test" }),
     // The agent host's import graph reaches the app's process-env schema,
     // whose R2 and auth secrets this hermetic worker never uses.
     SKIP_ENV_VALIDATION: bindings.text("1"),

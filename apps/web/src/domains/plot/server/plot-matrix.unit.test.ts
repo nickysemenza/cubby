@@ -215,6 +215,11 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
           return { rows: [["stream-qty-1", true]], rowCount: 1 };
         }
 
+        // 3b. Health archive locators (unit matrix uses hot readings only)
+        if (sqlText.includes('from "HealthReadingLocator"')) {
+          return { rows: [], rowCount: 0 };
+        }
+
         // 4. Health sleep readings (Drizzle decodes PostgreSQL timestamptz strings)
         if (sqlText.includes('from "HealthReading"')) {
           if (emptyData) return { rows: [], rowCount: 0 };

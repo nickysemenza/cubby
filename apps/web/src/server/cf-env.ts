@@ -270,6 +270,9 @@ export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
 /** Native R2 bucket binding for user media and documents (`env.MEDIA_BUCKET`). */
 export const getMediaBucket = () => currentEnv()?.MEDIA_BUCKET;
 
+/** Private R2 bucket binding for immutable cold archives (`env.ARCHIVE_BUCKET`). */
+export const getArchiveBucket = () => currentEnv()?.ARCHIVE_BUCKET;
+
 /** Cloudflare Images transformation binding (`env.IMAGES`), absent in offline dev/tests. */
 export const getImages = () => currentEnv()?.IMAGES;
 
