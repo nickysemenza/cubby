@@ -4,7 +4,14 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { compactOldUnrelatedEmails } from "~/domains/maintenance/server/repo/machinery-retention";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
@@ -29,6 +36,7 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
+import * as rebuildRepo from "~/server/generic/derived/repo/rebuild";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 import {
   acquireDrainLease,
@@ -2351,5 +2359,68 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
           WHERE kind = ${entitySchema.enum.email} AND "entityId" = ${mailRow.id}::uuid`,
     );
     expect(compactedEmailSnap).toEqual([]);
+  });
+
+  it("skips empty publishSnapshotPage transactions in runDerivedDrainObligations for non-meal writes", async ({
+    onTestFinished,
+  }) => {
+    const publishSpy = vi.spyOn(rebuildRepo, "publishSnapshotPage");
+    onTestFinished(() => publishSpy.mockRestore());
+
+    const nonMealTables = [
+      "Email",
+      "Decision",
+      "Purchase",
+      "Expense",
+      "Shipment",
+      "Vendor",
+      "OrderMail",
+      "OrderMailEvent",
+      "Run",
+      "ShopOrder",
+    ];
+    const nonMealWrites = nonMealTables.map((table) => ({
+      table,
+      ids: [crypto.randomUUID()],
+      columns: [],
+      broad: false,
+    }));
+
+    const result = await withDatabaseOperationMetrics(async (metrics) => {
+      const outcome = await runDerivedDrainObligations(
+        ctx.db,
+        nonMealWrites,
+        [],
+        {
+          markCoachingDirty: async () => false,
+          requestCatchUp: async () => true,
+        },
+      );
+      return { outcome, queryCount: metrics.queryCount };
+    });
+
+    expect(result.outcome.staleMealRecipes).toBe(0);
+    expect(publishSpy).not.toHaveBeenCalled();
+    // Only the Decision release check + stale-meal existence probe run; zero per-table TXs.
+    expect(result.queryCount).toBeLessThanOrEqual(4);
+
+    // A meal-affecting write (Product) still opens publishSnapshotPage once.
+    publishSpy.mockClear();
+    const productWrite = {
+      table: "Product",
+      ids: [crypto.randomUUID()],
+      columns: [],
+      broad: false,
+    };
+    await runDerivedDrainObligations(
+      ctx.db,
+      [...nonMealWrites, productWrite],
+      [],
+      {
+        markCoachingDirty: async () => false,
+        requestCatchUp: async () => true,
+      },
+    );
+    expect(publishSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -14,6 +14,7 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import * as moneyLock from "~/server/db/money-lock";
 import {
@@ -484,5 +485,181 @@ describe("shipment convergence lock contention & revalidation", () => {
     expect(recorded).toBe(1);
     expect(lockSpy).toHaveBeenCalled();
     expect(discoveryLocks).toEqual([true]);
+  });
+
+  it("keeps convergeShipmentsPage queries flat O(1) as unlinked unreviewed Shipments scale", async () => {
+    const seedUnlinkedBatch = async (start: number, count: number) => {
+      for (let i = start; i < start + count; i += 1) {
+        const trackingNumber = `1Z999AA10${String(1000000 + i)}`;
+        const isSms = i % 2 === 0;
+        await recordShipmentEvidence(
+          ctx.db,
+          {
+            source: isSms
+              ? {
+                  kind: "sms_message",
+                  externalKey: `sms-scale-${i}`,
+                  sender: "+15550100001",
+                  sentAt: { kind: "date", value: "2026-07-06" },
+                  capturedAt: "2026-07-06T12:00:00Z",
+                  content: `Carrier alert for ${trackingNumber}`,
+                }
+              : {
+                  kind: "tracking_page",
+                  url: `https://carrier.example/track/${trackingNumber}`,
+                  externalKey: `web-scale-${i}`,
+                  capturedAt: "2026-07-06T12:00:00Z",
+                  content: `Tracking ${trackingNumber} in transit`,
+                },
+            purchaseId: null,
+            shipments: [
+              {
+                shipmentId: null,
+                sourceShipmentKey: trackingNumber,
+                distinctPackageEvidence: null,
+                carrierId: null,
+                carrierName: "UPS",
+                trackingNumber,
+                extraTrackingNumbers: [],
+                purpose: "incoming",
+                observations: [
+                  {
+                    sourceEventKey: `scale-${i}:transit`,
+                    kind: "in_transit",
+                    time: { kind: "date", value: "2026-07-06" },
+                    timeBasis: "stated_event",
+                    rawStatus: "In transit",
+                    location: null,
+                    carrierId: null,
+                    carrierName: "UPS",
+                    trackingNumber,
+                  },
+                ],
+              },
+            ],
+          },
+          ctx.actor,
+        );
+      }
+    };
+
+    const measure = () =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const page = await convergeShipmentsPage(ctx.db, null);
+        return { page, queryCount: metrics.queryCount };
+      });
+
+    await seedUnlinkedBatch(0, 4);
+    const small = await measure();
+    expect(small.page.linked).toBe(false);
+    expect(small.page.after).toBeNull();
+
+    await seedUnlinkedBatch(4, 10);
+    const large = await measure();
+    expect(large.page.linked).toBe(false);
+    expect(large.page.after).toBeNull();
+
+    // Must stay flat O(1) — zero per-shipment SQL scaling.
+    expect(large.queryCount).toBe(small.queryCount);
+    expect(large.queryCount).toBeLessThanOrEqual(8);
+  });
+
+  it("keeps convergeDeliveredOrderMail queries flat O(1) and skips R2 reads when Shipments are already delivered", async ({
+    onTestFinished,
+  }) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const purchaseIds: Parameters<
+      typeof convergeDeliveredOrderMail
+    >[1]["purchaseIds"][number][] = [];
+
+    const seedClosedDeliveredPair = async (index: number) => {
+      const orderId = `SYN-CLOSED-DELIV-${index}`;
+      const order = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: seller.id, orderId, date: "2026-07-07" },
+        ctx.actor,
+      );
+      await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: `https://carrier.example/track/CLOSED-${index}`,
+            externalKey: `closed-deliv-${index}`,
+            capturedAt: "2026-07-07T18:00:00Z",
+            content: `Package CLOSED-${index} delivered`,
+          },
+          purchaseId: order.shortcode,
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: `CLOSED-${index}`,
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: "Synthetic Parcel Carrier",
+              trackingNumber: `CLOSED-${index}`,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: `closed-deliv-${index}:delivered`,
+                  kind: "delivered",
+                  time: { kind: "date", value: "2026-07-07" },
+                  timeBasis: "stated_event",
+                  rawStatus: "Delivered",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "Synthetic Parcel Carrier",
+                  trackingNumber: `CLOSED-${index}`,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      await seedPendingDeliveredMail({
+        ledgerPartyId: party.id,
+        vendorId: seller.id,
+        purchaseId: order.id,
+        orderId,
+        messageId: `msg-closed-deliv-${index}`,
+        checksum: String(index % 10).repeat(64),
+        subject: `Delivered order ${orderId}`,
+        bodyText: `Order ${orderId} was delivered.`,
+        sourceKey: `syn-closed-deliv-${index}:delivered`,
+      });
+      purchaseIds.push(order.id);
+    };
+
+    const r2Spy = vi.spyOn(contentStorage, "getOrderMailContent");
+    onTestFinished(() => r2Spy.mockRestore());
+
+    const measure = () =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const recorded = await convergeDeliveredOrderMail(ctx.db, {
+          purchaseIds,
+        });
+        return { recorded, queryCount: metrics.queryCount };
+      });
+
+    for (let i = 0; i < 2; i += 1) await seedClosedDeliveredPair(i);
+    r2Spy.mockClear();
+    const small = await measure();
+    expect(small.recorded).toBe(0);
+    expect(r2Spy).not.toHaveBeenCalled();
+
+    for (let i = 2; i < 10; i += 1) await seedClosedDeliveredPair(i);
+    r2Spy.mockClear();
+    const large = await measure();
+    expect(large.recorded).toBe(0);
+
+    expect(large.queryCount).toBe(small.queryCount);
+    expect(large.queryCount).toBeLessThanOrEqual(8);
+    expect(r2Spy).not.toHaveBeenCalled();
   });
 });

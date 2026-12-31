@@ -8,7 +8,11 @@ import { eq, inArray, sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
-import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import {
+  resolveShipmentPurchaseFromSources,
+  resolveShipmentsPurchasesFromSources,
+  type ResolveShipmentPurchaseOptions,
+} from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { observationTrackingConflict } from "~/domains/shipment/server/policy/observation-tracking";
 import type { NormalizedParcelDelivery } from "~/domains/shipment/server/service/parcel/normalize";
 import type { Database } from "~/server/db";
@@ -486,18 +490,48 @@ async function withoutPendingConvergence(
   const pendingMail = await pendingDeliveredOrderMail(db, {
     purchaseIds: linked.flatMap(({ row }) => row.purchaseId ?? []),
   });
+  const unlinkedOptions = new Map<
+    (typeof bound)[number]["row"]["id"],
+    ResolveShipmentPurchaseOptions
+  >();
+  const conflictingUnlinked = new Set<(typeof bound)[number]["row"]["id"]>();
+  for (const { row, delivery } of bound) {
+    if (row.purchaseId || row.purchaseAssociationReviewed) continue;
+    const nextOrderId = delivery.amazon?.orderId ?? null;
+    const prev = unlinkedOptions.get(row.id);
+    if (!prev) {
+      unlinkedOptions.set(
+        row.id,
+        nextOrderId ? { extraOrderIds: [nextOrderId] } : {},
+      );
+      continue;
+    }
+    const prevOrderId = prev.extraOrderIds?.[0] ?? null;
+    if (prevOrderId !== nextOrderId) conflictingUnlinked.add(row.id);
+  }
+  for (const id of conflictingUnlinked) unlinkedOptions.delete(id);
+  const resolvableUnlinked = unlinkedOptions.size
+    ? await resolveShipmentsPurchasesFromSources(
+        db,
+        [...unlinkedOptions.keys()],
+        unlinkedOptions,
+      )
+    : new Map();
   const settled: Bound[] = [];
   for (const item of bound) {
     const { row, delivery } = item;
     if (row.purchaseId) {
       if (waiting.has(row.id) || pendingMail.length) continue;
-    } else if (
-      !row.purchaseAssociationReviewed &&
-      (await resolveShipmentPurchaseFromSources(db, row.id, {
-        extraOrderIds: delivery.amazon ? [delivery.amazon.orderId] : [],
-      }))
-    )
-      continue;
+    } else if (!row.purchaseAssociationReviewed) {
+      const resolvable = conflictingUnlinked.has(row.id)
+        ? Boolean(
+            await resolveShipmentPurchaseFromSources(db, row.id, {
+              extraOrderIds: delivery.amazon ? [delivery.amazon.orderId] : [],
+            }),
+          )
+        : resolvableUnlinked.has(row.id);
+      if (resolvable) continue;
+    }
     settled.push(item);
   }
   return settled;

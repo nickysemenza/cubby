@@ -698,68 +698,196 @@ export type OrderShipmentTargetsInput = {
  * Shipment. Hop c covers email-sourced Shop orders: the ShopOrder never stores
  * the retailer's number, but the earlier shipping Email on that order did.
  */
-export async function orderShipmentIds(
+export async function orderShipmentIdsBatch(
   db: Database | DrizzleTransaction,
-  input: OrderShipmentTargetsInput,
-): Promise<{ shipmentIds: string[]; shopOrderIds: string[] }> {
-  const purchaseIds = [...new Set(input.purchaseIds ?? [])];
-  const keys = [...new Set((input.orderKeys ?? []).filter(Boolean))];
-  const party = input.ledgerPartyId ?? null;
-  const vendorId = input.vendorId ?? null;
-  const shopOrderIds = new Set(input.shopOrderIds ?? []);
-  if (party && (keys.length || purchaseIds.length)) {
-    const matched = z.array(z.object({ id: z.string() })).parse(
-      await getDb(db).execute(
-        sql`SELECT so.id::text AS id FROM "ShopOrder" so
-          WHERE so."ledgerPartyId" = ${party}::uuid AND ${notDeleted("so")}
-            AND (${vendorId}::uuid IS NULL OR so."vendorId" IS NULL OR so."vendorId" = ${vendorId}::uuid)
-            AND (upper(ltrim(so."displayName", '#')) = ANY(${textArrayParam(keys)})
-              OR upper(so."shopifyOrderId") = ANY(${textArrayParam(keys)})
-              OR so."linkedPurchaseId" = ANY(${uuidArrayParam(purchaseIds)}))`,
-        "objects",
+  entries: ReadonlyArray<{ key: string; input: OrderShipmentTargetsInput }>,
+): Promise<Map<string, { shipmentIds: string[]; shopOrderIds: string[] }>> {
+  const results = new Map<
+    string,
+    { shipmentIds: string[]; shopOrderIds: string[] }
+  >();
+  if (!entries.length) return results;
+
+  const normalized = entries.map(({ key, input }) => ({
+    key,
+    purchaseIds: [...new Set(input.purchaseIds ?? [])],
+    keys: [...new Set((input.orderKeys ?? []).filter(Boolean))],
+    party: input.ledgerPartyId ?? null,
+    vendorId: input.vendorId ?? null,
+    excludeEmailId: input.excludeEmailId ?? null,
+    shopOrderIds: new Set(input.shopOrderIds ?? []),
+  }));
+
+  const shopLookups = normalized.filter(
+    (entry) => entry.party && (entry.keys.length || entry.purchaseIds.length),
+  );
+  if (shopLookups.length) {
+    const shopPayload = shopLookups.map((entry) => ({
+      key: entry.key,
+      party: entry.party,
+      vendorId: entry.vendorId,
+      keys: entry.keys,
+      purchaseIds: entry.purchaseIds,
+    }));
+    const allParties = [
+      ...new Set(
+        shopLookups.flatMap((entry) => (entry.party ? [entry.party] : [])),
       ),
-    );
-    for (const row of matched) shopOrderIds.add(row.id);
+    ];
+    const matched = z
+      .array(z.object({ key: z.string(), id: z.string() }))
+      .parse(
+        await getDb(db).execute(
+          sql`WITH req AS MATERIALIZED (
+              SELECT
+                r.key,
+                r.party,
+                r."vendorId",
+                ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys,
+                ARRAY(SELECT (jsonb_array_elements_text(r."purchaseIds"))::uuid) AS "purchaseIds"
+              FROM jsonb_to_recordset(${JSON.stringify(shopPayload)}::jsonb)
+                AS r(key text, party uuid, "vendorId" uuid, keys jsonb, "purchaseIds" jsonb)
+            )
+            SELECT DISTINCT r.key, so.id::text AS id
+            FROM req r
+            JOIN "ShopOrder" so
+              ON so."ledgerPartyId" = r.party
+              AND ${notDeleted("so")}
+              AND (r."vendorId" IS NULL OR so."vendorId" IS NULL OR so."vendorId" = r."vendorId")
+              AND (
+                upper(ltrim(so."displayName", '#')) = ANY(r.keys)
+                OR upper(so."shopifyOrderId") = ANY(r.keys)
+                OR so."linkedPurchaseId" = ANY(r."purchaseIds")
+              )
+            WHERE so."ledgerPartyId" = ANY(${uuidArrayParam(allParties)})`,
+          "objects",
+        ),
+      );
+    const byKey = new Map(normalized.map((entry) => [entry.key, entry]));
+    for (const row of matched) {
+      byKey.get(row.key)?.shopOrderIds.add(row.id);
+    }
   }
-  const shops = [...shopOrderIds];
-  if (!purchaseIds.length && !shops.length && !(party && keys.length))
-    return { shipmentIds: [], shopOrderIds: shops };
+
+  const shipmentLookups = normalized.filter(
+    (entry) =>
+      entry.purchaseIds.length ||
+      entry.shopOrderIds.size ||
+      (entry.party && entry.keys.length),
+  );
+  for (const entry of normalized) {
+    results.set(entry.key, {
+      shipmentIds: [],
+      shopOrderIds: [...entry.shopOrderIds],
+    });
+  }
+  if (!shipmentLookups.length) return results;
+
+  const shipmentPayload = shipmentLookups.map((entry) => ({
+    key: entry.key,
+    party: entry.party,
+    vendorId: entry.vendorId,
+    excludeEmailId: entry.excludeEmailId,
+    keys: entry.keys,
+    purchaseIds: entry.purchaseIds,
+    shopOrderIds: [...entry.shopOrderIds],
+  }));
+  const allPurchaseIds = [
+    ...new Set(shipmentLookups.flatMap((entry) => entry.purchaseIds)),
+  ];
+  const allShopOrderIds = [
+    ...new Set(shipmentLookups.flatMap((entry) => [...entry.shopOrderIds])),
+  ];
+  const allEmailParties = [
+    ...new Set(
+      shipmentLookups.flatMap((entry) =>
+        entry.party && entry.keys.length ? [entry.party] : [],
+      ),
+    ),
+  ];
+  const allOrderKeys = [
+    ...new Set(
+      shipmentLookups.flatMap((entry) =>
+        entry.party && entry.keys.length ? entry.keys : [],
+      ),
+    ),
+  ];
+
   const live = sql`JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
         AND s.purpose <> ${shipmentPurpose.enum.return}`;
-  const rows = z.array(z.object({ shipmentId: z.string() })).parse(
-    await getDb(db).execute(
-      sql`SELECT s.id::text AS "shipmentId" FROM "Shipment" s
-        WHERE s."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("s")}
+
+  const rows = z
+    .array(z.object({ key: z.string(), shipmentId: z.string() }))
+    .parse(
+      await getDb(db).execute(
+        sql`WITH req AS MATERIALIZED (
+          SELECT
+            r.key,
+            r.party,
+            r."vendorId",
+            r."excludeEmailId",
+            ARRAY(SELECT jsonb_array_elements_text(r.keys)) AS keys,
+            ARRAY(SELECT (jsonb_array_elements_text(r."purchaseIds"))::uuid) AS "purchaseIds",
+            ARRAY(SELECT (jsonb_array_elements_text(r."shopOrderIds"))::uuid) AS "shopOrderIds"
+          FROM jsonb_to_recordset(${JSON.stringify(shipmentPayload)}::jsonb)
+            AS r(key text, party uuid, "vendorId" uuid, "excludeEmailId" uuid, keys jsonb, "purchaseIds" jsonb, "shopOrderIds" jsonb)
+        )
+        SELECT r.key, s.id::text AS "shipmentId"
+        FROM req r
+        JOIN "Shipment" s
+          ON s."purchaseId" = ANY(r."purchaseIds")
+          AND ${notDeleted("s")}
           AND s.purpose <> ${shipmentPurpose.enum.return}
+        WHERE s."purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)})
         UNION
-        SELECT s.id::text FROM "ShopOrder" so
-        JOIN "Shipment" s ON s."purchaseId" = so."linkedPurchaseId" AND ${notDeleted("s")}
+        SELECT r.key, s.id::text AS "shipmentId"
+        FROM req r
+        JOIN "ShopOrder" so ON so.id = ANY(r."shopOrderIds")
+        JOIN "Shipment" s
+          ON s."purchaseId" = so."linkedPurchaseId"
+          AND ${notDeleted("s")}
           AND s.purpose <> ${shipmentPurpose.enum.return}
-        WHERE so.id = ANY(${uuidArrayParam(shops)})
+        WHERE so.id = ANY(${uuidArrayParam(allShopOrderIds)})
         UNION
-        SELECT o."shipmentId"::text FROM "ShipmentSourceCapture" c
+        SELECT r.key, o."shipmentId"::text AS "shipmentId"
+        FROM req r
+        JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = ANY(r."shopOrderIds")
         JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
         ${live}
-        WHERE c."shopOrderId" = ANY(${uuidArrayParam(shops)})
+        WHERE c."shopOrderId" = ANY(${uuidArrayParam(allShopOrderIds)})
         UNION
-        SELECT o."shipmentId"::text FROM "Email" e
+        SELECT r.key, o."shipmentId"::text AS "shipmentId"
+        FROM req r
+        JOIN "Email" e
+          ON r.party IS NOT NULL
+          AND e."ledgerPartyId" = r.party
+          AND ${notDeleted("e")}
+          AND e."mailKeysChecksum" = e.checksum
+          AND jsonb_typeof(e."orderKeys") = 'array'
+          AND e."orderKeys" ?| r.keys
+          AND (r."excludeEmailId" IS NULL OR e.id <> r."excludeEmailId")
         JOIN "ShipmentSourceCapture" c ON c."emailId" = e.id
         JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
         ${live}
         LEFT JOIN "OrderMail" om ON om.id = e."orderMailId"
-        WHERE ${party}::uuid IS NOT NULL AND e."ledgerPartyId" = ${party}::uuid
-          AND ${notDeleted("e")}
-          AND e."mailKeysChecksum" = e.checksum
-          AND jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ?| ${textArrayParam(keys)}
-          AND (${input.excludeEmailId ?? null}::uuid IS NULL OR e.id <> ${input.excludeEmailId ?? null}::uuid)
-          AND (${vendorId}::uuid IS NULL OR om."vendorId" IS NULL OR om."vendorId" = ${vendorId}::uuid)`,
-      "objects",
-    ),
-  );
-  return {
-    shipmentIds: rows.map((row) => row.shipmentId),
-    shopOrderIds: shops,
-  };
+        WHERE e."ledgerPartyId" = ANY(${uuidArrayParam(allEmailParties)})
+          AND e."orderKeys" ?| ${textArrayParam(allOrderKeys)}
+          AND (r."vendorId" IS NULL OR om."vendorId" IS NULL OR om."vendorId" = r."vendorId")`,
+        "objects",
+      ),
+    );
+  for (const row of rows) {
+    results.get(row.key)?.shipmentIds.push(row.shipmentId);
+  }
+  return results;
+}
+
+export async function orderShipmentIds(
+  db: Database | DrizzleTransaction,
+  input: OrderShipmentTargetsInput,
+): Promise<{ shipmentIds: string[]; shopOrderIds: string[] }> {
+  const results = await orderShipmentIdsBatch(db, [{ key: "single", input }]);
+  return results.get("single") ?? { shipmentIds: [], shopOrderIds: [] };
 }
 
 /** True when the order visibly still has items that have not shipped. */
@@ -811,22 +939,16 @@ async function orderHasUnshippedItems(
   return Boolean(row?.partial || row?.uncovered);
 }
 
-/**
- * The one open Shipment an order-level message (no reprinted tracking number)
- * can update, reached through any of the order's three identities
- * (`orderShipmentIds`). Item names in the text pick a box; the sole open box is
- * chosen only when the order has nothing else left to ship. Anything else is
- * ambiguous and must not be guessed.
- */
-export async function resolveOrderShipmentTargets(
+export async function resolveOrderShipmentTargetsFromStates(
   db: Database | DrizzleTransaction,
   input: OrderShipmentTargetsInput,
+  reached: { shipmentIds: string[]; shopOrderIds: string[] },
+  states: ReadonlyMap<string, ShipmentDeliveryState>,
 ): Promise<OrderShipmentMatch> {
-  const reached = await orderShipmentIds(db, input);
-  const states = await loadShipmentDeliveryStates(db, reached.shipmentIds);
-  const open = [...states.values()].filter(
-    (state) => state.lifecycle === "active",
-  );
+  const open = reached.shipmentIds.flatMap((id) => {
+    const state = states.get(id);
+    return state?.lifecycle === "active" ? [state] : [];
+  });
   if (!open.length) return { kind: "none" };
   const text = input.text ? ` ${normalizedName(input.text)} ` : "";
   const named = new Set<string>();
@@ -856,9 +978,10 @@ export async function resolveOrderShipmentTargets(
           purchaseIds: [
             ...new Set([
               ...(input.purchaseIds ?? []),
-              ...[...states.values()].flatMap((state) =>
-                state.purchaseId ? [state.purchaseId] : [],
-              ),
+              ...reached.shipmentIds.flatMap((id) => {
+                const purchaseId = states.get(id)?.purchaseId;
+                return purchaseId ? [purchaseId] : [];
+              }),
             ]),
           ],
           shopOrderIds: reached.shopOrderIds,
@@ -866,4 +989,20 @@ export async function resolveOrderShipmentTargets(
         })
       : false;
   return chooseOrderShipment({ open, named, unshippedRemain });
+}
+
+/**
+ * The one open Shipment an order-level message (no reprinted tracking number)
+ * can update, reached through any of the order's three identities
+ * (`orderShipmentIds`). Item names in the text pick a box; the sole open box is
+ * chosen only when the order has nothing else left to ship. Anything else is
+ * ambiguous and must not be guessed.
+ */
+export async function resolveOrderShipmentTargets(
+  db: Database | DrizzleTransaction,
+  input: OrderShipmentTargetsInput,
+): Promise<OrderShipmentMatch> {
+  const reached = await orderShipmentIds(db, input);
+  const states = await loadShipmentDeliveryStates(db, reached.shipmentIds);
+  return resolveOrderShipmentTargetsFromStates(db, input, reached, states);
 }
