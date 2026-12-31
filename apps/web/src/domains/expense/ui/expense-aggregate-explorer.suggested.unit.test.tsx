@@ -45,12 +45,13 @@ const trade = {
 
 type Aggregate = ExpenseAnalyzeReadyOut["cells"][number]["current"];
 
-/** Every note on screen, for one category in the given arrangement. */
-function notes(
+/** What `read` finds on screen, for one category in the given arrangement. */
+function onScreen<T>(
   config: Partial<ExpenseAnalyzeConfig>,
   current: Aggregate,
-  previous: Aggregate | null = null,
-) {
+  previous: Aggregate | null,
+  read: (container: HTMLElement) => T,
+): T {
   const full: ExpenseAnalyzeConfig = {
     rowDimension: "spendingCategory",
     columnDimension: null,
@@ -121,13 +122,63 @@ function notes(
     </Wrapper>,
   );
   within(container).getAllByText("Supplies");
-  const found = screen
-    .queryAllByText(/suggest/i, { selector: "span" })
-    .map((element) => element.textContent);
+  const found = read(container);
   unmount();
   dispose();
   return found;
 }
+
+/** Every suggestion note on screen. */
+const notes = (
+  config: Partial<ExpenseAnalyzeConfig>,
+  current: Aggregate,
+  previous: Aggregate | null = null,
+) =>
+  onScreen(config, current, previous, () =>
+    screen
+      .queryAllByText(/suggest/i, { selector: "span" })
+      .map((element) => element.textContent),
+  );
+
+describe("credits in the expense analysis", () => {
+  const plain = { ...mixed, suggestedNet: undefined };
+  const text = (
+    config: Partial<ExpenseAnalyzeConfig>,
+    current: Aggregate = plain,
+    previous: Aggregate | null = null,
+  ) =>
+    onScreen(
+      config,
+      current,
+      previous,
+      (container) => container.textContent ?? "",
+    );
+
+  it("shows them negative in the row, so its amounts add up to net", () => {
+    const row = text({});
+    for (const amount of ["$100", "−$20", "$80"]) expect(row).toContain(amount);
+    expect(row.replaceAll("−$20", "")).not.toContain("$20");
+  });
+
+  it("shows them negative in every cell and total of the grid", () => {
+    const grid = text({ columnDimension: "trade", metric: "credits" });
+    // The cell, its row and column totals, the grid total, then the sentence below.
+    expect(grid.match(/−\$20/g)).toHaveLength(6);
+    expect(grid.replaceAll("−$20", "")).not.toContain("$20");
+  });
+
+  it("compares them signed, and leaves none as a plain zero", () => {
+    const more = { ...plain, credits: 50 };
+    const grid = { columnDimension: "trade", metric: "credits" } as const;
+    expect(text({ ...grid, projection: "delta" }, more, plain)).toContain(
+      "−$30",
+    );
+    expect(text({ metric: "credits" }, more, plain)).toContain("−150%");
+    const none = text(grid, { ...plain, credits: 0 });
+    expect(none).toContain("$0");
+    expect(none).not.toContain("−");
+  });
+});
 
 describe("suggested amounts in the expense analysis", () => {
   it.each(["spendingCategory", "trade"] as const)(
