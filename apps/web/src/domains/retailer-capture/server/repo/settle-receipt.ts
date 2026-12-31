@@ -122,13 +122,12 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /** The capture's own observation: this member, Vendor, source key and bytes. */
-export async function readCapturedObservation(
+async function readCapturedObservation(
   db: Database,
   input: Pick<
     SettleCapturedReceiptInput,
-    "ledgerPartyId" | "vendorId" | "externalKey" | "checksum"
-  > & { orderId: string | null },
-  sourceKind: "vendor_export" | "mail_message" = "vendor_export",
+    "ledgerPartyId" | "vendorId" | "externalKey" | "checksum" | "orderId"
+  >,
 ) {
   const rows = await repositoryQueries(db)
     .select()
@@ -137,7 +136,7 @@ export async function readCapturedObservation(
       and(
         eq(sourceOrderObservation.ledgerPartyId, input.ledgerPartyId),
         eq(sourceOrderObservation.vendorId, input.vendorId),
-        eq(sourceOrderObservation.sourceKind, sourceKind),
+        eq(sourceOrderObservation.sourceKind, "vendor_export"),
         eq(sourceOrderObservation.sourceExternalKey, input.externalKey),
         eq(sourceOrderObservation.checksum, input.checksum),
       ),
@@ -150,6 +149,18 @@ export async function readCapturedObservation(
     rows.find((row) => row.extraction.candidate?.orderId === input.orderId) ??
     null
   );
+}
+
+/** Read the exact observation row returned by capture intake. */
+export async function readCapturedObservationById(
+  db: Database,
+  observationId: typeof sourceOrderObservation.$inferSelect.id,
+) {
+  const [row] = await repositoryQueries(db)
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, observationId));
+  return row ?? null;
 }
 
 async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {

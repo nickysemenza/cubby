@@ -60,7 +60,7 @@ export const receiptAnswers = z.strictObject({
     "Does this mail or page show one whole purchase, as a receipt, an order's own page, an order confirmation, a shipping notice or a paid invoice can, also an invoice for one billing period? Say no for an advert or a quote, for only a part of an order, and for several orders in one. A page, not a mail, must also itself give the day you give as the order's, with or without its year, as the day the order was placed or the purchase was made, or as the date of the receipt or paid invoice itself. A date that goes with a status, such as shipped, delivered or charged, is the day of that event: say no when that is the only day, and unsure when the page leaves open what its day is.",
   ),
   stands: receiptAnswer.describe(
-    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and no part of it paid with a gift card, points, store credit or a balance bought before? A deduction in the mail's sum is judged by its name. 'Gift card -$5.00', points, store credit or a prepaid balance is such a payment: say no. A promotion, a coupon or the credits of the seller's own membership ('Acorn One credits -$1.00') is a price cut and no store credit: say yes, and give it as a discount charge and never as a payment. It need not say how it was paid. 'Total paid today $0.00' beside the full total only means that the charge came later: say yes, and give no warning for it. Nor is it a no when the only total is labelled estimated, but always name that in `warnings` as 'Estimated total', whatever else matches the amount. A store's general terms about returns, a menu entry or a button, such as 'Returns & Orders' or 'Request item refund', and points earned do not count: only what happened to this purchase does.",
+    "Does that purchase stand as printed: nothing in it cancelled, returned or refunded, and no part of it paid with a gift card, points, store credit or a balance bought before? A deduction in the mail's sum is judged by its name. 'Gift card -$5.00', points, store credit or a prepaid balance is such a payment: say no. A promotion, a coupon or the credits of the seller's own membership ('Acorn One credits -$1.00') is a price cut and no store credit: say yes, and give it as a discount charge and never as a payment. It need not say how it was paid. 'Total paid today $0.00' beside the full total only means that the charge came later: say yes, and give no warning for it. Nor is it a no when the only total is labelled estimated, but always name that in `warnings` as 'Estimated total', whatever else matches the amount. If an item is marked unavailable, out of stock, removed or substituted and the mail does not show the adjusted prices and charges that make the total, say no or unsure. A store's general terms about returns, a menu entry or a button, such as 'Returns & Orders' or 'Request item refund', and points earned do not count: only what happened to this purchase does.",
   ),
   listsEveryItem: receiptAnswer.describe(
     "Does it list every item bought, each with its name and a price of its own? Say no when it only says how many more there are, or when the one price near an item is the total of the order, the shipment or the payment. The one exception is a mail for a single service, such as a ride, a stay or a plan, that prints its total and no other price: say yes, and give one item with the name it gives the service and that total as its amount, and no charge for a tax inside it. Suggested products are not items bought. Free is a price. An item's own price may equal the total: when it prints both, as in 'Price $9.00' and 'Order total $9.00', the item has its price and the answer is yes.",
@@ -108,7 +108,7 @@ const itemizedOrderClaim = z.strictObject({
           .nullable()
           .default(null)
           .describe(
-            "The printed price of one. Stores often print this, not the line total, beside a count above one. The printed item subtotal shows which it is.",
+            "The printed price of one. Stores often print this, not the line total, beside a count above one. The printed item subtotal shows which it is. Leave a price per measure or pack piece ('$0.38/EA', '$0.40/oz') printed beside a non-weighed item's own line price out of unitPrice (null) when the count is 1.",
           ),
         amount: dollars
           .nullable()
@@ -210,7 +210,7 @@ export const itemizePurchaseRequest = z
       .max(MAX_CITED_ORDER_MAILS)
       .optional()
       .describe(
-        "Instead of pageRef or emailShortcode: 2–12 receipt or partial-fulfillment emails of this same order whose parcel lists together cover the complete order.",
+        "Instead of pageRef or emailShortcode: 2–12 emails of this same order that together supply the complete item list and grand total (such as split shipments, or a confirmation with the total and a delivery mail with the items).",
       ),
     order: itemizedOrderClaim,
   })

@@ -3064,3 +3064,20 @@ production cost on a real household multi-parcel order whose partial-fulfillment
 emails reconcile cleanly to a single booked bank charge remain open (no
 currently unitemized household order matched that shape without a split charge,
 return, or cancellation).
+
+### Prices per measure in a receipt mail · J1, G1
+
+30 December 2026 · A delivery mail can print a price per piece beside an item's
+own price: `$0.38/EA`, `Qty: 1`, `$11.42`. The second reader gave the first as
+the item's unit price, so the item failed its own arithmetic and the order was
+refused. It now leaves such a price out.
+
+| Synthetic mail (`gpt-6.3-astra`, low effort)                | Before | After |
+| ----------------------------------------------------------- | ------ | ----- |
+| Price per piece beside a count of one                       | 0/5    | 15/15 |
+| Unavailable item and a total that is not explained: refused | 9/10   | 20/20 |
+| Balanced, with a subtotal from before a saving              | —      | 10/10 |
+| Balanced, with a count of pieces                            | —      | 10/10 |
+
+Every "after" reading also had one more wording change, to `listsEveryItem`, that
+did not ship. Pi's own claims with the new wording have not been measured.
