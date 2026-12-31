@@ -237,6 +237,7 @@ let package = Package(
                 "CubbyAppCore",
                 "CubbyDesignSystem",
                 .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyTestSupport", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),

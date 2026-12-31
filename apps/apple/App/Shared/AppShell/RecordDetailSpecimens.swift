@@ -55,6 +55,12 @@ enum RecordDetailSpecimens {
                     "A synthetic workshop report with figures, chart, table, record rows, notes, and progress."
             ) { ReportBlocksSpecimen(config: $0) },
             .rendered(
+                "pricesReportTable", layer: .entityChrome, title: "Prices list report",
+                files: ["CubbyKit/Report/ReportPresentation.swift"],
+                summary:
+                    "Saved prices with row menus, relative dates, muted rows not averaged, and purchase-only rows."
+            ) { PricesReportTableSpecimen(config: $0) },
+            .rendered(
                 "receiptTotals", layer: .entityChrome, title: "Purchase receipt totals",
                 files: ["CubbyRecords/Entity/Detail/PurchaseReceipt.swift"],
                 summary: "Stated and recorded figures for fully priced, partly priced, and empty receipts."
@@ -380,6 +386,102 @@ private struct ReportBlocksSpecimen: View {
 
     var body: some View {
         ReportBlocksView(report: ReportPresentation(config.pick(Self.report, Self.empty)))
+    }
+}
+
+private struct PricesReportTableSpecimen: View {
+    let config: KitchenSinkConfig
+
+    private static let standard = try! JSONDecoder().decode(
+        EntityReportOut.self,
+        from: Data(
+            """
+            {"blocks":[
+              {"kind":"table","title":"Prices",
+               "columns":["Seller","Date","Type","Price","For","Unit price"],
+               "holdsRows":true,
+               "footer":{"label":"Average of 2","value":"$2.50/oz"},
+               "rows":[
+                 {"id":"PRC-1111","cells":["No seller","Jun 1, 2026","Estimate","$9.00","1 each · 2 oz","$4.50/oz · not averaged"],
+                  "ref":{"entity":"price","id":"PRC-1111"},
+                  "presentation":{
+                    "0":{"kind":"records","records":[]},
+                    "2":{"kind":"records","records":[{"label":"Estimate","ref":{"entity":"price","id":"PRC-1111"}}]},
+                    "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                  "compact":{"value":"$4.50/oz","detail":["Jun 1, 2026","Estimate","$9.00 for 1 each (2 oz)","not averaged"]},
+                  "date":{"column":1,"day":"2026-06-01"},
+                  "muted":true,
+                  "savedPrices":[{"id":"PRC-1111","label":"Estimate · $9.00","estimated":true}]},
+                 {"id":"EXP-2222","cells":["Spice Market","Apr 10, 2026","Paid, also seen","$6.00","⅛ lb","$3/oz"],
+                  "ref":{"entity":"expense","id":"EXP-2222"},
+                  "presentation":{
+                    "0":{"kind":"records","records":[{"label":"Spice Market","ref":{"entity":"vendor","id":"VEN-2222"}}]},
+                    "2":{"kind":"records","records":[
+                      {"label":"Paid","ref":{"entity":"expense","id":"EXP-2222"}},
+                      {"label":"Seen","ref":{"entity":"price","id":"PRC-2222"}}]},
+                    "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                  "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen","$6.00 for ⅛ lb"]},
+                  "date":{"column":1,"day":"2026-04-10"},
+                  "muted":false,
+                  "savedPrices":[{"id":"PRC-2222","label":"Seen · $6.00","estimated":false}]},
+                 {"id":"PRC-3333","cells":["Corner Shop","Feb 2, 2026","Seen","$3.00","1 bunch","$3/bunch · not averaged"],
+                  "ref":{"entity":"price","id":"PRC-3333"},
+                  "presentation":{
+                    "0":{"kind":"records","records":[{"label":"Corner Shop","ref":{"entity":"vendor","id":"VEN-3333"}}]},
+                    "2":{"kind":"records","records":[{"label":"Seen","ref":{"entity":"price","id":"PRC-3333"}}]},
+                    "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                  "compact":{"value":"$3/bunch","detail":["Feb 2, 2026","Seen","$3.00 for 1 bunch","not averaged"]},
+                  "date":{"column":1,"day":"2026-02-02"},
+                  "muted":true,
+                  "savedPrices":[{"id":"PRC-3333","label":"Corner Shop · $3.00","estimated":false}]},
+                 {"id":"EXP-4444","cells":["Corner Shop","May 1, 2025","Paid","$4.00","1 each · 2 oz","$2/oz"],
+                  "ref":{"entity":"expense","id":"EXP-4444"},
+                  "presentation":{
+                    "0":{"kind":"records","records":[{"label":"Corner Shop","ref":{"entity":"vendor","id":"VEN-3333"}}]},
+                    "2":{"kind":"records","records":[{"label":"Paid","ref":{"entity":"expense","id":"EXP-4444"}}]},
+                    "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                  "compact":{"value":"$2/oz","detail":["May 1, 2025","Paid","$4.00 for 1 each (2 oz)"]},
+                  "date":{"column":1,"day":"2025-05-01"},
+                  "muted":false}
+               ]}
+            ]}
+            """.utf8
+        )
+    )
+
+    private static let grouped = try! JSONDecoder().decode(
+        EntityReportOut.self,
+        from: Data(
+            """
+            {"blocks":[
+              {"kind":"table","title":"Prices",
+               "columns":["Seller","Date","Type","Price","For","Unit price"],
+               "holdsRows":true,
+               "footer":{"label":"Average of 2","value":"$2.50/oz"},
+               "rows":[
+                 {"id":"EXP-5555","cells":["Spice Market Cooperative","Apr 10, 2026","Paid, also seen, also estimated","$6.00","⅛ lb","$3/oz"],
+                  "ref":{"entity":"expense","id":"EXP-5555"},
+                  "presentation":{
+                    "0":{"kind":"records","records":[{"label":"Spice Market Cooperative","ref":{"entity":"vendor","id":"VEN-2222"}}]},
+                    "2":{"kind":"records","records":[
+                      {"label":"Paid","ref":{"entity":"expense","id":"EXP-5555"}},
+                      {"label":"Seen","ref":{"entity":"price","id":"PRC-5551"}},
+                      {"label":"Estimate","ref":{"entity":"price","id":"PRC-5552"}}]},
+                    "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                  "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen, also estimated","$6.00 for ⅛ lb"]},
+                  "date":{"column":1,"day":"2026-04-10"},
+                  "muted":false,
+                  "savedPrices":[
+                    {"id":"PRC-5551","label":"Seen · $6.00","estimated":false},
+                    {"id":"PRC-5552","label":"Estimate · $6.00","estimated":true}]}
+               ]}
+            ]}
+            """.utf8
+        )
+    )
+
+    var body: some View {
+        ReportBlocksView(report: ReportPresentation(config.pick(Self.standard, Self.grouped)))
     }
 }
 

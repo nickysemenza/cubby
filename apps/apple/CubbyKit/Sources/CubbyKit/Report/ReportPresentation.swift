@@ -59,6 +59,12 @@ public struct ReportPresentation: Hashable, Sendable {
             public var cellKinds: [Int: CellKind] = [:]
             /// The row where its columns do not fit; nil reads its cells in order.
             public var compact: Compact? = nil
+            /// The civil day behind `cells[date.column]`, so clients add a relative age.
+            public var date: RowDate? = nil
+            /// A row its table's footer leaves out, drawn quieter.
+            public var muted: Bool = false
+            /// The saved Prices this row speaks for; each has its own row-menu actions.
+            public var savedPrices: [SavedPrice] = []
 
             /// Every record the cells name besides the one the row opens, in column order.
             public var otherRecords: [NamedRecord] {
@@ -67,6 +73,60 @@ public struct ReportPresentation: Hashable, Sendable {
                 }
                 .filter { $0.ref != ref }
             }
+
+            /// The quiet detail line for a compact row, replacing the entry that matches
+            /// `cells[date.column]` with the typed civil day so clients draw a live relative age.
+            public var compactDetailSegments: [CompactDetailSegment] {
+                if let compact {
+                    let dateText = date.flatMap { cells.indices.contains($0.column) ? cells[$0.column] : nil }
+                    var replacedDate = false
+                    return compact.detail.map { entry in
+                        if !replacedDate, let date, let dateText, entry == dateText {
+                            replacedDate = true
+                            return .relativeDate(day: date.day)
+                        }
+                        return .text(entry)
+                    }
+                }
+                guard cells.count > 2 else { return [] }
+                return (1..<(cells.count - 1)).map { index in
+                    if let date, date.column == index {
+                        return .relativeDate(day: date.day)
+                    }
+                    return .text(cells[index])
+                }
+            }
+
+            /// Whether `compactDetailSegments` carries a typed relative-date segment.
+            public var hasRelativeCompactDate: Bool {
+                compactDetailSegments.contains {
+                    if case .relativeDate = $0 { true } else { false }
+                }
+            }
+        }
+        public struct RowDate: Hashable, Sendable {
+            public let column: Int
+            public let day: String
+
+            public init(column: Int, day: String) {
+                self.column = column
+                self.day = day
+            }
+        }
+        public struct SavedPrice: Hashable, Sendable, Identifiable {
+            public let id: String
+            public let label: String
+            public let estimated: Bool
+
+            public init(id: String, label: String, estimated: Bool) {
+                self.id = id
+                self.label = label
+                self.estimated = estimated
+            }
+        }
+        public enum CompactDetailSegment: Hashable, Sendable {
+            case text(String)
+            case relativeDate(day: String)
         }
         public enum CellKind: Hashable, Sendable {
             case figure
@@ -540,6 +600,11 @@ public struct ReportPresentation: Hashable, Sendable {
                                 }),
                             compact: row.compact.map {
                                 Table.Compact(value: $0.value, detail: $0.detail)
+                            },
+                            date: row.date.map { Table.RowDate(column: $0.column, day: $0.day) },
+                            muted: row.muted ?? false,
+                            savedPrices: (row.savedPrices ?? []).map {
+                                Table.SavedPrice(id: $0.id, label: $0.label, estimated: $0.estimated)
                             })
                     },
                     footer: table.footer.map { Table.Footer(label: $0.label, value: $0.value) },

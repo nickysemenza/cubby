@@ -300,4 +300,147 @@ struct ReportPresentationTests {
         }
         #expect(table.rows.map(\.id) == ["LPY-4K7M"])
     }
+
+    @Test func tableRowsDecodeDateMutedAndSavedPricesAndReplaceMatchingCompactDate() throws {
+        let value: JSONValue = [
+            "blocks": [
+                [
+                    "kind": "table",
+                    "columns": ["Seller", "Date", "Type", "Price", "For", "Unit price"],
+                    "holdsRows": true,
+                    "footer": ["label": "Average of 2", "value": "$2.50/oz"],
+                    "rows": [
+                        [
+                            "id": "PRC-1111",
+                            "cells": [
+                                "No seller", "Jun 1, 2026", "Estimate", "$9.00", "1 each · 2 oz",
+                                "$4.50/oz · not averaged",
+                            ],
+                            "ref": ["entity": "price", "id": "PRC-1111"],
+                            "presentation": [
+                                "0": ["kind": "records", "records": []],
+                                "2": [
+                                    "kind": "records",
+                                    "records": [
+                                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-1111"]]
+                                    ],
+                                ],
+                                "3": ["kind": "figure"],
+                                "5": ["kind": "figure"],
+                            ],
+                            "compact": [
+                                "value": "$4.50/oz",
+                                "detail": [
+                                    "Jun 1, 2026", "Estimate", "$9 for 1 each (2 oz)", "not averaged",
+                                ],
+                            ],
+                            "date": ["column": 1, "day": "2026-06-01"],
+                            "muted": true,
+                            "savedPrices": [
+                                ["id": "PRC-1111", "label": "Estimate · $9.00", "estimated": true]
+                            ],
+                        ],
+                        [
+                            "id": "EXP-2222",
+                            "cells": [
+                                "Spice Market", "Apr 10, 2026", "Paid, also seen", "$6.00", "⅛ lb", "$3/oz",
+                            ],
+                            "ref": ["entity": "expense", "id": "EXP-2222"],
+                            "presentation": [
+                                "0": [
+                                    "kind": "records",
+                                    "records": [
+                                        [
+                                            "label": "Spice Market",
+                                            "ref": ["entity": "vendor", "id": "VEN-2222"],
+                                        ]
+                                    ],
+                                ],
+                                "2": [
+                                    "kind": "records",
+                                    "records": [
+                                        ["label": "Paid", "ref": ["entity": "expense", "id": "EXP-2222"]],
+                                        ["label": "Seen", "ref": ["entity": "price", "id": "PRC-2222"]],
+                                        ["label": "Estimate", "ref": ["entity": "price", "id": "PRC-2223"]],
+                                    ],
+                                ],
+                            ],
+                            "date": ["column": 1, "day": "2026-04-10"],
+                            "muted": false,
+                            "savedPrices": [
+                                ["id": "PRC-2222", "label": "Seen · $6.00", "estimated": false],
+                                ["id": "PRC-2223", "label": "Estimate · $6.00", "estimated": true],
+                            ],
+                        ],
+                        [
+                            "id": "EXP-4444",
+                            "cells": ["Corner Shop", "May 1, 2025", "Paid", "$4.00", "1 each", "$4/each"],
+                            "ref": ["entity": "expense", "id": "EXP-4444"],
+                            "compact": ["value": "$4/each", "detail": ["May 1, 2025", "Paid"]],
+                            "date": ["column": 1, "day": "2025-05-01"],
+                        ],
+                    ],
+                ]
+            ]
+        ]
+        let report = ReportPresentation(try value.decoded() as EntityReportOut)
+        guard case .table(let table) = report.blocks.first else {
+            Issue.record("Expected table")
+            return
+        }
+        let estimateRow = table.rows[0]
+        #expect(estimateRow.date == .init(column: 1, day: "2026-06-01"))
+        #expect(estimateRow.muted)
+        #expect(
+            estimateRow.savedPrices == [
+                .init(id: "PRC-1111", label: "Estimate · $9.00", estimated: true)
+            ])
+        #expect(estimateRow.hasRelativeCompactDate)
+        #expect(
+            estimateRow.compactDetailSegments == [
+                .relativeDate(day: "2026-06-01"),
+                .text("Estimate"),
+                .text("$9 for 1 each (2 oz)"),
+                .text("not averaged"),
+            ])
+
+        let foldedRow = table.rows[1]
+        #expect(!foldedRow.muted)
+        #expect(foldedRow.savedPrices.map(\.id) == ["PRC-2222", "PRC-2223"])
+        #expect(foldedRow.otherRecords.map(\.ref.id) == ["VEN-2222", "PRC-2222", "PRC-2223"])
+        // Without a compact payload, the middle cell at date.column becomes a relative date.
+        #expect(
+            foldedRow.compactDetailSegments == [
+                .relativeDate(day: "2026-04-10"),
+                .text("Paid, also seen"),
+                .text("$6.00"),
+                .text("⅛ lb"),
+            ])
+
+        let purchaseOnlyRow = table.rows[2]
+        #expect(purchaseOnlyRow.savedPrices.isEmpty)
+        #expect(!purchaseOnlyRow.muted)
+        #expect(purchaseOnlyRow.date == .init(column: 1, day: "2025-05-01"))
+    }
+
+    @Test func tableRowWithoutNewFieldsDecodesWithLegacyDefaults() throws {
+        let json = #"""
+            {"blocks":[{"kind":"table","columns":["Seller","Date","Unit price"],"holdsRows":true,
+              "rows":[{"id":"EXP-4K7M","cells":["Corner Shop","May 1, 2025","$2/oz"],
+                "ref":{"entity":"expense","id":"EXP-4K7M"},
+                "compact":{"value":"$2/oz","detail":["May 1, 2025","Paid"]}}]}]}
+            """#
+        let decoded = try JSONDecoder.cubby().decode(EntityReportOut.self, from: Data(json.utf8))
+        guard case .table(let table) = ReportPresentation(decoded).blocks.first,
+            let row = table.rows.first
+        else {
+            Issue.record("Expected table row")
+            return
+        }
+        #expect(row.date == nil)
+        #expect(!row.muted)
+        #expect(row.savedPrices.isEmpty)
+        #expect(!row.hasRelativeCompactDate)
+        #expect(row.compactDetailSegments == [.text("May 1, 2025"), .text("Paid")])
+    }
 }

@@ -389,4 +389,60 @@ struct HeroActionRunnerTests {
         }
         #expect(editor == nil)
     }
+
+    @Test func deletingAPriceNotifiesBothPriceAndProduct() async throws {
+        let recorder = capture { _ in
+            (
+                200,
+                Data(
+                    #"{"action":"delete","entity":"price","deletedReferences":[],"affectedEdges":[],"sideEffects":{}}"#
+                        .utf8)
+            )
+        }
+        let runner = try makeRunner()
+        let plan = try #require(HeroActionRunner.plan(for: .delete, on: .price))
+        let outcome = try await runner.perform(
+            plan, on: .price, row: Self.row("PRC-4K7M"), values: [:], confirmed: true)
+        guard case .completed(_, let changed) = outcome else {
+            Issue.record("Expected completed outcome")
+            return
+        }
+        #expect(changed.contains(.price))
+        #expect(changed.contains(.product))
+        let request = try #require(recorder.requests.first)
+        #expect(request.body == ["action": "delete", "entity": "price", "ids": ["PRC-4K7M"]])
+    }
+
+    @Test func toggleFieldReadsStoredBooleansWithoutTreatingFalseAsSet() async throws {
+        let recorder = capture { _ in
+            (
+                200,
+                Data(#"{"action":"update","entity":"price","item":{"id":"PRC-4K7M"},"sideEffects":{}}"#.utf8)
+            )
+        }
+        let runner = try makeRunner()
+        let plan = try JSONDecoder().decode(
+            HeroActionPlan.self,
+            from: Data(
+                """
+                {"kind":"toggleField","label":"Mark as estimate","icon":"adjust",
+                 "entities":["price"],"field":"estimated","stateField":"estimated"}
+                """.utf8))
+
+        let toTrue = try await runner.perform(
+            plan, on: .price, row: Self.row("PRC-4K7M", raw: ["estimated": false]), values: [:],
+            confirmed: false)
+        guard case .completed(_, let changed) = toTrue else {
+            Issue.record("Expected completed outcome")
+            return
+        }
+        #expect(changed.contains(.price))
+        #expect(changed.contains(.product))
+        #expect(recorder.requests.first?.body["data"] == ["estimated": true])
+
+        _ = try await runner.perform(
+            plan, on: .price, row: Self.row("PRC-4K7M", raw: ["estimated": true]), values: [:],
+            confirmed: false)
+        #expect(recorder.requests.last?.body["data"] == ["estimated": false])
+    }
 }
