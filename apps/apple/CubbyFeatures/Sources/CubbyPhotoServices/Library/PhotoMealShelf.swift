@@ -15,6 +15,13 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
     package let slot: String?
     /// Oldest first.
     package let photos: [PhotoGridAssetItem]
+    /// Where the photos were taken, which `day` and `slot` are read in.
+    package var timeZone: TimeZone = HouseholdDay.timeZone
+
+    /// The same meal with the photos the member chose.
+    package func choosing(_ photos: [PhotoGridAssetItem]) -> PhotoMealCard {
+        PhotoMealCard(destination: destination, day: day, slot: slot, photos: photos, timeZone: timeZone)
+    }
 
     package var id: String {
         switch destination {

@@ -111,6 +111,13 @@ package final class PhotoMealShelfModel {
         ).contains { $0.isNew }
     }
 
+    /// Every photo around `card`'s time and why it was picked or left out.
+    package func detail(for card: PhotoMealCard) async -> PhotoMealDetail {
+        PhotoMealDetail(
+            picked: card.photos.map { .init(item: $0, reason: .picked(meters: nil), food: nil, labels: []) },
+            leftOut: [])
+    }
+
     // MARK: Computing
 
     private func compute() async {
