@@ -30,18 +30,20 @@ test("reviews an Email's Purchase link from the Purchase's Emails section", asyn
   const row = emails
     .getByRole("row")
     .filter({ has: page.getByText("Synthetic order receipt") });
-  await expect(row.getByText("Suggested", { exact: true })).toBeVisible();
+  // Import can read "Linked" too, so the link's own state is read from its column.
+  const link = row.locator('[data-column-id="linkState"]');
+  await expect(link.getByText("Suggested", { exact: true })).toBeVisible();
   const choose = async (action: string) => {
     await row.getByRole("button", { name: "Row actions" }).click();
     await page.getByRole("menuitem", { name: action }).click();
   };
 
   await choose("Dismiss for this Purchase");
-  await expect(row.getByText("Dismissed", { exact: true })).toBeVisible();
+  await expect(link.getByText("Dismissed", { exact: true })).toBeVisible();
   await page.reload();
-  await expect(row.getByText("Dismissed", { exact: true })).toBeVisible();
+  await expect(link.getByText("Dismissed", { exact: true })).toBeVisible();
   await choose("Link to this Purchase");
-  await expect(row.getByText("Linked", { exact: true })).toBeVisible();
+  await expect(link.getByText("Linked", { exact: true })).toBeVisible();
 
   await row.getByRole("link", { name: "Synthetic order receipt" }).click();
   await expect(

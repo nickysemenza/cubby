@@ -81,10 +81,22 @@
 
         private var recognition: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .lineLimit(layout == .grid ? 2 : nil)
+                if hasPrice {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                            titleText
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: CubbyTokens.Space.xs)
+                            priceBadge
+                        }
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            titleText
+                            priceBadge
+                        }
+                    }
+                } else {
+                    titleText
+                }
                 if !details.isEmpty {
                     Text(details)
                         .font(.caption)
@@ -100,6 +112,35 @@
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
+        }
+
+        private var titleText: some View {
+            Text(item.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.foreground)
+                .lineLimit(layout == .grid ? 2 : nil)
+        }
+
+        private var hasPrice: Bool {
+            fields.contains("valuation") && (item.valuation != nil || item.productPrice != nil)
+        }
+
+        @ViewBuilder
+        private var priceBadge: some View {
+            if fields.contains("valuation") {
+                if let valuation = item.valuation {
+                    Text(ValueFormat.currency(valuation))
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if let productPrice = item.productPrice {
+                    Text("List \(ValueFormat.currency(productPrice))")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel("List price \(ValueFormat.currency(productPrice))")
+                }
+            }
         }
 
         private var showsMaker: Bool { fields.contains("maker") && item.maker != nil }
@@ -184,7 +225,9 @@
                 case "category": item.category?.name
                 case "location": item.location.name
                 case "quantity":
-                    selectedTag == nil ? inventoryShelfQuantity(item.quantity, unit: item.unit) : nil
+                    selectedTag == nil && !(item.quantity == 1 && item.unit == "each")
+                        ? inventoryShelfQuantity(item.quantity, unit: item.unit)
+                        : nil
                 case "artists": item.artists.joined(separator: ", ")
                 case "productTags": item.productTags.joined(separator: ", ")
                 case "owner": ownerLabel

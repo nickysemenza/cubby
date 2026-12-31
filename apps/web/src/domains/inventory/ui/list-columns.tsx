@@ -7,6 +7,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import type { z } from "zod";
 
+import { ColorLabel } from "~/domains/color/ui/color-swatch";
+import { SizeLabel } from "~/domains/product/ui/size-label";
 import {
   EntityRefLink,
   EntityRouteLink,
@@ -55,6 +57,12 @@ import {
 } from "~/ui/data-ink/table/table-meta";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Stack } from "~/ui/surfaces/stack";
+
+import {
+  buildInventoryShelfCard,
+  inventoryColorFactFor,
+  InventoryPriceDisplay,
+} from "./inventory-shelf-card";
 
 type InventoryListItem = z.infer<typeof inventoryListItemOut>;
 type InventoryFilters = EntityListParamsByEntity["inventory"]["filters"];
@@ -132,8 +140,11 @@ const PRODUCT_SUBJECT = {
   }),
 };
 
-// Product attributes remain available as optional header filters.
+// Apparel and catalog attributes remain available on All and are enabled per saved view (e.g. Wardrobe).
 const INVENTORY_INITIAL_COLUMN_VISIBILITY = {
+  size: false,
+  color: false,
+  garmentType: false,
   brandName: false,
   category: false,
 };
@@ -197,6 +208,33 @@ export const inventoryListOverride = defineListOverride<
               },
             ),
           );
+          add(
+            columnHelper.accessor((row) => fieldValueOf(row.fields.valuation), {
+              id: "valuation",
+              header: "Valuation",
+              meta: {
+                columnGroup: "Stock",
+                className: "w-28 text-right",
+              },
+              cell: (info) => {
+                const valuation = info.getValue() ?? null;
+                const productPrice =
+                  fieldValueOf(info.row.original.product.fields.price) ?? null;
+                if (valuation === null && productPrice === null) {
+                  return <NoneValue />;
+                }
+                return (
+                  <div className="flex justify-end">
+                    <InventoryPriceDisplay
+                      valuation={valuation}
+                      productPrice={productPrice}
+                      fixedCents
+                    />
+                  </div>
+                );
+              },
+            }),
+          );
         }),
       // oxlint-disable-next-line react/exhaustive-deps -- updateMutation changes every render but is functionally stable
       [queryClient],
@@ -206,8 +244,6 @@ export const inventoryListOverride = defineListOverride<
       () => (declared: CubbyColumnCollection<InventoryListItem>) =>
         createCubbyColumnCollection<InventoryListItem>((add) => {
           const { place, rest } = interleaveDeclared(declared, add);
-          place("amount");
-          place("valuation");
           add(
             columnHelper.accessor("product", {
               header: "Product",
@@ -229,31 +265,79 @@ export const inventoryListOverride = defineListOverride<
             }),
           );
           add(
-            createSingleEntityInlineLinkColumn(
-              queryClient,
-              columnHelper,
-              "location",
-              "location",
-              {
-                columnGroup: "Stock",
-                className: "min-w-0 w-40 max-w-56",
-                filterConfig: { placeholder: "Filter location..." },
+            columnHelper.accessor((row) => row.product.size, {
+              id: "size",
+              header: "Size",
+              enableSorting: true,
+              meta: {
+                columnGroup: "Apparel",
                 provenance: relationshipFieldProvenance(
                   queryClient,
                   "inventory",
-                  "location",
-                  "reference",
+                  "product",
                 ),
-                editable: {
-                  // Not clearable, so the fallback only satisfies the
-                  // optional (non-nullable) `locationId` update field.
-                  onSave: async (newLocationId, row) => {
-                    await updateMutation.mutateAsync({
-                      id: row.id,
-                      data: { locationId: newLocationId ?? undefined },
-                    });
+                className: "w-28",
+                filterConfig: { placeholder: "Filter by size..." },
+              },
+              cell: (info) => {
+                const size = info.getValue()?.trim();
+                return size ? (
+                  <SizeLabel value={size} size="sm" />
+                ) : (
+                  <NoneValue />
+                );
+              },
+            }),
+          );
+          add(
+            columnHelper.accessor((row) => row.product.color, {
+              id: "color",
+              header: "Color",
+              enableSorting: true,
+              meta: {
+                columnGroup: "Apparel",
+                provenance: relationshipFieldProvenance(
+                  queryClient,
+                  "inventory",
+                  "product",
+                ),
+                className: "min-w-0 w-36 truncate",
+                filterConfig: { placeholder: "Filter by color..." },
+              },
+              cell: (info) => {
+                const colorFact = inventoryColorFactFor(
+                  info.row.original.product,
+                );
+                return colorFact ? (
+                  <ColorLabel color={colorFact} size="sm" />
+                ) : (
+                  <NoneValue />
+                );
+              },
+            }),
+          );
+          add(
+            columnHelper.accessor(
+              (row) => fieldValueOf(row.product.fields.garmentType),
+              {
+                id: "garmentType",
+                header: "Type",
+                enableSorting: true,
+                filterFn: multiSelectFilterFn,
+                meta: {
+                  columnGroup: "Apparel",
+                  provenance: relationshipFieldProvenance(
+                    queryClient,
+                    "inventory",
+                    "product",
+                  ),
+                  className: "w-28",
+                  filterConfig: {
+                    placeholder: "Filter by type...",
+                    filterType: "multiselect",
                   },
                 },
+                cell: (info) => info.getValue() || <NoneValue />,
               },
             ),
           );
@@ -301,6 +385,37 @@ export const inventoryListOverride = defineListOverride<
               cell: (info) => <CategoryLabel category={info.getValue()} />,
             }),
           );
+          add(
+            createSingleEntityInlineLinkColumn(
+              queryClient,
+              columnHelper,
+              "location",
+              "location",
+              {
+                columnGroup: "Stock",
+                className: "min-w-0 w-40 max-w-56",
+                filterConfig: { placeholder: "Filter location..." },
+                provenance: relationshipFieldProvenance(
+                  queryClient,
+                  "inventory",
+                  "location",
+                  "reference",
+                ),
+                editable: {
+                  // Not clearable, so the fallback only satisfies the
+                  // optional (non-nullable) `locationId` update field.
+                  onSave: async (newLocationId, row) => {
+                    await updateMutation.mutateAsync({
+                      id: row.id,
+                      data: { locationId: newLocationId ?? undefined },
+                    });
+                  },
+                },
+              },
+            ),
+          );
+          place("valuation");
+          place("amount");
           place("verifiedAt");
           rest();
         }),
@@ -322,6 +437,7 @@ export const inventoryListOverride = defineListOverride<
       overrides,
       compose,
       list,
+      shelfCard: buildInventoryShelfCard,
       wrap: (children, { data }) => (
         <EntityDisplayImagesProvider
           refs={data.flatMap((row) => [

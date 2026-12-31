@@ -14,6 +14,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { resolveProductColor } from "~/domains/color/server/policy/resolve-color";
 import { loadColorBook } from "~/domains/color/server/repo/color";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { storedEffectivePrice } from "~/domains/product/server/repo/pricing";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -31,6 +32,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { resolvePublicEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
+import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import { inventoryScaffold } from "./crud";
@@ -53,6 +55,7 @@ import {
 } from "./inventory-shelf-write-state";
 import { loadEffectiveInventoryOwnership } from "./ownership";
 import { effectiveInventoryTagPresets } from "./tag-presets";
+import { loadPublishedInventoryValuations } from "./valuation";
 
 const ownershipFields = {
   id: inventoryEntry.id,
@@ -413,27 +416,37 @@ async function readInventoryShelfSnapshot(
     ...new Set(page.map(({ source }) => source.productId)),
   ];
   const pageStockIds = page.map(({ source }) => source.id);
-  const [covers, versions, variants, care, presets, artists] =
-    await Promise.all([
-      resolvePublicEntityDisplayCovers(
-        db,
-        page.map((row) => ({
-          entityKind: "inventory" as const,
-          entityId: row.id,
-        })),
-      ),
-      loadInventoryShelfVersions(db, pageStockIds),
-      readVariantStock(db, pageProductIds),
-      loadInventoryShelfCare(db, pageStockIds),
-      effectiveInventoryTagPresets(db, [
-        ...new Set(
-          page.flatMap(({ source }) =>
-            source.categoryId ? [source.categoryId] : [],
-          ),
+  const [
+    covers,
+    versions,
+    variants,
+    care,
+    presets,
+    artists,
+    valuations,
+    productPrices,
+  ] = await Promise.all([
+    resolvePublicEntityDisplayCovers(
+      db,
+      page.map((row) => ({
+        entityKind: "inventory" as const,
+        entityId: row.id,
+      })),
+    ),
+    loadInventoryShelfVersions(db, pageStockIds),
+    readVariantStock(db, pageProductIds),
+    loadInventoryShelfCare(db, pageStockIds),
+    effectiveInventoryTagPresets(db, [
+      ...new Set(
+        page.flatMap(({ source }) =>
+          source.categoryId ? [source.categoryId] : [],
         ),
-      ]),
-      searchArtists ?? readArtists(db, pageProductIds),
-    ]);
+      ),
+    ]),
+    searchArtists ?? readArtists(db, pageProductIds),
+    loadPublishedInventoryValuations(db, pageStockIds),
+    loadStoredDerived(db, "product", pageProductIds, ["price"]),
+  ]);
 
   const items: InventoryShelfItem[] = page.map(
     ({ source, ownership, groups: _groups, categoryPath: _path, ...item }) => {
@@ -448,6 +461,11 @@ async function readInventoryShelfSnapshot(
         : undefined;
       return {
         ...item,
+        valuation: valuations.get(source.id)?.value ?? null,
+        productPrice: storedEffectivePrice(productPrices, {
+          id: source.productId,
+          category: source.category,
+        }),
         version,
         ownershipEvidenceFingerprint:
           item.canEdit && source.ownershipMode !== "explicit"

@@ -232,7 +232,8 @@ struct InventoryShelfStateTests {
                   "location": { "id": "LOC-SAMPLE", "name": "Example shelf" },
                   "owner": { "id": "PTY-SAMPLE", "name": "Example owner" },
                   "sharedImpact": { "otherOwners": [], "otherOwnerQuantity": 0 },
-                  "quantity": 3, "unit": "each", "tagPresets": [], "hiddenTagPresets": [],
+                  "quantity": 3, "unit": "each", "valuation": null, "productPrice": null,
+                  "tagPresets": [], "hiddenTagPresets": [],
                   "productTags": [], "artists": [], "care": { "groups": [], "notes": null, "reminders": [] }
                 }
                 """.utf8))

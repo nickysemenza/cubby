@@ -157,6 +157,13 @@ function useTableViewAppliers<TData extends RowData>(
   };
 }
 
+const EMPTY_SAVED_LAYOUT: SavedLayout = {
+  columnOrder: [],
+  columnPinning: { start: [], end: [] },
+  columnSizing: {},
+  columnVisibility: {},
+};
+
 /** Sets a declared view's filters, sort, layout, list view and grouping. */
 function applyView(
   view: ViewDefinition,
@@ -172,7 +179,9 @@ function applyView(
   if (view.sort) onApplySort(view.sort);
   // Layout does not participate in active-state matching: manual column
   // adjustments keep the view checked while its filter/sort contract holds.
-  if (view.layout) onApplyLayout?.(view.layout);
+  // Switching to a view without a curated layout restores table defaults so
+  // columns hidden by the previous tab (e.g. Owner on Wardrobe) come back.
+  onApplyLayout?.(view.layout ?? EMPTY_SAVED_LAYOUT);
   // Like layout, the list view and grouping stay out of active-state
   // matching; a view that declares neither leaves them as they are.
   const listSearch = {
@@ -366,6 +375,7 @@ export function SavedViewTabs<TData extends RowData>({
               active: activeView === undefined && columnFilters.length === 0,
               onSelect: () => {
                 appliers.onApplyFilters([]);
+                appliers.onApplyLayout?.(EMPTY_SAVED_LAYOUT);
                 appliers.onResetPage?.();
               },
             },

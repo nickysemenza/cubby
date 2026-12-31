@@ -13,6 +13,7 @@ import {
   vendorShortcode,
 } from "./identifier-fields";
 import { inventoryTag, inventoryTagGroup } from "./inventory-tags";
+import { moneyNullable } from "./money";
 import { productColorFact } from "./color";
 import { productColorFamily, productSwatchHex } from "./product-color";
 import { SIZE_LABEL_MAX } from "./size";
@@ -115,6 +116,8 @@ const item = z
     sharedImpact,
     quantity,
     unit: z.string(),
+    valuation: moneyNullable,
+    productPrice: moneyNullable,
     tagPresets: z.array(inventoryTag),
     hiddenTagPresets: z.array(inventoryTag),
     productTags: z.array(z.string()),

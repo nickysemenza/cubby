@@ -51,6 +51,7 @@ struct EntityManifestTests {
             ])
         let wardrobe = try #require(views.first { $0.id == "wardrobe" }?.inventoryPresentation)
         #expect(wardrobe.facets == ["maker", "color", "type", "size", "tag"])
+        #expect(wardrobe.cardFields.contains("valuation"))
         #expect(wardrobe.features == ["outfits", "garment"])
         let records = try #require(views.first { $0.id == "records" }?.inventoryPresentation)
         #expect(records.cardFields.first == "artists")

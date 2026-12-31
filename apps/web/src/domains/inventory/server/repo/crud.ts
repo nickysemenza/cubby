@@ -21,6 +21,12 @@ import {
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
+import {
+  colorBook,
+  resolveProductColor,
+  type ColorBook,
+} from "~/domains/color/server/policy/resolve-color";
+import { loadColorBook } from "~/domains/color/server/repo/color";
 import { inventoryCatalogGrouping } from "~/domains/inventory/server/repo/catalog-grouping";
 import { inventorySearch } from "~/domains/inventory/server/repo/search-read-inventory";
 import {
@@ -44,6 +50,7 @@ import {
   storedEffectivePrice,
 } from "~/domains/product/server/repo/pricing";
 import { inventoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.inventory.gen";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
@@ -107,6 +114,7 @@ import {
   saveInventoryShelfCare,
   inventoryShelfCareAfterRecount,
 } from "./inventory-shelf-care";
+import { loadInventoryShelfAssignments } from "./inventory-shelf-write-state";
 import {
   inventoryDetailProduct,
   inventoryEntryOwnershipFields,
@@ -173,6 +181,95 @@ export const checkUniqueProductDuplicate = async (
   }
 
   return null;
+};
+
+type ColorHoldMap = ReadonlyMap<
+  string,
+  { noColor: boolean; noSecondColor: boolean }
+>;
+
+const EMPTY_COLOR_BOOK = colorBook([]);
+const EMPTY_COLOR_HOLDS: ColorHoldMap = new Map();
+
+async function loadInventoryColorHolds(
+  db: Database | DrizzleTransaction,
+  productIds: ProductId[],
+): Promise<ColorHoldMap> {
+  const holds = new Map<string, { noColor: boolean; noSecondColor: boolean }>();
+  if (productIds.length === 0) return holds;
+  for (const assignment of await loadInventoryShelfAssignments(
+    db,
+    productIds,
+  )) {
+    if (assignment.kind !== "none" && assignment.kind !== "set") continue;
+    const current = holds.get(assignment.subject) ?? {
+      noColor: false,
+      noSecondColor: false,
+    };
+    if (assignment.slot === "colorFamily") current.noColor = true;
+    if (assignment.slot === "secondaryColorFamily")
+      current.noSecondColor = true;
+    holds.set(assignment.subject, current);
+  }
+  return holds;
+}
+
+async function loadInventoryColorContext(
+  db: Database | DrizzleTransaction,
+  products: readonly Pick<typeof product.$inferSelect, "id" | "color">[],
+): Promise<{ colors: ColorBook; colorHolds: ColorHoldMap }> {
+  const namedColorProductIds = [
+    ...new Set(
+      products.filter((p) => Boolean(p.color?.trim())).map((p) => p.id),
+    ),
+  ];
+  if (namedColorProductIds.length === 0) {
+    return { colors: EMPTY_COLOR_BOOK, colorHolds: EMPTY_COLOR_HOLDS };
+  }
+  const [colors, colorHolds] = await Promise.all([
+    loadColorBook(db),
+    loadInventoryColorHolds(db, namedColorProductIds),
+  ]);
+  return { colors, colorHolds };
+}
+
+const resolveInventoryProductColor = (
+  colors: ColorBook,
+  holds: ColorHoldMap,
+  p: Pick<
+    typeof product.$inferSelect,
+    | "id"
+    | "brandId"
+    | "color"
+    | "colorFamily"
+    | "secondaryColorFamily"
+    | "colorSwatchHex"
+  >,
+) => {
+  if (
+    !p.color?.trim() &&
+    !p.colorFamily &&
+    !p.secondaryColorFamily &&
+    !p.colorSwatchHex
+  ) {
+    return null;
+  }
+  const held = holds.get(recordScopeKey("product", p.id));
+  const fact = resolveProductColor(colors, {
+    brandId: p.brandId,
+    color: p.color,
+    colorFamily: p.colorFamily,
+    secondaryColorFamily: p.secondaryColorFamily,
+    colorSwatchHex: p.colorSwatchHex,
+    noColor: held?.noColor,
+    noSecondColor: held?.noSecondColor,
+  });
+  return fact.name ||
+    fact.families.length > 0 ||
+    fact.hexes.length > 0 ||
+    fact.drawing
+    ? fact
+    : null;
 };
 
 /** The stored valuation (ADR 0021): rows, sort, filter and totals read one figure. */
@@ -302,7 +399,7 @@ export const inventoryScaffold = listScaffold<
             ...relations.inventory.full,
           },
         );
-        const [pricing, images] = await Promise.all([
+        const [pricing, images, colorContext] = await Promise.all([
           loadProductPricing(
             db,
             related.map((entry) => entry.product),
@@ -314,11 +411,17 @@ export const inventoryScaffold = listScaffold<
               entityId: entry.product.id,
             })),
           ),
+          loadInventoryColorContext(
+            db,
+            related.map((entry) => entry.product),
+          ),
         ]);
         return {
           byId: new Map(related.map((row) => [row.id, row])),
           pricing,
           images,
+          colors: colorContext.colors,
+          colorHolds: colorContext.colorHolds,
         };
       });
       const references = bind.batch(async ({ db, rows, idPage }) => {
@@ -347,16 +450,22 @@ export const inventoryScaffold = listScaffold<
             ...relations.inventory.list,
           },
         );
-        const prices = await loadStoredDerived(
-          db,
-          "product",
-          [...new Set(related.map((row) => row.productId))],
-          ["price"],
-        );
+        const listProductIds = [
+          ...new Set(related.map((row) => row.productId)),
+        ];
+        const [prices, colorContext] = await Promise.all([
+          loadStoredDerived(db, "product", listProductIds, ["price"]),
+          loadInventoryColorContext(
+            db,
+            related.map((row) => row.product),
+          ),
+        ]);
         return {
           kind: "list" as const,
           byId: new Map(related.map((row) => [row.id, row])),
           prices,
+          colors: colorContext.colors,
+          colorHolds: colorContext.colorHolds,
         };
       });
       return [
@@ -434,6 +543,11 @@ export const inventoryScaffold = listScaffold<
                     entry.product.id,
                   ).effectivePrice,
                   primaryGtin: primaryGtinOf(entry.product.externalIds),
+                  colorFact: resolveInventoryProductColor(
+                    loaded.loaded.colors,
+                    loaded.loaded.colorHolds,
+                    entry.product,
+                  ),
                 }),
               };
             }
@@ -459,6 +573,11 @@ export const inventoryScaffold = listScaffold<
                   entry.product,
                 ),
                 primaryGtin: primaryGtinOf(entry.product.externalIds),
+                colorFact: resolveInventoryProductColor(
+                  loaded.colors,
+                  loaded.colorHolds,
+                  entry.product,
+                ),
               }),
             };
           },
@@ -474,6 +593,11 @@ export const inventoryScaffold = listScaffold<
                 requireLoadedProductPricing(loaded.pricing, entry.product.id),
                 loaded.images.get(entityRefKey("product", entry.product.id)) ??
                   [],
+                resolveInventoryProductColor(
+                  loaded.colors,
+                  loaded.colorHolds,
+                  entry.product,
+                ),
               ),
             };
           },

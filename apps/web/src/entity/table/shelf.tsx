@@ -27,12 +27,18 @@ import { useInfiniteScrollSentinel } from "./use-infinite-scroll-sentinel";
  * desktop inspector yields fewer columns while keeping each card wide enough
  * for labels, pills, and dates to read without cramped mid-word truncation.
  */
-const shelfGridClass = (compact = false, contactSheet = false) =>
+const shelfGridClass = (
+  compact = false,
+  contactSheet = false,
+  layout: "grid" | "rows" = "grid",
+) =>
   contactSheet
     ? "grid gap-px [grid-template-columns:repeat(auto-fill,32px)]"
-    : compact
-      ? "grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(min(9rem,calc((100%_-_0.5rem)/2)),1fr))]"
-      : "grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(16.5rem,100%),1fr))]";
+    : layout === "rows"
+      ? "flex flex-col gap-2"
+      : compact
+        ? "grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(min(9rem,calc((100%_-_0.5rem)/2)),1fr))]"
+        : "grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(min(16.5rem,100%),1fr))]";
 
 /** The largest display transform the standard shelf card needs. */
 const SHELF_CARD_DISPLAY_WIDTH = 320;
@@ -76,12 +82,14 @@ export function ShelfCard({
   image,
   title,
   figure,
+  specStrip,
   facts,
   metaBadge,
   entity,
   record,
   extraCount = 0,
   compact = false,
+  layout = "grid",
   onInspect,
   onRowHover,
   onRowHoverEnd,
@@ -93,6 +101,8 @@ export function ShelfCard({
   title: string;
   /** Primary tabular figure (price, cost, amount) lifted to the leading meta slot. */
   figure?: ReactNode;
+  /** Inline compact spec tokens (e.g. size tag + color swatch) directly beneath the title. */
+  specStrip?: ReactNode;
   /** Up to 5 structured metadata facts (category, brand, location, person, date, note). */
   facts?: readonly {
     key: string;
@@ -106,6 +116,7 @@ export function ShelfCard({
   record?: unknown;
   extraCount?: number;
   compact?: boolean;
+  layout?: "grid" | "rows";
   onInspect?: () => void;
   onRowHover?: () => void;
   onRowHoverEnd?: () => void;
@@ -135,6 +146,99 @@ export function ShelfCard({
     onInspect();
   };
 
+  if (layout === "rows") {
+    return (
+      <Panel
+        tone="default"
+        flush
+        data-entity-card
+        className={cn(
+          "group/shelf-card relative flex min-w-0 items-center gap-3 overflow-hidden rounded-sheet border border-border px-3 py-2.5 transition-[border-color,box-shadow] duration-150 [contain-intrinsic-size:auto_76px] [content-visibility:auto] hover:border-hairline-strong hover:shadow-sheet",
+          selected && "border-primary ring-1 ring-primary",
+        )}
+        onMouseEnter={onRowHover}
+        onMouseLeave={onRowHoverEnd}
+      >
+        <div
+          className={cn(
+            "relative size-12 shrink-0 overflow-hidden rounded-well border border-border/60",
+            image ? "bg-[var(--orchard-image-well)] p-1" : "bg-well",
+          )}
+        >
+          <Image
+            src={image ?? ""}
+            alt={title}
+            preview={false}
+            displayWidth={64}
+            className="h-full w-full"
+            fallback={
+              <ShelfIdentityFallback entity={entity} compact record={record} />
+            }
+            loadingFallback={
+              <ShelfIdentityFallback
+                entity={entity}
+                compact
+                record={record}
+                loading
+              />
+            }
+          />
+        </div>
+        <RecordPillHost host="strip">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex min-w-0 items-baseline justify-between gap-2">
+              <Link
+                to={to}
+                params={params}
+                aria-label={title}
+                aria-current={selected ? "true" : undefined}
+                onClick={handleCardClick}
+                className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground-strong after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-sheet focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+                title={title}
+              >
+                {title}
+              </Link>
+              <div className="flex shrink-0 items-center gap-2">
+                {figure != null && (
+                  <span className="font-mono text-sm font-semibold text-foreground-strong tabular-nums">
+                    {figure}
+                  </span>
+                )}
+                {metaBadge != null && (
+                  <span className="relative z-10 shrink-0">{metaBadge}</span>
+                )}
+              </div>
+            </div>
+            {(specStrip || nonNoteFacts.length > 0) && (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground [&_a]:relative [&_a]:z-10">
+                {specStrip}
+                {nonNoteFacts.slice(0, 4).map((fact) => (
+                  <span
+                    key={fact.key}
+                    className="inline-flex min-w-0 items-center gap-1 truncate"
+                  >
+                    {fact.node}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </RecordPillHost>
+        {onInspect && (
+          <Link
+            to={to}
+            params={params}
+            aria-label={`Open detail page for ${title}`}
+            title={`Open ${title}`}
+            className="relative z-20 flex size-9 shrink-0 items-center justify-center rounded-control border border-border/80 bg-card/90 text-muted-foreground transition-[opacity,color,transform] duration-150 group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
+          >
+            <OpenIcon className="size-3.5" />
+          </Link>
+        )}
+      </Panel>
+    );
+  }
+
   return (
     <Panel
       tone="default"
@@ -152,7 +256,7 @@ export function ShelfCard({
     >
       <div
         className={cn(
-          "relative w-full shrink-0 overflow-hidden border-b border-border/70",
+          "relative w-full shrink-0 overflow-hidden border-b border-border/60",
           image ? "bg-[var(--orchard-image-well)]" : "bg-well",
           compact ? "aspect-square" : "aspect-[16/11]",
         )}
@@ -160,7 +264,7 @@ export function ShelfCard({
         <div
           className={cn(
             "relative h-full w-full",
-            image && (compact ? "p-1.5" : "p-3"),
+            image && (compact ? "p-1.5" : "p-2.5"),
           )}
         >
           <Image
@@ -168,7 +272,7 @@ export function ShelfCard({
             alt={title}
             preview={false}
             displayWidth={compact ? 140 : SHELF_CARD_DISPLAY_WIDTH}
-            className="h-full w-full rounded-[4px]"
+            className="h-full w-full"
             fallback={
               <ShelfIdentityFallback
                 entity={entity}
@@ -192,7 +296,7 @@ export function ShelfCard({
         <div
           className={cn(
             "flex min-w-0 flex-1 flex-col",
-            compact ? "gap-1 px-2.5 py-2" : "gap-2.5 px-3.5 py-3",
+            compact ? "gap-1 px-2.5 py-2" : "gap-2 px-3.5 py-3",
           )}
         >
           <div className="flex min-w-0 flex-col gap-1.5">
@@ -226,6 +330,11 @@ export function ShelfCard({
                 </span>
               )}
             </div>
+            {specStrip ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-tight text-foreground [&_a]:relative [&_a]:z-10">
+                {specStrip}
+              </div>
+            ) : null}
             {hasLeadBand ? (
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <div className="min-w-0 flex-1 truncate text-xs leading-tight text-muted-foreground [&_a]:relative [&_a]:z-10">
@@ -287,15 +396,30 @@ export function ShelfCard({
 function ShelfSkeleton({
   compact = false,
   contactSheet = false,
+  layout = "grid",
 }: {
   compact?: boolean;
   contactSheet?: boolean;
+  layout?: "grid" | "rows";
 }) {
   return (
-    <div className={shelfGridClass(compact, contactSheet)}>
-      {Array.from({ length: 12 }, (_, i) =>
+    <div className={shelfGridClass(compact, contactSheet, layout)}>
+      {Array.from({ length: layout === "rows" ? 8 : 12 }, (_, i) =>
         contactSheet ? (
           <Skeleton key={i} className="size-8 rounded-none" />
+        ) : layout === "rows" ? (
+          <Panel
+            key={i}
+            tone="default"
+            flush
+            className="flex items-center gap-3 rounded-sheet px-3 py-2.5"
+          >
+            <Skeleton className="size-12 shrink-0 rounded-well" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-3 w-1/3" />
+            </div>
+          </Panel>
         ) : (
           <Panel
             key={i}
@@ -343,6 +467,7 @@ export function ShelfGrid<T>({
   emptyState,
   compact = false,
   contactSheet = false,
+  layout = "grid",
   getItemId,
   onRetry,
 }: {
@@ -359,6 +484,8 @@ export function ShelfGrid<T>({
   compact?: boolean;
   /** Fixed-size, padding-free main-image tiles. */
   contactSheet?: boolean;
+  /** Declared card layout (`grid` vs compact horizontal `rows`). */
+  layout?: "grid" | "rows";
   onRetry?: () => void;
 }) {
   const sentinelRef = useInfiniteScrollSentinel(
@@ -379,7 +506,13 @@ export function ShelfGrid<T>({
   if (error && items.length === 0) return failure;
 
   if (isLoading && items.length === 0)
-    return <ShelfSkeleton compact={compact} contactSheet={contactSheet} />;
+    return (
+      <ShelfSkeleton
+        compact={compact}
+        contactSheet={contactSheet}
+        layout={layout}
+      />
+    );
 
   if (items.length === 0) return <>{emptyState}</>;
 
@@ -387,7 +520,9 @@ export function ShelfGrid<T>({
     <div aria-busy={infiniteScroll?.isTransitioning ?? false}>
       {failure}
       <div
-        className={grouping ? undefined : shelfGridClass(compact, contactSheet)}
+        className={
+          grouping ? undefined : shelfGridClass(compact, contactSheet, layout)
+        }
         data-testid={contactSheet ? "entity-contact-sheet" : "entity-card-grid"}
         data-compact={compact ? "true" : "false"}
         inert={infiniteScroll?.isTransitioning ? true : undefined}
@@ -403,7 +538,7 @@ export function ShelfGrid<T>({
               <section
                 key={section.key}
                 aria-label={section.label}
-                className="pb-3"
+                className={section.collapsed ? "pb-1" : "pb-3"}
               >
                 <SectionHeader
                   title={section.label}
@@ -419,11 +554,18 @@ export function ShelfGrid<T>({
                   aside={section.aside}
                   labelledTotals={section.columnTotals}
                   actions={section.actions}
-                  className="sticky top-[var(--app-chrome-top)] z-10 mb-3"
+                  className={cn(
+                    "sticky top-[var(--app-chrome-top)] z-10",
+                    section.collapsed ? "mb-0.5" : "mb-3",
+                  )}
                 />
-                <div className={shelfGridClass(compact, contactSheet)}>
-                  {section.items.map(renderCard)}
-                </div>
+                {!section.collapsed && (
+                  <div
+                    className={shelfGridClass(compact, contactSheet, layout)}
+                  >
+                    {section.items.map(renderCard)}
+                  </div>
+                )}
               </section>
             ))
           : items.map(renderCard)}

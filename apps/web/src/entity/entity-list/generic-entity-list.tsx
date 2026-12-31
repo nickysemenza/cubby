@@ -61,7 +61,10 @@ import {
 } from "~/entity/list-columns/types";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
-import { viewsForEntity } from "~/entity/model/view-manifest";
+import {
+  activeSavedViewFor,
+  viewsForEntity,
+} from "~/entity/model/view-manifest";
 import { usePageCount } from "~/entity/page/page";
 import { useFindSuggestionsAction } from "~/entity/suggestions/find-suggestions-dialog";
 import { adaptiveColumnPriority } from "~/entity/table/adaptive-column-priorities";
@@ -522,6 +525,25 @@ export function GenericEntityList({
   return body(view);
 }
 
+function useActiveSavedView(
+  queryClient: QueryClient,
+  entity: BrowserRoutedEntity,
+  columnFilters: ReadonlyArray<{ id: string; value: unknown }>,
+  sorting: ReadonlyArray<{ id: string; desc: boolean }>,
+) {
+  const savedViews = useMemo(
+    () => viewsForEntity(queryClient, entity),
+    [queryClient, entity],
+  );
+  return useMemo(() => {
+    const view = activeSavedViewFor(savedViews, columnFilters, sorting);
+    return {
+      view,
+      shelfLayout: view?.inventoryPresentation?.layout,
+    };
+  }, [savedViews, columnFilters, sorting]);
+}
+
 function ServerListBody({
   entity,
   view,
@@ -750,6 +772,12 @@ function ServerListBody({
     </div>
   );
 
+  const activeSavedView = useActiveSavedView(
+    queryClient,
+    entity,
+    list.workbench.table.state.columnFilters,
+    list.workbench.table.state.sorting,
+  );
   const body = (
     <>
       {parts.above?.(list)}
@@ -830,6 +858,10 @@ function ServerListBody({
                     infiniteScroll={list.workbench.infiniteScroll}
                     compact={density === "compact"}
                     contactSheet={view === "contact-sheet"}
+                    layout={activeSavedView.shelfLayout}
+                    activeView={activeSavedView.view}
+                    columnFilters={list.workbench.table.state.columnFilters}
+                    shelfCard={parts.shelfCard}
                     groupConfig={list.workbench.groupConfig}
                     onRetry={() =>
                       void list.workbench.refreshControls.onRefresh()

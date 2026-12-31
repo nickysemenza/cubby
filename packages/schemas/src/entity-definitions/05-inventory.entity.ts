@@ -20,6 +20,7 @@ import {
   borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
+import { garmentType } from "@cubby/schemas/garment";
 import { inventoryReadSchemas } from "../inventory-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { amount, positiveAmount } from "@cubby/schemas/codec";
@@ -192,10 +193,27 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "product", desc: false },
             ],
             view: "shelf",
+            layout: {
+              columnVisibility: {
+                size: true,
+                color: true,
+                garmentType: true,
+                brandName: true,
+                ownerLedgerPartyId: false,
+                verifiedAt: false,
+              },
+            },
             inventoryPresentation: {
               layout: "grid",
               facets: ["maker", "color", "type", "size", "tag"],
-              cardFields: ["maker", "color", "size", "location", "quantity"],
+              cardFields: [
+                "valuation",
+                "size",
+                "color",
+                "location",
+                "maker",
+                "quantity",
+              ],
               features: ["outfits", "garment"],
             },
             // Apparel is a taxonomy root, so its clothing types (Tops,
@@ -232,10 +250,23 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "product", desc: false },
             ],
             view: "shelf",
+            layout: {
+              columnVisibility: {
+                category: true,
+                brandName: true,
+                verifiedAt: false,
+              },
+            },
             inventoryPresentation: {
               layout: "grid",
               facets: ["category", "tag"],
-              cardFields: ["category", "location", "quantity", "owner"],
+              cardFields: [
+                "valuation",
+                "category",
+                "location",
+                "quantity",
+                "owner",
+              ],
               features: [],
             },
             groupBy: [{ key: "category", level: 2 }],
@@ -255,11 +286,19 @@ const { definition, readSchemas } = defineEntityModel(
             ],
             sort: [{ id: "product", desc: false }],
             view: "shelf",
+            layout: {
+              columnVisibility: {
+                category: true,
+                brandName: true,
+                verifiedAt: false,
+              },
+            },
             inventoryPresentation: {
               layout: "grid",
               facets: ["category", "tag"],
               cardFields: [
                 "artists",
+                "valuation",
                 "category",
                 "location",
                 "quantity",
@@ -282,10 +321,24 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "product", desc: false },
             ],
             view: "shelf",
+            layout: {
+              columnVisibility: {
+                category: true,
+                brandName: true,
+                ownerLedgerPartyId: false,
+                verifiedAt: false,
+              },
+            },
             inventoryPresentation: {
               layout: "grid",
               facets: ["category", "maker", "tag"],
-              cardFields: ["category", "maker", "location", "quantity"],
+              cardFields: [
+                "valuation",
+                "category",
+                "maker",
+                "location",
+                "quantity",
+              ],
               features: [],
             },
             pin: { surface: "home", order: 1 },
@@ -304,7 +357,13 @@ const { definition, readSchemas } = defineEntityModel(
             inventoryPresentation: {
               layout: "rows",
               facets: ["category", "tag"],
-              cardFields: ["category", "location", "quantity", "owner"],
+              cardFields: [
+                "valuation",
+                "category",
+                "location",
+                "quantity",
+                "owner",
+              ],
               features: [],
             },
           },
@@ -321,7 +380,7 @@ const { definition, readSchemas } = defineEntityModel(
             inventoryPresentation: {
               layout: "rows",
               facets: ["category", "tag"],
-              cardFields: ["category", "quantity", "owner"],
+              cardFields: ["valuation", "category", "quantity", "owner"],
               quickAction: "moveTo",
               features: [],
             },
@@ -339,7 +398,7 @@ const { definition, readSchemas } = defineEntityModel(
             inventoryPresentation: {
               layout: "rows",
               facets: ["category", "tag"],
-              cardFields: ["category", "location", "quantity"],
+              cardFields: ["valuation", "category", "location", "quantity"],
               features: [],
             },
           },
@@ -362,7 +421,13 @@ const { definition, readSchemas } = defineEntityModel(
             inventoryPresentation: {
               layout: "rows",
               facets: ["category", "tag"],
-              cardFields: ["location", "quantity", "category", "owner"],
+              cardFields: [
+                "valuation",
+                "location",
+                "quantity",
+                "category",
+                "owner",
+              ],
               features: [],
             },
           },
@@ -373,6 +438,7 @@ const { definition, readSchemas } = defineEntityModel(
             label: "Valuation",
             keys: ["valuation"],
             format: "currency",
+            group: true,
             requiresResults: ["valuation"],
           },
         ],
@@ -656,7 +722,8 @@ const { definition, readSchemas } = defineEntityModel(
             kind: "derived",
             sources: [
               { label: "Inventory amount" },
-              { label: "Acquisition costs and unit mappings" },
+              { entity: "expense", relation: null },
+              { label: "Unit mappings" },
             ],
           },
           explanation: {
@@ -735,6 +802,9 @@ const { definition, readSchemas } = defineEntityModel(
         location: { via: "location" },
         category: { via: "product.category" },
         brandName: { via: "product.brand.name" },
+        size: { via: "product.size" },
+        color: { via: "product.color" },
+        garmentType: { via: "product.garmentType" },
         // Stored (ADR 0021): the WASM unit-mapping graph cannot run in SQL,
         // so lists read the published figure instead of valuing every row.
         valuation: {
@@ -817,6 +887,9 @@ const { definition, readSchemas } = defineEntityModel(
           "valuation",
           "verifiedAt",
           "category",
+          "size",
+          "color",
+          "garmentType",
           "valuationStatus",
         ],
       },
@@ -976,6 +1049,40 @@ const { definition, readSchemas } = defineEntityModel(
           derived: true,
           deriveSchema: true,
           schemaDescription: "Filter by product brand name (substring)",
+        },
+        {
+          columnId: "size",
+          field: "sizeFilter",
+          kind: "text",
+          label: "Size",
+          placeholder: "Filter by size...",
+          derived: true,
+          deriveSchema: true,
+          schemaDescription: "Filter by product size label (substring)",
+        },
+        {
+          columnId: "color",
+          field: "colorFilter",
+          kind: "text",
+          label: "Color",
+          placeholder: "Filter by color...",
+          derived: true,
+          deriveSchema: true,
+          schemaDescription: "Filter by product color label (substring)",
+        },
+        {
+          columnId: "garmentType",
+          field: "garmentTypeFilter",
+          kind: "multiselect",
+          label: "Type",
+          placeholder: "Filter by garment type...",
+          derived: true,
+          deriveSchema: true,
+          options: garmentType.options.map((value) => ({
+            value,
+            label: value,
+          })),
+          schemaDescription: "Filter by product garment type",
         },
         {
           columnId: "category",

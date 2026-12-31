@@ -4,6 +4,12 @@ import { z } from "zod";
 import { moneyNullable } from "./money";
 import { amount } from "./codec";
 import { unitMappingWithMetadata } from "./unitmapping";
+import { garmentType } from "./garment";
+import {
+  productColorFact,
+  productColorFamily,
+  productSwatchHex,
+} from "./product-color";
 
 /** Cycle-safe field schemas consumed by the generated Inventory contract. */
 export const inventoryPlacement = z.enum(inventoryPlacementValues);
@@ -42,6 +48,13 @@ export const productInventoryEmbedFields = {
   fdc_id: fdcId.nullable(),
   brandName: z.string().nullable(),
   model: z.string().nullable(),
+  size: z.string().nullable(),
+  color: z.string().nullable(),
+  colorFamily: productColorFamily.nullable(),
+  secondaryColorFamily: productColorFamily.nullable(),
+  colorSwatchHex: productSwatchHex.nullable(),
+  colorFact: productColorFact.nullable(),
+  garmentType: garmentType.nullable(),
   notes: z.string().nullable(),
   expectedQuantity: z.number().int().positive().nullable(),
   category: rawProductCategory.nullable(),
