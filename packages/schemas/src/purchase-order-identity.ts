@@ -9,8 +9,10 @@ const HASH_LABEL = String.raw`^${SPACE}*${LABEL_WORDS}{1,3}#${SPACE}*`;
 const ORDER_EDGE_SPACE = String.raw`^${SPACE}+|${SPACE}+$`;
 const ORDER_HASH = "^#+";
 
-const ID_LABEL_RE = new RegExp(ID_LABEL, "iu");
-const HASH_LABEL_RE = new RegExp(HASH_LABEL, "iu");
+// Match Postgres POSIX regexes: `i` without `u` keeps ASCII-only case folding
+// so Kelvin sign (U+212A) and long s (U+017F) are not folded into label letters.
+const ID_LABEL_RE = new RegExp(ID_LABEL, "i");
+const HASH_LABEL_RE = new RegExp(HASH_LABEL, "i");
 const ORDER_SPACE_RE = new RegExp(ORDER_EDGE_SPACE, "gu");
 const ORDER_HASH_RE = new RegExp(ORDER_HASH, "u");
 const trimOrder = (value: string) => value.replace(ORDER_SPACE_RE, "");
@@ -38,7 +40,8 @@ export const canonicalOrderId = (value: string | null): string | null => {
 export const normalizeOrderKey = (value: string): string =>
   withoutHash(canonicalOrderId(value) ?? "").toUpperCase();
 
-// Root Unicode uppercase and the same whitespace rules as the JavaScript key.
+// Root Unicode uppercase and the same whitespace rules as the JavaScript key;
+// rare Unicode uppercase differences between JS and ICU are accepted.
 export const NORMALIZED_ORDER_ID_SQL = [
   "upper(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(",
   `, '${ID_LABEL}', '', 'i'), '${HASH_LABEL}', '', 'i'), '${ORDER_EDGE_SPACE}', '', 'g'), '${ORDER_HASH}', ''), '${ORDER_EDGE_SPACE}', '', 'g') COLLATE "und-x-icu")`,
