@@ -67,8 +67,12 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
         }
     }
     package var title: String {
-        if isLinked { return baseTitle }
-        return venue?.name ?? homeTitle ?? baseTitle
+        switch destination {
+        case .linked: baseTitle
+        // Linking keeps a name the member already gave the meal.
+        case .recorded: [baseTitle, venue?.name].compactMap(\.self).joined(separator: " · ")
+        case .new: venue?.name ?? homeTitle ?? baseTitle
+        }
     }
 
     package var homeTitle: String? {

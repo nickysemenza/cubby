@@ -163,6 +163,11 @@ struct PhotoMealRestaurantMatcherTests {
         ).suggesting(suggestion)
         #expect(unnamed.title == "Name this Sample Café – Midtown")
         #expect(named.title == "Link charge")
+        let recorded = PhotoMealCard(
+            destination: .recorded(mealID: "MEA-fixture", title: "Birthday dinner"),
+            day: day, slot: "dinner", photos: []
+        ).suggesting(suggestion)
+        #expect(recorded.title == "Birthday dinner · Sample Café – Midtown")
         let actionID = UUID()
         let first = try #require(unnamed.linkInput(mealID: unnamed.id, actionID: actionID))
         let retry = try #require(unnamed.linkInput(mealID: unnamed.id, actionID: actionID))
