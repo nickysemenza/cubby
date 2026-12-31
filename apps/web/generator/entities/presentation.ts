@@ -12,6 +12,7 @@ import { IMAGE_FIELD_KEYS } from "@cubby/schemas/compiler/image-field-keys";
 import { curatedConnectionViews } from "@cubby/schemas/compiler/connected-view-definitions";
 import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { DeclaredSection } from "@cubby/schemas/entity-definitions/sections";
+import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
 import type { OutputKey } from "@cubby/schemas/record-page";
 import { relationSectionPlanSchema } from "@cubby/schemas/entity-definitions/relation-plan";
 import type {
@@ -1644,7 +1645,9 @@ export function resolveRelationSectionPlans(
             columns: resolvedColumns,
             sort: section.sort ?? relationDefaultSort(target, context),
             limit: section.limit,
-            pageSize: section.limit ?? 50,
+            // A section that holds nothing back reads every row at once.
+            pageSize:
+              section.limit ?? (section.rows === "all" ? MAX_PAGE_SIZE : 50),
             groupBy: section.groupBy,
             backReferenceColumn,
             derived: relation.provenance.kind === "derived",

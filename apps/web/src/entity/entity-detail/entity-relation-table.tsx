@@ -64,8 +64,10 @@ import { columnMoneySummary } from "~/ui/data-ink/table/bulk/table-money";
 import {
   createCubbyColumnHelper,
   createCubbyColumnCollection,
+  type CubbyRow as Row,
   type CubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { groupSections } from "~/ui/data-ink/table/use-grouped-list";
 import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { Button } from "~/ui/primitives/button";
@@ -81,7 +83,14 @@ import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
 import { type SectionLoadReport, useReportSectionLoad } from "./detail-slots";
 import { HeldRows } from "./page/held-rows";
 import { usePageSectionReporter } from "./page/page-loads-context";
-import { PurchaseReceiptLines } from "./page/purchase-receipt";
+import {
+  isUncategorizedLine,
+  purchaseLineDetail,
+  purchaseLineShares,
+  PurchaseReceiptTotals,
+  ReceiptLineCost,
+  purchaseReceiptTotals,
+} from "./page/purchase-receipt";
 import { overviewReadSize, overviewRows } from "./plan/plan-detail-page";
 import { RelationScopeContext } from "./relation-scope";
 import {
@@ -112,7 +121,8 @@ const isListEntity = (value: string): value is ListEntity =>
  * this, its rows request it and the first page keys on it, so a painted
  * column always has its value. A section without `columns` keeps the
  * target's own hidden defaults; `declaredOnly` also drops the columns every
- * list adds beside the declared ones.
+ * list adds beside the declared ones. The title names the row, so it always
+ * shows.
  */
 function relationColumnVisibility(
   queryClient: QueryClient,
@@ -120,9 +130,10 @@ function relationColumnVisibility(
   declaredOnly: boolean,
 ): Record<string, boolean> {
   const { fields, relatedViews } = entityMetadata(queryClient, plan.target);
+  const { titleField } = entityRoster[plan.target];
   const visibility = Object.fromEntries(
     fields.fields
-      .filter((field) => field.display.list)
+      .filter((field) => field.display.list && field.key !== titleField)
       .map((field) => {
         const id = field.display.columnId ?? field.key;
         const added =
@@ -158,13 +169,7 @@ const relationReadProjection =
       ...visibility,
     });
     return [
-      ...new Set([
-        ...fields,
-        ...entityRowActionReadFields(entity),
-        ...(plan.source === "purchase" && plan.relation === "expenses"
-          ? ["productQuantityUnit", "printedQuantity", "future"]
-          : []),
-      ]),
+      ...new Set([...fields, ...entityRowActionReadFields(entity)]),
     ].sort();
   };
 
@@ -326,6 +331,9 @@ const EMBEDDED_TABLE_STATE = {
 
 const PURCHASED_COLUMN_PRIORITY = ["purchased", "dataQuality"] as const;
 
+/** Where a receipt's totals sit, always in view. */
+const RECEIPT_COST_COLUMN = "cost";
+
 const EvidenceContext = createContext<Map<
   string,
   ConnectedRecordsOutput["items"][number]
@@ -374,7 +382,10 @@ type EntityRelationTableProps = {
   operations?: EntityRelationTableOperations;
   /** Rows to show on the overview; null uses the full page size and full paging. */
   overviewLimit?: number | null;
-  /** Purchase overview uses the same expense query and offers the full table. */
+  /**
+   * The purchase whose receipt these lines are: the table keeps the declared
+   * column order and ends on the purchase's own totals.
+   */
   purchaseReceipt?: object;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
@@ -722,6 +733,7 @@ function LiveEntityRelationTable({
   const onSaveField = useEntityFieldSave(target, {
     mutationPort: operations.mutationPort,
   });
+  const isReceipt = purchaseReceipt !== undefined;
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<BaseListRow>((add) => {
@@ -755,7 +767,22 @@ function LiveEntityRelationTable({
             (column) =>
               plan.columns !== null || column.id !== plan.backReferenceColumn,
           )
-          .visit(add);
+          .visit((column) =>
+            // A column group would pull its members out of the receipt's order.
+            add(
+              isReceipt
+                ? {
+                    ...column,
+                    meta: attachCubbyColumnMeta({
+                      ...column.meta,
+                      columnGroup: undefined,
+                      // The other columns scroll beside it, never the cost.
+                      pinnedEnd: column.id === RECEIPT_COST_COLUMN,
+                    }),
+                  }
+                : column,
+            ),
+          );
         if (movementSource !== null)
           add(
             helper.display({
@@ -793,6 +820,7 @@ function LiveEntityRelationTable({
       movementSource,
       queryClient,
       PurchasedCell,
+      isReceipt,
     ],
   );
   const tableStateOptions = useMemo(
@@ -818,7 +846,11 @@ function LiveEntityRelationTable({
     scopeFilters: scope,
     columns,
     initialColumnVisibility,
-    columnPriority: PurchasedCell ? PURCHASED_COLUMN_PRIORITY : undefined,
+    columnPriority: PurchasedCell
+      ? PURCHASED_COLUMN_PRIORITY
+      : isReceipt
+        ? (plan.columns ?? undefined)
+        : undefined,
     overviewRowsOf: (total) => overviewRows(overviewLimit, total),
     tableStateOptions,
     hiddenFilterColumns,
@@ -1020,10 +1052,12 @@ function RelationPhoneRows({
   plan,
   list,
   title,
+  purchaseReceipt,
   held,
   onShowTable,
 }: {
   plan: EntityRelationTableProps["plan"];
+  purchaseReceipt?: object;
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
   held: ReactNode;
@@ -1032,6 +1066,9 @@ function RelationPhoneRows({
   const queryClient = useQueryClient();
   const { target } = plan;
   const loaded = list.workbench.table.getRowModel().rows;
+  const receiptColumns = purchaseReceipt
+    ? (plan.columns ?? undefined)
+    : undefined;
   const phoneRow = (
     row: (typeof loaded)[number],
     id: string = row.id,
@@ -1044,7 +1081,8 @@ function RelationPhoneRows({
       queryClient,
       target,
       original,
-      4,
+      receiptColumns?.length ?? 4,
+      receiptColumns,
     );
     const drawn = (column: string) => {
       const cell = row
@@ -1065,8 +1103,17 @@ function RelationPhoneRows({
       ),
       detail: [
         ...facts
-          .filter(({ key }) => key !== plan.backReferenceColumn)
-          .slice(0, 2)
+          .filter(
+            ({ key }) =>
+              key !== plan.backReferenceColumn &&
+              // The shares beneath the line name its categories.
+              !(
+                purchaseReceipt &&
+                key === "spendingCategoryId" &&
+                purchaseLineShares(original).length > 0
+              ),
+          )
+          .slice(0, receiptColumns?.length ?? 2)
           .map(({ key, label: fact, node, needsLabel }) => ({
             id: key,
             node: needsLabel ? (
@@ -1077,12 +1124,22 @@ function RelationPhoneRows({
               node
             ),
           })),
+        ...(purchaseReceipt && isUncategorizedLine(original)
+          ? [{ id: "uncategorized", node: "Uncategorized" }]
+          : []),
         ...RELATION_COLUMNS.flatMap((column) => {
           const node = drawn(column);
           return node === null ? [] : [{ id: column, node }];
         }),
       ],
-      trailing: figure?.node,
+      trailing: purchaseReceipt ? (
+        <ReceiptLineCost row={original} />
+      ) : (
+        figure?.node
+      ),
+      below: purchaseReceipt
+        ? purchaseLineDetail(original, purchaseReceipt)
+        : undefined,
     };
   };
   const { groupConfig } = list.workbench;
@@ -1110,7 +1167,16 @@ function RelationPhoneRows({
     <PhoneRows
       label={title}
       rows={rows}
-      held={held}
+      held={
+        purchaseReceipt ? (
+          <>
+            <PurchaseReceiptTotals record={purchaseReceipt} />
+            {held}
+          </>
+        ) : (
+          held
+        )
+      }
       onShowTable={onShowTable}
     />
   );
@@ -1153,6 +1219,8 @@ function RelationWorkbench({
   const asTable = tableLimit === overviewLimit;
   const showTable = () => setTableLimit(overviewLimit);
   const filtered = list.workbench.table.state.columnFilters.length > 0;
+  const receiptDetail = (row: Row<BaseListRow>) =>
+    purchaseReceipt ? purchaseLineDetail(row.original, purchaseReceipt) : null;
   const held = list.heldRows ? <HeldRows {...list.heldRows} /> : null;
   // On Overview, keep the slice capped at overviewLimit; full views page through everything.
   const model =
@@ -1165,39 +1233,19 @@ function RelationWorkbench({
           },
         }
       : list.workbench;
-  if (
-    purchaseReceipt &&
-    !asTable &&
-    !filtered &&
-    !model.isLoading &&
-    !model.infiniteScroll.isTransitioning &&
-    list.data.length > 0
-  )
-    return (
-      <>
-        <PurchaseReceiptLines
-          rows={list.workbench.table
-            .getRowModel()
-            .rows.map(({ original }) => original)}
-          record={purchaseReceipt}
-          paging={model.infiniteScroll}
-          onShowTable={showTable}
-        />
-        {held}
-      </>
-    );
   // A tab of its own and "Show as table" keep the sortable table.
-  if (onPage && mobile && !fillViewport && !asTable && !purchaseReceipt)
+  if (onPage && mobile && !fillViewport && !asTable)
     return (
       <RelationPhoneRows
         plan={plan}
         list={list}
         title={title}
+        purchaseReceipt={purchaseReceipt}
         held={held}
         onShowTable={showTable}
       />
     );
-  const table = (
+  return (
     <ListWorkbench<BaseListRow>
       model={model}
       mode="embedded"
@@ -1206,6 +1254,32 @@ function RelationWorkbench({
       ariaLabel={title}
       heldRows={held && { note: held, total: list.heldRows?.total }}
       fillViewport={fillViewport}
+      {...(purchaseReceipt && {
+        growWithRows: true,
+        rowDetail: {
+          openIds: new Set(
+            list.workbench.table
+              .getRowModel()
+              .rows.flatMap((row) => (receiptDetail(row) ? [row.id] : [])),
+          ),
+          render: (row: Row<BaseListRow>) => (
+            // Under the name, past the image.
+            <div className="border-b border-hairline-soft ps-[calc(var(--table-row-height)+0.25rem)] pb-1.5">
+              {receiptDetail(row)}
+            </div>
+          ),
+        },
+        // The rule goes under the detail, not between it and its line.
+        getRowClassName: (row: Row<BaseListRow>) =>
+          receiptDetail(row) ? "[&>td]:bg-none!" : undefined,
+        // Filtered rows no longer add up to the purchase.
+        statedTotals: filtered
+          ? undefined
+          : {
+              columnId: RECEIPT_COST_COLUMN,
+              rows: purchaseReceiptTotals(purchaseReceipt),
+            },
+      })}
       contextualStatus={
         descendants ? (
           <div className="flex items-center gap-1">
@@ -1237,23 +1311,5 @@ function RelationWorkbench({
         },
       })}
     />
-  );
-  return purchaseReceipt && (asTable || filtered) ? (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={() => {
-          if (filtered) model.table.setColumnFilters([]);
-          setTableLimit(undefined);
-        }}
-      >
-        Show as receipt
-      </Button>
-      {table}
-    </>
-  ) : (
-    table
   );
 }

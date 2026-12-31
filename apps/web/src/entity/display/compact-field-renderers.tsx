@@ -12,6 +12,7 @@ import {
   CategoryLabel,
   CategoryLabelById,
 } from "~/entity/presentation/category-label";
+import { formatUnits } from "~/lib/number-format";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import { EntityQualityFact } from "./data-quality-value";
@@ -97,6 +98,34 @@ const productRenderers = {
   >
 >;
 
+const quantityRow = z.object({
+  productQuantity: z.number().nullish(),
+  productQuantityUnit: z.string().nullish(),
+  printedQuantity: z.number().nullish(),
+});
+
+/** The product quantity with its unit, else the count the receipt printed. */
+const expenseQuantity: CompactFieldRenderer = (record) => {
+  const parsed = quantityRow.safeParse(record);
+  if (!parsed.success) return undefined;
+  const { productQuantity, productQuantityUnit, printedQuantity } = parsed.data;
+  if (productQuantity != null)
+    return (
+      <span className="tabular-nums">
+        {formatUnits(productQuantity)}
+        {productQuantityUnit ? ` ${productQuantityUnit}` : null}
+      </span>
+    );
+  return printedQuantity == null ? undefined : (
+    <span
+      className="text-muted-foreground tabular-nums"
+      title="Printed on the receipt"
+    >
+      {formatUnits(printedQuantity)}
+    </span>
+  );
+};
+
 /** A row-backed domain renderer shared by lists, relation tables, and shelves. */
 export function compactFieldRendererFor(
   entity: Entity,
@@ -110,6 +139,8 @@ export function compactFieldRendererFor(
         envelope={record.fields.dataQuality}
       />
     ));
+  if (entity === "expense" && fieldKey === "productQuantity")
+    return expenseQuantity;
   if (entity !== "product") return null;
   return (
     Object.entries(productRenderers).find(([key]) => key === fieldKey)?.[1] ??

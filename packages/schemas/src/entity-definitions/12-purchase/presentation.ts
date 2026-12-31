@@ -61,18 +61,21 @@ export const purchasePresentation = defineEntityPresentation({
     {
       kind: "relation",
       id: "expenses",
-      title: "Expenses",
+      title: "Receipt lines",
       weight: "answer",
+      // A total beside only some of its lines reads as a mistake.
+      rows: "all",
       relation: "expenses",
       filter: { descriptor: "purchaseIdFilter" },
+      // In the order a receipt reads.
       columns: [
-        "cost",
         "productQuantity",
-        "productId",
         "spendingCategoryId",
         "projectId",
-        "lineKind",
+        "productId",
+        "cost",
       ],
+      sort: { field: "receiptOrder", direction: "asc" },
     },
     {
       kind: "custom",

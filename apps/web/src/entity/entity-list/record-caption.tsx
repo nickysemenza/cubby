@@ -5,6 +5,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { QueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
+import { compactFieldRendererFor } from "~/entity/display/compact-field-renderers";
 import {
   type DisplayField,
   renderCompactFieldValue,
@@ -109,6 +110,8 @@ export function recordCardMetadata(
   entity: Entity,
   row: object,
   maxFacts = 3,
+  /** Exactly these fields, in this order, instead of the record's own pick. */
+  keys?: readonly string[],
 ): RecordCardMetadata {
   const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return { facts: [] };
@@ -140,15 +143,17 @@ export function recordCardMetadata(
     [...fieldsByKey.values()].map(({ display }) => display.labelPath),
   );
   const candidateKeys = [
-    ...new Set([
-      ...(summary.list.shelf?.subtitle ?? []),
-      ...summary.searchFacts,
-      ...(summary.detail.hero.chip ? [summary.detail.hero.chip] : []),
-      ...(summary.detail.hero.breadcrumb
-        ? [summary.detail.hero.breadcrumb]
-        : []),
-      ...orderedListKeys,
-    ]),
+    ...new Set(
+      keys ?? [
+        ...(summary.list.shelf?.subtitle ?? []),
+        ...summary.searchFacts,
+        ...(summary.detail.hero.chip ? [summary.detail.hero.chip] : []),
+        ...(summary.detail.hero.breadcrumb
+          ? [summary.detail.hero.breadcrumb]
+          : []),
+        ...orderedListKeys,
+      ],
+    ),
   ].filter(
     (key) =>
       key !== titleField &&
@@ -183,7 +188,13 @@ export function recordCardMetadata(
       if (reference.items.length === 0) continue;
     } else {
       const rawValue = storedCardValue(row, field, resolution);
-      if (isEmptyCardValue(rawValue, field.display.format)) continue;
+      if (
+        isEmptyCardValue(rawValue, field.display.format) &&
+        // A named field may still have a stand-in, such as a printed count.
+        (keys === undefined ||
+          compactFieldRendererFor(entity, field.key)?.(row) == null)
+      )
+        continue;
       if (field.kind === "number" && rawValue === 0) continue;
       if (field.kind === "json" && field.display.format === null) {
         if (typeof rawValue !== "string" || rawValue.trim().length === 0)

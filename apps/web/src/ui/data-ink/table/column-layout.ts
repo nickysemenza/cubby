@@ -851,7 +851,12 @@ export function pinnedColumnWidthVariables(
   return inherited;
 }
 
-type ColumnDescriptor = { id: string; role?: EntityColumnRole; group?: string };
+type ColumnDescriptor = {
+  id: string;
+  role?: EntityColumnRole;
+  group?: string;
+  pinnedEnd?: boolean;
+};
 
 function columnDescriptorsFromDefs<TData extends RowData>(
   columns: MaterializedColumnDef<TData>[],
@@ -876,6 +881,7 @@ function columnDescriptorsFromDefs<TData extends RowData>(
           id,
           role: def.meta?.entityColumnRole,
           group: def.meta?.columnGroup,
+          pinnedEnd: def.meta?.pinnedEnd,
         });
     }
   };
@@ -1086,7 +1092,10 @@ function computeDefaultLayout(
     ],
     columnPinning: {
       start: [...lockedStart, ...pinnedIdentity],
-      end: lockedEnd,
+      end: [
+        ...descriptors.flatMap(({ id, pinnedEnd }) => (pinnedEnd ? [id] : [])),
+        ...lockedEnd,
+      ],
     },
     columnVisibility,
     // Nothing here is persisted anymore; a resize simply becomes TanStack's own

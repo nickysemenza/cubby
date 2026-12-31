@@ -102,6 +102,8 @@ export interface CubbyColumnMeta<TData = CellData> {
   rowMenu?: (row: TData) => ReactNode;
   /** The declaration's thematic band; columns in a band move and pin together. */
   columnGroup?: string;
+  /** Starts pinned at the right edge, before the row's actions; can be unpinned. */
+  pinnedEnd?: boolean;
   /** Generated origin metadata for relation-backed or computed values. */
   provenance?: EntityFieldProvenance | null;
   /** How footers and relation headings summarize a money column (`sum` | `avg` | `none`). */

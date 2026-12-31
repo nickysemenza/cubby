@@ -148,7 +148,8 @@ const defaultLimit = (
   section: DeclaredSection,
   weight: SectionWeight,
 ): number | null => {
-  if ("rows" in section && section.rows !== undefined) return section.rows;
+  if ("rows" in section && section.rows !== undefined)
+    return section.rows === "all" ? null : section.rows;
   switch (section.kind) {
     case "relation":
     case "report":

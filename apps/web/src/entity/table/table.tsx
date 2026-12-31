@@ -145,11 +145,13 @@ type DesktopPaneStyle = React.CSSProperties & {
 function desktopPaneStyle({
   embedded,
   fillViewport,
+  growWithRows,
   paneMaxHeight,
   entity,
 }: {
   embedded: boolean;
   fillViewport: boolean;
+  growWithRows: boolean;
   paneMaxHeight: number | null;
   entity?: Entity;
 }): DesktopPaneStyle {
@@ -163,6 +165,7 @@ function desktopPaneStyle({
       paneMaxHeight === null ? "calc(100dvh - 14rem)" : `${paneMaxHeight}px`;
     return style;
   }
+  if (embedded && growWithRows) return style;
   // Match the virtualizer's initial estimate so the first layout cannot mount
   // the whole page and request more rows before the pane is measured.
   const height =
@@ -192,6 +195,15 @@ export interface RTableProps<TItem extends RowData> {
    * of its row count, and its totals say they cover every row.
    */
   heldRows?: { note: ReactNode; total: number | undefined } | null;
+  /**
+   * An embedded table's totals as its record states them, one footer row each,
+   * in place of the count and sums the footer works out from its rows.
+   */
+  statedTotals?: {
+    /** The column each value sits under; its label sits under the name. */
+    columnId: string;
+    rows: readonly { id: string; label: ReactNode; value: ReactNode }[];
+  };
   timing?: QueryTiming;
   /** Entity owning the table’s query, actions and empty state. */
   entity?: Entity;
@@ -285,6 +297,11 @@ export interface RTableProps<TItem extends RowData> {
    * the viewport's bottom edge instead of the stacked 60vh cap.
    */
   fillViewport?: boolean;
+  /**
+   * An `embedded` table whose rows must all be in view at once, such as a
+   * receipt above its total: the pane grows with them and never scrolls down.
+   */
+  growWithRows?: boolean;
   /** Fill a height-bounded flex workbench. Only the table rows scroll. */
   fillContainer?: boolean;
   /**
@@ -593,21 +610,23 @@ function rowCountColumnId<TItem extends RowData>(
  * system: the row count under the identity and a sum under each money column
  * additive for the record the table sits on. Server aggregates keep their
  * full-set totals; other money columns sum the loaded rows. A single row
- * needs no footer.
+ * needs no footer, unless the record states totals of its own.
  */
 function PinnedTableFooter<TItem extends RowData>({
   table,
   unpaintedColumns,
   heldRows,
+  statedTotals,
 }: {
   table: ITable<TItem>;
   unpaintedColumns: ReadonlySet<string>;
   heldRows: RTableProps<TItem>["heldRows"];
+  statedTotals: RTableProps<TItem>["statedTotals"];
 }) {
   const count =
     table.options.meta?.serverTotals?.totalCount ??
     table.getFilteredRowModel().rows.length;
-  if (count < 2) return null;
+  if (statedTotals ? statedTotals.rows.length === 0 : count < 2) return null;
   const startGroups = table.getStartFooterGroups();
   const centerGroups = table.getCenterFooterGroups();
   const endGroups = table.getEndFooterGroups();
@@ -630,24 +649,43 @@ function PinnedTableFooter<TItem extends RowData>({
       ),
     }),
   );
-  const noteColumnId = heldRows
-    ? rowCountColumnId(
-        (footerGroups[0]?.leading ?? []).map(({ column }) => column),
+  const labelColumnId = rowCountColumnId(
+    (footerGroups[0]?.leading ?? []).map(({ column }) => column),
+  );
+  const rows: {
+    id: string;
+    group: (typeof footerGroups)[number];
+    contentFor: (columnId: string) => ReactNode;
+  }[] = statedTotals
+    ? footerGroups.slice(0, 1).flatMap((group) =>
+        statedTotals.rows.map(({ id, label, value }) => ({
+          id,
+          group,
+          contentFor: (columnId) =>
+            columnId === statedTotals.columnId
+              ? value
+              : columnId === labelColumnId
+                ? label
+                : null,
+        })),
       )
-    : undefined;
+    : footerGroups.map((group) => ({
+        id: group.id,
+        group,
+        contentFor: (columnId) =>
+          columnId === labelColumnId ? heldRows?.note : undefined,
+      }));
   return (
     <TableFooter className="border-t border-hairline-strong bg-card text-sm font-semibold">
-      {footerGroups.map((group) => (
-        <TableRow key={group.id} className="hover:bg-card">
+      {rows.map(({ id, group, contentFor }) => (
+        <TableRow key={id} className="hover:bg-card">
           {group.leading.map((header) => (
             <PinnedFooterCell
               key={header.id}
               header={header}
               table={table}
               heldRows={heldRows}
-              note={
-                header.column.id === noteColumnId ? heldRows?.note : undefined
-              }
+              content={contentFor(header.column.id)}
             />
           ))}
           <TableCell
@@ -661,6 +699,7 @@ function PinnedTableFooter<TItem extends RowData>({
               header={header}
               table={table}
               heldRows={heldRows}
+              content={contentFor(header.column.id)}
             />
           ))}
         </TableRow>
@@ -673,15 +712,15 @@ function PinnedFooterCell<TItem extends RowData>({
   header,
   table,
   heldRows,
-  note,
+  content,
 }: {
   header: ReturnType<
     ITable<TItem>["getStartFooterGroups"]
   >[number]["headers"][number];
   table: ITable<TItem>;
   heldRows: RTableProps<TItem>["heldRows"];
-  /** Drawn in place of this cell's own content. */
-  note?: ReactNode;
+  /** Drawn in place of this cell's own content; null leaves it empty. */
+  content?: ReactNode;
 }) {
   const { pinned, boundary, inset } = pinnedColumnPosition(
     table,
@@ -703,8 +742,9 @@ function PinnedFooterCell<TItem extends RowData>({
   const population = table.options.meta?.serverTotals?.totalCount;
   const count = population ?? loaded.length;
   const footer =
-    note ??
-    (total !== undefined ? (
+    content !== undefined ? (
+      content
+    ) : total !== undefined ? (
       moneySummary === "avg" || heldRows ? (
         <span className="inline-flex max-w-full flex-wrap items-baseline justify-end gap-x-1">
           <span className="font-sans text-xs font-normal whitespace-nowrap text-muted-foreground">
@@ -728,7 +768,7 @@ function PinnedFooterCell<TItem extends RowData>({
       </span>
     ) : (
       flexRender(header.column.columnDef.footer, header.getContext())
-    ));
+    );
   return (
     <TableCell
       data-column-id={header.column.id}
@@ -1017,6 +1057,7 @@ function DesktopTableView<TItem extends RowData>({
   entity,
   embedded = false,
   fillViewport = false,
+  growWithRows = false,
   fillContainer = false,
   externalToolbar,
   desktopToolbar,
@@ -1025,6 +1066,7 @@ function DesktopTableView<TItem extends RowData>({
   timing,
   ariaLabel,
   heldRows,
+  statedTotals,
   statusContent,
   tableBody,
   footerContent,
@@ -1037,11 +1079,13 @@ function DesktopTableView<TItem extends RowData>({
   | "entity"
   | "embedded"
   | "fillViewport"
+  | "growWithRows"
   | "fillContainer"
   | "infiniteScroll"
   | "timing"
   | "ariaLabel"
   | "heldRows"
+  | "statedTotals"
   | "footerContent"
 > & {
   rowContextMenu: ReturnType<typeof useRowContextMenu<TItem>>;
@@ -1076,6 +1120,7 @@ function DesktopTableView<TItem extends RowData>({
     : desktopPaneStyle({
         embedded,
         fillViewport,
+        growWithRows,
         paneMaxHeight,
         entity,
       });
@@ -1178,6 +1223,7 @@ function DesktopTableView<TItem extends RowData>({
                 table={table}
                 unpaintedColumns={unpaintedColumns}
                 heldRows={heldRows}
+                statedTotals={statedTotals}
               />
             )}
           </Table>
@@ -1445,6 +1491,8 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             timing={timing}
             ariaLabel={ariaLabel}
             heldRows={props.heldRows}
+            statedTotals={props.statedTotals}
+            growWithRows={props.growWithRows}
             statusContent={statusContent}
             tableBody={
               <VirtualTableBody

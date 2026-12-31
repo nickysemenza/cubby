@@ -792,6 +792,7 @@ Rules:
         display: {
           columnGroup: "Links",
           columnLabel: "Quantity",
+          readFields: ["productQuantityUnit", "printedQuantity"],
           // One on most product-linked rows.
           listHidden: true,
           width: "sm",
@@ -1201,6 +1202,8 @@ Rules:
       purchaseId: { via: "purchase.vendor" },
       orderId: { via: "purchase.orderId" },
       costSign: { type: "enum", options: ["negative", "positive"] },
+      // Items, then tax, shipping, discounts and fees.
+      receiptOrder: { type: "number" },
       // Belongs to a disposal Purchase (a relationship, not a negative line).
       disposalPurchase: { type: "boolean" },
       ledgerPartyId: { via: "attributions.ledgerParty" },
@@ -1223,6 +1226,7 @@ Rules:
         "name",
         "cost",
         "lineKind",
+        "receiptOrder",
         "productQuantity",
         "costType",
         "trade",
