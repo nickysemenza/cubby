@@ -1,9 +1,18 @@
+import {
+  countProgress,
+  cursorProgress,
+  fractionProgress,
+  freshnessProgress,
+  goalProgressSchema,
+} from "@cubby/schemas/background-overview";
 import { buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { observabilityHandlers } from "~/domains/observability/server/operations/observability.server";
+import { projectBackgroundOverview } from "~/domains/observability/server/repo/background-overview";
+import type { BackgroundOverviewSnapshot } from "~/domains/observability/server/repo/background-overview-inputs";
 import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
 import { workQueueHandlers } from "~/domains/work/server/operations/work-queue.server";
 import * as readCronGateModule from "~/domains/work/server/repo/read-cron-gate";
@@ -17,6 +26,7 @@ import {
 } from "~/server/http/authenticate";
 import { sessionTokenHash } from "~/server/http/doorbell-session-cache";
 import { requireActor } from "~/server/http/request-context";
+import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
@@ -237,7 +247,7 @@ describe("quiet-hours zero-Postgres reads", () => {
       computedAt,
     );
 
-    const [sources, quality, jobs, work, status, diagnostics, pulse] =
+    const [sources, quality, jobs, work, status, diagnostics, pulse, overview] =
       await Promise.all([
         observabilityHandlers.operations.sourcesOverview({
           data: { forceRefresh: true },
@@ -264,6 +274,10 @@ describe("quiet-hours zero-Postgres reads", () => {
           request: req,
         }),
         observabilityHandlers.operations.householdPulse({
+          data: { forceRefresh: true },
+          request: req,
+        }),
+        observabilityHandlers.operations.backgroundOverview({
           data: { forceRefresh: true },
           request: req,
         }),
@@ -310,6 +324,11 @@ describe("quiet-hours zero-Postgres reads", () => {
 
     const pulseData = unwrapOk(pulse);
     expect(pulseData.meta.nightMode).toBe(true);
+
+    const overviewData = unwrapOk(overview);
+    expect(overviewData.data).toBeNull();
+    expect(overviewData.meta.nightMode).toBe(true);
+    expect(overviewData.meta.fromCache).toBe(true);
   });
 
   it("projects Run now at night from retained viewer-scoped Background Work inputs and live CronGate", async () => {
@@ -861,5 +880,531 @@ describe("quiet-hours zero-Postgres reads", () => {
     // Daytime member Health computes live (calling currentParty) instead of serving the cached DO copy.
     expect(currentParty).toHaveBeenCalledTimes(1);
     expect(result.sourceStatuses).toEqual([]);
+  });
+
+  it("enforces goalProgressSchema discriminated union invariants so percentages only exist on fractions", () => {
+    const frac = goalProgressSchema.parse(fractionProgress(3, 10, "searches"));
+    expect(frac).toMatchObject({
+      kind: "fraction",
+      done: 3,
+      total: 10,
+      percent: 30,
+    });
+
+    const emptyFrac = goalProgressSchema.parse(
+      fractionProgress(0, 0, "searches"),
+    );
+    expect(emptyFrac).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 0,
+      percent: null,
+    });
+
+    const cursor = goalProgressSchema.parse(
+      cursorProgress(
+        "2025-09-12T00:00:00.000Z",
+        "2025-09-12",
+        "Back to Sep 12, 2025",
+      ),
+    );
+    expect(cursor.kind).toBe("cursor");
+    expect("percent" in cursor).toBe(false);
+
+    const fresh = goalProgressSchema.parse(
+      freshnessProgress("2026-12-04T22:30:00.000Z", "Checked 22:30"),
+    );
+    expect(fresh.kind).toBe("freshness");
+    expect("percent" in fresh).toBe(false);
+
+    const sharedCount = goalProgressSchema.parse(
+      countProgress(42, "unlinked emails", { shared: true }),
+    );
+    expect(sharedCount).toMatchObject({
+      kind: "count",
+      value: 42,
+      shared: true,
+    });
+    expect("percent" in sharedCount).toBe(false);
+  });
+
+  it("reports unknown (never done, Caught up, or fabricated zero) when overview inputs or the gate are unavailable", () => {
+    const emptyRunsByHour = Array.from({ length: 24 }, (_, i) => ({
+      hourStart: new Date(
+        NIGHT_INSTANT.getTime() - (23 - i) * 3_600_000,
+      ).toISOString(),
+      count: 0,
+      quiet: false,
+      partial: i === 23,
+    }));
+    const emptySnapshot: BackgroundOverviewSnapshot = {
+      directMember: true,
+      accountLimit: 10,
+      historyEnabledAt: null,
+      inputComputedAt: {
+        sources: null,
+        quality: null,
+        pulse: null,
+        mailSearches: null,
+      },
+      memberUserToShortcode: {},
+      memberNameByCode: {},
+      mailboxes: [],
+      shopBackfills: [],
+      scheduledJobRuns: [],
+      sources: null,
+      quality: null,
+      recipesMissingNutritionCount: null,
+      activeParcelsCount: null,
+      paymentMatchStats: null,
+      activeTotal: 0,
+      activeItems: [],
+      activeItemRunIds: {},
+      activeMailImportKeys: [],
+      slotHoldersById: {},
+      recentEvents: [],
+      browserFailedEvents: [],
+      latestProductBrowserSuccessAt: null,
+      stuckRunItems: [],
+      stuckRunsTotal: 0,
+      otherMemberStuckWork: false,
+      chrome: {
+        connectedBrowsers: 0,
+        activeGrants: 0,
+        lastSeenAt: null,
+        unattendedEnabledMembers: 0,
+      },
+      openQuestions: null,
+      itemizationAccountRows: [],
+      productAccountRows: [],
+      mailAccountRows: [],
+      runsByHour: emptyRunsByHour,
+    };
+
+    const projected = projectBackgroundOverview(
+      emptySnapshot,
+      null,
+      NIGHT_INSTANT,
+    );
+    expect(projected.sharedLimits.coordinatorSlots.used).toBeNull();
+    expect(projected.sharedLimits.openQuestions.totalCount).toBeNull();
+    expect(projected.sharedLimits.openQuestions.alertCount).toBeNull();
+    expect(projected.sharedLimits.openQuestions.clusterCount).toBeNull();
+
+    const byId = new Map(projected.goals.map((g) => [g.id, g]));
+    // Only find_old_order_email has its explicit switch (`historyEnabledAt: null` -> "off");
+    // every goal whose input (sources, quality, pulse, gate, counts) is missing MUST be "unknown".
+    expect(byId.get("find_old_order_email")?.state).toBe("off");
+    for (const id of [
+      "read_new_mail",
+      "sort_retained_mail",
+      "import_order_email",
+      "shop_order_history",
+      "itemize_purchases",
+      "match_payments",
+      "research_products",
+      "nutrition",
+      "parcels",
+      "photos_and_search",
+      "questions_for_you",
+      "system_upkeep",
+    ] as const) {
+      expect(byId.get(id)?.state, `goal ${id}`).toBe("unknown");
+      expect(byId.get(id)?.stateLabel, `goal ${id} label`).not.toBe(
+        "Caught up",
+      );
+    }
+  });
+
+  it("reprojects night overview goals, member Gmail gates, absent slot pool as 0, and stuck items from live CronGate and clock", () => {
+    const memberUserId = testUserId("night-proj");
+    const memberCode = "LPY-NGHT2";
+    const runUuid = "50000000-0000-4000-8000-000000000001";
+    const runCode = "RUN-NGHT2";
+    const gmailBlockedUntilMs = NIGHT_INSTANT.getTime() + 45 * 60_000;
+    const expiredShopRetryIso = new Date(
+      NIGHT_INSTANT.getTime() - 10 * 60_000,
+    ).toISOString();
+    const emptyRunsByHour = Array.from({ length: 24 }, (_, i) => ({
+      hourStart: new Date(
+        NIGHT_INSTANT.getTime() - (23 - i) * 3_600_000,
+      ).toISOString(),
+      count: 0,
+      quiet: false,
+      partial: i === 23,
+    }));
+
+    const daytimeSnapshot: BackgroundOverviewSnapshot = {
+      directMember: true,
+      accountLimit: 10,
+      historyEnabledAt: null,
+      inputComputedAt: {
+        sources: "2026-12-05T06:50:00.000Z",
+        quality: "2026-12-05T06:45:00.000Z",
+        pulse: "2026-12-05T06:52:00.000Z",
+        mailSearches: "2026-12-05T06:51:00.000Z",
+      },
+      memberUserToShortcode: { [memberUserId]: memberCode },
+      memberNameByCode: { [memberCode]: "Member Night" },
+      mailboxes: [
+        {
+          memberShortcode: memberCode,
+          memberName: "Member Night",
+          mailboxOrdinal: 1,
+          lastPolledAt: "2026-12-05T06:40:00.000Z",
+          searchesCompleted: 2,
+          searchesTotal: 5,
+        },
+      ],
+      shopBackfills: [],
+      scheduledJobRuns: [
+        {
+          purpose: "mail_discovery",
+          shortcode: "RUN-NGHT3",
+          status: "running",
+          livePhase: "listing",
+          liveDetail: "daytime crawl",
+          startedAt: "2026-12-05T06:30:00.000Z",
+          endedAt: null,
+          failureCode: null,
+          dispatchError: null,
+          waitingUntil: null,
+          durationMs: null,
+        },
+      ],
+      sources: {
+        sources: [],
+        globalEmailFunnel: {
+          known: 10,
+          related: 5,
+          disregarded: 5,
+          previewReady: 0,
+          accepted: 5,
+          linked: 5,
+          failed: 0,
+          bodyDropped: 0,
+          previewSkipped: 0,
+          pending: 0,
+          unsettled: 0,
+          approximateInboxNote: "",
+        },
+        mailImportQueue: {
+          waitingClassification: 0,
+          readyToImport: 0,
+          researching: 0,
+          activeRuns: 0,
+          maxActiveRuns: 4,
+          oldestReadyReceivedAt: null,
+          newestReadyReceivedAt: null,
+          lastHourCompletedRuns: 0,
+          lastHourCompletedEmails: 0,
+          lastHourAvgEmailsPerRun: null,
+          lastHourMedianDurationSec: null,
+        },
+        mailByMember: [],
+        shopTimeline: {
+          connectedMembers: 1,
+          activeRetryAt: expiredShopRetryIso,
+          totalUpstream429s: 0,
+          totalLocalDeferrals: 0,
+          recentWindows: [],
+        },
+        bankBalanceSheet: {
+          declaredRows: 0,
+          retainedMemberships: 0,
+          uniqueOccurrences: 0,
+          acceptedTransactions: 0,
+          allocatedPurchases: 0,
+          heldOrReviewCount: 0,
+          unmatchedCount: 0,
+        },
+        orderRecoveryInbox: [],
+        attachmentSearch: {
+          totalImages: 0,
+          photoVectorsReady: 0,
+          photoVectorsPending: 0,
+          photoVectorsBackingOff: 0,
+          photoVectorsParked: 0,
+          pdfTotal: 0,
+          pdfMarkdownCached: 0,
+          textVectorsReady: 0,
+          textVectorsStale: 0,
+          textVectorsMissing: 0,
+        },
+        providerGates: [
+          {
+            gateKey: `gmail:${memberCode}`,
+            provider: "gmail",
+            label: "Member Night · Gmail",
+            connected: true,
+            status: "open",
+            blockedUntil: null,
+            streak: 0,
+            upstream429Count: 0,
+            localDeferralCount: 0,
+            lastErrorDetail: null,
+            waitingRunCount: 0,
+            updatedAt: null,
+          },
+          {
+            gateKey: "shop",
+            provider: "shop",
+            label: "Shop",
+            connected: true,
+            status: "rate_limited",
+            blockedUntil: expiredShopRetryIso,
+            streak: 2,
+            upstream429Count: 2,
+            localDeferralCount: 0,
+            lastErrorDetail: null,
+            waitingRunCount: 0,
+            updatedAt: null,
+          },
+        ],
+      },
+      quality: {
+        entityScorecard: [
+          {
+            entityType: "product",
+            label: "Product",
+            totalRecords: 3,
+            satisfied: 10,
+            open: 4,
+            excepted: 0,
+            notApplicable: 0,
+            unassessed: 0,
+            completeRecords: 2,
+            unavailableRecords: 0,
+            completenessPct: 71,
+            blockers: {
+              researchGaps: 4,
+              needsYou: 0,
+              waitingEvidence: 2,
+              terminalExempt: 0,
+              diagnosticGaps: 0,
+            },
+            checkCounts: {},
+          },
+        ],
+      },
+      recipesMissingNutritionCount: null,
+      activeParcelsCount: 0,
+      paymentMatchStats: {
+        totalPurchaseCharges: 0,
+        matchedPurchaseCharges: 0,
+        unmatchedPurchaseCharges: 0,
+      },
+      activeTotal: 1,
+      activeItems: [
+        {
+          runId: runCode as never,
+          purpose: "mail_import",
+          goalId: "import_order_email",
+          goalLabel: "Import order email",
+          subject: "Daytime run",
+          reason: null,
+          startedAt: expiredShopRetryIso,
+          memberShortcode: memberCode as never,
+          vendorAccountId: null,
+          vendorId: null,
+          holdsCoordinatorSlot: true,
+          stalled: false,
+        },
+      ],
+      activeItemRunIds: { [runCode]: runUuid },
+      activeMailImportKeys: [],
+      slotHoldersById: {
+        [runUuid]: {
+          runId: runCode as never,
+          purpose: "mail_import",
+          goalId: "import_order_email",
+          goalLabel: "Import order email",
+          subject: "Daytime run",
+          memberShortcode: memberCode as never,
+        },
+      },
+      recentEvents: [],
+      browserFailedEvents: [],
+      latestProductBrowserSuccessAt: null,
+      stuckRunItems: [],
+      stuckRunsTotal: 0,
+      otherMemberStuckWork: false,
+      chrome: {
+        connectedBrowsers: 0,
+        activeGrants: 0,
+        lastSeenAt: null,
+        unattendedEnabledMembers: 0,
+      },
+      openQuestions: { totalCount: 0, alertCount: 0, clusterCount: 0 },
+      itemizationAccountRows: [],
+      productAccountRows: [
+        {
+          vendorAccountShortcode: "VACCT-NGHT2",
+          vendorShortcode: "VEN-NGHT2",
+          vendorName: "Synthetic Store",
+          memberShortcode: memberCode,
+          memberName: "Member Night",
+          done: 2,
+          total: 3,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 1,
+        },
+      ],
+      mailAccountRows: [],
+      runsByHour: emptyRunsByHour,
+    };
+
+    // Live CronGate at night: absent slot pool (must project as 0, not yesterday's 1!),
+    // member-specific gmail:<userId> rate limit active, daytime shop block expired,
+    // and live CronGate says mailbox-discovery finished ok (must override retained running Run).
+    const liveGate = makeCronGateStatus({
+      activeSlots: {},
+      activeSlotHolders: {},
+      jobs: [
+        {
+          jobKey: "mailbox-discovery",
+          lastSlot: "2026-12-04",
+          lastStatus: "ok",
+          lastStartedAtMs: NIGHT_INSTANT.getTime() - 40 * 60_000,
+          lastFinishedAtMs: NIGHT_INSTANT.getTime() - 35 * 60_000,
+          lastError: null,
+          updatedAtMs: NIGHT_INSTANT.getTime() - 35 * 60_000,
+        },
+      ],
+      gates: [
+        {
+          provider: `gmail:${memberUserId}`,
+          status: "rate_limited",
+          blockedUntilMs: gmailBlockedUntilMs,
+          streak: 1,
+          upstream429Count: 1,
+          updatedAtMs: NIGHT_INSTANT.getTime(),
+        },
+      ],
+    });
+
+    const projected = projectBackgroundOverview(
+      daytimeSnapshot,
+      liveGate,
+      NIGHT_INSTANT,
+      true,
+    );
+
+    expect(projected.inputComputedAt).toEqual({
+      sources: "2026-12-05T06:50:00.000Z",
+      quality: "2026-12-05T06:45:00.000Z",
+      pulse: "2026-12-05T06:52:00.000Z",
+      mailSearches: "2026-12-05T06:51:00.000Z",
+    });
+
+    // Gmail source ids use member shortcode + opaque ordinal (never raw account id).
+    expect(
+      projected.goals
+        .find((g) => g.id === "find_old_order_email")
+        ?.sources.map((s) => s.id),
+    ).toEqual([`find-old-mail:${memberCode}:1`]);
+    expect(
+      projected.goals
+        .find((g) => g.id === "read_new_mail")
+        ?.sources.map((s) => s.id),
+    ).toEqual([`read-new-mail:${memberCode}:1`]);
+
+    // Distinct incomplete products count (3 - 2 = 1), never sum of check gaps (4 + 2 = 6).
+    expect(
+      projected.goals.find((g) => g.id === "research_products")?.sources[0]
+        ?.progress,
+    ).toMatchObject({ kind: "count", value: 1, unit: "incomplete product" });
+
+    // Absent coordinator slot pool -> 0 (not yesterday's 1), and the day's finished Run is not still "running".
+    expect(projected.sharedLimits.coordinatorSlots.used).toBe(0);
+    expect(projected.sharedLimits.coordinatorSlots.holders).toEqual([]);
+    expect(projected.activeNow).toEqual({ total: 0, items: [] });
+    // An unknown live slot holder at night makes activeNow.total null (never 0).
+    const unknownHolderProjection = projectBackgroundOverview(
+      daytimeSnapshot,
+      {
+        ...liveGate,
+        activeSlots: { [COORDINATOR_SLOT_POOL]: 1 },
+        activeSlotHolders: {
+          [COORDINATOR_SLOT_POOL]: ["90000000-0000-4000-8000-000000000099"],
+        },
+      },
+      NIGHT_INSTANT,
+      true,
+    );
+    expect(unknownHolderProjection.activeNow.total).toBeNull();
+    // An occupied slot with no holder ids is unknown too, never zero.
+    expect(
+      projectBackgroundOverview(
+        daytimeSnapshot,
+        {
+          ...liveGate,
+          activeSlots: { [COORDINATOR_SLOT_POOL]: 1 },
+          activeSlotHolders: undefined,
+        },
+        NIGHT_INSTANT,
+        true,
+      ).activeNow.total,
+    ).toBeNull();
+    // Retained running mail_discovery Run does NOT project read_new_mail as running when CronGate says ok.
+    const noGmailGate = { ...liveGate, gates: [] };
+    expect(
+      projectBackgroundOverview(
+        daytimeSnapshot,
+        noGmailGate,
+        NIGHT_INSTANT,
+        true,
+      ).goals.find((g) => g.id === "read_new_mail")?.state,
+    ).toBe("waiting");
+    const importGoal = (
+      gate: Parameters<typeof projectBackgroundOverview>[1],
+    ) =>
+      projectBackgroundOverview(
+        daytimeSnapshot,
+        gate,
+        NIGHT_INSTANT,
+        true,
+      ).goals.find((g) => g.id === "import_order_email")?.state;
+    expect(importGoal(liveGate)).toBe("done");
+    // The same Run still holding its slot tonight is running.
+    expect(
+      importGoal({
+        ...liveGate,
+        activeSlots: { [COORDINATOR_SLOT_POOL]: 1 },
+        activeSlotHolders: { [COORDINATOR_SLOT_POOL]: [runUuid] },
+      }),
+    ).toBe("running");
+
+    // Member-specific gmail:<userId> matched gmail:<memberShortcode> -> read_new_mail paused + stuck item added.
+    const gmailGate = projected.sharedLimits.providerGates.find(
+      (g) => g.gateKey === `gmail:${memberCode}`,
+    );
+    expect(gmailGate?.status).toBe("rate_limited");
+    expect(gmailGate?.blockedUntil).toBe(
+      new Date(gmailBlockedUntilMs).toISOString(),
+    );
+    const readNewMail = projected.goals.find((g) => g.id === "read_new_mail")!;
+    expect(readNewMail.state).toBe("paused");
+    expect(readNewMail.nextAt).toBe(
+      new Date(gmailBlockedUntilMs).toISOString(),
+    );
+    expect(
+      projected.stuck.items.some(
+        (s) =>
+          s.kind === `provider:gmail:${memberCode}` &&
+          s.subject === "Member Night · Gmail",
+      ),
+    ).toBe(true);
+
+    // Expired daytime shop gate cleared to open; quiet hours reprojected against NIGHT_INSTANT.
+    const shopGate = projected.sharedLimits.providerGates.find(
+      (g) => g.gateKey === "shop",
+    );
+    expect(shopGate?.status).toBe("open");
+    expect(projected.sharedLimits.quietHours.active).toBe(true);
+    expect(projected.sharedLimits.quietHours.untilAt).toBe(
+      new Date(QUIET_UNTIL_MS).toISOString(),
+    );
   });
 });

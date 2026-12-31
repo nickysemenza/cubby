@@ -12,6 +12,11 @@ import {
 } from "~/domains/calendar/server/repo/client";
 import { observabilityContract } from "~/domains/observability/observability.contract";
 import { markActivitySeen } from "~/domains/observability/server/repo/activity-digest";
+import { readBackgroundOverview } from "~/domains/observability/server/repo/background-overview";
+import {
+  mailboxSearchesSchema,
+  readMailboxSearches,
+} from "~/domains/observability/server/repo/background-overview-inputs";
 import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/domains/observability/server/repo/household-pulse";
 import { readQualityOverview } from "~/domains/observability/server/repo/quality";
@@ -28,6 +33,7 @@ import {
   readSourcesOverview,
   type ParcelAccountSnapshot,
 } from "~/domains/observability/server/repo/sources";
+import { readVendorAccountOverview } from "~/domains/observability/server/repo/vendor-account-overview";
 import {
   PARCEL_QUOTAS,
   readParcelMeta,
@@ -188,5 +194,70 @@ export const observabilityHandlers = implementOperationDomain(
         { nightForceRefresh: false },
       ),
     projectionFreshness: (ctx) => readProjectionFreshness(ctx.db),
+    backgroundOverview: (ctx, input) =>
+      readBackgroundOverview(
+        ctx.db,
+        ctx.actorContext,
+        {
+          readSources: async () => {
+            const snap = await readWithNightSnapshot(
+              "sources",
+              sourcesOverviewData,
+              () =>
+                readSourcesOverview(ctx.db, {
+                  shopGate,
+                  parcelAccount,
+                  readProviderGates: () =>
+                    readAllProviderGates(ctx.db, () =>
+                      inspectCalendarFeed(ctx.headers),
+                    ),
+                }),
+              input?.forceRefresh,
+              true,
+              ctx.db,
+              { nightForceRefresh: false },
+            );
+            return { data: snap.data, computedAt: snap.meta.computedAt };
+          },
+          readQuality: async () => {
+            const snap = await readWithNightSnapshot(
+              "quality",
+              qualityOverviewData,
+              () => readQualityOverview(ctx.db),
+              input?.forceRefresh,
+              true,
+              ctx.db,
+              { nightForceRefresh: false },
+            );
+            return { data: snap.data, computedAt: snap.meta.computedAt };
+          },
+          readPulse: async () => {
+            const snap = await memberPulse(ctx, input?.forceRefresh);
+            return { data: snap.data, computedAt: snap.meta.computedAt };
+          },
+          readMailSearches: async () => {
+            const snap = await readWithNightSnapshot(
+              "mail-searches",
+              mailboxSearchesSchema,
+              () => readMailboxSearches(ctx.db),
+              input?.forceRefresh,
+              true,
+              ctx.db,
+              { nightForceRefresh: false },
+            );
+            return { data: snap.data, computedAt: snap.meta.computedAt };
+          },
+          resolveParty: () => ctx.currentParty(),
+        },
+        {
+          accountLimit: input?.accountLimit,
+        },
+      ),
+    vendorAccountOverview: (ctx, input) =>
+      readVendorAccountOverview(
+        ctx.db,
+        ctx.actorContext,
+        input.vendorAccountId,
+      ),
   },
 );

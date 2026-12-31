@@ -94,6 +94,8 @@ export function shopSearchCacheKey(request: ShopOrderSearch): string {
 }
 
 /** Light polls (tracking, incremental) go before backfill pages, oldest first. */
+export const SHOP_NEXT_ITEM_RULE =
+  "New orders and tracking polls before older order history, oldest due first.";
 export function comparePendingFetches(
   a: Pick<PendingShopFetch, "mode" | "readyAt">,
   b: Pick<PendingShopFetch, "mode" | "readyAt">,

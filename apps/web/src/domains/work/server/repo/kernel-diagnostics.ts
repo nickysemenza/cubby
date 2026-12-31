@@ -80,7 +80,7 @@ const errorText = (raw: string | null | undefined) =>
  * same purpose for the same owner completes). Funding stops (`execution_limit`)
  * resume on their own and member cancellations are done.
  */
-const stuckRunWhere = (
+export const stuckRunWhere = (
   now: Date,
 ) => sql`${notDeleted("r")} AND r."retiredAt" IS NULL
   AND (

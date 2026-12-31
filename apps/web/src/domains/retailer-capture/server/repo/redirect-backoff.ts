@@ -29,8 +29,15 @@ export type RedirectBackoffScope = {
   ledgerPartyId: string;
 };
 
+export type RedirectBackoffStatus = {
+  active: boolean;
+  untilAt: string | null;
+  origin: string | null;
+  runShortcode: string | null;
+};
+
 /**
- * Derived, expiring back-off predicate for UNATTENDED admission only.
+ * Derived, expiring back-off status for UNATTENDED admission only.
  *
  * Active when a terminal unresolved unattended visit at this store account
  * failed with `host_changed` and a validated changed redirect origin within
@@ -40,17 +47,21 @@ export type RedirectBackoffScope = {
  * Separate from store stops: never creates a sign-in wait, question, or push,
  * and never blocks member-started work or an in-flight approved-history fallback.
  */
-export async function isAccountInRedirectBackoff(
+export async function readAccountRedirectBackoff(
   db: Database,
   scope: RedirectBackoffScope,
   now = new Date(),
-): Promise<boolean> {
+): Promise<RedirectBackoffStatus> {
   const accountId = parseEntityId("vendorAccount", scope.vendorAccountId);
   const ledgerPartyId = parseEntityId("ledgerParty", scope.ledgerPartyId);
   const cutoff = sql`(${new Date(now.getTime() - UNATTENDED_REDIRECT_BACKOFF_MS).toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
   const {
     rows: [result],
-  } = await repositoryQueries(db).execute<{ active: boolean }>(sql`
+  } = await repositoryQueries(db).execute<{
+    at: Date | string;
+    origin: string | null;
+    runShortcode: string;
+  }>(sql`
     WITH account_row AS MATERIALIZED (
       SELECT account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
         store."browserDomains", store.website
@@ -68,6 +79,8 @@ export async function isAccountInRedirectBackoff(
         account."ledgerPartyId",
         account."browserDomains",
         account.website,
+        asked.shortcode AS "runShortcode",
+        asked.input->>'observedRedirectOrigin' AS origin,
         coalesce(cmd."completedAt", asked."endedAt", asked."updatedAt") AS at
       FROM account_row account
       JOIN ${run} asked
@@ -96,6 +109,8 @@ export async function isAccountInRedirectBackoff(
         account."ledgerPartyId",
         account."browserDomains",
         account.website,
+        asked.shortcode AS "runShortcode",
+        asked.input->'observedRedirect'->>'origin' AS origin,
         coalesce(cmd."completedAt", asked."endedAt", asked."updatedAt") AS at
       FROM account_row account
       JOIN ${run} asked
@@ -129,38 +144,65 @@ export async function isAccountInRedirectBackoff(
             AND later."completedAt" > coalesce(cmd."completedAt", asked."endedAt", asked."updatedAt")
         )
     )
-    SELECT EXISTS (
-      SELECT 1 FROM redirect_events event
-      WHERE NOT EXISTS (
-        SELECT 1 FROM ${browserAgentCommand} page
-        JOIN ${run} own
-          ON own.id = page."runId"
-          AND ${notDeleted("own")}
-          AND own."retiredAt" IS NULL
-        WHERE page."ledgerPartyId" = event."ledgerPartyId"
-          AND page.status = ${browserCommandStatus.enum.completed}
-          AND page."completedAt" > event.at
-          AND coalesce(page.observation->'challenge'->>'detected', 'false') = 'false'
-          AND (
-            own."vendorAccountId" = event.id
-            OR own.input->'admission'->>'vendorAccount' = event.shortcode
-            OR (
-              own."vendorId" = event."vendorId"
-              AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`, "event")}
-            )
+    SELECT event.at, event.origin, event."runShortcode"
+    FROM redirect_events event
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ${browserAgentCommand} page
+      JOIN ${run} own
+        ON own.id = page."runId"
+        AND ${notDeleted("own")}
+        AND own."retiredAt" IS NULL
+      WHERE page."ledgerPartyId" = event."ledgerPartyId"
+        AND page.status = ${browserCommandStatus.enum.completed}
+        AND page."completedAt" > event.at
+        AND coalesce(page.observation->'challenge'->>'detected', 'false') = 'false'
+        AND (
+          own."vendorAccountId" = event.id
+          OR own.input->'admission'->>'vendorAccount' = event.shortcode
+          OR (
+            own."vendorId" = event."vendorId"
+            AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`, "event")}
           )
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM ${run} found
-        WHERE ${notDeleted("found")}
-          AND found.purpose = ${runPurpose.enum.background}
-          AND found."ledgerPartyId" = event."ledgerPartyId"
-          AND found.status = ${runStatus.enum.completed}
-          AND found."endedAt" > event.at
-          AND found.input->'approval'->>'vendorAccount' = event.shortcode
-          AND found.input->'result'->>'orderFound' = 'true'
-      )
-    ) AS active
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ${run} found
+      WHERE ${notDeleted("found")}
+        AND found.purpose = ${runPurpose.enum.background}
+        AND found."ledgerPartyId" = event."ledgerPartyId"
+        AND found.status = ${runStatus.enum.completed}
+        AND found."endedAt" > event.at
+        AND found.input->'approval'->>'vendorAccount' = event.shortcode
+        AND found.input->'result'->>'orderFound' = 'true'
+    )
+    ORDER BY event.at DESC
+    LIMIT 1
   `);
-  return Boolean(result?.active);
+  if (!result) {
+    return { active: false, untilAt: null, origin: null, runShortcode: null };
+  }
+  const atMs =
+    result.at instanceof Date
+      ? result.at.getTime()
+      : Date.parse(
+          /[zZ]|[+-]\d{2}:?\d{2}$/u.test(result.at)
+            ? result.at
+            : `${result.at.replace(" ", "T")}Z`,
+        );
+  return {
+    active: true,
+    untilAt: Number.isFinite(atMs)
+      ? new Date(atMs + UNATTENDED_REDIRECT_BACKOFF_MS).toISOString()
+      : null,
+    origin: result.origin ?? null,
+    runShortcode: result.runShortcode,
+  };
+}
+
+export async function isAccountInRedirectBackoff(
+  db: Database,
+  scope: RedirectBackoffScope,
+  now = new Date(),
+): Promise<boolean> {
+  return (await readAccountRedirectBackoff(db, scope, now)).active;
 }

@@ -162,6 +162,8 @@ export type CronGateStatus = {
   gates: CronGateProviderState[];
   jobs: CronGateJobRecord[];
   activeSlots: Record<string, number>;
+  /** Live lease holder IDs per pool (e.g. Run UUIDs in `coordinator`). */
+  activeSlotHolders?: Record<string, string[]>;
   /** Progress of each pool whose singleton sweep holds a live slot. */
   sweeps: CronGateSweepProgress[];
 };

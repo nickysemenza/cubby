@@ -30,6 +30,10 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 /** Written only by earlier releases, which parked a controlled request before its first attempt. */
 export const LEGACY_CONTROLLED_MAIL_WAIT = "controlled_mail_queued";
+export const MAIL_DISCOVERY_NEW_MAIL_RULE =
+  "Scans each connected Gmail mailbox for newly arrived messages on schedule.";
+export const MAIL_DISCOVERY_HISTORICAL_RULE =
+  "Runs vendor-sender and unmatched-charge queries only when historical search is on or started by a member.";
 
 /**
  * A queued discovery's place in line. Earlier releases saved none for a parked

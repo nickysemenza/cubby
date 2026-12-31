@@ -15,6 +15,7 @@ import { providerFor } from "@cubby/schemas/values/ai/models";
 import {
   assertImageLeaseHeld,
   CLOUD_IMAGE_SLOTS,
+  CLOUD_OLDEST_CLAIM_EVERY,
   claimImageProcessingJob,
   type ClaimedImageProcessingJob,
   completeImageProcessingJob,
@@ -313,8 +314,6 @@ async function runClaimedCloudImageJob(
 
 /** Jobs one drain runs at once. Two drains fill `CLOUD_IMAGE_SLOTS`. */
 export const CLOUD_DRAIN_LANES = 2;
-/** One claim in this many takes the oldest work, so optional jobs keep moving. */
-const CLOUD_OLDEST_CLAIM_EVERY = 4;
 /** Stop claiming here, so the drain ends well inside the queue's time limit. */
 const CLOUD_DRAIN_CLAIM_MS = 60_000;
 /** Past the lease of a job claimed now, in case its Worker dies. */

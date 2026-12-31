@@ -1265,6 +1265,10 @@ function refuseAutomaticHolders(
 /** Match MAX_COORDINATOR_SLOTS (4) so Cubby never queues dozens of runs ahead of the 4-slot cap. */
 const MAX_ACTIVE_MAIL_IMPORT_RUNS = 4;
 
+/** Order in which automatic mail import picks its next batch of saved emails. */
+export const MAIL_IMPORT_NEXT_ITEM_RULE =
+  "Newest pending mail, then recently confirmed senders, then the rest in ID order.";
+
 class MailImportCapacityReachedError extends Error {
   constructor() {
     super("Active mail_import run capacity reached");

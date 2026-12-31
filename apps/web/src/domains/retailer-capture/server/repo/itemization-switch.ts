@@ -57,6 +57,14 @@ async function readSwitch(tx: Database, hold = false) {
   return row ? storedSwitch.parse(row.metadata) : { enabled: true };
 }
 
+/** Count members with unattended browser itemization enabled while household writes are on. */
+export async function countUnattendedEnabledMembers(
+  db: Database,
+): Promise<number> {
+  const { enabled, unattendedFor } = await readSwitch(db);
+  return enabled ? (unattendedFor?.length ?? 0) : 0;
+}
+
 /** The stop is the household's. `unattended` is the asking member's own. */
 export async function setRepairWritesSwitch(
   db: Database,

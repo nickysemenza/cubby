@@ -20,7 +20,11 @@ import {
 } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  isoTimestampSql,
+  textArrayParam,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import type { OrderShipmentMatch as OrderShipmentMatchPort } from "~/server/entity-kernel/ports";
 
@@ -314,6 +318,51 @@ export const shipmentEventKindPrecedenceSql = (kindSql: SQL): SQL => sql`
     WHEN ${shipmentEventKind.enum.label_created} THEN 0
     ELSE -1
   END`;
+
+/** Shared event-time + progression ordering for non-forecast Shipment observations. */
+export const shipmentObservationOrderSql = sql`ORDER BY e.day DESC NULLS LAST, e."isTerminal" DESC, e.clock DESC NULLS LAST, ${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC, e."lastSeenAt" DESC, e.id`;
+
+/**
+ * Shared live `ShipmentObservation` projection with carrier source detection,
+ * timezone-aware household day, event clock, and delivered ISO timestamp.
+ */
+export const shipmentObservationRowsSql = sql`
+  SELECT o."shipmentId", o.id, o."firstSeenAt", o."lastSeenAt", o.event->>'kind' AS kind,
+    o.event->>'kind' IN (${shipmentEventKind.enum.delivered}, ${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned}) AS "isTerminal",
+    c.source->>'kind' = ${"carrier_api"} AS carrier,
+    o.event->'estimateBounds' AS bounds,
+    o.event->>'rawStatus' AS "rawStatus",
+    o.event->>'location' AS location,
+    o.event->'time'->>'kind' AS "timeKind",
+    o.event->'time'->>'value' AS "timeValue",
+    o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate} AS forecast,
+    CASE
+      WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
+      ELSE ${shipmentObservationDaySql}
+    END AS day,
+    CASE
+      WHEN o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN (o.event->'time'->>'value')::timestamptz
+      WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz
+      WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp AT TIME ZONE ${HOUSEHOLD_TIMEZONE}
+    END AS clock,
+    CASE
+      WHEN o.event->>'kind' = ${shipmentEventKind.enum.delivered} AND o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN ${isoTimestampSql(sql`(o.event->'time'->>'value')::timestamptz AT TIME ZONE 'UTC'`)}
+      WHEN o.event->>'kind' = ${shipmentEventKind.enum.delivered} AND o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ${isoTimestampSql(sql`((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE 'UTC'`)}
+      WHEN o.event->>'kind' = ${shipmentEventKind.enum.delivered} AND o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN ${isoTimestampSql(sql`((o.event->'time'->>'value')::timestamp AT TIME ZONE ${HOUSEHOLD_TIMEZONE}) AT TIME ZONE 'UTC'`)}
+    END AS "deliveredIso"
+  FROM "ShipmentObservation" o
+  LEFT JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
+    AND o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate}
+  WHERE o."supersededById" IS NULL`;
+
+/** Shared predicate for non-terminal incoming Shipments active in Pulse and Overview. */
+export const activeShipmentPredicateSql = (alias: string, today: SQL): SQL => {
+  const a = sql.identifier(alias);
+  const ev = shipmentEventKind.enum;
+  return sql`NOT ${a}.terminal
+    AND ((${a}.status IN (${ev.vendor_shipped}, ${ev.carrier_possession}, ${ev.in_transit}, ${ev.out_for_delivery}, ${ev.label_created}, ${ev.delivery_attempt}, ${ev.delayed}) AND ${a}."statusDay" >= ${today} - 30)
+      OR (${a}.eta IS NOT NULL AND ${a}.eta >= ${today} - 3))`;
+};
 
 export type CalendarShipmentDateRow = {
   id: string;
