@@ -31,6 +31,7 @@ import {
 } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
   proposeVendorSenderQuestion,
+  syncVendorSenderNeedsYouForEmail,
   VENDOR_SENDER_CLUSTER_KEY,
   vendorSenderDedupeKey,
 } from "~/domains/purchase-import/server/repo/vendor-sender-question";
@@ -38,8 +39,11 @@ import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sen
 import { vendorHandlers } from "~/domains/vendor/server/operations.server";
 import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { user } from "~/server/db/auth.schema";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   account,
   auditLog,
@@ -54,6 +58,7 @@ import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { memberSessionAgent } from "~/server/lib/member-actor";
+import { logTestDatabaseQueries } from "~/server/testing/log-database-queries";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import * as backgroundJobs from "~/server/worker/background-jobs";
 
@@ -2248,5 +2253,411 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       restoredVendorIds: [seller.output.id],
       replayed: false,
     });
+  });
+
+  it("uses a flat O(1) SQL query count and queries the Vendor table at most once for 2 vs 12 waiting Emails from the same sender", async () => {
+    const { party, mailboxId } = await seedMemberAndMailbox("box-flat-sql");
+    // Seed extra unrelated Vendors to exercise full catalog resolution.
+    for (let i = 1; i <= 5; i++) {
+      await createRepoEntity(ctx, "vendor", {
+        name: `Synthetic Unrelated Merchant ${i}`,
+        website: `https://unrelated-merchant-${i}.example`,
+      });
+    }
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Flat Query Supply",
+      website: "https://flat-query-supply.example",
+      orderEmailSenders: [],
+    });
+
+    const sender =
+      "Synthetic Flat Query Supply <orders@notifications.synth-flat-query.example>";
+
+    const seedWaiting = async (index: number) =>
+      settleUnresolvedIdentityEmail({
+        partyId: party.id,
+        mailboxId,
+        messageId: `msg-flat-${index}`,
+        sender,
+        subject: `Your Synthetic Flat Query Supply order #${1000 + index}`,
+        checksum: index.toString(16).padStart(64, "0"),
+        claimSenderVendor: null,
+      });
+
+    const measure = async <T>(
+      fn: (db: typeof ctx.db) => Promise<T>,
+    ): Promise<{
+      value: T;
+      queryCount: number;
+      vendorTableQueries: number;
+    }> => {
+      const { loggedDb, executedSql } = logTestDatabaseQueries(ctx.db);
+      let queryCount = 0;
+      const value = await withDatabaseOperationMetrics(async (metrics) => {
+        const res = await fn(loggedDb);
+        queryCount = metrics.queryCount;
+        return res;
+      });
+      const vendorTableQueries = executedSql.filter((statement) =>
+        /\bfrom\s+"Vendor"/iu.test(statement),
+      ).length;
+      return { value, queryCount, vendorTableQueries };
+    };
+
+    const seeded: Array<Awaited<ReturnType<typeof seedWaiting>>> = [];
+    for (let i = 1; i <= 2; i++) {
+      seeded.push(await seedWaiting(i));
+    }
+    const second = seeded[1]!;
+
+    const syncContextFor = (
+      row: (typeof seeded)[number]["emailRow"],
+    ): Parameters<typeof syncVendorSenderNeedsYouForEmail>[2] => ({
+      settled: false,
+      classification: "related",
+      linked: false,
+      accepted: false,
+      hasSuggestedLink: false,
+      judgment: {
+        kind: "unresolved",
+        category: "identity_ambiguity",
+        reason: "Missing sender attribution proof for candidate retailer.",
+        waitingOn: null,
+      },
+      attributedVendorId: row.attributedVendorId,
+    });
+
+    const sync2 = await measure((db) =>
+      syncVendorSenderNeedsYouForEmail(
+        db,
+        second.emailRow,
+        syncContextFor(second.emailRow),
+      ),
+    );
+    expect(sync2.value?.secondaryEntityId).toBe(seller.entityId);
+    expect(sync2.value?.metadata?.missingFact).toMatchObject({
+      unblocksCount: 2,
+    });
+    expect(sync2.vendorTableQueries).toBe(1);
+    expect(sync2.queryCount).toBe(9);
+
+    const reconcile2 = await measure((db) =>
+      reconcileEmail(db, second.emailRow.id),
+    );
+    expect(reconcile2.vendorTableQueries).toBe(1);
+
+    // Grow to 12 waiting Emails from the exact same sender.
+    for (let i = 3; i <= 12; i++) {
+      seeded.push(await seedWaiting(i));
+    }
+    const twelfth = seeded[11]!;
+
+    const sync12 = await measure((db) =>
+      syncVendorSenderNeedsYouForEmail(
+        db,
+        twelfth.emailRow,
+        syncContextFor(twelfth.emailRow),
+      ),
+    );
+    expect(sync12.value?.secondaryEntityId).toBe(seller.entityId);
+    expect(sync12.value?.metadata?.missingFact).toMatchObject({
+      unblocksCount: 12,
+    });
+    expect(sync12.vendorTableQueries).toBe(1);
+    expect(sync12.queryCount).toBe(sync2.queryCount);
+
+    const reconcile12 = await measure((db) =>
+      reconcileEmail(db, twelfth.emailRow.id),
+    );
+    expect(reconcile12.vendorTableQueries).toBe(1);
+    expect(reconcile12.queryCount).toBe(reconcile2.queryCount);
+
+    // Replacement-email scan when settling the primary Email is also flat O(1)
+    // and queries `"Vendor"` once (12 -> 11 vs 2 -> 1).
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, twelfth.emailRow.id));
+    const settleFrom12 = await measure((db) =>
+      reconcileEmail(db, twelfth.emailRow.id),
+    );
+    expect(settleFrom12.vendorTableQueries).toBe(1);
+
+    const [afterSettle12] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, seller.entityId),
+        ),
+      );
+    expect(afterSettle12?.status).toBe("open");
+    expect(afterSettle12?.metadata?.missingFact).toMatchObject({
+      unblocksCount: 11,
+    });
+
+    // Settle down to 2 remaining, then measure settling primary (2 -> 1).
+    const middleIds = seeded.slice(2, 11).map((item) => item.emailRow.id);
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(inArray(emailTable.id, middleIds));
+    await reconcileEmail(ctx.db, seeded[1]!.emailRow.id);
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, seeded[1]!.emailRow.id));
+    const settleFrom2 = await measure((db) =>
+      reconcileEmail(db, seeded[1]!.emailRow.id),
+    );
+    expect(settleFrom2.vendorTableQueries).toBe(1);
+    expect(settleFrom12.queryCount).toBe(settleFrom2.queryCount);
+
+    const [afterSettle2] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, seller.entityId),
+        ),
+      );
+    expect(afterSettle2?.status).toBe("open");
+    expect(afterSettle2?.primaryEntityId).toBe(seeded[0]!.emailRow.id);
+    expect(afterSettle2?.metadata?.missingFact).toMatchObject({
+      unblocksCount: 1,
+    });
+  });
+
+  it("runs vendor_sender sync post-commit outside cubby:money under per-sender lock and handles concurrent multi-member settles cleanly", async () => {
+    const q = getDb(ctx.db);
+    const mine = await seedMemberAndMailbox("box-lock-mine");
+    const otherId = userId.parse(crypto.randomUUID());
+    await q.insert(user).values({
+      id: otherId,
+      name: "Synthetic Concurrent Member",
+      email: "concurrent-member@example.test",
+    });
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Concurrent Member",
+      kind: "member",
+      userId: otherId,
+    });
+    const otherMailbox = "box-lock-other";
+    await q.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: otherMailbox,
+      providerId: "google",
+      userId: otherId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: otherMailbox, enabled: true });
+
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Lockout Outfitters",
+      orderEmailSenders: [],
+    });
+    const normalizedSender = "orders@notifications.synth-lockout.example";
+    const sender = `Synthetic Lockout Outfitters <${normalizedSender}>`;
+
+    const e1 = await settleUnresolvedIdentityEmail({
+      partyId: mine.party.id,
+      mailboxId: mine.mailboxId,
+      messageId: "msg-lock-1",
+      sender,
+      subject: "Your Synthetic Lockout Outfitters order #9001",
+      checksum: "a1".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    // 1. Delete the open question and prove reconcileEmail inside withMoneyScope
+    //    defers vendor_sender sync until after commit and drops it on rollback.
+    await q
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+
+    await expect(
+      withMoneyScope(ctx.db, [`email:${e1.emailRow.id}`], async (txDb) => {
+        await reconcileEmail(txDb, e1.emailRow.id);
+        const insideTx = await getDb(txDb)
+          .select({ id: needsYouQuestion.id })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.kind, "vendor_sender"));
+        expect(insideTx).toHaveLength(0);
+        throw new Error("Synthetic money scope rollback");
+      }),
+    ).rejects.toThrow("Synthetic money scope rollback");
+
+    expect(
+      await q
+        .select({ id: needsYouQuestion.id })
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.kind, "vendor_sender")),
+    ).toHaveLength(0);
+
+    await withMoneyScope(ctx.db, [`email:${e1.emailRow.id}`], async (txDb) => {
+      await reconcileEmail(txDb, e1.emailRow.id);
+      const insideCommittedTx = await getDb(txDb)
+        .select({ id: needsYouQuestion.id })
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.kind, "vendor_sender"));
+      expect(insideCommittedTx).toHaveLength(0);
+    });
+
+    const afterCommit = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    expect(afterCommit).toHaveLength(1);
+    expect(afterCommit[0]).toMatchObject({
+      status: "open",
+      primaryEntityId: e1.emailRow.id,
+      secondaryEntityId: seller.entityId,
+      metadata: { missingFact: { unblocksCount: 1 } },
+    });
+
+    // 2. Hold the per-sender `"vendor-sender-question"` advisory lock on Conn 1.
+    //    Conn 2 runs `withMoneyLock` + `reconcileEmail`: its `cubby:money`
+    //    transaction commits immediately, then its post-commit sync blocks on
+    //    `"vendor-sender-question"`. While Conn 2 is waiting on that lock, Conn 3
+    //    acquires exclusive `withMoneyLock` immediately — proving `cubby:money`
+    //    is NOT held during vendor_sender sync!
+    const lockAcquired = Promise.withResolvers<void>();
+    const releaseSenderLock = Promise.withResolvers<void>();
+    const holder = withTransaction(ctx.db, async (tx) => {
+      await advisoryXactLock(tx, "vendor-sender-question", normalizedSender);
+      lockAcquired.resolve();
+      await releaseSenderLock.promise;
+    });
+    await lockAcquired.promise;
+
+    const moneyBodyFinished = Promise.withResolvers<void>();
+    const reconciledWhileLocked = withMoneyLock(ctx.db, async (txDb) => {
+      await reconcileEmail(txDb, e1.emailRow.id);
+      moneyBodyFinished.resolve();
+    });
+    await moneyBodyFinished.promise;
+
+    // Wait until Postgres shows Conn 2's post-commit transaction waiting on the
+    // `"vendor-sender-question"` advisory lock.
+    const deadline = Date.now() + 5_000;
+    let waitingCount = 0;
+    while (Date.now() < deadline) {
+      const result = await q.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+      );
+      waitingCount = result.rows[0]?.n ?? 0;
+      if (waitingCount > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    expect(waitingCount).toBeGreaterThan(0);
+
+    // Exclusive `cubby:money` MUST be free while post-commit sync is waiting.
+    const exclusiveCheck = await withMoneyLock(ctx.db, async () => "free");
+    expect(exclusiveCheck).toBe("free");
+
+    releaseSenderLock.resolve();
+    await Promise.all([holder, reconciledWhileLocked]);
+
+    // 3. Concurrent multi-member settles serialize cleanly via per-sender lock:
+    //    re-point accurately when one Email remains, then dismiss when the last
+    //    two Emails settle concurrently.
+    const e2 = await settleUnresolvedIdentityEmail({
+      partyId: otherParty.id,
+      userId: otherId,
+      mailboxId: otherMailbox,
+      messageId: "msg-lock-2",
+      sender,
+      subject: "Your Synthetic Lockout Outfitters order #9002",
+      checksum: "a2".repeat(32),
+      claimSenderVendor: null,
+    });
+    const e3 = await settleUnresolvedIdentityEmail({
+      partyId: otherParty.id,
+      userId: otherId,
+      mailboxId: otherMailbox,
+      messageId: "msg-lock-3",
+      sender,
+      subject: "Your Synthetic Lockout Outfitters order #9003",
+      checksum: "a3".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    const [beforeConcurrent] = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    expect(beforeConcurrent?.metadata?.missingFact).toMatchObject({
+      unblocksCount: 3,
+    });
+
+    // Concurrently settle e1 (member A) and e3 (member B, current primary)
+    // inside independent `withMoneyScope` transactions while e2 stays waiting.
+    await Promise.all([
+      withMoneyScope(ctx.db, [`email:${e1.emailRow.id}`], async (txDb) => {
+        await getDb(txDb)
+          .update(emailTable)
+          .set({ status: "completed" })
+          .where(eq(emailTable.id, e1.emailRow.id));
+        await reconcileEmail(txDb, e1.emailRow.id);
+      }),
+      withMoneyScope(ctx.db, [`email:${e3.emailRow.id}`], async (txDb) => {
+        await getDb(txDb)
+          .update(emailTable)
+          .set({ status: "completed" })
+          .where(eq(emailTable.id, e3.emailRow.id));
+        await reconcileEmail(txDb, e3.emailRow.id);
+      }),
+    ]);
+
+    const [afterPartialConcurrent] = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    expect(afterPartialConcurrent).toMatchObject({
+      status: "open",
+      primaryEntityId: e2.emailRow.id,
+      primaryShortcode: e2.emailRow.shortcode,
+      metadata: {
+        emailChecksum: e2.emailRow.checksum,
+        missingFact: { unblocksCount: 1 },
+      },
+    });
+
+    // Add e4 in member A's mailbox, then concurrently settle BOTH remaining
+    // Emails (e2 + e4) -> question MUST dismiss with zero orphan left open.
+    const e4 = await settleUnresolvedIdentityEmail({
+      partyId: mine.party.id,
+      mailboxId: mine.mailboxId,
+      messageId: "msg-lock-4",
+      sender,
+      subject: "Your Synthetic Lockout Outfitters order #9004",
+      checksum: "a4".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    await Promise.all([
+      withMoneyScope(ctx.db, [`email:${e2.emailRow.id}`], async (txDb) => {
+        await getDb(txDb)
+          .update(emailTable)
+          .set({ status: "completed" })
+          .where(eq(emailTable.id, e2.emailRow.id));
+        await reconcileEmail(txDb, e2.emailRow.id);
+      }),
+      withMoneyScope(ctx.db, [`email:${e4.emailRow.id}`], async (txDb) => {
+        await getDb(txDb)
+          .update(emailTable)
+          .set({ status: "completed" })
+          .where(eq(emailTable.id, e4.emailRow.id));
+        await reconcileEmail(txDb, e4.emailRow.id);
+      }),
+    ]);
+
+    const [afterAllConcurrent] = await q
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    expect(afterAllConcurrent?.status).toBe("dismissed");
   });
 });

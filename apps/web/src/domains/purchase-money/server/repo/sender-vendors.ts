@@ -126,12 +126,24 @@ export type SenderProofCache = Map<string, SenderProofVendor | null>;
 /** Create a pass-scoped cache for read-only `senderProofVendors` loops. */
 export const createSenderProofCache = (): SenderProofCache => new Map();
 
+export type PreloadedSenderProofVendorRow = {
+  id: VendorId;
+  shortcode: string;
+  name: string;
+  aliases: string[];
+  website: string | null;
+  browserDomains: string[];
+};
+
 /** Exact sender attribution, otherwise the one Vendor whose website matches. */
 export async function senderProofVendors(
   db: Db,
   senders: readonly (string | null)[],
   known?: SenderAttribution[],
   cache?: SenderProofCache,
+  options?: {
+    preloadedVendors?: readonly PreloadedSenderProofVendorRow[];
+  },
 ) {
   const addresses = [
     ...new Set(
@@ -167,7 +179,8 @@ export async function senderProofVendors(
     );
     const vendors =
       codes.length || domains.length
-        ? await unwrapDb(db)
+        ? (options?.preloadedVendors ??
+          (await unwrapDb(db)
             .select({
               ...senderVendorColumns,
               website: vendor.website,
@@ -182,7 +195,7 @@ export async function senderProofVendors(
                   websiteCouldBeOn(domains),
                 ),
               ),
-            )
+            )))
         : [];
     for (const address of unseen) {
       let proof: SenderProofVendor | null = null;

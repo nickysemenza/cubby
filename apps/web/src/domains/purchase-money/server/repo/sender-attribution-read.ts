@@ -384,6 +384,7 @@ export type SenderAttributionDetails = {
 export async function readSenderAttributionContext(
   db: Db,
   addresses?: readonly string[],
+  options?: { preloadedVendors?: readonly SenderAttributionVendorRow[] },
 ): Promise<{
   attributions: SenderAttribution[];
   detailsBySender: Map<string, SenderAttributionDetails>;
@@ -394,31 +395,33 @@ export async function readSenderAttributionContext(
   if (requested && requested.length === 0)
     return { attributions: [], detailsBySender: new Map() };
   const client = unwrapDb(db);
-  const vendors = await client
-    .select({
-      code: vendor.shortcode,
-      name: vendor.name,
-      senders: vendor.orderEmailSenders,
-      policies: vendor.orderEmailSenderPolicies,
-    })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
-        // Historical policy keys can have uppercase letters. Include those
-        // rules even when neither the exact policy key nor sender list matches.
-        requested
-          ? or(
-              arrayOverlaps(vendor.orderEmailSenders, [...requested]),
-              sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
-              sql`EXISTS (
-                  SELECT 1 FROM jsonb_object_keys(${vendor.orderEmailSenderPolicies}) AS policy(address)
-                  WHERE lower(policy.address) = ANY(${textArrayParam(requested)})
-                )`,
-            )
-          : undefined,
-      ),
-    );
+  const vendors =
+    options?.preloadedVendors ??
+    (await client
+      .select({
+        code: vendor.shortcode,
+        name: vendor.name,
+        senders: vendor.orderEmailSenders,
+        policies: vendor.orderEmailSenderPolicies,
+      })
+      .from(vendor)
+      .where(
+        and(
+          notDeleted(vendor),
+          // Historical policy keys can have uppercase letters. Include those
+          // rules even when neither the exact policy key nor sender list matches.
+          requested
+            ? or(
+                arrayOverlaps(vendor.orderEmailSenders, [...requested]),
+                sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
+                sql`EXISTS (
+                    SELECT 1 FROM jsonb_object_keys(${vendor.orderEmailSenderPolicies}) AS policy(address)
+                    WHERE lower(policy.address) = ANY(${textArrayParam(requested)})
+                  )`,
+              )
+            : undefined,
+        ),
+      ));
   // Reduce in SQL to one row per sender: full distinct vendor set for conflict
   // detection, exact distinct evidence count, and a capped deterministic
   // preview. The window sort key matches the 5-column DISTINCT key so Postgres
