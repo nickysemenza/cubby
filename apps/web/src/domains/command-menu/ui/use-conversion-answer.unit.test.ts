@@ -342,4 +342,54 @@ describe("resolveConversionAnswer", () => {
       }),
     ).toBeNull();
   });
+
+  it("shows sub-cent positive prices with precision ($0.004, $0 - $0.004) and keeps real $0 as $0", async () => {
+    const fourPerKg = syntheticProduct("PRD-CM-4KG", {
+      unitMappings: [
+        manualUnitMapping(each, { value: 1, unit: "kg" }),
+        manualUnitMapping({ value: 1, unit: "cup" }, { value: 100, unit: "g" }),
+      ],
+      averagePrices: [perEach(4, 1)],
+    });
+    expect(
+      await resolveConversionAnswer(
+        { id: "ING-4KG", name: "Spice", products: [fourPerKg] },
+        { value: 1, unit: "g", name: "Spice", target: "dollars" },
+      ),
+    ).toMatchObject({ result: "$0.004", cost: null });
+
+    expect(
+      await resolveConversionAnswer(
+        { id: "ING-4KG", name: "Spice", products: [fourPerKg] },
+        { value: 1, unit: "g", name: "Spice", target: "mg" },
+      ),
+    ).toMatchObject({ result: "1000 mg", cost: "$0.004" });
+
+    const rangePerKg = syntheticProduct("PRD-CM-0-4KG", {
+      unitMappings: [
+        manualUnitMapping(
+          { value: 1, unit: "kg" },
+          { value: 0, upperValue: 4, unit: "dollar" },
+        ),
+      ],
+      averagePrices: [],
+    });
+    expect(
+      await resolveConversionAnswer(
+        { id: "ING-0-4KG", name: "Maybe Spice", products: [rangePerKg] },
+        { value: 1, unit: "g", name: "Maybe Spice", target: "dollars" },
+      ),
+    ).toMatchObject({ result: "$0 - $0.004", cost: null });
+
+    const freePerKg = syntheticProduct("PRD-CM-FREE-KG", {
+      unitMappings: [manualUnitMapping(each, { value: 1, unit: "kg" })],
+      averagePrices: [perEach(0, 1)],
+    });
+    expect(
+      await resolveConversionAnswer(
+        { id: "ING-FREE-KG", name: "Free Spice", products: [freePerKg] },
+        { value: 1, unit: "g", name: "Free Spice", target: "dollars" },
+      ),
+    ).toMatchObject({ result: "$0", cost: null });
+  });
 });

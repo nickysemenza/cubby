@@ -13,7 +13,6 @@ import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
 import {
   type AmountKindExplanation,
   explainAmountConversion,
-  formatConversionPath,
   formatConvertedAmount,
 } from "~/lib/conversion-explain";
 import { filterDisplayMappings } from "~/lib/price-mapping-utils";
@@ -280,10 +279,7 @@ function ConversionDialogContent({
                   {effectiveKinds.map((kind) => {
                     const result = conversions[kind];
                     const explanation = explanations[kind];
-                    const path =
-                      explanation?.path && explanation.path.length > 0
-                        ? explanation.path
-                        : undefined;
+                    const pathText = explanation?.pathText;
                     const metaNote = explanation
                       ? formatMoneyMeta(explanation, multipleProducts)
                       : null;
@@ -311,13 +307,13 @@ function ConversionDialogContent({
                                 "Not convertible")}
                           </span>
                         </Row>
-                        {result?.isOk() && path && (
+                        {result?.isOk() && pathText && (
                           <Description
                             as="div"
                             size="2xs"
                             className="text-right font-mono"
                           >
-                            {formatConversionPath(path)}
+                            {pathText}
                           </Description>
                         )}
                         {(result?.isOk() || explanation?.unavailableReason) &&

@@ -509,11 +509,15 @@ export const RecipeIngredientList: React.FC<{
         name: product.name ?? null,
         packageForm: product.packageForm ?? null,
       }));
+      const mappingsByProduct = products.map((p) =>
+        getAllUnitMappingsFromProduct(p),
+      );
       return {
-        mappings: products.flatMap((p) => getAllUnitMappingsFromProduct(p)),
+        mappings: mappingsByProduct.flat(),
         coverage: ingredientConversionCoverage(
           products,
           gradedKinds(entry.naKinds),
+          mappingsByProduct,
         ),
         prices: ingredientUnitPrices(products),
         products,

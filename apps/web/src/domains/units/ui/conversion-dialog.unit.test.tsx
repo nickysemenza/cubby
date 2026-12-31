@@ -19,7 +19,7 @@ beforeAll(() => {
 import { productConversionCoverage } from "~/lib/conversion-coverage";
 import {
   explainAmountConversion,
-  formatConversionPath,
+  formatConvertedAmount,
 } from "~/lib/conversion-explain";
 import {
   getAllUnitMappingsFromProduct,
@@ -623,26 +623,32 @@ it("shows conversion steps and average breakdown for single and multi-group aver
 });
 
 it("formats money steps in dollars instead of cents in both directions", () => {
-  expect(
-    formatConversionPath([{ from_unit: "each", to_unit: "cent", factor: 400 }]),
-  ).toBe("each ×4→ $");
-  expect(
-    formatConversionPath([
-      { from_unit: "cent", to_unit: "each", factor: 0.0025 },
-    ]),
-  ).toBe("$ ×0.25→ each");
-  expect(
-    formatConversionPath([
-      { from_unit: "g", to_unit: "each", factor: 0.005 },
-      { from_unit: "each", to_unit: "cent", factor: 400 },
-    ]),
-  ).toBe("g ×0.005→ each ×4→ $");
-  expect(
-    formatConversionPath([
-      { from_unit: "cent", to_unit: "each", factor: 0.0025 },
-      { from_unit: "each", to_unit: "g", factor: 200 },
-    ]),
-  ).toBe("$ ×0.25→ each ×200→ g");
+  const pkg = syntheticProduct("PRD-DOLLAR-STEPS", {
+    unitMappings: [manualUnitMapping(each, { value: 200, unit: "g" })],
+    averagePrices: [perEach(4, 1)],
+  });
+  const mappings = getAllUnitMappingsFromProduct(pkg);
+
+  const [eachOut] = explainAmountConversion(mappings, [pkg], ["money"], each);
+  expect(eachOut?.pathText).toBe("each ×4→ $");
+
+  const [eachIn] = explainAmountConversion(mappings, [pkg], ["other:each"], {
+    value: 4,
+    unit: "dollar",
+  });
+  expect(eachIn?.pathText).toBe("$ ×0.25→ each");
+
+  const [gramOut] = explainAmountConversion(mappings, [pkg], ["money"], {
+    value: 100,
+    unit: "g",
+  });
+  expect(gramOut?.pathText).toBe("g ×0.005→ each ×4→ $");
+
+  const [gramIn] = explainAmountConversion(mappings, [pkg], ["weight"], {
+    value: 4,
+    unit: "dollar",
+  });
+  expect(gramIn?.pathText).toBe("$ ×0.25→ each ×200→ g");
 });
 
 it("hides the synthetic valuation row while keeping genuine stored money rows in panel and dialog", async () => {
@@ -777,13 +783,18 @@ it("shows both ends for a possibly-free $0-$4/kg range and hides misleading rang
   expect(results.textContent).not.toContain("×0→");
 });
 
-it("replays every shown conversion path to the shown answer across g, cup, tbsp, each, cents, and dollars", () => {
-  const replay = (startValue: number, formattedPath: string): number => {
-    const factors = [...formattedPath.matchAll(/×([0-9.eE+-]+)→/g)].map((m) =>
+it("replays every rendered conversion path to the rendered answer across g, cup, tbsp, each, cents, dollars, and $2.99/454 g", () => {
+  const replayText = (
+    startValue: number,
+    renderedPath: string,
+    resultUnit: string,
+  ): string => {
+    const factors = [...renderedPath.matchAll(/×([0-9.eE+-]+)→/g)].map((m) =>
       Number(m[1]),
     );
     expect(factors.length).toBeGreaterThan(0);
-    return factors.reduce((acc, f) => acc * f, startValue);
+    const replayedValue = factors.reduce((acc, f) => acc * f, startValue);
+    return formatConvertedAmount({ value: replayedValue, unit: resultUnit });
   };
 
   const flour = syntheticProduct("PRD-REPLAY", {
@@ -793,7 +804,7 @@ it("replays every shown conversion path to the shown answer across g, cup, tbsp,
     ],
     averagePrices: [perEach(4, 1)],
   });
-  const mappings = getAllUnitMappingsFromProduct(flour);
+  const flourMappings = getAllUnitMappingsFromProduct(flour);
 
   // Money out across g, cup, tbsp, each
   for (const input of [
@@ -803,17 +814,17 @@ it("replays every shown conversion path to the shown answer across g, cup, tbsp,
     { value: 1, unit: "each" },
   ]) {
     const [money] = explainAmountConversion(
-      mappings,
+      flourMappings,
       [flour],
       ["money"],
       input,
     );
     expect(money?.result).toBeDefined();
-    expect(money?.path?.length).toBeGreaterThan(0);
-    const formatted = formatConversionPath(money!.path!);
-    expect(formatted.startsWith(`${input.unit} `)).toBe(true);
-    const replayed = replay(input.value, formatted);
-    expect(replayed).toBeCloseTo(money!.result!.value, 2);
+    expect(money?.pathText).toBeDefined();
+    expect(money!.pathText!.startsWith(`${input.unit} `)).toBe(true);
+    expect(replayText(input.value, money!.pathText!, money!.result!.unit)).toBe(
+      formatConvertedAmount(money!.result!),
+    );
   }
 
   // Money in across dollars and cents to g, cup, tbsp, each
@@ -822,17 +833,176 @@ it("replays every shown conversion path to the shown answer across g, cup, tbsp,
     { value: 800, unit: "cents" },
   ]) {
     const results = explainAmountConversion(
-      mappings,
+      flourMappings,
       [flour],
       ["weight", "other:cup", "other:tbsp", "other:each"],
       input,
     );
     for (const entry of results) {
       expect(entry.result).toBeDefined();
-      expect(entry.path?.length).toBeGreaterThan(0);
-      const formatted = formatConversionPath(entry.path!);
-      const replayed = replay(input.value, formatted);
-      expect(replayed).toBeCloseTo(entry.result!.value, 1);
+      expect(entry.pathText).toBeDefined();
+      expect(replayText(input.value, entry.pathText!, entry.result!.unit)).toBe(
+        formatConvertedAmount(entry.result!),
+      );
     }
   }
+
+  // 454 g package averaging $2.99: $8 -> 1214.72 g needs 5 sig figs (0.33445),
+  // not 4 (0.3344 -> 1214.54 g). Parse the rendered dialog DOM directly.
+  const oats = syntheticProduct("PRD-299-454G", {
+    unitMappings: [manualUnitMapping(each, { value: 454, unit: "g" })],
+    averagePrices: [perEach(2.99, 2)],
+  });
+  const oatMappings = getAllUnitMappingsFromProduct(oats);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConversionDialog
+        mappings={oatMappings}
+        product={oats}
+        kinds={["weight", "money"]}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+  const dialog = screen.getByRole("dialog");
+  const results = openAndEnter(dialog, "8", "dollar");
+  const weightRow = within(results)
+    .getByText("Weight")
+    .closest("div.border-b")!;
+  const renderedAnswer = weightRow
+    .querySelector("span.tabular-nums")
+    ?.textContent?.trim();
+  const renderedPath = weightRow
+    .querySelector("div.font-mono")
+    ?.textContent?.trim();
+  expect(renderedAnswer).toBe("1214.72 g");
+  expect(renderedPath).toBe("$ ×0.33445→ each ×454→ g");
+  expect(replayText(8, renderedPath!, "g")).toBe(renderedAnswer);
+});
+
+it("drops steps for any ranged price ($100-$100.01/kg) including money-in and zero input, while keeping steps for a ranged input at a single rate", () => {
+  const tightRange = syntheticProduct("PRD-TIGHT-RANGE", {
+    unitMappings: [
+      manualUnitMapping(
+        { value: 1, unit: "kg" },
+        { value: 100, upperValue: 100.01, unit: "dollar" },
+      ),
+    ],
+    averagePrices: [],
+  });
+  const rangeMappings = getAllUnitMappingsFromProduct(tightRange);
+
+  const [outOne] = explainAmountConversion(
+    rangeMappings,
+    [tightRange],
+    ["money"],
+    { value: 1, unit: "kg" },
+  );
+  expect(outOne?.result).toMatchObject({ value: 100, upper_value: 100.01 });
+  expect(outOne?.path).toBeUndefined();
+  expect(outOne?.pathText).toBeUndefined();
+
+  const [outZero] = explainAmountConversion(
+    rangeMappings,
+    [tightRange],
+    ["money"],
+    { value: 0, unit: "kg" },
+  );
+  expect(outZero?.result).toMatchObject({ value: 0 });
+  expect(outZero?.path).toBeUndefined();
+  expect(outZero?.pathText).toBeUndefined();
+
+  const [inHundred] = explainAmountConversion(
+    rangeMappings,
+    [tightRange],
+    ["weight"],
+    { value: 100, unit: "dollar" },
+  );
+  expect(inHundred?.result).toBeDefined();
+  expect(inHundred?.path).toBeUndefined();
+  expect(inHundred?.pathText).toBeUndefined();
+
+  // A ranged input at a single rate keeps its verified steps.
+  const singleRate = syntheticProduct("PRD-SINGLE-RATE", {
+    unitMappings: [
+      manualUnitMapping(each, { value: 1, unit: "cup" }),
+      manualUnitMapping({ value: 1, unit: "cup" }, { value: 100, unit: "g" }),
+    ],
+    averagePrices: [perEach(4, 1)],
+  });
+  const [rangedInputOut] = explainAmountConversion(
+    getAllUnitMappingsFromProduct(singleRate),
+    [singleRate],
+    ["money"],
+    { value: 1, upperValue: 2, unit: "cup" },
+  );
+  expect(rangedInputOut?.result).toMatchObject({ value: 4, upper_value: 8 });
+  expect(rangedInputOut?.pathText).toContain("cup ×48→ tsp");
+});
+
+it("shows sub-cent positive prices with precision ($0.004, $0 - $0.004) while keeping real $0 as $0 in the dialog", () => {
+  const fourPerKg = syntheticProduct("PRD-4-PER-KG", {
+    unitMappings: [manualUnitMapping(each, { value: 1, unit: "kg" })],
+    averagePrices: [perEach(4, 1)],
+  });
+  const zeroToFourPerKg = syntheticProduct("PRD-0-4-PER-KG", {
+    unitMappings: [
+      manualUnitMapping(
+        { value: 1, unit: "kg" },
+        { value: 0, upperValue: 4, unit: "dollar" },
+      ),
+    ],
+    averagePrices: [],
+  });
+  const freePerKg = syntheticProduct("PRD-FREE-KG", {
+    unitMappings: [manualUnitMapping(each, { value: 1, unit: "kg" })],
+    averagePrices: [perEach(0, 1)],
+  });
+
+  const { unmount } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConversionDialog
+        mappings={getAllUnitMappingsFromProduct(fourPerKg)}
+        product={fourPerKg}
+        kinds={["weight", "money"]}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+  let dialog = screen.getByRole("dialog");
+  let results = openAndEnter(dialog, "1", "g");
+  expect(results.textContent).toContain("$0.004");
+  unmount();
+
+  const rangeRender = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConversionDialog
+        mappings={getAllUnitMappingsFromProduct(zeroToFourPerKg)}
+        product={zeroToFourPerKg}
+        kinds={["weight", "money"]}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+  dialog = screen.getByRole("dialog");
+  results = openAndEnter(dialog, "1", "g");
+  expect(results.textContent).toContain("$0 - $0.004");
+  rangeRender.unmount();
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConversionDialog
+        mappings={getAllUnitMappingsFromProduct(freePerKg)}
+        product={freePerKg}
+        kinds={["weight", "money"]}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+  dialog = screen.getByRole("dialog");
+  results = openAndEnter(dialog, "1", "g");
+  const moneyRow = within(results).getByText("Money").closest("div.border-b")!;
+  expect(moneyRow.querySelector("span.tabular-nums")?.textContent?.trim()).toBe(
+    "$0",
+  );
 });

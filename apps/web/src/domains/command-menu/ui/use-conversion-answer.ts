@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { ingredient as ingredientOperations } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
+import { formatCount } from "~/lib/number-format";
 import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 import {
   averagePricesOf,
@@ -50,6 +51,15 @@ const scaleToTarget = (
 const isTeaspoonUnit = (unit: string): boolean =>
   /^(?:tsps?|teaspoons?)$/i.test(unit.trim());
 
+/** Keep an explicitly requested unit when `Measure::to_string()` would auto-promote it (e.g. `96 tsp` -> `2 cups`). */
+const formatExplicitUnit = (amount: WAmount, unit: string): string => {
+  const valueText =
+    amount.upper_value != null && amount.upper_value !== amount.value
+      ? `${formatCount(amount.value, 2)} - ${formatCount(amount.upper_value, 2)}`
+      : formatCount(amount.value, 2);
+  return `${valueText} ${unit}`;
+};
+
 /**
  * Pure conversion resolver for the command menu. Delegates money out, money
  * in, and zero-nutrient handling to `explainAmountConversion`.
@@ -90,10 +100,7 @@ export async function resolveConversionAnswer(
   const amount = { value: parsed.value, unit: parsed.unit };
   const formatTargetAmount = (converted: WAmount): string =>
     isTeaspoonUnit(parsed.target) && isTeaspoonUnit(converted.unit)
-      ? formatConvertedAmount({ ...converted, unit: "tbsp" }).replace(
-          /\btbsp\b/,
-          "tsp",
-        )
+      ? formatExplicitUnit(converted, "tsp")
       : formatConvertedAmount(converted);
   const answer = (
     converted: WAmount,

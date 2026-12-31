@@ -14,9 +14,11 @@ import {
   readPurchaseById,
   purchaseScaffold,
 } from "~/domains/purchase/server/repo/purchase";
+import { productConversionCoverage } from "~/lib/conversion-coverage";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { financialTransaction, ingredient } from "~/server/db/schema";
+import { loadProductsForCoverage } from "~/server/generic/problems/repo/detectors-product";
 import { pruneUnusedIngredientAliasesBatch } from "~/server/generic/problems/service/problems.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
@@ -24,7 +26,9 @@ import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredientFixture,
+  createProductIdentityFixture,
   makeExpenseInput,
+  makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
@@ -255,5 +259,64 @@ describe("Problems maintenance coordinator", () => {
       { name: "Atomic first", aliases: ["Atomic first alias"] },
       { name: "Atomic second", aliases: ["Atomic second alias"] },
     ]);
+  });
+
+  it("loads packageForm in loadProductsForCoverage so bagged '1 Each' items do not count as loose produce", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Synthetic Yellow Onion" },
+      ctx.actor,
+    );
+    const bagged = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Yellow Onion, 1 Each",
+        packageForm: "bag",
+        ingredientId: ing.id,
+      }),
+      ctx.actor,
+    );
+
+    const loaded = await loadProductsForCoverage(ctx.db, [bagged.entityId]);
+    expect(loaded).toHaveLength(1);
+    const row = loaded[0]!;
+    expect(row.packageForm).toBe("bag");
+
+    const onionFood = {
+      fdc_id: 170000,
+      legacyFoodInfo: null,
+      foodInfo: {
+        data_type: "sr_legacy_food" as const,
+        description: "Onions, raw",
+      },
+      nutritionInfo: { nutrientSummary: [], nutrientsPer100: { "208": 40 } },
+      portionInfoRaw: [{ amount: 1, modifier: "medium", gram_weight: 110 }],
+      brandedFoodInfo: null,
+    };
+    const cov = productConversionCoverage({
+      ...row,
+      id: parseShortcodeFor("product", row.shortcode),
+      food: onionFood,
+      price: 2,
+      unitMappings: [],
+    });
+    expect(cov.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: false,
+    });
+    const looseCov = productConversionCoverage({
+      ...row,
+      packageForm: null,
+      id: parseShortcodeFor("product", row.shortcode),
+      food: onionFood,
+      price: 2,
+      unitMappings: [],
+    });
+    expect(looseCov.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: true,
+    });
   });
 });

@@ -163,13 +163,15 @@ export const ingredientListOverride = defineListOverride<
           }),
           food: foodByProductId[product.id] ?? null,
         }));
+        const mappingsByProduct = products.map((product) =>
+          getAllUnitMappingsFromProduct(product),
+        );
         return {
-          mappings: products.flatMap((product) =>
-            getAllUnitMappingsFromProduct(product),
-          ),
+          mappings: mappingsByProduct.flat(),
           coverage: ingredientConversionCoverage(
             products,
             gradedKinds(ingredient.naKinds),
+            mappingsByProduct,
           ),
           products,
         };

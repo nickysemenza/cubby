@@ -88,6 +88,8 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
   it("recognizes money coverage for a by-weight-only product without emitting a money mapping", () => {
     const product = {
       id: testShortcode("product", "PRD-WEIGH"),
+      name: null,
+      packageForm: null,
       unitMappings: [
         { a: { value: 1, unit: "cup" }, b: { value: 240, unit: "g" } },
         { a: { value: 100, unit: "g" }, b: { value: 80, unit: "kcal" } },
@@ -120,6 +122,8 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
   it("never pools one product's weight mapping with another product's per-each price", () => {
     const weightedUnpriced = {
       id: testShortcode("product", "PRD-W1"),
+      name: null,
+      packageForm: null,
       unitMappings: [
         { a: { value: 1, unit: "each" }, b: { value: 500, unit: "g" } },
       ],
@@ -130,6 +134,8 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
     };
     const pricedUnweighted = {
       id: testShortcode("product", "PRD-P1"),
+      name: null,
+      packageForm: null,
       unitMappings: [],
       food: null,
       labelNutrition: null,
@@ -147,6 +153,8 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
   it("rejects physical/money pairs when the quote engine refuses a calories-only size or negative price", () => {
     const caloriesOnly = {
       id: testShortcode("product", "PRD-CAL-ONLY"),
+      name: null,
+      packageForm: null,
       unitMappings: [
         { a: { value: 1, unit: "each" }, b: { value: 200, unit: "kcal" } },
         { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
@@ -180,6 +188,8 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
 
     const negativePrice = {
       id: testShortcode("product", "PRD-NEG-PRICE"),
+      name: null,
+      packageForm: null,
       unitMappings: [
         { a: { value: 1, unit: "each" }, b: { value: 100, unit: "g" } },
         { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
@@ -200,6 +210,102 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
       from: "money",
       to: "calories",
       success: false,
+    });
+  });
+
+  it("allows money-out at $0 while rejecting money-in (including money->calories) for free and possibly-free products", () => {
+    const free = {
+      id: testShortcode("product", "PRD-FREE-COV"),
+      name: null,
+      packageForm: null,
+      unitMappings: [
+        { a: { value: 1, unit: "each" }, b: { value: 100, unit: "g" } },
+        { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
+      ],
+      food: null,
+      labelNutrition: null,
+      price: 0,
+      measuredPrices: [],
+    };
+    const freeCov = productConversionCoverage(free, BASE_KINDS);
+    expect(freeCov.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: true,
+    });
+    expect(freeCov.pairs).toContainEqual({
+      from: "money",
+      to: "calories",
+      success: false,
+    });
+
+    const maybeFree = {
+      id: testShortcode("product", "PRD-MAYBE-FREE-COV"),
+      name: null,
+      packageForm: null,
+      unitMappings: [
+        {
+          a: { value: 1, unit: "kg" },
+          b: { value: 0, upperValue: 4, unit: "dollar" },
+        },
+        { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
+      ],
+      food: null,
+      labelNutrition: null,
+      price: null,
+      measuredPrices: [],
+    };
+    const maybeFreeCov = productConversionCoverage(maybeFree, BASE_KINDS);
+    expect(maybeFreeCov.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: true,
+    });
+    expect(maybeFreeCov.pairs).toContainEqual({
+      from: "money",
+      to: "calories",
+      success: false,
+    });
+  });
+
+  it("honors packageForm so a bagged '1 Each' product does not inherit loose-whole money coverage", () => {
+    const onionFood = {
+      fdc_id: 170000,
+      legacyFoodInfo: null,
+      foodInfo: {
+        data_type: "sr_legacy_food" as const,
+        description: "Onions, raw",
+      },
+      nutritionInfo: { nutrientSummary: [], nutrientsPer100: { "208": 40 } },
+      portionInfoRaw: [{ amount: 1, modifier: "medium", gram_weight: 110 }],
+      brandedFoodInfo: null,
+    };
+    const baseProduct = {
+      id: testShortcode("product", "PRD-ONION-BAG"),
+      name: "Synthetic Yellow Onion, 1 Each",
+      unitMappings: [],
+      food: onionFood,
+      labelNutrition: null,
+      price: 2,
+      measuredPrices: [],
+    };
+    const bagged = productConversionCoverage(
+      { ...baseProduct, packageForm: "bag" },
+      BASE_KINDS,
+    );
+    expect(bagged.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: false,
+    });
+    const loose = productConversionCoverage(
+      { ...baseProduct, packageForm: null },
+      BASE_KINDS,
+    );
+    expect(loose.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: true,
     });
   });
 });

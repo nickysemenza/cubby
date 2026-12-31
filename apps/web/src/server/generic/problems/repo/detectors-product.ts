@@ -386,7 +386,7 @@ export const loadProductsForCoverage = async (
     columns: {
       id: true,
       name: true,
-
+      packageForm: true,
       shortcode: true,
       fdc_id: true,
       labelNutrition: true,
