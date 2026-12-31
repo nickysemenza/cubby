@@ -549,9 +549,16 @@ export function GlobalCommandMenu({
                       className="flex items-center gap-2"
                     >
                       <EqualsIcon className="size-4 shrink-0 text-primary" />
-                      <span className="truncate font-mono text-sm font-semibold tabular-nums">
-                        {conversion.input} {conversion.ingredientName} ={" "}
-                        {conversion.result}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-mono text-sm font-semibold tabular-nums">
+                          {conversion.input} {conversion.ingredientName} ={" "}
+                          {conversion.result}
+                        </span>
+                        {conversion.pricedBy && (
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {conversion.pricedBy}
+                          </span>
+                        )}
                       </span>
                       {conversion.cost && (
                         <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground tabular-nums">

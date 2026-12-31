@@ -1,11 +1,15 @@
-import type { AmountKind, WAmount } from "@cubby/recipebridge";
+import type { WAmount } from "@cubby/recipebridge";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { ingredient as ingredientOperations } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
-import type { ProductQuoteInput, SpendTarget } from "~/lib/unit-mapping-utils";
-import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
+import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
+import {
+  averagePricesOf,
+  measuredPricesOf,
+  productPriceInputs,
+} from "~/lib/unit-price-format";
 
 // "250 g flour in cups" / "1.5 cups sugar to g" / "2 tbsp butter as oz"
 const CONVERSION_RE =
@@ -20,6 +24,8 @@ export interface ConversionAnswer {
   result: string;
   /** Cost of that amount via the ingredient's price quotes, if priced */
   cost: string | null;
+  /** Winning product name when more than one product is linked and a price was used. */
+  pricedBy: string | null;
 }
 
 export interface ParsedConversionQuery {
@@ -41,30 +47,12 @@ const scaleToTarget = (
     : {}),
 });
 
-const spendTargetFor = (
-  kind: string | null,
-  unit: string,
-): { target: SpendTarget; standardKind: AmountKind | null } => {
-  if (
-    kind === "weight" ||
-    kind === "volume" ||
-    kind === "money" ||
-    kind === "calories" ||
-    kind === "time" ||
-    kind === "temperature" ||
-    kind === "length" ||
-    kind?.startsWith("nutrient:")
-  ) {
-    const standardKind = kind as AmountKind;
-    return { target: standardKind, standardKind };
-  }
-  return { target: `other:${unit}`, standardKind: null };
-};
+const isTeaspoonUnit = (unit: string): boolean =>
+  /^(?:tsps?|teaspoons?)$/i.test(unit.trim());
 
 /**
  * Pure conversion resolver for the command menu. Delegates money out, money
- * in, and zero-nutrient handling to `explainAmountConversion`, then scales the
- * canonical result to the typed target unit.
+ * in, and zero-nutrient handling to `explainAmountConversion`.
  */
 export async function resolveConversionAnswer(
   ingredient: {
@@ -75,10 +63,10 @@ export async function resolveConversionAnswer(
   parsed: ParsedConversionQuery,
 ): Promise<ConversionAnswer | null> {
   const [
-    { explainAmountConversion },
+    { explainAmountConversion, formatConvertedAmount },
     { isMoneyUnit },
     { getAllUnitMappingsFromProduct },
-    { unitKindOrNull, wasm },
+    { wasm },
   ] = await Promise.all([
     import("~/lib/conversion-explain"),
     import("~/lib/price-mapping-utils"),
@@ -87,6 +75,7 @@ export async function resolveConversionAnswer(
   ]);
 
   const { products } = ingredient;
+  const multipleProducts = products.length > 1;
   const mappings = products.flatMap((product) =>
     getAllUnitMappingsFromProduct(product),
   );
@@ -99,32 +88,36 @@ export async function resolveConversionAnswer(
   if (mappings.length === 0 && !hasPricing) return null;
 
   const amount = { value: parsed.value, unit: parsed.unit };
+  const formatTargetAmount = (converted: WAmount): string =>
+    isTeaspoonUnit(parsed.target) && isTeaspoonUnit(converted.unit)
+      ? formatConvertedAmount({ ...converted, unit: "tbsp" }).replace(
+          /\btbsp\b/,
+          "tsp",
+        )
+      : formatConvertedAmount(converted);
   const answer = (
     converted: WAmount,
     cost: string | null,
+    supplierName?: string | null,
   ): ConversionAnswer => ({
-    input: wasm.format_amount(amount),
+    input: formatConvertedAmount(amount),
     ingredientName: ingredient.name,
     ingredientShortcode: ingredient.id,
-    result: wasm.format_amount(converted),
+    result: formatTargetAmount(converted),
     cost,
+    pricedBy: multipleProducts && supplierName ? supplierName : null,
   });
 
   try {
-    if (isMoneyUnit(parsed.target) || isMoneyUnit(parsed.unit)) {
-      const { target, standardKind } = spendTargetFor(
-        unitKindOrNull(parsed.target),
-        parsed.target,
-      );
+    if (isMoneyUnit(parsed.target)) {
       const [explained] = explainAmountConversion(
         mappings,
         products,
-        [target],
+        ["money"],
         amount,
       );
       if (!explained?.result) return null;
-      if (!standardKind) return answer(explained.result, null);
-      const perTarget = wasm.conv_amount_to_kind([], standardKind, {
+      const perTarget = wasm.conv_amount_to_kind([], "money", {
         value: 1,
         unit: parsed.target,
       });
@@ -132,7 +125,22 @@ export async function resolveConversionAnswer(
       return answer(
         scaleToTarget(explained.result, perTarget.value, parsed.target),
         null,
+        explained.productName,
       );
+    }
+
+    if (isMoneyUnit(parsed.unit)) {
+      // Ask for the typed unit directly so US volume (cups/tbsp/tsp), weight,
+      // metric volume, each, and custom units all resolve inside the product's
+      // own graph without re-scaling through an empty graph.
+      const [explained] = explainAmountConversion(
+        mappings,
+        products,
+        [`other:${parsed.target}`],
+        amount,
+      );
+      if (!explained?.result) return null;
+      return answer(explained.result, null, explained.productName);
     }
 
     const [grams, money] = explainAmountConversion(
@@ -159,7 +167,8 @@ export async function resolveConversionAnswer(
         value: grams.result.value / gramsPerTarget.result.value,
         unit: parsed.target,
       },
-      money?.result ? wasm.format_amount(money.result) : null,
+      money?.result ? formatConvertedAmount(money.result) : null,
+      money?.result ? money.productName : null,
     );
   } catch {
     return null;
@@ -213,9 +222,11 @@ export function useConversionAnswer(search: string): ConversionAnswer | null {
           name: product.name,
           packageForm: product.packageForm,
           food: fieldValueOf(product.fields.food) ?? null,
-          price: fieldValueOf(product.fields.price) ?? null,
-          measuredPrices: measuredPricesOf(product.fields),
-          averagePrices: averagePricesOf(product.fields),
+          ...productPriceInputs({
+            price: fieldValueOf(product.fields.price) ?? null,
+            measuredPrices: measuredPricesOf(product.fields),
+            averagePrices: averagePricesOf(product.fields),
+          }),
         }),
       );
       const result = await resolveConversionAnswer(

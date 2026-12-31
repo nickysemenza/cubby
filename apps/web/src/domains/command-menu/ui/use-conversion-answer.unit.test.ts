@@ -4,6 +4,7 @@ import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
+import { productPriceInputs } from "~/lib/unit-price-format";
 
 import { resolveConversionAnswer } from "./use-conversion-answer";
 
@@ -131,7 +132,150 @@ describe("resolveConversionAnswer", () => {
       },
       { value: 6, unit: "dollars", name: "Synthetic Oats", target: "each" },
     );
-    expect(eachBought).toMatchObject({ result: "6 each", cost: null });
+    expect(eachBought).toMatchObject({
+      result: "6 each",
+      cost: null,
+      pricedBy: "Synthetic PRD-CM-UNSIZED",
+    });
+    expect(bought?.pricedBy).toBe("Synthetic PRD-CM-CHEAP");
+    expect(priced?.pricedBy).toBe("Synthetic PRD-CM-CHEAP");
+  });
+
+  it("converts money into cups, tbsp, tsp, weights, ml, each, and custom units directly", async () => {
+    const flour = syntheticProduct("PRD-CM-FLOUR", {
+      name: "Plain Flour",
+      unitMappings: [
+        manualUnitMapping(each, { value: 1, unit: "cup" }),
+        manualUnitMapping({ value: 1, unit: "cup" }, { value: 100, unit: "g" }),
+        manualUnitMapping(
+          { value: 1, unit: "cup" },
+          { value: 4, unit: "scoop" },
+        ),
+      ],
+      averagePrices: [perEach(4, 1)],
+    });
+    const ing = { id: "ING-FLOUR", name: "Flour", products: [flour] };
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "cups",
+      }),
+    ).toMatchObject({ result: "2 cups", cost: null, pricedBy: null });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "tbsp",
+      }),
+    ).toMatchObject({ result: "32 tbsp", cost: null });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "tsp",
+      }),
+    ).toMatchObject({ result: "96 tsp", cost: null });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "g",
+      }),
+    ).toMatchObject({ result: "200 g", cost: null });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "oz",
+      }),
+    ).toMatchObject({
+      result: expect.stringMatching(/^7\.05\d* oz$/),
+      cost: null,
+    });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "lb",
+      }),
+    ).toMatchObject({
+      result: expect.stringMatching(/^0\.44\d* lb$/),
+      cost: null,
+    });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "ml",
+      }),
+    ).toMatchObject({
+      result: expect.stringMatching(/^473\.1\d* ml$/),
+      cost: null,
+    });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "each",
+      }),
+    ).toMatchObject({ result: "2 each", cost: null });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 8,
+        unit: "dollars",
+        name: "Flour",
+        target: "scoop",
+      }),
+    ).toMatchObject({ result: "8 scoops", cost: null });
+  });
+
+  it("shows both ends for a possibly-free $0-$4/kg range instead of flat $4", async () => {
+    const maybeFree = syntheticProduct("PRD-CM-MAYBE-FREE", {
+      unitMappings: [
+        manualUnitMapping(
+          { value: 1, unit: "kg" },
+          { value: 0, upperValue: 4, unit: "dollar" },
+        ),
+      ],
+      averagePrices: [],
+    });
+    const ing = { id: "ING-MAYBE", name: "Maybe", products: [maybeFree] };
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 1,
+        unit: "kg",
+        name: "Maybe",
+        target: "dollars",
+      }),
+    ).toMatchObject({ result: "$0 - $4", cost: null });
+
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 1,
+        unit: "kg",
+        name: "Maybe",
+        target: "g",
+      }),
+    ).toMatchObject({ result: "1000 g", cost: "$0 - $4" });
   });
 
   it("returns null for money-in on a free product and 0 for a zero-calorie food", async () => {
@@ -159,5 +303,43 @@ describe("resolveConversionAnswer", () => {
         { value: 6, unit: "dollars", name: "Synthetic Salt", target: "kcal" },
       ),
     ).toMatchObject({ result: "0 kcal", cost: null });
+  });
+
+  it("suppresses stale stored prices when averagePrices is empty via productPriceInputs", async () => {
+    const stale = syntheticProduct("PRD-CM-STALE", {
+      ...productPriceInputs({
+        price: 5,
+        measuredPrices: [
+          {
+            price: 4,
+            amount: { value: 100, unit: "g" },
+            basis: "paid",
+            id: null,
+            seller: null,
+            seenOn: null,
+            estimated: false,
+            receiptCount: 1,
+          },
+        ],
+        averagePrices: [],
+      }),
+    });
+    const ing = { id: "ING-STALE", name: "Synthetic Stale", products: [stale] };
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 100,
+        unit: "g",
+        name: "Synthetic Stale",
+        target: "dollars",
+      }),
+    ).toBeNull();
+    expect(
+      await resolveConversionAnswer(ing, {
+        value: 5,
+        unit: "dollars",
+        name: "Synthetic Stale",
+        target: "g",
+      }),
+    ).toBeNull();
   });
 });

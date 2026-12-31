@@ -53,7 +53,11 @@ import {
 } from "~/lib/nutrition-estimates";
 import { toWRecipeDecisions } from "~/lib/recipe-decisions";
 import type { Result } from "~/lib/result-types";
-import { packageIdentity, productWasmInputs } from "~/lib/unit-mapping-utils";
+import {
+  packageIdentity,
+  productWasmInputs,
+  toWAmount,
+} from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 /** Only calculation inputs cross into WASM; presentation metadata stays in its read envelope. */
@@ -278,16 +282,7 @@ export const nutrientTargets = (): WCostingInput["nutrient_targets"] =>
     unit: getNutrientUnitString(key),
   }));
 
-/**
- * The persisted `Amount` (camelCase `upperValue`) → the engine's `WAmount`
- * (snake `upper_value`). Mapping here is what lets a ranged amount ("2–3 cups")
- * actually reach the engine — a straight passthrough would drop the bound.
- */
-export const toWAmount = (a: Amount): WAmount => {
-  const amount: WAmount = { value: a.value, unit: a.unit };
-  if (a.upperValue != null) amount.upper_value = a.upperValue;
-  return amount;
-};
+export { toWAmount };
 
 /** The inverse of {@link toWAmount}, for amounts the engine hands back. */
 export const fromWAmount = (a: WAmount): Amount => {

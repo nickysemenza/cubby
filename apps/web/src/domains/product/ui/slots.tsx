@@ -140,7 +140,6 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
       <NutrientDensityStats
         basis={evidence.basis}
         nutrients={nutrients}
-        mappings={mappings}
         price={mappingInput.price}
         costPer100Basis={costPer100Basis}
         mappingProduct={{

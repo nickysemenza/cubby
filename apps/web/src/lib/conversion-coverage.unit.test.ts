@@ -143,4 +143,63 @@ describe("productConversionCoverage and ingredientConversionCoverage with measur
     expect(cov.covered.has("money")).toBe(false);
     expect(cov.tier).toBe("none");
   });
+
+  it("rejects physical/money pairs when the quote engine refuses a calories-only size or negative price", () => {
+    const caloriesOnly = {
+      id: testShortcode("product", "PRD-CAL-ONLY"),
+      unitMappings: [
+        { a: { value: 1, unit: "each" }, b: { value: 200, unit: "kcal" } },
+        { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
+      ],
+      food: null,
+      labelNutrition: null,
+      price: 4,
+      measuredPrices: [],
+    };
+    const cov = productConversionCoverage(caloriesOnly, BASE_KINDS);
+    expect(cov.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: false,
+    });
+    expect(cov.pairs).toContainEqual({
+      from: "money",
+      to: "calories",
+      success: true,
+    });
+    const reversed = productConversionCoverage(caloriesOnly, [
+      "money",
+      "weight",
+    ]);
+    expect(reversed.covered.has("money")).toBe(false);
+    expect(reversed.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: false,
+    });
+
+    const negativePrice = {
+      id: testShortcode("product", "PRD-NEG-PRICE"),
+      unitMappings: [
+        { a: { value: 1, unit: "each" }, b: { value: 100, unit: "g" } },
+        { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
+      ],
+      food: null,
+      labelNutrition: null,
+      price: -2,
+      measuredPrices: [],
+    };
+    const negCov = productConversionCoverage(negativePrice, BASE_KINDS);
+    expect(negCov.covered.has("money")).toBe(false);
+    expect(negCov.pairs).toContainEqual({
+      from: "weight",
+      to: "money",
+      success: false,
+    });
+    expect(negCov.pairs).toContainEqual({
+      from: "money",
+      to: "calories",
+      success: false,
+    });
+  });
 });

@@ -17,9 +17,10 @@ import {
   quoteProducts,
   spendOnProducts,
   type SpendTarget,
+  toWAmount,
   toWUnitMapping,
 } from "~/lib/unit-mapping-utils";
-import { wasm } from "~/lib/wasm";
+import { unitKindOrNull, wasm } from "~/lib/wasm";
 
 export interface AmountKindExplanation {
   kind: SpendTarget;
@@ -34,19 +35,61 @@ export interface AmountKindExplanation {
   unavailableReason?: string;
 }
 
-const isNutritionKind = (
-  kind: SpendTarget,
-): kind is "calories" | `nutrient:${string}` =>
-  kind === "calories" || kind.startsWith("nutrient:");
+const nutritionKindFor = (kind: SpendTarget): AmountKind | null => {
+  if (kind === "calories" || kind.startsWith("nutrient:")) {
+    return kind as AmountKind;
+  }
+  if (kind.startsWith("other:")) {
+    const unitKind = unitKindOrNull(kind.slice("other:".length));
+    if (unitKind === "calories" || unitKind?.startsWith("nutrient:")) {
+      return unitKind as AmountKind;
+    }
+  }
+  return null;
+};
 
-const toEngineAmount = (value: Amount): WAmount => ({
-  value: value.value,
-  unit: value.unit,
-  ...(value.upperValue != null ? { upper_value: value.upperValue } : {}),
-});
+/**
+ * Format a converted amount for display, preserving zero-lower ranges like
+ * `$0 - $4` or `0 - 100 g` where the engine's default range formatter drops 0.
+ */
+export const formatConvertedAmount = (amount: WAmount): string => {
+  if (
+    amount.value === 0 &&
+    amount.upper_value != null &&
+    amount.upper_value > 0
+  ) {
+    const upper = wasm.format_amount({
+      value: amount.upper_value,
+      unit: amount.unit,
+    });
+    return isMoneyUnit(amount.unit)
+      ? `${wasm.format_amount({ value: 0, unit: amount.unit })} - ${upper}`
+      : `0 - ${upper}`;
+  }
+  return wasm.format_amount(amount);
+};
 
 const isMoneyNode = (unit: string): boolean =>
   unit === "cent" || unit === "dollar";
+
+const displayStep = (step: WConversionStep) => {
+  let from = step.from_unit;
+  let to = step.to_unit;
+  let factor = step.factor;
+  if (from === "cent" && !isMoneyNode(to)) {
+    from = "$";
+    factor *= 100;
+  } else if (from === "dollar") {
+    from = "$";
+  }
+  if (to === "cent" && !isMoneyNode(from)) {
+    to = "$";
+    factor /= 100;
+  } else if (to === "dollar") {
+    to = "$";
+  }
+  return { from, to, factor };
+};
 
 /**
  * Render an explained conversion path compactly, e.g. `each ×4→ $` or
@@ -58,30 +101,90 @@ export const formatConversionPath = (
 ): string => {
   const fmtFactor = (f: number) =>
     Number.parseFloat(f.toPrecision(4)).toString();
-  const steps = path.map((step) => {
-    let from = step.from_unit;
-    let to = step.to_unit;
-    let factor = step.factor;
-    if (from === "cent" && !isMoneyNode(to)) {
-      from = "$";
-      factor *= 100;
-    } else if (from === "dollar") {
-      from = "$";
-    }
-    if (to === "cent" && !isMoneyNode(from)) {
-      to = "$";
-      factor /= 100;
-    } else if (to === "dollar") {
-      to = "$";
-    }
-    return { from, to, factor };
-  });
+  const steps = path.map(displayStep);
   const first = steps[0];
   if (!first) return "";
   return [
     first.from,
     ...steps.map((s) => `×${fmtFactor(s.factor)}→ ${s.to}`),
   ].join(" ");
+};
+
+const exactUnitFactor = (fromUnit: string, toUnit: string): number | null => {
+  const probeKind: AmountKind = toUnit === "kcal" ? "weight" : "calories";
+  const probeUnit = probeKind === "weight" ? "g" : "kcal";
+  try {
+    const res = wasm.conv_amount_to_kind(
+      [{ a: { value: 1, unit: toUnit }, b: { value: 1, unit: probeUnit } }],
+      probeKind,
+      { value: 1, unit: fromUnit },
+    );
+    return Number.isFinite(res.value) && res.value > 0 ? res.value : null;
+  } catch {
+    return null;
+  }
+};
+
+const normalizedUnitLabel = (rawUnit: string): string => {
+  const trimmed = rawUnit.trim();
+  if (isMoneyUnit(trimmed)) {
+    const factor = exactUnitFactor(trimmed, "dollar");
+    return factor != null && Math.abs(factor - 0.01) <= 1e-12
+      ? "cent"
+      : "dollar";
+  }
+  const formatted = wasm.format_amount({ value: 1, unit: trimmed });
+  return formatted.startsWith("1 ") ? formatted.slice(2) : trimmed;
+};
+
+const prependLeadingStep = (
+  rawUnit: string,
+  steps: readonly WConversionStep[],
+): WConversionStep[] => {
+  const first = steps[0];
+  if (!first) return [];
+  const factor = exactUnitFactor(rawUnit, first.from_unit);
+  if (factor == null || Math.abs(factor - 1) <= 1e-12) return [...steps];
+  return [
+    {
+      from_unit: normalizedUnitLabel(rawUnit),
+      to_unit: first.from_unit,
+      factor,
+    },
+    ...steps,
+  ];
+};
+
+const isCentUnit = (unit: string): boolean => {
+  const factor = exactUnitFactor(unit, "dollar");
+  return factor != null && Math.abs(factor - 0.01) <= 1e-12;
+};
+
+const approxEqual = (a: number, b: number): boolean =>
+  Math.abs(a - b) <= Math.max(1e-9, Math.max(Math.abs(a), Math.abs(b)) * 1e-4);
+
+/**
+ * Only return a single-factor path when replaying its displayed factors
+ * multiplies both ends of `input` out to `result`. Ranged rates omit the path
+ * rather than showing one misleading factor.
+ */
+const verifiedPath = (
+  input: Amount,
+  result: WAmount | undefined,
+  steps: readonly WConversionStep[] | undefined,
+): readonly WConversionStep[] | undefined => {
+  if (!result || !steps || steps.length === 0) return undefined;
+  const totalFactor = steps.reduce(
+    (acc, step) => acc * displayStep(step).factor,
+    1,
+  );
+  if (!Number.isFinite(totalFactor)) return undefined;
+  const highInput = input.upperValue ?? input.value;
+  const highResult = result.upper_value ?? result.value;
+  return approxEqual(input.value * totalFactor, result.value) &&
+    approxEqual(highInput * totalFactor, highResult)
+    ? steps
+    : undefined;
 };
 
 const invertSteps = (steps: readonly WConversionStep[]): WConversionStep[] => {
@@ -97,6 +200,18 @@ const invertSteps = (steps: readonly WConversionStep[]): WConversionStep[] => {
     });
   }
   return inverted;
+};
+
+const moneyInStepsFor = (
+  inputUnit: string,
+  bought: BoughtAmount,
+): WConversionStep[] => {
+  const forward = prependLeadingStep(bought.amount.unit, bought.rate.steps);
+  const inverted = invertSteps(forward);
+  if (inverted.length === 0) return [];
+  return isCentUnit(inputUnit)
+    ? [{ from_unit: "cent", to_unit: "dollar", factor: 0.01 }, ...inverted]
+    : inverted;
 };
 
 /** One canonical unit to probe when checking why `spendOnProducts` returned null. */
@@ -145,9 +260,17 @@ const explainMoneyIn = (
     ? (moneyExplained?.result ??
       wasm.conv_amount_to_kind([], "money", engineAmount))
     : undefined;
+  const moneySteps =
+    moneyExplained?.path && moneyExplained.path.length > 0
+      ? moneyExplained.path
+      : isCentUnit(inputAmount.unit)
+        ? [{ from_unit: "cent", to_unit: "dollar", factor: 0.01 }]
+        : undefined;
 
   const nonMoneyKinds = kinds.filter((kind) => kind !== "money");
-  const hasNutrition = nonMoneyKinds.some(isNutritionKind);
+  const hasNutrition = nonMoneyKinds.some(
+    (kind) => nutritionKindFor(kind) != null,
+  );
   const spendKinds: SpendTarget[] = [
     ...new Set<SpendTarget>([
       ...nonMoneyKinds,
@@ -186,11 +309,12 @@ const explainMoneyIn = (
   for (const kind of nonMoneyKinds) {
     const bought = boughtByKind.get(kind);
     if (bought) {
-      const steps = invertSteps(bought.rate.steps);
+      const result = toWAmount(bought.amount);
+      const steps = moneyInStepsFor(inputAmount.unit, bought);
       resolvedByKind.set(kind, {
         kind,
-        result: toEngineAmount(bought.amount),
-        path: steps.length > 0 ? steps : undefined,
+        result,
+        path: verifiedPath(inputAmount, result, steps),
         averaged: bought.rate.averaged ?? null,
         productId: bought.productId,
         productName: productById.get(bought.productId)?.name ?? null,
@@ -200,7 +324,8 @@ const explainMoneyIn = (
 
     // A zero-valued nutrient has no inverse rate in `spendOnProducts`; buy
     // weight (or volume) first and convert using that same product's nutrition.
-    if (isNutritionKind(kind)) {
+    const nutritionKind = nutritionKindFor(kind);
+    if (nutritionKind) {
       const baseBought =
         boughtByKind.get("weight") ?? boughtByKind.get("volume");
       const supplier = baseBought
@@ -209,23 +334,26 @@ const explainMoneyIn = (
       if (baseBought && supplier) {
         const [converted] = wasm.conv_amount_explain_kinds(
           ownPhysicalFor(supplier),
-          [kind],
-          toEngineAmount(baseBought.amount),
+          [nutritionKind],
+          toWAmount(baseBought.amount),
         );
         if (
           converted?.result &&
           converted.result.value === 0 &&
           (converted.result.upper_value ?? 0) === 0
         ) {
-          const baseSteps = invertSteps(baseBought.rate.steps);
+          const baseSteps = moneyInStepsFor(inputAmount.unit, baseBought);
+          const tailSteps = converted.path
+            ? prependLeadingStep(baseBought.amount.unit, converted.path)
+            : [];
           const steps =
-            baseSteps.length > 0 && converted.path?.length
-              ? [...baseSteps, ...converted.path]
-              : converted.path;
+            baseSteps.length > 0 && tailSteps.length > 0
+              ? [...baseSteps, ...tailSteps]
+              : tailSteps;
           resolvedByKind.set(kind, {
             kind,
             result: converted.result,
-            path: steps,
+            path: verifiedPath(inputAmount, converted.result, steps),
             averaged: baseBought.rate.averaged ?? null,
             productId: baseBought.productId,
             productName: supplier.name,
@@ -280,7 +408,11 @@ const explainMoneyIn = (
 
   return kinds.map((kind): AmountKindExplanation => {
     if (kind === "money") {
-      return { kind, result: dollars, path: moneyExplained?.path };
+      return {
+        kind,
+        result: dollars,
+        path: verifiedPath(inputAmount, dollars, moneySteps),
+      };
     }
     return resolvedByKind.get(kind) ?? { kind };
   });
@@ -298,7 +430,7 @@ export const explainAmountConversion = (
   kinds: readonly SpendTarget[],
   inputAmount: Amount,
 ): AmountKindExplanation[] => {
-  const engineAmount = toEngineAmount(inputAmount);
+  const engineAmount = toWAmount(inputAmount);
   const explainableKinds = kinds.filter(
     (kind): kind is AmountKind => !kind.startsWith("other:"),
   );
@@ -313,10 +445,13 @@ export const explainAmountConversion = (
     for (let i = 0; i < explainableKinds.length; i++) {
       const kind = explainableKinds[i]!;
       const entry = explained[i];
+      const steps = entry?.path
+        ? prependLeadingStep(inputAmount.unit, entry.path)
+        : undefined;
       byKind.set(kind, {
         kind,
         result: entry?.result,
-        path: entry?.path,
+        path: verifiedPath(inputAmount, entry?.result, steps),
       });
     }
     return kinds.map((kind) => byKind.get(kind) ?? { kind });
@@ -348,17 +483,24 @@ export const explainAmountConversion = (
   for (let i = 0; i < physicalKinds.length; i++) {
     const kind = physicalKinds[i]!;
     const entry = physicalExplained[i];
+    const steps = entry?.path
+      ? prependLeadingStep(inputAmount.unit, entry.path)
+      : undefined;
     byKind.set(kind, {
       kind,
       result: entry?.result,
-      path: entry?.path,
+      path: verifiedPath(inputAmount, entry?.result, steps),
     });
   }
   if (winningMoney) {
+    const steps = prependLeadingStep(
+      inputAmount.unit,
+      winningMoney.quote.steps,
+    );
     byKind.set("money", {
       kind: "money",
       result: winningMoney.quote.price,
-      path: winningMoney.quote.steps,
+      path: verifiedPath(inputAmount, winningMoney.quote.price, steps),
       averaged: winningMoney.quote.averaged ?? null,
       productId: winningMoney.product.id,
       productName: winningMoney.product.name,

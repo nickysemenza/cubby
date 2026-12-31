@@ -698,3 +698,141 @@ it("hides the synthetic valuation row while keeping genuine stored money rows in
   expect(within(dialog).queryByText("each ↔ dollar")).toBeNull();
   expect(within(dialog).getByText("lb ↔ dollar")).toBeTruthy();
 });
+
+it("keeps a genuinely stored 1 each = $5 row whose source is 'price'", async () => {
+  const productId = testShortcode("product", "PRD-STORED-PRICE-SRC");
+  const persistedRow = {
+    a: { value: 1, unit: "each" },
+    b: { value: 5, unit: "dollar" },
+    source: "price",
+    sourceMetadata: { type: "product" as const, productId },
+  };
+  const product = syntheticProduct("PRD-STORED-PRICE-SRC", {
+    id: productId,
+    price: 9,
+    unitMappings: [persistedRow],
+    averagePrices: [],
+  });
+  const mappings = getAllUnitMappingsFromProduct(product);
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <UnitCoveragePanel
+        mappings={mappings}
+        coverage={productConversionCoverage(product, undefined, mappings)}
+        product={product}
+        defaultGraphOpen
+      />
+    </QueryClientProvider>,
+  );
+
+  const table = screen.getByRole("table");
+  expect(table.textContent).toContain("$5");
+  expect(table.textContent).not.toContain("$9");
+
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+  const dialog = screen.getByRole("dialog");
+  const dialogTable = within(dialog).getByRole("table");
+  expect(dialogTable.textContent).toContain("$5");
+  expect(dialogTable.textContent).not.toContain("$9");
+  expect(dialog.textContent).not.toContain("No mappings yet");
+});
+
+it("shows both ends for a possibly-free $0-$4/kg range and hides misleading ranged paths", () => {
+  const maybeFree = syntheticProduct("PRD-RANGE-ZERO", {
+    unitMappings: [
+      manualUnitMapping(
+        { value: 1, unit: "kg" },
+        { value: 0, upperValue: 4, unit: "dollar" },
+      ),
+    ],
+    averagePrices: [],
+  });
+  const mappings = getAllUnitMappingsFromProduct(maybeFree);
+  const [explained] = explainAmountConversion(
+    mappings,
+    [maybeFree],
+    ["money"],
+    {
+      value: 1,
+      unit: "kg",
+    },
+  );
+  expect(explained?.result).toMatchObject({ value: 0, upper_value: 4 });
+  expect(explained?.path).toBeUndefined();
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConversionDialog
+        mappings={mappings}
+        product={maybeFree}
+        kinds={["weight", "money"]}
+      />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Convert" }));
+  const dialog = screen.getByRole("dialog");
+  const results = openAndEnter(dialog, "1", "kg");
+  expect(results.textContent).toContain("$0 - $4");
+  expect(results.textContent).not.toContain("×0→");
+});
+
+it("replays every shown conversion path to the shown answer across g, cup, tbsp, each, cents, and dollars", () => {
+  const replay = (startValue: number, formattedPath: string): number => {
+    const factors = [...formattedPath.matchAll(/×([0-9.eE+-]+)→/g)].map((m) =>
+      Number(m[1]),
+    );
+    expect(factors.length).toBeGreaterThan(0);
+    return factors.reduce((acc, f) => acc * f, startValue);
+  };
+
+  const flour = syntheticProduct("PRD-REPLAY", {
+    unitMappings: [
+      manualUnitMapping(each, { value: 1, unit: "cup" }),
+      manualUnitMapping({ value: 1, unit: "cup" }, { value: 100, unit: "g" }),
+    ],
+    averagePrices: [perEach(4, 1)],
+  });
+  const mappings = getAllUnitMappingsFromProduct(flour);
+
+  // Money out across g, cup, tbsp, each
+  for (const input of [
+    { value: 100, unit: "g" },
+    { value: 1, unit: "cup" },
+    { value: 2, unit: "tbsp" },
+    { value: 1, unit: "each" },
+  ]) {
+    const [money] = explainAmountConversion(
+      mappings,
+      [flour],
+      ["money"],
+      input,
+    );
+    expect(money?.result).toBeDefined();
+    expect(money?.path?.length).toBeGreaterThan(0);
+    const formatted = formatConversionPath(money!.path!);
+    expect(formatted.startsWith(`${input.unit} `)).toBe(true);
+    const replayed = replay(input.value, formatted);
+    expect(replayed).toBeCloseTo(money!.result!.value, 2);
+  }
+
+  // Money in across dollars and cents to g, cup, tbsp, each
+  for (const input of [
+    { value: 8, unit: "dollar" },
+    { value: 800, unit: "cents" },
+  ]) {
+    const results = explainAmountConversion(
+      mappings,
+      [flour],
+      ["weight", "other:cup", "other:tbsp", "other:each"],
+      input,
+    );
+    for (const entry of results) {
+      expect(entry.result).toBeDefined();
+      expect(entry.path?.length).toBeGreaterThan(0);
+      const formatted = formatConversionPath(entry.path!);
+      const replayed = replay(input.value, formatted);
+      expect(replayed).toBeCloseTo(entry.result!.value, 1);
+    }
+  }
+});

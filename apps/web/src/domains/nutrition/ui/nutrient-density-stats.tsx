@@ -12,7 +12,6 @@ import {
 import { formatCurrency, formatDecimal } from "~/lib/number-format";
 import { costPerNutrient, proteinPer100Kcal } from "~/lib/nutrition-intel";
 import { safeConvertAmount } from "~/lib/recipe-costing";
-import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { ProteinIcon } from "~/ui/icons/protein.gen";
 import { Description } from "~/ui/primitives/description";
@@ -54,29 +53,29 @@ export function resolveBasisAmountPerEach(
 export interface NutrientDensityFigures {
   proteinDensity: number | null;
   costPerGramProtein: number | null;
-  /** Price exists but the unit-mapping graph has no "1 each = X <basis>" edge yet. */
+  /** Price exists but the quote engine could not reach the per-100 basis yet. */
   needsWeightMapping: boolean;
-  /** Which per-each edge is missing: matches the USDA per-100 basis. */
+  /** Which per-each edge is missing: matches the per-100 nutrition basis. */
   missingMappingKind: "weight" | "volume";
 }
 
 /**
- * Pure composition behind {@link NutrientDensityStats} — split out so the
- * price/weight-basis resolution (the part that can silently regress into a
- * wrong number, or a swallowed omission, rather than the explicit
- * "needs a weight mapping" state) is unit-testable without rendering React.
+ * Pure composition behind {@link NutrientDensityStats} — derives protein
+ * density and cost per gram of protein from the pre-quoted `costPer100Basis`
+ * (dollars per 100 g or 100 mL). Never re-derives a price from raw unit
+ * mappings when the quote returned `null`.
  */
 export function computeNutrientDensityFigures(
   nutrients: NutrientsPer100,
-  mappings: UnitMapping[],
   price: number | null,
-  basis = usdaNutrientBasis(mappings),
-  costPer100Basis?: number | null,
+  basis: "g" | "ml",
+  costPer100Basis: number | null,
 ): NutrientDensityFigures {
   const kcal = getNutrientValueByKey(nutrients, "kcal");
   const protein = getNutrientValueByKey(nutrients, "protein");
   const proteinDensity =
     protein != null && kcal != null ? proteinPer100Kcal(protein, kcal) : null;
+  const missingMappingKind = basis === "ml" ? "volume" : "weight";
 
   if (costPer100Basis != null && Number.isFinite(costPer100Basis)) {
     const costPerGramProtein =
@@ -87,63 +86,48 @@ export function computeNutrientDensityFigures(
       proteinDensity,
       costPerGramProtein,
       needsWeightMapping: false,
-      missingMappingKind: basis === "ml" ? "volume" : "weight",
+      missingMappingKind,
     };
   }
 
-  const needsBasis = price != null && protein != null && protein > 0;
-  const basisAmountPerEach = needsBasis
-    ? resolveBasisAmountPerEach(mappings, basis)
-    : null;
-  const proteinGramsPerEach =
-    basisAmountPerEach != null && protein != null
-      ? (protein * basisAmountPerEach) / 100
-      : null;
-  const costPerGramProtein =
-    price != null ? costPerNutrient(price, proteinGramsPerEach) : null;
-  const needsWeightMapping = needsBasis && basisAmountPerEach == null;
-  const missingMappingKind = basis === "ml" ? "volume" : "weight";
-
   return {
     proteinDensity,
-    costPerGramProtein,
-    needsWeightMapping,
+    costPerGramProtein: null,
+    needsWeightMapping: price != null && protein != null && protein > 0,
     missingMappingKind,
   };
 }
 
 /**
  * Nutrient-density intel — protein-per-100-kcal (same-basis division, always
- * available once both figures exist) and cost-per-gram-protein (needs the
- * per-each price converted to a per-gram basis first). Shared by product,
+ * available once both figures exist) and cost-per-gram-protein (from the
+ * product's `quoteProducts` per-100 g/mL quote). Shared by product,
  * ingredient, and USDA food detail so "cost per g protein" reads identically
  * everywhere it appears.
  *
- * When a price exists but no weight mapping resolves, that renders as an
+ * When a price exists but no weight/volume quote resolves, that renders as an
  * explicit "needs a weight mapping" nudge rather than silently omitting the
  * figure — a missing mapping is a gap to fill, not a reason to guess.
  */
 export function NutrientDensityStats({
   nutrients,
-  mappings,
   price,
   costPer100Basis,
   mappingProduct,
-  basis,
+  basis = "g",
   canSeeStoredMappings = true,
 }: {
   nutrients: NutrientsPer100;
   basis?: "g" | "ml";
-  mappings: UnitMapping[];
-  /** Per-each price to convert, or null when nothing is priced (nothing to show). */
+  /** Per-each price, or null when nothing is priced (gates the missing-size nudge). */
   price: number | null;
   /** Pre-resolved dollars per 100 g / 100 mL from `quoteProducts` (includes measured prices). */
-  costPer100Basis?: number | null;
+  costPer100Basis: number | null;
   /** The product whose weight mapping would resolve the basis — links the
    * "needs a weight mapping" nudge to where a human fixes it. */
   mappingProduct: { id: string; name: string; brandName?: string | null };
   /**
-   * Whether `mappings` actually includes the product's STORED unit mappings.
+   * Whether this view actually has access to the product's STORED unit mappings.
    * False on the USDA food page, whose `linkedProducts` projection has no
    * `unitMappings` field — there, an unresolved basis means "this view cannot
    * see the mappings", not "the product lacks one", so claiming a gap would
@@ -157,13 +141,7 @@ export function NutrientDensityStats({
     costPerGramProtein,
     needsWeightMapping,
     missingMappingKind,
-  } = computeNutrientDensityFigures(
-    nutrients,
-    mappings,
-    price,
-    basis,
-    costPer100Basis,
-  );
+  } = computeNutrientDensityFigures(nutrients, price, basis, costPer100Basis);
 
   const showMappingNudge = needsWeightMapping && canSeeStoredMappings;
   const showZeroProtein =

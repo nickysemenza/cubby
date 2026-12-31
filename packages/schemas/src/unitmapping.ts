@@ -8,6 +8,7 @@ const sourceMetadata = z.discriminatedUnion("type", [
     type: z.literal("product"),
     productId: productShortcode,
     inferredZero: z.boolean().optional(),
+    syntheticPrice: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("food"),

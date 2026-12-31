@@ -13,6 +13,7 @@ const ingredientProductSummary = productWithMappingsOut.pick({
   id: true,
   name: true,
   brandName: true,
+  packageForm: true,
   price: true,
   pricing: true,
   unitMappings: true,

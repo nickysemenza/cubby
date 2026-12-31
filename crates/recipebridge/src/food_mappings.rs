@@ -236,10 +236,18 @@ pub enum WSourceMetadata {
             rename = "inferredZero",
             default,
             skip_serializing_if = "is_false",
-            deserialize_with = "deserialize_inferred_zero"
+            deserialize_with = "deserialize_optional_bool"
         )]
         #[cfg_attr(feature = "wasm", tsify(optional))]
         inferred_zero: bool,
+        #[serde(
+            rename = "syntheticPrice",
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "deserialize_optional_bool"
+        )]
+        #[cfg_attr(feature = "wasm", tsify(optional))]
+        synthetic_price: bool,
     },
     Food {
         #[serde(rename = "fdcId")]
@@ -248,7 +256,7 @@ pub enum WSourceMetadata {
     Manual,
 }
 
-fn deserialize_inferred_zero<'de, D: serde::Deserializer<'de>>(
+fn deserialize_optional_bool<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<bool, D::Error> {
     Option::<bool>::deserialize(deserializer).map(|value| value.unwrap_or(false))
@@ -552,6 +560,7 @@ fn single_item_whole_each_mapping(product: &WProductInput) -> Option<WUnitMappin
         source_metadata: Some(WSourceMetadata::Product {
             product_id: product.id.clone(),
             inferred_zero: false,
+            synthetic_price: false,
         }),
     })
 }
@@ -707,6 +716,7 @@ fn price_mapping(price: Option<f64>, product_id: &str) -> Option<WUnitMapping> {
         source_metadata: Some(WSourceMetadata::Product {
             product_id: product_id.to_string(),
             inferred_zero: false,
+            synthetic_price: true,
         }),
     })
 }
@@ -718,6 +728,15 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
         .unit_mappings
         .iter()
         .cloned()
+        .map(|mut mapping| {
+            if let Some(WSourceMetadata::Product {
+                synthetic_price, ..
+            }) = &mut mapping.source_metadata
+            {
+                *synthetic_price = false;
+            }
+            mapping
+        })
         .chain(single_item_whole_each_mapping(product))
         .chain(
             product.food.iter().flat_map(|food| {
@@ -1040,6 +1059,7 @@ pub fn label_nutrition_mappings(product_id: &str, label: WLabelNutritionInput) -
             source_metadata: Some(WSourceMetadata::Product {
                 product_id: product_id.to_owned(),
                 inferred_zero: entry.inferred_zero,
+                synthetic_price: false,
             }),
         });
     }
@@ -1629,6 +1649,7 @@ mod tests {
             Some(WSourceMetadata::Product {
                 product_id: "prod-1".to_string(),
                 inferred_zero: false,
+                synthetic_price: true,
             })
         );
     }
@@ -1795,6 +1816,7 @@ mod tests {
             legacy,
             WSourceMetadata::Product {
                 inferred_zero: false,
+                synthetic_price: false,
                 ..
             }
         );
@@ -1802,9 +1824,19 @@ mod tests {
             serde_json::to_value(WSourceMetadata::Product {
                 product_id: "p1".to_string(),
                 inferred_zero: false,
+                synthetic_price: false,
             })
             .unwrap(),
             serde_json::json!({"type": "product", "productId": "p1"})
+        );
+        assert_eq!(
+            serde_json::to_value(WSourceMetadata::Product {
+                product_id: "p1".to_string(),
+                inferred_zero: false,
+                synthetic_price: true,
+            })
+            .unwrap(),
+            serde_json::json!({"type": "product", "productId": "p1", "syntheticPrice": true})
         );
         assert_eq!(
             serde_json::to_value(WSourceMetadata::Food { fdc_id: 42 }).unwrap(),

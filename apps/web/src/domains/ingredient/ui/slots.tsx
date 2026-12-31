@@ -28,7 +28,11 @@ import {
   getAllUnitMappingsFromProduct,
   quoteProducts,
 } from "~/lib/unit-mapping-utils";
-import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
+import {
+  averagePricesOf,
+  measuredPricesOf,
+  productPriceInputs,
+} from "~/lib/unit-price-format";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -66,9 +70,11 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
       (source) => source.productId === p.id && source.stocked,
     ),
     brandName: fieldValueOf(p.fields.brandName),
-    price: fieldValueOf(p.fields.price),
-    measuredPrices: measuredPricesOf(p.fields),
-    averagePrices: averagePricesOf(p.fields),
+    ...productPriceInputs({
+      price: fieldValueOf(p.fields.price),
+      measuredPrices: measuredPricesOf(p.fields),
+      averagePrices: averagePricesOf(p.fields),
+    }),
     food: fieldValueOf(p.fields.food),
     unitMappings: p.unitMappings,
     labelNutrition: p.labelNutrition,
@@ -88,10 +94,9 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     ...row,
     costPer100Basis: quotes[index]?.[0]?.price.value ?? null,
   }));
-  const ratios = rows.map(({ product, evidence, mappings, costPer100Basis }) =>
+  const ratios = rows.map(({ product, evidence, costPer100Basis }) =>
     computeNutrientDensityFigures(
       evidence.nutrients,
-      mappings,
       product.price,
       evidence.basis,
       costPer100Basis,
@@ -466,7 +471,6 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                         <NutrientDensityStats
                           basis={evidence.basis}
                           nutrients={evidence.nutrients}
-                          mappings={mappings}
                           price={product.price}
                           costPer100Basis={costPer100Basis}
                           mappingProduct={product}

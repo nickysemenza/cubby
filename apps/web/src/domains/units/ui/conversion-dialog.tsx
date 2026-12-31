@@ -14,11 +14,11 @@ import {
   type AmountKindExplanation,
   explainAmountConversion,
   formatConversionPath,
+  formatConvertedAmount,
 } from "~/lib/conversion-explain";
 import { filterDisplayMappings } from "~/lib/price-mapping-utils";
 import type { Result } from "~/lib/result-types";
 import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
-import { wasm } from "~/lib/wasm";
 import { FormWrapper } from "~/ui/forms/form-utils";
 import { ConvertIcon } from "~/ui/icons/convert.gen";
 import { Button } from "~/ui/primitives/button";
@@ -306,7 +306,7 @@ function ConversionDialogContent({
                             }
                           >
                             {result?.isOk()
-                              ? wasm.format_amount(result.value)
+                              ? formatConvertedAmount(result.value)
                               : (explanation?.unavailableReason ??
                                 "Not convertible")}
                           </span>

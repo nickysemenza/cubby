@@ -1,9 +1,11 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { rawIngredientList } from "@cubby/schemas/ingredient-raw-read";
 import { testEntityId } from "@cubby/schemas/testing";
 import { count, eq } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { quoteProducts } from "~/lib/unit-mapping-utils";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
@@ -34,6 +36,7 @@ import {
 } from "./crud";
 import { deleteIngredients } from "./deletion";
 import { mergeIngredients } from "./merge";
+import { ingredientScaffold } from "./search";
 
 describe("ingredient", () => {
   const ctx = withTestDb();
@@ -456,5 +459,54 @@ describe("ingredient repository — transactional update", () => {
       limit: 20,
     });
     expect(audit.entries.filter((e) => e.action === "update")).toEqual([]);
+  });
+});
+
+describe("ingredient list productSummaries", () => {
+  const ctx = withTestDb();
+
+  it("loads packageForm on productSummaries so bagged '1 Each' items do not price as a loose whole", async () => {
+    const ing = await createIngredient(
+      ctx.db,
+      { name: "Synthetic Yellow Onion", aliases: [] },
+      ctx.actor,
+    );
+    await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Yellow Onion, 1 Each",
+        packageForm: "bag",
+        ingredientId: ing.id,
+      }),
+      ctx.actor,
+    );
+
+    const { data } = await ingredientScaffold.get(
+      ctx.db,
+      [ing.id],
+      ["id", "name", "productSummaries"],
+    );
+    const row = data.find((item) => item.id === ing.id);
+    const summary = rawIngredientList.shape.productSummaries
+      .unwrap()
+      .parse(row?.productSummaries)[0];
+    expect(summary?.packageForm).toBe("bag");
+
+    const [quoted] = quoteProducts([
+      {
+        product: {
+          id: summary!.id,
+          name: summary!.name,
+          packageForm: summary!.packageForm,
+          unitMappings: summary!.unitMappings,
+          labelNutrition: summary!.labelNutrition,
+          food: null,
+          price: 4,
+          measuredPrices: [],
+        },
+        amounts: [{ value: 1, unit: "whole" }],
+      },
+    ]);
+    expect(quoted?.[0]).toBeNull();
   });
 });

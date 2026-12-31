@@ -161,8 +161,10 @@ const canConvertToCalories = (
 };
 
 /**
- * Conversion coverage for a single product, including its measured prices via
- * `quoteProducts` (never by inserting measured prices into mappings).
+ * Conversion coverage for a single product, with `quoteProducts` authoritative
+ * for every physical↔money pair in both directions (never letting raw mapping
+ * graph bridges contradict the quote engine, and never inserting measured
+ * prices into mappings).
  */
 export function productConversionCoverage(
   product: ProductMappingInput,
@@ -171,26 +173,23 @@ export function productConversionCoverage(
 ): ConversionCoverage {
   const mappings = effectiveMappings ?? getAllUnitMappingsFromProduct(product);
   const base = conversionCoverage(mappings, kinds);
-  if (
-    !kinds.includes("money") ||
-    (product.measuredPrices.length === 0 &&
-      (product.averagePrices?.length ?? 0) === 0)
-  ) {
+  if (!kinds.includes("money")) {
     return base;
   }
-  const [perGram, perMl] =
+  const [perGram, perMl, perKcal] =
     quoteProducts([
       {
-        product: { ...product, name: null, packageForm: null },
+        product: { name: null, packageForm: null, ...product },
         amounts: [
           { value: 1, unit: "g" },
           { value: 1, unit: "ml" },
+          { value: 1, unit: "kcal" },
         ],
       },
     ])[0] ?? [];
   const weightToMoney = perGram != null;
   const volumeToMoney = perMl != null;
-  if (!weightToMoney && !volumeToMoney) return base;
+  const caloriesToMoney = perKcal != null;
 
   const hasPair = (from: BaseKind, to: BaseKind) =>
     base.pairs.some((p) => p.from === from && p.to === to && p.success);
@@ -205,18 +204,23 @@ export function productConversionCoverage(
       !kinds.includes("volume") &&
       canConvertToCalories("ml", mappings));
   const moneyToCalories =
-    (weightToMoney && weightToCalories) || (volumeToMoney && volumeToCalories);
+    caloriesToMoney ||
+    (weightToMoney && weightToCalories) ||
+    (volumeToMoney && volumeToCalories);
+
+  const moneyPairSuccess = (other: BaseKind): boolean => {
+    if (other === "weight") return weightToMoney;
+    if (other === "volume") return volumeToMoney;
+    if (other === "calories") return moneyToCalories;
+    return false;
+  };
 
   const pairs = base.pairs.map((pair) => {
-    if (pair.success) return pair;
-    if (pair.from === "weight" && pair.to === "money" && weightToMoney) {
-      return { ...pair, success: true };
+    if (pair.to === "money") {
+      return { ...pair, success: moneyPairSuccess(pair.from) };
     }
-    if (pair.from === "volume" && pair.to === "money" && volumeToMoney) {
-      return { ...pair, success: true };
-    }
-    if (pair.from === "money" && pair.to === "calories" && moneyToCalories) {
-      return { ...pair, success: true };
+    if (pair.from === "money") {
+      return { ...pair, success: moneyPairSuccess(pair.to) };
     }
     return pair;
   });

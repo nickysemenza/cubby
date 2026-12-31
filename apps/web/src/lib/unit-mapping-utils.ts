@@ -1,5 +1,6 @@
 import type {
   AmountKind,
+  WAmount,
   WAveragedPrices,
   WAveragePrice,
   WFoodInput,
@@ -82,11 +83,16 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
   };
 };
 
-const toWAmount = (
+/**
+ * The persisted `Amount` (camelCase `upperValue`) or `WAmount` (snake
+ * `upper_value`) → the engine's `WAmount`. Mapping here is what lets a ranged
+ * amount ("2–3 cups") reach the engine without dropping its upper bound.
+ */
+export const toWAmount = (
   amount: Pick<Amount, "value" | "unit" | "upperValue"> & {
     upper_value?: number | null;
   },
-) => {
+): WAmount => {
   const upper = amount.upper_value ?? amount.upperValue;
   return {
     value: amount.value,
@@ -134,6 +140,7 @@ const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
           type: "product",
           productId: parseShortcodeFor("product", m.sourceMetadata.productId),
           ...(m.sourceMetadata.inferredZero ? { inferredZero: true } : {}),
+          ...(m.sourceMetadata.syntheticPrice ? { syntheticPrice: true } : {}),
         }
       : m.sourceMetadata?.type === "food"
         ? { type: "food", fdcId: m.sourceMetadata.fdcId }
@@ -336,12 +343,6 @@ const toQuoteWasmInput = (product: ProductQuoteInput): WProductInput => ({
   ...packageIdentity(product),
 });
 
-const toEngineAmount = (amount: Amount) => ({
-  value: amount.value,
-  unit: amount.unit,
-  ...(amount.upperValue != null ? { upper_value: amount.upperValue } : {}),
-});
-
 /**
  * Price many products in one WASM call, each from its own prices and sizes.
  * One list per request and one entry per amount, both in input order; `null`
@@ -359,7 +360,7 @@ export const quoteProducts = (
         .quote_products(
           requests.map(({ product, amounts }) => ({
             product: toQuoteWasmInput(product),
-            amounts: amounts.map(toEngineAmount),
+            amounts: amounts.map(toWAmount),
           })),
         )
         .map((quotes) => quotes.map((quote) => quote ?? null));
@@ -384,7 +385,7 @@ export const spendOnProducts = (
   kinds: readonly SpendTarget[],
 ): (BoughtAmount | null)[] =>
   wasm
-    .spend_on_products(products.map(toQuoteWasmInput), toEngineAmount(money), [
+    .spend_on_products(products.map(toQuoteWasmInput), toWAmount(money), [
       ...kinds,
     ])
     .map((bought) =>
