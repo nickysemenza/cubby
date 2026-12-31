@@ -1,0 +1,1 @@
+-- No schema change. Joins the two snapshot branches left by migrations merged in parallel.
