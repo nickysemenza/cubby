@@ -1576,7 +1576,12 @@ export function listScaffold<
             ? "timestamp"
             : derived.type
           : (base?.kind ?? "text"),
-      reference: model?.reference?.entity ?? base?.reference ?? null,
+      // A computed value is already the public shortcode, even when a shown
+      // field of the same name declares what it refers to.
+      reference:
+        derived?.shape === "value"
+          ? null
+          : (model?.reference?.entity ?? base?.reference ?? null),
     };
     const branches: SQL[] = [];
     let planned: PlannedFacet;
