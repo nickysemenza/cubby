@@ -219,10 +219,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "description",
+        title: "Description",
+        weight: "content",
+        fields: ["description"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: [
-          "description",
           "aliases",
           "feature",
           "ratingProfile",

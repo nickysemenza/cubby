@@ -554,6 +554,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "facts",
         id: "notes",
         title: "Notes",
+        weight: "content",
         surfaces: ["inspector", "native"],
         fields: ["notes"],
       },

@@ -393,6 +393,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "classification-notes",
+        title: "Classification notes",
+        weight: "content",
+        fields: ["classificationReason", "reviewedClassificationReason"],
+      },
+      {
+        kind: "facts",
         id: "message",
         title: "Message",
         fields: [
@@ -403,10 +410,8 @@ const { definition, readSchemas } = defineEntityModel({
           "importOutcome",
           "runId",
           "classificationStage",
-          "classificationReason",
           "reviewedClassification",
           "reviewConflict",
-          "reviewedClassificationReason",
         ],
       },
       {

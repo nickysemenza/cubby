@@ -174,6 +174,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "import",
         title: "Import",
         fields: [
@@ -182,14 +189,13 @@ const { definition, readSchemas } = defineEntityModel({
           "completedAt",
           "rowCountDeclared",
           "dateKind",
-          "notes",
         ],
       },
       {
         kind: "facts",
         id: "technical",
         title: "Technical",
-        fields: ["fingerprint"],
+        fields: ["fingerprint", "coverage"],
         weight: "evidence",
       },
     ],
@@ -281,9 +287,10 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "json",
         nullable: true,
-        display: {},
+        display: { detailLabelPath: "coverageLabel" },
         validation: readOnly(z.json().nullable()),
       },
+      labelField("coverageLabel", "Import coverage"),
       {
         audit: true,
         key: "completedAt",

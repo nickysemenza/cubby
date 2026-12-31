@@ -257,6 +257,9 @@ export const sourceTransactionRecordScaffold = listScaffold<
       ...reconciliationShortcodes(sourceObservationField),
       displayName: sourceTransactionRecordTitleSql,
       sourceLabel: externalSourceLabelSql(sourceTransactionRecord.source),
+      providerDataLabel: sql<
+        string | null
+      >`CASE WHEN ${sourceTransactionRecord.providerData} IS NULL THEN NULL ELSE jsonb_pretty(${sourceTransactionRecord.providerData}::jsonb) END`,
     },
     // Bind facts to one selected record; flattening can scan the whole population.
     // Raw timestamps and minor-unit money keep the plain reader's decoders.
@@ -266,6 +269,9 @@ export const sourceTransactionRecordScaffold = listScaffold<
           ...getTableColumns(sourceTransactionRecord),
           displayName: sourceTransactionRecordTitleSql,
           sourceLabel: externalSourceLabelSql(sourceTransactionRecord.source),
+          providerDataLabel: sql<
+            string | null
+          >`CASE WHEN ${sourceTransactionRecord.providerData} IS NULL THEN NULL ELSE jsonb_pretty(${sourceTransactionRecord.providerData}::jsonb) END`,
           amount: sql<string>`${sourceTransactionRecord.amount}::text`.mapWith(
             (value) => minorToMoney(BigInt(value)),
           ),
@@ -388,6 +394,9 @@ export const transactionImportRepository = defineRepository(
         search: transactionImportSearch,
         columns: {
           sourceLabel: externalSourceLabelSql(transactionImport.source),
+          coverageLabel: sql<
+            string | null
+          >`CASE WHEN ${transactionImport.coverage} IS NULL THEN NULL ELSE jsonb_pretty(${transactionImport.coverage}::jsonb) END`,
         },
       },
     }),

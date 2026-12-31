@@ -334,6 +334,7 @@ const { definition, readSchemas } = defineEntityModel({
           "factFingerprint",
           "importFingerprint",
           "historicalTransactionIds",
+          "providerData",
         ],
       },
       {
@@ -341,6 +342,13 @@ const { definition, readSchemas } = defineEntityModel({
         id: "amount",
         title: "Amount",
         figures: [{ title: "Amount", show: "field:amount" }],
+      },
+      {
+        kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["dispositionNote", "notes"],
       },
       {
         kind: "facts",
@@ -353,9 +361,7 @@ const { definition, readSchemas } = defineEntityModel({
           "reviewState",
           "disposition",
           "dispositionReason",
-          "dispositionNote",
           "supersededByRowId",
-          "notes",
         ],
       },
     ],
@@ -728,9 +734,10 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "json",
         nullable: true,
         label: "Source metadata",
-        display: {},
+        display: { detailLabelPath: "providerDataLabel" },
         validation: readOnly(z.json().nullable()),
       },
+      labelField("providerDataLabel", "Source metadata"),
       readField("accountDescriptor", "text", z.string(), {
         column: {},
         audit: true,

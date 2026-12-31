@@ -230,6 +230,7 @@ export const productPresentation = defineEntityPresentation({
       kind: "facts",
       id: "notes",
       title: "Notes",
+      weight: "content",
       fields: ["notes"],
     },
   ],

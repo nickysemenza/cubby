@@ -669,6 +669,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
         fields: [
@@ -681,7 +688,6 @@ const { definition, readSchemas } = defineEntityModel({
           "firstPurchaseDate",
           "latestPurchaseDate",
           "aliases",
-          "notes",
         ],
       },
       {

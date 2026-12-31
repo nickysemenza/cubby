@@ -165,16 +165,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "status-details",
+        title: "Error and waiting",
+        weight: "answer",
+        fields: ["lastError", "waitingOn"],
+      },
+      {
+        kind: "facts",
         id: "about",
         title: "About",
-        fields: [
-          "kind",
-          "imageId",
-          "runId",
-          "waitingOn",
-          "lastError",
-          "lastExecutor",
-        ],
+        fields: ["kind", "imageId", "runId", "lastExecutor"],
       },
       {
         kind: "facts",

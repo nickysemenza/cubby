@@ -285,6 +285,13 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "package",
         title: "Package",
         fields: [
@@ -296,7 +303,6 @@ const { definition, readSchemas } = defineEntityModel({
           "carrierId",
           "extraTrackingNumbers",
           "name",
-          "notes",
         ],
       },
       {

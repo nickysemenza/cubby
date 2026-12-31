@@ -119,9 +119,16 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         kind: "facts",
+        id: "notes",
+        title: "Notes",
+        weight: "content",
+        fields: ["notes"],
+      },
+      {
+        kind: "facts",
         id: "transfer",
         title: "Transfer",
-        fields: ["fromPartyId", "toPartyId", "classification", "notes"],
+        fields: ["fromPartyId", "toPartyId", "classification"],
       },
     ],
     // The table lists the same transactions the field links.

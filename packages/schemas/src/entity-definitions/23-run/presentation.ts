@@ -112,6 +112,13 @@ export const runPresentation = defineEntityPresentation({
     },
     {
       kind: "facts",
+      id: "notes",
+      title: "Notes",
+      weight: "content",
+      fields: ["notes"],
+    },
+    {
+      kind: "facts",
       id: "about",
       title: "About this run",
       fields: [
@@ -121,7 +128,6 @@ export const runPresentation = defineEntityPresentation({
         "trigger",
         "vendorId",
         "purchaseId",
-        "notes",
       ],
     },
     {
