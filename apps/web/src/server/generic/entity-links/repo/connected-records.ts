@@ -208,7 +208,7 @@ async function prepareConnectedPage(
   // A derived relation has no edge path to witness; its list filter is the
   // whole answer, so there is no per-record route evidence to return.
   if (view.kind === "derived" || input.targetIds?.length === 0)
-    return { target: view.target, query: null };
+    return { target: view.target, query: null, hasCandidateHop: false };
   const routes = await compiledConnectedRoutes(
     source.entityKind,
     viewKey,
@@ -220,7 +220,7 @@ async function prepareConnectedPage(
       allowedDirectRelations !== undefined ||
       allowedIndirectViews !== undefined
     )
-      return { target: view.target, query: null };
+      return { target: view.target, query: null, hasCandidateHop: false };
     throw new Error(`No routes for ${source.entityKind}.${viewKey}`);
   }
   const targetFilter = input.targetIds
@@ -294,7 +294,11 @@ async function prepareConnectedPage(
     SELECT (SELECT count(*)::int FROM target_ids) AS "totalCount",
       COALESCE((SELECT jsonb_agg(to_jsonb(page_items) ORDER BY "targetLabel", "targetId") FROM page_items), '[]'::jsonb) AS "items"
   `;
-  return { target: view.target, query };
+  return {
+    target: view.target,
+    query,
+    hasCandidateHop: witnessedRoutes.length > 0,
+  };
 }
 
 function connectedPage(target: Entity, value: unknown): ConnectedRecordsOutput {
@@ -351,11 +355,41 @@ async function withCanonicalCovers<T extends ConnectedRecordsOutput>(
 }
 
 const emptyPage = { totalCount: 0, items: [] };
-const emptyPageQuery = sql`SELECT 0::int AS "totalCount", '[]'::jsonb AS "items"`;
 const STATEMENT_BUDGET_MS = 5_000;
+const PREVIEW_STATEMENT_CONCURRENCY = 2;
 // `withOperationReadBudget` subtracts its 1s diagnostic reserve from the
 // transport budget before computing the statement deadline.
 const INTERACTIVE_BUDGET_DIAGNOSTIC_RESERVE_MS = 1_000;
+
+async function runBoundedFailFast(
+  tasks: readonly (() => Promise<void>)[],
+  concurrency: number,
+): Promise<void> {
+  if (tasks.length === 0) return;
+  let next = 0;
+  let firstError: unknown;
+  let failed = false;
+  const worker = async () => {
+    while (!failed) {
+      const index = next++;
+      const task = tasks[index];
+      if (!task) return;
+      try {
+        await task();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()),
+  );
+  if (failed) throw firstError;
+}
 
 const statementTimeoutError = () =>
   Object.assign(new Error("canceling statement due to statement timeout"), {
@@ -385,7 +419,11 @@ async function raceStatementDeadline<T>(
   }
 }
 
-async function executeConnectedRead(db: Database, query: SQL) {
+async function executeConnectedRead(
+  db: Database,
+  query: SQL,
+  contextLabel?: string,
+) {
   const nested = boundTransaction(db) !== undefined;
   try {
     if (!nested) {
@@ -430,8 +468,9 @@ async function executeConnectedRead(db: Database, query: SQL) {
     );
   } catch (error) {
     if (!isStatementTimeout(error)) throw error;
+    const detail = contextLabel ? ` for ${contextLabel}` : "";
     throw new Error(
-      "Loading connected records exceeded the database statement timeout (SQLSTATE 57014).",
+      `Loading connected records exceeded the database statement timeout (SQLSTATE 57014)${detail}.`,
       { cause: error },
     );
   }
@@ -451,6 +490,7 @@ export async function getConnectedRecords(
           await executeConnectedRead(
             db,
             sql`${connectedSource(input.source, scope)} SELECT * FROM (${plan.query}) page`,
+            `${input.source.entityKind}.${input.viewKey}`,
           )
         )[0],
       )
@@ -478,17 +518,23 @@ export async function getConnectedRecords(
   };
 }
 
-/** Every requested group shares one statement while retaining its own complete count and page. */
+/**
+ * Plain FK-only views share one compact UNION ALL statement, while each
+ * candidate/relationship-query view runs in its own isolated statement so one
+ * complex plan cannot bloat or time out the rest of the preview. Filtered-out
+ * and derived views are filled in JS without touching Postgres.
+ */
 export async function getConnectedRecordsPreview(
   db: Database,
   input: ConnectedRecordsPreviewInput,
 ): Promise<ConnectedRecordsPreviewOutput> {
   const views = connectionCatalog.views(input.source.entityKind, input.scope);
   if (views.length === 0) return { views: [] };
-  const scope = createTraversalScope("connected_source");
-  const queries = await Promise.all(
+
+  const planned = await Promise.all(
     views.map(async (view, index) => {
-      const { query } = await prepareConnectedPage(
+      const scope = createTraversalScope("connected_source");
+      const plan = await prepareConnectedPage(
         {
           source: input.source,
           viewKey: view.key,
@@ -498,35 +544,84 @@ export async function getConnectedRecordsPreview(
         input.allowedDirectRelations,
         input.allowedIndirectViews,
       );
-      return sql`SELECT ${index}::int AS "viewIndex", page."totalCount", page."items" FROM (${query ?? emptyPageQuery}) page`;
+      return { index, view, scope, ...plan };
     }),
   );
-  const result = await executeConnectedRead(
-    db,
-    sql`${connectedSource(input.source, scope)}
-      ${sql.join(queries, sql` UNION ALL `)} ORDER BY "viewIndex"`,
+
+  const rawRows: unknown[] = views.map(() => emptyPage);
+  const plainPlans = planned.filter(
+    (entry): entry is typeof entry & { query: SQL } =>
+      entry.query !== null && !entry.hasCandidateHop,
   );
-  const rows = z
-    .array(pageRowSchema.extend({ viewIndex: z.number().int().nonnegative() }))
-    .parse(result);
-  if (rows.length !== views.length)
-    throw new Error("Incomplete connected-record preview");
-  return {
-    views: await withCanonicalCovers(
-      db,
-      rows.map((row) => {
-        const view = views[row.viewIndex];
-        if (!view)
+  const candidatePlans = planned.filter(
+    (entry): entry is typeof entry & { query: SQL } =>
+      entry.query !== null && entry.hasCandidateHop,
+  );
+
+  const tasks: (() => Promise<void>)[] = [];
+  if (plainPlans.length > 0) {
+    tasks.push(async () => {
+      const plainScope = createTraversalScope("connected_source");
+      const plainLabel =
+        plainPlans.length === 1
+          ? `${input.source.entityKind}.${plainPlans[0]!.view.key}`
+          : `${input.source.entityKind} [${plainPlans.map((entry) => entry.view.key).join(", ")}]`;
+      const result = await executeConnectedRead(
+        db,
+        sql`${connectedSource(input.source, plainScope)}
+          ${sql.join(
+            plainPlans.map(
+              (entry) =>
+                sql`SELECT ${entry.index}::int AS "viewIndex", page."totalCount", page."items" FROM (${entry.query}) page`,
+            ),
+            sql` UNION ALL `,
+          )} ORDER BY "viewIndex"`,
+        plainLabel,
+      );
+      const rows = z
+        .array(
+          pageRowSchema.extend({ viewIndex: z.number().int().nonnegative() }),
+        )
+        .parse(result);
+      if (rows.length !== plainPlans.length)
+        throw new Error("Incomplete connected-record preview");
+      for (const row of rows) {
+        if (!views[row.viewIndex])
           throw new Error(
             `Unknown connected-record preview index ${row.viewIndex}`,
           );
-        return {
-          ...connectedPage(view.target, row),
-          viewKey: view.key,
-          title: view.title,
-          evidence: view.evidence ?? false,
-        };
-      }),
+        rawRows[row.viewIndex] = row;
+      }
+    });
+  }
+
+  for (const entry of candidatePlans) {
+    tasks.push(async () => {
+      const result = await executeConnectedRead(
+        db,
+        sql`${connectedSource(input.source, entry.scope)} SELECT * FROM (${entry.query}) page`,
+        `${input.source.entityKind}.${entry.view.key}`,
+      );
+      const [row] = result;
+      if (!row) throw new Error("Incomplete connected-record preview");
+      rawRows[entry.index] = row;
+    });
+  }
+
+  await runBoundedFailFast(
+    tasks,
+    boundTransaction(db) !== undefined ? 1 : PREVIEW_STATEMENT_CONCURRENCY,
+  );
+
+  return {
+    views: await withCanonicalCovers(
+      db,
+      views.map((view, index) => ({
+        ...connectedPage(view.target, rawRows[index]),
+        viewKey: view.key,
+        title: view.title,
+        evidence: view.evidence ?? false,
+      })),
     ),
   };
 }

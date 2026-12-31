@@ -27,7 +27,7 @@ import { z } from "zod";
 import { emailLinkDecisionsForEmailsSql } from "~/domains/email/server/repo/email-decision-sql";
 import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
-import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { acceptedOrdersBoundToSetSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import {
   mailFitsVendorSql,
@@ -363,9 +363,8 @@ export async function readExactOrderLinkCandidates(
     candidate_accepted_orders AS MATERIALIZED (
       SELECT bound_order."boundPurchaseId" AS "purchaseId",
         bound_order.extraction#>>'{candidate,orderId}' AS "orderId"
-      FROM ${acceptedOrdersBoundToSql(
-        (purchaseId) =>
-          sql`${purchaseId} IN (SELECT DISTINCT u."purchaseId" FROM unique_candidates u)`,
+      FROM ${acceptedOrdersBoundToSetSql(
+        sql`SELECT DISTINCT u."purchaseId" FROM unique_candidates u`,
       )} bound_order
     )
     SELECT u."emailId", u."originalId", u."eventId", u."purchaseId",

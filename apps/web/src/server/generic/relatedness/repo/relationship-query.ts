@@ -10,6 +10,7 @@ import {
   emailFinancialAssociationsForTargetSql,
 } from "~/domains/email/server/repo/email-decision-sql";
 import {
+  purchaseAssociatedEmailsForPurchasesSql,
   purchaseAssociatedEmailsSql,
   emailPurchaseAssociationsSql,
 } from "~/domains/email/server/repo/email-sql";
@@ -227,8 +228,7 @@ export function relationshipQueryTargets(
   }
   if (query.kind === "purchaseEmails") {
     return outgoing
-      ? sql`SELECT candidate.* FROM (${purchaseAssociatedEmailsSql(sourceId)}) associated
-          JOIN "Email" candidate ON candidate."id" = associated."id"`
+      ? purchaseAssociatedEmailsSql(sourceId)
       : sql`SELECT candidate.* FROM (${emailAssociatedPurchases(sourceRow)}) associated
           JOIN "Purchase" candidate ON candidate."id" = associated."purchaseId"`;
   }
@@ -269,10 +269,9 @@ export function relationshipQueryTargets(
           JOIN "Vendor" candidate ON candidate.id = associated.id`;
   }
   const vendor = sql`${sourceRow}.${sql.identifier(account ? "vendorId" : "id")}`;
+  const vendorPurchases = sql`SELECT purchase.id FROM (${livePurchases}) purchase WHERE purchase."vendorId" = ${vendor}`;
   return sql`SELECT candidate.* FROM (
-      SELECT related.id FROM (${livePurchases}) purchase
-        CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`purchase.id`)}) related
-        WHERE purchase."vendorId" = ${vendor}
+      SELECT related.id FROM (${purchaseAssociatedEmailsForPurchasesSql(vendorPurchases)}) related
       UNION
       SELECT sender.id FROM "Email" sender
         JOIN "OrderMail" original ON original.id = sender."orderMailId"

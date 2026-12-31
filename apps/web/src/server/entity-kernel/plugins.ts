@@ -854,7 +854,7 @@ export async function loadPurchaseQualityCheckHooks() {
       purchasePayingAccountIdsSql,
       settlementPartyConflictSql,
     },
-    { acceptedOrdersBoundToSql },
+    { acceptedOrdersBoundToSetSql, acceptedOrdersBoundToSql },
     {
       purchaseItemizationExpectationSql,
       purchaseHasItemizationSql,
@@ -881,6 +881,7 @@ export async function loadPurchaseQualityCheckHooks() {
     purchaseMembersSql,
     purchasePayingAccountIdsSql,
     settlementPartyConflictSql,
+    acceptedOrdersBoundToSetSql,
     acceptedOrdersBoundToSql,
     purchaseItemizationExpectationSql,
     purchaseHasItemizationSql,
