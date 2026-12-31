@@ -97,4 +97,13 @@ describe("extractMailKeys Amazon Order Details extraction", () => {
       }),
     ).toBe(false);
   });
+
+  it("ignores Reference ID message footer tokens while keeping real references", () => {
+    const keys = extractMailKeys({
+      subject: "Order update",
+      text: "Order reference: A-100\nReference ID: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]",
+      links: [],
+    });
+    expect(keys.orderKeys).toEqual(["A-100"]);
+  });
 });

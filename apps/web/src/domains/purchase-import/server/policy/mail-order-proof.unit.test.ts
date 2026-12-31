@@ -596,3 +596,25 @@ it.each([
     ]),
   ).toBe(expected);
 });
+
+it.each([
+  [
+    "quoted footer",
+    "Reference ID: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]",
+    "Reference ID: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]",
+  ],
+  [
+    "bare token quoted from footer",
+    "Reference ID: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]",
+    "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  ],
+  [
+    "hash footer without brackets",
+    "Reference ID: #0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "Reference ID: #0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  ],
+])("refuses a Reference ID message footer token: %s", (_case, body, quote) => {
+  expect(
+    cite(["footer", body, quote, "0a1b2c3d4e5f60718293a4b5c6d7e8f9"]),
+  ).toBe(false);
+});

@@ -784,10 +784,66 @@ fn is_date(value: &str) -> bool {
         && parts.iter().filter(|part| part.len() == 4).count() <= 1
 }
 
+/// A long hex token, as a mail system stamps on the message itself. Printed
+/// booking and order references are shorter or not hex.
+fn is_message_token(value: &str) -> bool {
+    value.len() >= 24 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// True when the two words before `index` (ignoring quote marks and invisible
+/// padding) are `reference id` (case-insensitive).
+fn precedes_reference_id(tokens: &[&str], index: usize) -> bool {
+    let mut prev = tokens[..index]
+        .iter()
+        .rev()
+        .filter(|token| !is_quote_mark(token))
+        .map(|token| bare_word(token))
+        .filter(|word| !word.is_empty());
+    prev.next().as_deref() == Some("id") && prev.next().as_deref() == Some("reference")
+}
+
+/// True when `tokens[index]` is `reference` immediately followed by `id`.
+fn is_reference_id_at(tokens: &[&str], index: usize) -> bool {
+    bare_word(tokens[index]) == "reference"
+        && tokens[index + 1..]
+            .iter()
+            .map(|token| bare_word(token))
+            .find(|word| !word.is_empty())
+            .is_some_and(|word| word == "id")
+}
+
+/// The token value introduced by `Reference ID` at `index`, if any.
+fn reference_id_value_at<'a>(tokens: &[&'a str], index: usize) -> Option<&'a str> {
+    if !is_reference_id_at(tokens, index) {
+        return None;
+    }
+    let id_at = (index + 1..tokens.len()).find(|&at| !bare_word(tokens[at]).is_empty())?;
+    let connects = |at: usize| ID_CONNECTORS.contains(&bare_word(tokens[at]).as_str());
+    let at = (id_at + 1..tokens.len().min(id_at + 4)).find(|&at| !connects(at))?;
+    let value = trim_token(tokens[at]);
+    is_message_token(value).then_some(value)
+}
+
+/// Whether `candidate` appears in `text` as a `Reference ID` message footer
+/// token (for example `Reference ID: [#0a1b2c3d...#]`). Shared with
+/// `purchase_cues` so no caller accepts a message identifier as an order key.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn is_message_reference_id(text: &str, candidate: &str) -> bool {
+    let target = trim_token(candidate);
+    if target.is_empty() {
+        return false;
+    }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    (0..tokens.len()).any(|index| {
+        reference_id_value_at(&tokens, index)
+            .is_some_and(|value| value.eq_ignore_ascii_case(target))
+    })
+}
+
 /// Identifiers a keyword introduces (`Order #A-123`, `Invoice no. 42`,
 /// `order:123`) and bare `#`-prefixed identifiers with three or more digits.
-/// Street and unit numbers of an address, CSS colors and dates are not
-/// identifiers, whatever word precedes them.
+/// Street and unit numbers of an address, CSS colors, dates and `Reference ID`
+/// message tokens are not identifiers, whatever word precedes them.
 fn identifiers(text: &str) -> Vec<&str> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let mut found = Vec::new();
@@ -800,6 +856,7 @@ fn identifiers(text: &str) -> Vec<&str> {
                 && rest.chars().filter(char::is_ascii_digit).count() >= 3
                 && !is_date(rest)
                 && !is_css_color(token, rest, previous)
+                && !(is_message_token(rest) && precedes_reference_id(&tokens, index))
                 && !previous_word(&tokens, index)
                     .is_some_and(|word| ADDRESS_WORDS.contains(&bare_word(word).as_str()))
             {
@@ -822,6 +879,9 @@ fn identifiers(text: &str) -> Vec<&str> {
             continue;
         }
         if trim_token(&lower) != *keyword {
+            continue;
+        }
+        if *keyword == "reference" && reference_id_value_at(&tokens, index).is_some() {
             continue;
         }
         let connects = |at: usize| ID_CONNECTORS.contains(&bare_word(tokens[at]).as_str());
@@ -1721,6 +1781,59 @@ mod tests {
             compact_email_html("<p>Order # <span>\u{202B}204-5550\u{200E}123-0009876</span></p>");
         assert_eq!(email.text, "Order # 204-5550123-0009876");
         assert_eq!(email.cues, vec!["204-5550123-0009876"]);
+    }
+
+    #[test]
+    fn ignores_reference_id_message_footer_tokens() {
+        for footer in [
+            "Reference ID: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]",
+            "Reference ID: #0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            "Reference ID: # 0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            "Reference ID: 0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            "reference id: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]",
+        ] {
+            assert_eq!(
+                identifiers(footer),
+                Vec::<&str>::new(),
+                "identifiers should ignore {footer}"
+            );
+            assert_eq!(
+                purchase_cues(footer).cues,
+                Vec::<String>::new(),
+                "purchase_cues should ignore {footer}"
+            );
+            assert!(
+                is_message_reference_id(footer, "0a1b2c3d4e5f60718293a4b5c6d7e8f9"),
+                "is_message_reference_id should match {footer}"
+            );
+            assert!(
+                is_message_reference_id(footer, "0A1B2C3D4E5F60718293A4B5C6D7E8F9"),
+                "is_message_reference_id should match uppercase in {footer}"
+            );
+        }
+
+        // Real references and IDs must still be extracted and must not match the footer check.
+        for (text, expected) in [
+            ("Booking reference: ABC123", "ABC123"),
+            ("Reference number 12345", "12345"),
+            ("Order reference: A-100", "A-100"),
+            ("Reference: A-100", "A-100"),
+            ("Transaction ID: TX-9001", "TX-9001"),
+            ("Order ID: ORD-7001", "ORD-7001"),
+            ("Booking Reference ID: AB1234", "AB1234"),
+            ("Reference ID: A-4417", "A-4417"),
+        ] {
+            assert_eq!(identifiers(text), vec![expected], "{text}");
+            assert!(!is_message_reference_id(text, expected), "{text}");
+        }
+
+        let mixed = "Order ID: ORD-7001\nReference ID: [#0a1b2c3d4e5f60718293a4b5c6d7e8f9#]";
+        assert_eq!(identifiers(mixed), vec!["ORD-7001"]);
+        assert!(is_message_reference_id(
+            mixed,
+            "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        ));
+        assert!(!is_message_reference_id(mixed, "ORD-7001"));
     }
 
     #[test]
