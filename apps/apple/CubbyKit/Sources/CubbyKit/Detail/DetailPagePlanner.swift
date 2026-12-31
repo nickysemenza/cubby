@@ -271,9 +271,14 @@ public enum DetailPagePlanner {
             let rowsOutput = isFigures ? nil : section.draws.first
             let rowsLoad = rowsOutput.map(load)
             let count = rowsLoad?.count
-            let exceedsLimit =
-                if let limit = section.limit, let count { count > limit } else { false }
-            let overflows = exceedsLimit || rowsLoad?.hasMore == true
+            // A photo strip's full view is a gallery, not the same rows continued.
+            let held: Bool =
+                switch (section.body, count) {
+                case (_, nil): false
+                case (.photos, let count?): section.limit.map { count > $0 } ?? false
+                case (_, let count?): OverviewRows.holds(section.limit, total: count)
+                }
+            let overflows = held || rowsLoad?.hasMore == true
             var seenEmpty = Set<String>()
             let emptyCandidates =
                 ([section.emptyKeep].compactMap { $0 } + section.emptyOffer)

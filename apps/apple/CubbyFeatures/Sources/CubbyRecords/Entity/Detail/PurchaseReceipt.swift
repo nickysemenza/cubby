@@ -14,6 +14,19 @@ enum PurchaseReceipt {
             + sections.filter { !order.contains($0.id) }
     }
 
+    /// Whether an expense line is a tax, fee, discount or other adjustment, not a thing bought,
+    /// matching web's `isPurchaseAdjustmentExpense`. An unclassified line stays with the items.
+    static func isAdjustment(_ expense: EntityRow) -> Bool {
+        guard let kind = expense.raw.recordValue("lineKind")?.stringValue else { return false }
+        return kind != "principal" && kind != "unclassified"
+    }
+
+    /// Lines as a receipt prints them: the things bought, then the adjustments, each in the order
+    /// the list gave them.
+    static func ordered(_ expenses: [EntityRow]) -> [EntityRow] {
+        expenses.filter { !isAdjustment($0) } + expenses.filter(isAdjustment)
+    }
+
     struct Gap: Equatable {
         let check: String
         let message: String
@@ -202,9 +215,12 @@ enum PurchaseReceipt {
 
 package struct PurchaseReceiptTotals: View {
     let row: EntityRow
+    /// How many lines the totals cover, when the list above them holds some back.
+    let heldLineCount: Int?
 
-    package init(row: EntityRow) {
+    package init(row: EntityRow, heldLineCount: Int? = nil) {
         self.row = row
+        self.heldLineCount = heldLineCount
     }
 
     package var body: some View {
@@ -224,6 +240,9 @@ package struct PurchaseReceiptTotals: View {
                     }
                 }
             }
+            if let heldLineCount {
+                Label("Totals cover all \(ValueFormat.count(heldLineCount)) lines", icon: .info)
+            }
             if let unpriced {
                 Label(unpriced, icon: .info)
             }
@@ -233,81 +252,55 @@ package struct PurchaseReceiptTotals: View {
     }
 }
 
-struct PurchaseReceiptLine: View {
+/// The parts of one receipt line that iPhone rows and the iPad and Mac table both draw.
+struct PurchaseReceiptParts {
     let row: EntityRow
-    let columns: [String]?
-    let contextFields: Set<String>
     let product: EntityRow?
-    var purchase: EntityRow? = nil
-    let showsFallbackImage: Bool
+    let purchase: EntityRow?
 
-    var body: some View {
-        let reference = PurchaseReceipt.product(for: row)
+    var reference: RecordReference? { PurchaseReceipt.product(for: row) }
+
+    var gaps: PurchaseReceiptGaps {
+        PurchaseReceiptGaps(
+            expense: PurchaseReceipt.gaps(in: row, entity: .expense),
+            product: reference.map {
+                PurchaseReceipt.productGaps(product: product, id: $0.id, expense: row, purchase: purchase)
+            } ?? [])
+    }
+
+    @ViewBuilder var plannedNote: some View {
+        if row.raw.recordValue("future")?.boolValue == true {
+            Label("Planned · Excluded from expense total", icon: .info)
+                .font(.footnote)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+        }
+    }
+
+    /// One label per category, with its share when the line is split or not fully allocated.
+    @ViewBuilder var categoryLabels: some View {
         let categories = PurchaseReceipt.categories(for: row)
         let cost = row.raw.recordValue("cost")?.doubleValue
-        let expenseGaps = PurchaseReceipt.gaps(in: row, entity: .expense)
-        let productGaps =
-            reference.map {
-                PurchaseReceipt.productGaps(product: product, id: $0.id, expense: row, purchase: purchase)
-            } ?? []
-        let expense = EntityCatalog[.expense]
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            NavigationLink(value: Route.entityDetail(.expense, id: row.id)) {
-                EntityRowView(
-                    key: .expense, row: row, columns: columns,
-                    contextFields: contextFields.union([
-                        "spendingCategoryId", "productId", "printedQuantity", "productQuantity",
-                        "productQuantityUnit",
-                    ]),
-                    showsFallbackImage: showsFallbackImage
+        if let field = EntityCatalog[.expense].field("spendingCategoryId") {
+            ForEach(categories.stableKeyed { $0.name }) { entry in
+                let category = entry.value
+                categoryLabel(
+                    category,
+                    showAmount: categories.count > 1 || category.incomplete
+                        || (category.amount != nil && category.amount != cost)
                 )
-                .frame(minHeight: CubbyTokens.touchTarget)
-                .contentShape(Rectangle())
+                .frame(minHeight: EntityTableCell.minimumHeight)
+                .modifier(
+                    FieldExplanationPresenter(
+                        field: field, subject: EntityRef(entity: .expense, id: row.id),
+                        opensOnClick: true, displayed: FieldEnvelope.of(row.raw, field: field)))
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("relation.row.expense.\(row.id)")
-
-            if row.raw.recordValue("future")?.boolValue == true {
-                Label("Planned expense · Excluded from total", icon: .info)
-                    .font(.footnote)
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
-            }
-
-            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                if let quantity = PurchaseReceipt.quantity(in: row) {
-                    Label(quantity, icon: .number)
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .accessibilityLabel("Quantity, \(quantity)")
-                }
-                if let field = expense.field("spendingCategoryId") {
-                    ForEach(categories.stableKeyed { $0.name }) { entry in
-                        let category = entry.value
-                        categoryLabel(
-                            category,
-                            showAmount: categories.count > 1 || category.incomplete
-                                || (category.amount != nil && category.amount != cost)
-                        )
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                        .modifier(
-                            FieldExplanationPresenter(
-                                field: field, subject: EntityRef(entity: .expense, id: row.id),
-                                opensOnClick: true, displayed: FieldEnvelope.of(row.raw, field: field)))
-                    }
-                }
-                if let reference {
-                    productLink(reference)
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                }
-            }
-            .font(.footnote)
-
-            PurchaseReceiptGaps(expense: expenseGaps, product: productGaps)
         }
     }
 
     @ViewBuilder
     private func categoryLabel(_ category: PurchaseReceipt.Category, showAmount: Bool) -> some View {
-        let label = category.label(showAmount: showAmount)
+        // Keeps a minus sign on the same line as its figure.
+        let label = category.label(showAmount: showAmount).replacing("−$", with: "−\u{2060}$")
         if category.suggested {
             Label(label, icon: .info)
                 .padding(.horizontal, CubbyTokens.Space.sm)
@@ -319,22 +312,201 @@ struct PurchaseReceiptLine: View {
         }
     }
 
-    private func compactProductReference(_ reference: RecordReference) -> RecordReference {
+    /// The line's Product, shortened to "Product" when it only repeats the line's own name.
+    @ViewBuilder var productLink: some View {
+        if let reference {
+            Group {
+                if let title = reference.title ?? product?.title,
+                    title.caseInsensitiveCompare(row.title) == .orderedSame
+                {
+                    RecordReferenceLink(ref: shortened(reference), showsMark: true, hasMenu: false)
+                        .accessibilityLabel("Product, \(title)")
+                } else {
+                    RecordReferenceLink(ref: reference, showsMark: true, hasMenu: false)
+                }
+            }
+            .frame(minHeight: EntityTableCell.minimumHeight)
+        }
+    }
+
+    private func shortened(_ reference: RecordReference) -> RecordReference {
         var short = reference
         short.title = "Product"
         return short
     }
+}
+
+/// An iPhone receipt line: the expense's own row, then its facts and gaps.
+struct PurchaseReceiptLine: View {
+    let row: EntityRow
+    let columns: [String]?
+    let contextFields: Set<String>
+    let product: EntityRow?
+    var purchase: EntityRow? = nil
+    let showsFallbackImage: Bool
+
+    var body: some View {
+        let parts = PurchaseReceiptParts(row: row, product: product, purchase: purchase)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            NavigationLink(value: Route.entityDetail(.expense, id: row.id)) {
+                EntityRowView(
+                    key: .expense, row: row, columns: columns,
+                    contextFields: contextFields.union([
+                        "spendingCategoryId", "productId", "printedQuantity", "productQuantity",
+                        "productQuantityUnit",
+                    ]),
+                    showsFallbackImage: showsFallbackImage, role: .related
+                )
+                .frame(minHeight: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("relation.row.expense.\(row.id)")
+
+            parts.plannedNote
+
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                if let quantity = PurchaseReceipt.quantity(in: row) {
+                    Label(quantity, icon: .number)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .accessibilityLabel("Quantity, \(quantity)")
+                }
+                parts.categoryLabels
+                parts.productLink
+            }
+            .font(.footnote)
+
+            parts.gaps
+        }
+    }
+}
+
+/// A purchase's lines as a receipt table for iPad and Mac: item, quantity, category, project and
+/// cost, with the same product link, badges and gaps the iPhone rows carry.
+struct PurchaseReceiptTable<Command: View>: View {
+    let lines: [EntityRow]
+    let products: [String: EntityRow]
+    let purchase: EntityRow
+    let available: CGFloat
+    @ViewBuilder let command: (EntityRow) -> Command
+
+    enum Column: String, CaseIterable {
+        case quantity, category, project, cost
+
+        var column: RelatedTableColumn {
+            let expense = EntityCatalog[.expense]
+            return switch self {
+            case .quantity:
+                RelatedTableColumn(
+                    id: rawValue, header: "Quantity", width: .init(bucket: "sm"), isNumeric: true)
+            case .category:
+                RelatedTableColumn(
+                    id: rawValue, header: "Category",
+                    label: expense.field("spendingCategoryId")?.label, width: .init(bucket: "md"))
+            case .project:
+                RelatedTableColumn(
+                    id: rawValue, header: "Project", label: expense.field("projectId")?.label,
+                    width: .init(bucket: "md"))
+            case .cost:
+                RelatedTableColumn(
+                    id: rawValue, header: "Cost", label: expense.field("cost")?.label,
+                    width: .init(bucket: "sm"), isNumeric: true, isPinned: true)
+            }
+        }
+    }
+
+    var body: some View {
+        RelatedRecordTable(
+            nameHeader: "Item", nameWidth: .title, columns: Column.allCases.map(\.column), rows: lines,
+            available: available, route: { .entityDetail(.expense, id: $0.id) }
+        ) { line in
+            HStack(alignment: .top, spacing: 0) {
+                command(line)
+                item(line)
+            }
+        } cell: { line, column in
+            if let column = Column(rawValue: column.id) { cell(line, column) }
+        } below: { line in
+            parts(line).gaps
+        }
+    }
+
+    private func parts(_ line: EntityRow) -> PurchaseReceiptParts {
+        PurchaseReceiptParts(
+            row: line, product: PurchaseReceipt.product(for: line).flatMap { products[$0.id] },
+            purchase: purchase)
+    }
+
+    private func item(_ line: EntityRow) -> some View {
+        let parts = parts(line)
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            NavigationLink(value: Route.entityDetail(.expense, id: line.id)) {
+                EntityRowView(
+                    key: .expense, row: line,
+                    columns: [
+                        "cost", "date", "productId", "spendingCategoryId", "projectId", "purchaseId",
+                        "lineKind",
+                    ],
+                    showsFallbackImage: false, note: kindAndDay(line), role: .tableName)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("relation.row.expense.\(line.id)")
+            parts.plannedNote
+            parts.productLink
+        }
+    }
+
+    /// What kind of line this is, and its day when that is not the purchase's own.
+    private func kindAndDay(_ line: EntityRow) -> EntityRowView.Note? {
+        let kind = EntityRowPresentation.fact("lineKind", descriptor: EntityCatalog[.expense], row: line)
+            .map(\.value).flatMap { EntityRowPresentation.isVisibleListFactValue($0) ? $0 : nil }
+        let day = line.raw.recordValue("date")?.stringValue
+        let otherDay =
+            day == purchase.raw.recordValue("date")?.stringValue
+            ? nil : day.flatMap { DatePresentation.absolute(of: $0, compact: true) }
+        let parts = [kind, otherDay].compactMap { $0 }
+        return parts.isEmpty ? nil : .init(parts.joined(separator: " · "))
+    }
 
     @ViewBuilder
-    private func productLink(_ reference: RecordReference) -> some View {
-        if let title = reference.title ?? product?.title,
-            title.caseInsensitiveCompare(row.title) == .orderedSame
-        {
-            let short = compactProductReference(reference)
-            RecordReferenceLink(ref: short, showsMark: true, hasMenu: false)
-                .accessibilityLabel("Product, \(title)")
+    private func cell(_ line: EntityRow, _ column: Column) -> some View {
+        let expense = EntityCatalog[.expense]
+        switch column {
+        case .quantity:
+            value(PurchaseReceipt.quantity(in: line), missing: "Not recorded")
+        case .category:
+            let labels = PurchaseReceipt.categories(for: line)
+            if labels.isEmpty {
+                value(nil, missing: "Not recorded")
+            } else {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    parts(line).categoryLabels
+                }
+                .font(.footnote)
+            }
+        case .project:
+            if let field = expense.field("projectId") {
+                EntityTableCell(
+                    descriptor: expense, field: field, row: line,
+                    fact: EntityRowPresentation.fact(field.key, descriptor: expense, row: line),
+                    wraps: true)
+            }
+        case .cost:
+            value(
+                line.raw.recordValue("cost")?.doubleValue.map(\.usdColumn), missing: "Price unknown",
+                emphasized: true)
+        }
+    }
+
+    @ViewBuilder
+    private func value(_ text: String?, missing: String, emphasized: Bool = false) -> some View {
+        if let text {
+            Text(text)
+                .monospacedDigit()
+                .fontWeight(emphasized ? .medium : .regular)
+                .foregroundStyle(emphasized ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
         } else {
-            RecordReferenceLink(ref: reference, showsMark: true, hasMenu: false)
+            Text("—").foregroundStyle(.tertiary).accessibilityLabel(missing)
         }
     }
 }
@@ -369,6 +541,7 @@ struct PurchaseReceiptGaps: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, CubbyTokens.Space.sm)
         }
     }
 }

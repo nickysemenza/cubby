@@ -24,6 +24,19 @@ struct PurchaseReceiptTests {
                 == "Purchase quality 100/100 · 5 of 5 checks passed")
     }
 
+    @Test("Things bought come before taxes, fees and discounts, each in list order")
+    func receiptPutsItemsBeforeAdjustments() {
+        let lines = [
+            ("tax", "tax"), ("rice", "principal"), ("discount", "discount"), ("hooks", nil),
+            ("soil", "unclassified"),
+        ].map { name, kind in
+            EntityRow(
+                id: name, title: name, subtitle: nil, imageURL: nil,
+                raw: ["lineKind": kind.map(JSONValue.string) ?? .null])
+        }
+        #expect(PurchaseReceipt.ordered(lines).map(\.id) == ["rice", "hooks", "soil", "tax", "discount"])
+    }
+
     @Test
     func missingSettlementAndDeliveryEvidenceDoNotCreateAWait() {
         let purchase = row(["statedTotal": 42, "expenseTotal": 42])

@@ -201,6 +201,33 @@ struct RecordPageContent: View {
         return Set(overviewKeys).subtracting(missingChecks(for: sectionID).keys)
     }
 
+    /// Long text in a facts-column section, which reads in the main column wherever there is a
+    /// facts column to keep it out of.
+    private func proseFields(in section: DetailPagePlanner.PlannedSection) -> FieldsSectionView? {
+        guard seatsColumn else { return nil }
+        let keys: [String]
+        switch section.body {
+        case .facts(let fields), .details(let fields): keys = fields
+        default: return nil
+        }
+        let prose = FieldsSectionView(descriptor: descriptor, row: row, keys: keys, exactKeys: true)
+            .longProseFields.map(\.key)
+        guard !prose.isEmpty else { return nil }
+        return FieldsSectionView(
+            descriptor: descriptor, row: row, keys: prose, exactKeys: true,
+            showsUnrecordedSummary: false, showsFieldIcons: false)
+    }
+
+    /// Whether a facts-column section still holds anything once its long text has moved out.
+    private func keepsSideCard(_ section: DetailPagePlanner.PlannedSection) -> Bool {
+        guard let prose = proseFields(in: section) else { return true }
+        switch section.body {
+        case .facts(let fields), .details(let fields):
+            return fields.contains { !prose.keys.contains($0) }
+        default: return true
+        }
+    }
+
     private func load(_ output: String) -> DetailPagePlanner.ReadLoad? {
         loads.loadOf(
             output,
@@ -899,7 +926,7 @@ struct RecordPageContent: View {
             ForEach(plan.side) { section in
                 if case .figures = section.body {
                     EmptyView()
-                } else {
+                } else if keepsSideCard(section) {
                     sectionView(section, place: .side, plan: plan)
                         .id(section.id)
                 }
@@ -927,7 +954,33 @@ struct RecordPageContent: View {
                     .keptMounted(hidden: item.hidden)
                     .id(item.id)
             }
+            if RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page)
+                == RecordPageTabs.overview
+            {
+                ForEach(plan.side) { section in
+                    if let prose = proseFields(in: section) {
+                        proseCard(prose, of: section)
+                    }
+                }
+            }
         }
+    }
+
+    /// The long text of a facts-column section, under that section's own title.
+    @ViewBuilder
+    private func proseCard(
+        _ prose: FieldsSectionView, of section: DetailPagePlanner.PlannedSection
+    ) -> some View {
+        let card = SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
+            Text(section.title)
+                .font(.headline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
+            prose
+        }
+        .padding(.top, CubbyTokens.Space.md)
+        // A section whose every fact moved here is where its links land.
+        if keepsSideCard(section) { card } else { card.id(section.id) }
     }
 
     // MARK: Section Builder
@@ -962,7 +1015,8 @@ struct RecordPageContent: View {
             reportBatches: effectiveReportBatches,
             runSession: runSession,
             factSlice: factSlice,
-            excludedFactKeys: excludedFactKeys(for: section.id),
+            excludedFactKeys: excludedFactKeys(for: section.id)
+                .union(place == .side ? proseFields(in: section)?.keys ?? [] : []),
             showsUnrecordedSummary: showsUnrecordedSummary,
             isExpanded: foldBinding,
             onChanged: onChanged,

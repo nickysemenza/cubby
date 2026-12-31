@@ -19,6 +19,8 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     package var thumbnailSize: CGFloat
     package var titleIdentifier: String
     package var titleLineLimit: Int?
+    /// One line in dense lists; nil lets every fact wrap where the row is the only place they show.
+    package var contextLineLimit: Int?
     package var showsFallbackImage: Bool
     // Slots are built once in `init` and stored as values, so SwiftUI can compare a row with its
     // previous self and skip unchanged rows when the list's parent updates.
@@ -36,6 +38,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         thumbnailSize: CGFloat = RecordRowMetrics.thumbnail,
         titleIdentifier: String = "",
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
+        contextLineLimit: Int? = 1,
         showsFallbackImage: Bool = true,
         @ViewBuilder context: () -> Context,
         @ViewBuilder rail: () -> Rail,
@@ -49,6 +52,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         self.thumbnailSize = thumbnailSize
         self.titleIdentifier = titleIdentifier
         self.titleLineLimit = titleLineLimit
+        self.contextLineLimit = contextLineLimit
         self.showsFallbackImage = showsFallbackImage
         self.context = context()
         self.rail = rail()
@@ -83,7 +87,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
                             context
                                 .font(RecordRowMetrics.contextFont)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(contextLineLimit)
                                 .truncationMode(.tail)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -216,6 +220,11 @@ package struct RecordRailCell: Identifiable, Hashable {
     }
 
     package var hasContent: Bool { value != nil || sub != nil }
+
+    /// The value over its own label, for a row whose other figures would leave it ambiguous.
+    package var named: RecordRailCell {
+        RecordRailCell(id: id, label: label, value: value, sub: value == nil ? nil : label, tone: tone)
+    }
 }
 
 /// Up to two compact trailing rail columns. Empty cells are omitted rather than reserving width

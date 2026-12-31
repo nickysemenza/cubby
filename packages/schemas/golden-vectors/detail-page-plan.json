@@ -2923,6 +2923,301 @@
       }
     },
     {
+      "name": "handful-past-limit-draws-every-row",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "products",
+            "title": "Products",
+            "body": {
+              "kind": "relation",
+              "relation": "products",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "categoryId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:products"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "inspector": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "native": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "relation:products": {
+          "state": "ready",
+          "count": 10
+        }
+      },
+      "can": [],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": []
+        },
+        "main": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "ready",
+            "bodyKind": "relation",
+            "retry": [],
+            "count": 10,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "state": "pending",
+            "bodyKind": "documents",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ]
+          }
+        ],
+        "tabs": [],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "products": {
+            "place": "main",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "documents": {
+            "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
       "name": "retry-beside-loaded-content",
       "page": {
         "header": {

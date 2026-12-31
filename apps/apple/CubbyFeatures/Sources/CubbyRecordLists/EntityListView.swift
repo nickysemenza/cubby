@@ -2310,36 +2310,6 @@ package struct EntityListView: View {
         }
     #endif
 
-    @ViewBuilder
-    private func tableReference(_ reference: EntityFieldValue.Reference, value: String) -> some View {
-        let label = Text(value)
-            .lineLimit(1)
-            .frame(
-                minWidth: CubbyTokens.touchTarget,
-                minHeight: tableCellMinimumHeight, alignment: .leading
-            )
-            .contentShape(Rectangle())
-        if usesBrowseSelection {
-            Button {
-                appModel.navigator.openRecord(.init(key: reference.entity, id: reference.id))
-            } label: {
-                label
-            }
-        } else {
-            NavigationLink(value: Route.entityDetail(reference.entity, id: reference.id)) {
-                label
-            }
-        }
-    }
-
-    private var tableCellMinimumHeight: CGFloat? {
-        #if os(macOS)
-            nil
-        #else
-            CubbyTokens.touchTarget
-        #endif
-    }
-
     #if os(macOS)
         /// A nested table's cell: a record's own, a batch's rollup under the state and progress
         /// columns, nothing for a branch status line.
@@ -2367,100 +2337,19 @@ package struct EntityListView: View {
         }
     #endif
 
-    /// Mac cells are one line: the provenance caption iPhone stacks below a value is dropped,
-    /// and only a cell with an action (a reference) takes keyboard focus.
-    @ViewBuilder
     private func tableCell(
         _ field: FieldDescriptor, row: EntityRow, fact: EntityRowPresentation.Fact?
     ) -> some View {
-        Group {
-            if field.key == descriptor.presentation.recordState?.field,
-                let state = descriptor.recordState(in: row.raw)
-            {
-                StatusPill(state: state)
-            } else if field.key == descriptor.presentation.recordProgress?.field,
-                let progress = descriptor.recordProgress(in: row.raw)
-            {
-                ProgressMeter(
-                    value: progress, variant: .row,
-                    paused: descriptor.recordState(in: row.raw)?.role == .paused)
-            } else if let reason = field.displayApplicabilityRefusal(in: row.raw) {
-                Text("—").foregroundStyle(.tertiary)
-                    .help(reason)
-                    .accessibilityLabel("\(field.label): Not applicable. \(reason)")
-            } else if let fact {
-                #if os(macOS)
-                    tableValue(field, row: row, fact: fact)
-                #else
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        tableValue(field, row: row, fact: fact)
-                        FieldProvenanceCaption(raw: row.raw, field: field)
-                    }
-                #endif
-            } else {
-                Text("—").foregroundStyle(.tertiary)
-            }
-        }
+        EntityTableCell(
+            descriptor: descriptor, field: field, row: row, fact: fact,
+            onOpenReference: usesBrowseSelection
+                ? { appModel.navigator.openRecord(.init(key: $0.entity, id: $0.id)) } : nil
+        )
         #if os(macOS)
             .entityTableCell()
         #else
-            .frame(minHeight: tableCellMinimumHeight, alignment: .leading)
+            .frame(minHeight: EntityTableCell.minimumHeight, alignment: .leading)
         #endif
-    }
-
-    @ViewBuilder
-    private func tableValue(
-        _ field: FieldDescriptor, row: EntityRow, fact: EntityRowPresentation.Fact
-    ) -> some View {
-        HStack(spacing: CubbyTokens.Space.xs) {
-            FieldValueStatus(raw: row.raw, field: field)
-            if field.listRenderer == .dataQuality {
-                if let quality = QualityScore(row: row.raw) {
-                    QualityTableCell(
-                        quality: quality,
-                        label: field.valueOptions?.first { $0.value == quality.status }?.label
-                            ?? quality.statusLabel
-                    )
-                    .modifier(
-                        FieldExplanationPresenter(
-                            field: field, subject: EntityRef(entity: key, id: row.id),
-                            surface: "list", opensOnClick: true,
-                            displayed: FieldEnvelope.of(row.raw, field: field))
-                    )
-                    .accessibilityIdentifier(
-                        "field.explanation.\(key.rawValue).\(row.id).\(field.key)")
-                }
-            } else if let reference = EntityFieldValue.reference(
-                in: row.raw, field: field, surface: "list")
-            {
-                tableReference(reference, value: fact.value)
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier(
-                        "browse.\(key.rawValue).table.reference.\(row.id).\(field.key)")
-                if fact.inherited { InheritedMarker() }
-            } else if let option = EntityFieldValue.option(
-                in: row.raw, field: field, surface: "list"),
-                let chip = StatusPill(text: fact.value, option: option)
-            {
-                chip
-            } else {
-                Group {
-                    if let date = fact.dateValue {
-                        #if os(macOS)
-                            DateDisplay(date, compact: true)
-                        #else
-                            DateDisplay(date, compact: true, stacked: true)
-                        #endif
-                    } else {
-                        InheritedMarker.text(fact.segments)
-                            .accessibilityLabel(fact.spokenValue)
-                    }
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-        }
     }
 
     @ViewBuilder

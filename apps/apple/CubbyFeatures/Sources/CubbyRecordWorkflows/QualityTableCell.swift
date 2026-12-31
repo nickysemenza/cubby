@@ -5,7 +5,7 @@ import SwiftUI
 
 /// A list's quality cell: band-toned score in a fixed tabular column, proportional 3:2:1 strip,
 /// and a compact gate tag when a defect, essential halving, or waiver cap applies.
-struct QualityTableCell: View {
+package struct QualityTableCell: View {
     let quality: QualityScore
     let label: String?
 
@@ -23,7 +23,12 @@ struct QualityTableCell: View {
         return isComplete ? CubbyTokens.positive : CubbyTokens.foreground
     }
 
-    var body: some View {
+    package init(quality: QualityScore, label: String?) {
+        self.quality = quality
+        self.label = label
+    }
+
+    package var body: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
             if quality.score != nil || !isDefect {
                 Text(quality.figure)

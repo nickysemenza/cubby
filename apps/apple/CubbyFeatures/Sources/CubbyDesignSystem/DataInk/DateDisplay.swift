@@ -48,9 +48,9 @@ public struct DateDisplay: View {
                             Text(display.relative).foregroundStyle(.secondary)
                         }
                     } else {
-                        Text(
-                            "\(display.absolute)\(Text(" · \(display.relative)").foregroundStyle(.secondary))"
-                        )
+                        // A narrow cell breaks before the age, never inside it.
+                        let age = display.relative.replacing(" ", with: "\u{00A0}")
+                        Text("\(display.absolute)\(Text(" · \(age)").foregroundStyle(.secondary))")
                     }
                 }
                 .monospacedDigit()

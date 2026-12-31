@@ -97,10 +97,10 @@ package struct CatalogTablesView: View {
         #endif
     }
 
-    /// Distributes `rowLimit` across tables in order; nil leaves every table uncapped.
+    /// Distributes the overview's rows across tables in order; nil leaves every table uncapped.
     private var tableCaps: [Int?] {
-        guard let rowLimit else { return Array(repeating: nil, count: tables.count) }
-        var remaining = rowLimit
+        guard let held else { return Array(repeating: nil, count: tables.count) }
+        var remaining = held.shown
         return tables.map { table in
             let take = min(table.rows.count, max(remaining, 0))
             remaining -= take
@@ -108,8 +108,9 @@ package struct CatalogTablesView: View {
         }
     }
 
-    private var totalRowCount: Int {
-        tables.reduce(0) { $0 + $1.rows.count }
+    /// The rows an overview holds back across every table, or nil when it draws them all.
+    private var held: HeldRows? {
+        HeldRows(limit: rowLimit, total: tables.reduce(0) { $0 + $1.rows.count })
     }
 
     package var body: some View {
@@ -135,16 +136,9 @@ package struct CatalogTablesView: View {
                     )
                 }
             }
-            if let rowLimit, totalRowCount > rowLimit, let onOpenAll {
-                Button(action: onOpenAll) {
-                    Text("View all \(ValueFormat.count(totalRowCount)) products")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CubbyTokens.interaction)
-                        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("catalog.viewAll")
+            if let held {
+                HeldRowsFooter(
+                    held: held, noun: "products", identifier: "catalog.showAll", onShowAll: onOpenAll)
             }
         }
         .accessibilityIdentifier("catalog.tables")

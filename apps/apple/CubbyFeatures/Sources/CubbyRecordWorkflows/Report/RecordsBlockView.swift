@@ -177,6 +177,8 @@ struct RecordRowView: View {
             imageURL: row.imageURL,
             symbol: row.entity.map { EntityCatalog[$0].icon } ?? row.sources.first?.symbol ?? .emptySlot,
             thumbnailSize: thumbnailSize,
+            // A line here is often a reason or an error, read in full.
+            contextLineLimit: nil,
             // The leading command already supplies the row's glyph; real images still show.
             showsFallbackImage: leadingCommand == nil
         ) {
@@ -193,7 +195,7 @@ struct RecordRowView: View {
                     }
                 }
             } else if let badge {
-                HStack(spacing: CubbyTokens.Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                     statusPill(badge)
                     if let inline { lineView(inline, linked: linked) }
                 }
@@ -530,6 +532,8 @@ struct RecordsBlockView: View {
     /// Overview row cap for plain `records` blocks; timelines, filmstrips, forms, choice rows and
     /// disclosed blocks stay whole (`ReportPresentation.Block.isCutTo`).
     var rowLimit: Int? = nil
+    /// Opens the full view of a capped block.
+    var onShowAll: (() -> Void)? = nil
 
     @Environment(AppModel.self) private var appModel
     @State private var action: HeroActionModel?
@@ -614,11 +618,13 @@ struct RecordsBlockView: View {
         }
     }
 
+    private var held: HeldRows? {
+        ReportPresentation.Block.records(records).isCutTo(rowLimit)
+            ? HeldRows(limit: rowLimit, total: records.rows.count) : nil
+    }
+
     private var visibleRows: [ReportPresentation.RecordRow] {
-        if let rowLimit, ReportPresentation.Block.records(records).isCutTo(rowLimit) {
-            return Array(records.rows.prefix(rowLimit))
-        }
-        return records.rows
+        held.map { Array(records.rows.prefix($0.shown)) } ?? records.rows
     }
 
     private var content: some View {
@@ -651,6 +657,11 @@ struct RecordsBlockView: View {
                 } else {
                     recordRow(row)
                 }
+            }
+            if let held {
+                HeldRowsFooter(
+                    held: held, noun: records.title?.lowercased() ?? "rows",
+                    identifier: "report.showAll", onShowAll: onShowAll)
             }
             if let footer = records.footer {
                 Divider()
