@@ -272,9 +272,8 @@ public actor PhotoStagingSession {
         }
         // Join eager staging already running for these ids before deciding what is missing.
         while let task = items.lazy.compactMap({ self.inFlight[$0.clientID] }).first {
-            await task.value
+            try await Self.join(task)
             inFlight = inFlight.filter { $0.value != task }
-            try Task.checkCancellation()
         }
         applyDuplicateChoices(items)
 
@@ -322,6 +321,18 @@ public actor PhotoStagingSession {
         return Dictionary(
             items.compactMap { item in staged[item.clientID].map { (item.clientID, $0) } },
             uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Waits for uploads another caller owns. Cancelling this caller ends its wait at once and
+    /// leaves the uploads to their owner.
+    private static func join(_ task: Task<Void, Never>) async throws {
+        let (finished, continuation) = AsyncStream<Void>.makeStream()
+        Task {
+            await task.value
+            continuation.finish()
+        }
+        for await _ in finished {}
+        try Task.checkCancellation()
     }
 
     /// `.reuse(id)` seeds the reused image; `.keepBoth` drops a reused entry (resending a reused,

@@ -68,14 +68,14 @@ struct PhotoMealPlannerTests {
     @Test func aNewMealIsOnlyProposedOnceEveryMealIsKnown() {
         let photos = [Self.photo("p", "2026-03-03", "19:00")]
         #expect(plan(photos, [], isComplete: false).isEmpty)
-        #expect(plan(photos, []) == ["p": .new(day: "2026-03-03", slot: "dinner")])
+        #expect(plan(photos, []) == ["p": .new(day: "2026-03-03", slot: "dinner", sitting: "p")])
     }
 
     @Test func onlyAConfidentFoodPhotoStartsAMealButOthersJoinItsSitting() {
         let weak = Self.photo("weak", "2026-03-03", "19:10", canStartMeal: false)
         #expect(plan([weak], []).isEmpty)
         let sitting = plan([weak, Self.photo("sure", "2026-03-03", "19:00")], [])
-        #expect(sitting["weak"] == .new(day: "2026-03-03", slot: "dinner"))
+        #expect(sitting["weak"] == .new(day: "2026-03-03", slot: "dinner", sitting: "sure"))
         #expect(sitting["weak"] == sitting["sure"])
     }
 

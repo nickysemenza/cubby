@@ -32,7 +32,9 @@ package enum PhotoMealPlanner {
 
     package enum Placement: Hashable, Sendable {
         case existing(mealID: String, matchesSlot: Bool)
-        case new(day: String, slot: String)
+        /// `sitting` is the first photo of the ones eaten together: two sittings on one day are two
+        /// meals, even in the same slot.
+        case new(day: String, slot: String, sitting: String)
         /// Several meals fit equally well, so the member picks.
         case choose(mealIDs: [String])
         /// No capture date, so no meal can be found or dated.
@@ -74,7 +76,7 @@ package enum PhotoMealPlanner {
             guard hour >= PhotoMealTiming.dayStartHour else { continue }
             let placement = Placement.new(
                 day: PlainDate(first.date, in: calendar.timeZone).rawValue,
-                slot: MealSlotPresentation.defaultForLogging(hour: hour))
+                slot: MealSlotPresentation.defaultForLogging(hour: hour), sitting: first.photo.id)
             for entry in sitting { placements[entry.photo.id] = placement }
         }
         return placements

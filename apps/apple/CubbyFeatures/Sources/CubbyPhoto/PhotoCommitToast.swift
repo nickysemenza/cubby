@@ -11,12 +11,15 @@ extension View {
     /// Continue, Check status) shows as soon as no Undo is running. Mount it at the app root and inside every
     /// full-screen cover or sheet that hands photos off: only the frontmost mounted host draws
     /// it, so Undo is never hidden behind a presentation and never shows twice.
-    package func photoCommitToast() -> some View {
-        modifier(PhotoCommitToastModifier())
+    ///
+    /// `belowBar` keeps it off the toolbar of a sheet that stays open after handing photos off.
+    package func photoCommitToast(belowBar: Bool = false) -> some View {
+        modifier(PhotoCommitToastModifier(belowBar: belowBar))
     }
 }
 
 private struct PhotoCommitToastModifier: ViewModifier {
+    let belowBar: Bool
     @Environment(AppModel.self) private var appModel
     @State private var detection: LocationDetectionModel?
     @State private var hostID = UUID()
@@ -32,6 +35,7 @@ private struct PhotoCommitToastModifier: ViewModifier {
             .overlay(alignment: .top) {
                 if coordinator.toastHosts.last == hostID {
                     toast(coordinator)
+                        .padding(.top, belowBar ? CubbyTokens.touchTarget + CubbyTokens.Space.lg : 0)
                 }
             }
             .sheet(item: $detection) { model in

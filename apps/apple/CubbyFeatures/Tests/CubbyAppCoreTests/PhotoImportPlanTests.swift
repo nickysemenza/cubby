@@ -1,5 +1,7 @@
 import CoreGraphics
 import CubbyKit
+import CubbyKitPhoto
+import CubbyTestSupport
 import Foundation
 import Testing
 
@@ -8,7 +10,7 @@ import Testing
 /// The Assign sheet's plan, driven by what the meal lookup and the food check found. No client:
 /// these are the rules that decide which record a photo is written to.
 @MainActor
-@Suite("Photo import plan")
+@Suite("Photo import plan", .serialized)
 struct PhotoImportPlanTests {
     private func item(_ id: String, _ hour: Int?) throws -> PhotoSelectionItem {
         let image = try #require(
@@ -118,5 +120,127 @@ struct PhotoImportPlanTests {
         #expect(manifest.planGroups.isEmpty)
         #expect(!manifest.placeInNewMeal(["a"]))
         #expect(manifest.unplacedPhotoIDs == ["a"])
+    }
+
+    @Test func twoSittingsInOneSlotAreTwoNewMeals() throws {
+        let manifest = try manifest([item("late", 23), item("early", 21)], meals: .loaded([]))
+        #expect(manifest.planGroups.map(\.photoIDs) == [["early"], ["late"]])
+    }
+
+    @Test func aPhotoMovedIntoANewMealStaysWithItWhenItsSittingGrows() throws {
+        let manifest = try manifest(
+            [item("first", 19), item("second", 19), item("stray", 12)], meals: .loaded([]),
+            food: ["second"])
+        let dinner = try #require(manifest.planGroups.first)
+        manifest.movePhotos(["stray"], toGroup: dinner.id)
+        // Recognised later, and sorts ahead of the photo that started the meal.
+        manifest.foodConfidence["first"] = 0.9
+        manifest.placeMeals()
+        #expect(manifest.planGroups.map { Set($0.photoIDs) } == [["first", "second", "stray"]])
+    }
+
+    @Test func aLateIdentityMatchNeverReplacesAMembersPlacement() async throws {
+        let manifest = try manifest(
+            [item("a", 19), item("b", 12)],
+            meals: .loaded([meal("MEL-A", "lunch"), meal("MEL-B", "dinner")]))
+        let lunch = try #require(manifest.planGroups.first { $0.title == "Synthetic lunch" })
+        let product = try #require(
+            manifest.destinationOptions.first { $0.route.kind == .`self` && $0.route.source == .product })
+        let candidate = candidate(product, "PRD-1")
+        manifest.movePhotos(["a"], toGroup: lunch.id)
+        manifest.publishedScores = ["a": ["PRD-1": Self.identity]]
+        await manifest.applyRoutingDecisions(
+            [Self.decision("a", product, "PRD-1")], candidates: ["PRD-1": candidate],
+            client: try makeClient(#"{"ok":true,"data":{}}"#))
+        #expect(titles(manifest) == ["Synthetic lunch": ["a", "b"]])
+    }
+
+    @Test func aRecordThatHoldsOnePhotoIsNeverGivenTwo() async throws {
+        let manifest = try manifest([item("a", 19), item("b", 19)], meals: .idle, food: [])
+        let single = try #require(
+            manifest.sourceTypeOptions.lazy.compactMap {
+                $0.primaryOption(for: self.record, fallbackToFirst: false)
+            }
+            .first { !$0.route.append && $0.route.enabled && $0.route.kind == .`self` })
+        let candidate = candidate(single, record.id)
+        await manifest.applyRoutingDecisions(
+            ["a", "b"].map { Self.decision($0, single, record.id) }, candidates: [record.id: candidate],
+            client: try makeClient(#"{"ok":true,"data":{}}"#))
+        #expect(manifest.unplacedPhotoIDs == ["b"])
+        #expect(manifest.photoLimit(for: single, row: record, photoIDs: ["b"]) != nil)
+        #expect(manifest.photoLimit(for: single, row: record, photoIDs: ["a"]) == nil)
+    }
+
+    @Test func aMealLookupMissingRecordsFailsInsteadOfFindingNone() async throws {
+        let day = try #require(HouseholdDay.date(from: "2026-03-03"))
+        func load(_ data: String) async throws -> [EntityRow] {
+            try await PhotoImportManifest.meals(
+                from: day, through: day, EntityCatalog[.meal],
+                client: makeClient(#"{"ok":true,"data":\#(data)}"#))
+        }
+        #expect(
+            try await load(
+                #"{"items":[],"meta":{"pageIndex":0,"pageSize":50,"totalCount":0,"hasNextPage":false}}"#
+            ).isEmpty)
+        await #expect(throws: PhotoImportManifest.IncompleteMeals.self) {
+            try await load(
+                #"{"items":[],"meta":{"pageIndex":0,"pageSize":50,"totalCount":1,"hasNextPage":false}}"#)
+        }
+        await #expect(throws: PhotoImportManifest.IncompleteMeals.self) {
+            try await load(
+                #"{"items":[],"meta":{"pageIndex":0,"pageSize":50,"totalCount":0,"hasNextPage":true}}"#)
+        }
+    }
+
+    @Test func uploadsOutliveTheSheetOnlyWhileAHandOffUsesThem() throws {
+        let manifest = try manifest([item("a", 19)], meals: .idle)
+        let client = try makeClient(#"{"ok":true,"data":{}}"#)
+        let first = UUID()
+        let second = UUID()
+        manifest.beginEagerStaging(client: client)
+        manifest.beginUploadHandOff(first)
+        manifest.beginUploadHandOff(second)
+        manifest.endUploadHandOff(first)
+        #expect(manifest.isEagerStaging)
+        manifest.cancelEagerStaging()
+        #expect(manifest.isEagerStaging)
+        manifest.endUploadHandOff(second)
+        #expect(!manifest.isEagerStaging)
+
+        // With the sheet still open, a hand-off ending leaves the rest uploading.
+        manifest.beginEagerStaging(client: client)
+        manifest.beginUploadHandOff(first)
+        manifest.endUploadHandOff(first)
+        #expect(manifest.isEagerStaging)
+        manifest.cancelEagerStaging()
+        #expect(!manifest.isEagerStaging)
+    }
+
+    private let record = EntityRow(
+        id: "REC-1", title: "Synthetic record", subtitle: nil, imageURL: nil, raw: ["id": "REC-1"])
+    private static let identity = PhotoEvidenceScorer.Score(text: 0, classifier: 0, date: 0, identity: 1)
+
+    private func candidate(_ option: PhotoDestinationOption, _ id: String) -> PhotoImportManifest.Candidate {
+        PhotoImportManifest.Candidate(
+            option: option,
+            row: EntityRow(
+                id: id, title: "Synthetic", subtitle: nil, imageURL: nil, raw: ["id": .string(id)]),
+            routing: PhotoRoutingCandidate(id: id, routeID: option.id, description: "Synthetic"))
+    }
+
+    private static func decision(
+        _ photo: String, _ option: PhotoDestinationOption, _ id: String
+    ) -> PhotoRoutingDecision {
+        PhotoRoutingDecision(photoID: photo, routeID: option.id, candidateID: id, explanation: "Synthetic")
+    }
+
+    private func makeClient(_ json: String) throws -> CubbyClient {
+        let store = InMemorySessionTokenStore()
+        try store.save(.bearer("synthetic-token"), for: "cubby.example")
+        return CubbyClient(
+            baseURL: try #require(URL(string: "https://cubby.example")),
+            credentials: CredentialProvider(host: "cubby.example", store: store),
+            session: StubURLProtocol<PhotoImportPlanTests>.session { _ in StubResponse(200, Data(json.utf8)) }
+        )
     }
 }

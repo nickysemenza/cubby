@@ -38,4 +38,26 @@ struct PhotoUploadMeterTests {
         #expect(meter.fraction(of: ["known", "new"]) == 0.5)
         #expect(meter.fraction(of: ["known"]) == 1)
     }
+
+    @Test func askingForASeparateCopyCountsItsBytesFromThatMoment() {
+        var meter = meter(.began("a", total: 100), .reused("a"))
+        #expect(meter.fraction(of: ["a"]) == 1)
+        meter.apply(.choseOwnCopy("a", total: 100))
+        #expect(meter.fraction(of: ["a"]) == 0)
+        // The upload that found the copy finished after the member's choice.
+        meter.apply(.reused("a"))
+        #expect(meter.fraction(of: ["a"]) == 0)
+        meter.apply(.began("a", total: 100))
+        meter.apply(.sent("a", 60))
+        #expect(meter.fraction(of: ["a"]) == 0.6)
+        meter.apply(.finished("a"))
+        #expect(meter.fraction(of: ["a"]) == 1)
+    }
+
+    @Test func goingBackToAnUploadedCopySendsNothingAgain() {
+        var meter = meter(.began("a", total: 100), .sent("a", 100), .finished("a"))
+        meter.apply(.choseExisting("a"))
+        meter.apply(.choseOwnCopy("a", total: 100))
+        #expect(meter.fraction(of: ["a"]) == 1)
+    }
 }

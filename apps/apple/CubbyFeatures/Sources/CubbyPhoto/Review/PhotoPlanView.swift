@@ -41,6 +41,7 @@ struct PhotoPlanView: View {
         let groups = closing?.groups ?? manifest.planGroups
         let pending = closing?.photoIDs ?? Set(manifest.pendingPhotoIDs)
         let unplaced = closing == nil ? manifest.unplacedPhotoIDs : []
+        let clusters = clusters(of: unplaced)
         List {
             Section {
                 PhotoTypeChips(manifest: manifest, photoIDs: pending) { setType($0, for: pending) }
@@ -72,11 +73,11 @@ struct PhotoPlanView: View {
                 }
                 .accessibilityIdentifier("photos.plan.group.\(group.id)")
             }
-            ForEach(clusters(of: unplaced)) { cluster in
+            ForEach(clusters) { cluster in
                 Section {
                     unplacedCard(cluster, groups: groups)
                 } header: {
-                    if cluster.id == clusters(of: unplaced).first?.id {
+                    if cluster.id == clusters.first?.id {
                         Text(cluster.isMatching ? "Finding a place" : "Needs a place")
                     }
                 }
@@ -327,10 +328,10 @@ struct PhotoPlanView: View {
         push = Push(kind: .newRecord(option))
     }
 
-    private func choose(_ ids: Set<String>, seed: PhotoAssignSeed? = nil) {
+    private func choose(_ ids: Set<String>) {
         notice = nil
         manifest.selectPhotos(Array(ids))
-        push = Push(kind: .choose(seed))
+        push = Push(kind: .choose(nil))
     }
 
     private func place(_ ids: Set<String>, source: EntityKey, row: EntityRow) {
@@ -350,7 +351,10 @@ struct PhotoPlanView: View {
                 case .busy: notice = "Cubby is still placing the last photos. Try again in a moment."
                 case .stale: notice = "The plan changed. Try that again."
                 case .replaceConfirmation, .routePicker, .relatedChooser, .createEditor:
-                    choose(ids, seed: PhotoAssignSeed(resolution: resolution, type: type, row: row))
+                    // The manifest selected only the photos this question is about; the rest of
+                    // `ids` may be placed already.
+                    push = Push(
+                        kind: .choose(PhotoAssignSeed(resolution: resolution, type: type, row: row)))
                 }
             })
     }
@@ -651,6 +655,8 @@ private struct PhotoPlanUpload: View {
         if fraction == 1 { return "Uploaded. Not saved until you assign." }
         guard manifest.isEagerStaging else { return "The upload finishes after you assign." }
         guard let fraction else { return "Preparing photos…" }
+        // Every byte is out and the server is checking them, so a number would look stuck.
+        if fraction >= PhotoUploadMeter.unconfirmed { return "Finishing the upload…" }
         return "Uploading \(fraction.formatted(.percent.precision(.fractionLength(0))))"
     }
 }

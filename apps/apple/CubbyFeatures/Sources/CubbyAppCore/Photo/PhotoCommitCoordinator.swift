@@ -162,13 +162,17 @@ package final class PhotoCommitCoordinator {
     /// Stops a hand-off that is still staging; nothing reaches the queue.
     package func cancelUpload(_ id: UUID) {
         staging[id]?.task?.cancel()
+        staging[id]?.handOff.manifest?.endUploadHandOff(id)
     }
 
     /// Retires the coordinator (sign-out, account or server switch): nothing more is sent, any
     /// optimistic previews are cleared, and journals wait on disk unless `discardPersisted` is set.
     package func suspend(discardPersisted: Bool = false) {
-        for entry in staging.values {
+        for (id, entry) in staging {
             entry.task?.cancel()
+            // Nothing may keep uploading for this session, sheet open or not.
+            entry.handOff.manifest?.endUploadHandOff(id)
+            entry.handOff.manifest?.cancelEagerStaging()
             for local in entry.handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
         }
         for handOff in handOffs.values {
@@ -211,7 +215,7 @@ package final class PhotoCommitCoordinator {
         }
         let session = appModel.sessionGeneration
         // Before the caller can close its sheet, which stops uploads nothing else is using.
-        manifest.keepUploadsForHandOff()
+        manifest.beginUploadHandOff(uploadID)
         uploads.append(Upload(id: uploadID, title: title, photoIDs: Array(photoIDs)))
         let client = appModel.client
         staging[uploadID] = (handOff, nil)
@@ -248,7 +252,7 @@ package final class PhotoCommitCoordinator {
     }
 
     private func finishStaging(_ id: UUID) {
-        staging.removeValue(forKey: id)
+        staging.removeValue(forKey: id)?.handOff.manifest?.endUploadHandOff(id)
         uploads.removeAll { $0.id == id }
     }
 

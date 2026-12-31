@@ -28,12 +28,17 @@ package final class PhotoImportManifest {
     package internal(set) var mealChoices: [String: [EntityRow]] = [:]
     /// Keeps a proposed new meal's identity across re-plans, and distinct from other batches'.
     let planID = UUID().uuidString
+    /// The new-meal draft each photo last had, so a sitting keeps its draft when photos join or leave.
+    @ObservationIgnored var newMealKeys: [String: String] = [:]
     private var planTask: Task<Void, Never>?
     private var hasCheckedIdentity = false
     /// Bytes sent for this selection, whichever caller started the upload.
     package private(set) var uploads = PhotoUploadMeter()
     @ObservationIgnored private let uploadEvents = PhotoUploadEvents()
-    private var handsOffUploads = false
+    /// Hand-offs still staging from this selection's uploads.
+    private var uploadHandOffs: Set<UUID> = []
+    /// The sheet closed while hand-offs were staging; the last one to end stops the rest.
+    private var stopsStagingAfterHandOffs = false
     package private(set) var isCommitting = false
     package private(set) var isResolvingSourceRecord = false
     package private(set) var analysisState: PhotoImportAnalysisState = .idle
@@ -96,6 +101,7 @@ package final class PhotoImportManifest {
         let focused = items.first?.id
         focusedItemID = focused
         selectedIDs = Set(items.map(\.id))
+        uploadEvents.publish { [weak self] meter in self?.uploads = meter }
     }
 
     private static func ephemeralAnalysisStore() -> PhotoAnalysisStore {
@@ -771,6 +777,9 @@ package final class PhotoImportManifest {
                 let candidate = candidates[candidateID],
                 candidate.option.id == decision.routeID
             else { continue }
+            guard !manuallyAssignedIDs.contains(decision.photoID), !isLocked(decision.photoID) else {
+                continue
+            }
             if isMealPhoto(decision.photoID) {
                 // Meal times place these. Only proof of another record (its own barcode, or an
                 // image already attached there) outranks that.
@@ -848,6 +857,10 @@ package final class PhotoImportManifest {
                 photoIDs: [photoID], decision: decision, automatic: true)
         case .`self`, .existingRelated:
             if option.route.kind == .existingRelated && relatedPair(for: primary) == nil { return }
+            guard
+                option.route.append
+                    || !isTaken(option.route, recordID: destination.id, besides: [photoID])
+            else { return }
             assignments[photoID] = PhotoDestinationAssignment(
                 route: option.route, source: EntityRef(entity: option.route.source, id: row.id),
                 sourceRow: row, recordID: destination.id, title: destination.title,
@@ -873,10 +886,13 @@ package final class PhotoImportManifest {
 
     package func chooseExisting(_ imageID: ImageCode, for itemID: String) {
         duplicateDecisions[itemID] = .reuse(imageID)
+        uploadEvents.receive(.choseExisting(itemID))
     }
 
     package func chooseNew(for itemID: String) {
         duplicateDecisions[itemID] = .keepBoth
+        guard let file = prepared[itemID]?.0 else { return }
+        uploadEvents.receive(.choseOwnCopy(itemID, total: file.size))
     }
 
     package func duplicateSelection(_ itemID: String) -> PhotoDuplicateDecision? {
@@ -1151,7 +1167,6 @@ package final class PhotoImportManifest {
     /// share its uploads, so a photo is uploaded at most once.
     private func stagingSession(client: CubbyClient) -> PhotoStagingSession {
         if let staging { return staging }
-        uploadEvents.publish { [weak self] meter in self?.uploads = meter }
         let session = PhotoStagingSession(client: client, onUpload: uploadEvents.receive)
         staging = session
         return session
@@ -1182,6 +1197,7 @@ package final class PhotoImportManifest {
     /// flow only; camera and single-record captures commit what they stage immediately anyway.
     /// Failures are silent here: the commit restages anything missing and reports it there.
     package func beginEagerStaging(client: CubbyClient) {
+        stopsStagingAfterHandOffs = false
         guard eagerStagingTask == nil, !hasCommitted, !commitRequiresReview else { return }
         let session = stagingSession(client: client)
         let stagingGeneration = UUID()
@@ -1231,16 +1247,29 @@ package final class PhotoImportManifest {
 
     package var isEagerStaging: Bool { eagerStagingTask != nil }
 
-    /// The commit queue now depends on this selection's uploads, so closing the sheet must not
-    /// stop them. Call before the sheet can close.
-    package func keepUploadsForHandOff() {
-        handsOffUploads = true
+    /// A hand-off now depends on this selection's uploads, so closing the sheet must not stop
+    /// them. Call before the sheet can close, and pair with `endUploadHandOff`.
+    package func beginUploadHandOff(_ id: UUID) {
+        uploadHandOffs.insert(id)
     }
 
-    /// Stops background staging (the Assign sheet closed) unless a hand-off is using it: one
+    /// The hand-off finished staging, failed or was cancelled. Uploads nothing uses any more
+    /// (the sheet is closed and no other hand-off is staging) stop.
+    package func endUploadHandOff(_ id: UUID) {
+        guard uploadHandOffs.remove(id) != nil, uploadHandOffs.isEmpty, stopsStagingAfterHandOffs
+        else { return }
+        cancelEagerStaging()
+    }
+
+    /// Stops background staging (the Assign sheet closed) once no hand-off is using it: one
     /// request uploads the whole selection, so stopping it would restart the handed-off photos.
     package func cancelEagerStaging() {
-        guard !isCommitting, !handsOffUploads else { return }
+        guard uploadHandOffs.isEmpty else {
+            stopsStagingAfterHandOffs = true
+            return
+        }
+        guard !isCommitting else { return }
+        stopsStagingAfterHandOffs = false
         eagerStagingGeneration = UUID()
         eagerStagingTask?.cancel()
         eagerStagingTask = nil
@@ -1601,6 +1630,7 @@ package final class PhotoImportManifest {
         assignmentRevision += 1
         let scope = photoIDs ?? selectedIDs
         manuallyAssignedIDs.formUnion(scope)
+        automaticMealIDs.subtract(scope)
         undoSnapshot = scope.sorted().map {
             PhotoUndoAssignment(photoID: $0, assignment: assignments[$0])
         }
@@ -1956,6 +1986,8 @@ package final class PhotoImportManifest {
     /// (`refreshRankedSuggestions`).
     @ObservationIgnored var publishedScores: [String: [String: PhotoEvidenceScorer.Score]] = [:]
     @ObservationIgnored var publishedCandidates: [Candidate] = []
+    /// Each published candidate's type, for filtering scores by a type chosen since.
+    @ObservationIgnored private(set) var publishedSources: [String: EntityKey] = [:]
     /// Each photo's own full ranking from the same pass; `nil` until a pass publishes.
     @ObservationIgnored var publishedRankings: [String: PhotoSuggestionSnapshotCapture.Ranking]?
 
@@ -1980,6 +2012,9 @@ package final class PhotoImportManifest {
     ) {
         publishedScores = scores
         publishedCandidates = candidates
+        publishedSources = Dictionary(
+            candidates.map { ($0.routing.id, $0.option.route.source) },
+            uniquingKeysWith: { first, _ in first })
         refreshRankedSuggestions()
         let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
         let rankings = scores.mapValues { PhotoSuggestionEngine.ordered($0, candidates: byID) }

@@ -183,6 +183,29 @@ struct PhotoImportStagerTests {
         #expect(commitImages[0]["duplicateDecision"]?.stringValue == "keepBoth")
     }
 
+    /// A hand-off that joined the sheet's upload and was cancelled gives its photos back at once,
+    /// without stopping the upload it was only waiting for.
+    @Test(.timeLimit(.minutes(1))) func cancellingAWaiterLeavesTheUploadToItsOwner() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-NEW"))
+        let gate = Gate()
+        let session = PhotoStagingSession(
+            client: try makeClient(), put: { _, _, _, _ in try await gate.pass() })
+        let photo = try item()
+        let staged = PhotoStagingSession.Item(
+            clientID: photo.clientID, file: photo.file, analysis: photo.analysis)
+
+        let owner = Task { try await session.stageIfNeeded([staged]) }
+        await gate.arrivals()
+        let waiter = Task { try await session.stageIfNeeded([staged]) }
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+        gate.open()
+        #expect(try await owner.value["c1"]?.imageID == ImageCode("IMG-NEW"))
+    }
+
     /// B2: a definite 412 with a reconcilable reason releases the dead staged id instead of
     /// retrying it forever, and a subsequent commit re-stages a fresh upload.
     @Test func preconditionFailedWithMissingReconciliationExpiresTheStagedImage() async throws {

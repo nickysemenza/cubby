@@ -89,7 +89,7 @@ package struct PhotoAssignSheet: View {
             }
         }
         // Undo for a group committed while the sheet stays open shows above the sheet.
-        .photoCommitToast()
+        .photoCommitToast(belowBar: true)
         .onDisappear {
             // Nothing the member didn't hand off keeps resolving or uploading after the sheet goes.
             tasks.cancel()
@@ -557,7 +557,9 @@ struct PhotoAssignContent: View {
                     id: "related:\(option.id):\(source.id)",
                     kind: .related(PhotoRelatedContext(option: option, source: source))))
         case .`self`:
-            if option.route.requiresReplaceConfirmation && source.imageURL != nil {
+            if let limit = manifest.photoLimit(for: option, row: source, photoIDs: scope) {
+                notice = limit
+            } else if option.route.requiresReplaceConfirmation && source.imageURL != nil {
                 replacement = ReplacementConfirmation(option: option, row: source)
             } else {
                 manifest.moveSelected(to: option, row: source, decision: .prompted)

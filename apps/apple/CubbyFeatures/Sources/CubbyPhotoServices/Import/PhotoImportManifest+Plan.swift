@@ -45,7 +45,7 @@ extension PhotoImportManifest {
         }
     }
 
-    /// The best records for these photos alone, inside their type scope.
+    /// The best records for these photos alone, of a type every one of them allows.
     package func suggestions(for photoIDs: Set<String>) -> [RankedPhotoSuggestion] {
         PhotoSuggestionEngine.rank(
             publishedScores.reduce(into: [:]) { result, entry in
@@ -53,15 +53,9 @@ extension PhotoImportManifest {
                 // A type chosen since these were scored applies at once.
                 result[entry.key] = entry.value.filter { id, _ in
                     guard let source = publishedSources[id] else { return false }
-                    return allows(source, for: entry.key)
+                    return photoIDs.allSatisfy { allows(source, for: $0) }
                 }
             }, candidates: publishedCandidates)
-    }
-
-    private var publishedSources: [String: EntityKey] {
-        Dictionary(
-            publishedCandidates.map { ($0.routing.id, $0.option.route.source) },
-            uniquingKeysWith: { first, _ in first })
     }
 
     /// Why `row` can't take all of `photoIDs`, for a record that holds a single photo.
@@ -69,13 +63,25 @@ extension PhotoImportManifest {
         for type: PhotoSourceTypeOption, row: EntityRow, photoIDs: Set<String>
     ) -> String? {
         let primary = type.options.first { $0.route.choice == .primary } ?? type.options.first
-        guard let primary else { return nil }
-        for requirement in ingressRequirements(for: primary, row: row, photoIDs: photoIDs) {
-            if case .singleImageOnly(let selected) = requirement {
-                return "\(row.title) holds one photo and \(selected) are selected. Pick one."
-            }
+        return primary.flatMap { photoLimit(for: $0, row: row, photoIDs: photoIDs) }
+    }
+
+    package func photoLimit(
+        for option: PhotoDestinationOption, row: EntityRow, photoIDs: Set<String>
+    ) -> String? {
+        guard !option.route.append else { return nil }
+        if photoIDs.count > 1 {
+            return "\(row.title) holds one photo and \(photoIDs.count) are selected. Pick one."
         }
-        return nil
+        return isTaken(option.route, recordID: row.id, besides: photoIDs)
+            ? "\(row.title) holds one photo, and another one is already going there." : nil
+    }
+
+    /// Whether another photo of this selection already goes to a record that holds a single one.
+    func isTaken(_ route: PhotoIngressRoute, recordID: String, besides photoIDs: Set<String>) -> Bool {
+        assignments.contains { id, assignment in
+            !photoIDs.contains(id) && assignment.route?.id == route.id && assignment.recordID == recordID
+        }
     }
 
     // MARK: Type scope
@@ -129,7 +135,6 @@ extension PhotoImportManifest {
             assignment.route?.append ?? true
         else { return }
         rememberMove(photoIDs: ids)
-        automaticMealIDs.subtract(ids)
         for id in ids { assignments[id] = assignment }
     }
 
@@ -147,7 +152,6 @@ extension PhotoImportManifest {
             key: UUID().uuidString, decision: .user)
         let ids = Set(photos.map(\.id))
         rememberMove(photoIDs: ids)
-        automaticMealIDs.subtract(ids)
         for id in ids { assignments[id] = assignment }
         return true
     }
@@ -157,7 +161,6 @@ extension PhotoImportManifest {
         let ids = editable(photoIDs)
         guard !ids.isEmpty, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
         rememberMove(photoIDs: ids)
-        automaticMealIDs.subtract(ids)
         for id in ids { assignments[id] = nil }
     }
 
@@ -236,7 +239,7 @@ extension PhotoImportManifest {
         placeMeals()
     }
 
-    private nonisolated static func meals(
+    nonisolated static func meals(
         from first: Date, through last: Date, _ descriptor: EntityDescriptor, client: CubbyClient
     ) async throws -> [EntityRow] {
         let filters = await PhotoEntityChooserModel.captureWindowFilters(
@@ -247,10 +250,19 @@ extension PhotoImportManifest {
             let result = try await client.list(
                 descriptor, page: page, pageSize: 50, sort: "date", filters: filters)
             rows += result.items
-            guard result.meta.hasNextPage, !result.items.isEmpty else { return rows }
+            guard result.meta.hasNextPage else {
+                // A row this build can't read is dropped from the page, not reported.
+                let received = Set(rows.map(\.id)).count
+                guard received >= result.meta.totalCount ?? received else { throw IncompleteMeals() }
+                return rows
+            }
+            guard !result.items.isEmpty else { throw IncompleteMeals() }
             page += 1
         }
     }
+
+    /// Some recorded meals are missing, so "no meal then" can't be concluded.
+    struct IncompleteMeals: Error {}
 
     /// The capture days, joined into runs so photos months apart don't fetch everything between.
     package nonisolated static func captureRuns(_ dates: [Date]) -> [ClosedRange<Date>] {
@@ -314,6 +326,7 @@ extension PhotoImportManifest {
                 }
             },
             isComplete: { if case .loaded = mealWindow { true } else { false } }())
+        let newMealKeys = draftKeys(for: plan)
 
         for photo in photos {
             if typeScopes[photo.id] == nil { suggestedSourceTypes[photo.id] = .meal }
@@ -327,10 +340,12 @@ extension PhotoImportManifest {
                         .label,
                     decision: .automaticPrimary)
                 automaticMealIDs.insert(photo.id)
-            case .new(let day, let slot):
+            case .new(let day, let slot, let sitting):
+                let key = newMealKeys[sitting] ?? sitting
+                self.newMealKeys[photo.id] = key
                 assignments[photo.id] = newMeal(
                     option: create, day: day, slot: slot, capturedAt: photo.capturedAt,
-                    key: "\(planID):\(day):\(slot)", decision: .automaticPrimary)
+                    key: "\(planID):\(key):\(day):\(slot)", decision: .automaticPrimary)
                 automaticMealIDs.insert(photo.id)
             case .choose(let mealIDs):
                 mealChoices[photo.id] = mealIDs.compactMap { rowsByID[$0] }
@@ -339,6 +354,22 @@ extension PhotoImportManifest {
             }
         }
         analysisRevision += 1
+    }
+
+    /// One draft key per sitting, by the sitting's first photo. A sitting keeps the key any of its
+    /// photos had before, so a photo the member already moved into it still shares its new meal.
+    private func draftKeys(for plan: [String: PhotoMealPlanner.Placement]) -> [String: String] {
+        var sittings: [String: [String]] = [:]
+        for (id, placement) in plan {
+            if case .new(_, _, let sitting) = placement { sittings[sitting, default: []].append(id) }
+        }
+        var taken: Set<String> = []
+        return sittings.sorted { $0.key < $1.key }.reduce(into: [:]) { keys, sitting in
+            let known = sitting.value.sorted().compactMap { newMealKeys[$0] }
+            let key = known.first { !taken.contains($0) } ?? sitting.key
+            taken.insert(key)
+            keys[sitting.key] = key
+        }
     }
 
     private func newMeal(
