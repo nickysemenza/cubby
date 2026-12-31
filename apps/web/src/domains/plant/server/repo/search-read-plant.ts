@@ -2,7 +2,10 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { plantDisplayName } from "~/domains/plant/server/repo/windows";
+import {
+  gardenCropLabelSql,
+  plantDisplayName,
+} from "~/domains/plant/server/repo/windows";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -59,7 +62,7 @@ async function loadEmbeddingText(
 export const plantSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT 'plant', p."id"::text, p."shortcode", p."name",
-        concat_ws(' · ', initcap(replace(p."gardenGuideKey", '-', ' ')), p."verdict"), p."verdict",
+        concat_ws(' · ', ${gardenCropLabelSql(sql`p."gardenGuideKey"`)}, p."verdict"), p."verdict",
         ARRAY[]::text[], ${storedKeywords("plant", "p")}
       FROM "Plant" p
       WHERE ${notDeleted(alias(searchTableplant, "p"))} AND 'plant' IN (${types}) AND ${requested?.match({ entity: "plant", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,

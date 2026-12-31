@@ -10,7 +10,15 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("observability-snapshot");
-const refreshing = new Set<string>();
+/**
+ * Refreshes running in this isolate. Workers cancels work after a response at
+ * 30 seconds without running its cleanup, so a reservation also expires.
+ */
+const refreshing = new Map<string, { expiresAt: number }>();
+const REFRESH_RESERVATION_MS = 60_000;
+const refreshedAt = new Map<string, number>();
+const isRefreshing = (key: string) =>
+  (refreshing.get(key)?.expiresAt ?? 0) > Date.now();
 const failedUntil = new Map<string, number>();
 const REFRESH_FAILURE_BACKOFF_MS = 60_000;
 const LIVE_SNAPSHOT_MIN_WRITE_INTERVAL_MS = 60_000;
@@ -125,6 +133,9 @@ async function writePostgresSnapshot(
   }
 }
 
+/** Starts, or queues, a refresh that runs after the response. */
+export type ScheduleRefresh = (run: () => Promise<void>) => Promise<void>;
+
 export async function readWithNightSnapshot<T>(
   key: string,
   schema: z.ZodType<T>,
@@ -132,7 +143,13 @@ export async function readWithNightSnapshot<T>(
   forceRefresh = false,
   preferSnapshot = false,
   db?: Database,
-  options?: { readonly nightForceRefresh?: boolean },
+  options?: {
+    readonly nightForceRefresh?: boolean;
+    /** Lets a caller reading many snapshots bound their refreshes together. */
+    readonly scheduleRefresh?: ScheduleRefresh;
+    /** A failed forced refresh serves the last good copy instead of throwing. */
+    readonly keepLastGood?: boolean;
+  },
 ) {
   const now = new Date();
   const until = quietHoursEnd(now);
@@ -153,29 +170,30 @@ export async function readWithNightSnapshot<T>(
     port ? readDoSnapshot(port, key) : Promise.resolve(null),
   ]);
   const version = 1;
-  let cached: { data: T; computedAt: string; stale: boolean } | null = null;
-  for (const snapshot of snapshotsByFreshness(pgSnap, doSnap)) {
-    const stale =
-      snapshot.dirty ||
-      !(now.getTime() - parseComputedAtMs(snapshot.computedAt) < 300_000);
-    if (
-      snapshot.version !== version ||
-      (!serveNightSnapshot && (forceRefresh || (!preferSnapshot && stale)))
-    )
-      continue;
-    try {
-      const raw =
-        typeof snapshot.payload === "string"
-          ? JSON.parse(snapshot.payload)
-          : snapshot.payload;
-      const data = schema.parse(raw);
-      if (data === null) continue;
-      cached = { data, computedAt: snapshot.computedAt, stale };
-      break;
-    } catch (error) {
-      log.warn("Observability snapshot failed schema parse", { key, error });
+  const readCached = (acceptsStale: boolean) => {
+    for (const snapshot of snapshotsByFreshness(pgSnap, doSnap)) {
+      const stale =
+        snapshot.dirty ||
+        !(now.getTime() - parseComputedAtMs(snapshot.computedAt) < 300_000);
+      if (snapshot.version !== version || (stale && !acceptsStale)) continue;
+      try {
+        const raw =
+          typeof snapshot.payload === "string"
+            ? JSON.parse(snapshot.payload)
+            : snapshot.payload;
+        const data = schema.parse(raw);
+        if (data === null) continue;
+        return { data, computedAt: snapshot.computedAt, stale };
+      } catch (error) {
+        log.warn("Observability snapshot failed schema parse", { key, error });
+      }
     }
-  }
+    return null;
+  };
+  const cached =
+    forceRefresh && !serveNightSnapshot
+      ? null
+      : readCached(serveNightSnapshot || preferSnapshot);
   const flags = {
     nightMode,
     quietHoursActive: nightMode,
@@ -212,20 +230,30 @@ export async function readWithNightSnapshot<T>(
       !nightMode &&
       cached?.stale &&
       (snapshotDb || port) &&
-      !refreshing.has(key) &&
+      !isRefreshing(key) &&
       now.getTime() >= backoffUntil
     ) {
-      refreshing.add(key);
-      await afterResponse(async () => {
+      const scheduleRefresh = options?.scheduleRefresh ?? afterResponse;
+      await scheduleRefresh(async () => {
+        // A queued refresh may start after another visit already did this one.
+        if (
+          isRefreshing(key) ||
+          (refreshedAt.get(key) ?? 0) > now.getTime() ||
+          Date.now() < (failedUntil.get(key) ?? 0)
+        )
+          return;
+        const reservation = { expiresAt: Date.now() + REFRESH_RESERVATION_MS };
+        refreshing.set(key, reservation);
         try {
           const data = schema.parse(await compute());
           failedUntil.delete(key);
           await persistSnapshot(data, now);
+          refreshedAt.set(key, Date.now());
         } catch (error) {
           failedUntil.set(key, Date.now() + REFRESH_FAILURE_BACKOFF_MS);
           log.warn("Observability snapshot refresh failed", { key, error });
         } finally {
-          refreshing.delete(key);
+          if (refreshing.get(key) === reservation) refreshing.delete(key);
         }
       });
     }
@@ -239,8 +267,25 @@ export async function readWithNightSnapshot<T>(
       },
     };
   }
-  // Parse strips fields outside the snapshot schema before they are stored.
-  const data = schema.parse(await compute());
+  let data: T;
+  try {
+    // Parse strips fields outside the snapshot schema before they are stored.
+    data = schema.parse(await compute());
+  } catch (error) {
+    const lastGood =
+      forceRefresh && options?.keepLastGood ? readCached(true) : null;
+    if (!lastGood) throw error;
+    log.warn("Observability snapshot refresh failed", { key, error });
+    return {
+      data: lastGood.data,
+      meta: {
+        ...flags,
+        stale: true,
+        computedAt: lastGood.computedAt,
+        fromCache: true,
+      },
+    };
+  }
   failedUntil.delete(key);
   // An older, slower scan cannot supersede a more recent result.
   const computedDate = now;
@@ -250,6 +295,7 @@ export async function readWithNightSnapshot<T>(
     await afterResponse(async () => {
       try {
         await persistSnapshot(data, computedDate);
+        refreshedAt.set(key, Date.now());
       } catch (error) {
         log.warn("Observability snapshot write failed", { key, error });
       }

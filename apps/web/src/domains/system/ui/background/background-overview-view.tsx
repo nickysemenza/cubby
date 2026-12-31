@@ -5,12 +5,13 @@ import {
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { VendorAccountShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { quietHoursEnd } from "~/lib/household-date";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -30,6 +31,9 @@ import {
   SharedLimitsStrip,
 } from "./shared-limits-strip";
 import { StuckItemsSection } from "./stuck-items-section";
+
+/** Waits for the server's background refresh before each re-read of stale counts. */
+export const STALE_REFETCH_DELAYS_MS = [2_500, 10_000] as const;
 
 const overviewQueryOptions = () =>
   observability.backgroundOverview.queryOptions({
@@ -119,11 +123,44 @@ export function BackgroundOverviewView({
         forceRefresh: true,
         accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
       }),
-    onSuccess: (next) => {
-      queryClient.setQueryData(overviewQueryOptions().queryKey, next);
+    onSuccess: async (next) => {
+      const { queryKey } = overviewQueryOptions();
+      // An older read still in flight must not replace the refreshed counts.
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, next);
     },
     onError: (error: Error) => showErrorToast(error, "Refresh didn't finish"),
   });
+
+  const isNight = Boolean(
+    overview?.meta.nightMode || overview?.meta.quietHoursActive,
+  );
+  const isStale = Boolean(overview?.meta.stale);
+  const staleRefetches = useRef(0);
+  const { refetch, isFetching, dataUpdatedAt } = read;
+  const isRefreshing = refresh.isPending;
+
+  useEffect(() => {
+    if (!isStale) {
+      staleRefetches.current = 0;
+      return;
+    }
+    const delay = STALE_REFETCH_DELAYS_MS[staleRefetches.current];
+    if (
+      delay === undefined ||
+      isNight ||
+      quietHoursEnd(new Date()) !== null ||
+      isFetching ||
+      isRefreshing
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      staleRefetches.current += 1;
+      void refetch();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isStale, isNight, isFetching, isRefreshing, dataUpdatedAt, refetch]);
 
   const knownAccounts = useMemo(() => {
     if (!data) return [];

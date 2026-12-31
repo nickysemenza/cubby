@@ -29,6 +29,7 @@ import { settleMail } from "~/domains/purchase-import/server/operations/mail-too
 import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { recordEmailClassificationObservation } from "~/domains/purchase-import/server/repo/gmail/observations";
 import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
+import * as mailImportRunModule from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
   buildMailImportBucketSendersSql,
   loadMailImportBucketContext,
@@ -40,9 +41,12 @@ import {
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import * as readCronGateModule from "~/domains/work/server/repo/read-cron-gate";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { runWithExecutionCtx } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { getDb } from "~/server/db/helpers/core";
+import { observabilitySnapshot } from "~/server/db/observability-schema";
+import { needsYouQuestion } from "~/server/db/retained-tables";
 import {
   auditLog,
   deviceAlertDelivery,
@@ -69,10 +73,15 @@ import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/disp
 
 import { readBackgroundOverview } from "./background-overview";
 import {
+  ACTIVE_PARCELS_SNAPSHOT_KEY,
   buildItemizationAccountsSql,
   buildOverviewRunRowsSql,
   buildProductAccountsSql,
   buildUnlinkedMailAccountsSql,
+  ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY,
+  MAIL_ACCOUNTS_SNAPSHOT_KEY,
+  PAYMENT_MATCH_SNAPSHOT_KEY,
+  productAccountsSnapshotKey,
   readMailboxSearches,
 } from "./background-overview-inputs";
 import {
@@ -81,6 +90,7 @@ import {
 } from "./goal-progress-day";
 import { readHouseholdPulse } from "./household-pulse";
 import { readImportOrderEmailFraction } from "./import-order-email-progress";
+import * as purchasesModule from "./purchases";
 import { buildPaymentMatchSummarySql } from "./purchases";
 import { readQualityOverview } from "./quality";
 import { readSourcesOverview } from "./sources";
@@ -801,6 +811,11 @@ describe("background overview and vendor account overview", () => {
       quality: DAYTIME_NOW.toISOString(),
       pulse: expect.any(String),
       mailSearches: DAYTIME_NOW.toISOString(),
+      mailAccounts: expect.any(String),
+      itemizationAccounts: expect.any(String),
+      productAccounts: expect.any(String),
+      paymentMatch: expect.any(String),
+      activeParcels: expect.any(String),
     });
     // Raw Google account id must NEVER appear in the serialized response.
     expect(JSON.stringify(overviewA)).not.toContain(rawGoogleAccountIdA);
@@ -1323,6 +1338,11 @@ describe("background overview and vendor account overview", () => {
       quality: null,
       pulse: null,
       mailSearches: null,
+      mailAccounts: expect.any(String),
+      itemizationAccounts: expect.any(String),
+      productAccounts: expect.any(String),
+      paymentMatch: expect.any(String),
+      activeParcels: expect.any(String),
     });
     expect(
       degradedOverview.data!.goals.find((g) => g.id === "sort_retained_mail")
@@ -3341,7 +3361,7 @@ describe("background overview and vendor account overview", () => {
 
     // Verify EXPLAIN plans for changed account queries compile cleanly and execute without error.
     const itemizePlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
-      sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10, memberA.userId)}`,
+      sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10)}`,
     );
     expect(itemizePlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
     const productPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
@@ -4317,8 +4337,31 @@ describe("background overview and vendor account overview", () => {
         jsonb_build_object(
           'target', jsonb_build_object('entityKind', ${"email"}::text, 'entityId', e.id, 'state', ${"unresolved"}::text, 'targetFingerprint', e.checksum),
           'mailOutcome', jsonb_build_object('id', e.id, 'checksum', e.checksum, 'judgment', jsonb_build_object('kind', ${"unresolved"}::text, 'category', ${"missing_evidence"}::text,
-            'waitingOn', jsonb_build_object('kind', ${"order"}::text, 'orderId', 'WAIT-' || e.id::text))))
+            'waitingOn', CASE
+              WHEN right(e.shortcode, 1)::int % 2 = 0
+              THEN jsonb_build_object('kind', ${"payment"}::text, 'amountMinor', -999999, 'on', ${"2026-10-15"}::text)
+              ELSE jsonb_build_object('kind', ${"order"}::text, 'orderId', 'WAIT-' || e.id::text)
+            END)))
       FROM "Email" e WHERE e."runId" = ${endedRun.id}::uuid AND e."orderMailId" IS NOT NULL
+    `);
+    const benchFinAcct = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Bench Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.partyId,
+    });
+    await q.execute(sql`
+      WITH seeded AS (
+        SELECT g, gen_random_uuid() AS id, 'FTX-BN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 2000) g
+      ),
+      ent AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${"financialTransaction"}, shortcode FROM seeded RETURNING id
+      )
+      INSERT INTO "FinancialTransaction" (id, shortcode, "accountId", kind, status, "amountMinor", "transactionDate", "postedDate", merchant)
+      SELECT s.id, s.shortcode, ${benchFinAcct.id}::uuid, ${"purchase"}, ${"posted"}, -(s.g * 100)::bigint,
+        DATE '2026-10-01' + (s.g % 30), DATE '2026-10-01' + (s.g % 30), 'Bench Merchant ' || (s.g % 50)
+      FROM seeded s JOIN ent ON ent.id = s.id
     `);
     await q.execute(sql`
       WITH seeded AS (
@@ -4376,6 +4419,7 @@ describe("background overview and vendor account overview", () => {
     await q.execute(sql`ANALYZE "Vendor"`);
     await q.execute(sql`ANALYZE "VendorAccount"`);
     await q.execute(sql`ANALYZE "ShopOrder"`);
+    await q.execute(sql`ANALYZE "FinancialTransaction"`);
 
     const unlinkedStates = [
       emailLinkState.enum.none,
@@ -4416,10 +4460,462 @@ describe("background overview and vendor account overview", () => {
       expect.arrayContaining([
         "ShopOrder_display_name_order_hash_idx",
         "ShopOrder_shop_order_id_order_hash_idx",
+        "FinancialTransaction_amountMinor_live_idx",
       ]),
     );
     expect(
       accountsPlan.rows[0]!["QUERY PLAN"][0]!["Execution Time"],
     ).toBeLessThan(1000);
+  });
+
+  it("caches slow goal/account counts with SWR refresh, failure isolation, viewer scoping, and live runs/questions", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue(
+      fromPartial({
+        activeSlots: {},
+        activeSlotHolders: {},
+        jobs: [],
+        gates: [],
+        quietHoursUntilMs: null,
+      }),
+    );
+
+    const memberA = await seedMember(
+      ctx.db,
+      "cache-a",
+      "Cache Member A",
+      "cache-mailbox-a",
+    );
+    const memberB = await seedMember(
+      ctx.db,
+      "cache-b",
+      "Cache Member B",
+      "cache-mailbox-b",
+    );
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Cache Store",
+      orderEmailSenders: ["orders@cache-store.example"],
+    });
+    const accountA = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: memberA.partyId,
+    });
+    const finAcct = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Cache Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: memberA.partyId,
+    });
+
+    // Seed 1 unmatched purchase charge, 1 unitemized purchase, 1 incomplete product + failed browser read for A.
+    const tx1 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "SYNTHETIC CACHE STORE",
+      amount: 1800n,
+    });
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Cache Mug",
+    });
+    const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: accountA.id,
+      date: "2026-12-03",
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: purchase.id,
+      productId: product.id,
+      name: "Synthetic Cache Mug",
+      cost: 1800n,
+      costType: "materials",
+      lineKind: "principal",
+      date: "2026-12-03",
+    });
+    await q.insert(qualitySnapshot).values([
+      {
+        entityId: purchase.id,
+        kind: "purchase",
+        rulesVersion: storedEntryFor("purchase").rulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: product.id,
+        kind: "product",
+        rulesVersion: storedEntryFor("product").rulesVersion,
+        checks: { product_image: "gap" },
+      },
+    ]);
+    const prodRun = await insertFieldsFixture(ctx.db, "run", {
+      purpose: runPurpose.enum.product_enrichment,
+      trigger: runTrigger.enum.scheduled,
+      status: runStatus.enum.completed,
+      actorUserId: memberA.userId,
+      actorName: "Cache Member A",
+      actorEmail: "cache-a@example.test",
+      actorLedgerPartyShortcode: memberA.partyShortcode,
+      actorLedgerPartyName: "Cache Member A",
+      actorLedgerPartyKind: "member",
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      ledgerPartyId: memberA.partyId,
+      vendorId: vendor.id,
+      vendorAccountId: accountA.id,
+      input: fromPartial({ productId: product.id }),
+      startedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 19 * 60_000),
+    });
+    await q.insert(browserAgentCommand).values({
+      runId: prodRun.id,
+      ledgerPartyId: memberA.partyId,
+      userId: memberA.userId,
+      generation: "gen-cache-fail",
+      piTaskId: "task-cache-fail",
+      kind: "read",
+      url: "https://cache-store.example/mug",
+      expectedHost: "cache-store.example",
+      status: "failed",
+      errorCode: "timeout",
+      errorMessage: "Timed out",
+      expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+      completedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+    });
+
+    const sourcesData = await readSourcesOverview(ctx.db, {
+      shopGate: async () =>
+        fromPartial({
+          retryAt: null,
+          upstream429Count: 0,
+          localDeferralCount: 0,
+        }),
+      parcelAccount: async () => null,
+      readProviderGates: async () => [],
+    });
+    const qualityData = await readQualityOverview(ctx.db);
+    const makePorts = (
+      party: { id: typeof memberA.partyId; shortcode: string } | null,
+    ) => ({
+      readSources: async () => ({
+        data: {
+          ...sourcesData,
+          mailImportQueue: { ...sourcesData.mailImportQueue, activeRuns: 1 },
+        },
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readQuality: async () => ({
+        data: qualityData,
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readPulse: async () => ({
+        data: null,
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readMailSearches: async () => ({
+        data: [],
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      resolveParty: async () => party,
+    });
+
+    // 1. Cold daytime read computes and saves all 5 slow count snapshots.
+    const first = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    expect(first.meta.stale).toBeUndefined();
+    expect(
+      first.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    expect(
+      first.data!.goals.find((g) => g.id === "itemize_purchases")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    expect(
+      first.data!.goals.find((g) => g.id === "research_products")?.sources[0]
+        ?.accounts[0]?.measures,
+    ).toMatchObject({ kind: "research", failed: 1 });
+    expect(first.data!.activeNow.total).toBe(0);
+    expect(first.data!.sharedLimits.openQuestions.totalCount).toBe(0);
+
+    // 2. Mutate count rows AND live rows, then read again while cache is warm.
+    // Slow loaders must NOT run; counts stay from cache; live active Run + open question appear immediately.
+    await q
+      .update(financialTransaction)
+      .set({ deletedAt: DAYTIME_NOW })
+      .where(eq(financialTransaction.id, tx1.id));
+    await q
+      .update(qualitySnapshot)
+      .set({ checks: { purchase_itemization: "pass" } })
+      .where(eq(qualitySnapshot.entityId, purchase.id));
+    const liveRun = await insertFieldsFixture(ctx.db, "run", {
+      purpose: runPurpose.enum.purchase_repair,
+      trigger: runTrigger.enum.manual,
+      status: runStatus.enum.running,
+      actorUserId: memberA.userId,
+      actorName: "Cache Member A",
+      actorEmail: "cache-a@example.test",
+      actorLedgerPartyShortcode: memberA.partyShortcode,
+      actorLedgerPartyName: "Cache Member A",
+      actorLedgerPartyKind: "member",
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      ledgerPartyId: memberA.partyId,
+      vendorId: vendor.id,
+      vendorAccountId: accountA.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 10_000),
+      updatedAt: DAYTIME_NOW,
+    });
+    await q.insert(needsYouQuestion).values({
+      dedupeKey: "cache-live-question:1",
+      clusterKey: "cache-live-question",
+      kind: "ambiguous_purchaser",
+      urgency: "missing_fact",
+      status: "open",
+      primaryEntity: "purchase",
+      primaryEntityId: purchase.id,
+      primaryShortcode: purchase.shortcode,
+      prompt: "Synthetic live prompt",
+      actions: [
+        { id: "dismiss", label: "Dismiss", kind: "dismiss", payload: {} },
+      ],
+      memberPartyId: memberA.partyId,
+    });
+
+    const mailCtxSpy = vi.spyOn(
+      mailImportRunModule,
+      "loadMailImportBucketContext",
+    );
+    const paymentSpy = vi.spyOn(purchasesModule, "readPaymentMatchSummary");
+    const cached = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    expect(mailCtxSpy).not.toHaveBeenCalled();
+    expect(paymentSpy).not.toHaveBeenCalled();
+    expect(cached.meta.stale).toBeUndefined();
+    // Saved counts stayed at their cached values (1 unmatched charge, 0/1 itemized).
+    expect(
+      cached.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    expect(
+      cached.data!.goals.find((g) => g.id === "itemize_purchases")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    // Live parts updated immediately without waiting for count cache expiry.
+    // The saved Sources copy still names an import that has since finished.
+    expect(
+      cached.data!.goals.find((g) => g.id === "import_order_email")?.state,
+    ).not.toBe("running");
+    expect(cached.data!.activeNow.total).toBe(1);
+    expect(cached.data!.activeNow.items[0]?.runId).toBe(liveRun.shortcode);
+    expect(cached.data!.sharedLimits.openQuestions.totalCount).toBe(1);
+    // Live repair run overrides saved count state to running.
+    expect(
+      cached.data!.goals.find((g) => g.id === "itemize_purchases")?.state,
+    ).toBe("running");
+    mailCtxSpy.mockRestore();
+    paymentSpy.mockRestore();
+
+    // 3. Viewer scoping: delegated agent and member B never read member A's direct product/itemization snapshots,
+    // while sharing household mail/payment/parcel snapshots.
+    const mailSpyForB = vi.spyOn(
+      mailImportRunModule,
+      "loadMailImportBucketContext",
+    );
+    const paymentSpyForB = vi.spyOn(purchasesModule, "readPaymentMatchSummary");
+    const agentView = await readBackgroundOverview(
+      ctx.db,
+      memberA.delegatedActor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    const memberBView = await readBackgroundOverview(
+      ctx.db,
+      memberB.actor,
+      makePorts({ id: memberB.partyId, shortcode: memberB.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    // Household keys were reused without recomputing for agent or member B.
+    expect(mailSpyForB).not.toHaveBeenCalled();
+    expect(paymentSpyForB).not.toHaveBeenCalled();
+    // Neither agent nor member B sees member A's private Chrome failure count.
+    expect(
+      agentView.data!.goals.find((g) => g.id === "research_products")
+        ?.sources[0]?.accounts[0]?.measures,
+    ).toMatchObject({ kind: "research", failed: null });
+    expect(
+      memberBView.data!.goals.find((g) => g.id === "research_products")
+        ?.sources[0]?.accounts[0]?.measures,
+    ).toMatchObject({ kind: "research", failed: null });
+    mailSpyForB.mockRestore();
+    paymentSpyForB.mockRestore();
+
+    // 4. Stale read returns at once with meta.stale=true and refreshes in afterResponse (waitUntil).
+    const staleAt = new Date(DAYTIME_NOW.getTime() - 10 * 60_000);
+    const keysToAge = [
+      MAIL_ACCOUNTS_SNAPSHOT_KEY,
+      PAYMENT_MATCH_SNAPSHOT_KEY,
+      ACTIVE_PARCELS_SNAPSHOT_KEY,
+      ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY,
+      productAccountsSnapshotKey(memberA.userId, true, memberA.partyId),
+    ];
+    for (const key of keysToAge) {
+      await q
+        .update(observabilitySnapshot)
+        .set({ computedAt: staleAt })
+        .where(eq(observabilitySnapshot.key, key));
+    }
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const staleResp = await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntilTasks.push(task) },
+      () =>
+        readBackgroundOverview(
+          ctx.db,
+          memberA.actor,
+          makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+          { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+        ),
+    );
+    expect(staleResp.meta.stale).toBe(true);
+    // Immediately returned old counts before waitUntil finished.
+    expect(
+      staleResp.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    expect(
+      staleResp.data!.goals.find((g) => g.id === "itemize_purchases")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    expect(waitUntilTasks.length).toBeGreaterThan(0);
+
+    // Refreshes share one task, so they run in turn instead of filling the pool.
+    expect(waitUntilTasks).toHaveLength(1);
+    await Promise.all(waitUntilTasks);
+
+    // Subsequent read serves the refreshed counts (0 unmatched charges, 1/1 itemized), no longer stale,
+    // and itemize_purchases stays "running" (never "done") while liveRun is still active!
+    const refreshed = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    expect(refreshed.meta.stale).toBeUndefined();
+    expect(
+      refreshed.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 0 });
+    expect(
+      refreshed.data!.goals.find((g) => g.id === "itemize_purchases")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 1, total: 1 });
+    expect(
+      refreshed.data!.goals.find((g) => g.id === "itemize_purchases")?.state,
+    ).toBe("running");
+
+    // 5. Failed background refresh keeps the last good counts intact.
+    await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "SYNTHETIC KEEP GOOD",
+      amount: 2200n,
+    });
+    // Force refresh once so "last good" has 1 unmatched charge.
+    const withGood = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      {
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        forceRefresh: true,
+        now: DAYTIME_NOW,
+      },
+    );
+    expect(
+      withGood.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+
+    // Age paymentMatch snapshot, fail its background refresh, and verify last good counts remain.
+    await q
+      .update(observabilitySnapshot)
+      .set({ computedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000) })
+      .where(eq(observabilitySnapshot.key, PAYMENT_MATCH_SNAPSHOT_KEY));
+    const failingRefreshSpy = vi
+      .spyOn(purchasesModule, "readPaymentMatchSummary")
+      .mockRejectedValue(new Error("synthetic payment refresh failure"));
+    const failedTasks: Promise<unknown>[] = [];
+    const staleWithFailedRefresh = await runWithExecutionCtx(
+      { waitUntil: (task) => failedTasks.push(task) },
+      () =>
+        readBackgroundOverview(
+          ctx.db,
+          memberA.actor,
+          makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+          { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+        ),
+    );
+    expect(staleWithFailedRefresh.meta.stale).toBe(true);
+    expect(
+      staleWithFailedRefresh.data!.goals.find((g) => g.id === "match_payments")
+        ?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+    await Promise.all(failedTasks);
+
+    // Still returns last good counts (0/1), never blanked or overwritten with empty.
+    const afterFailedRefresh = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    expect(
+      afterFailedRefresh.data!.goals.find((g) => g.id === "match_payments")
+        ?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+
+    // A failed manual Refresh also keeps the last good counts and their age.
+    const failedForce = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      {
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        forceRefresh: true,
+        now: DAYTIME_NOW,
+      },
+    );
+    expect(failedForce.meta.stale).toBe(true);
+    expect(failedForce.data!.inputComputedAt.paymentMatch).toBe(
+      new Date(DAYTIME_NOW.getTime() - 10 * 60_000).toISOString(),
+    );
+    expect(
+      failedForce.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 1 });
+
+    // 6. Cold failure must never save an empty snapshot and must not blank other inputs.
+    await q
+      .delete(observabilitySnapshot)
+      .where(eq(observabilitySnapshot.key, PAYMENT_MATCH_SNAPSHOT_KEY));
+    const coldFailed = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      makePorts({ id: memberA.partyId, shortcode: memberA.partyShortcode }),
+      { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX, now: DAYTIME_NOW },
+    );
+    expect(coldFailed.data!.inputComputedAt.paymentMatch).toBeNull();
+    expect(
+      coldFailed.data!.goals.find((g) => g.id === "match_payments")?.state,
+    ).toBe("unknown");
+    expect(
+      coldFailed.data!.goals.find((g) => g.id === "itemize_purchases")?.state,
+    ).toBe("running");
+    const persistedRows = await q
+      .select({ key: observabilitySnapshot.key })
+      .from(observabilitySnapshot)
+      .where(eq(observabilitySnapshot.key, PAYMENT_MATCH_SNAPSHOT_KEY));
+    expect(persistedRows).toHaveLength(0);
+    failingRefreshSpy.mockRestore();
   });
 });

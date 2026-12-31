@@ -23,6 +23,7 @@ import { readCronGate } from "~/domains/work/server/repo/read-cron-gate";
 import { projectScheduledJobs } from "~/domains/work/server/repo/scheduled-jobs";
 import { formatInstant } from "~/lib/date-format";
 import { quietHoursEnd } from "~/lib/household-date";
+import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { isDirectMember } from "~/server/lib/member-actor";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
@@ -312,24 +313,47 @@ export async function readBackgroundOverview(
   db: Database,
   viewer: ActorContext,
   ports: BackgroundOverviewPorts,
-  options: { accountLimit?: number; now?: Date } = {},
+  options: { accountLimit?: number; forceRefresh?: boolean; now?: Date } = {},
 ): Promise<BackgroundOverview> {
   const now = options.now ?? new Date();
   const accountLimit = options.accountLimit ?? DEFAULT_ACCOUNT_LIMIT;
+  const forceRefresh = options.forceRefresh ?? false;
   const gateRead = readCronGate();
+  let staleInputs = false;
+  // Stale inputs refresh one at a time after the response, so a visit never
+  // fills the connection pool that live reads share.
+  const refreshes: (() => Promise<void>)[] = [];
 
   let snapshot = await readLiveWithNightSnapshot(
     overviewSnapshotKey(viewer),
     backgroundOverviewSnapshotSchema,
-    async () =>
-      loadBackgroundOverviewSnapshot(
-        db,
-        viewer,
-        ports,
-        await gateRead,
-        BACKGROUND_ACCOUNT_LIMIT_MAX,
-        now,
-      ),
+    async () => {
+      try {
+        return await loadBackgroundOverviewSnapshot(
+          db,
+          viewer,
+          ports,
+          gateRead,
+          BACKGROUND_ACCOUNT_LIMIT_MAX,
+          now,
+          {
+            forceRefresh,
+            onStaleInput: () => {
+              staleInputs = true;
+            },
+            scheduleRefresh: async (run) => {
+              refreshes.push(run);
+            },
+          },
+        );
+      } finally {
+        if (refreshes.length > 0)
+          await afterResponse(async () => {
+            for (const refresh of refreshes) await refresh();
+          });
+      }
+    },
+    forceRefresh ? { minWriteIntervalMs: 0 } : undefined,
   );
 
   // During quiet hours, fall back to any pre-existing per-limit retained key
@@ -360,8 +384,13 @@ export async function readBackgroundOverview(
   const gate = await gateRead;
   if (!snapshot.data) return { meta: snapshot.meta, data: null };
 
+  const meta =
+    !snapshot.meta.nightMode && staleInputs
+      ? { ...snapshot.meta, stale: true }
+      : snapshot.meta;
+
   return {
-    meta: snapshot.meta,
+    meta,
     data: projectBackgroundOverview(
       snapshot.data,
       gate,

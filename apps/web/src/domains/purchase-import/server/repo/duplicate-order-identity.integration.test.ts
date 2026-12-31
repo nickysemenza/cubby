@@ -1,3 +1,4 @@
+import orderIdentityVectors from "@cubby/schemas/golden-vectors/order-identity.json";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -98,18 +99,18 @@ describe("one order from two source documents", () => {
       .where(isNull(purchase.deletedAt));
 
   it("stores the canonical order id and converges a label-variant id on it", async () => {
-    const variants = [
-      { printed: "Order #", key: "" },
-      { printed: "  Trip ID:\u00a0#", key: "" },
-      { printed: "\u2003Trip ID: 00Straße-a\uFEFF", key: "00STRASSE-A" },
-      { printed: "\t##\u202f00é-2\n", key: "00É-2" },
-    ];
-    for (const { printed, key } of variants) {
+    for (const { input: printed, key } of orderIdentityVectors.vectors) {
       const { rows } = await getDb(ctx.db).execute<{ normalized: string }>(
         sql`SELECT ${normalizedOrderIdSql(sql`${printed}::text`)} AS normalized`,
       );
-      expect(rows[0]?.normalized).toBe(key);
-      expect(normalizeOrderKey(printed)).toBe(key);
+      expect({ printed, sql: rows[0]?.normalized }).toEqual({
+        printed,
+        sql: key,
+      });
+      expect({ printed, ts: normalizeOrderKey(printed) }).toEqual({
+        printed,
+        ts: key,
+      });
     }
     const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const first = await memberImport(ctx.db, ctx.actor, {

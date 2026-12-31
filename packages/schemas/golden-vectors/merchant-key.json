@@ -1,0 +1,65 @@
+{
+  "_doc": "Merchant key normalization vectors shared by @cubby/schemas/statement-answers (`statementMerchantKey`, `compactStatementMerchantKey`) and PostgreSQL (`statementMerchantKeySql`, `compactStatementMerchantKeySql`).",
+  "vectors": [
+    {
+      "input": "Acme Market",
+      "merchantKey": "acme market",
+      "compactKey": "acmemarket"
+    },
+    {
+      "input": "  ACME   MARKET  ",
+      "merchantKey": "acme market",
+      "compactKey": "acmemarket"
+    },
+    {
+      "input": "\tAcme\n",
+      "merchantKey": "acme",
+      "compactKey": "acme"
+    },
+    {
+      "input": "  \r\n  Acme \t Co. \n ",
+      "merchantKey": "acme co.",
+      "compactKey": "acmeco"
+    },
+    {
+      "input": "ACME & Co. #123",
+      "merchantKey": "acme & co. #123",
+      "compactKey": "acmeco123"
+    },
+    {
+      "input": "Café-René",
+      "merchantKey": "café-rené",
+      "compactKey": "caférené"
+    },
+    {
+      "input": "Straße Bakery",
+      "merchantKey": "straße bakery",
+      "compactKey": "straßebakery"
+    },
+    {
+      "input": "東京 珈琲!",
+      "merchantKey": "東京 珈琲!",
+      "compactKey": "東京珈琲"
+    },
+    {
+      "input": "大阪・茶屋",
+      "merchantKey": "大阪・茶屋",
+      "compactKey": "大阪茶屋"
+    },
+    {
+      "input": "---",
+      "merchantKey": "---",
+      "compactKey": ""
+    },
+    {
+      "input": "   \t\n  ",
+      "merchantKey": "",
+      "compactKey": ""
+    },
+    {
+      "input": "",
+      "merchantKey": "",
+      "compactKey": ""
+    }
+  ]
+}

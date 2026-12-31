@@ -144,6 +144,7 @@ import {
   householdDaysAgo,
   householdLocalDate,
 } from "~/lib/household-date";
+import { settleAll } from "~/lib/settle-all";
 import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
@@ -2293,7 +2294,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence, "vendorId" FROM (
         AND ${atAwaitedVendor(sql`p."vendorId"::text`)})
       OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
-  -- Late arrivals: an order, platform or order-status id recorded on a
+  -- Late arrivals: a platform or order-status id recorded on a
   -- Purchase whose own order id differs, a ShopOrder printing the order, or a
   -- Shipment joining the Purchase that holds it. Each evidence string
   -- re-admits a wait once.
@@ -2303,7 +2304,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence, "vendorId" FROM (
   LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
   WHERE ${waitingOn("kind")} = ${"order"}
     AND ${notDeleted("x")}
-    AND x.kind IN (${"order_id"}, ${"platform_order_id"}, ${"order_status_token"})
+    AND x.kind IN (${"platform_order_id"}, ${"order_status_token"})
     AND ${matchingOrderIdSql(sql`x."externalId"`, waitingOn("orderId"))}
     AND NOT ${matchingOrderIdSql(sql`coalesce(p."orderId", '')`, waitingOn("orderId"))}
     AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
@@ -3178,7 +3179,7 @@ async function enabledMemberMailboxKeys(
   db: Database,
   ledgerPartyId?: LedgerPartyId,
 ): Promise<string[]> {
-  const [mailboxes, settings] = await Promise.all([
+  const [mailboxes, settings] = await settleAll([
     listMemberMailboxes(db),
     readMailImportSettings(db),
   ]);
@@ -3557,7 +3558,7 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
     const orderIds = [...new Set(partyRows.flatMap((row) => [...row.printed]))];
     const vendorIds = [...new Set(partyRows.map((row) => row.vendorId))];
     const requested = { orderIds, vendorIds };
-    const [matched, imported] = await Promise.all([
+    const [matched, imported] = await settleAll([
       importedPurchaseRechecks(db, partyId, requested),
       importedPurchaseRechecks(db, partyId, requested, {
         requireEffectiveOwner: true,
@@ -3667,7 +3668,7 @@ export async function loadMailImportBucketContext(
   options?: { ledgerPartyId?: LedgerPartyId },
 ): Promise<MailImportBucketContext> {
   const importerRevision = await capabilityRevision();
-  const [enabledMailboxKeys, importerAttemptedEmailIds] = await Promise.all([
+  const [enabledMailboxKeys, importerAttemptedEmailIds] = await settleAll([
     enabledMemberMailboxKeys(db, options?.ledgerPartyId),
     attemptedEmailIdsAtRevision(db, importerRevision, options?.ledgerPartyId),
   ]);
@@ -3681,7 +3682,7 @@ export async function loadMailImportBucketContext(
       verifiedPurchaseEvidenceEmailIds: [],
     };
   }
-  const [senderRows, verifiedStandingPurchaserEmailIds] = await Promise.all([
+  const [senderRows, verifiedStandingPurchaserEmailIds] = await settleAll([
     getDb(db)
       .execute<{ sender: string }>(
         buildMailImportBucketSendersSql(unlinkedStates, {
@@ -3730,7 +3731,7 @@ export async function loadMailImportBucketContext(
       })),
   );
   const [senderEmailIds, { waitingEmailIds, purchaseMatchedSenders }] =
-    await Promise.all([
+    await settleAll([
       resolveVerifiedSenderEmailIds(
         db,
         unlinkedStates,

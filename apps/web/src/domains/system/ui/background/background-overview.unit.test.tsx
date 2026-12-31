@@ -3,6 +3,7 @@ import {
   type BackgroundOverview,
 } from "@cubby/schemas/background-overview";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -11,11 +12,18 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
+import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { getContext } from "~/integrations/tanstack-query/query-context";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { BackgroundOverviewView } from "./background-overview-view";
+import {
+  BackgroundOverviewView,
+  STALE_REFETCH_DELAYS_MS,
+} from "./background-overview-view";
 import {
   buildSyntheticBackgroundOverview,
   buildSyntheticOwnerAccountOverview,
@@ -632,6 +640,224 @@ describe("BackgroundOverviewView", () => {
     expect(
       within(limits).getAllByText("Unavailable").length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("uses the oldest saved input across new inputComputedAt fields and refetches stale counts once without looping", async () => {
+    tearDown();
+    vi.useFakeTimers({
+      now: PINNED_NOW_MS,
+      toFake: ["Date", "setTimeout", "clearTimeout"],
+    });
+    const staleOverview = buildSyntheticBackgroundOverview();
+    staleOverview.meta.stale = true;
+    // Make mailAccounts the oldest saved input (40m ago vs quality 25m ago).
+    staleOverview.data!.inputComputedAt.mailAccounts =
+      "2026-11-15T20:00:00.000Z";
+    staleOverview.data!.inputComputedAt.paymentMatch = null;
+
+    let calls = 0;
+    let returnFreshOnSecond = false;
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "observability.backgroundOverview") {
+        calls += 1;
+        if (calls >= 2 && returnFreshOnSecond) {
+          const fresh = buildSyntheticBackgroundOverview();
+          fresh.data!.inputComputedAt.mailAccounts = "2026-11-15T20:40:00.000Z";
+          return { ok: true, data: fresh as unknown as OperationWireValue };
+        }
+        return {
+          ok: true,
+          data: staleOverview as unknown as OperationWireValue,
+        };
+      }
+      if (operation === "entityMedia.displayImages") {
+        return { ok: true, data: {} as unknown as OperationWireValue };
+      }
+      if (operation === "entity.list") {
+        return {
+          ok: true,
+          data: {
+            selectedFields: [],
+            items: [],
+            meta: {
+              hasNextPage: false,
+              pageIndex: 0,
+              pageSize: 1,
+              totalCount: 0,
+            },
+          } as unknown as OperationWireValue,
+        };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+
+    const firstRender = render(<BackgroundOverviewView />, {
+      wrapper: harness.wrapper,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const bar = screen.getByTestId("background-freshness-bar");
+    expect(bar.textContent).toContain("Totals from 45 min ago");
+    expect(bar.textContent).toContain("Unavailable: Payments");
+    expect(calls).toBe(1);
+
+    // Before the delay, no refetch has fired.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[0] - 100);
+    });
+    expect(calls).toBe(1);
+
+    // Counts that stay stale get one later re-read, then no more.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(calls).toBe(2);
+    for (let i = 0; i < 3; i += 1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[1] + 100);
+      });
+    expect(calls).toBe(1 + STALE_REFETCH_DELAYS_MS.length);
+    firstRender.unmount();
+
+    // When the single refetch returns fresh counts, the UI picks them up automatically.
+    calls = 0;
+    returnFreshOnSecond = true;
+    harness.queryClient.clear();
+    render(<BackgroundOverviewView />, { wrapper: harness.wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId("background-freshness-bar")).toBeVisible();
+    expect(calls).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[0] + 100);
+    });
+    expect(calls).toBe(2);
+    expect(
+      screen.getByTestId("background-freshness-bar").textContent,
+    ).not.toContain("Unavailable: Payments");
+  });
+
+  it("never auto-refetches stale counts during quiet hours", async () => {
+    tearDown();
+    vi.useFakeTimers({
+      now: PINNED_NOW_MS,
+      toFake: ["Date", "setTimeout", "clearTimeout"],
+    });
+    const nightStale = buildSyntheticBackgroundOverview({ night: true });
+    nightStale.meta.stale = true;
+    let calls = 0;
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "observability.backgroundOverview") {
+        calls += 1;
+        return { ok: true, data: nightStale as unknown as OperationWireValue };
+      }
+      if (operation === "entityMedia.displayImages") {
+        return { ok: true, data: {} as unknown as OperationWireValue };
+      }
+      if (operation === "entity.list") {
+        return {
+          ok: true,
+          data: {
+            selectedFields: [],
+            items: [],
+            meta: {
+              hasNextPage: false,
+              pageIndex: 0,
+              pageSize: 1,
+              totalCount: 0,
+            },
+          } as unknown as OperationWireValue,
+        };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+    render(<BackgroundOverviewView />, { wrapper: harness.wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByTestId("background-freshness-bar")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[1] * 2);
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("invalidates and refetches backgroundOverview immediately after Run now or Import mail history", async () => {
+    tearDown();
+    const overviewCalls: unknown[] = [];
+    restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "observability.backgroundOverview") {
+        overviewCalls.push(input);
+        return {
+          ok: true,
+          data: buildSyntheticBackgroundOverview() as unknown as OperationWireValue,
+        };
+      }
+      if (operation === purchaseImport.controlledMailImport.id) {
+        return {
+          ok: true,
+          data: { run: SYNTH_RUN_MAIN, state: "running" },
+        };
+      }
+      if (operation === machinery.runNow.id) {
+        return { ok: true, data: { started: true } };
+      }
+      if (operation === machinery.runScheduledJobNow.id) {
+        return { ok: true, data: { started: true, reason: "enqueued" } };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+
+    // Use the production QueryClient (`getContext`) whose MutationCache wires contract invalidations.
+    const { queryClient } = getContext();
+    const options = observability.backgroundOverview.queryOptions({
+      accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+    });
+    await queryClient.fetchQuery(options);
+    // Keep the query active (simulating a mounted BackgroundOverviewView).
+    const activeQuery = queryClient
+      .getQueryCache()
+      .find({ queryKey: options.queryKey })!;
+    const observer = {
+      onQueryUpdate: () => {},
+      options: { ...options, enabled: true },
+      listeners: new Set(),
+    } as never;
+    activeQuery.addObserver(observer);
+    try {
+      expect(overviewCalls).toHaveLength(1);
+
+      await queryClient
+        .getMutationCache()
+        .build(
+          queryClient,
+          purchaseImport.controlledMailImport.mutationOptions(),
+        )
+        .execute({
+          vendorAccountId: SYNTH_ACCOUNT_OWNER,
+          mailboxId: "mb-synth-1",
+        });
+      await waitFor(() => expect(overviewCalls).toHaveLength(2));
+
+      await queryClient
+        .getMutationCache()
+        .build(queryClient, machinery.runNow.mutationOptions())
+        .execute({ itemId: "0123456789abcdef0123456789abcdef" });
+      await waitFor(() => expect(overviewCalls).toHaveLength(3));
+
+      await queryClient
+        .getMutationCache()
+        .build(queryClient, machinery.runScheduledJobNow.mutationOptions())
+        .execute({ jobKey: "mailbox-discovery" });
+      await waitFor(() => expect(overviewCalls).toHaveLength(4));
+    } finally {
+      activeQuery.removeObserver(observer);
+      queryClient.clear();
+    }
   });
 });
 

@@ -1,4 +1,9 @@
+import orderIdentityVectors from "@cubby/schemas/golden-vectors/order-identity.json";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  canonicalOrderId,
+  normalizeOrderKey,
+} from "@cubby/schemas/purchase-order-identity";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -130,4 +135,14 @@ it("compares shipment suffixes before dropping a store prefix", () => {
   const own = { store: "Store", numbers: ["STORE-12345"] };
   expect(namesOnlyOtherOrders(["STORE-12345-2"], own)).toBe(false);
   expect(namesOnlyOtherOrders(["STORE-12346-2"], own)).toBe(true);
+});
+
+describe("order-identity golden vectors", () => {
+  it.each(orderIdentityVectors.vectors)(
+    "normalizes $input",
+    ({ input, canonical, key }) => {
+      expect(canonicalOrderId(input)).toBe(canonical);
+      expect(normalizeOrderKey(input)).toBe(key);
+    },
+  );
 });

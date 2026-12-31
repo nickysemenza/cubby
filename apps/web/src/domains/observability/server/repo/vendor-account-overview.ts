@@ -20,7 +20,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose } from "@cubby/schemas/run-fields";
-import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import {
+  compactStatementMerchantKey,
+  statementMerchantKey,
+} from "@cubby/schemas/statement-answers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   WORK_GOAL_LABEL,
@@ -41,6 +44,10 @@ import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import { account as authAccount } from "~/server/db/auth.schema";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  compactStatementMerchantKeySql,
+  statementMerchantKeySql,
+} from "~/server/db/helpers/merchant-key";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
@@ -269,26 +276,37 @@ export async function readVendorAccountOverview(
   );
 
   const merchantKey = statementMerchantKey(identity.vendorName);
-  const chargeRow = (
+  const compactMerchantKey = compactStatementMerchantKey(identity.vendorName);
+  const chargeRows = (
     await q.execute<{
+      merchant: string;
       unmatchedChargeCount: number;
       unmatchedTotalCents: number;
     }>(sql`
-      SELECT count(*)::int AS "unmatchedChargeCount", coalesce(sum(abs(t."amountMinor")), 0)::float8 AS "unmatchedTotalCents"
+      SELECT t.merchant, count(*)::int AS "unmatchedChargeCount", coalesce(sum(abs(t."amountMinor")), 0)::float8 AS "unmatchedTotalCents"
       FROM "FinancialTransaction" t
       LEFT JOIN "FinancialAccount" fa ON fa.id = t."accountId" AND ${notDeleted("fa")}
       WHERE ${notDeleted("t")} AND t.kind = ${financialTransactionKind.enum.purchase}
         AND t.status NOT IN (${financialTransactionStatus.enum.void}, ${financialTransactionStatus.enum.expected})
         AND (fa."ledgerPartyId" IS NULL OR fa."ledgerPartyId" = ${identity.ledgerPartyId}::uuid)
-        AND (lower(btrim(coalesce(t.merchant, ''))) = lower(${identity.vendorName})
-          OR (${merchantKey !== ""} AND lower(regexp_replace(coalesce(t.merchant, ''), '[^a-zA-Z0-9]+', '', 'g')) = ${merchantKey.replaceAll(/[^a-z0-9]/gu, "")}))
+        AND t.merchant IS NOT NULL
+        AND ((${merchantKey !== ""} AND ${statementMerchantKeySql(sql`t.merchant`)} = ${merchantKey})
+          OR (${compactMerchantKey !== ""} AND ${compactStatementMerchantKeySql(sql`t.merchant`)} = ${compactStatementMerchantKeySql(sql`${identity.vendorName}::text`)}))
         AND NOT EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a WHERE a."transactionId" = t.id AND ${notDeleted("a")})
         AND NOT EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = t.shortcode AND ${notDeleted("e")})
+      GROUP BY t.merchant
     `)
-  ).rows[0];
+  ).rows.filter(
+    (row) => compactStatementMerchantKey(row.merchant) === compactMerchantKey,
+  );
   const paymentStats = {
-    unmatchedChargeCount: chargeRow?.unmatchedChargeCount ?? 0,
-    unmatchedTotalCents: Math.round(chargeRow?.unmatchedTotalCents ?? 0),
+    unmatchedChargeCount: chargeRows.reduce(
+      (total, row) => total + row.unmatchedChargeCount,
+      0,
+    ),
+    unmatchedTotalCents: Math.round(
+      chargeRows.reduce((total, row) => total + row.unmatchedTotalCents, 0),
+    ),
   };
   const paymentsProgress = countProgress(
     paymentStats.unmatchedChargeCount,

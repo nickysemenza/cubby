@@ -1,41 +1,14 @@
-import { shipmentCarrierFamily } from "@cubby/schemas/shipment-fields";
 import { sql, type SQL } from "drizzle-orm";
 
 import {
   shopCheckoutPayloadKeys,
   shopTrackingCandidateSql,
 } from "~/domains/shipment/server/policy/carrier-notification";
-import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
+import { carrierFamilyNameSql } from "~/domains/shipment/server/repo/carrier-recognition";
 import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { shopOrder } from "~/server/db/schema";
-
-const carrierAliases = JSON.stringify(
-  Object.fromEntries(
-    [
-      ...shipmentCarrierFamily.options,
-      "United Parcel Service",
-      "Federal Express",
-      "FedEx Ground",
-      "United States Postal Service",
-      "U.S. Postal Service",
-      "LaserShip",
-      "Amazon Logistics",
-      "Swiship",
-      "Cirro",
-      "DHL Express",
-      "DHL eCommerce",
-    ].map((name) => [
-      name.toLowerCase().replace(/[^a-z0-9]/gu, ""),
-      carrierFamilyName(name),
-    ]),
-  ),
-);
-
-function knownCarrierSql(value: SQL) {
-  return sql`(${carrierAliases}::jsonb->>regexp_replace(lower(${value}), '[^a-z0-9]', '', 'g'))`;
-}
 
 function optionalJsonTypeSql(value: SQL, type: "object" | "array" | "string") {
   return sql`coalesce(jsonb_typeof(${value}), 'null') IN (${type}, 'null')`;
@@ -91,7 +64,7 @@ export function shopTrackingEvidenceSql(): SQL<boolean> {
     CASE WHEN parcel.number = ${parentNumber} THEN ${nonBlankTextSql(sql`${raw}->'carrier'`)} END
   )`;
   const captureCarrier = sql`capture.source->>'carrierName'`;
-  const knownSeller = knownCarrierSql(sql`${shopOrder.sellerName}`);
+  const knownSeller = carrierFamilyNameSql(sql`${shopOrder.sellerName}`);
 
   return sql<boolean>`(CASE WHEN
     ${shopTrackingCandidateSql(sql`"ShopOrder"`, sql`${knownSeller} IS NOT NULL`)}
@@ -133,7 +106,7 @@ export function shopTrackingEvidenceSql(): SQL<boolean> {
         CASE WHEN ${validShopEventSql(sql`event.value`)}
           AND char_length(parcel.number) <= 300
           THEN ${shipmentTrackingKeySql(sql`parcel.number`)} END AS tracking_key,
-        coalesce(${knownCarrierSql(eventCarrier)}, lower(${eventCarrier})) AS carrier
+        coalesce(${carrierFamilyNameSql(eventCarrier)}, lower(${eventCarrier})) AS carrier
       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${events}) = 'array' AND ${events} <> '[]'::jsonb
         THEN ${events} ELSE jsonb_build_array(${raw}) END) AS event(value)
       CROSS JOIN LATERAL (SELECT coalesce(
@@ -144,7 +117,7 @@ export function shopTrackingEvidenceSql(): SQL<boolean> {
     ), live_captures AS (
       SELECT
         ${shipmentTrackingKeySql(sql`capture.source->>'trackingNumber'`)} AS tracking_key,
-        coalesce(${knownCarrierSql(captureCarrier)}, lower(${captureCarrier})) AS carrier,
+        coalesce(${carrierFamilyNameSql(captureCarrier)}, lower(${captureCarrier})) AS carrier,
         parcel."purchaseId" AS purchase_id
       FROM "ShipmentSourceCapture" capture
       JOIN LATERAL (

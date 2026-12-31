@@ -15,6 +15,7 @@ import type {
 import type { runStatus } from "@cubby/schemas/purchase-import";
 import { eq } from "drizzle-orm";
 
+import { settleAll } from "~/lib/settle-all";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -166,7 +167,7 @@ export function derivePhotoRunProgress(
 
 export async function readPhotoRunProgress(db: Database, publicId: string) {
   const run = await loadPhotoRunForCommit(db, publicId);
-  const [images, proposals] = await Promise.all([
+  const [images, proposals] = await settleAll([
     loadRunImageRows(db, run.id),
     getDb(db)
       .select({

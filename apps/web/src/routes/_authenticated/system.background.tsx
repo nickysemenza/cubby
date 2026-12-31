@@ -25,34 +25,33 @@ const VIEW_ENTITIES = {
 
 export const Route = createFileRoute("/_authenticated/system/background")({
   validateSearch: backgroundSearchSchema,
+  // Entity pills and lists read this metadata synchronously and throw without it.
   beforeLoad: async ({ context, search }) => {
-    const entities = VIEW_ENTITIES[resolveBackgroundView(search)];
-    if (entities.length > 0) {
-      await Promise.all(
-        entities.map((entity) =>
-          ensureEntityMetadata(context.queryClient, entity),
-        ),
-      );
-    }
+    await Promise.all(
+      VIEW_ENTITIES[resolveBackgroundView(search)].map((entity) =>
+        ensureEntityMetadata(context.queryClient, entity),
+      ),
+    );
   },
   loaderDeps: ({ search }) => ({ view: resolveBackgroundView(search) }),
   loader: ({ context, deps }) => {
+    // Return the shell immediately on SSR instead of blocking HTML on the
+    // full overview or leaving unawaited DB prefetches past the request scope.
+    if (import.meta.env.SSR) return undefined;
     if (deps.view === "overview") {
-      const overview = context.queryClient.prefetchQuery(
+      void context.queryClient.prefetchQuery(
         observability.backgroundOverview.queryOptions({
           accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
         }),
       );
-      if (import.meta.env.SSR) return overview;
     } else if (deps.view === "mail") {
       void context.queryClient.prefetchQuery(
         purchaseImport.mailCoverage.queryOptions({}),
       );
     } else if (deps.view === "reconciliation" || deps.view === "providers") {
-      const sources = context.queryClient.prefetchQuery(
+      void context.queryClient.prefetchQuery(
         observability.sourcesOverview.queryOptions({}),
       );
-      if (import.meta.env.SSR) return sources;
     } else if (deps.view === "jobs") {
       void context.queryClient.prefetchQuery(
         machinery.scheduledJobs.queryOptions({}),

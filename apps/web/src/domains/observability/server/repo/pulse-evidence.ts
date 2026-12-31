@@ -41,6 +41,7 @@ import {
 import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import { readCronGate } from "~/domains/work/server/repo/read-cron-gate";
 import { householdLocalDate } from "~/lib/household-date";
+import { settleAll } from "~/lib/settle-all";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
@@ -95,7 +96,7 @@ export async function pulseFacts(
   const billing = aiCostEvidenceSchema.shape.billingReason.enum;
   const memberRun = sql`("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid)`;
   const until = sql`${now.toISOString()}::timestamptz AT TIME ZONE 'UTC'`;
-  const [row, blockedProviders] = await Promise.all([
+  const [row, blockedProviders] = await settleAll([
     reportRow(
       db,
       facts,

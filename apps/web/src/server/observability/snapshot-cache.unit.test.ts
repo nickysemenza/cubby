@@ -419,3 +419,61 @@ it("computes live by day, throttles frequent DO writes, and serves the retained 
     meta: { computedAt: "2026-12-05T07:31:00.000Z", fromCache: true },
   });
 });
+
+it("keeps queued refreshes available when an earlier one never finishes", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-04T18:00:00Z"));
+  const owner = new DatabaseFreshnessFake();
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+  for (const key of ["queue-stuck", "queue-next"])
+    await owner.writeObservabilitySnapshot(
+      key,
+      1,
+      '{"count":1}',
+      new Date().toISOString(),
+    );
+  vi.advanceTimersByTime(300_001);
+  const visit = async () => {
+    const queue: (() => Promise<void>)[] = [];
+    const read = (key: string, compute: () => Promise<{ count: number }>) =>
+      readWithNightSnapshot(
+        key,
+        z.object({ count: z.int() }),
+        compute,
+        false,
+        true,
+        undefined,
+        {
+          scheduleRefresh: async (run) => {
+            queue.push(run);
+          },
+        },
+      );
+    await read("queue-stuck", stuck);
+    await read("queue-next", next);
+    return queue;
+  };
+  const stuck = vi.fn(() => new Promise<{ count: number }>(() => {}));
+  const next = vi.fn(async () => ({ count: 2 }));
+
+  // The first visit is cancelled while its first refresh hangs.
+  const first = await visit();
+  expect(first).toHaveLength(2);
+  void first[0]?.();
+
+  const second = await visit();
+  const third = await visit();
+  expect(second).toHaveLength(1);
+  vi.advanceTimersByTime(1);
+  await second[0]?.();
+  expect(next).toHaveBeenCalledTimes(1);
+
+  // The hung key becomes available again once its reservation expires.
+  vi.advanceTimersByTime(60_001);
+  await third[0]?.();
+  expect(next).toHaveBeenCalledTimes(1);
+  const later = await visit();
+  expect(later).toHaveLength(1);
+  void later[0]?.();
+  expect(stuck).toHaveBeenCalledTimes(2);
+});

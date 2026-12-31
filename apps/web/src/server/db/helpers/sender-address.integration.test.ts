@@ -5,14 +5,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { senderAddress } from "~/lib/vendor/domains";
 
 import { getDb } from "./core";
-import { senderAddressSql } from "./sender-address";
+import { senderAddressHostSql, senderAddressSql } from "./sender-address";
 
 const SENT = "someone@attacker.example";
 
 describe("sender address", () => {
   const ctx = withTestDb();
 
-  // TypeScript and SQL must read the same address from every header.
+  // TypeScript and SQL must read the same address and host from every header.
   it.each([
     [SENT, SENT],
     [` ${SENT} `, SENT],
@@ -35,12 +35,26 @@ describe("sender address", () => {
     ["", null],
     [null, null],
   ])("reads %j as %j", async (header, expected) => {
-    const { rows } = await getDb(ctx.db).execute<{ address: string | null }>(
-      sql`SELECT ${senderAddressSql(sql`${header}::text`)} AS address`,
+    const expectedHost = expected
+      ? expected.slice(expected.indexOf("@") + 1)
+      : null;
+    const { rows } = await getDb(ctx.db).execute<{
+      address: string | null;
+      host: string | null;
+    }>(
+      sql`SELECT ${senderAddressSql(sql`${header}::text`)} AS address, ${senderAddressHostSql(senderAddressSql(sql`${header}::text`))} AS host`,
     );
+    const tsAddress = senderAddress(header);
     expect({
-      typescript: senderAddress(header),
+      typescript: tsAddress,
       sql: rows[0]?.address,
-    }).toEqual({ typescript: expected, sql: expected });
+      tsHost: tsAddress ? tsAddress.slice(tsAddress.indexOf("@") + 1) : null,
+      sqlHost: rows[0]?.host,
+    }).toEqual({
+      typescript: expected,
+      sql: expected,
+      tsHost: expectedHost,
+      sqlHost: expectedHost,
+    });
   });
 });

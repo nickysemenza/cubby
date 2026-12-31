@@ -6,6 +6,8 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { escapeLike } from "~/server/db/helpers/predicates";
+
 /**
  * Normalize lookup input without rewriting retained names or their indexes.
  * Unlike `statementMerchantKey` this keeps inner whitespace: SQL compares the
@@ -55,20 +57,22 @@ export const textArrayMatchSql = (input: {
   values: SQLWrapper;
   query: string;
   match: "exact" | "prefix" | "exact-or-prefix";
-}): SQL =>
-  textArraySomeSql(input.values, (value) => {
+}): SQL => {
+  const key = nameMatchKey(input.query);
+  if (!key) return sql`false`;
+  return textArraySomeSql(input.values, (value) => {
     const exact = nameMatchesAnySql(value, [input.query]);
-    const prefix = sql`lower(${value}) LIKE ${`${nameMatchKey(input.query)}%`}`;
+    const prefix = sql`lower(${value}) LIKE ${`${escapeLike(key)}%`} ESCAPE '\\'`;
     switch (input.match) {
       case "exact":
         return exact;
       case "prefix":
         return prefix;
-      // A trailing backslash escapes LIKE's wildcard; equality remains its own tier.
       case "exact-or-prefix":
         return sql`(${exact} OR ${prefix})`;
     }
   });
+};
 
 export const nameOrAliasSql = (input: {
   name: SQLWrapper;

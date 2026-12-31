@@ -10,6 +10,7 @@ import {
   normalizeShipmentTrackingNumber,
   shipmentTrackingIdentityNumber,
 } from "@cubby/schemas/shipment-fields";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 type Carrier = EmailTrackingKeys[number]["carrier"];
 
@@ -223,37 +224,54 @@ export function vendorPackageLink(href: string) {
 
 // Importer spellings and service labels of one carrier family: legal names,
 // service tiers (SmartPost, Ground Economy, SurePost) and terse manifest codes.
-const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] = [
+// Both TypeScript (`carrierFamilyName`) and PostgreSQL (`carrierFamilyNameSql`)
+// derive from these pattern strings; pinned by `golden-vectors/carrier-family.json`.
+const CARRIER_FAMILY_PATTERNS = [
   [
     "FedEx",
-    /^(?:fed ?ex(?:ground|smartpost|homedelivery)?|fedx|federal express|fdx[a-z]*)(?: |$)/u,
+    "^(?:fed ?ex(?:ground|smartpost|homedelivery)?|fedx|federal express|fdx[a-z]*)(?: |$)",
   ],
-  ["UPS", /^(?:ups(?:ground|surepost)?|united parcel service)(?: |$)/u],
-  [
-    "USPS",
-    /^(?:usps|u ?s postal service|united states postal service)(?: |$)/u,
-  ],
-  ["OnTrac", /^(?:on ?trac|laser ?ship)(?: |$)/u],
+  ["UPS", "^(?:ups(?:ground|surepost)?|united parcel service)(?: |$)"],
+  ["USPS", "^(?:usps|u ?s postal service|united states postal service)(?: |$)"],
+  ["OnTrac", "^(?:on ?trac|laser ?ship)(?: |$)"],
   [
     "Amazon Shipping",
-    /^(?:amazon ?(?:shipping|logistics)[a-z]*|swiship|amzl[a-z]*)(?: |$)/u,
+    "^(?:amazon ?(?:shipping|logistics)[a-z]*|swiship|amzl[a-z]*)(?: |$)",
   ],
-  ["GOFO", /^(?:gofo(?:express)?|cirro[a-z]*)(?: |$)/u],
-  ["UniUni", /^uni ?(?:uni|express)(?: |$)/u],
-  ["DHL", /^dhl(?:gm|ecommerce|express)?(?: |$)/u],
-  ["SpeedX", /^speed ?x(?: |$)/u],
-  ["Veho", /^veho(?: |$)/u],
-  ["Better Trucks", /^better ?trucks(?: |$)/u],
-  ["Pitney Bowes", /^pitney(?: ?bowes)?(?: |$)/u],
-  ["GLS", /^gls(?: |$)/u],
-  ["SwiftX", /^swift ?x(?: |$)/u],
-  ["Yanwen", /^yan ?wen(?: |$)/u],
-];
+  ["GOFO", "^(?:gofo(?:express)?|cirro[a-z]*)(?: |$)"],
+  ["UniUni", "^uni ?(?:uni|express)(?: |$)"],
+  ["DHL", "^dhl(?:gm|ecommerce|express)?(?: |$)"],
+  ["SpeedX", "^speed ?x(?: |$)"],
+  ["Veho", "^veho(?: |$)"],
+  ["Better Trucks", "^better ?trucks(?: |$)"],
+  ["Pitney Bowes", "^pitney(?: ?bowes)?(?: |$)"],
+  ["GLS", "^gls(?: |$)"],
+  ["SwiftX", "^swift ?x(?: |$)"],
+  ["Yanwen", "^yan ?wen(?: |$)"],
+] as const satisfies readonly (readonly [NonNullable<Carrier>, string])[];
+
+const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] =
+  CARRIER_FAMILY_PATTERNS.map(([carrier, pattern]) => [
+    carrier,
+    new RegExp(pattern, "u"),
+  ]);
+
+const CARRIER_STRIP_CHARS_PATTERN = "[®™.,'()]";
+const CARRIER_STRIP_CHARS_RE = new RegExp(CARRIER_STRIP_CHARS_PATTERN, "gu");
+const CARRIER_SEPARATOR_PATTERN = "[^a-z0-9&]+";
+const CARRIER_SEPARATOR_RE = new RegExp(CARRIER_SEPARATOR_PATTERN, "gu");
+
 // Label wording a table or statement prints before the carrier name.
-const CARRIER_LABEL =
-  /^(?:(?:shipping |delivery )?carrier |(?:shipped|delivered|sent|dispatched) (?:via|with|by) |ships? (?:via|with) )/u;
+const CARRIER_LABEL_PATTERN =
+  "^(?:(?:shipping |delivery )?carrier |(?:shipped|delivered|sent|dispatched) (?:via|with|by) |ships? (?:via|with) )";
+const CARRIER_LABEL = new RegExp(CARRIER_LABEL_PATTERN, "u");
+
 // Retail counters share a carrier's brand but never carry a parcel.
-const NOT_A_CARRIER = /\b(?:office|kinkos?|store|print)\b/u;
+// After normalization only `[a-z0-9& ]` remain, so `(?:^|[^a-z0-9])` /
+// `(?:[^a-z0-9]|$)` match word boundaries identically in JS and PostgreSQL.
+const NOT_A_CARRIER_PATTERN =
+  "(?:^|[^a-z0-9])(?:office|kinkos?|store|print)(?:[^a-z0-9]|$)";
+const NOT_A_CARRIER = new RegExp(NOT_A_CARRIER_PATTERN, "u");
 
 /**
  * The carrier family a literal carrier name spells, else null. Identity still
@@ -263,12 +281,33 @@ const NOT_A_CARRIER = /\b(?:office|kinkos?|store|print)\b/u;
 export function carrierFamilyName(name: string): Carrier {
   const words = name
     .toLowerCase()
-    .replace(/[®™.,'()]/gu, "")
-    .replace(/[^a-z0-9&]+/gu, " ")
+    .replace(CARRIER_STRIP_CHARS_RE, "")
+    .replace(CARRIER_SEPARATOR_RE, " ")
     .trim()
     .replace(CARRIER_LABEL, "");
   if (!words || NOT_A_CARRIER.test(words)) return null;
   return (
     CARRIER_FAMILIES.find(([, pattern]) => pattern.test(words))?.[0] ?? null
   );
+}
+
+const sqlLiteral = (value: string) =>
+  sql.raw(`'${value.replaceAll("'", "''")}'`);
+
+/**
+ * SQL twin of `carrierFamilyName`, derived from the same patterns and
+ * exclusions. `OFFSET 0` keeps Postgres from repeating the cleanup per pattern.
+ */
+export function carrierFamilyNameSql(value: SQLWrapper): SQL<string | null> {
+  const normalized = sql`regexp_replace(btrim(regexp_replace(regexp_replace(lower(${value}), ${sqlLiteral(CARRIER_STRIP_CHARS_PATTERN)}, '', 'g'), ${sqlLiteral(CARRIER_SEPARATOR_PATTERN)}, ' ', 'g'), ' '), ${sqlLiteral(CARRIER_LABEL_PATTERN)}, '')`;
+  const cases = sql.join(
+    CARRIER_FAMILY_PATTERNS.map(
+      ([family, pattern]) =>
+        sql`WHEN _cf.w ~ ${sqlLiteral(pattern)} THEN ${sqlLiteral(family)}`,
+    ),
+    sql` `,
+  );
+  return sql<
+    string | null
+  >`(SELECT CASE WHEN _cf.w IS NULL OR _cf.w = '' OR _cf.w ~ ${sqlLiteral(NOT_A_CARRIER_PATTERN)} THEN NULL ${cases} ELSE NULL END FROM (SELECT ${normalized} AS w OFFSET 0) _cf)`;
 }

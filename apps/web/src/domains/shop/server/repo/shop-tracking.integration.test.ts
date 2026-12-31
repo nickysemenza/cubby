@@ -1,8 +1,14 @@
-import { eq } from "drizzle-orm";
+import carrierFamilyVectors from "@cubby/schemas/golden-vectors/carrier-family.json";
+import { eq, sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { shopTrackingOnlySql } from "~/domains/shipment/server/policy/carrier-notification";
+import {
+  carrierFamilyName,
+  carrierFamilyNameSql,
+} from "~/domains/shipment/server/repo/carrier-recognition";
 import { updateShipmentObservationsWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -317,5 +323,91 @@ describe("Shop order tracking evidence filters", () => {
 
     await expectList("has", [replacement.shortcode]);
     await expectList("none", [original.shortcode]);
+  });
+
+  it("agrees with carrierFamilyName on every shared vector and classifies service-tier sellers without retail counters", async () => {
+    const q = getDb(ctx.db);
+    for (const { input, family } of carrierFamilyVectors.vectors) {
+      const { rows } = await q.execute<{ family: string | null }>(
+        sql`SELECT ${carrierFamilyNameSql(sql`${input}::text`)} AS family`,
+      );
+      expect({ input, sql: rows[0]?.family ?? null }).toEqual({
+        input,
+        sql: family,
+      });
+      expect({ input, ts: carrierFamilyName(input) }).toEqual({
+        input,
+        ts: family,
+      });
+    }
+    const nullResult = await q.execute<{ family: string | null }>(
+      sql`SELECT ${carrierFamilyNameSql(sql`NULL::text`)} AS family`,
+    );
+    expect(nullResult.rows[0]?.family ?? null).toBeNull();
+
+    const { retain, expectList } = await shopAccount();
+    const serviceTiers = [
+      {
+        seller: "UPS Ground",
+        event: {
+          tracking_number: "1Z999AA10123456784",
+          carrier: "UPS Ground",
+          status: "IN_TRANSIT",
+        },
+      },
+      {
+        seller: "FedEx Express",
+        event: {
+          tracking_number: "774890123456",
+          carrier: "FedEx Express",
+          status: "IN_TRANSIT",
+        },
+      },
+      {
+        seller: "USPS Priority Mail",
+        event: { ...parcel(31), carrier: "USPS Priority Mail" },
+      },
+    ];
+    const retailCounters = [
+      { seller: "FedEx Office", event: parcel(32) },
+      { seller: "The UPS Store", event: parcel(33) },
+    ];
+    const recognized: { id: string; shortcode: string }[] = [];
+    for (const { seller, event } of serviceTiers) {
+      const row = await retain({
+        ...carrierEmail(`synthetic-tier-${event.tracking_number}`, event),
+        seller: { name: seller },
+      });
+      recognized.push(row);
+    }
+    const excluded: { id: string; shortcode: string }[] = [];
+    for (const { seller, event } of retailCounters) {
+      const row = await retain({
+        ...carrierEmail(`synthetic-retail-${event.tracking_number}`, event),
+        seller: { name: seller },
+      });
+      excluded.push(row);
+    }
+
+    await expectList(
+      "has",
+      recognized.map((row) => row.shortcode),
+    );
+    await expectList(
+      "none",
+      excluded.map((row) => row.shortcode),
+    );
+
+    const trackingOnlyRows = await q
+      .select({
+        shortcode: shopOrder.shortcode,
+        trackingOnly: shopTrackingOnlySql(sql`"ShopOrder"`),
+      })
+      .from(shopOrder);
+    const byCode = new Map(
+      trackingOnlyRows.map((row) => [row.shortcode, row.trackingOnly]),
+    );
+    for (const row of recognized) expect(byCode.get(row.shortcode)).toBe(true);
+    for (const row of excluded) expect(byCode.get(row.shortcode)).toBe(false);
   });
 });

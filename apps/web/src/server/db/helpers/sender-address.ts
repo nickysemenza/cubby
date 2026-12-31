@@ -6,3 +6,7 @@ export const senderAddressSql = (sender: SQLWrapper) =>
   sql<
     string | null
   >`${sql.raw(SENDER_ADDRESS_SQL[0])}${sender}${sql.raw(SENDER_ADDRESS_SQL[1])}`;
+
+/** Host part of an already-normalized `senderAddressSql` value, or `NULL`. */
+export const senderAddressHostSql = (address: SQLWrapper) =>
+  sql<string | null>`nullif(split_part(${address}, '@', 2), '')`;

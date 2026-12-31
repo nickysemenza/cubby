@@ -1,0 +1,195 @@
+{
+  "_doc": "Canonical order identifier and normalized lookup key vectors shared by @cubby/schemas/purchase-order-identity (`canonicalOrderId`, `normalizeOrderKey`) and PostgreSQL (`normalizedOrderIdSql`). Rare Unicode uppercase differences between JavaScript `toUpperCase()` and ICU `upper(... COLLATE \"und-x-icu\")` are accepted.",
+  "vectors": [
+    {
+      "input": "Trip ID: abc-123",
+      "canonical": "abc-123",
+      "key": "ABC-123"
+    },
+    {
+      "input": "Order number: 12345",
+      "canonical": "12345",
+      "key": "12345"
+    },
+    {
+      "input": "Confirmation No.: CF-10",
+      "canonical": "CF-10",
+      "key": "CF-10"
+    },
+    {
+      "input": "Order Num# 42",
+      "canonical": "42",
+      "key": "42"
+    },
+    {
+      "input": "Order #12345",
+      "canonical": "12345",
+      "key": "12345"
+    },
+    {
+      "input": "My Store Order #A-1",
+      "canonical": "A-1",
+      "key": "A-1"
+    },
+    {
+      "input": "Too Many Words Order #5",
+      "canonical": "Too Many Words Order #5",
+      "key": "TOO MANY WORDS ORDER #5"
+    },
+    {
+      "input": "Too Many Words Here ID: 5",
+      "canonical": "Too Many Words Here ID: 5",
+      "key": "TOO MANY WORDS HERE ID: 5"
+    },
+    {
+      "input": "No. 42",
+      "canonical": "No. 42",
+      "key": "NO. 42"
+    },
+    {
+      "input": "INV-123",
+      "canonical": "INV-123",
+      "key": "INV-123"
+    },
+    {
+      "input": "ID-9",
+      "canonical": "ID-9",
+      "key": "ID-9"
+    },
+    {
+      "input": "###ORD-99",
+      "canonical": "###ORD-99",
+      "key": "ORD-99"
+    },
+    {
+      "input": "\t##\u202f00é-2\n",
+      "canonical": "##\u202f00é-2",
+      "key": "00É-2"
+    },
+    {
+      "input": "\u2003Trip ID: 00Straße-a\uFEFF",
+      "canonical": "00Straße-a",
+      "key": "00STRASSE-A"
+    },
+    {
+      "input": "\u3000Order #55\u3000",
+      "canonical": "55",
+      "key": "55"
+    },
+    {
+      "input": "",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "   ",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "#",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "###",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "Order #",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "  Trip ID:\u00a0#",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "Order No.:   ",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "\uFEFF\u2003",
+      "canonical": null,
+      "key": ""
+    },
+    {
+      "input": "Order ID: Order #123",
+      "canonical": "123",
+      "key": "123"
+    },
+    {
+      "input": "Order #Order ID: 123",
+      "canonical": "Order ID: 123",
+      "key": "ORDER ID: 123"
+    },
+    {
+      "input": "Order ID: Trip ID: 123",
+      "canonical": "Trip ID: 123",
+      "key": "TRIP ID: 123"
+    },
+    {
+      "input": "Order #Trip #123",
+      "canonical": "Trip #123",
+      "key": "TRIP #123"
+    },
+    {
+      "input": "111-2222222-3333333",
+      "canonical": "111-2222222-3333333",
+      "key": "111-2222222-3333333"
+    },
+    {
+      "input": "Order #12345-2",
+      "canonical": "12345-2",
+      "key": "12345-2"
+    },
+    {
+      "input": "Trip ID: SYN-900-B",
+      "canonical": "SYN-900-B",
+      "key": "SYN-900-B"
+    },
+    {
+      "input": "\u212A ID: 123",
+      "canonical": "\u212A ID: 123",
+      "key": "\u212A ID: 123"
+    },
+    {
+      "input": "\u212A #123",
+      "canonical": "\u212A #123",
+      "key": "\u212A #123"
+    },
+    {
+      "input": "K ID: 123",
+      "canonical": "123",
+      "key": "123"
+    },
+    {
+      "input": "\u017F ID: 123",
+      "canonical": "\u017F ID: 123",
+      "key": "S ID: 123"
+    },
+    {
+      "input": "\u017F #123",
+      "canonical": "\u017F #123",
+      "key": "S #123"
+    },
+    {
+      "input": "S #123",
+      "canonical": "123",
+      "key": "123"
+    },
+    {
+      "input": "Order #\u212A-1",
+      "canonical": "\u212A-1",
+      "key": "\u212A-1"
+    },
+    {
+      "input": "Order #\u017F-1",
+      "canonical": "\u017F-1",
+      "key": "S-1"
+    }
+  ]
+}

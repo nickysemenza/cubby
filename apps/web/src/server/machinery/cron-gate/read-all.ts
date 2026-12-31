@@ -5,6 +5,7 @@ import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
+import { settleAll } from "~/lib/settle-all";
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import {
   getAiGatewayEgress,
@@ -198,7 +199,7 @@ export async function readAllProviderGates(
   const q = repositoryQueries(db);
   const now = Date.now();
   const cronGate = getCronGateStub();
-  const [members, mailCursors, mailRunsResult, cronStatus] = await Promise.all([
+  const [members, mailCursors, mailRunsResult, cronStatus] = await settleAll([
     q
       .select({
         id: ledgerParty.id,
