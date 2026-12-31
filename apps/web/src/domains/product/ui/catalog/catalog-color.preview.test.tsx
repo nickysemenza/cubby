@@ -146,7 +146,7 @@ it.each([1280, 390])(
     const region = await open(width);
     const chip = within(region).getByRole("button", { name: "Black" });
     await userEvent.click(chip);
-    expect(within(region).getByText("2 of 10 matching")).toBeVisible();
+    expect(within(region).getByText("2 of 10 items")).toBeVisible();
     // A two-color product matches both of its families.
     expect(
       within(region).getByText("Two-color PLA, Black / Gold"),

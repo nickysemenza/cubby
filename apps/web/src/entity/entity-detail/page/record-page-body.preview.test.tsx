@@ -510,9 +510,10 @@ it("names a missing fact in its row and not again in Gaps", async () => {
       }),
     },
   });
-  const about = section("about");
-  expect(about.textContent?.match(/Description/gu)).toHaveLength(2);
-  const mark = about.querySelector('[data-quality-state="gap"]');
+  // The section's heading says the name once more, above the row.
+  const row = section("description").querySelector("[data-facts-group]");
+  expect(row?.textContent?.match(/Description/gu)).toHaveLength(2);
+  const mark = row?.querySelector('[data-quality-state="gap"]');
   expect(mark).toHaveTextContent("Description · Missing data");
   expect(
     mark?.querySelector("[data-quality-label]")?.getBoundingClientRect().width,
@@ -666,8 +667,10 @@ it("opens a widened list in full from its link when the record has no rows of it
 
 it("edits a fact where it is read, on click and by keyboard", async () => {
   open(fullCategory());
-  const about = section("about");
-  await userEvent.click(within(about).getByText("Couplings kept for repairs."));
+  const description = section("description");
+  await userEvent.click(
+    within(description).getByText("Couplings kept for repairs."),
+  );
   const editor = await screen.findByRole("textbox");
   await waitFor(() => expect(editor).toHaveFocus());
   // Page keys are only text inside a field.
@@ -675,7 +678,7 @@ it("edits a fact where it is read, on click and by keyboard", async () => {
   expect(editor).toHaveValue("jeCouplings kept for repairs.");
   expect(document.querySelector("[data-row-cursor]")).toBeNull();
   await userEvent.keyboard("{Escape}");
-  await within(about).findByText("Couplings kept for repairs.");
+  await within(description).findByText("Couplings kept for repairs.");
   expect(calls.some(({ operation }) => operation.includes("update"))).toBe(
     false,
   );
@@ -1308,7 +1311,12 @@ const retryButton = (id: string) =>
     ...section(id).querySelectorAll<HTMLElement>(
       ':is(output, [role="status"], [aria-live="polite"]) button',
     ),
-  ].find((button) => button.getClientRects().length > 0);
+  ].find(
+    (button) =>
+      // A failure also offers Copy, beside its reason.
+      /retry|try again/iu.test(button.textContent ?? "") &&
+      button.getClientRects().length > 0,
+  );
 const failureOn = (id: string) =>
   waitFor(() => expect(retryButton(id)).toBeDefined());
 const retryOn = (id: string) => {

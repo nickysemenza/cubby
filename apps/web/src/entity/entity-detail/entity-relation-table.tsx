@@ -112,7 +112,8 @@ const isListEntity = (value: string): value is ListEntity =>
  * this, its rows request it and the first page keys on it, so a painted
  * column always has its value. A section without `columns` keeps the
  * target's own hidden defaults; `declaredOnly` also drops the columns every
- * list adds beside the declared ones.
+ * list adds beside the declared ones. The title names the row, so it always
+ * shows.
  */
 function relationColumnVisibility(
   queryClient: QueryClient,
@@ -120,9 +121,10 @@ function relationColumnVisibility(
   declaredOnly: boolean,
 ): Record<string, boolean> {
   const { fields, relatedViews } = entityMetadata(queryClient, plan.target);
+  const { titleField } = entityRoster[plan.target];
   const visibility = Object.fromEntries(
     fields.fields
-      .filter((field) => field.display.list)
+      .filter((field) => field.display.list && field.key !== titleField)
       .map((field) => {
         const id = field.display.columnId ?? field.key;
         const added =
