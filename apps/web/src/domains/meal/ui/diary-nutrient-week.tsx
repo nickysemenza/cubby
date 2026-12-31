@@ -56,6 +56,9 @@ function point(value: CompactNutrientEstimate, unit: string) {
     };
   const lower = typeof value === "number" ? value : value.lower;
   const upper = typeof value === "number" ? value : (value.upper ?? lower);
+  const incomplete =
+    typeof value === "object" &&
+    (value.alternativesCovered ?? 0) < (value.alternativesTotal ?? 0);
   const notes = [];
   if (typeof value === "object") {
     if (value.partial) notes.push("Known subtotal");
@@ -73,9 +76,8 @@ function point(value: CompactNutrientEstimate, unit: string) {
     note: notes.join(" · "),
     proxy:
       typeof value === "object" &&
-      ((value.alternativesCovered ?? 0) < (value.alternativesTotal ?? 0) ||
-        !!value.supplementFdcIds?.length),
-    partial: typeof value === "object" && !!value.partial,
+      (incomplete || !!value.supplementFdcIds?.length),
+    partial: typeof value === "object" && (value.partial || incomplete),
   };
 }
 
@@ -104,7 +106,14 @@ export function DiaryNutrientWeek({
     points: week.days.map((day) => {
       const actual = point(dailyValue(day, key, false), unit);
       const projected = point(dailyValue(day, key, true), unit);
-      const certain = day.eaten > 0 && !actual.proxy ? (actual.lower ?? 0) : 0;
+      const certain =
+        day.eaten === 0
+          ? 0
+          : day.certainNutrition
+            ? (day.certainNutrition[key] ?? 0)
+            : actual.proxy || day.hasEstimates
+              ? 0
+              : (actual.lower ?? 0);
       const possible = day.eaten > 0 ? Math.max(certain, actual.upper ?? 0) : 0;
       const planned =
         day.planned > 0 ? Math.max(possible, projected.upper ?? 0) : possible;
@@ -112,9 +121,13 @@ export function DiaryNutrientWeek({
         (day.eaten > 0 && actual.lower == null) ||
         (day.eaten === 0 && day.planned > 0 && projected.lower == null);
       const details = [
-        day.eaten > 0 ? `Eaten ${actual.text}` : "Nothing eaten",
+        day.eaten > 0
+          ? `Eaten ${day.hasEstimates && actual.lower != null ? "≈" : ""}${actual.text}`
+          : "Nothing eaten",
         day.eaten > 0 ? actual.note : "",
-        day.planned > 0 ? `With planned ${projected.text}` : "",
+        day.planned > 0
+          ? `With planned ${day.projectedHasEstimates && projected.lower != null ? "≈" : ""}${projected.text}`
+          : "",
         day.planned > 0 && projected.note !== actual.note ? projected.note : "",
         day.review?.completeness === "partial" ||
         day.review?.completeness === "untracked"
@@ -132,6 +145,10 @@ export function DiaryNutrientWeek({
         planned,
         unknown,
         hasEaten: day.eaten > 0,
+        confirmedZero: day.certainNutrition
+          ? day.certainNutrition[key] === 0
+          : !day.hasEstimates && !actual.proxy,
+        estimated: day.hasEstimates,
         partial: actual.partial || (day.planned > 0 && projected.partial),
       };
     }),
@@ -175,11 +192,25 @@ export function DiaryNutrientWeek({
               />
             )}
             {points.some(
-              (point) => !point.actual.proxy && point.possible > point.certain,
+              (point) =>
+                !point.actual.proxy &&
+                !point.estimated &&
+                point.possible > point.certain,
             ) && (
               <LegendSwatch
                 className={cn(fill, "opacity-50")}
                 label={SHARED_COPY.nutrition.upperRange}
+              />
+            )}
+            {points.some(
+              (point) =>
+                point.estimated &&
+                !point.actual.proxy &&
+                point.possible > point.certain,
+            ) && (
+              <LegendSwatch
+                className={cn(fill, "opacity-50")}
+                label={SHARED_COPY.nutrition.estimated}
               />
             )}
             {points.some((point) => point.planned > point.possible) && (
@@ -233,6 +264,7 @@ export function DiaryNutrientWeek({
                     unknown,
                     partial,
                     hasEaten,
+                    confirmedZero,
                   }) => {
                     const dayLabel = formatCalendarDay(date, "weekdayMonthDay");
                     return (
@@ -252,7 +284,7 @@ export function DiaryNutrientWeek({
                           className="relative flex justify-center border-b border-border"
                         >
                           <span className="relative h-full w-2/3">
-                            {planned > 0 && (
+                            {planned > possible && (
                               <span
                                 className={cn(
                                   "absolute inset-x-0 opacity-20",
@@ -264,7 +296,7 @@ export function DiaryNutrientWeek({
                                 }}
                               />
                             )}
-                            {possible > 0 && (
+                            {possible > certain && (
                               <span
                                 className={cn(
                                   "absolute inset-x-0",
@@ -296,6 +328,7 @@ export function DiaryNutrientWeek({
                                   className={cn(
                                     "absolute inset-x-0 bottom-0 h-px",
                                     fill,
+                                    !confirmedZero && "opacity-50",
                                   )}
                                 />
                               )}
@@ -325,10 +358,14 @@ export function DiaryNutrientWeek({
             </div>
             {goal != null && (
               <div className="mt-1 text-2xs text-muted-foreground tabular-nums">
-                <LegendSwatch
-                  className="border-t border-dashed border-positive"
-                  label={`Goal ${amountRange(goal, goal, unit === "kcal" ? 0 : 2).text} ${unit}`}
-                />
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    aria-hidden
+                    className="w-4 border-t border-dashed border-positive"
+                  />
+                  Goal {amountRange(goal, goal, unit === "kcal" ? 0 : 2).text}{" "}
+                  {unit}
+                </span>
               </div>
             )}
           </section>

@@ -85,8 +85,8 @@ struct WeeklyContributorsView: View {
             .foregroundStyle(CubbyTokens.foreground)
             if largest > 0 {
                 NutrientProgressBar(
-                    consumed: food.calories, shown: food.calories, goal: .minimum(largest),
-                    fill: CubbyTokens.interaction)
+                    shown: food.calories, goal: .minimum(largest), fill: CubbyTokens.interaction,
+                    certainLower: food.calories.total?.lower ?? 0)
             }
             Text("\(count) \(count == 1 ? "day" : "days")")
                 .font(.caption)

@@ -4,6 +4,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { hasMissingAlternatives } from "~/domains/meal/intake-evidence";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -22,7 +23,7 @@ import { Stack } from "~/ui/surfaces/stack";
 import { lastWeekRange, useRepeatMeals } from "./copy-meals";
 import { sortMealsChronologically } from "./diary-model";
 import { isEatenFood, SpokenMeasure } from "./meal-contributions";
-import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
+import { mealEstimateText } from "./meal-measurement";
 import { mealTypeIcon } from "./meal-options";
 
 type RepeatDiaryContentProps = {

@@ -16,14 +16,35 @@ struct NutritionProgressTests {
             let over: Bool
         }
 
+        struct Evidence: Decodable {
+            struct Entry: Decodable {
+                let lower: Double
+                let upper: Double?
+                let rough: Bool?
+                let stale: Bool?
+                let alternativesCovered: Int?
+                let alternativesTotal: Int?
+                let supplemented: Bool?
+            }
+
+            let label: String
+            let entries: [Entry]
+            let certain: Double
+        }
+
         let cases: [Vector]
+        let evidenceCases: [Evidence]
     }
 
-    @Test func usesSharedNutritionProgressVectors() throws {
+    private func fixture() throws -> Fixture {
         let root = URL(filePath: #filePath).deletingLastPathComponent()
             .appending(path: "../../../../../packages/schemas/golden-vectors")
         let data = try Data(contentsOf: root.appending(path: "nutrition-progress.json"))
-        for vector in try JSONDecoder().decode(Fixture.self, from: data).cases {
+        return try JSONDecoder().decode(Fixture.self, from: data)
+    }
+
+    @Test func usesSharedNutritionProgressVectors() throws {
+        for vector in try fixture().cases {
             let result = NutrientProgressPresentation(
                 certain: vector.certain, possible: vector.possible,
                 goal: vector.budget ? .budget(vector.target) : .minimum(vector.target))
@@ -31,6 +52,21 @@ struct NutritionProgressTests {
             #expect(result.solid == vector.solid, label)
             #expect(result.faded == vector.faded, label)
             #expect(result.over == vector.over, label)
+        }
+    }
+
+    @Test func usesSharedFoodEvidenceVectors() throws {
+        for vector in try fixture().evidenceCases {
+            let supported = vector.entries.reduce(0.0) { sum, entry in
+                let amount = MeasuredAmount(
+                    MeasuredBounds(
+                        lower: entry.lower, upper: entry.upper,
+                        supplementFdcIds: entry.supplemented == true ? [1] : []),
+                    covered: entry.alternativesCovered, alternatives: entry.alternativesTotal)
+                return sum
+                    + (amount.certainLower(rough: entry.rough ?? false, stale: entry.stale ?? false) ?? 0)
+            }
+            #expect(supported == vector.certain, Comment(rawValue: vector.label))
         }
     }
 }

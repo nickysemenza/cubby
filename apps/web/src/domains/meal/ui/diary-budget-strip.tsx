@@ -108,7 +108,7 @@ function BudgetProgress({
       <div
         className={cn(
           "absolute inset-y-0 left-0 rounded-full",
-          over ? "bg-urgency-surface" : DIARY_MACRO_FILL[row.key],
+          over ? "bg-urgency" : DIARY_MACRO_FILL[row.key],
         )}
         style={{ width: `${solid * 100}%` }}
       />

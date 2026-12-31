@@ -6,7 +6,7 @@ import SwiftUI
 
 struct FoodEditImpactDisclosure: View {
     let subject: DiaryHistorySubjectInput
-    var heightLimit: CGFloat?
+    var editorInsetHeight: CGFloat?
 
     @Environment(AppModel.self) private var appModel
     @State private var expanded = false
@@ -15,15 +15,15 @@ struct FoodEditImpactDisclosure: View {
     @State private var revision = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+        VStack(spacing: 0) {
             if let impact {
                 if impact.totalDirectServings > 0 || impact.usedInRecipeCount > 0 {
-                    summary(impact)
+                    styled(summary(impact))
                 }
             } else if let errorMessage {
-                InlineLoadFailure(message: errorMessage) { revision += 1 }
+                styled(InlineLoadFailure(message: errorMessage) { revision += 1 })
             } else {
-                ProgressView("Checking food history")
+                styled(ProgressView("Checking food history"))
             }
         }
         .task(id: Request(subject: subject, revision: revision)) {
@@ -32,10 +32,31 @@ struct FoodEditImpactDisclosure: View {
         }
     }
 
+    @ViewBuilder private func styled<Content: View>(_ content: Content) -> some View {
+        if let editorInsetHeight {
+            ViewThatFits(in: .vertical) {
+                content.fixedSize(horizontal: false, vertical: true)
+                ScrollView { content }
+            }
+            .frame(maxHeight: editorInsetHeight - 2 * CubbyTokens.Space.md)
+            .padding(CubbyTokens.Space.md)
+            .background(.regularMaterial)
+        } else {
+            content
+        }
+    }
+
     private func summary(_ impact: DiaryFoodEditImpactOut) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(SharedCopy.Nutrition.editImpact).font(.subheadline.weight(.medium))
             LabeledContent("Direct servings", value: impact.totalDirectServings.formatted())
+            if impact.usedInRecipeCount > 0 {
+                DisclosureGroup(isExpanded: $expanded) {
+                    recipes(impact)
+                } label: {
+                    LabeledContent("Used in recipes", value: impact.usedInRecipeCount.formatted())
+                }
+            }
             ForEach(impact.affectedMembers, id: \.eater.id) { member in
                 LabeledContent(member.eater.name, value: member.servings.formatted())
             }
@@ -43,21 +64,6 @@ struct FoodEditImpactDisclosure: View {
                 Text(
                     FoodIdentityPresentation.dateSpan(
                         first: span.firstDate.rawValue, last: span.lastDate.rawValue))
-            }
-            if impact.usedInRecipeCount > 0 {
-                DisclosureGroup(isExpanded: $expanded) {
-                    if let heightLimit {
-                        ViewThatFits(in: .vertical) {
-                            recipes(impact)
-                            ScrollView { recipes(impact) }
-                        }
-                        .frame(maxHeight: heightLimit)
-                    } else {
-                        recipes(impact)
-                    }
-                } label: {
-                    LabeledContent("Used in recipes", value: impact.usedInRecipeCount.formatted())
-                }
             }
             Text("Accepted coaching targets stay unchanged.")
                 .foregroundStyle(.secondary)
@@ -103,9 +109,7 @@ struct FoodIdentityEditorSheet: View {
             onSave()
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            FoodEditImpactDisclosure(subject: subject, heightLimit: 170)
-                .padding(CubbyTokens.Space.md)
-                .background(.regularMaterial)
+            FoodEditImpactDisclosure(subject: subject, editorInsetHeight: 170)
         }
     }
 }

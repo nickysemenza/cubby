@@ -483,6 +483,7 @@ function ScheduleGridSpecimen() {
 
 function NutrientWeekSpecimen() {
   const [selected, setSelected] = useState("2026-06-17");
+  const certain = [null, 58, 65, null, null, null, null];
   const noNutrients = {
     kcal: null,
     protein: null,
@@ -508,6 +509,9 @@ function NutrientWeekSpecimen() {
     nextTransitionAt: null,
     days: readings.map((protein, index) => {
       const eaten = index > 0 && index < 5 ? 1 : 0;
+      const certainNutrition: Record<string, number> = {};
+      const confirmed = certain[index];
+      if (confirmed != null) certainNutrition.protein = confirmed;
       const planned = index === 2 || index === 5 ? 1 : 0;
       return {
         date: `2026-06-${15 + index}`,
@@ -522,8 +526,9 @@ function NutrientWeekSpecimen() {
         eaten,
         planned,
         skipped: 0,
-        hasEstimates: false,
-        projectedHasEstimates: false,
+        hasEstimates: index === 2 || index === 3,
+        projectedHasEstimates: index === 2 || index === 3 || index === 5,
+        certainNutrition,
         nutrition: { ...noNutrients, protein },
         projectedNutrition: {
           ...noNutrients,

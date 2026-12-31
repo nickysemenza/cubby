@@ -1,11 +1,11 @@
 import type { MealPreparationYieldBasis } from "@cubby/schemas/meal";
 import {
   hasKnownEstimate,
-  estimateCoverage,
   type MeasureEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
 
+import { hasMissingAlternatives } from "~/domains/meal/intake-evidence";
 import { formatCount } from "~/lib/number-format";
 import { compactCostText } from "~/lib/nutrition-format";
 import type { Icon } from "~/ui/icon";
@@ -23,15 +23,6 @@ export const DIARY_MACRO_FILL = {
   fat: "bg-category-3",
   fiber: "bg-category-4",
 } as const;
-
-export function hasMissingAlternatives(estimate: MeasureEstimate): boolean {
-  const coverage = estimateCoverage(estimate);
-  return (
-    coverage?.alternativesCovered != null &&
-    coverage.alternativesTotal != null &&
-    coverage.alternativesCovered < coverage.alternativesTotal
-  );
-}
 
 export function estimateQualification(
   estimate: MeasureEstimate,

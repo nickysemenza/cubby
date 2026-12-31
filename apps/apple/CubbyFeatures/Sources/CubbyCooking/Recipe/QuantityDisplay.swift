@@ -24,9 +24,8 @@ package struct QuantityDisplay: View {
         var seen: Set<String> = [label, Self.label(scaled)]
         equivalents =
             (authored.map { RecipeScaling.scale($0, by: factor) }
-            + units.compactMap { RecipePortion.convert(scaled, to: $0) }).map(Self.label).filter {
-                seen.insert($0).inserted
-            }
+            + units.compactMap { RecipePortion.convert(scaled, to: $0) }).compactMap(Self.equivalentLabel)
+            .filter { seen.insert($0).inserted }
     }
 
     package var body: some View {
@@ -64,6 +63,17 @@ package struct QuantityDisplay: View {
     }
 
     private static func label(_ amount: IngredientParser.Amount) -> String {
-        ValueFormat.amount(unit: amount.unit, value: amount.value, upperValue: amount.upperValue)
+        let lower = ValueFormat.displayQuantity(value: amount.value, unit: amount.unit)
+        guard let upperValue = amount.upperValue, upperValue != amount.value else { return lower }
+        return lower + " – " + ValueFormat.displayQuantity(value: upperValue, unit: amount.unit)
+    }
+
+    static func equivalentLabel(_ amount: IngredientParser.Amount) -> String? {
+        let values = [amount.value, amount.upperValue].compactMap { $0 }
+        for value in values where value > 0 {
+            let display = ValueFormat.displayQuantity(value: value, unit: amount.unit)
+            if display.hasPrefix("<") || display.hasPrefix("0 ") { return nil }
+        }
+        return label(amount)
     }
 }

@@ -21,6 +21,7 @@ export const SHARED_COPY = {
     bothBudgetsAfterSaving: "Both budgets after saving",
     editImpact: "Nutrition edit impact",
     eaten: "Eaten",
+    estimated: "Estimated",
     otherSource: "Estimated from another source",
     upperRange: "Upper end of a range",
     planned: "Planned",

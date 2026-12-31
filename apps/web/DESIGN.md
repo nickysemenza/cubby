@@ -164,6 +164,6 @@ These Oxlint rules hold the system in place (`tools/vite/lint.ts`, `tools/oxlint
 ## Food and Health readings
 
 - Add Food and Quick Log share the manual name and nutrient fields and the food write contract. Add Food targets a specific meal and keeps the edit revision. Quick Log chooses a meal or creates a diary slot and keeps the capture flows.
-- Diary budget progress uses a solid lower bound for certainly eaten portions and a faded extension for possible or planned amounts. The solid fill uses urgency when certain intake exceeds a budget. Protein and fiber are minimum goals.
+- Diary budget progress and nutrient charts use a solid lower bound for certainly eaten portions and a faded extension for rough, possible, or planned amounts. The budget bar uses urgency on the solid fill once certain intake exceeds a budget. Protein and fiber are minimum goals.
 - The weekly nutrient chart shows each day as a vertical bar with separate eaten, possible, and planned segments. A missing reading stays distinct from a recorded zero. Each day opens its food log.
 - Food editors load direct history impact before recipe details expand. Health sync reports the number of measurements with samples, and vital tiles show the server's personal-normal range.

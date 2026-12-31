@@ -127,8 +127,8 @@ package struct NutritionBudgetTarget: Codable, Hashable, Sendable {
 }
 
 /// The nutrients the diary budgets, each with its own unit, target and reading of success.
-enum DiaryNutrient: CaseIterable, Identifiable {
-    case calories
+enum DiaryNutrient: String, CaseIterable, Identifiable {
+    case calories = "kcal"
     case protein
     case carbs
     case fat
@@ -389,10 +389,12 @@ struct NutritionDayProgress: Sendable {
                 break
             }
             guard food.diaryState == .logged || food.diaryState == .assumed,
-                !food.isEstimate, let totals = food.totals, totals.stale != true
+                let totals = food.totals
             else { continue }
             for nutrient in DiaryNutrient.allCases {
-                if let lower = nutrient.amount(in: totals).factualTotal?.lower {
+                if let lower = nutrient.amount(in: totals).certainLower(
+                    rough: food.isEstimate, stale: totals.stale == true)
+                {
                     certainConsumed[nutrient, default: 0] += lower
                 }
             }

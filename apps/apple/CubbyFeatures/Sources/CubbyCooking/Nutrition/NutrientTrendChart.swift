@@ -28,7 +28,7 @@ struct NutrientTrendChart: View {
 
         init(_ day: NutrientTrend.Day) {
             self.day = day
-            certain = day.actual.factualTotal?.lower ?? 0
+            certain = day.certain
             isProxy = day.actual.bounds != nil && day.actual.factualTotal == nil
             possible = max(certain, day.actual.bounds?.upper ?? 0)
             planned = max(possible, day.projected.bounds?.upper ?? 0)
@@ -163,9 +163,11 @@ struct NutrientTrendChart: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(CubbyTokens.foreground)
                 if day.hasPlanned {
-                    Text("With planned \(MeasuredText.label(day.projected, style: style))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(
+                        "With planned \(MeasuredText.label(day.projected, style: style, estimated: day.projectedIsEstimated))"
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 if day.isReviewedIncomplete {
                     Text(SharedCopy.Nutrition.reviewedIncomplete)
@@ -188,7 +190,9 @@ struct NutrientTrendChart: View {
             day.hasEaten
             ? MeasuredText.spoken(day.actual, style: style, estimated: day.isEstimated) : "nothing eaten"
         let planned =
-            day.hasPlanned ? ", with planned \(MeasuredText.spoken(day.projected, style: style))" : ""
+            day.hasPlanned
+            ? ", with planned \(MeasuredText.spoken(day.projected, style: style, estimated: day.projectedIsEstimated))"
+            : ""
         let review = day.isReviewedIncomplete ? ", reviewed as incomplete" : ""
         return "\(title(day)): \(eaten)\(planned)\(review)"
     }
@@ -199,8 +203,11 @@ struct NutrientTrendChart: View {
             if bars.contains(where: \.isProxy) {
                 swatch(trend.nutrient.fill.opacity(0.35), SharedCopy.Nutrition.otherSource)
             }
-            if bars.contains(where: { !$0.isProxy && $0.possible > $0.certain }) {
+            if bars.contains(where: { !$0.isProxy && !$0.day.isEstimated && $0.possible > $0.certain }) {
                 swatch(trend.nutrient.fill.opacity(0.5), SharedCopy.Nutrition.upperRange)
+            }
+            if bars.contains(where: { !$0.isProxy && $0.day.isEstimated && $0.possible > $0.certain }) {
+                swatch(trend.nutrient.fill.opacity(0.5), SharedCopy.Nutrition.estimated)
             }
             if bars.contains(where: { $0.planned > $0.possible && $0.day.hasPlanned }) {
                 swatch(trend.nutrient.fill.opacity(0.2), SharedCopy.Nutrition.planned)

@@ -102,7 +102,7 @@ struct DiaryBudgetStrip: View {
             remaining(status, estimated: shown.hasEstimates)
             if let goal = DiaryNutrient.calories.goal(in: progress.target) {
                 NutrientProgressBar(
-                    consumed: progress.consumed.calories, shown: shown.calories, goal: goal,
+                    shown: shown.calories, goal: goal,
                     fill: DiaryNutrient.calories.fill,
                     certainLower: progress.certainConsumed[.calories, default: 0])
             }
@@ -259,7 +259,7 @@ struct DiaryBudgetStrip: View {
             }
             if let goal = DiaryNutrient.calories.goal(in: item.target) {
                 NutrientProgressBar(
-                    consumed: item.consumed.calories, shown: item.projected.calories, goal: goal,
+                    shown: item.projected.calories, goal: goal,
                     fill: DiaryNutrient.calories.fill,
                     certainLower: item.certainConsumed[.calories, default: 0])
             }
@@ -352,7 +352,7 @@ private struct DiaryMacroTiles: View {
                 .fixedSize(horizontal: true, vertical: true)
             if let goal, let target {
                 NutrientProgressBar(
-                    consumed: progress.consumed[nutrient], shown: shown[nutrient], goal: goal,
+                    shown: shown[nutrient], goal: goal,
                     fill: nutrient.fill,
                     certainLower: progress.certainConsumed[nutrient, default: 0])
                 Text("of \(MeasuredText.label(target, style: nutrient.style))")
@@ -389,15 +389,14 @@ nonisolated struct NutrientProgressPresentation {
 /// Solid fill for what is certainly eaten, and a muted extension for what is planned or what the
 /// upper end of the range could add.
 struct NutrientProgressBar: View {
-    let consumed: MeasuredAmount
     let shown: MeasuredAmount
     let goal: NutrientGoal
     let fill: Color
-    var certainLower: Double?
+    let certainLower: Double
 
     var body: some View {
         let progress = NutrientProgressPresentation(
-            certain: certainLower ?? consumed.factualTotal?.lower ?? 0,
+            certain: certainLower,
             possible: shown.total?.upper ?? 0, goal: goal)
         Capsule()
             .fill(CubbyTokens.hairline)
@@ -426,14 +425,14 @@ package struct DiaryBudgetEvidenceSpecimen: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Eaten 60–80 kcal · With planned 95 kcal")
                 NutrientProgressBar(
-                    consumed: MeasuredAmount(MeasuredBounds(lower: 60, upper: 80)),
-                    shown: MeasuredAmount(known: 95), goal: .budget(100), fill: DiaryNutrient.calories.fill)
+                    shown: MeasuredAmount(known: 95), goal: .budget(100), fill: DiaryNutrient.calories.fill,
+                    certainLower: 60)
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Eaten 110–125 kcal · Budget 100 kcal")
                 let eaten = MeasuredAmount(MeasuredBounds(lower: 110, upper: 125))
                 NutrientProgressBar(
-                    consumed: eaten, shown: eaten, goal: .budget(100), fill: DiaryNutrient.calories.fill)
+                    shown: eaten, goal: .budget(100), fill: DiaryNutrient.calories.fill, certainLower: 110)
             }
         }
         .font(.cubbyData)
@@ -443,11 +442,11 @@ package struct DiaryBudgetEvidenceSpecimen: View {
 /// One nutrient against its goal: the amount, the bar, and what is left.
 struct DiaryMacroBarRow: View {
     let nutrient: DiaryNutrient
-    let consumed: MeasuredAmount
     /// The amount the row states: consumed, or consumed plus planned.
     let shown: MeasuredAmount
     let goal: NutrientGoal
     let estimated: Bool
+    let certainLower: Double
 
     private var status: GoalProgress { GoalProgress(intake: shown, goal: goal) }
 
@@ -467,7 +466,7 @@ struct DiaryMacroBarRow: View {
                     figure("\(value) / \(target)").fixedSize(horizontal: false, vertical: true)
                 }
             }
-            NutrientProgressBar(consumed: consumed, shown: shown, goal: goal, fill: nutrient.fill)
+            NutrientProgressBar(shown: shown, goal: goal, fill: nutrient.fill, certainLower: certainLower)
             Text(status.label(style: style))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(status.isOver ? CubbyTokens.urgency : CubbyTokens.graphiteSecondary)

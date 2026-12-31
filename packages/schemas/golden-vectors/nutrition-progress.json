@@ -49,6 +49,45 @@
       "solid": 1,
       "faded": 1,
       "over": false
+    },
+    {
+      "label": "only rough intake appears over budget",
+      "certain": 0,
+      "possible": 120,
+      "target": 100,
+      "budget": true,
+      "solid": 0,
+      "faded": 1,
+      "over": false
+    }
+  ],
+  "evidenceCases": [
+    {
+      "label": "confirmed lower bound excludes rough, stale, proxy and supplemented foods",
+      "entries": [
+        {
+          "lower": 60,
+          "upper": 75
+        },
+        {
+          "lower": 45,
+          "rough": true
+        },
+        {
+          "lower": 15,
+          "stale": true
+        },
+        {
+          "lower": 5,
+          "alternativesCovered": 1,
+          "alternativesTotal": 3
+        },
+        {
+          "lower": 10,
+          "supplemented": true
+        }
+      ],
+      "certain": 60
     }
   ]
 }
