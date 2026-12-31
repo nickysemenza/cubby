@@ -414,6 +414,51 @@ public struct CalendarTotals: Hashable, Sendable {
     }
 }
 
+/// What a selected run of days says about itself, mirroring web `calendarRangeTotals`:
+/// `golden-vectors/calendar-range-totals.json` holds both to the same figures and words.
+///
+/// Meals count on days up to today, since a planned meal is not logged yet. A multi-day task
+/// contributes to every day it covers, so summing completed tasks would count it more than once;
+/// days that show one are counted instead.
+public struct CalendarRangeTotals: Hashable, Sendable {
+    public let dayCount: Int
+    public let actualSpend: Double
+    public let plannedSpend: Double
+    public let loggedMealCount: Int
+    public let completedTaskDays: Int
+
+    public init(_ days: [CalendarDay], from start: EpochDay, today: EpochDay) {
+        let all = CalendarTotals.sum(days)
+        dayCount = days.count
+        actualSpend = all.actualSpend
+        plannedSpend = all.plannedSpend
+        loggedMealCount = CalendarTotals.sum(Array(days.prefix(max(0, today - start + 1)))).mealCount
+        completedTaskDays = days.count { $0.taskCount > $0.openTaskCount }
+    }
+
+    /// The totals in words, without the day count: "$20 spent", "1 meal logged".
+    public var facts: [String] {
+        typealias Copy = SharedCopy.CalendarRange
+        var facts: [String] = []
+        if actualSpend != 0 { facts.append(Copy.spent(amount: ValueFormat.currency(actualSpend))) }
+        if plannedSpend != 0 { facts.append(Copy.planned(amount: ValueFormat.currency(plannedSpend))) }
+        facts.append(Copy.mealsLogged(meals: Self.counted(loggedMealCount, "meal")))
+        facts.append(
+            completedTaskDays > 0
+                ? Copy.completedTasks(days: Self.counted(completedTaskDays, "day"))
+                : Copy.noCompletedTasks)
+        return facts
+    }
+
+    public var summary: String {
+        ([Self.counted(dayCount, "day")] + facts).joined(separator: " · ")
+    }
+
+    private static func counted(_ count: Int, _ noun: String) -> String {
+        "\(ValueFormat.count(count)) \(noun)\(count == 1 ? "" : "s")"
+    }
+}
+
 /// A planting's time in the ground, drawn as a season bar where no milestone falls.
 public struct CalendarSeason: Identifiable, Hashable, Sendable {
     public let id: String
@@ -480,6 +525,10 @@ public struct CalendarWindow: Hashable, Sendable {
 
     public func totals(_ range: DayRange) -> CalendarTotals {
         CalendarTotals.sum((range.start..<range.end).map { day($0) })
+    }
+
+    public func rangeTotals(_ range: DayRange, today: EpochDay) -> CalendarRangeTotals {
+        CalendarRangeTotals((range.start..<range.end).map { day($0) }, from: range.start, today: today)
     }
 
     /// Narrowed to records a list filter matched (`listAllIDs`); day counts stay the server's.

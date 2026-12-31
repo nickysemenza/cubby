@@ -874,6 +874,34 @@ export function sumCalendarDays(days: readonly CalendarDayTotals[]) {
 }
 
 /**
+ * What a selected run of days says about itself. Mirrored by Swift
+ * `CalendarRangeTotals`; `golden-vectors/calendar-range-totals.json` holds
+ * both to the same figures and words.
+ *
+ * Meals count on days up to `today`, since a planned meal is not logged yet. A
+ * multi-day task contributes to every day it covers, so summing completed
+ * tasks would count it more than once; days that show one are counted instead.
+ */
+export function calendarRangeTotals(
+  days: readonly { day: string; totals: CalendarDayTotals }[],
+  today: string,
+) {
+  const { actualSpend, plannedSpend } = sumCalendarDays(
+    days.map(({ totals }) => totals),
+  );
+  return {
+    actualSpend,
+    plannedSpend,
+    loggedMealCount: sumCalendarDays(
+      days.filter(({ day }) => day <= today).map(({ totals }) => totals),
+    ).mealCount,
+    completedTaskDays: days.filter(
+      ({ totals }) => totals.taskCount > totals.openTaskCount,
+    ).length,
+  };
+}
+
+/**
  * A planting's time in the ground, so a season bar draws in months that hold
  * none of its milestones. Not a calendar item: it is never in `days`.
  */
