@@ -249,7 +249,7 @@ export function SharedLimitsStrip({
             : firstBlocked
               ? [
                   firstBlocked.blockedUntil
-                    ? `Retries at ${formatInstant(firstBlocked.blockedUntil, "clock")}`
+                    ? `Retries ${formatInstant(firstBlocked.blockedUntil, "monthDayTime")}`
                     : GATE_STATUS_LABEL[firstBlocked.status],
                   blockedGates.length > 1
                     ? `+${formatCount(blockedGates.length - 1)} more blocked`

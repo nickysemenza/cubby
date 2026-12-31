@@ -637,7 +637,7 @@ export function GoalLedger({
                 </span>
               ) : blocker.untilAt ? (
                 <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  Until {formatInstant(blocker.untilAt, "clock")}
+                  Until {formatInstant(blocker.untilAt, "monthDayTime")}
                 </span>
               ) : null}
             </div>
