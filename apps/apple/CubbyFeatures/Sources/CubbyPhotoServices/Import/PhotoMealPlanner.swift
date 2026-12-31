@@ -197,10 +197,10 @@ nonisolated package enum PhotoMealPlanner {
     {
         guard let date = photo.capturedAt else { return .unchecked }
         let gaps = picked.compactMap { other in
-            other.capturedAt.map { (photo: other, seconds: abs($0.timeIntervalSince(date))) }
+            other.capturedAt.map { (photo: other, seconds: date.timeIntervalSince($0)) }
         }
         if checksPlace, let coordinate = photo.coordinate {
-            let nearbyPlaces = gaps.filter { $0.seconds <= recordedSittingGap }.compactMap {
+            let nearbyPlaces = gaps.filter { abs($0.seconds) <= recordedSittingGap }.compactMap {
                 $0.photo.coordinate
             }
             if !nearbyPlaces.isEmpty, nearbyPlaces.allSatisfy({ differentPlace(coordinate, $0) }),
@@ -209,7 +209,8 @@ nonisolated package enum PhotoMealPlanner {
                 return .elsewhere(meters: Int(meters.rounded()))
             }
         }
-        return .apart(minutes: Int(((gaps.map(\.seconds).min() ?? 0) / 60).rounded()))
+        let nearest = gaps.map(\.seconds).min { abs($0) < abs($1) } ?? 0
+        return .apart(minutes: Int((nearest / 60).rounded()))
     }
 }
 

@@ -338,17 +338,11 @@ private struct PhotoMealCardTile: View {
             ($0.item.creationDate ?? .distantPast) < ($1.item.creationDate ?? .distantPast)
         })
     let zone = TimeZone(identifier: "Europe/Paris") ?? HouseholdDay.timeZone
-    var calendar = HouseholdDay.calendar
-    calendar.timeZone = zone
     let meal = PhotoMealShelf.Meal(
         id: "example-meal", title: "Dinner with friends",
         day: PlainDate(date, in: zone).rawValue, slot: "dinner", hasPhotos: false)
-    let photos = detail.picked.map { PhotoMealShelf.Photo(item: $0.item, foodConfidence: 1) }
-    let card = PhotoMealShelf.cards(photos: photos, meals: [meal], calendar: calendar).first.map {
-        var card = $0
-        card.timeZone = zone
-        return card
-    }
+    let photos = detail.picked.map { PhotoMealShelf.Photo(item: $0.item, foodConfidence: 1, timeZone: zone) }
+    let card = PhotoMealShelf.cards(photos: photos, meals: [meal]).first
     return Group {
         if let card {
             PhotoMealCardSheet(

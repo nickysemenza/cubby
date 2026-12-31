@@ -9,7 +9,7 @@ nonisolated package struct PhotoMealDetail: Equatable, Sendable {
         case picked(meters: Int?)
         /// Food at the right time, taken somewhere else.
         case elsewhere(meters: Int)
-        /// Food in the same place, too long before or after the picked photos.
+        /// Food in the same place, too long before (negative) or after the picked photos.
         case apart(minutes: Int)
         /// Fits another card or recorded meal better.
         case otherMeal(title: String)

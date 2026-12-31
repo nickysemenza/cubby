@@ -465,7 +465,7 @@ package struct CubbyPhotoPicker: View {
                     shelf.refresh(rereadingMeals: true)
                     return
                 }
-                guard manifest.placeInNewMeal(ids) else {
+                guard manifest.placeInNewMeal(ids, from: original) else {
                     assignBatch = batch
                     return
                 }

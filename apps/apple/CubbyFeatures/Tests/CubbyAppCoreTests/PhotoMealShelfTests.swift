@@ -147,7 +147,7 @@ struct PhotoMealShelfTests {
         #expect(detail.picked.first?.food == 0.85)
         #expect(detail.picked.first?.labels == [Self.food(0.85)])
         let reasons = Dictionary(uniqueKeysWithValues: detail.leftOut.map { ($0.id, $0.reason) })
-        #expect(reasons["early"] == .apart(minutes: 150))
+        #expect(reasons["early"] == .apart(minutes: -150))
         if case .elsewhere(let meters) = reasons["away"] {
             #expect((3900...4100).contains(meters))
         } else {
