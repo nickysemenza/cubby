@@ -1,6 +1,11 @@
 import type { AuditJsonValue, AuditLogListOut } from "@cubby/schemas/audit";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import type { Entity } from "@cubby/schemas/entity";
+import {
+  type ShortcodeEntity,
+  shortcodeEntities,
+} from "@cubby/schemas/entity-manifest";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import { identifierEffects } from "@cubby/schemas/external-id";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -10,11 +15,19 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { sortBy } from "es-toolkit";
 import { useState } from "react";
+import { z } from "zod";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
 import { EventSources } from "~/entity/components/event-sources";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { EntityIcon } from "~/entity/entities";
+import {
+  MergeUndoControl,
+  MergeUndoRefusalNotice,
+  type MergeUndoOperations,
+  type MergeUndoTarget,
+  useMergeUndo,
+} from "~/entity/merge/merge-undo";
 import { peekEntityMetadata } from "~/entity/metadata";
 import { loadEntityAttributeIcons } from "~/entity/metadata-loader";
 import { categoryReference } from "~/entity/presentation/category-reference";
@@ -115,6 +128,49 @@ const LOW_SIGNAL_CHANGE_FIELDS = new Set([
   "totals",
   "updatedAt",
 ]);
+
+/** Internal write-receipt UUIDs are handled by the Undo control, never shown as raw UUID diffs. */
+const HIDDEN_LEDGER_SUMMARY_FIELDS = new Set([
+  "mergeReceiptId",
+  "mergeUndoneReceiptId",
+]);
+
+/** How many records a merge entry folded in; `mergedFrom` holds one id or a list. */
+function mergedRecordCount(entry: AuditLogEntry): number {
+  const merged = entry.changes?.mergedFrom?.to;
+  if (Array.isArray(merged)) return merged.length;
+  return typeof merged === "string" ? 1 : 0;
+}
+
+function asShortcodeEntity(value: string): ShortcodeEntity | null {
+  return shortcodeEntities.find((kind) => kind === value) ?? null;
+}
+
+function mergeUndoTargetOf(entry: AuditLogEntry): MergeUndoTarget | null {
+  if (!entry.entityId) return null;
+  const entity = asShortcodeEntity(entry.entityKind);
+  if (!entity || !entityRoster[entity].mergeUndo) return null;
+  const rawReceiptId = entry.changes?.mergeReceiptId?.to;
+  const parsedReceipt = z.uuid().safeParse(rawReceiptId);
+  if (!parsedReceipt.success) return null;
+  return {
+    entity,
+    survivorId: entry.entityId,
+    receiptId: parsedReceipt.data,
+  };
+}
+
+function resolveAuditUndoState(
+  target: MergeUndoTarget | null,
+  rawState: ReturnType<ReturnType<typeof useMergeUndo>["stateFor"]> | undefined,
+  undoneReceiptIds?: ReadonlySet<string>,
+) {
+  if (!target) return undefined;
+  if (rawState?.status === "idle" && undoneReceiptIds?.has(target.receiptId)) {
+    return { status: "undone", alreadyUndone: true } as const;
+  }
+  return rawState;
+}
 
 /** Column names whose camel-case split still doesn't read as English. */
 const CHANGE_FIELD_LABELS = {
@@ -238,7 +294,9 @@ function summarizeChanges(
   changes: AuditLogEntry["changes"],
 ): { shown: LedgerField[]; omitted: number } | null {
   if (!changes) return null;
-  const changed = Object.entries(changes);
+  const changed = Object.entries(changes).filter(
+    ([field]) => !HIDDEN_LEDGER_SUMMARY_FIELDS.has(field),
+  );
   const renderable = changed
     .map(([field, diff]) => ({
       field,
@@ -493,17 +551,28 @@ const ACTION_TONE = {
 export function AuditRecordRow({
   group,
   showEntityLink,
+  undoneReceiptIds,
+  mergeUndoOperations,
 }: {
   group: readonly AuditLogEntry[];
   showEntityLink: boolean;
+  undoneReceiptIds?: ReadonlySet<string>;
+  mergeUndoOperations?: MergeUndoOperations;
 }) {
   const [open, setOpen] = useState(false);
   const [entry] = group;
+  const mergeUndo = useMergeUndo({ operations: mergeUndoOperations });
   const labelFields = useAuditFieldLabels(
     entry?.entityKind,
     group.some((item) => !!item.changes),
   );
   if (!entry) return null;
+  const mergeTarget = mergeUndoTargetOf(entry);
+  const undoState = resolveAuditUndoState(
+    mergeTarget,
+    mergeTarget ? mergeUndo.stateFor(mergeTarget.receiptId) : undefined,
+    undoneReceiptIds,
+  );
   const action = getStatusBadgeProps("audit", entry.action);
   const folded = group.length > 1;
   const fields = folded ? foldedFields(group) : undefined;
@@ -514,19 +583,36 @@ export function AuditRecordRow({
         ...[...group].reverse().map((item) => item.changes ?? {}),
       )
     : entry.changes;
-  const summary = entry.action === "update" ? summarizeChanges(changes) : null;
+  const mergedCount = folded ? 0 : mergedRecordCount(entry);
+  const mergedKind = asShortcodeEntity(entry.entityKind);
+  const visibleChanges: AuditChanges | null = changes
+    ? Object.fromEntries(
+        Object.entries(changes).filter(
+          ([field]) =>
+            !HIDDEN_LEDGER_SUMMARY_FIELDS.has(field) &&
+            !(field === "mergedFrom" && mergedCount > 0),
+        ),
+      )
+    : null;
+  const summary =
+    entry.action === "update" ? summarizeChanges(visibleChanges) : null;
   const references: AuditReferences = folded
     ? Object.assign({}, ...group.map((item) => item.references))
     : entry.references;
-  const changedCount = Object.keys(changes ?? {}).length;
+  const changedCount = Object.keys(visibleChanges ?? {}).length;
   const shownCount = summary?.shown.length ?? 0;
-  const moreChanges = changes && changedCount > shownCount ? changes : null;
+  const moreChanges =
+    visibleChanges && changedCount > shownCount ? visibleChanges : null;
   const identity = showEntityLink && entry.entityId;
   const actionLabel =
     folded && fields
       ? `${countLabel(group.length, "update")} · ${countLabel(fields.size, "field")}`
-      : action.label;
+      : mergedCount > 0
+        ? `Merged in ${countLabel(mergedCount, mergedKind ? entityRoster[mergedKind].singular.toLocaleLowerCase() : "record")}`
+        : action.label;
   const detailLabel = "Technical details";
+  const hasUndoNotice =
+    undoState?.status === "refused" || undoState?.status === "unavailable";
   return (
     <RecordRow
       leading={
@@ -576,27 +662,39 @@ export function AuditRecordRow({
         </span>
       }
       actions={
-        entry.provenance || changedCount > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-expanded={open}
-            aria-label={detailLabel}
-            title={detailLabel}
-            onClick={() => setOpen(!open)}
-          >
-            {open ? (
-              <ChevronDownIcon aria-hidden />
-            ) : (
-              <ChevronRightIcon aria-hidden />
-            )}
-          </Button>
+        mergeTarget || entry.provenance || changedCount > 0 ? (
+          <span className="inline-flex items-center gap-1.5">
+            {mergeTarget ? (
+              <MergeUndoControl
+                target={mergeTarget}
+                state={undoState}
+                onUndo={(target) => mergeUndo.undo(target)}
+              />
+            ) : null}
+            {entry.provenance || changedCount > 0 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-expanded={open}
+                aria-label={detailLabel}
+                title={detailLabel}
+                onClick={() => setOpen(!open)}
+              >
+                {open ? (
+                  <ChevronDownIcon aria-hidden />
+                ) : (
+                  <ChevronRightIcon aria-hidden />
+                )}
+              </Button>
+            ) : null}
+          </span>
         ) : null
       }
       detail={
-        moreChanges || open ? (
+        hasUndoNotice || moreChanges || open ? (
           <Panel tone="muted">
+            <AuditUndoNotice state={undoState} />
             {moreChanges ? (
               <ChangesList changes={moreChanges} fields={labelFields} />
             ) : null}
@@ -604,7 +702,7 @@ export function AuditRecordRow({
               <p className="text-xs text-muted-foreground">
                 Stored fields{" "}
                 <code className="break-all">
-                  {Object.keys(changes ?? {}).join(", ")}
+                  {Object.keys(visibleChanges ?? {}).join(", ")}
                 </code>
               </p>
             ) : null}
@@ -618,4 +716,18 @@ export function AuditRecordRow({
       }
     />
   );
+}
+
+function AuditUndoNotice({
+  state,
+}: {
+  state: ReturnType<typeof resolveAuditUndoState>;
+}) {
+  if (state?.status === "refused") {
+    return <MergeUndoRefusalNotice refusal={state.refusal} />;
+  }
+  if (state?.status === "unavailable") {
+    return <output className="text-xs text-warning-ink">{state.reason}</output>;
+  }
+  return null;
 }

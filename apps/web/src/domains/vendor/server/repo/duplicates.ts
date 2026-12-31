@@ -1,5 +1,9 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
-import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql, type SQL } from "drizzle-orm";
@@ -23,6 +27,7 @@ import {
   type VendorDuplicateEvidence,
   type VendorDuplicateRecord,
 } from "~/domains/vendor/server/policy/duplicates";
+import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { readDistinctVendorPairs } from "~/domains/vendor/server/repo/vendor-name-match";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -460,6 +465,7 @@ type VendorDisplayRow = {
   id: string;
   shortcode: string;
   name: string;
+  created_at: Date | string;
   purchase_count: number;
 };
 
@@ -479,6 +485,7 @@ export async function loadVendorDuplicateDisplay(
       v.id::text AS id,
       v.shortcode,
       v.name,
+      v."createdAt" AS created_at,
       (
         SELECT count(*)::int
         FROM "Purchase" p
@@ -493,10 +500,16 @@ export async function loadVendorDuplicateDisplay(
   const display = new Map<VendorId, DuplicateMemberDisplay>();
   for (const row of rows) {
     const id = parseEntityId("vendor", row.id);
+    const createdAt =
+      row.created_at instanceof Date
+        ? row.created_at.toISOString()
+        : new Date(row.created_at).toISOString();
     display.set(id, {
       id,
       shortcode: row.shortcode,
       label: row.name,
+      connectionCount: row.purchase_count,
+      createdAt,
       facts: [
         {
           key: "purchaseCount",
@@ -516,7 +529,7 @@ export const VENDOR_DUPLICATE_OPEN_CAP = 200;
 
 /**
  * Store (Vendor) registration for the shared Likely duplicates list.
- * Active for keep-separate review; `merge` is omitted until merge undo exists.
+ * Active for keep-separate and undoable merge review through `mergeVendors`.
  */
 export const vendorDuplicateType = defineDuplicateType({
   entity: "vendor",
@@ -526,4 +539,23 @@ export const vendorDuplicateType = defineDuplicateType({
   volumeBudget: VENDOR_DUPLICATE_OPEN_CAP,
   detector: vendorDuplicateDetector,
   loadDisplay: loadVendorDuplicateDisplay,
+  merge: async (db, { targetShortcode, donorShortcodes, actor }) => {
+    const { vendor: merged, receiptId } = await mergeVendors(
+      db,
+      {
+        keepId: parseShortcodeFor("vendor", targetShortcode),
+        mergeIds: donorShortcodes.map((code) =>
+          parseShortcodeFor("vendor", code),
+        ),
+      },
+      actor,
+    );
+    return {
+      receiptId,
+      survivor: {
+        shortcode: merged.id,
+        label: merged.name,
+      },
+    };
+  },
 });

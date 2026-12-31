@@ -18,7 +18,10 @@ import {
 } from "~/server/db/schema";
 import { loadDuplicateTypeRegistry } from "~/server/entity-kernel/plugins";
 import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
-import { keepSeparateDuplicates } from "~/server/generic/duplicates/answer";
+import {
+  keepSeparateDuplicates,
+  mergeDuplicates,
+} from "~/server/generic/duplicates/answer";
 import { canonicalPairKey } from "~/server/generic/duplicates/core";
 import { readLikelyDuplicatesList } from "~/server/generic/duplicates/read";
 import {
@@ -37,6 +40,7 @@ import {
   likelyDuplicateDedupeKey,
   parseLikelyDuplicateMetadata,
 } from "~/server/generic/duplicates/storage";
+import { runUndoMerge } from "~/server/generic/merge/operations/merge-undo.server";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 describe("Shared Likely duplicates backend (Postgres integration)", () => {
@@ -414,11 +418,12 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(storeGroup.entity).toBe("vendor");
     expect(storeGroup.label).toBe("Stores");
     expect(storeGroup.count).toBe(1);
-    expect(storeGroup.isMergeAvailable).toBe(false);
+    expect(storeGroup.isMergeAvailable).toBe(true);
     expect(storeGroup.rows).toHaveLength(1);
     expect(storeGroup.possibleRows).toHaveLength(1);
     expect(storeGroup.rows[0]!.rank).toBe("likely");
-    expect(storeGroup.rows[0]!.isMergeAvailable).toBe(false);
+    expect(storeGroup.rows[0]!.isMergeAvailable).toBe(true);
+    expect(storeGroup.rows[0]!.defaultKeepId).toBe(likelyA.shortcode);
     expect(storeGroup.rows[0]!.aiNote).toBeNull();
     expect(storeGroup.rows[0]!.evidence[0]!.text).toBe(
       "Same name, ignoring punctuation and endings like LLC",
@@ -533,11 +538,11 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry enables Stores while keeping Purchases inactive, with no merge hook yet.
+    // 1. Production registry enables Stores (with merge hook) while keeping Purchases inactive without a hook.
     const prodRegistry = await loadDuplicateTypeRegistry();
     expect(prodRegistry.get("vendor")?.active).toBe(true);
-    expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(false);
-    expect(prodRegistry.get("vendor")?.merge).toBeUndefined();
+    expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(true);
+    expect(prodRegistry.get("vendor")?.merge).toBeDefined();
     expect(prodRegistry.get("vendor")?.volumeBudget).toBe(200);
     expect(prodRegistry.get("purchase")?.active).toBe(false);
     expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(false);
@@ -701,5 +706,400 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     );
     expect(reevalAfterDistinct.opened).toBe(0);
     expect(reevalAfterDistinct.reopened).toBe(0);
+  });
+
+  it("merges Store rows per-transaction, enforces stale/marked-distinct/bulk-possible/unsupported rules, isolates batch failures, and undo restores both without returning to the list", async () => {
+    const { party, actor } = await createMemberContext();
+    const activePurchaseType: AnyDuplicateTypeEntry = {
+      ...purchaseDuplicateType,
+      active: true,
+    };
+    const registry = createDuplicateTypeRegistry([
+      activeVendorType,
+      activePurchaseType,
+    ]);
+
+    // 1. Pair 1: `likely` Store pair for merge + undo round-trip.
+    const storeKeep = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Cedar Roasters",
+    });
+    const storeDonor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Cedar Roasters LLC",
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeDonor.id,
+      date: "2026-06-01",
+      statedTotal: 1_500n,
+    });
+
+    // 2. Pair 2: `likely` Store pair that will go stale before merge.
+    const staleA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Drift Paper",
+    });
+    const staleB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Drift Paper Inc.",
+    });
+
+    // 3. Pair 3: `likely` Store pair that gets marked distinct while open.
+    const distinctA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Birch Supply",
+    });
+    const distinctB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Birch Supply Co.",
+    });
+
+    // 4. Pair 4: `likely` Store pair that fails mid-merge (shared orderId collision without orderChoices).
+    const collideA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Pine Hardware",
+    });
+    const collideB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Pine Hardware LLC",
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: collideA.id,
+      date: "2026-06-02",
+      orderId: "SYN-ORD-DUP-1",
+      statedTotal: 2_000n,
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: collideB.id,
+      date: "2026-06-02",
+      orderId: "SYN-ORD-DUP-1",
+      statedTotal: 2_000n,
+    });
+
+    // 5. Pair 5: `likely` Store pair in the same batch as the failing pair (must still commit).
+    const batchGoodA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Willow Books",
+    });
+    const batchGoodB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Synthetic Willow Books Inc.",
+    });
+
+    // 6. Pair 6: `possible` (weak) Store pair (`store_name_extends` with live Purchases).
+    const weakA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Alder Goods",
+    });
+    const weakB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Alder Goods Outlet",
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: weakA.id,
+      date: "2026-06-03",
+      statedTotal: 900n,
+    });
+    await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: weakB.id,
+      date: "2026-06-04",
+      statedTotal: 1_100n,
+    });
+
+    // 7. Unsupported type: Purchase duplicate pair (no merge hook).
+    const account = await makeBankAccount();
+    const purStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Unsupported Market",
+    });
+    const purA = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: purStore.id,
+      date: "2026-06-05",
+      orderId: "SYN-PUR-UNSUP-1",
+      statedTotal: 2_500n,
+    });
+    const purB = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: purStore.id,
+      date: "2026-06-05",
+      amountMinor: 2_500n,
+    });
+
+    await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    await evaluateDuplicateIds(ctx.db, registry, "purchase", [
+      purA.id,
+      purB.id,
+    ]);
+
+    const listed = await readLikelyDuplicatesList(ctx.db, registry);
+    const storeGroup = listed.groups.find((g) => g.entity === "vendor")!;
+    const purchaseGroup = listed.groups.find((g) => g.entity === "purchase")!;
+
+    const findRow = (
+      rows: typeof storeGroup.rows,
+      codeA: string,
+      codeB: string,
+    ) =>
+      rows.find((row) => {
+        const ids = new Set(row.members.map((m) => m.id));
+        return ids.has(codeA) && ids.has(codeB);
+      })!;
+
+    const rowMain = findRow(
+      storeGroup.rows,
+      storeKeep.shortcode,
+      storeDonor.shortcode,
+    );
+    const rowStale = findRow(
+      storeGroup.rows,
+      staleA.shortcode,
+      staleB.shortcode,
+    );
+    const rowDistinct = findRow(
+      storeGroup.rows,
+      distinctA.shortcode,
+      distinctB.shortcode,
+    );
+    const rowCollide = findRow(
+      storeGroup.rows,
+      collideA.shortcode,
+      collideB.shortcode,
+    );
+    const rowBatchGood = findRow(
+      storeGroup.rows,
+      batchGoodA.shortcode,
+      batchGoodB.shortcode,
+    );
+    const rowWeak = findRow(
+      storeGroup.possibleRows,
+      weakA.shortcode,
+      weakB.shortcode,
+    );
+    const rowPurchase = findRow(
+      purchaseGroup.rows,
+      purA.shortcode,
+      purB.shortcode,
+    );
+
+    // Mutate staleB so pair 2 no longer matches.
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic Unrelated Florist" })
+      .where(eq(vendor.id, staleB.id));
+
+    // Mark pair 3 distinct via Decision while its question row stays open.
+    const [distinctSubject, distinctSlot] = [
+      `vendor:${distinctA.id}`,
+      `vendor:${distinctB.id}`,
+    ].sort();
+    await getDb(ctx.db).insert(decision).values({
+      channel: "identity",
+      subject: distinctSubject!,
+      slot: distinctSlot!,
+      other: distinctSlot!,
+      field: null,
+      kind: "distinct",
+      value: null,
+      actorKind: "member",
+      actorId: actor.userId,
+    });
+
+    // A) Batch with: 1 good row + 1 failing mid-merge row + 1 stale row + 1 marked-distinct row + 1 weak row + 1 unsupported type.
+    const batchResult = await mergeDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      {
+        rows: [
+          { questionId: rowBatchGood.id, keepId: batchGoodB.shortcode },
+          { questionId: rowCollide.id, keepId: collideA.shortcode },
+          { questionId: rowStale.id, keepId: staleA.shortcode },
+          { questionId: rowDistinct.id, keepId: distinctA.shortcode },
+          { questionId: rowWeak.id, keepId: weakA.shortcode },
+          { questionId: rowPurchase.id, keepId: purA.shortcode },
+        ],
+      },
+    );
+
+    expect(batchResult.merged).toHaveLength(1);
+    expect(batchResult.merged[0]).toMatchObject({
+      questionId: rowBatchGood.id,
+      survivor: {
+        entity: "vendor",
+        id: batchGoodB.shortcode,
+        label: "The Synthetic Willow Books Inc.",
+      },
+    });
+    expect(batchResult.skipped).toEqual([
+      expect.objectContaining({
+        questionId: rowCollide.id,
+        reason: "merge_failed",
+      }),
+      expect.objectContaining({
+        questionId: rowStale.id,
+        reason: "stale_evidence",
+      }),
+      expect.objectContaining({
+        questionId: rowDistinct.id,
+        reason: "marked_distinct",
+      }),
+      expect.objectContaining({
+        questionId: rowWeak.id,
+        reason: "bulk_possible_refused",
+      }),
+      expect.objectContaining({
+        questionId: rowPurchase.id,
+        reason: "unsupported",
+      }),
+    ]);
+
+    // Verify failing row rolled back cleanly (both collide vendors remain live and question stays open).
+    const collideVendors = await getDb(ctx.db)
+      .select({ id: vendor.id, deletedAt: vendor.deletedAt })
+      .from(vendor)
+      .where(sql`${vendor.id} IN (${collideA.id}::uuid, ${collideB.id}::uuid)`);
+    expect(collideVendors.every((row) => row.deletedAt === null)).toBe(true);
+
+    // B) Weak (`possible`) row accepted on its own (single-row call).
+    const singleWeakResult = await mergeDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      {
+        rows: [{ questionId: rowWeak.id, keepId: weakA.shortcode }],
+      },
+    );
+    expect(singleWeakResult.skipped).toEqual([]);
+    expect(singleWeakResult.merged).toHaveLength(1);
+    expect(singleWeakResult.merged[0]!.survivor.id).toBe(weakA.shortcode);
+
+    // C) Single merge of pair 1 keeping `storeKeep` (even though `storeDonor` had the purchase -> tests explicit keeper choice),
+    //    then undo restores both Stores and the pair does NOT come back to the list.
+    expect(rowMain.defaultKeepId).toBe(storeDonor.shortcode);
+    const mergeMain = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [{ questionId: rowMain.id, keepId: storeKeep.shortcode }],
+    });
+    expect(mergeMain.skipped).toEqual([]);
+    expect(mergeMain.merged).toHaveLength(1);
+    const mergedMain = mergeMain.merged[0]!;
+    expect(mergedMain.survivor).toEqual({
+      entity: "vendor",
+      id: storeKeep.shortcode,
+      label: "Synthetic Cedar Roasters",
+    });
+
+    // Donor is soft-deleted; question is answered.
+    const [donorAfterMerge] = await getDb(ctx.db)
+      .select({ deletedAt: vendor.deletedAt })
+      .from(vendor)
+      .where(eq(vendor.id, storeDonor.id));
+    expect(donorAfterMerge!.deletedAt).not.toBeNull();
+
+    const [questionAfterMerge] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, rowMain.id));
+    expect(questionAfterMerge!.status).toBe("answered");
+
+    // Undo the merge via generic `runUndoMerge`.
+    const undoRes = await runUndoMerge(
+      ctx.db,
+      {
+        entity: "vendor",
+        id: mergedMain.survivor.id,
+        receiptId: mergedMain.receiptId,
+      },
+      actor,
+    );
+    expect(undoRes.status).toBe("undone");
+
+    // Both Stores are live again.
+    const bothAfterUndo = await getDb(ctx.db)
+      .select({ id: vendor.id, deletedAt: vendor.deletedAt })
+      .from(vendor)
+      .where(
+        sql`${vendor.id} IN (${storeKeep.id}::uuid, ${storeDonor.id}::uuid)`,
+      );
+    expect(bothAfterUndo).toHaveLength(2);
+    expect(bothAfterUndo.every((row) => row.deletedAt === null)).toBe(true);
+
+    // Re-sweeping and reading the list must NOT bring the undone pair back.
+    await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    const listedAfterUndo = await readLikelyDuplicatesList(ctx.db, registry);
+    const vendorRowsAfterUndo =
+      listedAfterUndo.groups
+        .find((g) => g.entity === "vendor")
+        ?.rows.concat(
+          listedAfterUndo.groups.find((g) => g.entity === "vendor")
+            ?.possibleRows ?? [],
+        ) ?? [];
+    expect(
+      vendorRowsAfterUndo.some((row) => {
+        const ids = new Set(row.members.map((m) => m.id));
+        return ids.has(storeKeep.shortcode) && ids.has(storeDonor.shortcode);
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps earlier merges when a later row fails unexpectedly, and rolls back a merge whose row can't be answered", async () => {
+    const { party, actor } = await createMemberContext();
+    const pairs = await Promise.all(
+      [
+        "Synthetic Aspen Tea",
+        "Synthetic Rowan Tools",
+        "Synthetic Hazel Yarn",
+      ].map(async (name) => ({
+        keep: await insertFieldsFixture(ctx.db, "vendor", { name }),
+        donor: await insertFieldsFixture(ctx.db, "vendor", {
+          name: `${name} LLC`,
+        }),
+      })),
+    );
+    const [good, broken, unanswerable] = pairs;
+    const registry = createDuplicateTypeRegistry([
+      {
+        ...activeVendorType,
+        merge: async (db, input) => {
+          const result = await activeVendorType.merge!(db, input);
+          if (input.targetId === broken!.keep.id)
+            throw new Error("Synthetic failure after writing");
+          if (input.targetId === unanswerable!.keep.id)
+            await getDb(db)
+              .update(needsYouQuestion)
+              .set({ status: "dismissed" })
+              .where(eq(needsYouQuestion.status, "open"));
+          return result;
+        },
+      },
+    ]);
+    await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    const { groups } = await readLikelyDuplicatesList(ctx.db, registry);
+    const rows = pairs.map(({ keep }) => ({
+      questionId: groups[0]!.rows.find((row) =>
+        row.members.some((member) => member.id === keep.shortcode),
+      )!.id,
+      keepId: keep.shortcode,
+    }));
+
+    const result = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows,
+    });
+    expect(result.merged.map((row) => row.questionId)).toEqual([
+      rows[0]!.questionId,
+    ]);
+    expect(result.skipped).toEqual([
+      expect.objectContaining({
+        questionId: rows[1]!.questionId,
+        reason: "merge_failed",
+      }),
+      expect.objectContaining({
+        questionId: rows[2]!.questionId,
+        reason: "not_found",
+      }),
+    ]);
+    const live = await getDb(ctx.db)
+      .select({ id: vendor.id })
+      .from(vendor)
+      .where(sql`${vendor.deletedAt} IS NULL`);
+    const liveIds = new Set(live.map((row) => row.id));
+    expect(liveIds.has(good!.donor.id)).toBe(false);
+    for (const { donor } of [broken!, unanswerable!])
+      expect(liveIds.has(donor.id)).toBe(true);
+    const open = await getDb(ctx.db)
+      .select({ id: needsYouQuestion.id })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.status, "open"));
+    expect(open.map((row) => row.id)).toEqual(
+      expect.arrayContaining([rows[1]!.questionId, rows[2]!.questionId]),
+    );
   });
 });

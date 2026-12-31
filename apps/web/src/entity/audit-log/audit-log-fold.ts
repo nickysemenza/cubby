@@ -32,6 +32,12 @@ const sameWriter = (a: FoldableAuditEntry, b: FoldableAuditEntry) =>
   a.device?.id === b.device?.id &&
   a.runId === b.runId;
 
+const isMergeAuditEntry = (entry: FoldableAuditEntry): boolean =>
+  entry.changes !== null &&
+  ("mergedFrom" in entry.changes ||
+    "mergeReceiptId" in entry.changes ||
+    "mergeUndoneReceiptId" in entry.changes);
+
 /**
  * Consecutive updates to one record by the same writer (person, channel,
  * write source, reported client name, OAuth client, device and run) within ten
@@ -55,6 +61,8 @@ export function foldAuditEntries<Entry extends FoldableAuditEntry>(
       entry.entityId === previous.entityId &&
       !entry.provenance &&
       !previous.provenance &&
+      !isMergeAuditEntry(entry) &&
+      !isMergeAuditEntry(previous) &&
       sameWriter(entry, previous) &&
       Math.abs(previous.createdAt.getTime() - entry.createdAt.getTime()) <=
         FOLD_WINDOW_MS

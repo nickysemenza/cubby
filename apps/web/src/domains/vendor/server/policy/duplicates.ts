@@ -306,15 +306,20 @@ export function evaluateVendorDuplicateEvidence(
     });
   }
 
-  if (
-    candidate.likelyPurchasePairCount >= 1 &&
-    areStoreNamesRelated(left, right)
-  ) {
-    items.push({
-      code: "store_likely_purchase_pair",
-      weight: "strong",
-      facts: { count: candidate.likelyPurchasePairCount },
-    });
+  if (candidate.likelyPurchasePairCount >= 1) {
+    if (areStoreLabelsRelated(left.name, right.name)) {
+      items.push({
+        code: "store_likely_purchase_pair",
+        weight: "strong",
+        facts: { count: candidate.likelyPurchasePairCount },
+      });
+    } else if (areStoreNamesRelated(left, right)) {
+      items.push({
+        code: "store_likely_purchase_pair",
+        weight: "weak",
+        facts: { count: candidate.likelyPurchasePairCount },
+      });
+    }
   }
 
   if (!sameNormalizedName && left.hasLivePurchase && right.hasLivePurchase) {

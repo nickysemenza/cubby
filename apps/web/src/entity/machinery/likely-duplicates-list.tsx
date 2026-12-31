@@ -3,8 +3,10 @@ import type {
   DuplicateRow,
   DuplicatesListOutput,
   KeepSeparateDuplicatesOutput,
-  KeepSeparateSkippedRow,
+  MergeDuplicateRowInput,
+  MergeDuplicatesOutput,
 } from "@cubby/schemas/duplicates";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { NeedsYouDomain } from "@cubby/schemas/needs-you";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
@@ -13,6 +15,14 @@ import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
+import {
+  MergeUndoControl,
+  MergeUndoRefusalNotice,
+  type MergeUndoOperations,
+  type MergeUndoState,
+  type MergeUndoTarget,
+  useMergeUndo,
+} from "~/entity/merge/merge-undo";
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
 import { formatCount } from "~/lib/number-format";
 import { WarningIcon } from "~/ui/icons/warning.gen";
@@ -40,23 +50,28 @@ import { Panel } from "~/ui/surfaces/panel";
 
 import {
   applyKeepSeparateOutcome,
+  applyMergeOutcome,
   buildDuplicateListLayout,
   collectDeclaredFacts,
   describeDuplicateRow,
   duplicateRowToCompareQuestion,
+  type DuplicateSkippedNotice,
   type DuplicateTableSection,
   type FactCell,
   filterDuplicatesListByDomain,
+  type MergedDuplicateRowEntry,
   orderedMembers,
   presentRowFact,
   reconcileSelectionByDigest,
   runKeepSeparateBatched,
+  runMergeBatched,
+  selectedKeepIdForRow,
   toggleRowsSelection,
 } from "./likely-duplicates-model";
 
 /** Shared line height so record pills and aligned fact lines stay level. */
 const LINE_CLASS = "flex min-h-6 items-center leading-6";
-const RECORDS_COL = "max-w-36 min-w-32 sm:max-w-52 sm:min-w-40";
+const RECORDS_COL = "max-w-44 min-w-36 sm:max-w-56 sm:min-w-44";
 const WHY_COL = "max-w-44 min-w-40 sm:max-w-72 sm:min-w-48";
 
 function FactValue({ cell, label }: { cell: FactCell; label: string }) {
@@ -93,11 +108,40 @@ function RowEvidence({
   row,
   orphanCause,
   skipped,
+  merged,
+  undoState,
 }: {
   row: DuplicateRow;
   orphanCause?: DuplicateCauseRef | null;
-  skipped?: KeepSeparateSkippedRow;
+  skipped?: DuplicateSkippedNotice;
+  merged?: MergedDuplicateRowEntry | null;
+  undoState?: MergeUndoState;
 }) {
+  if (merged) {
+    return (
+      <div className="flex min-w-0 flex-col gap-1.5 whitespace-normal">
+        <div
+          data-testid={`duplicate-merged-${row.id}`}
+          className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground"
+        >
+          <span>Merged into</span>
+          <EntityRefLink
+            entity={merged.survivor.entity}
+            id={merged.survivor.id}
+            name={merged.survivor.label ?? undefined}
+          />
+        </div>
+        {undoState?.status === "refused" ? (
+          <MergeUndoRefusalNotice refusal={undoState.refusal} />
+        ) : undoState?.status === "unavailable" ? (
+          <output className="text-xs text-warning-ink">
+            {undoState.reason}
+          </output>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-w-0 flex-col gap-1 whitespace-normal">
       {orphanCause ? (
@@ -167,20 +211,30 @@ function RowEvidence({
 function DuplicateSectionTable({
   section,
   selected,
+  keepByRowId,
   skippedById,
   pendingRowIds,
   busy,
+  canInlineKeepChoice,
+  undoStateFor,
+  onUndoMerge,
   onToggleRows,
+  onChooseKeep,
   onCompare,
   onKeepSeparateSingle,
   headingLevel,
 }: {
   section: DuplicateTableSection;
   selected?: ReadonlyMap<string, string>;
-  skippedById: ReadonlyMap<string, KeepSeparateSkippedRow>;
+  keepByRowId: ReadonlyMap<string, string>;
+  skippedById: ReadonlyMap<string, DuplicateSkippedNotice>;
   pendingRowIds: ReadonlySet<string>;
   busy: boolean;
+  canInlineKeepChoice: boolean;
+  undoStateFor: (receiptId: string) => MergeUndoState;
+  onUndoMerge: (target: MergeUndoTarget) => void;
   onToggleRows?: (rows: readonly DuplicateRow[], checked: boolean) => void;
+  onChooseKeep: (rowId: string, keepId: string) => void;
   onCompare: (row: DuplicateRow, trigger: HTMLElement | null) => void;
   onKeepSeparateSingle?: (row: DuplicateRow) => void;
   headingLevel: "h3" | "h4";
@@ -188,15 +242,17 @@ function DuplicateSectionTable({
   const headingId = useId();
   const Heading = headingLevel;
   const selectable = Boolean(onToggleRows);
-  const sectionRows = section.rows.map((entry) => entry.row);
+  const openSectionRows = section.rows
+    .filter((entry) => !entry.merged)
+    .map((entry) => entry.row);
   const selectedInSection =
     selectable && selected
-      ? sectionRows.filter((r) => selected.get(r.id) === r.digest).length
+      ? openSectionRows.filter((r) => selected.get(r.id) === r.digest).length
       : 0;
   const allSelected =
     selectable &&
-    sectionRows.length > 0 &&
-    selectedInSection === sectionRows.length;
+    openSectionRows.length > 0 &&
+    selectedInSection === openSectionRows.length;
   const headingCount =
     section.nestedCount > 0
       ? `${formatCount(section.ownCount)}, with ${formatCount(section.nestedCount)} linked below`
@@ -219,7 +275,7 @@ function DuplicateSectionTable({
         </span>
       </div>
 
-      <Panel tone="default" flush className="overflow-hidden">
+      <Panel tone="default" flush className="overflow-x-auto">
         <Table aria-labelledby={headingId} className="w-full">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -229,9 +285,9 @@ function DuplicateSectionTable({
                     aria-label={`Select all in ${section.label}`}
                     checked={allSelected}
                     indeterminate={selectedInSection > 0 && !allSelected}
-                    disabled={busy}
+                    disabled={busy || openSectionRows.length === 0}
                     onCheckedChange={(checked) =>
-                      onToggleRows?.(sectionRows, Boolean(checked))
+                      onToggleRows?.(openSectionRows, Boolean(checked))
                     }
                   />
                 </TableHead>
@@ -248,12 +304,20 @@ function DuplicateSectionTable({
           </TableHeader>
           <TableBody>
             {section.rows.map((displayRow) => {
-              const { row, depth, sameFactSchemaAsTable } = displayRow;
+              const { row, depth, sameFactSchemaAsTable, merged } = displayRow;
               const members = orderedMembers(row);
               const nested = depth > 0;
               const checked =
-                selectable && selected?.get(row.id) === row.digest;
+                !merged && selectable && selected?.get(row.id) === row.digest;
               const skipped = skippedById.get(row.id);
+              const showKeepPicker =
+                canInlineKeepChoice && !merged && row.isMergeAvailable;
+              const keepId = showKeepPicker
+                ? selectedKeepIdForRow(row, keepByRowId)
+                : null;
+              const undoState = merged
+                ? undoStateFor(merged.receiptId)
+                : undefined;
 
               return (
                 <TableRow
@@ -261,24 +325,28 @@ function DuplicateSectionTable({
                   data-state={checked ? "selected" : undefined}
                   data-duplicate-row={row.id}
                   data-duplicate-nested={nested ? "true" : undefined}
+                  data-duplicate-merged={merged ? "true" : undefined}
                   className={cn(
                     "align-top",
                     nested && "bg-well/40",
-                    skipped && "bg-warning-surface/25",
+                    merged && "bg-well/30",
+                    skipped && !merged && "bg-warning-surface/25",
                   )}
                 >
                   {selectable ? (
                     <TableCell className="w-8 py-2 pr-1 align-top">
-                      <div className={LINE_CLASS}>
-                        <Checkbox
-                          aria-label={`Select ${describeDuplicateRow(row)}`}
-                          checked={checked}
-                          disabled={busy}
-                          onCheckedChange={(next) =>
-                            onToggleRows?.([row], Boolean(next))
-                          }
-                        />
-                      </div>
+                      {merged ? null : (
+                        <div className={LINE_CLASS}>
+                          <Checkbox
+                            aria-label={`Select ${describeDuplicateRow(row)}`}
+                            checked={checked}
+                            disabled={busy}
+                            onCheckedChange={(next) =>
+                              onToggleRows?.([row], Boolean(next))
+                            }
+                          />
+                        </div>
+                      )}
                     </TableCell>
                   ) : null}
 
@@ -301,25 +369,56 @@ function DuplicateSectionTable({
                           Linked below {displayRow.parentLabel}.{" "}
                         </span>
                       ) : null}
-                      <ul className="flex min-w-0 flex-col items-start gap-1">
-                        {members.map((member, index) => (
-                          <li
-                            key={member.id}
-                            className={cn(LINE_CLASS, "max-w-full min-w-0")}
-                          >
-                            <span className="sr-only">
-                              {index === 0
-                                ? "Record: "
-                                : "Possible duplicate: "}
-                            </span>
-                            <EntityRefLink
-                              entity={member.entity}
-                              id={member.id}
-                              name={member.label ?? undefined}
-                              className="max-w-full"
-                            />
-                          </li>
-                        ))}
+                      <ul
+                        className={cn(
+                          "flex min-w-0 flex-col items-start gap-1",
+                          merged && "opacity-75",
+                        )}
+                      >
+                        {members.map((member, index) => {
+                          const isKept = keepId === member.id;
+                          return (
+                            <li
+                              key={member.id}
+                              className={cn(
+                                LINE_CLASS,
+                                "max-w-full min-w-0 gap-1.5",
+                              )}
+                            >
+                              {showKeepPicker ? (
+                                <input
+                                  type="radio"
+                                  name={`keep-${row.id}`}
+                                  checked={isKept}
+                                  disabled={busy}
+                                  aria-label={`Keep ${member.label?.trim() || member.id}`}
+                                  title="Keep this record"
+                                  onChange={() =>
+                                    onChooseKeep(row.id, member.id)
+                                  }
+                                  className="size-3.5 shrink-0 accent-primary"
+                                />
+                              ) : (
+                                <span className="sr-only">
+                                  {index === 0
+                                    ? "Record: "
+                                    : "Possible duplicate: "}
+                                </span>
+                              )}
+                              <EntityRefLink
+                                entity={member.entity}
+                                id={member.id}
+                                name={member.label ?? undefined}
+                                className="max-w-full"
+                              />
+                              {showKeepPicker && isKept ? (
+                                <span className="shrink-0 text-2xs text-muted-foreground">
+                                  Keep
+                                </span>
+                              ) : null}
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   </TableCell>
@@ -331,6 +430,8 @@ function DuplicateSectionTable({
                       row={row}
                       orphanCause={displayRow.orphanCause}
                       skipped={skipped}
+                      merged={merged}
+                      undoState={undoState}
                     />
                   </TableCell>
 
@@ -365,29 +466,43 @@ function DuplicateSectionTable({
                   )}
 
                   <TableCell className="py-2 text-right align-top whitespace-nowrap">
-                    <div className="inline-flex items-center justify-end gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={(event) => onCompare(row, event.currentTarget)}
-                      >
-                        Compare
-                      </Button>
-                      {!selectable && onKeepSeparateSingle ? (
+                    {merged ? (
+                      <MergeUndoControl
+                        target={{
+                          entity: merged.survivor.entity,
+                          survivorId: merged.survivor.id,
+                          receiptId: merged.receiptId,
+                        }}
+                        state={undoState}
+                        onUndo={onUndoMerge}
+                      />
+                    ) : (
+                      <div className="inline-flex items-center justify-end gap-1.5">
                         <Button
                           type="button"
                           size="xs"
                           variant="outline"
-                          disabled={pendingRowIds.has(row.id) || busy}
-                          onClick={() => onKeepSeparateSingle(row)}
+                          onClick={(event) =>
+                            onCompare(row, event.currentTarget)
+                          }
                         >
-                          {pendingRowIds.has(row.id)
-                            ? "Saving…"
-                            : "Keep separate"}
+                          Compare
                         </Button>
-                      ) : null}
-                    </div>
+                        {!selectable && onKeepSeparateSingle ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={pendingRowIds.has(row.id) || busy}
+                            onClick={() => onKeepSeparateSingle(row)}
+                          >
+                            {pendingRowIds.has(row.id)
+                              ? "Saving…"
+                              : "Keep separate"}
+                          </Button>
+                        ) : null}
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               );
@@ -407,9 +522,11 @@ export interface LikelyDuplicatesListViewProps {
   readonly onKeepSeparate: (
     questionIds: readonly string[],
   ) => Promise<KeepSeparateDuplicatesOutput> | KeepSeparateDuplicatesOutput;
-  /** Rendered as "Merge N selected" only when every ticked row has `isMergeAvailable`. */
-  readonly onMergeSelected?: (rows: readonly DuplicateRow[]) => void;
-  readonly initialSkipped?: ReadonlyMap<string, KeepSeparateSkippedRow>;
+  readonly onMerge?: (
+    rows: readonly MergeDuplicateRowInput[],
+  ) => Promise<MergeDuplicatesOutput> | MergeDuplicatesOutput;
+  readonly mergeUndoOperations?: MergeUndoOperations;
+  readonly initialSkipped?: ReadonlyMap<string, DuplicateSkippedNotice>;
   readonly headingRef?: RefObject<HTMLHeadingElement | null>;
   readonly headerAside?: ReactNode;
   readonly showHeader?: boolean;
@@ -421,7 +538,8 @@ export function LikelyDuplicatesListView({
   error,
   onRetry,
   onKeepSeparate,
-  onMergeSelected,
+  onMerge,
+  mergeUndoOperations,
   initialSkipped,
   headingRef,
   headerAside,
@@ -430,23 +548,41 @@ export function LikelyDuplicatesListView({
   const [selected, setSelected] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
+  const [keepByRowId, setKeepByRowId] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const [appliedIds, setAppliedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [mergedById, setMergedById] = useState<
+    ReadonlyMap<string, MergedDuplicateRowEntry>
+  >(() => new Map());
   const [skippedById, setSkippedById] = useState<
-    ReadonlyMap<string, KeepSeparateSkippedRow>
+    ReadonlyMap<string, DuplicateSkippedNotice>
   >(() => new Map(initialSkipped ?? []));
   const [pendingRowIds, setPendingRowIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [pendingAction, setPendingAction] = useState<
+    "keep_separate" | "merge" | null
+  >(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<unknown>(null);
+  const [actionError, setActionError] = useState<{
+    readonly title: string;
+    readonly error: unknown;
+  } | null>(null);
   const [comparingRowId, setComparingRowId] = useState<string | null>(null);
   const compareTriggerRef = useRef<HTMLElement | null>(null);
 
-  const layout = buildDuplicateListLayout(data?.groups ?? [], appliedIds);
-  const allVisibleRows = [...layout.listedRows, ...layout.possibleRows];
-  const visibleIds = new Set(allVisibleRows.map((row) => row.id));
+  const mergeUndo = useMergeUndo({ operations: mergeUndoOperations });
+
+  const layout = buildDuplicateListLayout(
+    data?.groups ?? [],
+    appliedIds,
+    mergedById,
+  );
+  const openRows = [...layout.listedRows, ...layout.possibleRows];
+  const visibleIds = new Set(layout.allVisibleRows.map((row) => row.id));
   const activeSelection = reconcileSelectionByDigest(
     selected,
     layout.listedRows,
@@ -460,11 +596,19 @@ export function LikelyDuplicatesListView({
   const canBulkMerge =
     tickedRows.length > 0 &&
     tickedRows.every((row) => row.isMergeAvailable) &&
-    onMergeSelected !== undefined;
+    onMerge !== undefined;
   const comparingRow = comparingRowId
-    ? (allVisibleRows.find((row) => row.id === comparingRowId) ?? null)
+    ? (openRows.find((row) => row.id === comparingRowId) ?? null)
     : null;
   const isBusy = pendingRowIds.size > 0;
+
+  const chooseKeep = (rowId: string, keepId: string) => {
+    setKeepByRowId((prev) => {
+      const next = new Map(prev);
+      next.set(rowId, keepId);
+      return next;
+    });
+  };
 
   const openCompare = (row: DuplicateRow, trigger: HTMLElement | null) => {
     compareTriggerRef.current = trigger;
@@ -474,6 +618,7 @@ export function LikelyDuplicatesListView({
   const runKeepSeparate = async (questionIds: readonly string[]) => {
     if (questionIds.length === 0 || isBusy) return;
     setActionError(null);
+    setPendingAction("keep_separate");
     setPendingRowIds(new Set(questionIds));
     try {
       const { outcome, error: batchError } = await runKeepSeparateBatched(
@@ -494,9 +639,106 @@ export function LikelyDuplicatesListView({
         }
         if (next.notice && !batchError) toast.success(next.notice);
       }
-      if (batchError) setActionError(batchError);
+      if (batchError) {
+        setActionError({
+          title: "Couldn’t keep records separate.",
+          error: batchError,
+        });
+      }
     } finally {
       setPendingRowIds(new Set());
+      setPendingAction(null);
+    }
+  };
+
+  const runMerge = async (rows: readonly DuplicateRow[]) => {
+    if (!onMerge || rows.length === 0 || isBusy) return;
+    const contextByRowId = new Map<
+      string,
+      {
+        readonly row: DuplicateRow;
+        readonly sectionEntity: ShortcodeEntity;
+        readonly sectionLabel: string;
+        readonly isPossible: boolean;
+      }
+    >();
+    for (const group of data?.groups ?? []) {
+      for (const row of group.rows) {
+        contextByRowId.set(row.id, {
+          row,
+          sectionEntity: group.entity,
+          sectionLabel: group.label,
+          isPossible: false,
+        });
+      }
+      for (const row of group.possibleRows) {
+        contextByRowId.set(row.id, {
+          row,
+          sectionEntity: group.entity,
+          sectionLabel: group.label,
+          isPossible: true,
+        });
+      }
+    }
+
+    const requestRows: MergeDuplicateRowInput[] = rows.map((row) => ({
+      questionId: row.id,
+      keepId: selectedKeepIdForRow(row, keepByRowId),
+    }));
+
+    setActionError(null);
+    setPendingAction("merge");
+    setPendingRowIds(new Set(rows.map((row) => row.id)));
+    try {
+      const { outcome, error: batchError } = await runMergeBatched(
+        requestRows,
+        onMerge,
+      );
+      if (outcome.merged.length > 0 || outcome.skipped.length > 0) {
+        const next = applyMergeOutcome(
+          { mergedById, skippedById: activeSkipped, selected: activeSelection },
+          outcome,
+          contextByRowId,
+        );
+        setMergedById(next.mergedById);
+        setSkippedById(next.skippedById);
+        setSelected(next.selected);
+        setActionNotice(next.notice);
+        if (
+          comparingRowId &&
+          outcome.merged.some((item) => item.questionId === comparingRowId)
+        ) {
+          setComparingRowId(null);
+        }
+        if (!batchError) {
+          if (outcome.merged.length === 1) {
+            const single = outcome.merged[0]!;
+            const message =
+              outcome.skipped.length > 0 && next.notice
+                ? next.notice
+                : single.survivor.label
+                  ? `Merged into ${single.survivor.label}`
+                  : "Merged duplicate records";
+            void mergeUndo.notifyMergeSuccess({
+              entity: single.survivor.entity,
+              survivorId: single.survivor.id,
+              receiptId: single.receiptId,
+              message,
+            });
+          } else if (next.notice) {
+            toast.success(next.notice);
+          }
+        }
+      }
+      if (batchError) {
+        setActionError({
+          title: "Couldn’t merge records.",
+          error: batchError,
+        });
+      }
+    } finally {
+      setPendingRowIds(new Set());
+      setPendingAction(null);
     }
   };
 
@@ -569,6 +811,13 @@ export function LikelyDuplicatesListView({
     );
   }
 
+  const comparingKeepId = comparingRow
+    ? selectedKeepIdForRow(comparingRow, keepByRowId)
+    : null;
+  const comparingCanMerge = Boolean(
+    comparingRow && comparingRow.isMergeAvailable && onMerge,
+  );
+
   return (
     <div
       data-testid="likely-duplicates-list"
@@ -586,6 +835,19 @@ export function LikelyDuplicatesListView({
             {formatCount(tickedRows.length)} selected
           </span>
           <div className="flex flex-wrap items-center gap-2">
+            {canBulkMerge ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                disabled={isBusy}
+                onClick={() => void runMerge(tickedRows)}
+              >
+                {pendingAction === "merge"
+                  ? "Merging…"
+                  : `Merge ${formatCount(tickedRows.length)}`}
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="xs"
@@ -595,19 +857,10 @@ export function LikelyDuplicatesListView({
                 void runKeepSeparate(tickedRows.map((row) => row.id))
               }
             >
-              {isBusy ? "Keeping separate…" : "Keep separate"}
+              {pendingAction === "keep_separate"
+                ? "Keeping separate…"
+                : "Keep separate"}
             </Button>
-            {canBulkMerge && onMergeSelected ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                disabled={isBusy}
-                onClick={() => onMergeSelected(tickedRows)}
-              >
-                Merge {formatCount(tickedRows.length)} selected
-              </Button>
-            ) : null}
             <Button
               type="button"
               size="xs"
@@ -623,8 +876,8 @@ export function LikelyDuplicatesListView({
 
       {actionError ? (
         <ActionFailureNotice
-          title="Couldn’t keep records separate."
-          error={actionError}
+          title={actionError.title}
+          error={actionError.error}
         />
       ) : null}
       {actionNotice ? (
@@ -645,10 +898,15 @@ export function LikelyDuplicatesListView({
               key={section.entity}
               section={section}
               selected={activeSelection}
+              keepByRowId={keepByRowId}
               skippedById={activeSkipped}
               pendingRowIds={pendingRowIds}
               busy={isBusy}
+              canInlineKeepChoice={onMerge !== undefined}
+              undoStateFor={mergeUndo.stateFor}
+              onUndoMerge={(target) => void mergeUndo.undo(target)}
               headingLevel="h3"
+              onChooseKeep={chooseKeep}
               onToggleRows={(rows, checked) =>
                 setSelected((prev) =>
                   toggleRowsSelection(
@@ -679,10 +937,15 @@ export function LikelyDuplicatesListView({
                 <DuplicateSectionTable
                   key={section.entity}
                   section={section}
+                  keepByRowId={keepByRowId}
                   skippedById={activeSkipped}
                   pendingRowIds={pendingRowIds}
                   busy={isBusy}
+                  canInlineKeepChoice={false}
+                  undoStateFor={mergeUndo.stateFor}
+                  onUndoMerge={(target) => void mergeUndo.undo(target)}
                   headingLevel="h4"
+                  onChooseKeep={chooseKeep}
                   onCompare={openCompare}
                   onKeepSeparateSingle={(row) => void runKeepSeparate([row.id])}
                 />
@@ -718,14 +981,29 @@ export function LikelyDuplicatesListView({
               <Button
                 type="button"
                 size="sm"
-                variant="default"
+                variant={comparingCanMerge ? "outline" : "default"}
                 disabled={isBusy}
                 onClick={() => void runKeepSeparate([comparingRow.id])}
               >
-                {pendingRowIds.has(comparingRow.id)
+                {pendingAction === "keep_separate" &&
+                pendingRowIds.has(comparingRow.id)
                   ? "Keeping separate…"
                   : "Keep separate"}
               </Button>
+              {comparingCanMerge ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  disabled={isBusy}
+                  onClick={() => void runMerge([comparingRow])}
+                >
+                  {pendingAction === "merge" &&
+                  pendingRowIds.has(comparingRow.id)
+                    ? "Merging…"
+                    : "Merge"}
+                </Button>
+              ) : null}
             </div>
           ) : undefined
         }
@@ -736,6 +1014,43 @@ export function LikelyDuplicatesListView({
               item={duplicateRowToCompareQuestion(comparingRow)}
               autoLoadLinked
             />
+            {comparingCanMerge ? (
+              <fieldset
+                data-testid="compare-keep-selector"
+                className="flex min-w-0 flex-col gap-1.5 border-t border-hairline-soft pt-3"
+              >
+                <legend className="text-xs font-medium text-muted-foreground">
+                  Record to keep
+                </legend>
+                <div className="flex flex-wrap items-center gap-3">
+                  {orderedMembers(comparingRow).map((member) => {
+                    const checked = comparingKeepId === member.id;
+                    return (
+                      <label
+                        key={member.id}
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-xs"
+                      >
+                        <input
+                          type="radio"
+                          name={`compare-keep-${comparingRow.id}`}
+                          checked={checked}
+                          disabled={isBusy}
+                          onChange={() =>
+                            chooseKeep(comparingRow.id, member.id)
+                          }
+                          className="size-3.5 shrink-0 accent-primary"
+                        />
+                        <EntityRefLink
+                          entity={member.entity}
+                          id={member.id}
+                          name={member.label ?? undefined}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            ) : null}
             <div className="border-t border-hairline-soft pt-3 text-xs">
               <RowEvidence
                 row={comparingRow}
@@ -762,6 +1077,7 @@ export function LikelyDuplicatesList({
 }) {
   const listQuery = useQuery(duplicates.list.queryOptions({}));
   const keepSeparate = useMutation(duplicates.keepSeparate.mutationOptions());
+  const mergeDuplicates = useMutation(duplicates.merge.mutationOptions());
   const scopedData = filterDuplicatesListByDomain(listQuery.data, domain);
   return (
     <LikelyDuplicatesListView
@@ -772,6 +1088,7 @@ export function LikelyDuplicatesList({
       onKeepSeparate={(questionIds) =>
         keepSeparate.mutateAsync({ questionIds: [...questionIds] })
       }
+      onMerge={(rows) => mergeDuplicates.mutateAsync({ rows: [...rows] })}
       headingRef={headingRef}
       headerAside={headerAside}
       showHeader={showHeader}

@@ -6,6 +6,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { uniqBy } from "es-toolkit";
 import { Fragment, type ReactNode, useMemo } from "react";
 
+import type { MergeUndoOperations } from "~/entity/merge/merge-undo";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { authClient } from "~/lib/auth-client";
@@ -91,9 +92,13 @@ function foldCubbyRuns(items: readonly TimelineItem[]): TimelineItem[] {
 function CubbyChanges({
   groups,
   showEntityLink,
+  undoneReceiptIds,
+  mergeUndoOperations,
 }: {
   groups: readonly AuditGroup[];
   showEntityLink: boolean;
+  undoneReceiptIds?: ReadonlySet<string>;
+  mergeUndoOperations?: MergeUndoOperations;
 }) {
   const entries = groups.flat();
   const newest = formatInstant(entries[0]!.createdAt, "clock");
@@ -120,6 +125,8 @@ function CubbyChanges({
           key={group[0]!.entryKey}
           group={group}
           showEntityLink={showEntityLink}
+          undoneReceiptIds={undoneReceiptIds}
+          mergeUndoOperations={mergeUndoOperations}
         />
       ))}
     </>
@@ -154,6 +161,8 @@ interface AuditLogListProps {
   limit?: number;
   /** Remote audit-log descriptor; browser tests supply an in-memory transport. */
   operations?: AuditLogListOperations;
+  /** Test seam for merge-undo actions rendered on merged audit rows. */
+  mergeUndoOperations?: MergeUndoOperations;
   /** Auth state is an external browser boundary, independent of the log query. */
   session?: AuditLogSession;
 }
@@ -179,11 +188,15 @@ function RuleHistory({
   entries,
   showEntityLink,
   showTransferLegs,
+  undoneReceiptIds,
+  mergeUndoOperations,
   footer,
 }: {
   entries: readonly AuditGroup[number][];
   showEntityLink: boolean;
   showTransferLegs: boolean;
+  undoneReceiptIds: ReadonlySet<string>;
+  mergeUndoOperations?: MergeUndoOperations;
   footer: ReactNode;
 }) {
   const byRule = new Map<string, AuditGroup>();
@@ -206,7 +219,12 @@ function RuleHistory({
           <RecordHeading label={changeRuleLabel(rule)} />
           {foldAuditEntries(changes).map((group) => (
             <Fragment key={group[0]!.entryKey}>
-              <AuditRecordRow group={group} showEntityLink={showEntityLink} />
+              <AuditRecordRow
+                group={group}
+                showEntityLink={showEntityLink}
+                undoneReceiptIds={undoneReceiptIds}
+                mergeUndoOperations={mergeUndoOperations}
+              />
               {group.map((entry) => (
                 <CubbyFieldActions key={entry.entryKey} entry={entry} />
               ))}
@@ -232,6 +250,7 @@ export function AuditLogList({
   showEntityLink = true,
   limit = 20,
   operations = productionOperations,
+  mergeUndoOperations,
   session: suppliedSession,
 }: AuditLogListProps) {
   const authSession = authClient.useSession();
@@ -281,6 +300,16 @@ export function AuditLogList({
       ),
     [data],
   );
+  const undoneReceiptIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      const undoneId = entry.changes?.mergeUndoneReceiptId?.to;
+      if (typeof undoneId === "string" && undoneId.length > 0) {
+        ids.add(undoneId);
+      }
+    }
+    return ids;
+  }, [entries]);
   const filtered = isActivityFiltered(filter);
   const extraShown = record ? show.has("records") : !filtered;
   const extraRows = extraShown ? extra?.rows : undefined;
@@ -412,6 +441,8 @@ export function AuditLogList({
       entries={entries}
       showEntityLink={showEntityLink}
       showTransferLegs={!!entityKind || !!entityId}
+      undoneReceiptIds={undoneReceiptIds}
+      mergeUndoOperations={mergeUndoOperations}
       footer={loadMore}
     />
   ) : (
@@ -425,12 +456,16 @@ export function AuditLogList({
                 key={item.key}
                 groups={item.cubby}
                 showEntityLink={showEntityLink}
+                undoneReceiptIds={undoneReceiptIds}
+                mergeUndoOperations={mergeUndoOperations}
               />
             ) : "group" in item ? (
               <Fragment key={item.key}>
                 <AuditRecordRow
                   group={item.group}
                   showEntityLink={showEntityLink}
+                  undoneReceiptIds={undoneReceiptIds}
+                  mergeUndoOperations={mergeUndoOperations}
                 />
               </Fragment>
             ) : (

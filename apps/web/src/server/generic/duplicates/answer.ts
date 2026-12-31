@@ -1,11 +1,17 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   keepSeparateDuplicatesOutputSchema,
+  mergeDuplicatesOutputSchema,
   type KeepSeparateDuplicatesInput,
   type KeepSeparateDuplicatesOutput,
   type KeepSeparateSkippedRow,
+  type MergeDuplicateMergedRow,
+  type MergeDuplicatesInput,
+  type MergeDuplicatesOutput,
+  type MergeDuplicateSkippedRow,
 } from "@cubby/schemas/duplicates";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -20,7 +26,8 @@ import {
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
 import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
-import { AppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
+import { reportServerError } from "~/server/errors/report-error";
 
 import type {
   DetectedDuplicate,
@@ -207,4 +214,278 @@ export async function keepSeparateDuplicates(
   });
 
   return keepSeparateDuplicatesOutputSchema.parse(result);
+}
+
+const LIKELY_DUPLICATE_MERGE_ACTION_ID = "merge";
+
+function classifyMergeAppError(
+  questionId: string,
+  error: AppError,
+): MergeDuplicateSkippedRow {
+  if (error.reason === "JOB_NOT_FOUND" || error.code === "NOT_FOUND") {
+    return {
+      questionId,
+      reason: "not_found",
+      detail: "One of the records is no longer available.",
+    };
+  }
+  if (error.reason === "PURCHASE_MERGE_ORDER_COLLISION") {
+    return {
+      questionId,
+      reason: "merge_failed",
+      detail:
+        "These records share an order number. Merge them from the record page to choose how to combine the order.",
+    };
+  }
+  if (
+    error.reason === "CONSTRAINT_VIOLATION" &&
+    /distinct|separate/iu.test(error.message)
+  ) {
+    return {
+      questionId,
+      reason: "marked_distinct",
+      detail: "These records were marked separate.",
+    };
+  }
+  return {
+    questionId,
+    reason: "merge_failed",
+    detail: error.message,
+  };
+}
+
+type SingleMergeRowOutcome =
+  | { readonly kind: "merged"; readonly item: MergeDuplicateMergedRow }
+  | { readonly kind: "skipped"; readonly item: MergeDuplicateSkippedRow };
+
+/**
+ * Merge one or many duplicate rows, running each row in its own transaction
+ * under `withMoneyLock` so a failing or stale row never affects the others.
+ *
+ * Enforces on the server:
+ * - Only registered types declaring a `merge` hook can merge.
+ * - Bulk calls (`rows.length > 1`) accept only `proof` and `likely` rows;
+ *   `possible` rows are accepted only on their own (`rows.length === 1`).
+ * - Inside each row's transaction, re-checks that the row is still open,
+ *   unchanged (matching live evidence digest and rank), and not marked separate.
+ */
+export async function mergeDuplicates(
+  db: Database,
+  registry: DuplicateTypeRegistry,
+  actor: ActorContext,
+  memberPartyId: string,
+  input: MergeDuplicatesInput,
+): Promise<MergeDuplicatesOutput> {
+  const { markNeedsYouAnswered, openNeedsYouInScope } =
+    await loadQuestionHooks();
+  const isBulk = input.rows.length > 1;
+  const seenQuestionIds = new Set<string>();
+  const merged: MergeDuplicateMergedRow[] = [];
+  const skipped: MergeDuplicateSkippedRow[] = [];
+
+  for (const requested of input.rows) {
+    const { questionId, keepId } = requested;
+    if (seenQuestionIds.has(questionId)) {
+      skipped.push({
+        questionId,
+        reason: "not_found",
+        detail: "Row was already included earlier in this batch.",
+      });
+      continue;
+    }
+    seenQuestionIds.add(questionId);
+
+    try {
+      const outcome = await withMoneyLock(
+        db,
+        async (tx): Promise<SingleMergeRowOutcome> => {
+          const q = repositoryQueries(tx);
+          const [row] = await q
+            .select()
+            .from(needsYouQuestion)
+            .where(
+              and(
+                eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+                eq(needsYouQuestion.id, questionId),
+                openNeedsYouInScope({
+                  memberPartyId,
+                  directMember: true,
+                  includePossibleDuplicates: true,
+                }),
+              ),
+            )
+            .for("update");
+
+          if (!row) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "not_found",
+                detail: "Row is already answered, dismissed, or not found.",
+              },
+            };
+          }
+
+          const meta = parseLikelyDuplicateMetadata(row.metadata);
+          const entry = meta ? registry.get(meta.entity) : undefined;
+          if (!meta || !entry || !entry.merge) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "unsupported",
+                detail: "Merging is not available for this record type.",
+              },
+            };
+          }
+
+          if (isBulk && meta.rank === "possible") {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "bulk_possible_refused",
+                detail: "Possible matches can only be merged one at a time.",
+              },
+            };
+          }
+
+          const memberIds = extractMetadataMemberIds(meta.members);
+
+          const liveBatch = await entry.detector.detect(
+            tx,
+            { kind: "ids", ids: memberIds },
+            { includeNone: true },
+          );
+          const live = liveBatch.results.find(
+            (candidate) => candidate.key === meta.candidateKey,
+          );
+          if (
+            live?.evidence.some(
+              (evidence) => evidence.code === "marked_distinct",
+            )
+          ) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "marked_distinct",
+                detail: "These records were marked separate.",
+              },
+            };
+          }
+          if (
+            !live ||
+            live.rank === "none" ||
+            live.digest !== meta.digest ||
+            live.rank !== meta.rank
+          ) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "stale_evidence",
+                detail: "The facts changed. Check this pair again.",
+              },
+            };
+          }
+
+          const displayById = await entry.loadDisplay(tx, memberIds);
+          const displays = memberIds.map((id) => displayById.get(id));
+          if (displays.some((display) => display === undefined)) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "stale_evidence",
+                detail: "The facts changed. Check this pair again.",
+              },
+            };
+          }
+
+          const parsedKeep = parseShortcode(keepId);
+          const normalizedKeep = parsedKeep?.shortcode ?? keepId;
+          const targetDisplay = displays.find(
+            (display) =>
+              display!.shortcode.toUpperCase() === normalizedKeep.toUpperCase(),
+          );
+          if (!targetDisplay) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "invalid_keep_id",
+                detail: "Chosen record is not part of this duplicate row.",
+              },
+            };
+          }
+
+          const donorDisplays = displays.filter(
+            (display) => display!.id !== targetDisplay.id,
+          );
+          if (donorDisplays.length === 0) {
+            return {
+              kind: "skipped",
+              item: {
+                questionId,
+                reason: "stale_evidence",
+                detail: "The facts changed. Check this pair again.",
+              },
+            };
+          }
+
+          const mergeResult = await entry.merge(tx, {
+            targetId: targetDisplay.id,
+            targetShortcode: targetDisplay.shortcode,
+            donorIds: donorDisplays.map((display) => display!.id),
+            donorShortcodes: donorDisplays.map((display) => display!.shortcode),
+            actor,
+          });
+
+          const answered = await markNeedsYouAnswered(tx, {
+            id: row.id,
+            actionId: LIKELY_DUPLICATE_MERGE_ACTION_ID,
+            userId: actor.userId,
+          });
+          // Throw, so the merge rolls back instead of saving behind a skipped row.
+          if (!answered)
+            throw createAppError(
+              "JOB_NOT_FOUND",
+              "Row is already answered, dismissed, or not found.",
+            );
+
+          return {
+            kind: "merged",
+            item: {
+              questionId: row.id,
+              receiptId: mergeResult.receiptId,
+              survivor: {
+                entity: meta.entity,
+                id: mergeResult.survivor.shortcode,
+                label: mergeResult.survivor.label,
+              },
+            },
+          };
+        },
+      );
+
+      if (outcome.kind === "merged") merged.push(outcome.item);
+      else skipped.push(outcome.item);
+    } catch (error) {
+      if (error instanceof AppError) {
+        skipped.push(classifyMergeAppError(questionId, error));
+        continue;
+      }
+      // Earlier rows are already saved: report this one and keep their Undo.
+      reportServerError(error, { operation: "duplicates.merge" });
+      skipped.push({
+        questionId,
+        reason: "merge_failed",
+        detail: "Something went wrong, so nothing changed. Try again.",
+      });
+    }
+  }
+
+  return mergeDuplicatesOutputSchema.parse({ merged, skipped });
 }

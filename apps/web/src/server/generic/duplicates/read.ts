@@ -17,6 +17,7 @@ import {
   needsYouQuestion,
   needsYouQuestionStatus,
 } from "~/server/db/tables/needs-you";
+import { suggestMergeSurvivor } from "~/server/generic/merge/repo/core";
 
 import type { DuplicateMemberDisplay, DuplicateTypeRegistry } from "./registry";
 import {
@@ -163,6 +164,7 @@ export async function readLikelyDuplicatesList(
     if (!displayMap) continue;
 
     const members: DuplicateMember[] = [];
+    const memberDisplays: DuplicateMemberDisplay[] = [];
     let missingMember = false;
     if (row.meta.members.kind === "pair") {
       for (const memberId of row.meta.members.memberIds) {
@@ -171,6 +173,7 @@ export async function readLikelyDuplicatesList(
           missingMember = true;
           break;
         }
+        memberDisplays.push(display);
         members.push({
           entity: row.meta.entity,
           id: display.shortcode,
@@ -184,6 +187,7 @@ export async function readLikelyDuplicatesList(
       if (!targetDisplay) {
         missingMember = true;
       } else {
+        memberDisplays.push(targetDisplay);
         members.push({
           entity: row.meta.entity,
           id: targetDisplay.shortcode,
@@ -197,6 +201,7 @@ export async function readLikelyDuplicatesList(
             missingMember = true;
             break;
           }
+          memberDisplays.push(donorDisplay);
           members.push({
             entity: row.meta.entity,
             id: donorDisplay.shortcode,
@@ -208,6 +213,25 @@ export async function readLikelyDuplicatesList(
       }
     }
     if (missingMember) continue;
+
+    let defaultKeepId = members[0]!.id;
+    if (
+      row.meta.members.kind === "pair" &&
+      memberDisplays.every(
+        (display) =>
+          display.connectionCount !== undefined &&
+          display.createdAt !== undefined,
+      )
+    ) {
+      const suggested = suggestMergeSurvivor(
+        memberDisplays.map((display) => ({
+          id: display.shortcode,
+          connectionCount: display.connectionCount!,
+          createdAt: display.createdAt!,
+        })),
+      );
+      if (suggested) defaultKeepId = suggested.id;
+    }
 
     let cause: DuplicateCauseRef | null = null;
     if (row.meta.cause) {
@@ -249,6 +273,7 @@ export async function readLikelyDuplicatesList(
       rank: row.meta.rank,
       digest: row.meta.digest,
       members,
+      defaultKeepId,
       evidence: row.meta.evidence.map((item) => ({
         code: item.code,
         weight: item.weight,

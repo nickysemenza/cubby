@@ -734,6 +734,7 @@ describe("MCP catalog schemas", () => {
       "field_authority.apply.suggestionId",
       // Likely duplicates rows reuse `NeedsYouQuestion.id` handles (no shortcode).
       "duplicates.keep_separate.questionIds",
+      "duplicates.merge.rows[].questionId",
       // OutingSet, RankingComparison and ProductExperience rows have no
       // shortcodes; these mutations and matchmaking selectors take their row
       // UUIDs (or the Recipe or Product shortcode for those rankings).

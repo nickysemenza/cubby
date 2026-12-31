@@ -19,8 +19,12 @@ import { renderSpendingCategorySummary } from "~/entity/display/detail-field-ren
 import type { ListRenderer } from "~/entity/display/list-renderer-types";
 import { categorySummaryListRenderer } from "~/entity/display/list-renderers/spending-category-summary";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { entityMergeMutationOptions } from "~/entity/entity-mutation";
+import {
+  type EntityMergeResult,
+  entityMergeMutationOptions,
+} from "~/entity/entity-mutation";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { useMergeUndo } from "~/entity/merge/merge-undo";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 
@@ -29,9 +33,16 @@ import { purchaseListRenderers } from "./list-renderers";
 const purchaseMergeRowSchema = z.object({ vendorId: z.string() }).passthrough();
 
 function useMergePurchasesEntityAction(): EntityActionHandles {
+  const mergeUndo = useMergeUndo();
   const mutation = useActionMutation({
     mutationFn: entityMergeMutationOptions("purchase"),
-    success: "Purchases merged",
+    onSuccess: (result: EntityMergeResult<"purchase">) => {
+      void mergeUndo.notifyMergeSuccess({
+        entity: "purchase",
+        survivorId: result.item.id,
+        message: "Purchases merged",
+      });
+    },
   });
   const action = useStagedMerge("purchase", kernelMerge("purchase", mutation));
   const baseAvailability = action.availability;

@@ -1,4 +1,5 @@
 import {
+  DUPLICATES_BATCH_MAX_ROWS,
   LIKELY_DUPLICATES_CLUSTER_KEY,
   type DuplicateCauseRef,
   type DuplicateMember,
@@ -6,7 +7,9 @@ import {
   type DuplicatesListOutput,
   type DuplicateTypeGroup,
   type KeepSeparateDuplicatesOutput,
-  type KeepSeparateSkippedRow,
+  type MergeDuplicateRowInput,
+  type MergeDuplicatesOutput,
+  type MergeDuplicateSurvivor,
 } from "@cubby/schemas/duplicates";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
@@ -15,13 +18,26 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCount } from "~/lib/number-format";
 
-export { LIKELY_DUPLICATES_CLUSTER_KEY };
-
-const KEEP_SEPARATE_BATCH_SIZE = 100;
+export { DUPLICATES_BATCH_MAX_ROWS, LIKELY_DUPLICATES_CLUSTER_KEY };
 
 export const isLikelyDuplicatesCluster = (
   clusterKey: string | null | undefined,
 ): boolean => clusterKey === LIKELY_DUPLICATES_CLUSTER_KEY;
+
+export type DuplicateSkippedNotice = {
+  readonly questionId: string;
+  readonly reason: string;
+  readonly detail: string;
+};
+
+export type MergedDuplicateRowEntry = {
+  readonly row: DuplicateRow;
+  readonly sectionEntity: ShortcodeEntity;
+  readonly sectionLabel: string;
+  readonly receiptId: string;
+  readonly survivor: MergeDuplicateSurvivor;
+  readonly isPossible: boolean;
+};
 
 export type FactCell =
   | { readonly kind: "same"; readonly value: string }
@@ -49,6 +65,7 @@ export type DuplicateTableSection = {
     readonly orphanCause: DuplicateCauseRef | null;
     readonly parentLabel: string | null;
     readonly sameFactSchemaAsTable: boolean;
+    readonly merged: MergedDuplicateRowEntry | null;
   }[];
 };
 
@@ -62,6 +79,34 @@ export function orderedMembers(row: DuplicateRow): readonly DuplicateMember[] {
     ...row.members.slice(0, targetIndex),
     ...row.members.slice(targetIndex + 1),
   ];
+}
+
+/**
+ * Default record shortcode to keep for one duplicate row: uses the server's
+ * suggested `defaultKeepId` when present and still a member of the row,
+ * falling back to the first displayed member (the merge dialog's rule).
+ */
+export function defaultKeepIdForRow(row: DuplicateRow): string {
+  const members = orderedMembers(row);
+  if (
+    row.defaultKeepId &&
+    members.some((member) => member.id === row.defaultKeepId)
+  ) {
+    return row.defaultKeepId;
+  }
+  return members[0]!.id;
+}
+
+/** Resolve the active survivor shortcode for a row given member overrides. */
+export function selectedKeepIdForRow(
+  row: DuplicateRow,
+  keepByRowId: ReadonlyMap<string, string>,
+): string {
+  const chosen = keepByRowId.get(row.id);
+  if (chosen && row.members.some((member) => member.id === chosen)) {
+    return chosen;
+  }
+  return defaultKeepIdForRow(row);
 }
 
 const memberLabel = (m: DuplicateMember) => {
@@ -113,12 +158,44 @@ function nestSectionGroups(
   groups: readonly DuplicateTypeGroup[],
   pickRows: (group: DuplicateTypeGroup) => readonly DuplicateRow[],
   appliedIds: ReadonlySet<string>,
+  mergedEntries: readonly MergedDuplicateRowEntry[],
 ) {
-  const visible = groups.map((group) => ({
-    group,
-    rows: pickRows(group).filter((row) => !appliedIds.has(row.id)),
-  }));
+  const mergedById = new Map(
+    mergedEntries.map((entry) => [entry.row.id, entry]),
+  );
+  const sectionBuckets = new Map<
+    ShortcodeEntity,
+    { entity: ShortcodeEntity; label: string; rows: DuplicateRow[] }
+  >();
+
+  for (const group of groups) {
+    const filtered = pickRows(group).filter((row) => !appliedIds.has(row.id));
+    sectionBuckets.set(group.entity, {
+      entity: group.entity,
+      label: group.label,
+      rows: filtered,
+    });
+  }
+
+  // Keep merged rows visible in their section even after a refetch removes them.
+  for (const entry of mergedEntries) {
+    let bucket = sectionBuckets.get(entry.sectionEntity);
+    if (!bucket) {
+      bucket = {
+        entity: entry.sectionEntity,
+        label: entry.sectionLabel,
+        rows: [],
+      };
+      sectionBuckets.set(entry.sectionEntity, bucket);
+    }
+    if (!bucket.rows.some((row) => row.id === entry.row.id)) {
+      bucket.rows.unshift(entry.row);
+    }
+  }
+
+  const visible = [...sectionBuckets.values()];
   const allRows = visible.flatMap((v) => v.rows);
+  const openRows = allRows.filter((row) => !mergedById.has(row.id));
   const byId = new Map(allRows.map((row) => [row.id, row]));
   const byPair = new Map<string, DuplicateRow>();
   for (const row of allRows) {
@@ -142,7 +219,7 @@ function nestSectionGroups(
   }
 
   const sections: DuplicateTableSection[] = [];
-  for (const { group, rows } of visible) {
+  for (const { entity, label, rows } of visible) {
     const topLevel = rows.filter((row) => !parentById.has(row.id));
     if (topLevel.length === 0) continue;
     const factColumns = collectDeclaredFacts(topLevel);
@@ -155,7 +232,8 @@ function nestSectionGroups(
       depth: number,
       parent: DuplicateRow | null,
     ) => {
-      if (depth > 0) nestedCount += 1;
+      const merged = mergedById.get(row.id) ?? null;
+      if (depth > 0 && !merged) nestedCount += 1;
       displayRows.push({
         row,
         depth,
@@ -164,6 +242,7 @@ function nestSectionGroups(
         sameFactSchemaAsTable:
           depth === 0 ||
           collectDeclaredFacts([row]).every((f) => colKeys.has(f.key)),
+        merged,
       });
       for (const child of childrenByParent.get(row.id) ?? []) {
         visit(child, depth + 1, row);
@@ -171,32 +250,48 @@ function nestSectionGroups(
     };
 
     for (const row of topLevel) visit(row, 0, null);
+    const ownOpenCount = topLevel.filter(
+      (row) => !mergedById.has(row.id),
+    ).length;
     sections.push({
-      entity: group.entity,
-      label: group.label,
-      ownCount: topLevel.length,
+      entity,
+      label,
+      ownCount: ownOpenCount,
       nestedCount,
       factColumns,
       rows: displayRows,
     });
   }
 
-  return { sections, rows: allRows };
+  return { sections, rows: allRows, openRows };
 }
 
 export function buildDuplicateListLayout(
   groups: readonly DuplicateTypeGroup[],
   appliedIds: ReadonlySet<string> = new Set(),
+  mergedById: ReadonlyMap<string, MergedDuplicateRowEntry> = new Map(),
 ) {
-  const listed = nestSectionGroups(groups, (g) => g.rows, appliedIds);
-  const possible = nestSectionGroups(groups, (g) => g.possibleRows, appliedIds);
+  const mergedList = [...mergedById.values()];
+  const listed = nestSectionGroups(
+    groups,
+    (g) => g.rows,
+    appliedIds,
+    mergedList.filter((entry) => !entry.isPossible),
+  );
+  const possible = nestSectionGroups(
+    groups,
+    (g) => g.possibleRows,
+    appliedIds,
+    mergedList.filter((entry) => entry.isPossible),
+  );
   return {
     listedSections: listed.sections,
     possibleSections: possible.sections,
-    listedRows: listed.rows,
-    possibleRows: possible.rows,
-    listedCount: listed.rows.length,
-    possibleCount: possible.rows.length,
+    listedRows: listed.openRows,
+    possibleRows: possible.openRows,
+    allVisibleRows: [...listed.rows, ...possible.rows],
+    listedCount: listed.openRows.length,
+    possibleCount: possible.openRows.length,
   };
 }
 
@@ -227,7 +322,7 @@ export function toggleRowsSelection(
 }
 
 /**
- * Send keep-separate calls in chunks up to `batchSize` (server cap: 100).
+ * Send keep-separate calls in chunks up to `batchSize` (derived from `DUPLICATES_BATCH_MAX_ROWS`).
  * A failure part-way preserves earlier applied and skipped results alongside the error.
  */
 export async function runKeepSeparateBatched(
@@ -235,14 +330,14 @@ export async function runKeepSeparateBatched(
   runBatch: (
     ids: readonly string[],
   ) => Promise<KeepSeparateDuplicatesOutput> | KeepSeparateDuplicatesOutput,
-  batchSize = KEEP_SEPARATE_BATCH_SIZE,
+  batchSize = DUPLICATES_BATCH_MAX_ROWS,
 ): Promise<{
   readonly outcome: KeepSeparateDuplicatesOutput;
   readonly error: unknown;
 }> {
   const uniqueIds = [...new Set(questionIds)];
   const appliedIds: string[] = [];
-  const skipped: KeepSeparateSkippedRow[] = [];
+  const skipped: KeepSeparateDuplicatesOutput["skipped"] = [];
   for (let offset = 0; offset < uniqueIds.length; offset += batchSize) {
     try {
       const result = await runBatch(
@@ -257,10 +352,38 @@ export async function runKeepSeparateBatched(
   return { outcome: { appliedIds, skipped }, error: null };
 }
 
+/**
+ * Send merge calls in chunks up to `batchSize` (derived from `DUPLICATES_BATCH_MAX_ROWS`).
+ * A failure part-way preserves earlier merged and skipped results alongside the error.
+ */
+export async function runMergeBatched(
+  rows: readonly MergeDuplicateRowInput[],
+  runBatch: (
+    batch: readonly MergeDuplicateRowInput[],
+  ) => Promise<MergeDuplicatesOutput> | MergeDuplicatesOutput,
+  batchSize = DUPLICATES_BATCH_MAX_ROWS,
+): Promise<{
+  readonly outcome: MergeDuplicatesOutput;
+  readonly error: unknown;
+}> {
+  const merged: MergeDuplicatesOutput["merged"] = [];
+  const skipped: MergeDuplicatesOutput["skipped"] = [];
+  for (let offset = 0; offset < rows.length; offset += batchSize) {
+    try {
+      const result = await runBatch(rows.slice(offset, offset + batchSize));
+      merged.push(...result.merged);
+      skipped.push(...result.skipped);
+    } catch (error) {
+      return { outcome: { merged, skipped }, error };
+    }
+  }
+  return { outcome: { merged, skipped }, error: null };
+}
+
 export function applyKeepSeparateOutcome(
   current: {
     readonly appliedIds: ReadonlySet<string>;
-    readonly skippedById: ReadonlyMap<string, KeepSeparateSkippedRow>;
+    readonly skippedById: ReadonlyMap<string, DuplicateSkippedNotice>;
     readonly selected: ReadonlyMap<string, string>;
   },
   outcome: KeepSeparateDuplicatesOutput,
@@ -291,6 +414,65 @@ export function applyKeepSeparateOutcome(
           : null;
 
   return { appliedIds, skippedById, selected, notice };
+}
+
+export function applyMergeOutcome(
+  current: {
+    readonly mergedById: ReadonlyMap<string, MergedDuplicateRowEntry>;
+    readonly skippedById: ReadonlyMap<string, DuplicateSkippedNotice>;
+    readonly selected: ReadonlyMap<string, string>;
+  },
+  outcome: MergeDuplicatesOutput,
+  contextByRowId: ReadonlyMap<
+    string,
+    {
+      readonly row: DuplicateRow;
+      readonly sectionEntity: ShortcodeEntity;
+      readonly sectionLabel: string;
+      readonly isPossible: boolean;
+    }
+  >,
+) {
+  const mergedById = new Map(current.mergedById);
+  const skippedById = new Map(current.skippedById);
+  const selected = new Map(current.selected);
+
+  for (const item of outcome.merged) {
+    const context = contextByRowId.get(item.questionId);
+    if (context) {
+      mergedById.set(item.questionId, {
+        row: context.row,
+        sectionEntity: context.sectionEntity,
+        sectionLabel: context.sectionLabel,
+        receiptId: item.receiptId,
+        survivor: item.survivor,
+        isPossible: context.isPossible,
+      });
+    }
+    skippedById.delete(item.questionId);
+    selected.delete(item.questionId);
+  }
+  for (const skipped of outcome.skipped) {
+    selected.delete(skipped.questionId);
+    skippedById.set(skipped.questionId, skipped);
+  }
+
+  const mergedCount = outcome.merged.length;
+  const skippedCount = outcome.skipped.length;
+  const notice =
+    mergedCount > 0 && skippedCount > 0
+      ? `Merged ${formatCount(mergedCount)} · ${formatCount(skippedCount)} skipped.`
+      : mergedCount > 0
+        ? mergedCount === 1
+          ? outcome.merged[0]!.survivor.label
+            ? `Merged into ${outcome.merged[0]!.survivor.label}.`
+            : "Merged 1 pair."
+          : `Merged ${formatCount(mergedCount)}.`
+        : skippedCount > 0
+          ? `${countLabel(skippedCount, "row", { formatted: true })} skipped.`
+          : null;
+
+  return { mergedById, skippedById, selected, notice };
 }
 
 export function duplicateRowToCompareQuestion(

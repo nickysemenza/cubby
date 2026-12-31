@@ -2,6 +2,8 @@ import type {
   DuplicatesListOutput,
   KeepSeparateDuplicatesOutput,
   KeepSeparateSkippedRow,
+  MergeDuplicateRowInput,
+  MergeDuplicatesOutput,
 } from "@cubby/schemas/duplicates";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -54,7 +56,7 @@ const SAMPLE_LIST: DuplicatesListOutput = {
       entity: "vendor",
       label: "Stores",
       count: 1,
-      isMergeAvailable: false,
+      isMergeAvailable: true,
       rows: [
         {
           id: STORE_PAIR_ID,
@@ -62,6 +64,7 @@ const SAMPLE_LIST: DuplicatesListOutput = {
           kind: "pair",
           rank: "likely",
           digest: "digest-store-1",
+          defaultKeepId: "VEN-2A3B",
           members: [
             {
               entity: "vendor",
@@ -105,7 +108,7 @@ const SAMPLE_LIST: DuplicatesListOutput = {
           aiNote:
             "Both names map to the same neighborhood bakery; one came from card statements.",
           cause: null,
-          isMergeAvailable: false,
+          isMergeAvailable: true,
           createdAt: "2026-12-16T10:00:00.000Z",
         },
       ],
@@ -116,6 +119,7 @@ const SAMPLE_LIST: DuplicatesListOutput = {
           kind: "pair",
           rank: "possible",
           digest: "digest-possible-1",
+          defaultKeepId: "VEN-7G8H",
           members: [
             {
               entity: "vendor",
@@ -153,7 +157,7 @@ const SAMPLE_LIST: DuplicatesListOutput = {
           ],
           aiNote: null,
           cause: null,
-          isMergeAvailable: false,
+          isMergeAvailable: true,
           createdAt: "2026-12-15T09:00:00.000Z",
         },
       ],
@@ -543,6 +547,28 @@ export function LikelyDuplicatesListSpecimen() {
     return { appliedIds, skipped };
   };
 
+  const handleMerge = async (
+    rows: readonly MergeDuplicateRowInput[],
+  ): Promise<MergeDuplicatesOutput> => {
+    const merged: MergeDuplicatesOutput["merged"] = [];
+    for (const item of rows) {
+      const match = SAMPLE_LIST.groups
+        .flatMap((group) => [...group.rows, ...group.possibleRows])
+        .find((row) => row.id === item.questionId);
+      const kept = match?.members.find((member) => member.id === item.keepId);
+      merged.push({
+        questionId: item.questionId,
+        receiptId: `00000000-0000-4000-8000-${item.questionId.slice(-12)}`,
+        survivor: {
+          entity: kept?.entity ?? "vendor",
+          id: kept?.id ?? item.keepId,
+          label: kept?.label ?? null,
+        },
+      });
+    }
+    return { merged, skipped: [] };
+  };
+
   return (
     <QueryClientProvider client={client}>
       <EntityDisplayImagesProvider refs={[]} seeded={SEEDED_IMAGES}>
@@ -566,6 +592,21 @@ export function LikelyDuplicatesListSpecimen() {
               data={SAMPLE_LIST}
               initialSkipped={INITIAL_SKIPPED}
               onKeepSeparate={handleKeepSeparate}
+              onMerge={handleMerge}
+              mergeUndoOperations={{
+                undoMerge: async (input) => ({
+                  status: "undone",
+                  entity: input.entity ?? "vendor",
+                  id: input.id,
+                  receiptId: input.receiptId,
+                  alreadyUndone: false,
+                  restoredRows: 2,
+                  deletedRows: 0,
+                  reinsertedRows: 0,
+                  restoredDecisions: 0,
+                  appendedDecisions: 1,
+                }),
+              }}
             />
           </Demo>
 

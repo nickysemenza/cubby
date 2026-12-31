@@ -85,8 +85,9 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // nutrition.log_meal receipts name the rows it created.
   "nutrition.foods[].id",
   "nutrition.preparations[].mealRecipeId",
-  // A Needs you question has no shortcode; machinery.decide and
-  // duplicates.keepSeparate take these exact question row ids.
+  // A Needs you question has no shortcode; machinery.decide,
+  // duplicates.keepSeparate, and duplicates.merge take these exact question row ids,
+  // and duplicates.merge returns the WriteReceipt handle for entity.undo_merge.
   "machinery_read.items[].id",
   "machinery_read.groups[].sample.id",
   "machinery.questionId",
@@ -95,6 +96,8 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "duplicates_read.groups[].possibleRows[].id",
   "duplicates_read.groups[].possibleRows[].cause.questionId",
   "duplicates.appliedIds[]",
+  "duplicates.merged[].questionId",
+  "duplicates.merged[].receiptId",
   "duplicates.skipped[].questionId",
   // An Ask row has no public shortcode; activity.retry takes this exact handle.
   "activity_read.failures[].target.id",

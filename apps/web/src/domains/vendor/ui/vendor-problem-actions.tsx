@@ -7,6 +7,7 @@ import { useState } from "react";
 import { ProblemItemsAction } from "~/domains/work-queue/ui/problem-items-action";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import { useMergeUndo } from "~/entity/merge/merge-undo";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
 import { RecordPillHost } from "~/ui/domain/record-pill";
@@ -118,16 +119,23 @@ export function VendorMergeReview({
         !(choice.choice === "same" && blockedFolds.has(row.absorbed)),
     ),
   );
+  const mergeUndo = useMergeUndo();
   const merge = useActionMutation({
     mutationFn: vendor.merge.mutationOptions,
-    success: ({ vendor, mergeSummary }) => {
+    onSuccess: ({ vendor: merged, mergeSummary }) => {
       const moved =
         mergeSummary.purchasesRepointed + mergeSummary.purchasesFolded;
-      return moved === 0
-        ? `Merged into ${vendor.name}`
-        : `Merged into ${vendor.name} — ${purchases(moved)} moved`;
+      const message =
+        moved === 0
+          ? `Merged into ${merged.name}`
+          : `Merged into ${merged.name} — ${purchases(moved)} moved`;
+      void mergeUndo.notifyMergeSuccess({
+        entity: "vendor",
+        survivorId: merged.id,
+        message,
+      });
+      close();
     },
-    onSuccess: close,
   });
 
   return (

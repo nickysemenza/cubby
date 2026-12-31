@@ -2,9 +2,13 @@ import { ProblemItem } from "@cubby/schemas/problems";
 
 import { ProblemItemsAction } from "~/domains/work-queue/ui/problem-items-action";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
-import { entityMergeMutationOptions } from "~/entity/entity-mutation";
+import {
+  type EntityMergeResult,
+  entityMergeMutationOptions,
+} from "~/entity/entity-mutation";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { EntityMergeDialog } from "~/entity/merge/entity-merge-dialog";
+import { useMergeUndo } from "~/entity/merge/merge-undo";
 import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
@@ -63,10 +67,17 @@ export function DuplicateProductMergeFix({
   variant: ProblemItem<"duplicateProductIdentities">;
   close: () => void;
 }) {
+  const mergeUndo = useMergeUndo();
   const mutation = useActionMutation({
     mutationFn: entityMergeMutationOptions("product"),
-    success: "Products merged",
-    onSuccess: close,
+    onSuccess: (result: EntityMergeResult<"product">) => {
+      void mergeUndo.notifyMergeSuccess({
+        entity: "product",
+        survivorId: result.item.id,
+        message: "Products merged",
+      });
+      close();
+    },
   });
   return (
     <EntityMergeDialog
