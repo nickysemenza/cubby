@@ -29,6 +29,7 @@ import {
   composeOperatorReport,
 } from "~/server/generic/entity-report/repo/operator-baseline";
 import { type ReportViewer } from "~/server/generic/entity-report/repo/records";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 import { buildCollectionReport } from "./collection";
 /** The blocks both clients draw for one detail slot of one record. */
@@ -157,6 +158,7 @@ async function operatorReportFor(
         execution.request.id,
         Date.now(),
         viewer?.id ?? null,
+        viewer !== null && isDirectMember(execution.request.actor),
       ),
       deep ? execution.read(deep) : Promise.resolve(null),
     ]);

@@ -1,9 +1,8 @@
 import type { MailCoverageRow } from "@cubby/schemas/mail-coverage";
 import { mailCoverageLabel } from "@cubby/schemas/mail-coverage";
-import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useEffect, useId, useMemo, type FormEvent } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { firstNameOf } from "~/entity/components/member-full-name";
@@ -12,6 +11,7 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
+import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -23,8 +23,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 
 import type { ControlledMailDraft, MailCoverageMailbox } from "./types";
-
-const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
 
 function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
   const controlled = row.controlledRun;
@@ -99,7 +97,7 @@ function MatchPreviewResult({
           <StatusText>Checking the selected dates in Gmail…</StatusText>
         ) : enabled && data ? (
           <div className="space-y-1">
-            <p>
+            <p className="font-mono tabular-nums">
               {data.matchedMessages === null
                 ? "Gmail did not provide a match count."
                 : `${data.approximate ? "About " : ""}${countLabel(data.matchedMessages, "matching message", { formatted: true })}`}
@@ -117,6 +115,124 @@ function MatchPreviewResult({
       </div>
       {enabled && error ? <InlineLoadFailure error={error} /> : null}
     </>
+  );
+}
+
+function ControlledDateRangeFields({
+  formId,
+  draft,
+  onDraftChange,
+  disabled,
+  onSubmit,
+  compact = false,
+}: {
+  formId: string;
+  draft: ControlledMailDraft;
+  onDraftChange: (draft: ControlledMailDraft) => void;
+  disabled: boolean;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  compact?: boolean;
+}) {
+  const { from, to } = draft;
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {compact ? (
+          <h3 className="text-sm font-semibold text-foreground-strong">
+            Date range
+          </h3>
+        ) : null}
+        <DateRangeShortcuts
+          allLabel="All history"
+          disabled={disabled}
+          onSelect={(bounds) =>
+            onDraftChange({
+              ...draft,
+              from: bounds.dateFrom ?? "",
+              to: bounds.dateTo ?? "",
+              revision: draft.revision + 1,
+            })
+          }
+        />
+      </div>
+
+      <form
+        id={`${formId}-range`}
+        className={
+          compact
+            ? "grid grid-cols-1 gap-2 sm:grid-cols-2"
+            : "flex flex-wrap items-end gap-3"
+        }
+        onSubmit={onSubmit}
+      >
+        <div
+          className={
+            compact
+              ? "min-w-0 space-y-1 text-xs"
+              : "space-y-1 text-xs max-sm:w-full"
+          }
+        >
+          <label htmlFor={`${formId}-from`}>From</label>
+          <DatePickerInput
+            key={`from-${draft.revision}`}
+            id={`${formId}-from`}
+            value={from || null}
+            max={to || undefined}
+            placeholder={compact ? "All history" : "Beginning of history"}
+            aria-describedby={`${formId}-date-hint`}
+            clearable
+            className={compact ? "w-full" : "w-48 max-sm:w-full"}
+            disabled={disabled}
+            onChange={(value) => onDraftChange({ ...draft, from: value ?? "" })}
+          />
+        </div>
+        <div
+          className={
+            compact
+              ? "min-w-0 space-y-1 text-xs"
+              : "space-y-1 text-xs max-sm:w-full"
+          }
+        >
+          <label htmlFor={`${formId}-to`}>Through</label>
+          <DatePickerInput
+            key={`to-${draft.revision}`}
+            id={`${formId}-to`}
+            value={to || null}
+            min={from || undefined}
+            placeholder="No end date"
+            aria-describedby={`${formId}-date-hint`}
+            clearable
+            className={compact ? "w-full" : "w-48 max-sm:w-full"}
+            disabled={disabled}
+            onChange={(value) => onDraftChange({ ...draft, to: value ?? "" })}
+          />
+        </div>
+      </form>
+      <p id={`${formId}-date-hint`} className="text-xs text-muted-foreground">
+        {compact
+          ? "Leave From blank for earlier history; Through starts today."
+          : "Leave From blank for earlier history; Through starts today. Type “1 year ago” or “today”, then press Enter or leave the field."}
+      </p>
+    </>
+  );
+}
+
+function ControlledImportConfirmation({
+  run,
+  state,
+}: {
+  run: string;
+  state: "queued" | "running";
+}) {
+  return (
+    <output className="flex flex-wrap items-center gap-2 text-sm">
+      <EntityRefLink entity="run" id={run} />
+      <span>
+        {state === "queued"
+          ? "Waiting for this mailbox’s current search. Follow the Run for search and import progress."
+          : "Search and import started. Follow the Run for progress."}
+      </span>
+    </output>
   );
 }
 
@@ -138,6 +254,7 @@ function ControlledImportActions({
   const memberParam = isOther ? { member: mailbox.memberId } : {};
 
   const canPreview = row.searchesTotal > 0;
+  const datesValid = !from || !to || from <= to;
   const preview = useQuery({
     ...purchaseImport.mailMatchPreview.queryOptions({
       mailboxId: row.mailboxId,
@@ -145,7 +262,7 @@ function ControlledImportActions({
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
     }),
-    enabled: previewEnabled && canPreview,
+    enabled: previewEnabled && canPreview && datesValid,
     staleTime: 30_000,
     retry: false,
   });
@@ -162,12 +279,7 @@ function ControlledImportActions({
     error: "Couldn't start controlled import",
   });
 
-  const alreadyRunning =
-    row.controlledRun !== null &&
-    (activeRunStatuses.has(row.controlledRun.status) ||
-      row.controlledRun.imports.running > 0 ||
-      row.controlledRun.imports.paused > 0);
-  const canStart = canPreview && !alreadyRunning;
+  const canStart = canPreview;
 
   const previewLabel = preview.isFetching
     ? "Checking Gmail…"
@@ -218,25 +330,14 @@ function ControlledImportActions({
         keep running.
       </p>
 
-      <DateRangeShortcuts
-        allLabel="All history"
+      <ControlledDateRangeFields
+        formId={formId}
+        draft={draft}
+        onDraftChange={onDraftChange}
         disabled={!canPreview || control.isPending}
-        onSelect={(bounds) =>
-          onDraftChange({
-            ...draft,
-            from: bounds.dateFrom ?? "",
-            to: bounds.dateTo ?? "",
-            revision: draft.revision + 1,
-          })
-        }
-      />
-
-      <form
-        id={`${formId}-range`}
-        className="flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!canStart || control.isPending) return;
+          if (!canStart || !datesValid || control.isPending) return;
           control.mutate({
             mailboxId: row.mailboxId,
             vendorId: row.vendorId,
@@ -244,49 +345,14 @@ function ControlledImportActions({
             ...(to ? { to } : {}),
           });
         }}
-      >
-        <div className="space-y-1 text-xs max-sm:w-full">
-          <label htmlFor={`${formId}-from`}>From</label>
-          <DatePickerInput
-            key={`from-${draft.revision}`}
-            id={`${formId}-from`}
-            value={from || null}
-            max={to || undefined}
-            placeholder="Beginning of history"
-            aria-describedby={`${formId}-date-hint`}
-            clearable
-            className="w-48 max-sm:w-full"
-            disabled={!canPreview || control.isPending}
-            onChange={(value) => onDraftChange({ ...draft, from: value ?? "" })}
-          />
-        </div>
-        <div className="space-y-1 text-xs max-sm:w-full">
-          <label htmlFor={`${formId}-to`}>Through</label>
-          <DatePickerInput
-            key={`to-${draft.revision}`}
-            id={`${formId}-to`}
-            value={to || null}
-            min={from || undefined}
-            placeholder="No end date"
-            aria-describedby={`${formId}-date-hint`}
-            clearable
-            className="w-48 max-sm:w-full"
-            disabled={!canPreview || control.isPending}
-            onChange={(value) => onDraftChange({ ...draft, to: value ?? "" })}
-          />
-        </div>
-      </form>
-      <p id={`${formId}-date-hint`} className="text-xs text-muted-foreground">
-        Leave From blank for earlier history; Through starts today. Type “1 year
-        ago” or “today”, then press Enter or leave the field.
-      </p>
+      />
 
       <div className="space-y-2">
         <Button
           type="button"
           form={`${formId}-range`}
           variant="outline"
-          disabled={!canPreview || preview.isFetching}
+          disabled={!canPreview || !datesValid || preview.isFetching}
           onClick={(event) => {
             if (!event.currentTarget.form?.reportValidity()) return;
             if (previewEnabled) void preview.refetch();
@@ -307,7 +373,7 @@ function ControlledImportActions({
         <Button
           type="submit"
           form={`${formId}-range`}
-          disabled={!canStart || control.isPending}
+          disabled={!canStart || !datesValid || control.isPending}
         >
           {control.isPending
             ? "Starting import…"
@@ -324,14 +390,10 @@ function ControlledImportActions({
         />
       ) : null}
       {control.data && row.controlledRun?.id !== control.data.run ? (
-        <output className="flex flex-wrap items-center gap-2 text-sm">
-          <EntityRefLink entity="run" id={control.data.run} />
-          <span>
-            {control.data.state === "queued"
-              ? "Waiting for this mailbox’s current search. Follow the Run for search and import progress."
-              : "Search and import started. Follow the Run for progress."}
-          </span>
-        </output>
+        <ControlledImportConfirmation
+          run={control.data.run}
+          state={control.data.state}
+        />
       ) : null}
     </>
   );
@@ -420,6 +482,268 @@ export function ControlledMailImport({
           draft={draft}
           onDraftChange={onDraftChange}
         />
+      ) : null}
+    </section>
+  );
+}
+
+function batchRequestKey(input: {
+  mailboxId: string;
+  vendorIds: readonly string[];
+  from?: string;
+  to?: string;
+}): string {
+  return JSON.stringify({
+    mailboxId: input.mailboxId,
+    vendorIds: [...input.vendorIds].sort(),
+    from: input.from ?? "",
+    to: input.to ?? "",
+  });
+}
+
+export function useBatchControlledMailImport() {
+  return useActionMutation({
+    mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
+    error: "Couldn't start controlled import",
+  });
+}
+
+export type BatchControlledMailImportMutation = ReturnType<
+  typeof useBatchControlledMailImport
+>;
+
+export function BatchControlledMailImport({
+  rows,
+  mailbox,
+  draft,
+  onDraftChange,
+  onRemoveVendor,
+  onClearSelection,
+  control,
+}: {
+  rows: readonly MailCoverageRow[];
+  mailbox: MailCoverageMailbox;
+  draft: ControlledMailDraft;
+  onDraftChange: (draft: ControlledMailDraft) => void;
+  onRemoveVendor: (vendorId: MailCoverageRow["vendorId"]) => void;
+  onClearSelection: () => void;
+  control: BatchControlledMailImportMutation;
+}) {
+  const formId = useId();
+  const { from, to, previewEnabled } = draft;
+  const isOther = !mailbox.isSelf;
+  const ownerFirstName = firstNameOf(mailbox.memberName);
+
+  const selectedVendors = useMemo(() => {
+    const seen = new Set<string>();
+    const unique: MailCoverageRow[] = [];
+    for (const row of rows) {
+      if (seen.has(row.vendorId)) continue;
+      seen.add(row.vendorId);
+      unique.push(row);
+    }
+    return unique;
+  }, [rows]);
+
+  const vendorIds = useMemo(
+    () => selectedVendors.map((row) => row.vendorId),
+    [selectedVendors],
+  );
+  const currentRequestKey = useMemo(
+    () =>
+      batchRequestKey({
+        mailboxId: mailbox.mailboxId,
+        vendorIds,
+        from,
+        to,
+      }),
+    [from, mailbox.mailboxId, to, vendorIds],
+  );
+  const datesValid = !from || !to || from <= to;
+  const canPreview = mailbox.canControl && vendorIds.length > 0;
+  const canStart = canPreview && datesValid;
+
+  const preview = useQuery({
+    ...purchaseImport.mailMatchPreview.queryOptions({
+      mailboxId: mailbox.mailboxId,
+      vendorIds,
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    }),
+    enabled: previewEnabled && canPreview && datesValid,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const submittedRequestKey = control.variables
+    ? batchRequestKey({
+        mailboxId: control.variables.mailboxId,
+        vendorIds: control.variables.vendorIds ?? [],
+        from: control.variables.from,
+        to: control.variables.to,
+      })
+    : null;
+  const matchesCurrentRequest =
+    submittedRequestKey !== null && submittedRequestKey === currentRequestKey;
+
+  const { isPending, reset } = control;
+  useEffect(() => {
+    if (
+      !isPending &&
+      submittedRequestKey !== null &&
+      submittedRequestKey !== currentRequestKey
+    ) {
+      reset();
+    }
+  }, [currentRequestKey, isPending, reset, submittedRequestKey]);
+
+  const vendorCountLabel = countLabel(vendorIds.length, "Vendor", {
+    formatted: true,
+  });
+  const previewLabel = preview.isFetching
+    ? "Checking Gmail…"
+    : previewEnabled
+      ? isOther
+        ? `Refresh matches in ${ownerFirstName}’s Gmail`
+        : "Refresh Gmail matches"
+      : isOther
+        ? `Check matches in ${ownerFirstName}’s Gmail`
+        : "Check Gmail matches";
+
+  return (
+    <section className="min-w-0 space-y-4" aria-label="Batch controlled import">
+      {isOther && mailbox.canControl ? (
+        <Panel tone="muted" className="text-xs text-foreground">
+          Actions below run on{" "}
+          <span className="font-medium">{mailbox.memberName}’s</span> mailbox (
+          {mailbox.label}).
+        </Panel>
+      ) : null}
+
+      {!mailbox.canControl ? (
+        <StatusText>
+          Only {mailbox.memberName} can search or run imports on this mailbox.
+        </StatusText>
+      ) : null}
+
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-foreground-strong">
+            Selected Vendors
+          </h3>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={control.isPending}
+            onClick={onClearSelection}
+          >
+            Clear selection
+          </Button>
+        </div>
+        <ul className="flex flex-wrap gap-2" aria-label="Selected Vendors">
+          {selectedVendors.map((row) => (
+            <li
+              key={row.vendorId}
+              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-control border border-border bg-well py-1 pr-1 pl-1"
+            >
+              <span className="max-w-full min-w-0 overflow-hidden">
+                <EntityRefLink
+                  entity="vendor"
+                  id={row.vendorId}
+                  name={row.vendorName}
+                />
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                mobileSize="touch"
+                disabled={control.isPending}
+                aria-label={`Remove ${row.vendorName}`}
+                onClick={() => onRemoveVendor(row.vendorId)}
+              >
+                <CloseIcon className="size-3" aria-hidden="true" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {mailbox.canControl ? (
+        <div className="space-y-3 border-t border-border pt-3">
+          <ControlledDateRangeFields
+            formId={formId}
+            draft={draft}
+            onDraftChange={onDraftChange}
+            disabled={!canPreview || control.isPending}
+            compact
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canStart || control.isPending) return;
+              control.mutate({
+                mailboxId: mailbox.mailboxId,
+                vendorIds,
+                ...(from ? { from } : {}),
+                ...(to ? { to } : {}),
+              });
+            }}
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="submit"
+              form={`${formId}-range`}
+              disabled={!canStart || control.isPending}
+            >
+              {control.isPending
+                ? "Starting import…"
+                : isOther
+                  ? `Import ${vendorCountLabel} from ${ownerFirstName}’s mailbox`
+                  : `Import ${vendorCountLabel}`}
+            </Button>
+            <Button
+              type="button"
+              form={`${formId}-range`}
+              variant="outline"
+              disabled={
+                !canPreview ||
+                !datesValid ||
+                preview.isFetching ||
+                control.isPending
+              }
+              onClick={(event) => {
+                if (!event.currentTarget.form?.reportValidity()) return;
+                if (previewEnabled) void preview.refetch();
+                else onDraftChange({ ...draft, previewEnabled: true });
+              }}
+            >
+              {previewLabel}
+            </Button>
+          </div>
+
+          {matchesCurrentRequest && control.error ? (
+            <ErrorDisplay error={control.error} live="alert" />
+          ) : null}
+          {matchesCurrentRequest && control.data ? (
+            <ControlledImportConfirmation
+              run={control.data.run}
+              state={control.data.state}
+            />
+          ) : null}
+
+          <MatchPreviewResult
+            isFetching={preview.isFetching}
+            enabled={previewEnabled}
+            data={preview.data}
+            error={preview.error}
+          />
+
+          <p className="max-w-prose text-xs text-muted-foreground">
+            Shared searches run once behind this mailbox’s current search. Each
+            import stays scoped to one Vendor; automatic imports keep running.
+          </p>
+        </div>
       ) : null}
     </section>
   );

@@ -11,6 +11,11 @@ import {
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import {
+  functionalUpdate,
+  type OnChangeFn,
+  type RowSelectionState,
+} from "@tanstack/react-table";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useMemberScope } from "~/domains/ledger-party/ui/member-scope";
@@ -25,6 +30,7 @@ import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 
+import { useBatchControlledMailImport } from "./controlled-import";
 import { buildMailCoverageInspector } from "./inspector";
 import { HouseholdMailControls, MailboxHealthCards } from "./mailbox-health";
 import {
@@ -34,11 +40,15 @@ import {
   VendorCoverageTable,
 } from "./tables";
 import {
+  initialBatchControlledMailDraft,
   initialControlledMailDraft,
   MAIL_VIEWS,
   mailCoverageRefetchInterval,
   needsAttribution,
+  normalizeVendorRowSelection,
   resolveActiveMailView,
+  sameRowSelection,
+  selectedDistinctVendorRows,
   SHOP_ORDER_SEARCH_WINDOW_DAYS,
   type ChargeGapRow,
   type Selection,
@@ -153,6 +163,10 @@ function MailCoverageWorkspace({
   );
   // Responsive inspectors move between containers; the selection owner retains its draft.
   const [draft, setDraft] = useState(initialControlledMailDraft);
+  const [batchDraft, setBatchDraft] = useState(initialBatchControlledMailDraft);
+  const batchControl = useBatchControlledMailImport();
+  const batchImportPending = batchControl.isPending;
+  const [vendorSelection, setVendorSelection] = useState<RowSelectionState>({});
   const appliedDeepLinkRef = useRef<string | null>(null);
 
   const mailboxById = useMemo(
@@ -372,6 +386,137 @@ function MailCoverageWorkspace({
   const activeMeta =
     MAIL_VIEWS.find((entry) => entry.key === activeView) ?? MAIL_VIEWS[0]!;
 
+  const selectableViewRows = useMemo(
+    () =>
+      activeView === "order_mail"
+        ? orderMailRows
+        : activeView === "all"
+          ? allVendorRows
+          : [],
+    [activeView, allVendorRows, orderMailRows],
+  );
+
+  const effectiveVendorSelection = useMemo(
+    () =>
+      normalizeVendorRowSelection(
+        vendorSelection,
+        selectableViewRows,
+        mailboxById,
+        { current: vendorSelection },
+      ),
+    [mailboxById, selectableViewRows, vendorSelection],
+  );
+
+  const selectedVendorRows = useMemo(
+    () =>
+      selectedDistinctVendorRows(selectableViewRows, effectiveVendorSelection),
+    [effectiveVendorSelection, selectableViewRows],
+  );
+
+  const selectedVendorIds = useMemo(
+    () => new Set(selectedVendorRows.map((row) => row.vendorId)),
+    [selectedVendorRows],
+  );
+
+  const anchoredMailboxId = selectedVendorRows[0]?.mailboxId ?? null;
+  const anchoredMailbox = anchoredMailboxId
+    ? mailboxById.get(anchoredMailboxId)
+    : undefined;
+
+  useEffect(() => {
+    if (!sameRowSelection(vendorSelection, effectiveVendorSelection)) {
+      setVendorSelection(effectiveVendorSelection);
+    }
+  }, [effectiveVendorSelection, vendorSelection]);
+
+  useEffect(() => {
+    if (selection?.kind === "batch" && selectedVendorRows.length === 0) {
+      setSelection(null);
+    }
+  }, [selectedVendorRows.length, selection?.kind]);
+
+  const effectiveSelection = useMemo<Selection | null>(() => {
+    if (!selection) return null;
+    if (selection.kind === "batch") {
+      if (!anchoredMailboxId || selectedVendorRows.length === 0) return null;
+      return selection.mailboxId === anchoredMailboxId
+        ? selection
+        : { kind: "batch", mailboxId: anchoredMailboxId };
+    }
+    return selection;
+  }, [anchoredMailboxId, selectedVendorRows.length, selection]);
+
+  const handleVendorSelectionChange = useCallback<
+    OnChangeFn<RowSelectionState>
+  >(
+    (updater) => {
+      if (batchImportPending) return;
+      setVendorSelection((previous) => {
+        const currentEffective = normalizeVendorRowSelection(
+          previous,
+          selectableViewRows,
+          mailboxById,
+          { current: previous },
+        );
+        const currentAnchor =
+          selectedDistinctVendorRows(selectableViewRows, currentEffective)[0]
+            ?.mailboxId ?? null;
+        const candidate = functionalUpdate(updater, currentEffective);
+        return normalizeVendorRowSelection(
+          candidate,
+          selectableViewRows,
+          mailboxById,
+          {
+            current: currentEffective,
+            preferredMailboxId: currentAnchor,
+          },
+        );
+      });
+    },
+    [batchImportPending, mailboxById, selectableViewRows],
+  );
+
+  const handleRemoveVendor = useCallback(
+    (targetVendorId: MailCoverageRow["vendorId"]) => {
+      if (batchImportPending) return;
+      setVendorSelection((previous) => {
+        const next: RowSelectionState = {};
+        const byKey = new Map(selectableViewRows.map((row) => [row.key, row]));
+        for (const [key, selected] of Object.entries(previous)) {
+          if (!selected) continue;
+          const row = byKey.get(key);
+          if (row && row.vendorId !== targetVendorId) {
+            next[key] = true;
+          }
+        }
+        return next;
+      });
+    },
+    [batchImportPending, selectableViewRows],
+  );
+
+  const handleClearVendorSelection = useCallback(() => {
+    if (batchImportPending) return;
+    setVendorSelection({});
+    setSelection((current) => (current?.kind === "batch" ? null : current));
+  }, [batchImportPending]);
+
+  const handleOpenBatchImport = useCallback(() => {
+    if (!anchoredMailboxId || selectedVendorRows.length === 0) return;
+    if (
+      !batchImportPending &&
+      (selection?.kind !== "batch" || selection.mailboxId !== anchoredMailboxId)
+    ) {
+      setBatchDraft(initialBatchControlledMailDraft());
+    }
+    setSelection({ kind: "batch", mailboxId: anchoredMailboxId });
+  }, [
+    anchoredMailboxId,
+    batchImportPending,
+    selectedVendorRows.length,
+    selection,
+  ]);
+
   const handleViewChange = useCallback(
     (next: MailCoverageView) => {
       if (onViewChange) onViewChange(next);
@@ -411,17 +556,19 @@ function MailCoverageWorkspace({
   );
 
   const hiddenByMine = useMemo(() => {
-    if (!selection) return false;
-    if (selection.kind === "row") {
-      const row = coverage.rows.find((entry) => entry.key === selection.key);
+    if (!effectiveSelection) return false;
+    if (effectiveSelection.kind === "row") {
+      const row = coverage.rows.find(
+        (entry) => entry.key === effectiveSelection.key,
+      );
       return Boolean(row && !memberScope.includes(row.memberId));
     }
-    const owner = mailboxById.get(selection.mailboxId)?.memberId;
+    const owner = mailboxById.get(effectiveSelection.mailboxId)?.memberId;
     return Boolean(owner && !memberScope.includes(owner));
-  }, [coverage.rows, mailboxById, memberScope, selection]);
+  }, [coverage.rows, effectiveSelection, mailboxById, memberScope]);
 
   const inspectorPanel = buildMailCoverageInspector({
-    selection,
+    selection: effectiveSelection,
     coverage,
     mailboxName,
     hiddenByMine,
@@ -429,8 +576,8 @@ function MailCoverageWorkspace({
       ? () => memberScope.setView("both")
       : undefined,
     onSelectAddress: (address) => {
-      if (selection?.kind === "row") {
-        setSelection({ ...selection, address });
+      if (effectiveSelection?.kind === "row") {
+        setSelection({ ...effectiveSelection, address });
       }
     },
     onOpenUnknownSenders: () => {
@@ -440,6 +587,12 @@ function MailCoverageWorkspace({
     onClose: closeInspector,
     draft,
     onDraftChange: setDraft,
+    selectedVendorRows,
+    batchDraft,
+    onBatchDraftChange: setBatchDraft,
+    onRemoveVendor: handleRemoveVendor,
+    onClearVendorSelection: handleClearVendorSelection,
+    batchControl,
   });
 
   const inspector = useMemo(
@@ -452,16 +605,45 @@ function MailCoverageWorkspace({
   );
 
   const currentChargeRowId =
-    selection?.kind === "row"
-      ? `vendor:${selection.key}`
-      : selection?.kind === "merchant"
-        ? `merchant:${selection.mailboxId}:${selection.merchantKey}`
+    effectiveSelection?.kind === "row"
+      ? `vendor:${effectiveSelection.key}`
+      : effectiveSelection?.kind === "merchant"
+        ? `merchant:${effectiveSelection.mailboxId}:${effectiveSelection.merchantKey}`
         : undefined;
 
   const currentSenderRowId =
-    selection?.kind === "sender"
-      ? `${selection.mailboxId}/${selection.sender}`
+    effectiveSelection?.kind === "sender"
+      ? `${effectiveSelection.mailboxId}/${effectiveSelection.sender}`
       : undefined;
+
+  const vendorBatchSelection = useMemo(
+    () =>
+      activeView === "order_mail" || activeView === "all"
+        ? {
+            rowSelection: effectiveVendorSelection,
+            onRowSelectionChange: handleVendorSelectionChange,
+            anchoredMailbox,
+            selectedVendorRows,
+            selectedVendorIds,
+            selectionLocked: batchImportPending,
+            showBulkBar: effectiveSelection?.kind !== "batch",
+            onOpenBatchImport: handleOpenBatchImport,
+            onClearSelection: handleClearVendorSelection,
+          }
+        : undefined,
+    [
+      activeView,
+      anchoredMailbox,
+      batchImportPending,
+      effectiveSelection?.kind,
+      effectiveVendorSelection,
+      handleClearVendorSelection,
+      handleOpenBatchImport,
+      handleVendorSelectionChange,
+      selectedVendorIds,
+      selectedVendorRows,
+    ],
+  );
 
   return (
     <div className="min-w-0 space-y-3">
@@ -580,11 +762,14 @@ function MailCoverageWorkspace({
               members={memberScope.members}
               mailboxById={mailboxById}
               currentRowId={
-                selection?.kind === "row" ? selection.key : undefined
+                effectiveSelection?.kind === "row"
+                  ? effectiveSelection.key
+                  : undefined
               }
               onSelectRow={(row) =>
                 openSelection({ kind: "row", key: row.key })
               }
+              batchSelection={vendorBatchSelection}
               inspector={inspector}
               emptyTitle={activeMeta.emptyTitle}
               emptyDescription={activeMeta.emptyDescription}

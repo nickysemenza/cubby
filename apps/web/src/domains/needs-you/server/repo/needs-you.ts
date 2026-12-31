@@ -263,20 +263,31 @@ export async function dismissNeedsYouForRecord(
 export type NeedsYouScope = {
   /** The household member; without one, only shared questions are covered. */
   memberPartyId?: string | null;
+  /**
+   * The member is acting directly (`isDirectMember`), so every member's
+   * ordinary questions are covered. Without it only shared ones and the
+   * member's own are.
+   */
+  directMember?: boolean;
   /** Only questions whose primary record belongs to this domain. */
   domain?: NeedsYouDomain | null;
 };
 
 /**
- * Open questions inside a scope: shared ones and the member's own, narrowed
- * to one domain. A repair question is always its member's, and only while
- * what it asks is unsettled. Lists, counts and answers all share this,
- * so none covers a question another hides. Reconcilers close questions by
- * record or `dedupeKey` instead, whoever they belong to.
+ * Open questions inside a scope, narrowed to one domain: the whole
+ * household's for a direct member, else shared ones and the member's own. A
+ * repair question is always its member's, and only while what it asks is
+ * unsettled. Lists, counts and answers in one scope share this, so none
+ * covers a question another hides. Reconcilers close questions by record or
+ * `dedupeKey` instead, whoever they belong to.
  */
-export const openNeedsYouInScope = ({ memberPartyId, domain }: NeedsYouScope) =>
+export const openNeedsYouInScope = ({
+  memberPartyId,
+  directMember,
+  domain,
+}: NeedsYouScope) =>
   and(
-    openQuestionForMember(memberPartyId, openRepairAsk()),
+    openQuestionForMember(memberPartyId, openRepairAsk(), directMember),
     domain
       ? inArray(
           needsYouQuestion.primaryEntity,
@@ -297,8 +308,7 @@ export type OpenNeedsYouCounts = {
 };
 
 /**
- * Counts open `NeedsYouQuestion` rows visible to the member (shared rows only
- * without one) by urgency band, within one domain when given.
+ * Counts the open `NeedsYouQuestion` rows in a scope by urgency band.
  * `count` is the badge number and counts `alert` rows only; quiet
  * `missing_fact` rows are reported separately.
  */
@@ -306,6 +316,7 @@ export async function countOpenNeedsYouQuestions(
   db: Database,
   memberPartyId?: string | null,
   domain?: NeedsYouDomain | null,
+  directMember?: boolean,
 ): Promise<OpenNeedsYouCounts> {
   const [row] = await repositoryQueries(db)
     .select({
@@ -314,7 +325,7 @@ export async function countOpenNeedsYouQuestions(
       clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
     })
     .from(needsYouQuestion)
-    .where(openNeedsYouInScope({ memberPartyId, domain }));
+    .where(openNeedsYouInScope({ memberPartyId, directMember, domain }));
   const totalCount = row?.totalCount ?? 0;
   const alertCount = row?.alertCount ?? 0;
   return {

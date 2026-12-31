@@ -1,3 +1,4 @@
+import { CONTROLLED_MAIL_MAX_VENDORS } from "@cubby/schemas/mail-coverage-control";
 import {
   act,
   fireEvent,
@@ -31,6 +32,7 @@ import {
   buildSyntheticMailCoverage,
   buildSyntheticMailImportStatus,
   buildSyntheticOverview,
+  RUN_QUEUED,
   SAM_ID,
   SAM_MAILBOX,
   SYNTHETIC_VENDORS,
@@ -147,6 +149,12 @@ describe("MailCoveragePage", () => {
     props?: MailCoveragePageProps;
     coverageOptions?: Parameters<typeof buildSyntheticMailCoverage>[0];
     overviewOptions?: Parameters<typeof buildSyntheticOverview>[0];
+    onControlledMailImport?: (
+      input: unknown,
+    ) => Promise<
+      | { ok: true; data: OperationWireValue }
+      | { ok: false; error: { code: string; message: string } }
+    >;
   }) {
     if (options?.memberView) {
       window.localStorage.setItem(
@@ -214,8 +222,64 @@ describe("MailCoveragePage", () => {
           data: { run: "RUN-4K7M", state: "running" } as OperationWireValue,
         };
       }
+      if (operation === "purchaseImport.mailMatchPreview") {
+        const payload = input as {
+          mailboxId: string;
+          vendorId?: string;
+          vendorIds?: string[];
+          from?: string;
+          to?: string;
+        };
+        const count = payload.vendorIds?.length ?? 1;
+        return {
+          ok: true,
+          data: {
+            query: `(${(payload.vendorIds ?? [payload.vendorId ?? ""]).join(" OR ")})`,
+            matchedMessages: count * 7,
+            approximate: false,
+            checkedAt: "2026-12-30T20:00:00Z",
+          } as OperationWireValue,
+        };
+      }
+      if (operation === "purchaseImport.controlledMailImport") {
+        if (options?.onControlledMailImport) {
+          return await options.onControlledMailImport(input);
+        }
+        return {
+          ok: true,
+          data: {
+            run: RUN_QUEUED,
+            state: "queued",
+          } as OperationWireValue,
+        };
+      }
       if (operation === "entityMedia.displayImages") {
         return { ok: true, data: {} as OperationWireValue };
+      }
+      if (operation === "entity.list") {
+        const req = input as {
+          fields?: string[];
+          filters?: { ids?: string[] };
+          pagination?: { pageIndex: number; pageSize: number };
+        };
+        const ids = req.filters?.ids ?? [];
+        const items = ids.map((id) => ({
+          id,
+          fields: {},
+        }));
+        return {
+          ok: true,
+          data: {
+            items,
+            selectedFields: req.fields ?? [],
+            meta: {
+              pageIndex: req.pagination?.pageIndex ?? 0,
+              pageSize: req.pagination?.pageSize ?? Math.max(1, items.length),
+              totalCount: items.length,
+              hasNextPage: false,
+            },
+          } as OperationWireValue,
+        };
       }
       throw new Error(`Unexpected operation: ${operation}`);
     });
@@ -415,5 +479,655 @@ describe("MailCoveragePage", () => {
     expect(
       within(controlled).queryByRole("button", { name: /Resume/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("allows queuing another single-row controlled import even while a controlledRun is active", async () => {
+    const { calls } = mountMail({
+      memberView: "mine",
+      props: { view: "order_mail" },
+    });
+
+    const table = await screen.findByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+    // Northwind Market has an active running controlledRun (RUN-8N3P) in fixtures.
+    fireEvent.click(within(table).getByText("Northwind Market").closest("tr")!);
+
+    const controlled = await screen.findByRole("region", {
+      name: "Controlled import",
+    });
+    // Existing active controlledRun readout remains visible.
+    expect(controlled).toHaveTextContent("Search working");
+    expect(controlled).toHaveTextContent("1 import active");
+
+    // Import button is NOT locked by alreadyRunning.
+    const importButton = within(controlled).getByRole("button", {
+      name: "Import",
+    });
+    expect(importButton).toBeEnabled();
+    fireEvent.click(importButton);
+
+    await waitFor(() => {
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          operation: "purchaseImport.controlledMailImport",
+          input: expect.objectContaining({
+            mailboxId: ALEX_MAILBOX,
+            vendorId: SYNTHETIC_VENDORS.market,
+          }),
+        }),
+      );
+    });
+
+    // Confirmation renders the returned Run via EntityRefLink pill + queued copy.
+    await waitFor(() => {
+      expect(controlled).toHaveTextContent(
+        "Waiting for this mailbox’s current search.",
+      );
+    });
+    await waitFor(() => {
+      const runLink = within(controlled)
+        .getAllByRole("link")
+        .find((el) => el.getAttribute("href")?.includes(RUN_QUEUED));
+      expect(runLink).toBeDefined();
+    });
+  });
+
+  it("enforces selection constraints on VendorCoverageTable, deduplicates vendorId, caps at 20, and omits checkboxes on cant_search", async () => {
+    mountMail({
+      memberView: "both",
+      coverageOptions: {
+        duplicateVendorAccountRow: true,
+        extraAlexVendors: 21,
+      },
+    });
+
+    // Wait for member roster to settle under Both, then switch to All Vendors tab.
+    await screen.findByRole("columnheader", { name: /^Whose/ });
+    fireEvent.click(screen.getByRole("tab", { name: /All Vendors/ }));
+    const table = await screen.findByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+
+    // Unsearchable rows (searchesTotal === 0) are disabled with an accessible reason.
+    const cedarCheckbox = within(table).getByRole("checkbox", {
+      name: /Cedar Supply: No website or order sender to search/,
+    });
+    expect(cedarCheckbox).toBeDisabled();
+
+    // Selecting one Fixture Hardware row anchors to Alex's mailbox and disables both
+    // the duplicate vendorId row and Sam's mailbox row.
+    const fixtureCheckboxes = within(table).getAllByRole("checkbox", {
+      name: /Fixture Hardware/,
+    });
+    expect(fixtureCheckboxes).toHaveLength(2);
+    fireEvent.click(fixtureCheckboxes[0]!);
+
+    await waitFor(() => {
+      expect(fixtureCheckboxes[0]).toHaveAttribute("aria-checked", "true");
+    });
+
+    const duplicateFixture = within(table).getByRole("checkbox", {
+      name: /Fixture Hardware: Fixture Hardware is already selected/,
+    });
+    expect(duplicateFixture).toBeDisabled();
+
+    const samRowCheckbox = within(table).getByRole("checkbox", {
+      name: /Beacon Roasters: Clear selection to switch from Alex · Gmail/,
+    });
+    expect(samRowCheckbox).toBeDisabled();
+
+    // Floating BulkActionBar appears with count, mailbox label, cap context, and Clear button.
+    const bulkBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    expect(bulkBar).toHaveTextContent("1 selected");
+    expect(
+      within(bulkBar).getByRole("button", {
+        name: /Import selected · Alex · Gmail \(1\/20\)/,
+      }),
+    ).toBeInTheDocument();
+
+    // Clear selection re-enables Sam's row.
+    fireEvent.click(
+      within(bulkBar).getByRole("button", { name: "Clear selection" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Selected rows" }),
+      ).not.toBeInTheDocument();
+    });
+    const enabledSamCheckbox = within(table).getByRole("checkbox", {
+      name: "Select Beacon Roasters",
+    });
+    expect(enabledSamCheckbox).toBeEnabled();
+
+    // Header "Select all" selects exactly 20 distinct Vendors in the first searchable mailbox
+    // and disables remaining unchecked rows in that mailbox.
+    const selectAll = within(table).getByRole("checkbox", {
+      name: "Select all",
+    });
+    fireEvent.click(selectAll);
+
+    const cappedBulkBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    expect(cappedBulkBar).toHaveTextContent(
+      `${CONTROLLED_MAIL_MAX_VENDORS} selected`,
+    );
+    expect(
+      within(cappedBulkBar).getByRole("button", {
+        name: /Import selected · Alex · Gmail \(20\/20\)/,
+      }),
+    ).toBeInTheDocument();
+
+    const limitDisabled = within(table).getAllByRole("checkbox", {
+      name: /Limit of 20 Vendors per batch reached/,
+    });
+    expect(limitDisabled.length).toBeGreaterThan(0);
+    for (const checkbox of limitDisabled) {
+      expect(checkbox).toBeDisabled();
+    }
+
+    // Switching to Can't search omits checkboxes completely.
+    const cantSearchTab = screen.getByRole("tab", { name: /Can't search/ });
+    fireEvent.click(cantSearchTab);
+    const cantSearchTable = await screen.findByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+    expect(within(cantSearchTable).queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("opens batch mode in the inspector, previews live, removes chips, retargets live, and submits controlledMailImport with vendorIds", async () => {
+    const { calls } = mountMail({
+      memberView: "both",
+      props: { view: "all" },
+    });
+
+    // Wait for member roster to settle under Both before capturing the table element.
+    await screen.findByRole("columnheader", { name: /^Whose/ });
+    const table = screen.getByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Fixture Hardware" }),
+    );
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Northwind Market" }),
+    );
+
+    const bulkBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    fireEvent.click(
+      within(bulkBar).getByRole("button", {
+        name: /Import selected · Alex · Gmail \(2\/20\)/,
+      }),
+    );
+
+    const batchSection = await screen.findByRole("region", {
+      name: "Batch controlled import",
+    });
+    expect(
+      screen.getAllByRole("heading", { name: "Import 2 Vendors" }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Alex · Gmail · 2 \/ 20 in one search pass/),
+    ).toBeInTheDocument();
+
+    // Live combined match preview fires with mailboxId + vendorIds.
+    await waitFor(() => {
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          operation: "purchaseImport.mailMatchPreview",
+          input: expect.objectContaining({
+            mailboxId: ALEX_MAILBOX,
+            vendorIds: expect.arrayContaining([
+              SYNTHETIC_VENDORS.hardware,
+              SYNTHETIC_VENDORS.market,
+            ]),
+          }),
+        }),
+      );
+    });
+    expect(
+      await within(batchSection).findByText("14 matching messages"),
+    ).toBeInTheDocument();
+
+    // Removable vendor chips use EntityRefLink (no raw shortcodes).
+    const chipList = within(batchSection).getByRole("list", {
+      name: "Selected Vendors",
+    });
+    expect(within(chipList).getByText("Fixture Hardware")).toBeInTheDocument();
+    expect(within(chipList).getByText("Northwind Market")).toBeInTheDocument();
+    expect(chipList.textContent).not.toContain(SYNTHETIC_VENDORS.hardware);
+
+    // Removing a chip updates selection and refetches mailMatchPreview with 1 Vendor.
+    fireEvent.click(
+      within(chipList).getByRole("button", { name: "Remove Northwind Market" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getAllByRole("heading", { name: "Import 1 Vendor" }).length,
+      ).toBeGreaterThan(0);
+    });
+    expect(
+      await within(batchSection).findByText("7 matching messages"),
+    ).toBeInTheDocument();
+
+    // Re-checking Northwind Market in the table retargets the open batch inspector live.
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Northwind Market" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getAllByRole("heading", { name: "Import 2 Vendors" }).length,
+      ).toBeGreaterThan(0);
+    });
+
+    // Submitting calls controlledMailImport with mailboxId + vendorIds and renders Run pill.
+    fireEvent.click(
+      within(batchSection).getByRole("button", { name: "Import 2 Vendors" }),
+    );
+    await waitFor(() => {
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          operation: "purchaseImport.controlledMailImport",
+          input: expect.objectContaining({
+            mailboxId: ALEX_MAILBOX,
+            vendorIds: expect.arrayContaining([
+              SYNTHETIC_VENDORS.hardware,
+              SYNTHETIC_VENDORS.market,
+            ]),
+          }),
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(batchSection).toHaveTextContent(
+        "Waiting for this mailbox’s current search.",
+      );
+    });
+    await waitFor(() => {
+      const runLink = within(batchSection)
+        .getAllByRole("link")
+        .find((el) => el.getAttribute("href")?.includes(RUN_QUEUED));
+      expect(runLink).toBeDefined();
+    });
+
+    // Removing all chips closes batch mode cleanly.
+    fireEvent.click(
+      within(batchSection).getByRole("button", {
+        name: "Remove Fixture Hardware",
+      }),
+    );
+    fireEvent.click(
+      within(batchSection).getByRole("button", {
+        name: "Remove Northwind Market",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Batch controlled import" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("preserves off-filter selections and respects the 20-Vendor cap on filtered Select all", async () => {
+    mountMail({
+      memberView: "mine",
+      props: { view: "all" },
+      coverageOptions: { extraAlexVendors: 21 },
+    });
+
+    const table = await screen.findByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+    const searchInput = screen.getByPlaceholderText(
+      "Search Vendors, senders or domains…",
+    );
+
+    // 1. Select 20 Vendors via unfiltered Select all.
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select all" }),
+    );
+    const cappedBulkBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    expect(cappedBulkBar).toHaveTextContent(
+      `${CONTROLLED_MAIL_MAX_VENDORS} selected`,
+    );
+
+    // Filter to 1 unselected Vendor (Synthetic Vendor 21 is beyond the first 20).
+    fireEvent.change(searchInput, { target: { value: "Synthetic Vendor 21" } });
+    await waitFor(() => {
+      expect(
+        within(table).queryByText("Fixture Hardware"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(table).getByText("Synthetic Vendor 21"),
+      ).toBeInTheDocument();
+    });
+
+    const filteredSelectAll = within(table).getByRole("checkbox", {
+      name: "Select all",
+    });
+    expect(filteredSelectAll).toHaveAttribute("aria-checked", "false");
+
+    // Clicking Select all at the 20-Vendor cap preserves all 20 original Vendors
+    // and does NOT wipe them to just the 1 filtered Vendor.
+    fireEvent.click(filteredSelectAll);
+    expect(
+      screen.getByRole("region", { name: "Selected rows" }),
+    ).toHaveTextContent(`${CONTROLLED_MAIL_MAX_VENDORS} selected`);
+    expect(
+      within(table).getByRole("checkbox", {
+        name: /Synthetic Vendor 21: Limit of 20 Vendors per batch reached/,
+      }),
+    ).toHaveAttribute("aria-checked", "false");
+
+    // Clear filter and clear selection to test merging & partial uncheck.
+    fireEvent.change(searchInput, { target: { value: "" } });
+    await screen.findByText("Fixture Hardware");
+    fireEvent.click(
+      within(screen.getByRole("region", { name: "Selected rows" })).getByRole(
+        "button",
+        { name: "Clear selection" },
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Selected rows" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // 2. Select 2 Vendors, filter to a 3rd unselected Vendor, click Select all -> all 3 selected.
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Fixture Hardware" }),
+    );
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Northwind Market" }),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Selected rows" }),
+    ).toHaveTextContent("2 selected");
+
+    fireEvent.change(searchInput, { target: { value: "Synthetic Vendor 01" } });
+    await waitFor(() => {
+      expect(
+        within(table).queryByText("Fixture Hardware"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(table).getByText("Synthetic Vendor 01"),
+      ).toBeInTheDocument();
+    });
+
+    const mergeSelectAll = within(table).getByRole("checkbox", {
+      name: "Select all",
+    });
+    expect(mergeSelectAll).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(mergeSelectAll);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: "Selected rows" }),
+      ).toHaveTextContent("3 selected");
+    });
+    expect(
+      within(table).getByRole("checkbox", {
+        name: "Select Synthetic Vendor 01",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(table).getByRole("checkbox", { name: "Select all" }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // 3. Clicking Select all again while filtered deselects ONLY the visible Vendor,
+    // leaving the 2 off-filter Vendors selected.
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select all" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: "Selected rows" }),
+      ).toHaveTextContent("2 selected");
+    });
+    expect(
+      within(table).getByRole("checkbox", {
+        name: "Select Synthetic Vendor 01",
+      }),
+    ).toHaveAttribute("aria-checked", "false");
+
+    // Clearing the filter confirms the original 2 Vendors stayed selected.
+    fireEvent.change(searchInput, { target: { value: "" } });
+    await waitFor(() => {
+      expect(
+        within(table).getByRole("checkbox", {
+          name: "Select Fixture Hardware",
+        }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        within(table).getByRole("checkbox", {
+          name: "Select Northwind Market",
+        }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        within(table).getByRole("checkbox", {
+          name: "Select Synthetic Vendor 01",
+        }),
+      ).toHaveAttribute("aria-checked", "false");
+    });
+  });
+
+  it("locks batch controls while submitting and hides stale confirmation or error when dates or Vendors change", async () => {
+    let resolveSubmit:
+      | ((
+          value:
+            | { ok: true; data: OperationWireValue }
+            | { ok: false; error: { code: string; message: string } },
+        ) => void)
+      | null = null;
+    let submitCount = 0;
+
+    mountMail({
+      memberView: "mine",
+      props: { view: "all" },
+      coverageOptions: { extraAlexVendors: 1 },
+      onControlledMailImport: () => {
+        submitCount += 1;
+        return new Promise((resolve) => {
+          resolveSubmit = resolve;
+        });
+      },
+    });
+
+    const table = await screen.findByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Fixture Hardware" }),
+    );
+    fireEvent.click(
+      within(table).getByRole("checkbox", { name: "Select Northwind Market" }),
+    );
+
+    const bulkBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    fireEvent.click(
+      within(bulkBar).getByRole("button", {
+        name: /Import selected · Alex · Gmail \(2\/20\)/,
+      }),
+    );
+
+    const batchSection = await screen.findByRole("region", {
+      name: "Batch controlled import",
+    });
+
+    // Submit batch import and hold the response pending.
+    fireEvent.click(
+      within(batchSection).getByRole("button", { name: "Import 2 Vendors" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        within(batchSection).getByRole("button", { name: "Starting import…" }),
+      ).toBeDisabled();
+    });
+
+    // While pending, chip remove buttons, Clear selection, date inputs/shortcuts,
+    // and table selection controls stay disabled and prevent a second submission.
+    expect(
+      within(batchSection).getByRole("button", { name: "Clear selection" }),
+    ).toBeDisabled();
+    expect(
+      within(batchSection).getByRole("button", {
+        name: "Remove Fixture Hardware",
+      }),
+    ).toBeDisabled();
+    expect(
+      within(batchSection).getByRole("button", {
+        name: "Remove Northwind Market",
+      }),
+    ).toBeDisabled();
+    expect(
+      within(batchSection).getByRole("button", { name: "Range shortcuts" }),
+    ).toBeDisabled();
+    expect(within(batchSection).getByLabelText("From")).toBeDisabled();
+    expect(within(batchSection).getByLabelText("Through")).toBeDisabled();
+    expect(
+      within(table).getByRole("checkbox", { name: "Select all" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    expect(
+      within(table).getByRole("checkbox", {
+        name: /Fixture Hardware: Starting batch import/,
+      }),
+    ).toBeDisabled();
+
+    fireEvent.click(
+      within(batchSection).getByRole("button", { name: "Starting import…" }),
+    );
+    expect(submitCount).toBe(1);
+
+    // Closing and reopening the batch inspector while pending preserves
+    // pending state, keeps controls locked, and prevents a duplicate submit.
+    const closeButtons = screen.getAllByRole("button", {
+      name: "Close inspector",
+    });
+    fireEvent.click(closeButtons[0]!);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Batch controlled import" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(table).getByRole("checkbox", {
+        name: /Fixture Hardware: Starting batch import/,
+      }),
+    ).toBeDisabled();
+
+    const reopenedBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    fireEvent.click(
+      within(reopenedBar).getByRole("button", {
+        name: /Import selected · Alex · Gmail \(2\/20\)/,
+      }),
+    );
+    const reopenedBatch = await screen.findByRole("region", {
+      name: "Batch controlled import",
+    });
+    expect(
+      within(reopenedBatch).getByRole("button", { name: "Starting import…" }),
+    ).toBeDisabled();
+    expect(
+      within(reopenedBatch).getByRole("button", { name: "Clear selection" }),
+    ).toBeDisabled();
+    fireEvent.click(
+      within(reopenedBatch).getByRole("button", { name: "Starting import…" }),
+    );
+    expect(submitCount).toBe(1);
+
+    // Resolve the first submission and verify Run confirmation renders.
+    await act(async () => {
+      resolveSubmit?.({
+        ok: true,
+        data: { run: RUN_QUEUED, state: "queued" } as OperationWireValue,
+      });
+    });
+
+    await waitFor(() => {
+      expect(reopenedBatch).toHaveTextContent(
+        "Waiting for this mailbox’s current search.",
+      );
+    });
+    expect(
+      within(reopenedBatch).getByRole("button", { name: "Clear selection" }),
+    ).toBeEnabled();
+
+    // Changing the date range hides the stale Run confirmation for the previous request.
+    const fromInput = within(reopenedBatch).getByLabelText("From");
+    fireEvent.change(fromInput, { target: { value: "2026-12-01" } });
+    fireEvent.blur(fromInput);
+    await waitFor(() => {
+      expect(reopenedBatch).not.toHaveTextContent(
+        "Waiting for this mailbox’s current search.",
+      );
+    });
+
+    // Submit again for the new date range, confirm it renders, then remove a Vendor
+    // and verify the stale Run confirmation hides immediately.
+    fireEvent.click(
+      within(reopenedBatch).getByRole("button", { name: "Import 2 Vendors" }),
+    );
+    await waitFor(() => {
+      expect(submitCount).toBe(2);
+    });
+    await act(async () => {
+      resolveSubmit?.({
+        ok: true,
+        data: { run: RUN_QUEUED, state: "queued" } as OperationWireValue,
+      });
+    });
+    await waitFor(() => {
+      expect(reopenedBatch).toHaveTextContent(
+        "Waiting for this mailbox’s current search.",
+      );
+    });
+
+    fireEvent.click(
+      within(reopenedBatch).getByRole("button", {
+        name: "Remove Northwind Market",
+      }),
+    );
+    await waitFor(() => {
+      expect(reopenedBatch).not.toHaveTextContent(
+        "Waiting for this mailbox’s current search.",
+      );
+    });
+
+    // Verify stale error also clears when draft dates change.
+    fireEvent.click(
+      within(reopenedBatch).getByRole("button", { name: "Import 1 Vendor" }),
+    );
+    await waitFor(() => {
+      expect(submitCount).toBe(3);
+    });
+    await act(async () => {
+      resolveSubmit?.({
+        ok: false,
+        error: { code: "CONFLICT", message: "Synthetic mailbox busy" },
+      });
+    });
+    await waitFor(() => {
+      expect(reopenedBatch).toHaveTextContent("Synthetic mailbox busy");
+    });
+
+    const updatedFromInput = within(reopenedBatch).getByLabelText("From");
+    fireEvent.change(updatedFromInput, { target: { value: "2026-11-15" } });
+    fireEvent.blur(updatedFromInput);
+    await waitFor(() => {
+      expect(reopenedBatch).not.toHaveTextContent("Synthetic mailbox busy");
+    });
   });
 });

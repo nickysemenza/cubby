@@ -21,6 +21,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { aiUsage } from "~/server/db/retained-tables";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
@@ -115,6 +116,74 @@ it("serves this member's retained daytime pulse through a forced night refresh a
   ).toBeNull();
   expect(database).toHaveBeenCalledTimes(2);
   expect(inspect).toHaveBeenCalledTimes(2);
+});
+it("keeps a member's question count out of the pulse their delegated agents read, whichever is cached first", async () => {
+  const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+  const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+    name: "Synthetic other member",
+    kind: "member",
+  });
+  const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+    vendorId: vendor.id,
+    date: "2026-08-01",
+    purchaserOverrideId: party.id,
+  });
+  const repairAsk = {
+    slot: "order",
+    order: {
+      orderKey: "synthetic-1",
+      orderId: "synthetic-1",
+      url: "https://shop.example/orders/synthetic-1",
+      saved: null,
+      had: null,
+    },
+  };
+  await repositoryQueries(ctx.db)
+    .insert(needsYouQuestion)
+    .values(
+      [
+        { memberPartyId: null },
+        { memberPartyId: party.id },
+        { memberPartyId: other.id },
+        { memberPartyId: party.id, metadata: { repairAsk } },
+      ].map((row, index) => ({
+        dedupeKey: `synthetic:pulse:${index}`,
+        kind: "triage_decision" as const,
+        clusterKey: "synthetic",
+        prompt: "Synthetic question?",
+        primaryEntity: "purchase",
+        primaryEntityId: purchase.id,
+        primaryShortcode: purchase.shortcode,
+        actions: [],
+        ...row,
+      })),
+    );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-08-12T20:00:00Z"));
+  const counts = { direct: 4, delegated: 1 };
+  for (const order of [
+    ["direct", "delegated"],
+    ["delegated", "direct"],
+  ] as const) {
+    const owner = new DatabaseFreshnessFake();
+    setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+    // The second pass answers from what the first one saved.
+    for (const fromCache of [false, true])
+      for (const caller of order)
+        expect(
+          await readHouseholdPulse(
+            ctx.actor.userId,
+            () => ctx.db,
+            async () => null,
+            false,
+            true,
+            caller === "direct",
+          ),
+        ).toMatchObject({
+          meta: { fromCache },
+          data: { needsYouCount: counts[caller] },
+        });
+  }
 });
 it("uses the calling member's saved activity watermark and honors an explicit cutoff", async () => {
   await memberImportWorld(ctx.db, ctx.actor);

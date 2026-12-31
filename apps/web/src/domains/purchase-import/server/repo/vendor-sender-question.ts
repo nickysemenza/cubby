@@ -8,7 +8,7 @@ import {
   vendorEmailSender,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { getDomain } from "tldts";
 import type { z } from "zod";
 
@@ -616,14 +616,14 @@ async function evaluateVendorSenderEmailEligibility(
 }
 
 /**
- * Finds all other unsettled related Emails for the same member and sender that
- * independently satisfy the full `vendor_sender` eligibility predicate for the
- * exact candidate Vendor.
+ * Finds all other unsettled related Emails from the same sender, in any
+ * member's mailbox, that independently satisfy the full `vendor_sender`
+ * eligibility predicate for the exact candidate Vendor. The question is the
+ * household's, so one member's mail settling never closes it for another.
  */
 async function findEligibleWaitingEmailsForVendorSender(
   db: Database,
   input: {
-    ledgerPartyId: typeof email.$inferSelect.ledgerPartyId;
     excludeEmailId: typeof email.$inferSelect.id;
     senderAddress: string;
     vendorId: VendorId;
@@ -635,7 +635,6 @@ async function findEligibleWaitingEmailsForVendorSender(
     .where(
       and(
         notDeleted(email),
-        eq(email.ledgerPartyId, input.ledgerPartyId),
         eq(email.classification, "related"),
         eq(email.status, "unsettled"),
         ne(email.id, input.excludeEmailId),
@@ -674,12 +673,14 @@ async function findEligibleWaitingEmailsForVendorSender(
  */
 async function reconcilePrimaryVendorSenderQuestion(
   db: Database,
-  row: Pick<typeof email.$inferSelect, "id" | "ledgerPartyId" | "sender">,
+  row: Pick<typeof email.$inferSelect, "id" | "sender">,
 ): Promise<void> {
   const q = repositoryQueries(db);
+  const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
   const openForEmail = await q
     .select({
       id: needsYouQuestion.id,
+      primaryEntityId: needsYouQuestion.primaryEntityId,
       secondaryEntityId: needsYouQuestion.secondaryEntityId,
       metadata: needsYouQuestion.metadata,
     })
@@ -689,12 +690,16 @@ async function reconcilePrimaryVendorSenderQuestion(
         eq(needsYouQuestion.kind, "vendor_sender"),
         eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         eq(needsYouQuestion.primaryEntity, "email"),
-        eq(needsYouQuestion.primaryEntityId, row.id),
+        fallbackSender
+          ? or(
+              eq(needsYouQuestion.primaryEntityId, row.id),
+              sql`${needsYouQuestion.metadata}->>'senderAddress' = ${fallbackSender}`,
+            )
+          : eq(needsYouQuestion.primaryEntityId, row.id),
       ),
     );
   if (openForEmail.length === 0) return;
 
-  const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
   for (const existing of openForEmail) {
     const metadata = existing.metadata ?? {};
     const parsedSender =
@@ -725,7 +730,6 @@ async function reconcilePrimaryVendorSenderQuestion(
     }
 
     const replacements = await findEligibleWaitingEmailsForVendorSender(db, {
-      ledgerPartyId: row.ledgerPartyId,
       excludeEmailId: row.id,
       senderAddress: expectedSender,
       vendorId: expectedVendorId,
@@ -747,23 +751,38 @@ async function reconcilePrimaryVendorSenderQuestion(
       continue;
     }
 
-    const replacement = replacements[0]!;
-    const existingMissingFact =
+    const keptPrimary =
+      existing.primaryEntityId === row.id
+        ? undefined
+        : replacements.find(
+            (candidate) => candidate.id === existing.primaryEntityId,
+          );
+    const nextPrimary = keptPrimary ?? replacements[0]!;
+    const currentMissingFact =
       typeof metadata.missingFact === "object" && metadata.missingFact !== null
-        ? {
-            ...(metadata.missingFact as Record<string, unknown>),
-            unblocksCount: replacements.length,
-          }
-        : undefined;
+        ? (metadata.missingFact as Record<string, unknown>)
+        : null;
+    if (
+      keptPrimary &&
+      currentMissingFact?.unblocksCount === replacements.length
+    ) {
+      continue;
+    }
+    const existingMissingFact = currentMissingFact
+      ? {
+          ...currentMissingFact,
+          unblocksCount: replacements.length,
+        }
+      : undefined;
     await q
       .update(needsYouQuestion)
       .set({
-        primaryEntityId: replacement.id,
-        primaryShortcode: replacement.shortcode,
+        primaryEntityId: nextPrimary.id,
+        primaryShortcode: nextPrimary.shortcode,
         metadata: {
           ...metadata,
-          emailSubject: replacement.subject,
-          emailChecksum: replacement.checksum,
+          emailSubject: nextPrimary.subject,
+          emailChecksum: nextPrimary.checksum,
           ...(existingMissingFact ? { missingFact: existingMissingFact } : {}),
         },
         updatedAt: new Date(),
@@ -910,7 +929,6 @@ export async function syncVendorSenderNeedsYouForEmail(
 
   const { address, candidate } = eligibility;
   const otherEligible = await findEligibleWaitingEmailsForVendorSender(db, {
-    ledgerPartyId: row.ledgerPartyId,
     excludeEmailId: row.id,
     senderAddress: address,
     vendorId: candidate.id,
@@ -929,7 +947,8 @@ export async function syncVendorSenderNeedsYouForEmail(
     secondaryEntity: "vendor",
     secondaryEntityId: candidate.id,
     secondaryShortcode: candidate.shortcode,
-    memberPartyId: row.ledgerPartyId,
+    // Vendor senders are household-wide, whoever's mail raised the question.
+    memberPartyId: null,
     actions: [
       {
         id: `confirm_vendor_sender:${candidate.id}`,

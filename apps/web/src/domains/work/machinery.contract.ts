@@ -86,7 +86,7 @@ export const machineryContract = defineContract(
       native: true,
       exposure: "capability",
       description:
-        "Open Needs you questions, shared or the signed-in member's own (shared only without a linked member), in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), world anomalies, and vendor sender confirmations (always per-card). Pass questionId for one open, visible question. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount count every open question in both bands. Pass urgency to read one band. Pass domain to read only questions whose primary record belongs to it; it narrows every count, group and page, with or without clusterKey. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
+        "Open Needs you questions across the household, whichever member they concern, in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), world anomalies, and vendor sender confirmations (always per-card). Pass questionId for one open, visible question. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount count every open question in both bands. Pass urgency to read one band. Pass domain to read only questions whose primary record belongs to it; it narrows every count, group and page, with or without clusterKey. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. A purchase repair question shows only to the member whose browser it uses, and a caller that is not a member acting directly reads only questions shared by the household. Answer with decide using a question id and one of its action ids.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
@@ -102,7 +102,7 @@ export const machineryContract = defineContract(
     decide: mutation({
       native: true,
       description:
-        "Answer one open Needs you question, shared or the member's own, with one of its offered action ids. Records the member decision and an AuditLog entry, then closes the question. Other questions in its cluster are not answered.",
+        "Answer one open Needs you question, for any household member (a purchase repair question only for its own member), with one of its offered action ids. Requires a household member acting directly. Records the answering member's decision and an AuditLog entry, then closes the question. Other questions in its cluster are not answered.",
       input: z.strictObject({
         questionId: z.uuid(),
         actionId: z.string().min(1),
@@ -117,7 +117,7 @@ export const machineryContract = defineContract(
     decideCluster: mutation({
       native: true,
       description:
-        "Answer the selected questionIds of one Needs you cluster with the same action id. Each must be open, visible to the member, in the cluster (and in domain, when given) and offer that exact action id; the rest are left unchanged and counted in skipped. Refuses when none qualifies. remaining counts the open questions left in the cluster in the same scope. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges and vendor sender confirmations stay per card.",
+        "Answer the selected questionIds of one Needs you cluster with the same action id, for any household member. Requires a household member acting directly. Each must be open, visible to the member, in the cluster (and in domain, when given) and offer that exact action id; the rest are left unchanged and counted in skipped. Refuses when none qualifies. remaining counts the open questions left in the cluster in the same scope. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges and vendor sender confirmations stay per card.",
       input: z.strictObject({
         clusterKey: z.string().min(1),
         actionId: z.string().min(1),
