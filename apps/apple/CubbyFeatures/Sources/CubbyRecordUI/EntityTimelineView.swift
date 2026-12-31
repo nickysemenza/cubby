@@ -11,13 +11,34 @@ package struct EntityTimelineView: View {
     let timeline: EntityTimelineOut
     /// Section title above the first section, when the host does not label it.
     var title: String? = nil
+    var query: EntityTimelineQuery? = nil
+    var isLoading: Bool = false
+    var onQueryChange: ((EntityTimelineQuery) -> Void)? = nil
 
-    package init(timeline: EntityTimelineOut, title: String? = nil) {
+    package init(
+        timeline: EntityTimelineOut,
+        title: String? = nil,
+        query: EntityTimelineQuery? = nil,
+        isLoading: Bool = false,
+        onQueryChange: ((EntityTimelineQuery) -> Void)? = nil
+    ) {
         self.timeline = timeline
         self.title = title
+        self.query = query
+        self.isLoading = isLoading
+        self.onQueryChange = onQueryChange
+    }
+
+    private var pageCount: Int {
+        max(1, Int(ceil(Double(timeline.meta.totalCount) / Double(max(1, timeline.meta.pageSize)))))
     }
 
     package var body: some View {
+        if let query, let onQueryChange {
+            Section {
+                TimelineControlsBar(query: query, isLoading: isLoading, onChange: onQueryChange)
+            }
+        }
         if let rows = timeline.rows, !rows.isEmpty {
             Section(title ?? "Lifecycles") {
                 let extent = Self.extent(of: timeline)
@@ -69,6 +90,19 @@ package struct EntityTimelineView: View {
                             Text("· \(label)")
                         }
                     }
+                }
+            }
+        }
+        if let query, let onQueryChange, pageCount > 1 || timeline.meta.pageIndex > 0 {
+            Section {
+                TimelinePagerRow(
+                    meta: timeline.meta,
+                    pageCount: pageCount,
+                    isLoading: isLoading
+                ) { nextPage in
+                    var updated = query
+                    updated.pageIndex = max(0, nextPage)
+                    onQueryChange(updated)
                 }
             }
         }
@@ -161,7 +195,8 @@ private struct LifecycleRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Thumb(url: row.imageUrl.valueIfPresent.flatMap { $0 }.flatMap(URL.init(string:)), size: 28)
+                MediaCover(
+                    url: row.imageUrl.valueIfPresent.flatMap { $0 }.flatMap(URL.init(string:)), size: 28)
                 Text(row.name).font(.cubbyLabel).lineLimit(1)
                 Spacer()
                 Text(span).font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -226,5 +261,173 @@ private struct LifecycleRowView: View {
         }
         let markers = row.markers.map { "Milestone on \(ValueFormat.plainDate($0.date.rawValue))" }
         return (intervals + markers).joined(separator: "; ")
+    }
+}
+
+/// Optional From / To date bounds and sort order for a timeline.
+private struct TimelineControlsBar: View {
+    let query: EntityTimelineQuery
+    let isLoading: Bool
+    let onChange: (EntityTimelineQuery) -> Void
+
+    private static var householdCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = HouseholdDay.timeZone
+        return calendar
+    }
+
+    private func date(from plain: String?) -> Date? {
+        guard let plain, !plain.isEmpty else { return nil }
+        return HouseholdDay.date(from: plain)
+    }
+
+    var body: some View {
+        let fromDate = date(from: query.from)
+        let toDate = date(from: query.to)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                boundControl(
+                    label: "From",
+                    selected: fromDate,
+                    minDate: nil,
+                    maxDate: toDate,
+                    initialValue: { query.initialFromDate() }
+                ) { newValue in
+                    onChange(query.settingFrom(newValue))
+                }
+                boundControl(
+                    label: "To",
+                    selected: toDate,
+                    minDate: fromDate,
+                    maxDate: nil,
+                    initialValue: { query.initialToDate() }
+                ) { newValue in
+                    onChange(query.settingTo(newValue))
+                }
+                Picker(
+                    "Order",
+                    selection: Binding(
+                        get: { query.order ?? .desc },
+                        set: { order in
+                            var next = query
+                            next.order = order
+                            next.pageIndex = 0
+                            onChange(next)
+                        }
+                    )
+                ) {
+                    ForEach(EntityTimelineQuery.Order.allCases, id: \.self) { order in
+                        Text(order.label).tag(order)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .disabled(isLoading)
+                if query.from != nil || query.to != nil {
+                    Button("Clear dates") {
+                        var next = query
+                        next.from = nil
+                        next.to = nil
+                        next.pageIndex = 0
+                        onChange(next)
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .disabled(isLoading)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("timeline.controls")
+    }
+
+    @ViewBuilder
+    private func boundControl(
+        label: String,
+        selected: Date?,
+        minDate: Date?,
+        maxDate: Date?,
+        initialValue: @escaping () -> String,
+        onUpdate: @escaping (String?) -> Void
+    ) -> some View {
+        if let selected {
+            let binding = Binding<Date>(
+                get: { selected },
+                set: { onUpdate(HouseholdDay.string(for: $0)) }
+            )
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Group {
+                    if let minDate {
+                        DatePicker(label, selection: binding, in: minDate..., displayedComponents: .date)
+                    } else if let maxDate {
+                        DatePicker(label, selection: binding, in: ...maxDate, displayedComponents: .date)
+                    } else {
+                        DatePicker(label, selection: binding, displayedComponents: .date)
+                    }
+                }
+                .datePickerStyle(.compact)
+                .environment(\.calendar, Self.householdCalendar)
+                .environment(\.timeZone, HouseholdDay.timeZone)
+                .font(.caption)
+                .disabled(isLoading)
+                Button {
+                    onUpdate(nil)
+                } label: {
+                    Image(.remove)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear \(label.lowercased()) date")
+                .disabled(isLoading)
+            }
+        } else {
+            Button("\(label)…") {
+                onUpdate(initialValue())
+            }
+            .font(.caption)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isLoading)
+        }
+    }
+}
+
+/// Page indicator and Previous / Next controls for multi-page timelines.
+private struct TimelinePagerRow: View {
+    let meta: EntityTimelineMeta
+    let pageCount: Int
+    let isLoading: Bool
+    let onPageChange: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            Text(
+                "Page \(ValueFormat.count(meta.pageIndex + 1)) of \(ValueFormat.count(pageCount)) (\(ValueFormat.count(meta.totalCount)) records)"
+            )
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            Spacer(minLength: CubbyTokens.Space.sm)
+            if isLoading {
+                LoadingIndicator.spinner(label: "Loading page", hiddenFromAccessibility: true)
+            }
+            Button("Previous") {
+                onPageChange(meta.pageIndex - 1)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isLoading || meta.pageIndex <= 0)
+            .accessibilityIdentifier("timeline.pager.previous")
+            Button("Next") {
+                onPageChange(meta.pageIndex + 1)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isLoading || meta.pageIndex + 1 >= pageCount)
+            .accessibilityIdentifier("timeline.pager.next")
+        }
+        .frame(minHeight: CubbyTokens.hitTarget)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("timeline.pager")
     }
 }

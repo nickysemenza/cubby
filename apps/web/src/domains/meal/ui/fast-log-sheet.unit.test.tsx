@@ -249,6 +249,11 @@ describe("Quick Log food entry", () => {
       isEstimate: true,
     };
     await waitFor(() => expect(api.log).toHaveBeenCalledOnce());
+    expect(api.log.mock.calls[0]?.[0]).toMatchObject({
+      date: "2026-06-15",
+      mealType: "lunch",
+      targetMealId: undefined,
+    });
     expect(api.log.mock.calls[0]?.[0].entries).toEqual([
       {
         ...entry,

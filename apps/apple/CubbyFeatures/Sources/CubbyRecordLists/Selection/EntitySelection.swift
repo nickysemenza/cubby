@@ -185,7 +185,7 @@ final class EntitySelectionController {
 /// stays visible and dimmed; tapping it says why. iPhone and iPad spread equal 44-point targets
 /// across the bar; Mac keeps one compact status-bar row of content-sized native buttons beside
 /// the count, matching the table's density (the multi-row context menu repeats the actions).
-struct EntitySelectionBar: View {
+struct BulkActionBar: View {
     let descriptor: EntityDescriptor
     let rows: [EntityRow]
     let controller: EntitySelectionController

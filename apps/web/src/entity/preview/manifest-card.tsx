@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
@@ -321,7 +322,33 @@ export function PreviewLoading() {
 export function PreviewDeleted({ label }: { label: string }) {
   return (
     <span className="text-sm text-muted-foreground italic">
-      {label} (deleted)
+      {fillCopy(SHARED_COPY.recordPreview.deleted, { label })}
     </span>
+  );
+}
+
+/**
+ * Compact identity header shown above loading, deleted, or failed preview
+ * bodies so a preview never drops what the link already told the user.
+ */
+export function PreviewIdentityHeader({
+  icon,
+  title,
+  tag,
+}: {
+  icon: ReactNode;
+  title: string;
+  tag: string;
+}) {
+  return (
+    <div className="flex min-w-0 items-start gap-2">
+      <div className="mt-0.5 shrink-0">{icon}</div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-sm font-medium text-foreground-strong">
+          {title}
+        </span>
+        <span className="text-xs text-muted-foreground">{tag}</span>
+      </div>
+    </div>
   );
 }

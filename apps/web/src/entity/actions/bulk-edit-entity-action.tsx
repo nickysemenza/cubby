@@ -36,7 +36,7 @@ import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { entityBulkUpdateResultSchema } from "~/server/entity-kernel/contracts";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { RecordPillHost } from "~/ui/domain/record-pill";
-import { AliasesField } from "~/ui/forms/chips-input";
+import { ChipsField } from "~/ui/forms/chips-input";
 import { FormFieldLabelIcon } from "~/ui/forms/form-field-group";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -282,7 +282,7 @@ function BulkEditFields({
                         />
                       </fieldset>
                     ) : (
-                      <AliasesField
+                      <ChipsField
                         key={operation}
                         form={form}
                         name={`${key}.${operation}`}

@@ -168,6 +168,8 @@ struct NutrientTrend {
         let projected: MeasuredAmount
         let goal: NutrientGoal?
         let isEstimated: Bool
+        let projectedIsEstimated: Bool
+        let certain: Double
         let isReviewedIncomplete: Bool
         let hasEaten: Bool
         let hasPlanned: Bool
@@ -194,10 +196,16 @@ struct NutrientTrend {
     init(_ nutrient: DiaryNutrient, days: [DiaryWeekDaySummary]) {
         self.nutrient = nutrient
         self.days = days.map { day in
-            Day(
-                date: day.date, actual: day.actual[nutrient], projected: day.projected[nutrient],
+            let actual = day.actual[nutrient]
+            let certain: Double =
+                if day.eaten == 0 { 0 } else if let supported = day.certainNutrition {
+                    supported[nutrient.rawValue, default: 0]
+                } else { actual.certainLower(rough: day.actual.hasEstimates, stale: false) ?? 0 }
+            return Day(
+                date: day.date, actual: actual, projected: day.projected[nutrient],
                 goal: nutrient.goal(in: day.target),
-                isEstimated: day.actual.hasEstimates,
+                isEstimated: day.actual.hasEstimates, projectedIsEstimated: day.projected.hasEstimates,
+                certain: certain,
                 isReviewedIncomplete: day.isReviewedIncomplete && day.review != .fasting,
                 hasEaten: day.eaten > 0, hasPlanned: day.planned > 0)
         }

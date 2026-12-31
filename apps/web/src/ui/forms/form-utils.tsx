@@ -24,8 +24,8 @@ import { FLAGS } from "~/lib/flags";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { NumberInput } from "~/ui/forms/number-input";
 import { QuantityInput } from "~/ui/forms/quantity-input";
-import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Button, type buttonVariants } from "~/ui/primitives/button";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Textarea } from "~/ui/primitives/textarea";
@@ -81,39 +81,7 @@ function getPendingButtonText(text: string): string {
   return `${text}…`;
 }
 
-/**
- * Submission-level feedback banner for a form — distinct from per-field
- * `FieldError`. Surfaces a server/mutation error (the `error` flows up from the
- * entity mutation hooks) in the same `destructive` Alert chrome used across the
- * app. A refusal can name several reasons at once — a lifecycle blocker per
- * edge — so a list is rendered in full rather than reduced to its first line.
- * Not exported standalone until a non-wrapper consumer needs it (keeps the
- * lint/knip unused-export gate clean).
- */
-function FormStatusBanner({ error }: { error?: string | readonly string[] }) {
-  const lines = isFormErrorMessage(error) ? [error] : (error ?? []);
-  if (lines.length === 0) return null;
-  return (
-    <Alert variant="destructive" data-slot="form-status-banner">
-      <AlertTitle>Couldn’t save</AlertTitle>
-      <AlertDescription>
-        {lines.length === 1 ? (
-          lines[0]
-        ) : (
-          <ul className="space-y-1">
-            {lines.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-        )}
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-type FormError = string | readonly string[] | undefined;
-const isFormErrorMessage = (error: FormError): error is string =>
-  typeof error === "string";
+type FormError = string | readonly string[] | Error | null | undefined;
 
 /**
  * Fire a success toast on the pending → settled transition (when no error
@@ -123,11 +91,10 @@ const isFormErrorMessage = (error: FormError): error is string =>
  */
 function useSubmitSuccessToast(
   isPending: boolean,
-  error: string | readonly string[] | undefined,
+  failed: boolean,
   successMessage: string | undefined,
 ) {
   const wasPending = useRef(false);
-  const failed = isFormErrorMessage(error) ? error.length > 0 : !!error?.length;
   useEffect(() => {
     if (wasPending.current && !isPending && !failed && successMessage) {
       toast.success(successMessage);
@@ -204,6 +171,7 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   onSubmittingChange,
   onSubmit,
   error,
+  errorCause,
   isPending,
   onCancel,
   submitButtonText,
@@ -221,7 +189,9 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   /** Includes resolver validation and all awaited completion work. */
   onSubmittingChange?: (pending: boolean) => void;
   onSubmit: (values: TFieldValues) => void;
-  error?: string | readonly string[];
+  error?: FormError;
+  /** Structured server error to pair with an explicit refusal list for diagnostics. */
+  errorCause?: unknown;
   isPending: boolean;
   onCancel?: () => void;
   submitButtonText: string;
@@ -249,16 +219,23 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   const localFormId = useId();
   const formId = id ?? localFormId;
   const submitting = useRef(false);
-  const [submitError, setSubmitError] = useState<string>();
-  const effectiveError = Array.from(
+  const [submitError, setSubmitError] = useState<unknown>();
+  const propMessages =
+    typeof error === "string" ? [error] : Array.isArray(error) ? error : [];
+  const effectiveCause =
+    errorCause ?? (error instanceof Error ? error : undefined) ?? submitError;
+  const effectiveMessages = Array.from(
     new Set(
       [
-        ...(typeof error === "string" ? [error] : (error ?? [])),
-        ...(submitError ? [submitError] : []),
+        ...propMessages,
+        ...(submitError != null && propMessages.length > 0
+          ? [getErrorMessage(submitError)]
+          : []),
       ].filter(Boolean),
     ),
   );
-  useSubmitSuccessToast(isPending, effectiveError, successMessage);
+  const hasFailure = effectiveMessages.length > 0 || effectiveCause != null;
+  useSubmitSuccessToast(isPending, hasFailure, successMessage);
   const submitText = isPending
     ? getPendingButtonText(submitButtonText)
     : submitButtonText;
@@ -298,7 +275,7 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
               });
             })(e)
             .catch((failure: unknown) => {
-              setSubmitError(getErrorMessage(failure));
+              setSubmitError(failure);
             })
             .finally(() => {
               submitting.current = false;
@@ -316,12 +293,18 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
             )}
           >
             {children}
-            <FormStatusBanner error={effectiveError} />
+            <ActionFailureNotice
+              error={effectiveCause}
+              messages={effectiveMessages}
+            />
           </div>
         ) : (
           <>
             {children}
-            <FormStatusBanner error={effectiveError} />
+            <ActionFailureNotice
+              error={effectiveCause}
+              messages={effectiveMessages}
+            />
           </>
         )}
 

@@ -27,6 +27,7 @@ import {
   buildSyntheticMailCoverage,
   buildSyntheticMailImportStatus,
   buildSyntheticOverview,
+  RUN_QUEUED,
   SAM_ID,
   SAM_MAILBOX,
   syntheticRoster,
@@ -120,8 +121,59 @@ describe("Sources Mail view browser preview", () => {
           ) as OperationWireValue,
         };
       }
+      if (operation === "purchaseImport.mailMatchPreview") {
+        const payload = input as {
+          vendorId?: string;
+          vendorIds?: string[];
+        };
+        const count = payload.vendorIds?.length ?? 1;
+        return {
+          ok: true,
+          data: {
+            query:
+              "from:orders@fixture-hardware.example OR from:orders@northwind-market.example",
+            matchedMessages: count * 9,
+            approximate: false,
+            checkedAt: "2026-12-30T20:00:00Z",
+          } as OperationWireValue,
+        };
+      }
+      if (operation === "purchaseImport.controlledMailImport") {
+        return {
+          ok: true,
+          data: {
+            run: RUN_QUEUED,
+            state: "queued",
+          } as OperationWireValue,
+        };
+      }
       if (operation === "entityMedia.displayImages") {
         return { ok: true, data: {} as OperationWireValue };
+      }
+      if (operation === "entity.list") {
+        const req = input as {
+          fields?: string[];
+          filters?: { ids?: string[] };
+          pagination?: { pageIndex: number; pageSize: number };
+        };
+        const ids = req.filters?.ids ?? [];
+        const items = ids.map((id) => ({
+          id,
+          fields: {},
+        }));
+        return {
+          ok: true,
+          data: {
+            items,
+            selectedFields: req.fields ?? [],
+            meta: {
+              pageIndex: req.pagination?.pageIndex ?? 0,
+              pageSize: req.pagination?.pageSize ?? Math.max(1, items.length),
+              totalCount: items.length,
+              hasNextPage: false,
+            },
+          } as OperationWireValue,
+        };
       }
       throw new Error(`Unexpected operation: ${operation}`);
     });
@@ -272,6 +324,133 @@ describe("Sources Mail view browser preview", () => {
     if (SHOT_DIR) {
       await page.screenshot({
         path: `${SHOT_DIR}/charges-empty-fallthrough-1440-light.png`,
+        fullPage: true,
+      });
+    }
+  });
+
+  it("renders multi-vendor selection, floating BulkActionBar, and batch inspector at 1440 and 375 in light and dark", async () => {
+    await page.viewport(1440, 900);
+    mountSourcesMail({
+      memberView: "both",
+      initialPath: `${PATH}?view=mail&mailView=all`,
+      shopOrderCount: 12,
+    });
+
+    const table = await screen.findByRole("table", {
+      name: "Mail coverage by Vendor",
+    });
+
+    // Select two searchable Alex Vendors to surface the floating Sunroom BulkActionBar.
+    await act(async () => {
+      within(table)
+        .getByRole("checkbox", { name: "Select Fixture Hardware" })
+        .click();
+    });
+    await act(async () => {
+      within(table)
+        .getByRole("checkbox", { name: "Select Northwind Market" })
+        .click();
+    });
+
+    const bulkBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    expect(bulkBar).toHaveTextContent("2 selected");
+    expect(
+      within(table).getByRole("checkbox", {
+        name: /Beacon Roasters: Clear selection to switch from Alex · Gmail/,
+      }),
+    ).toBeDisabled();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    // 1440 light & dark — multi-select + floating BulkActionBar
+    await setTheme("light");
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-bar-1440-light.png`,
+        fullPage: true,
+      });
+    }
+    await setTheme("dark");
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-bar-1440-dark.png`,
+        fullPage: true,
+      });
+    }
+
+    // Open batch controlled import mode inside the right FloatingInspectorLayout.
+    await setTheme("light");
+    await act(async () => {
+      within(bulkBar)
+        .getByRole("button", {
+          name: /Import selected · Alex · Gmail \(2\/20\)/,
+        })
+        .click();
+    });
+
+    const batchSection = await screen.findByRole("region", {
+      name: "Batch controlled import",
+    });
+    await within(batchSection).findByText("18 matching messages");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    // 1440 light & dark — batch inspector open with chips + live match preview
+    await setTheme("light");
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-inspector-1440-light.png`,
+        fullPage: true,
+      });
+    }
+    await setTheme("dark");
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-inspector-1440-dark.png`,
+        fullPage: true,
+      });
+    }
+
+    // 375 phone light & dark — batch inspector detent sheet
+    await page.viewport(375, 844);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await setTheme("light");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-inspector-375-light.png`,
+        fullPage: true,
+      });
+    }
+    await setTheme("dark");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-inspector-375-dark.png`,
+        fullPage: true,
+      });
+    }
+
+    // Close inspector on phone to verify floating BulkActionBar at 375 light & dark.
+    await act(async () => {
+      screen.getByRole("button", { name: "Close inspector" }).click();
+    });
+    await screen.findByRole("region", { name: "Selected rows" });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await setTheme("light");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-bar-375-light.png`,
+        fullPage: true,
+      });
+    }
+    await setTheme("dark");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375);
+    if (SHOT_DIR) {
+      await page.screenshot({
+        path: `${SHOT_DIR}/batch-bar-375-dark.png`,
         fullPage: true,
       });
     }

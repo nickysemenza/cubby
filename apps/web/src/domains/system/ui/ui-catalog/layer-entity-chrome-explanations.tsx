@@ -479,6 +479,17 @@ export function EntityReportsEventsSpecimen() {
       ],
     },
     {
+      kind: "chart",
+      mark: "line",
+      title: "Lines matched",
+      format: "count",
+      series: [
+        { label: "Oct", value: 4 },
+        { label: "Nov", value: 9 },
+        { label: "Dec", value: 7 },
+      ],
+    },
+    {
       kind: "table",
       title: "Line breakdown",
       columns: ["Record", "Status", "Amount"],

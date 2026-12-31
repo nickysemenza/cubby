@@ -3,49 +3,89 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
+/// The current state of a record preview's lazy read, distinct from what the reference itself
+/// already carries (its title, mark, cover, and relationship).
+package enum RecordPeekState {
+    case loading
+    case loaded(EntityRow)
+    case deleted
+    case failed(ErrorDiagnostic, isRetrying: Bool = false)
+}
+
 /// The preview of a referenced record: how it relates to what is on screen, then its cover, name,
 /// state, declared summary facts and data quality. It reads the one row lazily when shown, and
-/// draws what the reference already carries until then.
+/// draws what the reference already carries until then. Set `interactive: true` in hosts that
+/// accept taps (macOS popovers); iOS context-menu previews are non-interactive.
 struct RecordPeek: View {
     let ref: RecordReference
+    var interactive = false
     @Environment(AppModel.self) private var appModel
-    @State private var row: EntityRow?
-    @State private var failed = false
+    @State private var state: RecordPeekState = .loading
 
     private var descriptor: EntityDescriptor { EntityCatalog[ref.entity] }
 
     var body: some View {
-        RecordPeekContent(ref: ref, row: row, failed: failed)
-            .task(id: ref) { await load() }
+        RecordPeekContent(
+            ref: ref,
+            state: state,
+            onRetry: interactive ? { await retry() } : nil
+        )
+        .task(id: ref) { await load() }
     }
 
     private func load() async {
+        if ref.state == .deleted {
+            state = .deleted
+            return
+        }
         guard ref.entity.nativeReadKind != .unavailable else {
-            failed = true
+            state = .failed(.from(message: "Preview isn't available for \(descriptor.singular)."))
             return
         }
         do {
-            row = try await appModel.client.row(descriptor, id: ref.targetID)
-            if row == nil { failed = true }
+            if let fetched = try await appModel.client.row(descriptor, id: ref.targetID) {
+                state = .loaded(fetched)
+            } else {
+                state = .deleted
+            }
         } catch {
-            failed = true
+            guard !Task.isCancelled else { return }
+            state = .failed(ErrorDiagnostic(error: error))
         }
+    }
+
+    private func retry() async {
+        if case .failed(let diagnostic, _) = state {
+            state = .failed(diagnostic, isRetrying: true)
+        } else {
+            state = .loading
+        }
+        await load()
     }
 }
 
 /// The preview as rendered from the reference and the current result of its lazy read.
 package struct RecordPeekContent: View {
     let ref: RecordReference
-    let row: EntityRow?
-    let failed: Bool
+    let state: RecordPeekState
+    let onRetry: (@MainActor () async -> Void)?
 
-    package init(ref: RecordReference, row: EntityRow?, failed: Bool) {
+    package init(
+        ref: RecordReference,
+        state: RecordPeekState,
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
         self.ref = ref
-        self.row = row
-        self.failed = failed
+        self.state = state
+        self.onRetry = onRetry
     }
 
     private var descriptor: EntityDescriptor { EntityCatalog[ref.entity] }
+
+    private var row: EntityRow? {
+        if case .loaded(let row) = state { return row }
+        return nil
+    }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -143,7 +183,7 @@ package struct RecordPeekContent: View {
 
     private var identity: some View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-            Thumb(
+            MediaCover(
                 url: row?.imageURL ?? ref.imageURL, size: 72,
                 symbol: row.map(descriptor.recordSymbol(in:)) ?? entitySymbol(for: ref.entity),
                 emoji: row.flatMap(descriptor.recordEmoji(in:)) ?? ref.emoji, contentMode: .fill)
@@ -160,11 +200,43 @@ package struct RecordPeekContent: View {
                 if let state = row.flatMap({ descriptor.recordState(in: $0.raw) }) {
                     StatusPill(state: state)
                 }
-                if row == nil && !failed { LoadingIndicator(label: "Loading") }
-                if failed {
-                    Text("Couldn’t load more about this record.")
-                        .font(.caption).foregroundStyle(.secondary)
+                statusView
+            }
+        }
+    }
+
+    @ViewBuilder private var statusView: some View {
+        switch state {
+        case .loading:
+            LoadingIndicator()
+        case .loaded:
+            EmptyView()
+        case .deleted:
+            Text(SharedCopy.RecordPreview.deleted(label: descriptor.singular))
+                .font(.caption)
+                .italic()
+                .foregroundStyle(.secondary)
+        case .failed(let diagnostic, let isRetrying):
+            if let onRetry {
+                InlineLoadFailure(
+                    title: descriptor.singular.lowercased(),
+                    diagnostic: diagnostic,
+                    isRetrying: isRetrying,
+                    retry: onRetry
+                )
+            } else {
+                Label {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(SharedCopy.Failure.couldNotLoad(title: descriptor.singular.lowercased()))
+                            .font(.caption.weight(.medium))
+                        Text(diagnostic.summary)
+                            .font(.caption)
+                    }
+                } icon: {
+                    Image(.warning)
                 }
+                .foregroundStyle(CubbyTokens.warning)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

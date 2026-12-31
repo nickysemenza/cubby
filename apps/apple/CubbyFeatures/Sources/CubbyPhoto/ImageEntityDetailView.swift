@@ -66,7 +66,7 @@ package struct ImageEntityDetailView: View {
                 }
                 ImageDiagnosticsCompareView(model: diagnostics)
             } else if let error {
-                LoadFailureView(title: "Couldn't load image", message: error) { await load() }
+                LoadFailureView(title: "image", message: error) { await load() }
             } else {
                 LoadingIndicator(label: "Loading image")
             }

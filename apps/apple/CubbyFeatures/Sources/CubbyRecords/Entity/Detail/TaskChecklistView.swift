@@ -129,7 +129,7 @@ struct TaskQuickFieldsCard: View {
         if !fields.isEmpty {
             SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
                 ForEach(Array(fields.enumerated()), id: \.element.key) { index, field in
-                    if index > 0 { SheetCardDivider(inset: 0) }
+                    if index > 0 { Separator() }
                     TaskChecklistFieldRow(
                         descriptor: descriptor,
                         row: row,
@@ -211,7 +211,7 @@ struct TaskDependencyCardContent: View {
             let resolved = ids.compactMap { names.rows[$0] }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(resolved.enumerated()), id: \.element.id) { index, task in
-                    if index > 0 { SheetCardDivider(inset: 0) }
+                    if index > 0 { Separator() }
                     dependencyRow(task)
                 }
             }

@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useId, useState, type ReactNode } from "react";
 
+import { hasMissingAlternatives } from "~/domains/meal/intake-evidence";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { countsAsActualIntake } from "~/lib/meal-intake";
@@ -23,7 +24,6 @@ import {
 } from "./food-amount-editor";
 import {
   estimateQualification,
-  hasMissingAlternatives,
   headroomText,
   MEAL_MEASURES,
   mealEstimateText,

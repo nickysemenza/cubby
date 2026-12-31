@@ -1,6 +1,8 @@
 /** Synthetic scope checks: what a Needs you read counts and an answer may touch. */
+import type { ActorContext } from "@cubby/schemas/context";
+import { runEntityId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -16,12 +18,25 @@ import {
   readNeedsYouQuestions,
 } from "~/domains/needs-you/server/repo/read-needs-you";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
+import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
 import { getDb } from "~/server/db/helpers/core";
-import { financialAccount, sourceTransactionRecord } from "~/server/db/schema";
+import {
+  auditLog,
+  financialAccount,
+  ledgerParty,
+  purchase,
+  sourceTransactionRecord,
+} from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   needsYouQuestion,
   openQuestionForMember,
 } from "~/server/db/tables/needs-you";
+import { buildOperatorBaseline } from "~/server/generic/entity-report/repo/operator-baseline";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { memberSessionAgent } from "~/server/lib/member-actor";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 type Seed = Partial<typeof needsYouQuestion.$inferInsert>;
 
@@ -76,6 +91,41 @@ describe("Needs you scope", () => {
     );
     return { mine: mine!.entityId, other: other!.entityId };
   }
+
+  /** The production handlers, called as the signed-in member or a variant. */
+  function machinery(overrides: Partial<ActorContext> = {}) {
+    const base = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const request = {
+      principal: systemPrincipal({
+        ...base,
+        actorContext: { ...base.actorContext, ...overrides },
+      }),
+      signal: new AbortController().signal,
+      headers: new Headers(),
+    };
+    const { decide, decideCluster, needsYou } = machineryHandlers.operations;
+    return {
+      needsYou: (data: Parameters<typeof needsYou>[0]["data"]) =>
+        needsYou({ data, request }),
+      decide: (questionId: string, actionId: string) =>
+        decide({ data: { questionId, actionId }, request }),
+      decideCluster: (
+        clusterKey: string,
+        questionIds: string[],
+        actionId = "dismiss",
+      ) =>
+        decideCluster({ data: { clusterKey, actionId, questionIds }, request }),
+    };
+  }
+
+  /** Makes a seeded party the one the handlers sign in as. */
+  const signInAs = (id: Awaited<ReturnType<typeof members>>["mine"]) =>
+    getDb(ctx.db)
+      .update(ledgerParty)
+      .set({ userId: ctx.actor.userId })
+      .where(eq(ledgerParty.id, id));
 
   it("filters by member and domain before it counts, groups and pages", async () => {
     const { mine, other } = await members();
@@ -179,7 +229,8 @@ describe("Needs you scope", () => {
     const { mine, other } = await members();
     const rows = await seed([
       ...Array.from({ length: 51 }, () => ({})),
-      { memberPartyId: other },
+      // Another member's repair question is never answered for them.
+      { memberPartyId: other, metadata: { repairAsk: { slot: "order" } } },
       { ...PANTRY },
       { clusterKey: "elsewhere" },
       // A similar answer under another id is not the one shown.
@@ -235,7 +286,7 @@ describe("Needs you scope", () => {
     });
   });
 
-  it("shows and answers only shared and own questions, and only shared ones without a member", async () => {
+  it("shows a direct member the household's ordinary questions, anyone else shared and own, and no one a settled repair", async () => {
     const { mine, other } = await members();
     const record = crypto.randomUUID();
     const row = { primaryEntityId: record };
@@ -262,14 +313,19 @@ describe("Needs you scope", () => {
       { ...legacyRepair, memberPartyId: mine },
     ]);
 
-    for (const [memberPartyId, visible] of [
-      [mine, [shared, own]],
-      [other, [shared, hidden]],
-      [null, [shared]],
-      [undefined, [shared]],
+    for (const [memberPartyId, directMember, visible] of [
+      [mine, false, [shared, own]],
+      [other, false, [shared, hidden]],
+      [mine, true, [shared, own, hidden]],
+      [other, true, [shared, own, hidden]],
+      [null, false, [shared]],
+      [undefined, undefined, [shared]],
+      // Acting directly opens nothing without a live member.
+      [null, true, [shared]],
     ] as const) {
       const list = await readNeedsYouQuestions(ctx.db, {
         memberPartyId,
+        directMember,
         clusterKey: "synthetic",
       });
       expect(new Set(list.items.map(({ id }) => id))).toEqual(new Set(visible));
@@ -277,22 +333,30 @@ describe("Needs you scope", () => {
       const ordinary = await getDb(ctx.db)
         .select({ id: needsYouQuestion.id })
         .from(needsYouQuestion)
-        .where(openQuestionForMember(memberPartyId));
+        .where(openQuestionForMember(memberPartyId, undefined, directMember));
       expect(new Set(ordinary.map(({ id }) => id))).toEqual(new Set(visible));
-      const alertCount = memberPartyId === other ? 1 : 0;
+      const alertCount = visible.some((id) => id === hidden) ? 1 : 0;
       expect(list).toMatchObject({ totalCount: visible.length, alertCount });
       expect(
-        await countOpenNeedsYouQuestions(ctx.db, memberPartyId),
+        await countOpenNeedsYouQuestions(
+          ctx.db,
+          memberPartyId,
+          null,
+          directMember,
+        ),
       ).toMatchObject({ totalCount: visible.length, alertCount });
       expect(
-        (
-          await readNeedsYouForRecord(ctx.db, {
-            entity: FINANCE.primaryEntity,
-            entityId: record,
-            memberPartyId,
-          })
-        ).map(({ id }) => id),
-      ).toEqual(visible);
+        new Set(
+          (
+            await readNeedsYouForRecord(ctx.db, {
+              entity: FINANCE.primaryEntity,
+              entityId: record,
+              memberPartyId,
+              directMember,
+            })
+          ).map(({ id }) => id),
+        ),
+      ).toEqual(new Set(visible));
     }
     expect(
       await readNeedsYouQuestions(ctx.db, {
@@ -311,8 +375,6 @@ describe("Needs you scope", () => {
         memberPartyId ? { memberPartyId } : undefined,
       );
     for (const [questionId, memberPartyId] of [
-      [hidden!, mine],
-      [own!, other],
       [own!, undefined],
       [myRepair!, mine],
       [legacyOwn!, mine],
@@ -324,16 +386,343 @@ describe("Needs you scope", () => {
       });
     expect(await snapshot(all)).toEqual(before);
 
-    await answer(own!, mine);
+    await answer(own!, other);
     await answer(shared!, mine);
-    expect((await snapshot(all)).map(({ status }) => status)).toEqual([
+    await answer(hidden!, mine);
+    const after = await snapshot(all);
+    expect(after[1]).toMatchObject({
+      answeredActionId: "dismiss",
+      answeredByUserId: ctx.actor.userId,
+    });
+    expect(after.map(({ status }) => status)).toEqual([
       "dismissed",
       "dismissed",
-      "open",
+      "dismissed",
       "open",
       "open",
       "open",
     ]);
+  });
+
+  it("lets a direct member see and answer another member's questions as themselves", async () => {
+    const { mine, other } = await members();
+    await signInAs(mine);
+    const q = getDb(ctx.db);
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Seller",
+    });
+    const [first, second] = await Promise.all(
+      ["2026-03-01", "2026-03-02"].map((date) =>
+        createRepoEntity(ctx, "purchase", {
+          vendorId: seller.output.id,
+          date,
+          defaultTrade: "other",
+        }),
+      ),
+    );
+    const about = {
+      memberPartyId: other,
+      primaryEntity: "purchase",
+      primaryEntityId: first!.entityId,
+      primaryShortcode: first!.output.id,
+    };
+    const buyer = {
+      id: "purchaser:other",
+      label: "Synthetic Other",
+      kind: "set_purchaser" as const,
+      payload: { partyId: other },
+    };
+    const distinct = {
+      ...about,
+      kind: "duplicate_or_conflict" as const,
+      secondaryEntity: "purchase",
+      secondaryEntityId: second!.entityId,
+      secondaryShortcode: second!.output.id,
+      actions: [
+        {
+          id: "distinct",
+          label: "Keep separate",
+          kind: "keep_distinct" as const,
+          payload: {},
+        },
+        DISMISS,
+      ],
+    };
+    const purchaser = {
+      ...about,
+      kind: "ambiguous_purchaser" as const,
+      actions: [buyer],
+    };
+    const [duplicate, triage, buyers, ...bulk] = await seed([
+      distinct,
+      { ...about, kind: "triage_decision" },
+      purchaser,
+      { ...distinct, clusterKey: "bulk-duplicate" },
+      { ...about, clusterKey: "bulk-triage" },
+      { ...purchaser, clusterKey: "bulk-purchaser" },
+      { ...about, kind: "unmapped_account", clusterKey: "bulk-account" },
+      { ...about, kind: "world_anomaly", clusterKey: "bulk-anomaly" },
+    ]);
+
+    const direct = machinery();
+    const listed = await direct.needsYou({ clusterKey: "synthetic" });
+    if (!listed.ok) throw new Error("Expected the household's questions");
+    expect(listed.data.items.map(({ id }) => id)).toEqual([
+      duplicate,
+      triage,
+      buyers,
+    ]);
+    expect(listed.data).toMatchObject({ clusterCount: 6 });
+
+    for (const [id, actionId] of [
+      [duplicate!, "distinct"],
+      [triage!, "dismiss"],
+      [buyers!, buyer.id],
+    ] as const)
+      expect(await direct.decide(id, actionId)).toMatchObject({ ok: true });
+    for (const [index, [clusterKey, actionId]] of (
+      [
+        ["bulk-duplicate", "distinct"],
+        ["bulk-triage", "dismiss"],
+        ["bulk-purchaser", buyer.id],
+        ["bulk-account", "dismiss"],
+        ["bulk-anomaly", "dismiss"],
+      ] as const
+    ).entries())
+      expect(
+        await direct.decideCluster(clusterKey, [bulk[index]!], actionId),
+      ).toMatchObject({
+        ok: true,
+        data: { applied: 1, skipped: 0, remaining: 0 },
+      });
+
+    // Every closed row names who answered, not whose question it was.
+    for (const row of await snapshot([duplicate!, triage!, buyers!, ...bulk]))
+      expect(row).toMatchObject({
+        status: expect.stringMatching(/^(answered|dismissed)$/),
+        memberPartyId: other,
+        answeredByUserId: ctx.actor.userId,
+      });
+    expect(
+      await q
+        .select({ purchaser: purchase.purchaserOverrideId })
+        .from(purchase)
+        .where(eq(purchase.id, first!.entityId)),
+    ).toEqual([{ purchaser: other }]);
+    const audits = await q
+      .select({ userId: auditLog.userId, changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, first!.entityId),
+          eq(auditLog.action, "update"),
+        ),
+      );
+    expect(audits.map(({ changes }) => Object.keys(changes ?? {}))).toEqual(
+      expect.arrayContaining([["distinctFrom"], ["purchaserOverrideId"]]),
+    );
+    expect(new Set(audits.map(({ userId }) => userId))).toEqual(
+      new Set([ctx.actor.userId]),
+    );
+    expect(
+      await q
+        .select({ actorId: decision.actorId })
+        .from(decision)
+        .where(eq(decision.kind, "distinct")),
+    ).toEqual([{ actorId: ctx.actor.userId }, { actorId: ctx.actor.userId }]);
+  });
+
+  it("keeps an open repair question with the member whose browser it uses", async () => {
+    const { mine, other } = await members();
+    await signInAs(mine);
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Repair Seller",
+    });
+    const bought = await createRepoEntity(ctx, "purchase", {
+      vendorId: seller.output.id,
+      date: "2026-03-01",
+      defaultTrade: "other",
+    });
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ purchaserOverrideId: other })
+      .where(eq(purchase.id, bought.entityId));
+    const [repair] = await seed([
+      {
+        memberPartyId: other,
+        clusterKey: "repair",
+        primaryEntity: "purchase",
+        primaryEntityId: bought.entityId,
+        primaryShortcode: bought.output.id,
+        metadata: {
+          repairAsk: {
+            slot: "order",
+            order: {
+              orderKey: "synthetic-1",
+              orderId: "synthetic-1",
+              url: "https://shop.example/orders/synthetic-1",
+              saved: null,
+              had: null,
+            },
+          },
+        },
+      },
+    ]);
+    const before = await snapshot([repair!]);
+
+    const ids = async (memberPartyId: string) =>
+      (
+        await readNeedsYouQuestions(ctx.db, {
+          memberPartyId,
+          directMember: true,
+          clusterKey: "repair",
+        })
+      ).items.map(({ id }) => id);
+    expect(await ids(other)).toEqual([repair]);
+    expect(await ids(mine)).toEqual([]);
+
+    const direct = machinery();
+    expect(await direct.needsYou({ questionId: repair! })).toMatchObject({
+      ok: true,
+      data: { totalCount: 0, items: [] },
+    });
+    expect(await direct.decide(repair!, "dismiss")).toMatchObject({
+      ok: false,
+      error: { reason: "JOB_NOT_FOUND" },
+    });
+    expect(await direct.decideCluster("repair", [repair!])).toMatchObject({
+      ok: false,
+      error: { reason: "CONSTRAINT_VIOLATION" },
+    });
+    expect(await snapshot([repair!])).toEqual(before);
+  });
+
+  it("lists a record's questions in its operator report as the record itself does, compared candidates included", async () => {
+    const { mine, other } = await members();
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Compared Seller",
+    });
+    const bought = await createRepoEntity(ctx, "purchase", {
+      vendorId: seller.output.id,
+      date: "2026-03-01",
+      defaultTrade: "other",
+    });
+    const primary = {
+      primaryEntity: "purchase",
+      primaryEntityId: bought.entityId,
+      primaryShortcode: bought.output.id,
+    };
+    const compared = {
+      primaryEntity: "purchase",
+      primaryShortcode: "PUR-TST2",
+      kind: "duplicate_or_conflict" as const,
+      metadata: {
+        candidates: [
+          {
+            entity: "purchase",
+            id: bought.entityId,
+            shortcode: bought.output.id,
+          },
+        ],
+      },
+    };
+    const [shared, own, theirs, candidate, theirCandidate] = await seed([
+      primary,
+      { ...primary, memberPartyId: mine },
+      { ...primary, memberPartyId: other },
+      compared,
+      { ...compared, memberPartyId: other },
+      // Its member's alone, so no operator report shows it.
+      { ...primary, memberPartyId: mine, metadata: { repairAsks: [] } },
+      // Another record's candidates are not this record's.
+      { ...compared, metadata: { candidates: [] } },
+    ]);
+    const everyone = [shared, candidate];
+    const household = [...everyone, own, theirs, theirCandidate];
+
+    for (const [viewer, directMember, visible] of [
+      [mine, true, household],
+      [other, true, household],
+      [mine, false, everyone],
+      [null, false, everyone],
+    ] as const) {
+      const { blocks } = await buildOperatorBaseline(
+        ctx.db,
+        "purchase",
+        bought.output.id,
+        Date.now(),
+        viewer,
+        directMember,
+      );
+      const needs = blocks.find(
+        (block) => block.kind === "records" && block.key === "operator:needs",
+      );
+      expect(
+        new Set(
+          needs?.kind === "records" ? needs.rows.map(({ key }) => key) : [],
+        ),
+      ).toEqual(new Set(visible.map((id) => `need:${id}`)));
+      const onRecord = await readNeedsYouForRecord(ctx.db, {
+        entity: "purchase",
+        entityId: bought.entityId,
+        memberPartyId: directMember ? viewer : null,
+        directMember,
+      });
+      expect(new Set(onRecord.map(({ id }) => id))).toEqual(new Set(visible));
+    }
+  });
+
+  it("refuses answers from anyone but a member acting directly, and shows them only shared questions", async () => {
+    const { mine, other } = await members();
+    const all = await seed([
+      {},
+      { memberPartyId: mine },
+      { memberPartyId: other },
+    ]);
+    const before = await snapshot(all);
+    const refuses = async (caller: ReturnType<typeof machinery>) => {
+      for (const response of [
+        await caller.decide(all[0]!, "dismiss"),
+        await caller.decideCluster("synthetic", all),
+      ])
+        expect(response).toMatchObject({
+          ok: false,
+          error: { reason: "HOUSEHOLD_MEMBER_REQUIRED" },
+        });
+      expect(await caller.needsYou({ clusterKey: "synthetic" })).toMatchObject({
+        ok: true,
+        data: { totalCount: 1, items: [{ id: all[0] }] },
+      });
+    };
+
+    // Signed in, but no live member party.
+    await refuses(machinery());
+    await signInAs(mine);
+    for (const overrides of [
+      { channel: "system" },
+      { runId: runEntityId.parse(crypto.randomUUID()) },
+      { generation: "synthetic-generation" },
+      { agentId: "pi:synthetic" },
+      { agentId: "member-pi:synthetic" },
+      {
+        channel: "mcp",
+        agentId: memberSessionAgent("client-a"),
+        oauthClientId: "client-b",
+      },
+    ] satisfies Partial<ActorContext>[])
+      await refuses(machinery(overrides));
+    expect(await snapshot(all)).toEqual(before);
+
+    // The member's own connected agent acts as the member.
+    const connected = machinery({
+      channel: "mcp",
+      agentId: memberSessionAgent("client-a"),
+      oauthClientId: "client-a",
+    });
+    expect(await connected.decideCluster("synthetic", all)).toMatchObject({
+      ok: true,
+      data: { applied: 3, skipped: 0, remaining: 0 },
+    });
   });
 
   it("maps only the answered or selected statement rows when the account answer is standing", async () => {

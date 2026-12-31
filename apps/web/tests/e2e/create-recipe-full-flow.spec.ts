@@ -51,7 +51,10 @@ test.describe("Create Recipe - Full Flow", () => {
     // Not the ingredient's random name: a step scales the numbers it contains.
     await instructionInput.fill("Whisk the flour until smooth.");
 
-    await page.getByRole("button", { name: /^Create$/i }).click();
+    await page
+      .getByRole("main")
+      .getByRole("button", { name: "Create", exact: true })
+      .click();
     await expect(page).toHaveURL(new RegExp(`/recipes/RCP-${SHORTCODE}`), {
       timeout: 15000,
     });

@@ -6,23 +6,24 @@ import {
   needsYouMissingFactSchema,
   needsYouQuestionWireSchema,
   shortcodeEntitySchema,
-  type NeedsYouDomain,
   type NeedsYouListResponse,
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
-import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
   countOpenNeedsYouQuestions,
   openNeedsYouInScope,
+  type NeedsYouScope,
 } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   needsYouCandidates,
+  needsYouMentionsRecord,
   needsYouQuestion,
   needsYouQuestionUrgency,
   type NeedsYouQuestionRow,
@@ -203,27 +204,25 @@ function toWireQuestion(
  */
 export async function readNeedsYouQuestions(
   db: Database,
-  options?: {
-    memberPartyId?: string | null;
+  options?: NeedsYouScope & {
     questionId?: string;
     clusterKey?: string | null;
     urgency?: NeedsYouQuestionUrgency | null;
-    domain?: NeedsYouDomain | null;
     limit?: number;
     offset?: number;
   },
 ): Promise<NeedsYouListResponse> {
   const q = repositoryQueries(db);
-  const { memberPartyId, domain } = options ?? {};
+  const { memberPartyId, directMember, domain } = options ?? {};
   const baseWhere = and(
-    openNeedsYouInScope({ memberPartyId, domain }),
+    openNeedsYouInScope({ memberPartyId, directMember, domain }),
     options?.urgency
       ? eq(needsYouQuestion.urgency, options.urgency)
       : undefined,
   );
 
   const [bandCounts, clusterRows] = await Promise.all([
-    countOpenNeedsYouQuestions(db, memberPartyId, domain),
+    countOpenNeedsYouQuestions(db, memberPartyId, domain, directMember),
     q
       .select({
         clusterKey: needsYouQuestion.clusterKey,
@@ -362,25 +361,15 @@ export async function readNeedsYouForRecord(
     entity: string;
     entityId: string;
     memberPartyId?: string | null;
+    directMember?: boolean;
   },
 ): Promise<NeedsYouQuestionWire[]> {
-  const recordMatch = or(
-    and(
-      eq(needsYouQuestion.primaryEntity, input.entity),
-      eq(needsYouQuestion.primaryEntityId, input.entityId),
-    ),
-    and(
-      eq(needsYouQuestion.secondaryEntity, input.entity),
-      eq(needsYouQuestion.secondaryEntityId, input.entityId),
-    ),
-    // Multi-candidate duplicate cards list compared records in metadata.
-    sql`${needsYouQuestion.metadata}->'candidates' @> ${JSON.stringify([
-      { entity: input.entity, id: input.entityId },
-    ])}::jsonb`,
-  );
   const where = and(
-    openNeedsYouInScope({ memberPartyId: input.memberPartyId }),
-    recordMatch,
+    openNeedsYouInScope({
+      memberPartyId: input.memberPartyId,
+      directMember: input.directMember,
+    }),
+    needsYouMentionsRecord(input.entity, input.entityId),
   );
 
   const rows = await repositoryQueries(db)

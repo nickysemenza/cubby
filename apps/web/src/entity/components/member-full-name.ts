@@ -88,7 +88,7 @@ export function useMemberIdentity({
   userId?: string | null;
   email?: string | null;
   name?: string | null;
-}): { toneKey: string; name: string; image: string | null } {
+}): { toneKey: string | null; name: string; image: string | null } {
   const index = useCachedMemberIndex();
   const user = index
     ? ((ledgerPartyId ? index.byShortcode.get(ledgerPartyId) : undefined) ??
@@ -97,16 +97,14 @@ export function useMemberIdentity({
     : undefined;
   const resolvedName =
     user?.name.trim() || name?.trim() || email?.trim() || "Member";
+  // A login ID is only the right tone once the roster shows it has no party.
   const toneKey =
     ledgerPartyId ??
-    user?.ledgerParty?.shortcode ??
-    userId ??
-    email ??
-    resolvedName;
+    (index ? (user?.ledgerParty?.shortcode ?? userId ?? email ?? null) : null);
   return { toneKey, name: resolvedName, image: user?.image ?? null };
 }
 
-/** Cache-only lookup function for pure UI slots that resolve a user's avatar tone key. */
+/** Cache-only lookup of the `ledgerParty` shortcode a login represents. */
 export function useMemberToneLookup() {
   const index = useCachedMemberIndex();
   return (user: { id?: string | null; email?: string | null }) => {
@@ -116,6 +114,19 @@ export function useMemberToneLookup() {
       (user.email ? index.byEmail.get(user.email.toLowerCase()) : undefined);
     return matched?.ledgerParty?.shortcode;
   };
+}
+
+/**
+ * The avatar tone key for a login: its party, or the login itself without one.
+ * Undefined until the roster loads, so an avatar never flashes another tone.
+ */
+export function useAvatarToneLookup() {
+  const rosterLoaded = useCachedMemberIndex() !== undefined;
+  const lookupParty = useMemberToneLookup();
+  return (user: { id?: string | null; email?: string | null }) =>
+    rosterLoaded
+      ? (lookupParty(user) ?? user.id ?? user.email ?? undefined)
+      : undefined;
 }
 
 /** "Alex Rivera" → "Alex", for cells and filters with little room. */

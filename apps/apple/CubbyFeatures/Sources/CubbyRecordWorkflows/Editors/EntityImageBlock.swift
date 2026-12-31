@@ -44,7 +44,7 @@ struct EntityImageBlock: View {
             let existing = existing
             ForEach(model.imageOrder, id: \.rawValue) { id in
                 HStack(spacing: CubbyTokens.Space.md) {
-                    Thumb(url: existing[id]?.url, size: 48)
+                    MediaCover(url: existing[id]?.url, size: 48)
                     Text(name(of: id, in: existing) ?? "Photo").lineLimit(1)
                     Spacer()
                 }

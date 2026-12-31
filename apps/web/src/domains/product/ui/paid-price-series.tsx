@@ -1,10 +1,12 @@
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductPaidPrice } from "@cubby/schemas/product";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { chunk, groupBy } from "es-toolkit";
 import {
   createContext,
+  useCallback,
   useContext,
   useMemo,
   useState,
@@ -21,6 +23,9 @@ import {
 } from "~/ui/data-ink/series-cursor";
 import { EChartRangePill, SparkLine } from "~/ui/data-ink/spark-echarts";
 import { SearchField } from "~/ui/forms/search-field";
+import { RefreshIcon } from "~/ui/icons/refresh.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
+import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
@@ -29,7 +34,9 @@ function combinePaidPrices(results: UseQueryResult<ProductPaidPrice[]>[]) {
   return {
     lines: results.flatMap((result) => result.data ?? []),
     pending: results.some((r) => r.isPending),
-    failed: results.some((r) => r.isError),
+    retrying: results.some((r) => r.isError && r.isFetching),
+    erroredIndices: results.flatMap((r, index) => (r.isError ? [index] : [])),
+    refetches: results.map((r) => r.refetch),
   };
 }
 
@@ -124,7 +131,9 @@ const Prices = createContext<
       selection: SeriesCursor;
       rows: ProductRow[];
       pending: boolean;
-      failed: boolean;
+      retrying: boolean;
+      failedIds: ReadonlySet<string>;
+      retryFailed: () => void;
     })
   | null
 >(null);
@@ -138,17 +147,38 @@ export function PaidPriceSeries({
   rows?: ProductRow[];
   children: ReactNode;
 }) {
-  const { lines, pending, failed } = useQueries({
-    queries: chunk(ids, 100).map((batch) =>
+  const batches = useMemo(() => chunk(ids, 100), [ids]);
+  const { lines, pending, retrying, erroredIndices, refetches } = useQueries({
+    queries: batches.map((batch) =>
       product.paidPrices.queryOptions({ ids: batch }),
     ),
     combine: combinePaidPrices,
   });
+  const failedIds = useMemo(() => {
+    const failed = new Set<string>();
+    for (const index of erroredIndices) {
+      for (const id of batches[index] ?? []) failed.add(id);
+    }
+    return failed;
+  }, [batches, erroredIndices]);
+  const retryFailed = useCallback(() => {
+    for (const index of erroredIndices) {
+      void refetches[index]?.();
+    }
+  }, [erroredIndices, refetches]);
   const grouped = useMemo(() => groupPrices(lines), [lines]);
   const selection = useSeriesCursor((period) => grouped.positions.has(period));
   const value = useMemo(
-    () => ({ ...grouped, rows, selection, pending, failed }),
-    [grouped, rows, selection, pending, failed],
+    () => ({
+      ...grouped,
+      rows,
+      selection,
+      pending,
+      retrying,
+      failedIds,
+      retryFailed,
+    }),
+    [grouped, rows, selection, pending, retrying, failedIds, retryFailed],
   );
   return <Prices.Provider value={value}>{children}</Prices.Provider>;
 }
@@ -156,8 +186,38 @@ export function PaidPriceSeries({
 export function PaidPriceCell({ id }: { id: string }) {
   const context = useContext(Prices);
   const series = context?.byProduct.get(id);
-  if (!series && context?.failed)
-    return <span className="text-xs text-urgency">Receipts unavailable</span>;
+  if (!series && context?.failedIds.has(id)) {
+    const label = context.retrying
+      ? SHARED_COPY.loading.retrying
+      : SHARED_COPY.failure.retry;
+    // A failed cell must not outgrow the loaded column, or every column shifts.
+    return (
+      <output
+        className="inline-flex items-center justify-end gap-1 text-xs text-warning-ink"
+        title="Receipts unavailable"
+      >
+        <WarningIcon aria-hidden className="size-3.5 shrink-0" />
+        <span>
+          <span className="sr-only">Receipts </span>Unavailable
+        </span>
+        <Button
+          type="button"
+          variant="link"
+          size="xs"
+          className="h-auto px-0"
+          aria-label={label}
+          title={label}
+          disabled={context.retrying}
+          onClick={(event) => {
+            event.stopPropagation();
+            context.retryFailed();
+          }}
+        >
+          <RefreshIcon aria-hidden className="size-3" />
+        </Button>
+      </output>
+    );
+  }
   if (!series && context?.pending) return <LoadingLine />;
   if (!context || !series)
     return <NoneValue title="No dated item purchases with known quantity" />;
@@ -372,7 +432,7 @@ function CompareLoadedProducts() {
                     </>
                   ) : context.pending ? (
                     <LoadingLine />
-                  ) : context.failed ? (
+                  ) : context.failedIds.has(item.row.id) ? (
                     "Unavailable"
                   ) : (
                     <NoneValue />

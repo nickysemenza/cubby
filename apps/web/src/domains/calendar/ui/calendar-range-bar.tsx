@@ -1,8 +1,9 @@
 import {
   type CalendarDayTotals,
-  sumCalendarDays,
+  calendarRangeTotals,
 } from "@cubby/schemas/calendar";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 
@@ -55,27 +56,32 @@ export function calendarRangeSummary(
   today: string,
 ): string {
   const days = calendarRangeDays(range);
-  const held = (list: readonly string[]) =>
-    list.flatMap((day) => {
+  const totals = calendarRangeTotals(
+    days.flatMap((day) => {
       const summary = summaries[day];
-      return summary ? [summary] : [];
-    });
-  const total = sumCalendarDays(held(days));
-  const logged = sumCalendarDays(held(days.filter((day) => day <= today)));
+      return summary ? [{ day, totals: summary }] : [];
+    }),
+    today,
+  );
+  const copy = SHARED_COPY.calendarRange;
   const parts = [countLabel(days.length, "day")];
-  if (total.actualSpend)
-    parts.push(`${formatCurrency(total.actualSpend)} spent`);
-  if (total.plannedSpend)
-    parts.push(`${formatCurrency(total.plannedSpend)} planned`);
-  // A spanning task contributes to each day it covers.
-  const daysWithCompletedTasks = held(days).filter(
-    ({ taskCount, openTaskCount }) => taskCount > openTaskCount,
-  ).length;
+  if (totals.actualSpend)
+    parts.push(
+      fillCopy(copy.spent, { amount: formatCurrency(totals.actualSpend) }),
+    );
+  if (totals.plannedSpend)
+    parts.push(
+      fillCopy(copy.planned, { amount: formatCurrency(totals.plannedSpend) }),
+    );
   parts.push(
-    `${countLabel(logged.mealCount, "meal")} logged`,
-    daysWithCompletedTasks > 0
-      ? `Completed tasks shown on ${countLabel(daysWithCompletedTasks, "day")}`
-      : "No completed tasks shown",
+    fillCopy(copy.mealsLogged, {
+      meals: countLabel(totals.loggedMealCount, "meal"),
+    }),
+    totals.completedTaskDays > 0
+      ? fillCopy(copy.completedTasks, {
+          days: countLabel(totals.completedTaskDays, "day"),
+        })
+      : copy.noCompletedTasks,
   );
   return parts.join(" · ");
 }

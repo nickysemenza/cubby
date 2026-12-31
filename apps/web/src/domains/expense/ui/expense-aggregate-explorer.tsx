@@ -14,7 +14,7 @@ import { cn } from "cn";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { RecordBucketLabel } from "~/entity/components/record-mark";
+import { RecordBucketLabel } from "~/entity/components/record-labels";
 import RTable from "~/entity/table/table";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { copyText } from "~/lib/clipboard";
@@ -23,6 +23,7 @@ import {
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
+import { addSuggested } from "~/lib/suggested-spend";
 import { RelationalMatrix } from "~/ui/data-ink/matrix/relational-matrix";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
@@ -59,11 +60,8 @@ import {
   expenseAnalyzeCsv,
   expenseAnalyzeCsvFilename,
 } from "./expense-analyze-csv";
-import {
-  addSuggested,
-  type SuggestedBasis,
-  SuggestedSpendNote,
-} from "./suggested-spend";
+import { signedCredits } from "./expense-summary-metrics";
+import { type SuggestedBasis, SuggestedSpendNote } from "./suggested-spend";
 
 const METRICS: readonly { value: ExpenseAnalyzeMetric; label: string }[] = [
   { value: "net", label: "Net" },
@@ -307,6 +305,38 @@ function addAggregate(
   };
 }
 
+type CellTotals = {
+  current: ExpenseAnalyzeAggregate;
+  previous: ExpenseAnalyzeAggregate | null;
+};
+
+/**
+ * A metric as it reads, so the parts add up to net: the server's credits are a
+ * magnitude and show negative. Everything drawn, sorted or compared reads this.
+ */
+function metricValue(
+  aggregate: ExpenseAnalyzeAggregate,
+  metric: ExpenseAnalyzeMetric,
+): number {
+  return metric === "credits"
+    ? signedCredits(aggregate.credits)
+    : aggregate[metric];
+}
+
+const metricPair = (
+  { current, previous }: CellTotals,
+  metric: ExpenseAnalyzeMetric,
+): [current: number, previous: number | null] => [
+  metricValue(current, metric),
+  previous && metricValue(previous, metric),
+];
+
+/** Money coming back takes the credit green wherever its amount shows. */
+const creditTone = (value: number | null, metric: ExpenseAnalyzeMetric) =>
+  metric === "credits" && value !== null && value < 0
+    ? "text-positive"
+    : undefined;
+
 function valueForProjection(
   current: number,
   previous: number | null,
@@ -498,7 +528,7 @@ function ReconciliationNote({
         label={`Open current-period ${label.toLowerCase()} in the Ledger`}
         onOpenLedger={onOpenLedger}
       >
-        {formatMetric(value.current[metric], metric)}
+        {formatMetric(metricValue(value.current, metric), metric)}
       </AnalyzeLedgerValue>
       {value.previous && (
         <>
@@ -511,7 +541,7 @@ function ReconciliationNote({
             label={`Open previous-period ${label.toLowerCase()} in the Ledger`}
             onOpenLedger={onOpenLedger}
           >
-            {formatMetric(value.previous[metric], metric)}
+            {formatMetric(metricValue(value.previous, metric), metric)}
           </AnalyzeLedgerValue>
           )
         </>
@@ -522,9 +552,9 @@ function ReconciliationNote({
     current: ExpenseAnalyzeAggregate;
     previous: ExpenseAnalyzeAggregate | null;
   }) =>
-    formatMetric(value.current[metric], metric) +
+    formatMetric(metricValue(value.current, metric), metric) +
     (value.previous
-      ? ` (previous ${formatMetric(value.previous[metric], metric)})`
+      ? ` (previous ${formatMetric(metricValue(value.previous, metric), metric)})`
       : "");
   const gridFilter = expenseAnalyzeGridTotalFilter(data, filters);
 
@@ -586,7 +616,7 @@ function ExpenseAnalyzeOneDimension({
       label: string,
     ) =>
       add(
-        helper.accessor((row) => row.current[accessor], {
+        helper.accessor((row) => metricValue(row.current, accessor), {
           id: accessor,
           header: label,
           size: accessor === "count" ? 88 : 128,
@@ -603,14 +633,18 @@ function ExpenseAnalyzeOneDimension({
                 )}
                 label={`Open current-period Ledger rows for ${info.row.original.label}`}
                 onOpenLedger={onOpenLedger}
-                className="w-full text-right"
+                className={cn(
+                  "w-full text-right",
+                  creditTone(info.getValue(), accessor),
+                )}
               >
                 {formatMetric(info.getValue(), accessor)}
               </AnalyzeLedgerValue>
               {accessor === "net" && netNote(info.row.original)}
             </>
           ),
-          footer: () => formatMetric(tail.current[accessor], accessor),
+          footer: () =>
+            formatMetric(metricValue(tail.current, accessor), accessor),
         }),
       );
     const compareColumn = (
@@ -619,12 +653,7 @@ function ExpenseAnalyzeOneDimension({
       projection: ExpenseAnalyzeProjection,
     ) =>
       helper.accessor(
-        (row) =>
-          valueForProjection(
-            row.current[metric],
-            row.previous?.[metric] ?? null,
-            projection,
-          ),
+        (row) => valueForProjection(...metricPair(row, metric), projection),
         {
           id,
           header,
@@ -635,8 +664,7 @@ function ExpenseAnalyzeOneDimension({
             const display =
               projection === "percent"
                 ? formatExpenseAnalyzeValue(
-                    info.row.original.current[metric],
-                    info.row.original.previous?.[metric] ?? null,
+                    ...metricPair(info.row.original, metric),
                     metric,
                     projection,
                   )
@@ -652,7 +680,11 @@ function ExpenseAnalyzeOneDimension({
                   )}
                   label={`Open ${projection}-period Ledger rows for ${info.row.original.label}`}
                   onOpenLedger={onOpenLedger}
-                  className="w-full text-right"
+                  className={cn(
+                    "w-full text-right",
+                    (projection === "current" || projection === "previous") &&
+                      creditTone(info.getValue(), metric),
+                  )}
                 >
                   {display}
                 </AnalyzeLedgerValue>
@@ -664,8 +696,7 @@ function ExpenseAnalyzeOneDimension({
           },
           footer: () =>
             formatExpenseAnalyzeValue(
-              tail.current[metric],
-              tail.previous?.[metric] ?? null,
+              ...metricPair(tail, metric),
               metric,
               projection,
             ),
@@ -751,10 +782,6 @@ function cellLookup(data: ExpenseAnalyzeReadyOut) {
   );
 }
 
-type CellTotals = {
-  current: ExpenseAnalyzeAggregate;
-  previous: ExpenseAnalyzeAggregate | null;
-};
 const EMPTY_CELL_TOTALS: CellTotals = {
   current: EMPTY_AGGREGATE,
   previous: null,
@@ -807,11 +834,7 @@ function ExpenseAnalyzeCrossTab({
   const heatMax = useMemo(() => {
     const values = data.cells
       .map((cell) =>
-        valueForProjection(
-          cell.current[metric],
-          cell.previous?.[metric] ?? null,
-          projection,
-        ),
+        valueForProjection(...metricPair(cell, metric), projection),
       )
       .filter(
         (value): value is number => value !== null && Number.isFinite(value),
@@ -819,25 +842,21 @@ function ExpenseAnalyzeCrossTab({
       .map(Math.abs);
     return Math.max(...values, 0);
   }, [data.cells, metric, projection]);
-  const display = (
-    current: ExpenseAnalyzeAggregate,
-    previous: ExpenseAnalyzeAggregate | null,
-  ) =>
+  const display = (totals: CellTotals) =>
     formatExpenseAnalyzeValue(
-      current[metric],
-      previous?.[metric] ?? null,
+      ...metricPair(totals, metric),
       metric,
       projection,
     );
-  const heatClass = (
-    current: ExpenseAnalyzeAggregate,
-    previous: ExpenseAnalyzeAggregate | null,
-  ) => {
-    const value = valueForProjection(
-      current[metric],
-      previous?.[metric] ?? null,
-      projection,
-    );
+  const toneOf = (totals: CellTotals) =>
+    projection === "current" || projection === "previous"
+      ? creditTone(
+          valueForProjection(...metricPair(totals, metric), projection),
+          metric,
+        )
+      : undefined;
+  const heatClass = (totals: CellTotals) => {
+    const value = valueForProjection(...metricPair(totals, metric), projection);
     if (value === null || !Number.isFinite(value) || heatMax === 0)
       return undefined;
     const strength = Math.abs(value) / heatMax;
@@ -847,7 +866,10 @@ function ExpenseAnalyzeCrossTab({
         : strength > 0.33
           ? "bg-primary/10"
           : "bg-primary/5";
-    return value < 0 ? tone.replace("bg-primary", "bg-destructive") : tone;
+    // Every credit is below zero, which is money back and nothing to warn about.
+    return value < 0 && metric !== "credits"
+      ? tone.replace("bg-primary", "bg-destructive")
+      : tone;
   };
 
   return (
@@ -910,15 +932,15 @@ function ExpenseAnalyzeCrossTab({
             { ...row.data.filter, ...column.data.filter },
             filters,
           );
-          const label = display(cell.current, cell.previous);
+          const label = display(cell);
           const className = cn(
             "block w-full px-2 py-2 text-right font-mono text-xs tabular-nums",
-            heatClass(cell.current, cell.previous),
+            heatClass(cell),
+            toneOf(cell),
           );
           return {
             numericValue: valueForProjection(
-              cell.current[metric],
-              cell.previous?.[metric] ?? null,
+              ...metricPair(cell, metric),
               projection,
             ),
             exportText: label,
@@ -946,9 +968,7 @@ function ExpenseAnalyzeCrossTab({
             stickyRight: "right-0",
             exportValue: (row) => {
               const { total } = row.data;
-              return showRowCountTotal
-                ? display(total.current, total.previous)
-                : "";
+              return showRowCountTotal ? display(total) : "";
             },
             cell: (row) => {
               const { total } = row.data;
@@ -977,9 +997,12 @@ function ExpenseAnalyzeCrossTab({
                   }
                   label={`Open ${projection}-period Ledger rows for ${row.data.label}`}
                   onOpenLedger={onOpenLedger}
-                  className="block w-full px-2 py-2 text-right font-mono text-xs tabular-nums"
+                  className={cn(
+                    "block w-full px-2 py-2 text-right font-mono text-xs tabular-nums",
+                    toneOf(total),
+                  )}
                 >
-                  {display(total.current, total.previous)}
+                  {display(total)}
                 </AnalyzeLedgerValue>
               );
             },
@@ -1018,9 +1041,9 @@ function ExpenseAnalyzeCrossTab({
                       }
                       label={`Open ${projection}-period Ledger rows for ${column.label}`}
                       onOpenLedger={onOpenLedger}
-                      className="w-full text-right"
+                      className={cn("w-full text-right", toneOf(total))}
                     >
-                      {display(total.current, total.previous)}
+                      {display(total)}
                     </AnalyzeLedgerValue>
                   ) : (
                     "—"
@@ -1049,9 +1072,9 @@ function ExpenseAnalyzeCrossTab({
                 }
                 label={`Open ${projection}-period grid total in the Ledger`}
                 onOpenLedger={onOpenLedger}
-                className="w-full text-right"
+                className={cn("w-full text-right", toneOf(data.totals.grid))}
               >
-                {display(data.totals.grid.current, data.totals.grid.previous)}
+                {display(data.totals.grid)}
               </AnalyzeLedgerValue>
             ),
           },

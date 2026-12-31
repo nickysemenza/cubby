@@ -37,7 +37,7 @@ package struct ConnectedRecordsListView: View {
                 } else if !model.loaded {
                     LoadingIndicator(label: "Loading \(model.spec.title)")
                 } else if model.items.isEmpty {
-                    CubbyEmptyState("No connected records.", style: .inline)
+                    EmptyState("No connected records.", style: .inline)
                 }
                 ForEach(model.items, id: \.target.entityId) { ConnectedRecordRow(item: $0) }
                 if model.hasMore {
@@ -45,7 +45,7 @@ package struct ConnectedRecordsListView: View {
                         .disabled(model.loading)
                 }
             } else if spec == nil {
-                CubbyEmptyState("Unknown connected view", icon: .link, style: .page)
+                EmptyState("Unknown connected view", icon: .link, style: .page)
             }
         }
         .recordListStyle()

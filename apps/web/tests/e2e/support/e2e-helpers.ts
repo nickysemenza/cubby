@@ -413,10 +413,12 @@ export async function waitForFormHydration(page: Page) {
   await waitForAppHydration(page);
   await expect(
     // Row reorder buttons ("Move section 1 up") and secondary "Save as variant"
-    // actions are not primary form submit controls.
-    page.getByRole("button", {
-      name: /^(Create|Save|Move)(?!.*\s(up|down|as variant)$)(\s|$)/,
-    }),
+    // actions are not primary form submit controls, nor is the shell's Create menu.
+    page
+      .getByRole("button", {
+        name: /^(Create|Save|Move)(?!.*\s(up|down|as variant)$)(\s|$)/,
+      })
+      .and(page.locator(":not([aria-haspopup])")),
   ).toBeVisible({ timeout: 15000 });
 }
 

@@ -36,6 +36,7 @@ import { loadQualityRubric } from "~/server/generic/data-quality/repo/hydrate";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
 import { withFieldExplanationSnapshot } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -90,6 +91,7 @@ export function memberPulse(
     () => inspectCalendarFeed(ctx.headers),
     forceRefresh,
     !forceRefresh,
+    isDirectMember(ctx.actorContext),
   );
 }
 export const observabilityHandlers = implementOperationDomain(

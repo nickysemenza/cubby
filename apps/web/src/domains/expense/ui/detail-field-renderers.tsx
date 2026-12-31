@@ -1,4 +1,5 @@
 import { fieldDecisionOf, fieldValueOf } from "@cubby/schemas/field-envelope";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -45,18 +46,18 @@ export function ExpenseProjectField({ expense }: { expense: ExpenseOut }) {
                   }}
                 />
               ) : (
-                <span>Unassigned</span>
+                <span>{SHARED_COPY.spending.unassigned}</span>
               )}
               <span className="shrink-0 font-mono tabular-nums">
                 {share.amount === null
-                  ? "Unpriced"
+                  ? SHARED_COPY.spending.unpriced
                   : formatCurrency(share.amount)}
               </span>
             </div>
           ))}
           {expense.projectAllocations?.some((share) => share.incomplete) ? (
             <Description size="xs">
-              Some items are unpriced and provide no allocation weight.
+              {SHARED_COPY.spending.incompleteSplit}
             </Description>
           ) : null}
         </Stack>
@@ -124,7 +125,7 @@ export function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
     <Stack gap="xs" className="min-w-0 whitespace-normal">
       {renderDetailFieldValue(queryClient, "expense", expense, categoryField)}
       {canUseDetail && (
-        <Disclosure summary="Review">
+        <Disclosure summary={SHARED_COPY.spending.reviewCategory}>
           <CategoryScope expense={expense} />
         </Disclosure>
       )}

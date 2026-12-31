@@ -631,12 +631,70 @@ struct SearchModelTests {
             return
         }
         #expect(groups.map { $0.heading ?? $0.key.rawValue } == ["Photos", "Documents"])
+        #expect(model.partialFailures.map(\.lane) == [.records])
 
         // When lexical fails AND media/documents return empty, surface the lexical error.
         mediaEmpty.withLock { $0 = true }
         model.retry()
         await model.searchTask?.waitUnlessCancelled()
         #expect(model.phase == .failed("UNAVAILABLE: Synthetic lexical outage"))
+        #expect(model.partialFailures.isEmpty)
+    }
+
+    @Test
+    func partialMediaOrDocumentFailuresSurfaceInlineBesideLexicalResults() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let mode = Mutex<String>("photoUnavailable")
+
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                if request.url?.lastPathComponent == "search.grouped" {
+                    return (200, Self.searchPayload(title: "espresso"))
+                }
+                switch mode.withLock({ $0 }) {
+                case "photoUnavailable":
+                    let lines = [
+                        #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"status":"unavailable","detail":"Embeddings offline","results":[]}}}}"#,
+                        #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-2002","filename":"espresso-manual.pdf","url":"https://example.test/manual.pdf","snippet":"descale steps","score":0.9,"owner":null}]}}}}"#,
+                    ]
+                    return (200, Data((lines.joined(separator: "\n") + "\n").utf8))
+                case "batchError":
+                    return (503, Data(#"{"code":"UNAVAILABLE","message":"Media batch down"}"#.utf8))
+                default:
+                    return (200, Self.emptyMediaBatchPayload())
+                }
+            }
+        }
+
+        let model = SearchModel(client: try makeClient(), extraGroupsDelay: .zero)
+        model.query = "espresso"
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+
+        guard case .results(let groups) = model.phase else {
+            Issue.record("Expected lexical and document results when photos are unavailable")
+            return
+        }
+        #expect(groups.map { $0.heading ?? $0.key.rawValue } == ["product", "Documents"])
+        #expect(model.partialFailures.map(\.lane) == [.photos])
+        #expect(model.partialFailures.first?.diagnostic.summary == "Embeddings offline")
+
+        // Batch-level error surfaces `.photosAndDocuments` while preserving lexical results.
+        mode.withLock { $0 = "batchError" }
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+        guard case .results(let lexicalOnly) = model.phase else {
+            Issue.record("Expected lexical results when media batch fails")
+            return
+        }
+        #expect(lexicalOnly.map { $0.heading ?? $0.key.rawValue } == ["product"])
+        #expect(model.partialFailures.map(\.lane) == [.photosAndDocuments])
+
+        // A clean retry clears partial failures.
+        mode.withLock { $0 = "clean" }
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+        #expect(model.partialFailures.isEmpty)
     }
 
     @Test

@@ -13,7 +13,7 @@ export const controlledMailDateRange = z.strictObject({
 });
 
 /** Bounds one request's union query, which the match preview sends to Gmail whole. */
-const CONTROLLED_MAIL_MAX_VENDORS = 20;
+export const CONTROLLED_MAIL_MAX_VENDORS = 20;
 
 export const controlledMailImportInput = controlledMailDateRange
   .extend({

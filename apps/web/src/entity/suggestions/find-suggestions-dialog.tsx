@@ -28,7 +28,7 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 type SweepFieldTarget = z.infer<typeof sweepFieldTargets>[number];
@@ -337,7 +337,7 @@ export function FindSuggestionsDialog({
             </span>
           </p>
           {estimate.error ? (
-            <ErrorDisplay error={estimate.error} title="Sweep estimate" />
+            <InlineLoadFailure error={estimate.error} title="Sweep estimate" />
           ) : families.size === 0 ? (
             <p className="text-muted-foreground">Choose at least one family.</p>
           ) : !fieldsReady ? (

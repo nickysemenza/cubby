@@ -1,8 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import { type RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
@@ -26,9 +27,6 @@ import { Image } from "~/ui/domain/image";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { DrinkIcon } from "~/ui/icons/drink.gen";
-import { PauseIcon } from "~/ui/icons/pause.gen";
-import { PlayIcon } from "~/ui/icons/play.gen";
-import { TimeIcon } from "~/ui/icons/time.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -47,128 +45,6 @@ import {
 } from "./richtext";
 
 type RecipeOut = DetailRecordOf<"recipe">;
-
-// ── Timers ──────────────────────────────────────────────────────────────────
-
-const DURATION_PATTERN =
-  /(?<![\d./])((?:\d+\s+)?\d+\s*\/\s*\d+|\d*(?:¼|½|¾)|\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*((?:\d+\s+)?\d+\s*\/\s*\d+|\d*(?:¼|½|¾)|\d+(?:\.\d+)?))?\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/gi;
-
-const vulgarFractions: Record<string, number> = {
-  "¼": 0.25,
-  "½": 0.5,
-  "¾": 0.75,
-};
-const durationValue = (text: string) => {
-  const fraction = text.match(/^(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)$/);
-  if (fraction) {
-    const [, whole, numerator, denominator] = fraction;
-    return Number(whole ?? 0) + Number(numerator) / Number(denominator);
-  }
-  const suffix = text.at(-1);
-  if (suffix && vulgarFractions[suffix] !== undefined) {
-    return Number(text.slice(0, -1)) + vulgarFractions[suffix];
-  }
-  return Number(text);
-};
-
-const UNIT_SECONDS = (unit: string): number => {
-  const u = unit.toLowerCase();
-  if (u.startsWith("h")) return 3600;
-  if (u.startsWith("m")) return 60;
-  return 1;
-};
-
-/** Durations quoted in a step ("simmer 20 min", "rest 5–10 minutes"). */
-export const parseStepDurations = (
-  text: string,
-): { label: string; seconds: number }[] => {
-  const out: { label: string; seconds: number }[] = [];
-  for (const match of text.matchAll(DURATION_PATTERN)) {
-    const [label, lower, upper, unit] = match;
-    if (!lower || !unit) continue;
-    // A range counts down to its upper bound; check early, stop late.
-    const value = durationValue(upper ?? lower);
-    const seconds = Math.round(value * UNIT_SECONDS(unit));
-    if (Number.isFinite(seconds) && seconds > 0)
-      out.push({ label: label.trim(), seconds });
-  }
-  return out;
-};
-
-const clockText = (seconds: number): string => {
-  const s = Math.max(0, seconds);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  const mm = String(m).padStart(h > 0 ? 2 : 1, "0");
-  const ss = String(sec).padStart(2, "0");
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-};
-
-type ManagedTimer = {
-  id: string;
-  label: string;
-  stepNumber: number;
-  totalSeconds: number;
-  remaining: number;
-  deadlineAtMs: number | null;
-  pausedMs: number;
-};
-
-function TimerChip({
-  label,
-  step,
-  seconds,
-  timer,
-  onToggle,
-}: {
-  label: string;
-  /** Names the step where the chip stands apart from it. */
-  step?: string;
-  seconds: number;
-  timer?: ManagedTimer;
-  onToggle: () => void;
-}) {
-  const remaining = timer?.remaining ?? seconds;
-  const running = timer?.deadlineAtMs != null;
-  const done = remaining === 0;
-  const spoken = step ? `${step}, ${label}` : label;
-  const pristine = !timer || (remaining === seconds && !running);
-  return (
-    <button
-      type="button"
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle();
-      }}
-      aria-label={
-        done
-          ? `${spoken} timer finished — reset`
-          : running
-            ? `Pause ${spoken} timer, ${clockText(remaining)} left`
-            : `Start ${spoken} timer`
-      }
-      className={cn(
-        "inline-flex min-h-8 items-center gap-1 rounded-chip border px-2 py-0.5 font-mono text-xs tabular-nums transition-colors duration-(--brand-motion-fast) ease-cozy",
-        done
-          ? "border-urgency/40 bg-urgency-surface text-urgency"
-          : running
-            ? "border-primary/40 bg-primary/10 text-primary"
-            : "border-border bg-sheet text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {running ? (
-        <PauseIcon className="size-3" />
-      ) : done ? (
-        <TimeIcon className="size-3" />
-      ) : (
-        <PlayIcon className="size-3" />
-      )}
-      {step ? `${step} · ` : null}
-      {pristine ? label : clockText(remaining)}
-    </button>
-  );
-}
 
 // ── Mise en place ───────────────────────────────────────────────────────────
 
@@ -402,7 +278,6 @@ type CookStep = {
   tokens: ReturnType<typeof parseRichTextSafe>;
   /** Line ids this step mentions. */
   lineIds: Set<string>;
-  durations: { label: string; seconds: number }[];
 };
 
 type CookIngredientOccurrence = Pick<RecipeTreeRow, "linePath"> & {
@@ -469,7 +344,6 @@ const buildSteps = (model: RecipeWorkflowModel): CookStep[] => {
         key: `${section.id}-${index}`,
         tokens,
         lineIds,
-        durations: parseStepDurations(instruction.instruction),
       };
     }),
   );
@@ -484,8 +358,6 @@ function Method({
   currentKey,
   large,
   preference,
-  timers,
-  onToggleTimer,
 }: {
   model: RecipeWorkflowModel;
   steps: CookStep[];
@@ -495,13 +367,6 @@ function Method({
   currentKey: string | null;
   large: boolean;
   preference: UnitSystemPreference;
-  timers: ReadonlyMap<string, ManagedTimer>;
-  onToggleTimer: (
-    id: string,
-    label: string,
-    stepNumber: number,
-    seconds: number,
-  ) => void;
 }) {
   // Build unambiguous inline scaled quantities only for non-divided ingredients
   // that appear once across the recipe, keeping times/temps/pan sizes untouched.
@@ -598,29 +463,6 @@ function Method({
                   })}
                 </span>
               </Row>
-              {step.durations.length > 0 ? (
-                <Row gap="xs" wrap className="pb-1 pl-14">
-                  {step.durations.map((duration, durationIndex) => {
-                    const timerId = `${step.key}-${durationIndex}`;
-                    return (
-                      <TimerChip
-                        key={timerId}
-                        label={duration.label}
-                        seconds={duration.seconds}
-                        timer={timers.get(timerId)}
-                        onToggle={() =>
-                          onToggleTimer(
-                            timerId,
-                            duration.label,
-                            index + 1,
-                            duration.seconds,
-                          )
-                        }
-                      />
-                    );
-                  })}
-                </Row>
-              ) : null}
             </li>
           );
         })}
@@ -685,14 +527,13 @@ interface RecipeCookSpreadProps {
   onDecisionsChange: (next: RecipeDecisions) => void;
   /** The workflow's lock, so the screen stays awake through a change of view. */
   wakeLock: WakeLockState;
-  /** Another view is showing: only started timers stay on screen. */
+  /** Another view is showing; ticked steps are kept. */
   hidden: boolean;
 }
 
 /**
  * Editorial spread for cooking: the dish's photo, a staged mise-en-place, and
- * numbered steps with working timers. Kitchen mode keeps
- * the screen awake, enlarges the type, hides the art, and lights only the
+ * numbered steps. Kitchen mode keeps the screen awake, enlarges the type, hides the art, and lights only the
  * ingredients the current (or hovered) step uses.
  */
 export function RecipeCookSpread({
@@ -708,83 +549,6 @@ export function RecipeCookSpread({
   const [kitchen, setKitchen] = useState(false);
   const [done, setDone] = useState<ReadonlySet<string>>(new Set());
   const [hoveredStep, setHoveredStep] = useState<string | null>(null);
-  const [timers, setTimers] = useState<Map<string, ManagedTimer>>(
-    () => new Map(),
-  );
-  const hasRunningTimers = useMemo(() => {
-    for (const timer of timers.values()) {
-      if (timer.deadlineAtMs != null) return true;
-    }
-    return false;
-  }, [timers]);
-  useEffect(() => {
-    if (!hasRunningTimers) return;
-    const id = window.setInterval(() => {
-      const now = performance.now();
-      setTimers((prev) => {
-        const next = new Map(prev);
-        for (const [key, timer] of next) {
-          if (timer.deadlineAtMs == null) continue;
-          const remaining = Math.max(
-            0,
-            Math.ceil((timer.deadlineAtMs - now) / 1000),
-          );
-          next.set(key, {
-            ...timer,
-            remaining,
-            deadlineAtMs: remaining === 0 ? null : timer.deadlineAtMs,
-          });
-        }
-        return next;
-      });
-    }, 250);
-    return () => window.clearInterval(id);
-  }, [hasRunningTimers]);
-
-  const toggleTimer = (
-    id: string,
-    label: string,
-    stepNumber: number,
-    seconds: number,
-  ) => {
-    const now = performance.now();
-    setTimers((prev) => {
-      const next = new Map(prev);
-      const existing = next.get(id);
-      if (!existing) {
-        next.set(id, {
-          id,
-          label,
-          stepNumber,
-          totalSeconds: seconds,
-          remaining: seconds,
-          deadlineAtMs: now + seconds * 1000,
-          pausedMs: seconds * 1000,
-        });
-      } else if (existing.deadlineAtMs != null) {
-        const pausedMs = Math.max(0, existing.deadlineAtMs - now);
-        next.set(id, {
-          ...existing,
-          deadlineAtMs: null,
-          pausedMs,
-          remaining: Math.ceil(pausedMs / 1000),
-        });
-      } else if (existing.remaining === 0) {
-        next.delete(id);
-      } else {
-        next.set(id, { ...existing, deadlineAtMs: now + existing.pausedMs });
-      }
-      return next;
-    });
-  };
-
-  const activeTimers = useMemo(
-    () =>
-      [...timers.values()].filter(
-        (t) => t.deadlineAtMs != null || t.remaining < t.totalSeconds,
-      ),
-    [timers],
-  );
   const steps = useMemo(() => buildSteps(model), [model]);
   const currentKey = kitchen
     ? (steps.find((step) => !done.has(step.key))?.key ?? null)
@@ -805,99 +569,66 @@ export function RecipeCookSpread({
   };
 
   return (
-    <>
-      {activeTimers.length > 0 ? (
-        <Row
-          align="center"
-          wrap
-          gap="xs"
-          className="sticky top-2 z-10 rounded-sheet border border-border bg-sheet/95 px-3 py-2 shadow-sm backdrop-blur-xs print:hidden"
-        >
-          <span className="text-xs font-medium text-muted-foreground">
-            Timers
-          </span>
-          {activeTimers.map((timer) => (
-            <TimerChip
-              key={timer.id}
-              step={`Step ${timer.stepNumber}`}
-              label={timer.label}
-              seconds={timer.totalSeconds}
-              timer={timer}
-              onToggle={() =>
-                toggleTimer(
-                  timer.id,
-                  timer.label,
-                  timer.stepNumber,
-                  timer.totalSeconds,
-                )
-              }
-            />
-          ))}
+    <article
+      hidden={hidden}
+      className={cn(
+        "mx-auto w-full max-w-5xl min-w-0 flex-col gap-6",
+        !hidden && "flex",
+      )}
+    >
+      <header className="flex flex-col gap-4">
+        {!kitchen && heroImage ? (
+          <Image
+            src={preferredImageUrl(heroImage)}
+            alt={recipe.name}
+            fit="cover"
+            className="aspect-[16/7] w-full rounded-sheet"
+            displayWidth={1200}
+          />
+        ) : null}
+        <Row align="center" className="print:hidden">
+          <Button
+            type="button"
+            variant={kitchen ? "default" : "outline"}
+            size="sm"
+            aria-pressed={kitchen}
+            onClick={toggleKitchen}
+            title={
+              wakeLock.supported
+                ? "Keeps the screen awake and enlarges the type"
+                : "Enlarges the type. This browser can't keep the screen awake"
+            }
+          >
+            <DrinkIcon />
+            {kitchen
+              ? wakeLock.supported && wakeLock.active
+                ? `${SHARED_COPY.cooking.kitchenMode} · awake`
+                : `${SHARED_COPY.cooking.kitchenMode} on`
+              : SHARED_COPY.cooking.kitchenMode}
+          </Button>
         </Row>
-      ) : null}
-      <article
-        hidden={hidden}
-        className={cn(
-          "mx-auto w-full max-w-5xl min-w-0 flex-col gap-6",
-          !hidden && "flex",
-        )}
-      >
-        <header className="flex flex-col gap-4">
-          {!kitchen && heroImage ? (
-            <Image
-              src={preferredImageUrl(heroImage)}
-              alt={recipe.name}
-              fit="cover"
-              className="aspect-[16/7] w-full rounded-sheet"
-              displayWidth={1200}
-            />
-          ) : null}
-          <Row align="center" className="print:hidden">
-            <Button
-              type="button"
-              variant={kitchen ? "default" : "outline"}
-              size="sm"
-              aria-pressed={kitchen}
-              onClick={toggleKitchen}
-              title={
-                wakeLock.supported
-                  ? "Keeps the screen awake and enlarges the type"
-                  : "Enlarges the type. This browser can't keep the screen awake"
-              }
-            >
-              <DrinkIcon />
-              {kitchen
-                ? wakeLock.supported && wakeLock.active
-                  ? "Kitchen mode · awake"
-                  : "Kitchen mode on"
-                : "Kitchen mode"}
-            </Button>
-          </Row>
-        </header>
-        <div className="grid min-w-0 gap-8 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-          <MiseEnPlace
-            model={model}
-            decisions={decisions}
-            onDecisionsChange={onDecisionsChange}
-            preference={unitPreference}
-            focusIds={focusIds}
-            large={kitchen}
-          />
-          <Method
-            model={model}
-            steps={steps}
-            done={done}
-            onToggleDone={(key) => setDone((prev) => toggleInSet(prev, key))}
-            onFocusStep={setHoveredStep}
-            currentKey={currentKey}
-            large={kitchen}
-            preference={unitPreference}
-            timers={timers}
-            onToggleTimer={toggleTimer}
-          />
-        </div>
-        <BatchCost recipe={recipe} model={model} factor={factor} />
-      </article>
-    </>
+      </header>
+      <div className="grid min-w-0 gap-8 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <MiseEnPlace
+          model={model}
+          decisions={decisions}
+          onDecisionsChange={onDecisionsChange}
+          preference={unitPreference}
+          focusIds={focusIds}
+          large={kitchen}
+        />
+        <Method
+          model={model}
+          steps={steps}
+          done={done}
+          onToggleDone={(key) => setDone((prev) => toggleInSet(prev, key))}
+          onFocusStep={setHoveredStep}
+          currentKey={currentKey}
+          large={kitchen}
+          preference={unitPreference}
+        />
+      </div>
+      <BatchCost recipe={recipe} model={model} factor={factor} />
+    </article>
   );
 }

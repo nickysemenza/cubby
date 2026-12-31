@@ -7,9 +7,9 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { AddIcon } from "~/ui/icons/add.gen";
-import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { LinkIcon } from "~/ui/icons/link.gen";
+import { RemoveIcon } from "~/ui/icons/remove.gen";
 import { pillVariants } from "~/ui/primitives/pill";
 
 const badgeVariants = cva(
@@ -145,7 +145,7 @@ const ACTION_OUTCOMES = {
     surface: "bg-action-change-surface",
   },
   remove: {
-    Icon: DeleteIcon,
+    Icon: RemoveIcon,
     ink: "text-action-remove",
     surface: "bg-destructive-surface",
   },

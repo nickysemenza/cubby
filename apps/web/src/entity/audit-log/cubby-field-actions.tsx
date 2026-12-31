@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 
 /** Audited Cubby values are confirmed or vetoed through the assignment policy. */
 export function CubbyFieldActions({
@@ -83,7 +83,10 @@ export function CubbyFieldActions({
           : null}
       </output>
       {write.error ? (
-        <ErrorDisplay live="alert" error={write.error} title="this change" />
+        <ActionFailureNotice
+          title="Couldn't apply change"
+          error={write.error}
+        />
       ) : null}
     </div>
   );

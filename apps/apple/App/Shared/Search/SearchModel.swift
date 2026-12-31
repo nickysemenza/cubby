@@ -103,6 +103,32 @@ final class SearchModel {
         case failed(String)
     }
 
+    /// One search lane that failed or reported itself unavailable while another lane still
+    /// answered (or returned no matches). Shown inline with Retry so partial results are never
+    /// mistaken for a complete answer.
+    struct PartialFailure: Identifiable, Equatable {
+        enum Lane: String, Hashable {
+            case records
+            case photos
+            case documents
+            case photosAndDocuments
+
+            var title: String {
+                switch self {
+                case .records: "records"
+                case .photos: "photos"
+                case .documents: "documents"
+                case .photosAndDocuments: "photos and documents"
+                }
+            }
+        }
+
+        let lane: Lane
+        let diagnostic: ErrorDiagnostic
+
+        var id: String { lane.rawValue }
+    }
+
     struct RecentRow: Identifiable, Equatable {
         let key: EntityKey
         let row: EntityRow
@@ -126,6 +152,7 @@ final class SearchModel {
         }
     }
     private(set) var phase: Phase = .idle
+    private(set) var partialFailures: [PartialFailure] = []
     private(set) var recents: [RecentRow] = []
     private(set) var expandedFoldedIDs: Set<String> = []
     var lookupOutcome: LookupOutcome?
@@ -279,7 +306,7 @@ final class SearchModel {
         enum Extra {
             case pending
             case skipped
-            case finished([ResultGroup])
+            case finished([ResultGroup], [PartialFailure])
         }
 
         var lexical: Lexical = .pending
@@ -294,23 +321,39 @@ final class SearchModel {
         switch (state.lexical, state.extra) {
         case (.pending, .pending), (.pending, .skipped), (.failed, .pending):
             if !localGroups.isEmpty { phase = .results(localGroups) }
-        case (.pending, .finished(let extra)):
+        case (.pending, .finished(let extra, let extraFailures)):
+            partialFailures = extraFailures
             let combined = localGroups + extra
             if !combined.isEmpty { phase = .results(combined) }
         case (.succeeded(_, let lex), .pending):
+            partialFailures = []
             let merged = Self.merge(server: lex, local: localGroups)
             if !merged.isEmpty { phase = .results(merged) }
         case (.succeeded(_, let lex), .skipped):
+            partialFailures = []
             let merged = Self.merge(server: lex, local: localGroups)
             phase = merged.isEmpty ? .empty : .results(merged)
-        case (.succeeded(_, let lex), .finished(let extra)):
+        case (.succeeded(_, let lex), .finished(let extra, let extraFailures)):
+            partialFailures = extraFailures
             let combined = Self.merge(server: lex, local: localGroups) + extra
             phase = combined.isEmpty ? .empty : .results(combined)
         case (.failed(let error), .skipped):
+            partialFailures =
+                localGroups.isEmpty
+                ? []
+                : [PartialFailure(lane: .records, diagnostic: ErrorDiagnostic(error: error))]
             phase = localGroups.isEmpty ? .failed(error.userMessage) : .results(localGroups)
-        case (.failed(let error), .finished(let extra)):
+        case (.failed(let error), .finished(let extra, let extraFailures)):
             let combined = localGroups + extra
-            phase = combined.isEmpty ? .failed(error.userMessage) : .results(combined)
+            if combined.isEmpty {
+                partialFailures = []
+                phase = .failed(error.userMessage)
+            } else {
+                partialFailures =
+                    [PartialFailure(lane: .records, diagnostic: ErrorDiagnostic(error: error))]
+                    + extraFailures
+                phase = .results(combined)
+            }
         }
     }
 
@@ -423,13 +466,13 @@ final class SearchModel {
             publishPhase(state: state, localGroups: localGroups, generation: generation)
             return
         }
-        let supplementary = await mediaGroups(query)
+        let (supplementary, failures) = await mediaGroups(query)
         guard !Task.isCancelled, generation == searchGeneration else { return }
-        state.extra = .finished(supplementary)
+        state.extra = .finished(supplementary, failures)
         publishPhase(state: state, localGroups: localGroups, generation: generation)
     }
 
-    private func mediaGroups(_ query: String) async -> [ResultGroup] {
+    private func mediaGroups(_ query: String) async -> ([ResultGroup], [PartialFailure]) {
         do {
             let items = [
                 try CubbyClient.batchItem("search.photos", body: MediaSearchInput(query: query, limit: 6)),
@@ -440,37 +483,76 @@ final class SearchModel {
             ]
             let outcomes = try await client.sendBatch(items)
             try Task.checkCancellation()
-            guard outcomes.count == 2 else { return [] }
+            guard outcomes.count == 2 else {
+                return (
+                    [],
+                    [
+                        PartialFailure(
+                            lane: .photosAndDocuments,
+                            diagnostic: .from(message: "Incomplete media search response.")
+                        )
+                    ]
+                )
+            }
             var groups: [ResultGroup] = []
+            var failures: [PartialFailure] = []
             switch CubbyClient.decodeBatchOutcome(outcomes[0], as: RelatedSearchOut.self) {
             case .success(let response):
-                if !response.results.isEmpty {
+                if response.status == .unavailable {
+                    failures.append(
+                        PartialFailure(
+                            lane: .photos,
+                            diagnostic: .from(
+                                message: response.detail ?? "Photo search is temporarily unavailable.")
+                        )
+                    )
+                } else if !response.results.isEmpty {
                     groups.append(ResultGroup(key: .image, hits: response.results, heading: "Photos"))
                 }
             case .failure(let error):
-                if !Task.isCancelled { Diagnostics.report(error, context: "search.media") }
+                if !Task.isCancelled {
+                    Diagnostics.report(error, context: "search.media")
+                    failures.append(PartialFailure(lane: .photos, diagnostic: ErrorDiagnostic(error: error)))
+                }
             }
             switch CubbyClient.decodeBatchOutcome(outcomes[1], as: DocumentSearchOut.self) {
             case .success(let response):
-                let hits = response.results.map { document in
-                    SearchHit(
-                        id: document.id, entityKind: "image", title: document.filename,
-                        subtitle: document.snippet, typeHint: "PDF", imageUrl: nil, facts: [],
-                        matchKind: .semantic, matchField: .body, matchReason: "Document text",
-                        matchTerms: [])
-                }
-                if !hits.isEmpty {
-                    groups.append(ResultGroup(key: .image, hits: hits, heading: "Documents"))
+                if response.status == .unavailable {
+                    failures.append(
+                        PartialFailure(
+                            lane: .documents,
+                            diagnostic: .from(
+                                message: response.detail ?? "Document search is temporarily unavailable.")
+                        )
+                    )
+                } else {
+                    let hits = response.results.map { document in
+                        SearchHit(
+                            id: document.id, entityKind: "image", title: document.filename,
+                            subtitle: document.snippet, typeHint: "PDF", imageUrl: nil, facts: [],
+                            matchKind: .semantic, matchField: .body, matchReason: "Document text",
+                            matchTerms: [])
+                    }
+                    if !hits.isEmpty {
+                        groups.append(ResultGroup(key: .image, hits: hits, heading: "Documents"))
+                    }
                 }
             case .failure(let error):
-                if !Task.isCancelled { Diagnostics.report(error, context: "search.media") }
+                if !Task.isCancelled {
+                    Diagnostics.report(error, context: "search.media")
+                    failures.append(
+                        PartialFailure(lane: .documents, diagnostic: ErrorDiagnostic(error: error)))
+                }
             }
-            return groups
+            return (groups, failures)
         } catch {
             if !Task.isCancelled, !(error is CancellationError) {
                 Diagnostics.report(error, context: "search.media")
+                return (
+                    [], [PartialFailure(lane: .photosAndDocuments, diagnostic: ErrorDiagnostic(error: error))]
+                )
             }
-            return []
+            return ([], [])
         }
     }
 
@@ -488,6 +570,7 @@ final class SearchModel {
         searchTask = nil
         searchGeneration += 1
         expandedFoldedIDs = []
+        partialFailures = []
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             currentLocalGroups = []

@@ -98,6 +98,7 @@ export const workQueueContract = defineContract(
       invalidates: ["runOnly"],
     }),
     forRecord: query({
+      native: true,
       note: "Household record-detail strip; agents read machinery.needsYou instead",
       input: workQueueRecordInput,
       output: z.object({ items: z.array(needsYouQuestionWireSchema) }),

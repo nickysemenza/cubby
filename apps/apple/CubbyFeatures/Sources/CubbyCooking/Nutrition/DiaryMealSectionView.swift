@@ -217,7 +217,7 @@ private struct DiaryMealCardView: View {
         SheetCard(padding: 0, spacing: 0) {
             header
             ForEach(DiaryFoodGroup.groups(card.entries)) { group in
-                SheetCardDivider(inset: CubbyTokens.Space.md)
+                Separator(inset: CubbyTokens.Space.md)
                 if let shared = group.entries.first, group.entries.count > 1, showsEveryone {
                     DiarySharedFoodTitle(food: shared.food, mark: model.mark(for: shared.food.markKey))
                     ForEach(group.entries) { foodRow($0, isShared: true) }
@@ -227,7 +227,7 @@ private struct DiaryMealCardView: View {
             }
             if !isSelecting {
                 if card.entries.isEmpty, !card.otherEaters.isEmpty {
-                    SheetCardDivider(inset: CubbyTokens.Space.md)
+                    Separator(inset: CubbyTokens.Space.md)
                     Text("\(card.otherEaters.formatted(.list(type: .and))) ate this. No portion for you yet.")
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -235,7 +235,7 @@ private struct DiaryMealCardView: View {
                         .padding(CubbyTokens.Space.md)
                 }
                 ForEach(card.unportioned) { recipe in
-                    SheetCardDivider(inset: CubbyTokens.Space.md)
+                    Separator(inset: CubbyTokens.Space.md)
                     unportionedRecipeRow(recipe)
                 }
             }
@@ -459,7 +459,7 @@ private struct DiarySharedFoodTitle: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Thumb(
+            MediaCover(
                 url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
                 contentMode: .fill
             )
@@ -540,7 +540,7 @@ private struct DiaryFoodRowView: View {
                     .accessibilityHidden(true)
             }
             if !isUnderSharedTitle {
-                Thumb(
+                MediaCover(
                     url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
                     contentMode: .fill
                 )

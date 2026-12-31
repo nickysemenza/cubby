@@ -53,7 +53,7 @@ package struct HeroFigureStripView: View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
             SummaryFigureCell(figure: hero, prominent: true)
             ForEach(secondary) { figure in
-                SummaryVerticalRule()
+                Separator(.vertical)
                 SummaryFigureCell(figure: figure, prominent: false)
             }
         }
@@ -64,7 +64,7 @@ package struct HeroFigureStripView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             SummaryFigureCell(figure: hero, prominent: true)
             if !secondary.isEmpty {
-                SummaryRule()
+                Separator()
                 secondaryRow
             }
         }
@@ -73,7 +73,7 @@ package struct HeroFigureStripView: View {
     private var secondaryRow: some View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             ForEach(Array(secondary.enumerated()), id: \.element.id) { index, figure in
-                if index > 0 { SummaryVerticalRule() }
+                if index > 0 { Separator(.vertical) }
                 SummaryFigureCell(figure: figure, prominent: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -106,17 +106,6 @@ private struct SummaryFigureCell: View {
             }
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// The hairline between two figures on one line.
-struct SummaryVerticalRule: View {
-    var body: some View {
-        Rectangle()
-            .fill(CubbyTokens.hairline)
-            .frame(width: CubbyTokens.hairlineWidth)
-            .frame(maxHeight: .infinity)
-            .accessibilityHidden(true)
     }
 }
 
@@ -156,7 +145,7 @@ package struct SummaryProportionBar: View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             ForEach(segments) { segment in
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    SummarySwatch(color: segment.tone.color)
+                    ChartSwatch(color: segment.tone.color)
                     Text(segment.label).font(.caption).foregroundStyle(CubbyTokens.foregroundSecondary)
                     Text(segment.valueText).font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.foreground)
@@ -165,22 +154,5 @@ package struct SummaryProportionBar: View {
                 .accessibilityElement(children: .combine)
             }
         }
-    }
-}
-
-/// A small square colour key beside a legend label.
-package struct SummarySwatch: View {
-    package let color: Color
-
-    package init(color: Color) {
-        self.color = color
-    }
-
-    package var body: some View {
-        // token-ok: micro-geometry corner radius smaller than chip token
-        RoundedRectangle(cornerRadius: 2, style: .continuous)
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .accessibilityHidden(true)
     }
 }

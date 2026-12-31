@@ -62,6 +62,7 @@ import {
   type BodyBlock,
   ManifestCard,
   type ManifestCardProps,
+  PreviewIdentityHeader,
 } from "../preview/manifest-card";
 import type { HoverPreviewEntity } from "../preview/preview-entities";
 import { PreviewQuery } from "../preview/preview-query";
@@ -74,6 +75,7 @@ type CompactPreviewPresentation = {
   excludeRelationTargets?: readonly Entity[];
   showOpenAction?: boolean;
   showIdentityHeader?: boolean;
+  seedName?: string;
   onNameResolved?: (name: string) => void;
   /** The inspector reuses this successful detail payload for its actions. */
   onRecordResolved?: (record: EntityActionRow | undefined) => void;
@@ -87,7 +89,10 @@ type StandardPreviewPresentation = Required<
 > &
   Pick<
     CompactPreviewPresentation,
-    "excludeRelationTargets" | "onNameResolved" | "onRecordResolved"
+    | "excludeRelationTargets"
+    | "seedName"
+    | "onNameResolved"
+    | "onRecordResolved"
   >;
 
 function ResolvedManifestCard({
@@ -490,13 +495,26 @@ function UsdaFoodPreviewContent({
   fdcId,
   showOpenAction = true,
   showIdentityHeader = true,
+  seedName,
   onNameResolved,
   onRecordResolved,
 }: { fdcId: number } & CompactPreviewPresentation) {
   const query = useQuery(usdaFood.detail.queryOptions({ id: fdcId }));
+  const identity = showIdentityHeader ? (
+    <PreviewIdentityHeader
+      icon={<EntityIcon entity="usda-food" className="size-4" />}
+      title={seedName?.trim() || `USDA ${fdcId}`}
+      tag="Food"
+    />
+  ) : undefined;
 
   return (
-    <PreviewQuery query={query} label="Food" onUnavailable={onRecordResolved}>
+    <PreviewQuery
+      query={query}
+      label="Food"
+      identity={identity}
+      onUnavailable={onRecordResolved}
+    >
       {(data) => (
         <ResolvedManifestCard
           card={toUsdaCard(fdcId, data)}
@@ -521,6 +539,7 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
   excludeRelationTargets,
   showOpenAction,
   showIdentityHeader,
+  seedName,
   onNameResolved,
   onRecordResolved,
 }: { entity: E; id: string } & StandardPreviewPresentation) {
@@ -535,10 +554,27 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
     { entityKind: entity, entityId: id },
     detailImage,
   );
+  const singular = entityMetadata(queryClient, entity).summary.singular;
+  const identity = showIdentityHeader ? (
+    <PreviewIdentityHeader
+      icon={
+        <EntityIdentityMark
+          entity={entity}
+          id={id}
+          name={seedName ?? id}
+          displayImage={resolvedImage}
+          pixels={20}
+        />
+      }
+      title={seedName?.trim() || id}
+      tag={singular}
+    />
+  ) : undefined;
   return (
     <PreviewQuery
       query={query}
-      label={entityMetadata(queryClient, entity).summary.singular}
+      label={singular}
+      identity={identity}
       onUnavailable={onRecordResolved}
     >
       {(data) => (
@@ -603,6 +639,7 @@ function RecordPreview({
   excludeRelationTargets,
   showOpenAction = true,
   showIdentityHeader = true,
+  seedName,
   onNameResolved,
   onRecordResolved,
 }: { entity: HoverPreviewEntity; id: string } & CompactPreviewPresentation) {
@@ -616,6 +653,7 @@ function RecordPreview({
         density={density}
         showOpenAction={showOpenAction}
         showIdentityHeader={showIdentityHeader}
+        seedName={seedName}
         onNameResolved={onNameResolved}
         onRecordResolved={onRecordResolved}
       />
@@ -630,6 +668,7 @@ function RecordPreview({
       excludeRelationTargets={excludeRelationTargets}
       showOpenAction={showOpenAction}
       showIdentityHeader={showIdentityHeader}
+      seedName={seedName}
       onNameResolved={onNameResolved}
       onRecordResolved={onRecordResolved}
     />

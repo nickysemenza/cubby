@@ -37,6 +37,7 @@ import {
 import { needsYouQuestionUrgency } from "~/server/db/tables/needs-you";
 import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import type { Principal } from "~/server/http/authenticate";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { createLogger } from "~/server/observability/log";
 
 import { readDirectMemberPrincipal } from "./principal-context";
@@ -280,9 +281,14 @@ export function createCubbyEventsExtension(): EventsExtension {
       const principal = requireEventsPrincipal();
       const db = getDb(principal.context.db);
       const { openNeedsYouInScope } = await loadQuestionHooks();
+      const direct = isDirectMember(principal.context.actorContext);
+      const memberPartyId = direct
+        ? (await principal.context.currentParty())?.id
+        : undefined;
       const basePredicates = [
         openNeedsYouInScope({
-          memberPartyId: (await principal.context.currentParty())?.id,
+          memberPartyId,
+          directMember: memberPartyId != null,
         }),
         ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
         ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),

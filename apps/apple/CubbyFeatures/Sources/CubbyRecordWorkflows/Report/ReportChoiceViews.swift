@@ -40,7 +40,7 @@ struct ReportChoiceView: View {
                 let chosen = answer?.optionID == suggestion.optionID && answer?.pickID == suggestion.recordID
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let entity = EntityKey(rawValue: suggestion.entity) {
-                        EntityRefPill(
+                        SelectableEntityChip(
                             reference: RecordReference(
                                 entity: entity, id: suggestion.recordID, title: suggestion.name),
                             selected: chosen, showsTypeCode: mixedKinds,

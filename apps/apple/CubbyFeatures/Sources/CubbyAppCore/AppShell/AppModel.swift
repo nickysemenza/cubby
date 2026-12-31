@@ -109,6 +109,9 @@ package final class AppModel {
     package let photoMatches = PhotoMatchStore()
     /// Names for references a payload sent as a bare code, shared by every pill.
     package let referenceTitles = ReferenceTitleStore.shared
+    /// Member avatar URLs from `ledgerParty.memberLogins`, loaded once per session and shared by
+    /// every `PeopleMark` caller without per-row fetches.
+    package let memberPhotos = MemberPhotoStore()
     /// Browsing the system library is independent from Cubby's persisted analysis index. Keep it
     /// available immediately so opening persistent state cannot block the Photos tab.
     package let photoLibrary = PhotoLibraryStore()
@@ -393,6 +396,7 @@ package final class AppModel {
         configureBackgroundActivitySources()
         applyParticipationToGates()
         referenceTitles.bind(client)
+        memberPhotos.bind(client)
     }
 
     /// This install's identity, sent as `User-Agent`/`X-Cubby-Device` on every REST request
@@ -465,6 +469,7 @@ package final class AppModel {
         model.stubSession = URLSession(configuration: configuration)
         model.makeClients()
         model.referenceTitles.bind(model.client)
+        model.memberPhotos.bind(model.client)
         model.configureCompanionImageWorker()
         model.credential = signedIn ? credential : nil
         model.phase = signedIn ? .signedIn : .signedOut
@@ -517,6 +522,7 @@ package final class AppModel {
         _ = photoCommits
         warmBrowseCounts()
         startLocalCatalogSync()
+        warmMemberPhotos()
         recoverPhotoImports()
         if accountID == nil { Task { await resolveAccount() } }
         await imageWorkCleanup?.value
@@ -760,6 +766,7 @@ package final class AppModel {
         photoMatches.reset()
         photoLibrary.reset()
         browseCounts.reset()
+        memberPhotos.reset()
         needsYouCount = 0
         Task { await client.invalidatePlotCatalogCache() }
         PhotoImportNotificationCoordinator.shared.endSession()
@@ -1107,6 +1114,7 @@ package final class AppModel {
 
     private func rebindClients() {
         browseCounts.reset()
+        memberPhotos.reset()
         needsYouCount = 0
         dismissLastError()
         registeredDevice = nil
@@ -1120,6 +1128,7 @@ package final class AppModel {
         observeExpirations()
         makeClients()
         referenceTitles.bind(client)
+        memberPhotos.bind(client)
         configureCompanionImageWorker()
         // A new host means a new `CubbyClient`/`host` pair — rebuild rather than reuse, same as
         // `configureCompanionImageWorker()` above. Only when the photo subsystem has already
@@ -1257,6 +1266,12 @@ package final class AppModel {
         let client = client
         let host = host
         Task { await browseCounts.load(client: client, host: host) }
+    }
+
+    /// Loads `ledgerParty.memberLogins` once per session so member avatars show photos everywhere.
+    private func warmMemberPhotos() {
+        let client = client
+        Task { await memberPhotos.loadOnce(client: client) }
     }
 }
 

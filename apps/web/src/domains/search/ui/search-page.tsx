@@ -51,7 +51,7 @@ import { PdfIcon } from "~/ui/icons/pdf.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { SystemIcon } from "~/ui/icons/system.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { splitHighlightTerms } from "~/ui/primitives/highlight-match";
 import { Input } from "~/ui/primitives/input";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -1942,7 +1942,11 @@ function SearchResultsFeedback({
   if (state === "error") {
     return (
       <div className="flex justify-center py-8">
-        <ErrorDisplay error={error} title="search results" onRetry={onRetry} />
+        <InlineLoadFailure
+          error={error}
+          title="search results"
+          onRetry={onRetry}
+        />
       </div>
     );
   }

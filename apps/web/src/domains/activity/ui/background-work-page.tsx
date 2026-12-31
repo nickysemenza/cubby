@@ -18,7 +18,7 @@ import {
 import { Facts } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 
 import {
@@ -554,10 +554,9 @@ export function BackgroundWorkPage() {
             </output>
           ) : null}
           {run.isError ? (
-            <ErrorDisplay
-              title="starting work"
+            <ActionFailureNotice
+              title="Couldn't start work"
               error={run.error}
-              live="alert"
             />
           ) : null}
           {data.count === undefined ? (

@@ -638,6 +638,16 @@ const plotSeriesMetaSchema = z
   })
   .optional();
 
+const plotPersonalNormal = z.object({
+  min: z.number(),
+  max: z.number(),
+  low: z.number(),
+  high: z.number(),
+  p50: z.number(),
+  latest: z.number(),
+  count: z.number().int(),
+});
+
 const plotSeriesOutSchema = z.object({
   path: z
     .array(
@@ -653,6 +663,7 @@ const plotSeriesOutSchema = z.object({
   metric: plotMetricIdSchema,
   drill: plotDrillTargetSchema.nullable(),
   meta: plotSeriesMetaSchema,
+  personalNormal: plotPersonalNormal.optional(),
 });
 export type PlotSeriesOut = z.infer<typeof plotSeriesOutSchema>;
 

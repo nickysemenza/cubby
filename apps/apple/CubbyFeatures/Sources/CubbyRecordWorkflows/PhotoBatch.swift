@@ -290,12 +290,12 @@ package struct PhotoBatch: View {
             }
         }
         .photoPreviewPresentation(item: $selection) {
-            PhotoPreview(photos: photos, selectedID: $0.id)
+            PhotoViewer(photos: photos, selectedID: $0.id)
         }
     }
 }
 
-package struct PhotoPreview: View {
+package struct PhotoViewer: View {
     package let photos: [PhotoAttachment]
     @State private var index: Int
     @State private var showCutout: Bool

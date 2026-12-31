@@ -58,7 +58,7 @@ struct ProductUnitMappingsDetailSlot: View {
 
     var body: some View {
         if mappings.isEmpty {
-            CubbyEmptyState("No unit conversions recorded.", style: .inline)
+            EmptyState("No unit conversions recorded.", style: .inline)
         } else {
             ForEach(
                 mappings.stableKeyed {

@@ -8,6 +8,7 @@ import { PreviewDeleted, PreviewLoading } from "./manifest-card";
 export function PreviewQuery<T>({
   query,
   label,
+  identity,
   children,
   onUnavailable,
 }: {
@@ -15,10 +16,13 @@ export function PreviewQuery<T>({
     data: T | undefined;
     isLoading: boolean;
     isError: boolean;
+    isFetching?: boolean;
     error?: unknown;
     refetch: () => Promise<object>;
   };
   label: string;
+  /** Known identity header preserved while loading or when a read fails/misses. */
+  identity?: ReactNode;
   children: (data: NonNullable<T>) => ReactNode;
   /** Clear record-owned controls when a previously loaded preview disappears. */
   onUnavailable?: (record: undefined) => void;
@@ -27,11 +31,21 @@ export function PreviewQuery<T>({
     if (!query.data) onUnavailable?.(undefined);
   }, [onUnavailable, query.data]);
 
-  if (query.isLoading) return <PreviewLoading />;
+  const wrap = (body: ReactNode) =>
+    identity ? (
+      <div className="flex min-w-0 flex-col gap-2">
+        {identity}
+        {body}
+      </div>
+    ) : (
+      body
+    );
+
+  if (query.isLoading) return wrap(<PreviewLoading />);
   if (query.isError && !query.data) {
-    return <QueryError query={query} title={label} />;
+    return wrap(<QueryError query={query} title={label} />);
   }
-  if (!query.data) return <PreviewDeleted label={label} />;
+  if (!query.data) return wrap(<PreviewDeleted label={label} />);
   return (
     <>
       {children(query.data)}

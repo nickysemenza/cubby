@@ -342,7 +342,7 @@ private struct PlotReadoutHeader: View {
                 }
                 ForEach(frame.leading(at: bucket.key)) { lane in
                     HStack(spacing: CubbyTokens.Space.xs) {
-                        PlotSwatch(style: lane.style)
+                        ChartSwatch(style: lane.style)
                         Text(lane.points.first { $0.id == bucket.key }?.valueText ?? "—")
                             .foregroundStyle(CubbyTokens.foreground)
                     }
@@ -351,7 +351,7 @@ private struct PlotReadoutHeader: View {
                     Text("\(delta) vs prior").foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             } else if let lane = reading.lane {
-                PlotSwatch(style: lane.style)
+                ChartSwatch(style: lane.style)
                 Text(lane.label).foregroundStyle(CubbyTokens.graphiteSecondary)
                 Text(lane.figureText).foregroundStyle(CubbyTokens.foreground)
             } else {
@@ -399,7 +399,7 @@ package struct PlotLegend<Trailing: View>: View {
             ?? lane.figureText
         let isSlice = mode == .donut && parts.contains { $0.id == lane.id }
         return HStack(spacing: CubbyTokens.Space.sm) {
-            PlotSwatch(style: lane.style)
+            ChartSwatch(style: lane.style)
             VStack(alignment: .leading, spacing: 0) {
                 Text(lane.label)
                     .foregroundStyle(CubbyTokens.foreground)

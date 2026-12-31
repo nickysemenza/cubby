@@ -22,6 +22,8 @@ struct HealthArchiveView: View {
     @State private var liveProgress: HealthLiveSyncProgress?
     @State private var sleepStages = HealthSleepStagesModel()
     @State private var bodyComposition = HealthBodyCompositionModel()
+    @State private var vitals: [PlotQueryOutputSeriesItem] = []
+    @State private var vitalsFailure: String?
     #if os(iOS)
         @State private var liveSnapshot: HealthSyncSnapshot?
     #endif
@@ -48,7 +50,7 @@ struct HealthArchiveView: View {
         Group {
             if status == nil && failed {
                 LoadFailureView(
-                    title: "Couldn’t load Health",
+                    title: "Health",
                     message: "Check your connection and try again."
                 ) {
                     await refresh(silent: false)
@@ -77,6 +79,11 @@ struct HealthArchiveView: View {
             bodyComposition.reset()
             await bodyComposition.load(member: member, client: model.client)
         }
+        .task(id: member) {
+            vitals = []
+            vitalsFailure = nil
+            await refreshVitals()
+        }
         #if os(iOS)
             .task {
                 await observeLocalSync()
@@ -101,9 +108,11 @@ struct HealthArchiveView: View {
                 member: member, client: model.client, forceRefreshCatalog: true)
             async let composition: Void = bodyComposition.load(
                 member: member, client: model.client, forceRefreshCatalog: true)
+            async let vitalRead: Void = refreshVitals()
             await refresh(silent: false)
             await stages
             await composition
+            await vitalRead
         }
         .confirmationDialog("Disconnect and keep saved history?", isPresented: $confirmDisconnect) {
             Button("Disconnect") { Task { await disconnect(erase: false) } }
@@ -115,6 +124,20 @@ struct HealthArchiveView: View {
             Button("Erase my archive", role: .destructive) { Task { await disconnect(erase: true) } }
         } message: {
             Text("Your original records in Apple Health are unchanged.")
+        }
+    }
+
+    private func refreshVitals() async {
+        let requestedMember = member
+        do {
+            let result = try await HealthVitalsSection.read(member: requestedMember, client: model.client)
+            guard !Task.isCancelled, requestedMember == member else { return }
+            vitals = result
+            vitalsFailure = nil
+        } catch {
+            guard !Task.isCancelled, !error.isCancellation, requestedMember == member else { return }
+            vitals = []
+            vitalsFailure = HealthPresentation.chartFailureMessage(for: error)
         }
     }
 
@@ -155,6 +178,7 @@ struct HealthArchiveView: View {
             }
 
             overviewSection(status: status, summary: summary)
+            HealthVitalsSection(series: vitals, failure: vitalsFailure) { await refreshVitals() }
             HealthSleepStagesSection(member: member, model: sleepStages)
             HealthBodyCompositionSection(member: member, model: bodyComposition)
             measurementsSection(status: status)
@@ -476,14 +500,18 @@ private struct HealthMetricsStrip: View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
                 metric(label: "Samples", value: summary.totalSamples.formatted(.number))
-                metric(label: "With data", value: summary.measurementsWithSamples.formatted(.number))
+                metric(
+                    label: SharedCopy.Health.withData,
+                    value: summary.measurementsWithSamples.formatted(.number))
                 metric(label: "Oldest sample", value: oldestSampleText)
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
                     metric(label: "Samples", value: summary.totalSamples.formatted(.number))
-                    metric(label: "With data", value: summary.measurementsWithSamples.formatted(.number))
+                    metric(
+                        label: SharedCopy.Health.withData,
+                        value: summary.measurementsWithSamples.formatted(.number))
                 }
                 metric(label: "Oldest sample", value: oldestSampleText)
             }

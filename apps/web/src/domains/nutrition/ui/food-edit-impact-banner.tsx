@@ -1,5 +1,6 @@
 import type { diaryFoodEditImpactInput } from "@cubby/schemas/diary";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery } from "@tanstack/react-query";
 import type { z } from "zod";
 
@@ -30,7 +31,7 @@ export function FoodEditImpactBanner(
   const changeUpper = delta?.deltaKcalPerUnitUpper;
   return (
     <Stack gap="xs" className="min-w-0 border-t border-border pt-2">
-      <p className="text-sm font-medium">Nutrition edit impact</p>
+      <p className="text-sm font-medium">{SHARED_COPY.nutrition.editImpact}</p>
       <Description size="xs">
         {countLabel(impact.totalDirectServings, "direct serving")}
         {impact.dateSpan &&

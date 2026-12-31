@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { type FieldValues, useForm } from "react-hook-form";
 
 import { ArrayFieldManager } from "~/ui/forms/array-field-manager";
-import { AliasesField, ChipsInput } from "~/ui/forms/chips-input";
+import { ChipsField, ChipsInput } from "~/ui/forms/chips-input";
 import { DateRangeField } from "~/ui/forms/date-span-field";
 import { DragPreviewFrame } from "~/ui/forms/drag-preview-frame";
 import { FileDropField } from "~/ui/forms/file-drop-field";
@@ -247,7 +247,7 @@ function AliasesFieldSample() {
   const form = useForm<FieldValues>({
     defaultValues: { aliases: ["EVOO", "Olive oil (extra virgin)"] },
   });
-  return <AliasesField form={form} />;
+  return <ChipsField form={form} />;
 }
 
 function FormFieldGroupSpecimen() {

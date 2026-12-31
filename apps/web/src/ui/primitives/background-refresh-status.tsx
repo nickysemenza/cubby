@@ -9,7 +9,7 @@ import { isShellBadgeKey } from "~/lib/shell-badge-snapshot";
 
 import { Button } from "./button";
 import { Description } from "./description";
-import { ErrorDisplay } from "./error-display";
+import { InlineLoadFailure } from "./error-display";
 import { LazyPopover } from "./popover";
 import { Spinner } from "./spinner";
 
@@ -97,7 +97,7 @@ export function QueryRefreshStatus({
               Details
             </Button>
           }
-          content={<ErrorDisplay error={error} title="updated data" />}
+          content={<InlineLoadFailure error={error} title="updated data" />}
         />
         <Button size="sm" variant="outline" onClick={onRetry}>
           Retry
@@ -109,7 +109,7 @@ export function QueryRefreshStatus({
       <Description size="xs">
         This view may be out of date. Saved changes are retained.
       </Description>
-      <ErrorDisplay error={error} title="updated data" onRetry={onRetry} />
+      <InlineLoadFailure error={error} title="updated data" onRetry={onRetry} />
     </div>
   );
 }

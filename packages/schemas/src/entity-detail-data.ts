@@ -14,6 +14,12 @@ export const monthlyExpenseSpendOutputSchema = z.array(
   z.object({
     month: z.string().regex(/^\d{4}-\d{2}$/),
     cents: z.number().int(),
+    /**
+     * The part of `cents` whose spending category is only an AI suggestion, on
+     * a spending category's own chart. Absent when nothing is suggested, so a
+     * zero is suggested charges and refunds that cancel out.
+     */
+    suggestedCents: z.number().int().optional(),
   }),
 );
 export const detailActivityInputSchema = z

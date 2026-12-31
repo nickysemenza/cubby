@@ -1,4 +1,5 @@
 import type { PlotBucket } from "@cubby/schemas/plot";
+import { HEALTH_NORMAL_DAYS } from "@cubby/schemas/values/client-constants";
 
 /** Daily readings of the last `days` settled (non-partial) buckets, oldest first. */
 function recentSettled(
@@ -28,9 +29,6 @@ function quantile(sorted: readonly number[], q: number): number {
   return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (at - lo);
 }
 
-/** Settled days behind a personal normal. */
-export const NORMAL_DAYS = 30;
-
 /**
  * The last 7 settled days' mean against the last 30 settled days' mean. Only
  * for daily buckets, and only with at least 3 readings in the week and 10 in
@@ -40,9 +38,9 @@ export function weekVsMonth(
   values: readonly (number | null)[],
   buckets: readonly PlotBucket[],
 ): { week: number; month: number; delta: number } | null {
-  if (buckets.length < NORMAL_DAYS) return null;
+  if (buckets.length < HEALTH_NORMAL_DAYS) return null;
   const week = recentSettled(values, buckets, 7);
-  const month = recentSettled(values, buckets, NORMAL_DAYS);
+  const month = recentSettled(values, buckets, HEALTH_NORMAL_DAYS);
   if (week.length < 3 || month.length < 10) return null;
   const w = mean(week);
   const m = mean(month);
@@ -66,8 +64,8 @@ export function personalNormal(
   latest: number;
   count: number;
 } | null {
-  if (buckets.length < NORMAL_DAYS) return null;
-  const month = recentSettled(values, buckets, NORMAL_DAYS);
+  if (buckets.length < HEALTH_NORMAL_DAYS) return null;
+  const month = recentSettled(values, buckets, HEALTH_NORMAL_DAYS);
   if (month.length < 10) return null;
   const sorted = [...month].sort((a, b) => a - b);
   return {

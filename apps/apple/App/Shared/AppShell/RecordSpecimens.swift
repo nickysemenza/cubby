@@ -12,8 +12,8 @@ enum RecordSpecimens {
     private static let references: [DesignSystemCatalogEntry] = [
         .rendered(
             "recordMark", layer: .entityChrome,
-            title: "RecordMark",
-            files: ["CubbyRecordUI/Reference/RecordMark.swift"],
+            title: "EntityIdentityMark",
+            files: ["CubbyRecordUI/Reference/EntityIdentityMark.swift"],
             summary: "Leading emoji, cover image, and fallback entity glyph."
         ) { RecordMarkSpecimen(config: $0) },
         .rendered(
@@ -61,7 +61,7 @@ private struct RecordMarkSpecimen: View {
 
     private func sample(_ label: String, ref: RecordReference) -> some View {
         HStack(spacing: CubbyTokens.Space.xs) {
-            RecordMark(ref: ref, size: config.pick(16, 28))
+            EntityIdentityMark(ref: ref, size: config.pick(16, 28))
             Text(label)
         }
     }
@@ -99,11 +99,17 @@ private struct RecordPeekSpecimen: View {
         )
 
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            RecordPeekContent(ref: ref, row: row, failed: false)
+            RecordPeekContent(ref: ref, state: .loaded(row))
             Divider()
-            RecordPeekContent(ref: ref, row: nil, failed: false)
+            RecordPeekContent(ref: ref, state: .loading)
             Divider()
-            RecordPeekContent(ref: ref, row: nil, failed: true)
+            RecordPeekContent(ref: ref, state: .deleted)
+            Divider()
+            RecordPeekContent(
+                ref: ref,
+                state: .failed(KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase)),
+                onRetry: {}
+            )
         }
     }
 }

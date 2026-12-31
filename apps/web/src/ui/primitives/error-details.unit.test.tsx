@@ -22,7 +22,11 @@ import {
   getErrorDetailsDialogSnapshot,
   openErrorDetailsDialog,
 } from "./error-details-store";
-import { ErrorDisplay } from "./error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+  LoadFailureView,
+} from "./error-display";
 
 const makeError = (overrides?: { code?: string }) =>
   new OperationError({
@@ -58,18 +62,29 @@ afterEach(() => {
 });
 
 describe("error details", () => {
-  it("shows the cause, keeps details collapsed, and copies the same server references", async () => {
+  it("shows the cause, technical IDs, and Details/Copy/Sentry actions, then expands details", async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
     const error = makeError();
-    render(<ErrorDisplay error={error} title="products" />);
+    render(<InlineLoadFailure error={error} title="products" />);
     expect(screen.getByText("Couldn't load products.")).toBeVisible();
-    const trigger = screen.getByRole("button", { name: "Technical details" });
+    expect(
+      screen.getByText(
+        "INTERNAL_SERVER_ERROR · Sentry sample-event · CF Ray sample-ray · Request sample-ray",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sentry" })).toHaveAttribute(
+      "href",
+      sentryEventUrl("sample-event"),
+    );
+
+    const trigger = screen.getByRole("button", { name: "Details" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(
       screen.getByRole("link", { name: "View in Sentry" }),
     ).toHaveAttribute("href", sentryEventUrl("sample-event"));
@@ -77,7 +92,8 @@ describe("error details", () => {
       screen.getByRole("link", { name: "Open Workers Observability" }),
     ).toHaveAttribute("href", CLOUDFLARE_OBSERVABILITY_URL);
     expect(screen.getByText("DatabaseError (53300):")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
     expect(JSON.parse(writeText.mock.calls[0]![0])).toMatchObject({
       requestId: "sample-ray",
@@ -88,6 +104,44 @@ describe("error details", () => {
         cloudflareUrl: CLOUDFLARE_OBSERVABILITY_URL,
       },
     });
+  });
+
+  it("shows Retrying state on InlineLoadFailure and disables Retry while fetching", () => {
+    const onRetry = vi.fn();
+    render(
+      <InlineLoadFailure
+        error={makeError()}
+        title="products"
+        onRetry={onRetry}
+        isRetrying
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(screen.getByText("Retrying…")).toBeVisible();
+  });
+
+  it("renders LoadFailureView with Retry and ActionFailureNotice as an alert with refusal list", () => {
+    const onRetry = vi.fn();
+    render(
+      <>
+        <LoadFailureView
+          title="products"
+          error={makeError()}
+          onRetry={onRetry}
+        />
+        <ActionFailureNotice
+          title="Couldn't save"
+          messages={["Reason one", "Reason two"]}
+          error={makeError()}
+        />
+      </>,
+    );
+    expect(screen.getByText("Couldn't load products.")).toBeVisible();
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByText("Couldn't save")).toBeVisible();
+    expect(within(alert).getByText("Reason one")).toBeVisible();
+    expect(within(alert).getByText("Reason two")).toBeVisible();
+    expect(within(alert).getByRole("button", { name: "Details" })).toBeVisible();
   });
 });
 

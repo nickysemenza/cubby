@@ -25,13 +25,13 @@ import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { QueryErrorSheet } from "./analytics-chrome";
 import {
   buildEventBandsLayout,
   type EventBandCluster,
@@ -968,12 +968,19 @@ function combineWellnessQueries(
   queries: readonly {
     data: PlotQueryOutput | undefined;
     error: Error | null;
+    isFetching: boolean;
+    refetch: () => Promise<unknown>;
   }[],
 ) {
   const data = queries.flatMap((query) => (query.data ? [query.data] : []));
   return {
     data: data.length === queries.length ? data : null,
     error: queries.find((query) => query.error)?.error ?? null,
+    isFetching: queries.some((query) => query.error && query.isFetching),
+    refetch: () =>
+      Promise.all(
+        queries.filter((query) => query.error).map((query) => query.refetch()),
+      ),
   };
 }
 
@@ -1077,13 +1084,13 @@ export function EventWellness({
 
   if (health.error) {
     return (
-      <QueryErrorSheet
-        label={
+      <QueryError
+        query={health}
+        title={
           report === "sleep-after-concerts"
-            ? "Sleep after concerts"
-            : "Festival activity"
+            ? "sleep after concerts"
+            : "festival activity"
         }
-        error={health.error}
       />
     );
   }

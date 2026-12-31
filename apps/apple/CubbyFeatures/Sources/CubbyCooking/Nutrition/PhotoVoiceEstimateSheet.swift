@@ -149,7 +149,7 @@ struct PhotoVoiceEstimateSheet: View {
 
                 if !hasInvalidNumbers, !previewImpacts.isEmpty {
                     Section {
-                        BothBudgetsImpactCard(impacts: previewImpacts)
+                        LiveBudgetImpactStrip(impacts: previewImpacts)
                     }
                 }
             }

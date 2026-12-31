@@ -56,16 +56,11 @@ package struct CopyDiagnosticsButton<Payload: Encodable>: View {
     }
 
     package var body: some View {
-        Button {
-            if let value = payload(), let json = DiagnosticJSON.encode(value) {
-                Clipboard.copy(json)
-            }
-        } label: {
-            Label("Copy diagnostics", icon: .copy)
+        DiagnosticCopyButton(title: "Copy diagnostics") {
+            payload().flatMap(DiagnosticJSON.encode)
         }
         .accessibilityIdentifier("dev.copyDiagnostics")
     }
-
 }
 
 package enum DiagnosticJSON {

@@ -6,7 +6,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 
 const POLL_MS = 3000;
 
@@ -66,7 +66,7 @@ export function SweepStatusLine({ runId }: { runId: string }) {
       <span className="font-medium">Sweep</span>
       <EntityRefLink entity="run" id={runId} />
       {report.error ? (
-        <ErrorDisplay error={report.error} title="Sweep steps" />
+        <InlineLoadFailure error={report.error} title="Sweep steps" />
       ) : !report.data ? (
         <span className="text-muted-foreground">Loading steps…</span>
       ) : status === "running" ? (

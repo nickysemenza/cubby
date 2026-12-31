@@ -724,7 +724,7 @@ struct CatalogAndGroupsRenderingTests {
                         ) {}
                         .padding(.horizontal, CubbyTokens.Space.md)
 
-                        SheetCardDivider(inset: CubbyTokens.Space.md)
+                        Separator(inset: CubbyTokens.Space.md)
 
                         FoldedProductGroupRow(
                             row: openLeader,
@@ -734,7 +734,7 @@ struct CatalogAndGroupsRenderingTests {
                         .padding(.horizontal, CubbyTokens.Space.md)
 
                         ForEach(openMembers) { member in
-                            SheetCardDivider(inset: CubbyTokens.Space.md)
+                            Separator(inset: CubbyTokens.Space.md)
                             FoldedGroupMemberChrome(diff: member.groupDiff) {
                                 CompactEntityRow(
                                     title: member.title,
@@ -779,7 +779,7 @@ struct CatalogAndGroupsRenderingTests {
                         .padding(.horizontal, CubbyTokens.Space.md)
                         .padding(.vertical, CubbyTokens.Space.sm)
 
-                        SheetCardDivider(inset: CubbyTokens.Space.md)
+                        Separator(inset: CubbyTokens.Space.md)
 
                         HStack(spacing: 0) {
                             SearchHitRow(hit: openSearchHit)
@@ -799,7 +799,7 @@ struct CatalogAndGroupsRenderingTests {
                         .padding(.vertical, CubbyTokens.Space.sm)
 
                         ForEach(searchSiblings) { sibling in
-                            SheetCardDivider(inset: CubbyTokens.Space.md)
+                            Separator(inset: CubbyTokens.Space.md)
                             SearchFoldedSiblingRow(key: .product, sibling: sibling)
                                 .padding(.trailing, CubbyTokens.Space.md)
                                 .background(CubbyTokens.well.opacity(0.45))

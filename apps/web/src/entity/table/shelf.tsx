@@ -14,7 +14,7 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
@@ -41,10 +41,13 @@ function ShelfIdentityFallback({
   entity,
   compact,
   record,
+  loading = false,
 }: {
   entity: Entity;
   compact: boolean;
   record?: unknown;
+  /** Its photo is still decoding: the record's mark, without "No photo". */
+  loading?: boolean;
 }) {
   return (
     <div
@@ -57,7 +60,7 @@ function ShelfIdentityFallback({
         size={compact ? 18 : 26}
         className={compact ? "size-4.5 opacity-45" : "size-6.5 opacity-45"}
       />
-      {!compact && (
+      {!compact && !loading && (
         <span className="text-2xs font-medium tracking-[0.01em] text-muted-foreground/55">
           No photo
         </span>
@@ -171,6 +174,14 @@ export function ShelfCard({
                 entity={entity}
                 compact={compact}
                 record={record}
+              />
+            }
+            loadingFallback={
+              <ShelfIdentityFallback
+                entity={entity}
+                compact={compact}
+                record={record}
+                loading
               />
             }
           />
@@ -357,7 +368,7 @@ export function ShelfGrid<T>({
   );
   const failure = error ? (
     <div className="space-y-2 py-3">
-      <ErrorDisplay error={error} />
+      <InlineLoadFailure error={error} />
       {onRetry && (
         <Button variant="outline" onClick={onRetry}>
           Retry

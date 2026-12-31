@@ -20,6 +20,10 @@ import {
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
 
+import {
+  hasMissingAlternatives,
+  intakeSupportsGoals,
+} from "~/domains/meal/intake-evidence";
 import { countsAsActualIntake } from "~/lib/meal-intake";
 import {
   aggregateEstimates,
@@ -30,13 +34,12 @@ import {
 import {
   assessMealGoal,
   EMPTY_INTAKE,
-  hasMissingAlternatives,
   type GoalAssessment,
 } from "./meal-measurement";
 
 export type DiaryFoodStatus = "logged" | "assumed" | "planned" | "skipped";
 
-export type DiaryMacroKey = "kcal" | "protein" | "carbs" | "fat" | "fiber";
+type DiaryMacroKey = "kcal" | "protein" | "carbs" | "fat" | "fiber";
 
 const DIARY_MACRO_META = [
   { key: "kcal", label: "Calories", shortLabel: "Cal", unit: "kcal" },
@@ -128,13 +131,13 @@ function intakeEvidence(
   for (const entry of entries) {
     const { estimate } = entry;
     const incomplete = hasMissingAlternatives(estimate);
-    const supplemented =
-      hasKnownEstimate(estimate) &&
-      !!estimate.coverage.supplementFdcIds?.length;
     incompleteAlternatives ||= incomplete;
     rough ||= entry.rough;
-    const supportsGoals =
-      !entry.rough && !entry.stale && !supplemented && !incomplete;
+    const supportsGoals = intakeSupportsGoals(
+      estimate,
+      entry.rough,
+      entry.stale,
+    );
     if (supportsGoals && hasKnownEstimate(estimate)) {
       supportedLower = (supportedLower ?? 0) + estimate.lower;
     }

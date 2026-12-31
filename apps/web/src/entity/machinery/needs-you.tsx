@@ -22,7 +22,7 @@ import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -232,7 +232,7 @@ export function ClusterRecords({
         </output>
       ) : null}
       {bulk.error ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={bulk.error}
           title="these decisions"
           onRetry={() => {

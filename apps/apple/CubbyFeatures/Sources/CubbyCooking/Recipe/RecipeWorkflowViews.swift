@@ -41,7 +41,7 @@ struct RecipeWorkflowFormulaView: View {
                     }
                 }
             }
-            SummaryRule(strong: true)
+            Separator(strong: true)
             footer
             Text("◐ marks a missing input: that total is a floor.")
                 .font(.caption)
@@ -103,21 +103,37 @@ struct RecipeWorkflowFormulaView: View {
                 if let modifier = line.modifier {
                     Text(modifier).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
+                if !showsVolume && line.grams == nil, line.volume != nil {
+                    volumeCell(line)
+                }
             }
             massCell(line).gridColumnAlignment(.trailing)
             if showsVolume {
-                Text(line.volume.map { RecipeScaling.scaleAndFormat([$0], by: factor).first ?? "" } ?? "")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                volumeCell(line)
             }
             percentCell(line).gridColumnAlignment(.trailing)
         }
         .opacity(line.subRecipeID != nil && alreadyMade.contains(line.id) ? 0.7 : 1)
     }
 
+    @ViewBuilder private func volumeCell(_ line: RecipeSummaryModel.Line) -> some View {
+        if let volume = line.volume {
+            QuantityDisplay(volume, authored: line.amounts, factor: factor)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+        } else {
+            Text("")
+        }
+    }
+
     @ViewBuilder private func massCell(_ line: RecipeSummaryModel.Line) -> some View {
         if let grams = line.grams {
-            Text(RecipeSummaryModel.massLabel(grams, factor: factor)).font(.cubbyData)
+            QuantityDisplay(
+                .init(unit: "g", value: grams.lower, upperValue: grams.isPoint ? nil : grams.upper),
+                authored: line.amounts, factor: factor,
+                text: RecipeSummaryModel.massLabel(grams, factor: factor)
+            )
+            .font(.cubbyData)
         } else {
             SummaryFloorMarker(reason: "This line states no mass")
         }
@@ -236,7 +252,7 @@ struct RecipeWorkflowCookView: View {
             Button {
                 appModel.recipeCooking.open(recipeID: recipeID, plan: model.plan, factor: factor)
             } label: {
-                Label("Kitchen mode", icon: .cook)
+                Label(SharedCopy.Cooking.kitchenMode, icon: .cook)
                     .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
             }
             .buttonStyle(CubbyButtonStyle(role: .primary, fullWidth: true))
@@ -345,80 +361,8 @@ private struct WorkflowMethodStepRow: View {
                 .accessibilityLabel("Step \(number). \(text)")
                 .accessibilityValue(done ? "Done" : "")
                 .accessibilityHint(done ? "Marks the step as not done" : "Marks the step as done")
-                let timers = RecipeStepTimers.timers(in: text)
-                if !timers.isEmpty {
-                    WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                        ForEach(timers) { WorkflowStepTimerChip(timer: $0) }
-                    }
-                }
             }
         }
-    }
-}
-
-/// A countdown for one duration a step names: tap to start, pause or resume; it turns terracotta
-/// at zero. Wall-clock based, so it stays right while the view is hidden or scrolled away.
-private struct WorkflowStepTimerChip: View {
-    let timer: RecipeStepTimers.Timer
-    @State private var endsAt: Date?
-    @State private var pausedRemaining: Int?
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = remaining(at: context.date)
-            Button(action: toggle) {
-                HStack(spacing: CubbyTokens.Space.xs) {
-                    Image(icon(remaining)).symbolVariant(remaining == 0 || endsAt != nil ? .fill : .none)
-                        .accessibilityHidden(true)
-                    Text(endsAt == nil && pausedRemaining == nil ? timer.label : Self.clock(remaining))
-                        .monospacedDigit()
-                }
-                .font(.cubbyLabel)
-                .foregroundStyle(remaining == 0 ? CubbyTokens.urgency : CubbyTokens.interaction)
-                .padding(.horizontal, CubbyTokens.Space.sm)
-                .frame(minHeight: CubbyTokens.hitTarget)
-                .background(
-                    remaining == 0 ? CubbyTokens.urgencySurface : CubbyTokens.linkSurface,
-                    in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Timer \(timer.label)")
-            .accessibilityValue(remaining == 0 ? "Done" : Self.clock(remaining))
-        }
-    }
-
-    private func remaining(at date: Date) -> Int {
-        if let pausedRemaining { return pausedRemaining }
-        guard let endsAt else { return timer.seconds }
-        let remaining = endsAt.timeIntervalSince(date).rounded(.up)
-        guard remaining > 0 else { return 0 }
-        return min(Int(exactly: remaining) ?? timer.seconds, timer.seconds)
-    }
-
-    private func icon(_ remaining: Int) -> CubbyIcon {
-        if remaining == 0 { return .notification }
-        return endsAt == nil ? .time : .pause
-    }
-
-    private func toggle() {
-        let now = Date.now
-        if endsAt != nil {
-            let left = remaining(at: now)
-            endsAt = nil
-            pausedRemaining = left == 0 ? nil : left
-        } else {
-            endsAt = now.addingTimeInterval(TimeInterval(pausedRemaining ?? timer.seconds))
-            pausedRemaining = nil
-        }
-    }
-
-    static func clock(_ seconds: Int) -> String {
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        let secs = seconds % 60
-        return hours > 0
-            ? "\(hours):" + String(format: "%02d:%02d", minutes, secs)
-            : String(format: "%d:%02d", minutes, secs)
     }
 }
 
@@ -455,7 +399,7 @@ struct RecipeWorkflowPrepView: View {
                 CubbySectionHeader("Stations", style: .editorial)
                 SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
                     ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
-                        if index > 0 { SheetCardDivider(inset: 0) }
+                        if index > 0 { Separator() }
                         let stepCount = model.plan.steps.filter { $0.sectionIndex == section.id }.count
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

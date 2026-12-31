@@ -14,12 +14,12 @@ import {
 import { Button } from "~/ui/primitives/button";
 
 import {
-  Bar,
   ESTIMATE_COLOR,
   money,
   moneyRange,
   PAID_COLOR,
   REPORT_COST_LABELS,
+  ReportBar,
 } from "./report-parts";
 
 /** Vendors shown before the rest fold into one row. */
@@ -71,7 +71,7 @@ export function PhaseCosts({
     <span className="flex flex-col gap-1">
       {name}
       <span className="relative block h-2">
-        <Bar
+        <ReportBar
           value={value}
           scale={scale}
           color={estimated ? ESTIMATE_COLOR : PAID_COLOR}

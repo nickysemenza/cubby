@@ -471,7 +471,7 @@ package struct NutritionTrendView: View {
                 expenditureUpdateDisclosure(update, overview: overview)
             }
 
-            WeightTrendChartView(
+            WeightTrendChart(
                 series: overview.series,
                 projectedWeightPoints: overview.projectedWeightPoints,
                 targetWeightKg: overview.program?.targetWeightKg,
@@ -480,7 +480,7 @@ package struct NutritionTrendView: View {
             .padding(.vertical, CubbyTokens.Space.xs)
             .sunroomRowOnPhone()
 
-            ExpenditureIntakeChartView(
+            ExpenditureIntakeChart(
                 series: overview.series,
                 latestState: latest,
                 expenditureStatus: overview.expenditureStatus,

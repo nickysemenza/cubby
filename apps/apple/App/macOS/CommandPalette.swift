@@ -78,9 +78,23 @@ struct CommandPalette: View {
                         }
                     }
                     if case .failed(let message) = search?.phase {
-                        Text(message).foregroundStyle(.secondary)
+                        InlineLoadFailure(title: "search results", message: message) {
+                            search?.retry()
+                        }
                     } else if search?.phase == .searching, recordItems.isEmpty {
                         LoadingIndicator(label: "Searching")
+                    }
+                    if let partialFailures = search?.partialFailures, !partialFailures.isEmpty {
+                        Section("Incomplete results") {
+                            ForEach(partialFailures) { failure in
+                                InlineLoadFailure(
+                                    title: failure.lane.title,
+                                    diagnostic: failure.diagnostic
+                                ) {
+                                    search?.retry()
+                                }
+                            }
+                        }
                     }
                 }
                 .listStyle(.inset)

@@ -546,13 +546,13 @@ package struct EntityListView: View {
     private var selectionBar: some View {
         #if os(iOS)
             if selection.isSelecting {
-                EntitySelectionBar(
+                BulkActionBar(
                     descriptor: descriptor, rows: selectedRows, controller: selection,
                     isDisabled: isShowingPreviousSearchRows)
             }
         #else
             if !isShowingPreviousSearchRows, selectedRows.count > 1 {
-                EntitySelectionBar(
+                BulkActionBar(
                     descriptor: descriptor, rows: selectedRows, controller: selection,
                     isDisabled: false)
             }
@@ -1311,7 +1311,7 @@ package struct EntityListView: View {
     @ViewBuilder
     private func content(_ model: GenericEntityListModel) -> some View {
         if case .board(let spec) = model.view {
-            EntityBoardListView(
+            EntityBoardView(
                 descriptor: descriptor, spec: spec, client: appModel.client, filters: specialistFilters(model)
             )
         } else if case .slot(let id, _, _) = model.view {
@@ -1327,7 +1327,7 @@ package struct EntityListView: View {
             case .unavailable(let message):
                 ContentUnavailableView(message, systemImage: entitySymbol(for: key).systemName)
             case .failed(let message):
-                LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
+                LoadFailureView(title: descriptor.plural, message: message) {
                     await model.loadInitial()
                 }
             case .loaded:
@@ -1382,7 +1382,7 @@ package struct EntityListView: View {
                 case .idle, .debouncing, .loading:
                     LoadingIndicator.screen(label: "Searching \(descriptor.plural)")
                 case .failed(let message):
-                    LoadFailureView(title: "Couldn't search \(descriptor.plural)", message: message) {
+                    LoadFailureView(headline: "Couldn't search \(descriptor.plural).", message: message) {
                         search.retry()
                     }
                 case .loaded:
@@ -1450,7 +1450,13 @@ package struct EntityListView: View {
                     InlineLoadFailure(message: error) { await model.loadTimeline() }
                 }
             } else if let timeline = model.timeline {
-                EntityTimelineView(timeline: timeline)
+                EntityTimelineView(
+                    timeline: timeline,
+                    query: model.timelineQuery,
+                    isLoading: model.isLoadingTimeline
+                ) { next in
+                    Task { await model.updateTimelineQuery(next) }
+                }
             } else {
                 LoadingIndicator(label: "Loading timeline")
             }
@@ -1855,7 +1861,7 @@ package struct EntityListView: View {
             }
             .entityTableCell()
         case .more?, .loading?, .failed?:
-            if let node { TreeBranchStatusRow(node: node, model: model).entityTableCell() }
+            if let node { TreeStatusRow(node: node, model: model).entityTableCell() }
         default:
             HStack(spacing: 0) {
                 if let node {
@@ -1881,7 +1887,11 @@ package struct EntityListView: View {
             imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
             emoji: descriptor.recordEmoji(in: row),
             shortcode: descriptor.shortcodePrefix != nil ? row.id : nil,
-            domain: key.domain
+            domain: key.domain,
+            people: EntityRowView.people(
+                for: key,
+                row: row,
+                photoURL: { appModel.memberPhotos.photoURL(for: $0) })
         )
         .entityTableCell()
         .accessibilityElement(children: .combine)
@@ -2169,7 +2179,7 @@ package struct EntityListView: View {
                         }
                     case .batch(let batch):
                         VStack(spacing: 0) {
-                            EntityBatchRow(
+                            BatchRow(
                                 descriptor: descriptor, batch: batch, depth: node.depth,
                                 expanded: node.expanded
                             ) {
@@ -2179,7 +2189,7 @@ package struct EntityListView: View {
                             Divider()
                         }
                     case .more, .loading, .failed:
-                        TreeBranchStatusRow(node: node, model: model).padding(
+                        TreeStatusRow(node: node, model: model).padding(
                             .horizontal, CubbyTokens.Space.md)
                     }
                 }
@@ -2543,7 +2553,7 @@ package struct EntityListView: View {
                 case .record(let row):
                     listRow(row, columns: columns, contextFields: contextFields, node: node, model: model)
                 case .batch(let batch):
-                    EntityBatchRow(
+                    BatchRow(
                         descriptor: descriptor, batch: batch, depth: node.depth, expanded: node.expanded
                     ) {
                         Task { await model.toggle(node: node.id) }
@@ -2551,7 +2561,7 @@ package struct EntityListView: View {
                     .recordListRowInsets()
                     .selectionDisabled()
                 case .more, .loading, .failed:
-                    TreeBranchStatusRow(node: node, model: model).selectionDisabled()
+                    TreeStatusRow(node: node, model: model).selectionDisabled()
                 }
             }
         } else {

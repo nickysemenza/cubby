@@ -22,8 +22,10 @@ const VENDOR_B = parseShortcodeFor("vendor", "VEN-8N3P");
 const VENDOR_C = parseShortcodeFor("vendor", "VEN-2Q9W");
 const VENDOR_D = parseShortcodeFor("vendor", "VEN-6R4T");
 const VENDOR_E = parseShortcodeFor("vendor", "VEN-9X2K");
+const VENDOR_ACCOUNT_A2 = parseShortcodeFor("vendorAccount", "VACCT-4K7M");
 const RUN_1 = parseShortcodeFor("run", "RUN-4K7M");
 const RUN_2 = parseShortcodeFor("run", "RUN-8N3P");
+export const RUN_QUEUED = parseShortcodeFor("run", "RUN-9X2K");
 const EMAIL_1 = parseShortcodeFor("email", "EML-4K7M");
 const PURCHASE_1 = parseShortcodeFor("purchase", "PUR-4K7M");
 
@@ -115,12 +117,27 @@ export function buildSyntheticMailCoverage(options?: {
   shopOrderCount?: number;
   omitSearchDays?: boolean;
   samEnabled?: boolean;
+  extraAlexVendors?: number;
+  duplicateVendorAccountRow?: boolean;
 }): MailCoverage {
   const samCanControl = options?.samCanControl ?? true;
   const emptyCharges = options?.emptyCharges ?? false;
   const shopOrderCount = options?.shopOrderCount ?? 4;
   const samEnabled = options?.samEnabled ?? false;
+  const extraAlexVendors = options?.extraAlexVendors ?? 0;
+  const duplicateVendorAccountRow = options?.duplicateVendorAccountRow ?? false;
   const today = "2026-12-30";
+
+  const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+  const encodeCode = (seed: number) => {
+    let n = seed;
+    let code = "";
+    for (let d = 0; d < 4; d++) {
+      code = alphabet[n % alphabet.length]! + code;
+      n = Math.floor(n / alphabet.length);
+    }
+    return code;
+  };
 
   const rows: MailCoverageRow[] = [
     makeRow({
@@ -136,6 +153,21 @@ export function buildSyntheticMailCoverage(options?: {
       linkedPurchases: 14,
       weeklyMail: [1, 2, 0, 3, 1, 2, 4, 1, 0, 2, 3, 2],
     }),
+    ...(duplicateVendorAccountRow
+      ? [
+          makeRow({
+            key: `${VENDOR_A}:${ALEX_MAILBOX}:${VENDOR_ACCOUNT_A2}`,
+            vendorId: VENDOR_A,
+            vendorName: "Fixture Hardware",
+            vendorAccountId: VENDOR_ACCOUNT_A2,
+            vendorAccountName: "Fixture Hardware · Workshop",
+            mailboxId: ALEX_MAILBOX,
+            memberId: ALEX_ID,
+            unlinkedOrderEmails: 2,
+            linkedPurchases: 4,
+          }),
+        ]
+      : []),
     makeRow({
       key: `${VENDOR_B}:${ALEX_MAILBOX}`,
       vendorId: VENDOR_B,
@@ -160,6 +192,22 @@ export function buildSyntheticMailCoverage(options?: {
           completed: 2,
         },
       },
+    }),
+    ...Array.from({ length: extraAlexVendors }, (_, idx) => {
+      const vendorId = parseShortcodeFor(
+        "vendor",
+        `VEN-${encodeCode(120 + idx)}`,
+      );
+      const label = `Synthetic Vendor ${String(idx + 1).padStart(2, "0")}`;
+      return makeRow({
+        key: `${vendorId}:${ALEX_MAILBOX}`,
+        vendorId,
+        vendorName: label,
+        mailboxId: ALEX_MAILBOX,
+        memberId: ALEX_ID,
+        unlinkedOrderEmails: 1,
+        linkedPurchases: 3,
+      });
     }),
     makeRow({
       key: `${VENDOR_C}:${ALEX_MAILBOX}`,
@@ -236,21 +284,17 @@ export function buildSyntheticMailCoverage(options?: {
     },
   ] as const;
 
-  const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
   const orderCoverageLeads: MailCoverage["orderCoverageLeads"] = Array.from(
     { length: shopOrderCount },
     (_, idx) => {
       const v = shopVendors[idx % shopVendors.length]!;
       const isSam = idx % 3 === 2;
       const num = String(idx + 1).padStart(4, "0");
-      let n = idx + 1;
-      let code = "";
-      for (let d = 0; d < 4; d++) {
-        code = alphabet[n % alphabet.length]! + code;
-        n = Math.floor(n / alphabet.length);
-      }
       return {
-        shopOrderId: parseShortcodeFor("shopOrder", `SHO-${code}`),
+        shopOrderId: parseShortcodeFor(
+          "shopOrder",
+          `SHO-${encodeCode(idx + 1)}`,
+        ),
         vendorId: v.id,
         vendorName: v.name,
         vendorDomain: v.domain,

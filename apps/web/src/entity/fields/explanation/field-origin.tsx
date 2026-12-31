@@ -16,7 +16,7 @@ import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/
 import { formatInstant } from "~/lib/date-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 
 const suggestable = z.enum(shortcodeEntities);
 const percent = (confidence: number) => `${Math.round(confidence * 100)}%`;
@@ -182,10 +182,9 @@ export function FieldOriginLine({
         {done ? RESULT[done] : null}
       </output>
       {authority.error ? (
-        <ErrorDisplay
-          live="alert"
+        <ActionFailureNotice
+          title="Couldn't apply change"
           error={authority.error}
-          title="this change"
         />
       ) : null}
     </div>

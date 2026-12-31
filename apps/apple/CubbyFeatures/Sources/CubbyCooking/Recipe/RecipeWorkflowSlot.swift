@@ -15,8 +15,7 @@ import SwiftUI
 /// `Standard`) over ONE shared scale and ONE shared set of sub-recipe decisions. Scaling is Rust
 /// through CubbyKit's `RecipeScaling`; changing scale or Make / Already made updates the page's
 /// shared report batch via `onSettingChange` so `Availability`, `Totals coverage`, cost, and
-/// weight follow the picked scale. Cook mode stays mounted across view switches so active
-/// countdown timers and ticked steps survive.
+/// weight follow the picked scale. Cook mode stays mounted across view switches so ticked steps survive.
 package struct RecipeWorkflowDetailSlot: View {
     let row: EntityRow
     var reportBatch: ReportBatchModel? = nil
@@ -133,7 +132,7 @@ struct RecipeWorkflowView: View {
                 lastTimeCard(latest)
             }
 
-            // Cook mode stays mounted while hidden so countdown timers and ticked steps survive
+            // Cook mode stays mounted while hidden so ticked steps survive
             // switching between Standard, Formula, Cook, Prep, and Matrix.
             RecipeWorkflowCookView(
                 model: model,
@@ -188,7 +187,7 @@ struct RecipeWorkflowView: View {
         Button {
             appModel.recipeCooking.open(recipeID: recipeID, plan: plan, factor: factor)
         } label: {
-            Label("Start cooking", icon: .cook)
+            Label(SharedCopy.Cooking.kitchenMode, icon: .cook)
                 .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
         }
         .buttonStyle(.borderedProminent)

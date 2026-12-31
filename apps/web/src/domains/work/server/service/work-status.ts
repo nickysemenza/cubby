@@ -8,10 +8,13 @@ export async function readWorkStatus(
   db: Database,
   now: Date,
   memberPartyId: string | null = null,
+  directMember = false,
 ): Promise<WorkStatus> {
   const [health, needsYou] = await Promise.all([
     readKernelHealth(db, now),
-    countOpenNeedsYouQuestions(db, memberPartyId).catch(() => null),
+    countOpenNeedsYouQuestions(db, memberPartyId, null, directMember).catch(
+      () => null,
+    ),
   ]);
   return {
     ...health,

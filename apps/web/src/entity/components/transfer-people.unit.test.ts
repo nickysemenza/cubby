@@ -5,26 +5,39 @@ import { transferPeople } from "./transfer-people";
 
 describe("change row identity", () => {
   it.each([
-    ["Avery → Avery", ["Avery"]],
-    ["Avery → Blake", ["Avery", "Blake"]],
+    ["Avery → Avery", [{ id: null, name: "Avery" }]],
+    [
+      "Avery → Blake",
+      [
+        { id: null, name: "Avery" },
+        { id: null, name: "Blake" },
+      ],
+    ],
     ["Monthly rent", []],
   ])("reads the people from %s", (title, people) => {
     expect(transferPeople(title)).toEqual(people);
   });
 
-  it("keeps a delimiter in a structured party name", () => {
+  it("keeps a delimiter and stable party IDs in structured party fields", () => {
     expect(
       transferPeople("Avery → Label → Blake", {
+        fromPartyId: "LPY-4K7M",
         fromPartyName: "Avery → Label",
+        toPartyId: "LPY-9X2P",
         toPartyName: "Blake",
       }),
-    ).toEqual(["Avery → Label", "Blake"]);
+    ).toEqual([
+      { id: "LPY-4K7M", name: "Avery → Label" },
+      { id: "LPY-9X2P", name: "Blake" },
+    ]);
     expect(
       transferPeople(undefined, {
+        fromPartyId: "LPY-4K7M",
         fromPartyName: "Avery",
+        toPartyId: "LPY-4K7M",
         toPartyName: "Avery",
       }),
-    ).toEqual(["Avery"]);
+    ).toEqual([{ id: "LPY-4K7M", name: "Avery" }]);
   });
 
   it.each([

@@ -11,7 +11,7 @@ import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { vendorEmailSender } from "@cubby/schemas/vendor-import-fields";
-import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -29,7 +29,6 @@ import {
   matchTransferPair,
 } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import {
-  dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
   markNeedsYouAnswered,
   openNeedsYouInScope,
@@ -1328,12 +1327,10 @@ export async function undoVendorSenderQuestionAnswer(
           eq(needsYouQuestion.id, input.questionId),
           eq(needsYouQuestion.kind, "vendor_sender"),
           eq(needsYouQuestion.status, needsYouQuestionStatus.enum.answered),
-          or(
-            isNull(needsYouQuestion.memberPartyId),
-            input.memberPartyId
-              ? eq(needsYouQuestion.memberPartyId, input.memberPartyId)
-              : undefined,
-          ),
+          // A Vendor's senders are the household's, so any member may undo.
+          input.memberPartyId
+            ? undefined
+            : isNull(needsYouQuestion.memberPartyId),
         ),
       )
       .limit(1);
@@ -1443,47 +1440,43 @@ async function applyDismissAction(
   row: NeedsYouQuestionRow,
   action: NeedsYouQuestionAction,
 ): Promise<AnswerNeedsYouResult> {
-  if (row.kind === "vendor_sender") {
-    const [closed] = await repositoryQueries(tx)
-      .update(needsYouQuestion)
-      .set({
-        status: needsYouQuestionStatus.enum.dismissed,
-        answeredActionId: action.id,
-        answeredByUserId: actor.userId,
-        answeredAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(needsYouQuestion.id, row.id),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      )
-      .returning({ id: needsYouQuestion.id });
-    if (!closed) {
-      throw createAppError(
-        "JOB_NOT_FOUND",
-        "This question has already been answered or dismissed.",
-      );
-    }
-    return {
-      questionId: row.id,
-      actionId: action.id,
-      kind: action.kind,
-      notice: "Dismissed without attaching the sender.",
-    };
+  // Any member may dismiss another's question, so the row says who did.
+  const [closed] = await repositoryQueries(tx)
+    .update(needsYouQuestion)
+    .set({
+      status: needsYouQuestionStatus.enum.dismissed,
+      answeredActionId: action.id,
+      answeredByUserId: actor.userId,
+      answeredAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(needsYouQuestion.id, row.id),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    )
+    .returning({ id: needsYouQuestion.id });
+  if (!closed) {
+    throw createAppError(
+      "JOB_NOT_FOUND",
+      "This question has already been answered or dismissed.",
+    );
   }
-  await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
   return {
     questionId: row.id,
     actionId: action.id,
     kind: action.kind,
-    notice: "Dismissed.",
+    notice:
+      row.kind === "vendor_sender"
+        ? "Dismissed without attaching the sender."
+        : "Dismissed.",
   };
 }
 
 /**
- * Answers one open `NeedsYouQuestion` the member can see, directly inside a
+ * Answers one open `NeedsYouQuestion` the member can see, whichever household
+ * member it was opened for (a repair question only its own), directly inside a
  * serialized transaction: records `Decision` + `AuditLog` entries, invokes
  * follow-up reconciliation for its own record, and closes it (ADR 0036). A
  * standing account map saves the alias but answers no other question.
@@ -1495,7 +1488,10 @@ export async function answerNeedsYouQuestion(
     questionId: string;
     actionId: string;
   },
-  /** Who is answering; without a member, only shared questions qualify. */
+  /**
+   * Who is answering. The caller has checked `isDirectMember`; without a
+   * member, only shared questions qualify.
+   */
   member?: {
     memberPartyId: string | null;
     /** Applies answers to a repair question, which is refused without it. */
@@ -1516,7 +1512,10 @@ export async function answerNeedsYouQuestion(
         .where(
           and(
             eq(needsYouQuestion.id, input.questionId),
-            openNeedsYouInScope({ memberPartyId: member?.memberPartyId }),
+            openNeedsYouInScope({
+              memberPartyId: member?.memberPartyId,
+              directMember: true,
+            }),
           ),
         )
         .limit(1);
@@ -1736,12 +1735,13 @@ export function resolveClusterAction(
  * in scope, and offer that exact action; the rest count as skipped and stay
  * as they are. No question outside the selection is chosen, and the call
  * refuses when none of the selection qualifies. `remaining` counts the
- * cluster's open questions in the same scope.
+ * cluster's open questions in the same scope. The caller has checked
+ * `isDirectMember`, so every member's ordinary questions are in scope.
  */
 export async function answerNeedsYouCluster(
   db: Database,
   actor: ActorContext,
-  scope: NeedsYouScope & { memberPartyId: string },
+  scope: Omit<NeedsYouScope, "directMember"> & { memberPartyId: string },
   input: {
     clusterKey: string;
     actionId: string;
@@ -1755,7 +1755,7 @@ export async function answerNeedsYouCluster(
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
     const openInCluster = and(
-      openNeedsYouInScope(scope),
+      openNeedsYouInScope({ ...scope, directMember: true }),
       eq(needsYouQuestion.clusterKey, input.clusterKey),
     );
     const requested = [...new Set(input.questionIds)];

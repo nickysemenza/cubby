@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
   beforeEach,
@@ -75,10 +75,15 @@ describe("cross-member Background Work control", () => {
   const insertRun = async (
     owner: Awaited<ReturnType<typeof setupHousehold>>["owner"],
     overrides: {
-      purpose: "mail_import" | "purchase_repair";
-      status: "running" | "paused_auth";
+      purpose: "mail_import" | "purchase_repair" | "shop_sync";
+      status: "running" | "paused" | "paused_auth" | "paused_offline";
       routine?: boolean;
       failureCode?: string | null;
+      progress?: {
+        memberRequestedAt?: string;
+        deferredUntil?: string;
+        waitingUntil?: string;
+      };
     },
   ) =>
     insertWithShortcode(ctx.db, "run", {
@@ -91,10 +96,14 @@ describe("cross-member Background Work control", () => {
       actorLedgerPartyKind: owner.party.kind,
       trigger: "scheduled",
       purpose: overrides.purpose,
-      coordinatorModel: coordinatorModelFor(overrides.purpose),
+      coordinatorModel:
+        overrides.purpose === "shop_sync"
+          ? null
+          : coordinatorModelFor(overrides.purpose),
       status: overrides.status,
       routine: overrides.routine ?? false,
       failureCode: overrides.failureCode ?? null,
+      progress: overrides.progress ? fromPartial(overrides.progress) : null,
     });
 
   it("lets a direct household member trigger Run now on another member's routine Run held for quiet hours", async () => {
@@ -146,8 +155,23 @@ describe("cross-member Background Work control", () => {
         oauthClientId: "synthetic-client",
         agentId: memberSessionAgent("synthetic-client"),
       });
+      // Already promoted, so it runs as member work and is not promoted twice.
       expect(
         await runBackgroundWorkNow(ctx.db, connectedAgent, item!.id),
+      ).toEqual({ started: false });
+      expect(queueSend).not.toHaveBeenCalled();
+      const next = await insertRun(owner, {
+        purpose: "mail_import",
+        status: "running",
+        routine: true,
+      });
+      const after = await readBackgroundWork(ctx.db, connectedAgent, {});
+      const nextItem = after.items.find(
+        (entry) => entry.run?.id === next.shortcode,
+      );
+      queueSend.mockClear();
+      expect(
+        await runBackgroundWorkNow(ctx.db, connectedAgent, nextItem!.id),
       ).toEqual({ started: true });
       expect(queueSend).toHaveBeenCalledTimes(1);
 
@@ -165,6 +189,279 @@ describe("cross-member Background Work control", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows a promoted Run as active overnight, and what a deferred Run waits for", async () => {
+    const { owner } = await setupHousehold();
+    const night = householdDateTime("2026-12-08", 23 * 60 + 30);
+    const noon = householdDateTime("2026-12-08", 12 * 60);
+    const quietEnd = householdDateTime("2026-12-09", 7 * 60).toISOString();
+    const at = (from: Date, minutes: number) =>
+      new Date(from.getTime() + minutes * 60_000).toISOString();
+    const memberRequestedAt = at(noon, -5);
+    const QUIET = "Waiting for quiet hours to end";
+    const RETRY = "Waiting to retry";
+    const active = {
+      state: "active",
+      reason: "In progress",
+      workClass: "immediate",
+      canRunNow: false,
+      eligibleAt: null,
+    };
+    const waiting = (
+      reason: string,
+      eligibleAt: string,
+      workClass = "immediate",
+      canRunNow = false,
+    ) => ({ state: "waiting", reason, workClass, canRunNow, eligibleAt });
+
+    const cases = [
+      [night, { memberRequestedAt }, active],
+      // A deferral already past holds nothing.
+      [night, { memberRequestedAt, deferredUntil: at(night, -1) }, active],
+      [night, { memberRequestedAt, deferredUntil: "not a time" }, active],
+      [
+        night,
+        { memberRequestedAt, deferredUntil: at(night, 10) },
+        waiting(RETRY, at(night, 10)),
+      ],
+      // A full pool overnight holds a member's Run until morning too.
+      [
+        night,
+        { memberRequestedAt, deferredUntil: quietEnd },
+        waiting(QUIET, quietEnd),
+      ],
+      [
+        noon,
+        { memberRequestedAt, deferredUntil: at(noon, 10) },
+        waiting(RETRY, at(noon, 10)),
+      ],
+      [night, {}, waiting(QUIET, quietEnd, "routine", true)],
+      [
+        night,
+        { deferredUntil: quietEnd },
+        waiting(QUIET, quietEnd, "routine", true),
+      ],
+      // The queue counts whole seconds, so the two rarely match exactly.
+      [
+        night,
+        { deferredUntil: at(new Date(quietEnd), 0.5) },
+        waiting(QUIET, at(new Date(quietEnd), 0.5), "routine", true),
+      ],
+      [
+        night,
+        { deferredUntil: at(night, 10) },
+        waiting(RETRY, at(night, 10), "routine"),
+      ],
+      [
+        noon,
+        { deferredUntil: at(noon, 10) },
+        waiting(RETRY, at(noon, 10), "routine"),
+      ],
+      // Of two waits the later one counts.
+      [
+        noon,
+        { deferredUntil: at(noon, 10), waitingUntil: at(noon, 30) },
+        waiting("Paused until eligible", at(noon, 30), "routine"),
+      ],
+      [
+        noon,
+        { deferredUntil: at(noon, 30), waitingUntil: at(noon, 10) },
+        waiting(RETRY, at(noon, 30), "routine"),
+      ],
+    ] as const;
+    for (const [now, progress, expected] of cases) {
+      const run = await insertRun(owner, {
+        purpose: "mail_import",
+        status: "running",
+        routine: true,
+        progress,
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      try {
+        const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+        const item = view.items.find(
+          (entry) => entry.run?.id === run.shortcode,
+        );
+        const { started } = await runBackgroundWorkNow(
+          ctx.db,
+          ctx.actor,
+          item!.id,
+        );
+        // `progress` names the failing case.
+        expect({ progress, item, started }).toMatchObject({
+          progress,
+          item: expected,
+          started: expected.canRunNow,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it("names what a routine Run waits on overnight when that is not quiet hours", async () => {
+    const { owner } = await setupHousehold();
+    const night = householdDateTime("2026-12-08", 23 * 60 + 30);
+    const quietEndDate = householdDateTime("2026-12-09", 7 * 60);
+    const quietEnd = quietEndDate.toISOString();
+    const pastQuiet = new Date(
+      quietEndDate.getTime() + 30 * 60_000,
+    ).toISOString();
+    const beforeQuietEnds = new Date(night.getTime() + 600_000).toISOString();
+    const SIGN_IN = AGENT_AUTHORIZATION_WAIT;
+    const OFFLINE = "Waiting for its device to come online";
+    const mail = "mail_import" as const;
+    const cases = [
+      [
+        {
+          purpose: mail,
+          status: "paused_auth",
+          failureCode: AGENT_AUTHORIZATION_REQUIRED,
+        },
+        { reason: SIGN_IN, eligibleAt: null },
+      ],
+      [
+        {
+          purpose: mail,
+          status: "paused_auth",
+          failureCode: AGENT_AUTHORIZATION_REQUIRED,
+          progress: { deferredUntil: quietEnd },
+        },
+        { reason: SIGN_IN, eligibleAt: quietEnd },
+      ],
+      [
+        { purpose: mail, status: "paused_offline" },
+        { reason: OFFLINE, eligibleAt: null },
+      ],
+      [
+        {
+          purpose: mail,
+          status: "paused",
+          failureCode: "synthetic_blocker",
+          progress: { deferredUntil: quietEnd },
+        },
+        { reason: "Waiting for synthetic blocker", eligibleAt: quietEnd },
+      ],
+      [
+        {
+          purpose: "shop_sync",
+          status: "running",
+          progress: { waitingUntil: pastQuiet },
+        },
+        {
+          reason: "Waiting for Shop to become eligible",
+          eligibleAt: pastQuiet,
+        },
+      ],
+      [
+        {
+          purpose: mail,
+          status: "running",
+          progress: { waitingUntil: pastQuiet },
+        },
+        { reason: "Paused until eligible", eligibleAt: pastQuiet },
+      ],
+      // Eligible before morning, so quiet hours are what holds it.
+      [
+        {
+          purpose: mail,
+          status: "running",
+          progress: { waitingUntil: beforeQuietEnds },
+        },
+        { reason: "Waiting for quiet hours to end", eligibleAt: quietEnd },
+      ],
+    ] as const;
+    for (const [overrides, expected] of cases) {
+      const run = await insertRun(owner, { ...overrides, routine: true });
+      const view = await readBackgroundWork(ctx.db, owner.actor, {}, night);
+      const item = view.items.find((entry) => entry.run?.id === run.shortcode);
+      // `overrides` names the failing case.
+      expect({ overrides, item }).toMatchObject({
+        overrides,
+        item: { ...expected, state: "waiting", canRunNow: false },
+      });
+    }
+  });
+
+  it("refuses Run now and keeps a wait recorded after the eligibility read", async () => {
+    const { owner } = await setupHousehold();
+    const night = householdDateTime("2026-12-08", 23 * 60 + 30);
+    const later = new Date(night.getTime() + 600_000).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(night);
+    try {
+      for (const wait of [{ deferredUntil: later }, { waitingUntil: later }]) {
+        const run = await insertRun(owner, {
+          purpose: "mail_import",
+          status: "running",
+          routine: true,
+        });
+        const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+        const item = view.items.find(
+          (entry) => entry.run?.id === run.shortcode,
+        );
+        expect(item?.canRunNow).toBe(true);
+        const progressNow = async () =>
+          (
+            await getDb(ctx.db)
+              .select({ progress: runTable.progress })
+              .from(runTable)
+              .where(eq(runTable.id, run.id))
+          )[0]?.progress;
+
+        // The step holds the row while Run now reads the Run as eligible and
+        // reaches its update, then commits the new wait.
+        const { loser } = await raceUniqueInsert(ctx, {
+          winner: ({ releaseSignal, markWinnerReady }) =>
+            withTransactionDatabase(ctx.db, async (tx) => {
+              await getDb(tx)
+                .update(runTable)
+                .set({ progress: fromPartial(wait) })
+                .where(eq(runTable.id, run.id));
+              markWinnerReady();
+              await releaseSignal;
+            }),
+          loser: () => runBackgroundWorkNow(ctx.db, ctx.actor, item!.id),
+        });
+        expect(loser).toEqual({ started: false });
+        expect(await progressNow()).toEqual(wait);
+
+        // Pressing it again meets the saved wait and leaves it alone too.
+        expect(await runBackgroundWorkNow(ctx.db, ctx.actor, item!.id)).toEqual(
+          { started: false },
+        );
+        expect(await progressNow()).toEqual(wait);
+      }
+      expect(queueSend).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "run_step" }),
+        undefined,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a sign-in prompt over the next check of the same Run", async () => {
+    const { owner } = await setupHousehold();
+    const noon = householdDateTime("2026-12-08", 12 * 60);
+    const run = await insertRun(owner, {
+      purpose: "mail_import",
+      status: "paused_auth",
+      failureCode: AGENT_AUTHORIZATION_REQUIRED,
+      progress: {
+        deferredUntil: new Date(noon.getTime() + 600_000).toISOString(),
+      },
+    });
+    const view = await readBackgroundWork(ctx.db, owner.actor, {}, noon);
+    expect(
+      view.items.find((entry) => entry.run?.id === run.shortcode),
+    ).toMatchObject({
+      state: "waiting",
+      reason: AGENT_AUTHORIZATION_WAIT,
+      canRunNow: false,
+    });
   });
 
   it("wakes a promoted Run only after its operation receipt commits", async () => {

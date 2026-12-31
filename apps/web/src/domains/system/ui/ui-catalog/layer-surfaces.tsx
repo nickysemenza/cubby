@@ -361,6 +361,7 @@ function UserAvatarDropdownSpecimen() {
     <Demo label="Synthetic account menu and loading placeholder">
       <UserAvatarMenu
         user={{ name: f.personName, email: f.email }}
+        avatarId={f.email}
         onSettings={() => setAction("Settings (preview)")}
         onSignOut={() => setAction("Sign out (preview — session untouched)")}
       />

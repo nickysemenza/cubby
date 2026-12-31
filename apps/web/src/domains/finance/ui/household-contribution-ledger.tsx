@@ -35,7 +35,7 @@ import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
@@ -1133,7 +1133,7 @@ function LedgerRead({
   return (
     <Stack gap="sm">
       {isError && (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           title="the contribution ledger"
           onRetry={() => void refetch()}

@@ -88,7 +88,7 @@ struct MealLeadPhoto: View {
             .accessibilityHint("Opens the gallery")
             .accessibilityIdentifier("nutrition.meal.photo")
             .photoPreviewPresentation(item: $selection) {
-                PhotoPreview(photos: $0.photos, selectedID: $0.id)
+                PhotoViewer(photos: $0.photos, selectedID: $0.id)
             }
         }
     }
@@ -137,7 +137,7 @@ struct MealGallery: View {
             .accessibilityLabel(photos.count == 1 ? "1 meal photo" : "\(photos.count) meal photos")
             .accessibilityIdentifier("meal.summary.gallery")
             .photoPreviewPresentation(item: $selection) {
-                PhotoPreview(photos: $0.photos, selectedID: $0.id)
+                PhotoViewer(photos: $0.photos, selectedID: $0.id)
             }
         }
     }

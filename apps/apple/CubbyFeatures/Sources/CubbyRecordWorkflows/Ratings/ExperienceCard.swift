@@ -20,13 +20,13 @@ struct RecentExperiencesView: View {
                 earlier
                 RetainedLoadFailure(load: model.recent) { await model.loadRecent() }
             } else if let failure = model.recent.failure {
-                LoadFailureView(title: "Couldn't load \(model.labels.experiences)", message: failure) {
+                LoadFailureView(title: model.labels.experiences, message: failure) {
                     await model.loadRecent()
                 }
             } else if model.recent.value == nil {
                 LoadingIndicator.screen(label: "Loading \(model.labels.experiences)")
             } else {
-                CubbyEmptyState(
+                EmptyState(
                     "No \(model.labels.experiences) yet", icon: .rankings,
                     description: "Nothing needs to be bought or in stock. A name is enough.",
                     style: .page
@@ -47,7 +47,7 @@ struct RecentExperiencesView: View {
                 CubbySectionHeader("Earlier")
                 SheetCard(padding: 0, spacing: 0) {
                     ForEach(rows) { experience in
-                        if experience.id != rows.first?.id { SheetCardDivider() }
+                        if experience.id != rows.first?.id { Separator(inset: CubbyTokens.Space.md) }
                         Button {
                             opened = OpenedExperience(id: experience.id)
                         } label: {
@@ -105,7 +105,7 @@ private struct ExperienceRow: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.md) {
-            Thumb(url: experience.photoURL, width: 36, height: 48, symbol: .product, contentMode: .fill)
+            MediaCover(url: experience.photoURL, width: 36, height: 48, symbol: .product, contentMode: .fill)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(experience.product.name)
                     .font(.cubbyTitle)
@@ -172,7 +172,7 @@ private struct ExperienceCard: View {
             }
             HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
                 if let url = experience.photoURL {
-                    Thumb(url: url, width: 112, height: 150, symbol: .product, contentMode: .fill)
+                    MediaCover(url: url, width: 112, height: 150, symbol: .product, contentMode: .fill)
                         .accessibilityHidden(true)
                 }
                 facts
@@ -219,7 +219,12 @@ private struct ExperienceCard: View {
             ForEach(experience.participants, id: \.ledgerPartyId) { person in
                 let isMe = person.ledgerPartyId == model.me
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    PeopleMark(people: [person.name], size: 22)
+                    PeopleMark(
+                        person: PersonIdentity(
+                            id: person.ledgerPartyId,
+                            name: person.name,
+                            imageURL: appModel.memberPhotos.photoURL(for: person.ledgerPartyId)),
+                        size: 22)
                     Text(isMe ? "You" : person.name).font(.subheadline)
                     Spacer(minLength: CubbyTokens.Space.xs)
                     if let score = person.score {

@@ -16,7 +16,7 @@ import { isMoneyUnit } from "~/lib/price-mapping-utils";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -284,7 +284,7 @@ function DisconnectedFix({
         </Row>
       ))}
       {isError && (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           title="this product's current conversions"
           onRetry={() => void refetch()}

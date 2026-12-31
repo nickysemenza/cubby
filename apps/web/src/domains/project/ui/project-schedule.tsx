@@ -31,7 +31,7 @@ import { ForwardIcon } from "~/ui/icons/forward.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
 
 import {
@@ -64,7 +64,11 @@ function ScheduleError({
   retry: () => void;
 }) {
   return (
-    <ErrorDisplay error={error} title="the project schedule" onRetry={retry} />
+    <InlineLoadFailure
+      error={error}
+      title="the project schedule"
+      onRetry={retry}
+    />
   );
 }
 

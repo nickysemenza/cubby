@@ -22,12 +22,12 @@ import {
   type ActivityDay,
 } from "~/ui/data-ink/activity-calendar-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Badge } from "~/ui/primitives/badge";
+import { EmptyState } from "~/ui/primitives/empty-state";
 
 import { DumbbellChart } from "./dumbbell-chart";
-import {
-  HowCalculatedDisclosure,
-  OutingStatStrip,
-} from "./how-calculated-disclosure";
+import { HowCalculatedDisclosure } from "./how-calculated-disclosure";
 import { MatrixHeatmapChart } from "./matrix-heatmap-chart";
 import {
   countStat,
@@ -38,9 +38,7 @@ import {
   ReportChart,
   reportChartStyle,
   ReportList,
-  ReportNotice,
   stackedBar,
-  Tag,
 } from "./report-kit";
 import { VenueMapChart } from "./venue-map-chart";
 
@@ -147,7 +145,9 @@ export function YearInMusicView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Live music totals"
         items={[
           countStat("Shows", summary.showsCount),
           countStat("Festivals", summary.festivalsCount, "Counted once each"),
@@ -235,14 +235,18 @@ export function YearInMusicView({
               <div className="flex min-w-0 items-center gap-2">
                 <RecordRef entity="artist" record={row.artist} />
                 {row.isFirstSightingInWindow ? (
-                  <Tag variant="positive">First sighting</Tag>
+                  <Badge size="xs" variant="positive">
+                    First sighting
+                  </Badge>
                 ) : (
-                  <Tag variant="secondary">Repeat</Tag>
+                  <Badge size="xs" variant="secondary">
+                    Repeat
+                  </Badge>
                 )}
                 {row.groupCreditSetsInWindow > 0 && (
-                  <Tag variant="outline">
+                  <Badge size="xs" variant="outline">
                     +{formatCount(row.groupCreditSetsInWindow)} group
-                  </Tag>
+                  </Badge>
                 )}
               </div>
               <span className="font-mono text-muted-foreground tabular-nums">
@@ -268,7 +272,11 @@ export function YearInMusicView({
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <RecordRef entity="outing" record={o} />
                 {highlightBadge}
-                {o.kind === "festival" && <Tag variant="plum">Festival</Tag>}
+                {o.kind === "festival" && (
+                  <Badge size="xs" variant="plum">
+                    Festival
+                  </Badge>
+                )}
                 <RecordRef entity="place" record={o.place} />
               </div>
               <span className="font-mono text-muted-foreground tabular-nums">
@@ -312,7 +320,7 @@ export function FestivalRecapView({
 
   const { selectedFestival, attendanceSummary } = report;
   if (!selectedFestival) {
-    return <ReportNotice>{attendanceSummary.note}</ReportNotice>;
+    return <EmptyState size="page">{attendanceSummary.note}</EmptyState>;
   }
 
   return (
@@ -335,7 +343,9 @@ export function FestivalRecapView({
         </div>
       </div>
 
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Festival attendance totals"
         items={[
           countStat(
             "Sets recorded",
@@ -384,10 +394,10 @@ export function FestivalRecapView({
           className="lg:col-span-2"
           actions={
             selectedCell && (
-              <Tag variant="info">
+              <Badge size="xs" variant="info">
                 Filtered: {formatCalendarDay(selectedCell.day, "monthDay")} ·{" "}
                 {selectedCell.stage}
-              </Tag>
+              </Badge>
             )
           }
           rows={visibleSets}
@@ -401,7 +411,9 @@ export function FestivalRecapView({
                   <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                     {formatCalendarDay(setRow.date, "monthDay")}
                   </span>
-                  <Tag variant="secondary">{setRow.stageLabel}</Tag>
+                  <Badge size="xs" variant="secondary">
+                    {setRow.stageLabel}
+                  </Badge>
                   {highlightBadge}
                   {setRow.artists.length > 0 ? (
                     setRow.artists.map((a) => (
@@ -413,12 +425,15 @@ export function FestivalRecapView({
                     </span>
                   )}
                   {setRow.isDiscovery && (
-                    <Tag variant="positive">Discovery</Tag>
+                    <Badge size="xs" variant="positive">
+                      Discovery
+                    </Badge>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {setRow.attendees.map((att) => (
-                    <Tag
+                    <Badge
+                      size="xs"
                       key={att.member.id}
                       variant={
                         att.status === "recorded" ? "outline" : "secondary"
@@ -430,13 +445,16 @@ export function FestivalRecapView({
                           ? `${formatDecimal(att.rating, 1)}/10`
                           : "seen"
                         : "unknown"}
-                    </Tag>
+                    </Badge>
                   ))}
                 </div>
               </div>
-              <Tag variant={ATTENDANCE_SCOPE[setRow.attendanceScope].variant}>
+              <Badge
+                size="xs"
+                variant={ATTENDANCE_SCOPE[setRow.attendanceScope].variant}
+              >
                 {ATTENDANCE_SCOPE[setRow.attendanceScope].label}
-              </Tag>
+              </Badge>
             </>
           )}
         </ReportList>
@@ -526,18 +544,20 @@ export function ArtistHistoryView({
   }, [appearances, tokens]);
 
   if (!selectedArtist) {
-    return <ReportNotice>No artist appearances recorded yet.</ReportNotice>;
+    return (
+      <EmptyState size="page">No artist appearances recorded yet.</EmptyState>
+    );
   }
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <RecordRef entity="artist" record={selectedArtist} />
-        <Tag variant="secondary">
+        <Badge size="xs" variant="secondary">
           {report.creditConvention === "include_group_members"
             ? "Billed + group-member credits"
             : "Billed acts only"}
-        </Tag>
+        </Badge>
         {selectedArtist.aliases.length > 0 && (
           <span className="text-xs text-muted-foreground">
             Aliases: {selectedArtist.aliases.join(", ")}
@@ -551,13 +571,15 @@ export function ArtistHistoryView({
         ))}
       </div>
 
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Performance counts"
         items={[
           countStat("Total sets", summary.totalSets),
           {
             label: "Solo / Joint",
             value: `${formatCount(summary.soloSets)} / ${formatCount(summary.jointBillSets)}`,
-            detail: "1 set per joint bill",
+            context: "1 set per joint bill",
           },
           {
             label: "Live / DJ / Comedy",
@@ -620,12 +642,16 @@ export function ArtistHistoryView({
               <RecordRef entity="outing" record={app.outing} />
               {highlightBadge}
               <RecordRef entity="place" record={app.effectivePlace} />
-              <Tag variant="secondary">{app.setType}</Tag>
-              <Tag variant="outline">
+              <Badge size="xs" variant="secondary">
+                {app.setType}
+              </Badge>
+              <Badge size="xs" variant="outline">
                 {app.isJointBill ? "Joint bill" : "Solo"}
-              </Tag>
+              </Badge>
               {app.creditType === "group_member" && (
-                <Tag variant="plum">Group credit</Tag>
+                <Badge size="xs" variant="plum">
+                  Group credit
+                </Badge>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -716,7 +742,9 @@ export function OurTasteView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Shared attendance totals"
         items={[
           countStat("Shared sets", overlap.sharedSetsCount),
           countStat(
@@ -790,14 +818,15 @@ export function OurTasteView({
             </div>
             <div className="flex items-center justify-end gap-1.5 font-mono text-2xs tabular-nums">
               {row.consensusRank !== null ? (
-                <Tag
+                <Badge
+                  size="xs"
                   variant={row.consensusSufficient ? "positive" : "secondary"}
                 >
                   #{row.consensusRank}
                   {row.consensusStars !== null
                     ? ` · ${formatDecimal(row.consensusStars, 1)}`
                     : ""}
-                </Tag>
+                </Badge>
               ) : (
                 <span className="text-muted-foreground">No consensus</span>
               )}
@@ -890,7 +919,9 @@ export function WorthItView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Ticket costs"
         items={[
           countStat(
             "Priced & rated",
@@ -974,13 +1005,19 @@ export function WorthItView({
               {highlightBadge}
               <RecordRef entity="ledgerParty" record={row.member} />
               {row.tier && (
-                <Tag variant="outline">{row.tier.toUpperCase()}</Tag>
+                <Badge size="xs" variant="outline">
+                  {row.tier.toUpperCase()}
+                </Badge>
               )}
               {row.ticketCostCents === null && (
-                <Tag variant="secondary">Missing price</Tag>
+                <Badge size="xs" variant="secondary">
+                  Missing price
+                </Badge>
               )}
               {row.attendanceIncomplete && (
-                <Tag variant="warning">Incomplete set attendance</Tag>
+                <Badge size="xs" variant="warning">
+                  Incomplete set attendance
+                </Badge>
               )}
             </div>
             <div className="flex items-center gap-3 font-mono tabular-nums">
@@ -1021,7 +1058,9 @@ export function PlacesView({
   const { summary } = report;
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Venue visit totals"
         items={[
           countStat("Total visits", summary.totalVisits),
           countStat(
@@ -1061,14 +1100,14 @@ export function PlacesView({
                   </span>
                 )}
                 {v.childVenueCount > 0 && (
-                  <Tag variant="secondary">
+                  <Badge size="xs" variant="secondary">
                     Rolls up {countLabel(v.childVenueCount, "sub-venue")}
-                  </Tag>
+                  </Badge>
                 )}
                 {v.stageOverrideSetCount > 0 && (
-                  <Tag variant="outline">
+                  <Badge size="xs" variant="outline">
                     {countLabel(v.stageOverrideSetCount, "stage override")}
-                  </Tag>
+                  </Badge>
                 )}
               </div>
               <span className="shrink-0 font-mono whitespace-nowrap text-muted-foreground tabular-nums">

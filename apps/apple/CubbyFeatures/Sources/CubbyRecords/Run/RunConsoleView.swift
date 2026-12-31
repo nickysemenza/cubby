@@ -69,7 +69,7 @@ package struct RunConsoleView: View {
                 // The page's loads and open tab belong to one run.
                 .id(runID)
             } else if let error = screen.session.error {
-                LoadFailureView(title: "Couldn’t load run", message: error) {
+                LoadFailureView(title: "run", message: error) {
                     await initialLoad()
                 }
             } else {

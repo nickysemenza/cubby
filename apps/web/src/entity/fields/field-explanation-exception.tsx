@@ -4,6 +4,7 @@ import {
   setDataExceptionInput,
 } from "@cubby/schemas/data-quality";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { lazy, Suspense, useId, useMemo, useState } from "react";
 
 import { useInspectorDraft } from "~/entity/fields/explanation/inspector-draft";
@@ -98,7 +99,9 @@ export function ExceptionControls({
           disabled={clear.isPending}
           onClick={() => clear.mutate({ entityId: target, check: checkId })}
         >
-          {check.state === "excepted" ? "Reopen check" : "Clear exception"}
+          {check.state === "excepted"
+            ? SHARED_COPY.qualityException.reopenCheck
+            : SHARED_COPY.qualityException.clear}
         </Button>
       </div>
     );
@@ -109,7 +112,7 @@ export function ExceptionControls({
   if (!accepting) {
     return (
       <Button size="xs" variant="ghost" onClick={() => setAccepting(true)}>
-        Exempt…
+        {SHARED_COPY.qualityException.exempt}
       </Button>
     );
   }
@@ -142,10 +145,12 @@ export function ExceptionControls({
           </p>
         )}
       <div className="grid gap-1 text-xs">
-        <label htmlFor={`${fieldId}-reason`}>Reason</label>
+        <label htmlFor={`${fieldId}-reason`}>
+          {SHARED_COPY.qualityException.reason}
+        </label>
         <Picker
           mode="choose"
-          label="Reason"
+          label={SHARED_COPY.qualityException.reason}
           inputId={`${fieldId}-reason`}
           options={reasonOptions}
           value={reason}
@@ -158,12 +163,14 @@ export function ExceptionControls({
         />
       </div>
       <div className="grid gap-1 text-xs">
-        <label htmlFor={`${fieldId}-note`}>Note</label>
+        <label htmlFor={`${fieldId}-note`}>
+          {SHARED_COPY.qualityException.note}
+        </label>
         <Input
           id={`${fieldId}-note`}
           value={note}
           required
-          placeholder="What did you check, and what did you find?"
+          placeholder={SHARED_COPY.qualityException.notePlaceholder}
           onChange={(event) => setNote(event.target.value)}
         />
       </div>
@@ -173,7 +180,7 @@ export function ExceptionControls({
           type="submit"
           disabled={set.isPending || !note.trim()}
         >
-          Accept exception
+          {SHARED_COPY.qualityException.accept}
         </Button>
         <Button
           size="xs"

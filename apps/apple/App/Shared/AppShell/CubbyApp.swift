@@ -73,7 +73,7 @@ struct CubbyApp: App {
         #if os(iOS)
             HouseholdPulseCoordinator.shared.start(model: model, foreground: false)
         #endif
-        // Thumbnails go through Nuke (`Thumb.swift`); a shared on-disk cache under Caches keeps
+        // Thumbnails go through Nuke (`MediaCover.swift`); a shared on-disk cache under Caches keeps
         // covers warm across launches without growing the app's iCloud/backup footprint (Caches is
         // excluded from both). `ImageCaches.reset()` wipes both tiers on sign-out and base-URL
         // change, mirroring `SpotlightIndexer.wipe()`.

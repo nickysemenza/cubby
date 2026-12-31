@@ -627,7 +627,7 @@ private struct SidebarRowBadge: View {
         if case .entity(let entity) = destination.nativeDestination,
             let count = model.browseCounts.count(for: entity)
         {
-            NativeCountBadge(count: count)
+            BadgeCount(count: count)
         }
     }
 }

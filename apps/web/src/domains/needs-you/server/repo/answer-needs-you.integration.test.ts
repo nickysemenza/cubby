@@ -540,12 +540,13 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       obs: Awaited<ReturnType<typeof seedAccountAndObs>>["obs"];
       questionId: string;
     }[] = [];
+    // Each card belongs to its card holder, and a different member answers.
     for (const [tag, providerAmount] of [
       ["bad", 55],
       ["ok1", -20],
       ["ok2", -30],
     ] as const) {
-      const { obs } = await seedAccountAndObs({
+      const { obs, member: holder } = await seedAccountAndObs({
         fingerprint: `syn-ny-cluster-${tag}`,
         providerTransactionId: `mon-ny-cluster-${tag}`,
         providerAmount,
@@ -557,6 +558,7 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
         dedupeKey: `triage:bank:${obs.id}`,
         kind: "triage_decision",
         clusterKey: "triage:syn-cluster",
+        memberPartyId: holder.entityId,
         prompt: "What kind of transaction is this statement record?",
         primaryEntity: "sourceTransactionRecord",
         primaryEntityId: obs.id,
@@ -611,7 +613,9 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
         .from(decision)
         .where(eq(decision.subject, `bank:${obs.eventId}`));
       expect(question?.status === "open").toBe(tag === "bad");
-      expect(decisions).toHaveLength(tag === "bad" ? 0 : 1);
+      expect(decisions.map(({ actorId }) => actorId)).toEqual(
+        tag === "bad" ? [] : [ctx.actor.userId],
+      );
     }
   });
 });

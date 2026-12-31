@@ -157,7 +157,7 @@ struct IdentifyResultsSection: View {
                     SheetCard(padding: 0, spacing: 0) {
                         ForEach(Array(matches.enumerated()), id: \.element.id) { position, match in
                             if position > 0 {
-                                SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
+                                Separator(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
                             }
                             NavigationLink(value: Route.entityDetail(.product, id: match.productID.rawValue))
                             {

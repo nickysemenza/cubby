@@ -16,6 +16,7 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency, formatUnits } from "~/lib/number-format";
+import { addSuggested, suggestedSpendText } from "~/lib/suggested-spend";
 import { ChartRows } from "~/ui/data-ink/chart-card";
 import { PeriodBars } from "~/ui/data-ink/spark-echarts";
 import {
@@ -312,8 +313,16 @@ export function SpendFigure({
         }))}
       />
     );
+  const suggestedCents = months.reduce<number | undefined>(
+    (sum, month) => addSuggested(sum, month.suggestedCents),
+    undefined,
+  );
+  const suggested = suggestedSpendText(
+    suggestedCents === undefined ? null : suggestedCents / 100,
+  );
   return (
     <Popover>
+      {suggested ? <span className="block">{suggested}</span> : null}
       <PopoverTrigger
         className="text-link underline decoration-dotted underline-offset-2"
         aria-label="Inspect monthly spending"
@@ -335,6 +344,11 @@ export function SpendFigure({
               cents < 0 ? "var(--positive)" : "var(--brand-domain-finance)",
           }))}
         />
+        {suggested ? (
+          <p className="px-2.5 text-end text-xs text-muted-foreground">
+            {suggested}
+          </p>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

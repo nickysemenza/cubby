@@ -5,7 +5,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
-import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
+import { readRunNowTarget } from "~/domains/work/server/repo/background-work-read";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -32,17 +32,8 @@ export async function runBackgroundWorkNow(
   itemId: string,
 ) {
   const refused = { started: false };
-  const page = await readBackgroundWork(db, actor, { itemId, limit: 2 });
-  const [item] = page.items;
-  if (
-    page.items.length !== 1 ||
-    !item?.canRunNow ||
-    item.id !== itemId ||
-    item.kind !== "run" ||
-    !item.run
-  ) {
-    return refused;
-  }
+  const observed = await readRunNowTarget(db, actor, itemId);
+  if (!observed) return refused;
 
   const { rows } = await repositoryQueries(db).execute<{
     id: string;
@@ -53,7 +44,7 @@ export async function runBackgroundWorkNow(
       ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor.userId)} AS "ownedByViewer"
     FROM "Run" r
     LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
-    WHERE r.shortcode = ${item.run.id}
+    WHERE r.shortcode = ${observed.shortcode}
       AND r.status = ${runStatus.enum.running}
       AND r."retiredAt" IS NULL
       AND r."failureCode" IS NULL
@@ -79,10 +70,17 @@ export async function runBackgroundWorkNow(
     })
     .where(
       and(
-        eq(runTable.shortcode, item.run.id),
+        eq(runTable.shortcode, observed.shortcode),
         eq(runTable.status, runStatus.enum.running),
+        eq(runTable.routine, true),
         isNull(runTable.retiredAt),
         isNull(runTable.failureCode),
+        // Two members may press Run now at once; only the first promotes it.
+        sql`${runTable.progress}->>${PASS_MEMBER_KEY} IS NULL`,
+        // A step may have recorded a retry or eligibility wait since the read;
+        // promoting would erase it, so any change to either refuses.
+        sql`${runTable.progress}->>'deferredUntil' IS NOT DISTINCT FROM ${observed.deferredUntil}::text`,
+        sql`${runTable.progress}->>'waitingUntil' IS NOT DISTINCT FROM ${observed.waitingUntil}::text`,
         notDeleted(runTable),
       ),
     )

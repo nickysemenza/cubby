@@ -198,7 +198,7 @@ struct RunChildrenListView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, child in
-                if index > 0 { SheetCardDivider(inset: 0) }
+                if index > 0 { Separator() }
                 childRow(child)
             }
         }
@@ -290,7 +290,7 @@ struct RunImageJobsFoldView: View {
                 RecordPageList(list: list, limit: nil, noun: "image jobs", empty: "") { rows in
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, job in
-                            if index > 0 { SheetCardDivider(inset: 0) }
+                            if index > 0 { Separator() }
                             jobRow(job)
                         }
                     }

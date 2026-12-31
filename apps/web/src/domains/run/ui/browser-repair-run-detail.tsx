@@ -29,6 +29,7 @@ import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
+import { Image } from "~/ui/domain/image";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { WebIcon } from "~/ui/icons/web.gen";
@@ -234,37 +235,6 @@ function proposedChange(action: BrowserRepairAction): string | null {
     return action.note;
   }
   return null;
-}
-
-function RunMediaThumb({
-  src,
-  alt,
-  className,
-}: {
-  src: string;
-  alt: string;
-  className: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span
-        aria-label={`${alt} unavailable`}
-        title="Preview no longer available"
-        className={`${className} inline-grid place-items-center text-2xs text-muted-foreground`}
-      >
-        —
-      </span>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={alt}
-      onError={() => setFailed(true)}
-      className={className}
-    />
-  );
 }
 
 function actionEntityIds(
@@ -1298,10 +1268,22 @@ function RepairActionRow({
           className="outline-none"
         >
           {mediaKey && browserState.stagedImages?.[mediaKey] ? (
-            <RunMediaThumb
+            <Image
               src={`/api/import/runs/${encodeURIComponent(run.publicId)}/staged-image/${encodeURIComponent(mediaKey)}`}
               alt={browserState.stagedImages[mediaKey]?.alt || "Staged cover"}
-              className="size-8 shrink-0 rounded border border-border bg-muted/30 object-contain"
+              unoptimized
+              preview={false}
+              size={32}
+              fit="contain"
+              className="rounded border border-border bg-muted/30"
+              fallback={
+                <span
+                  title="Preview no longer available"
+                  className="text-2xs text-muted-foreground"
+                >
+                  —
+                </span>
+              }
             />
           ) : null}
           <span className="font-medium text-foreground">{action.label}</span>
@@ -1578,10 +1560,22 @@ export function RepairEvidenceBody({
               key={key}
               className="flex items-center gap-2 rounded-well border border-border bg-well/40 p-1.5 text-xs"
             >
-              <RunMediaThumb
+              <Image
                 src={`/api/import/runs/${encodeURIComponent(runPublicId)}/staged-image/${encodeURIComponent(key)}`}
                 alt={meta.alt || "Staged photo"}
-                className="size-10 rounded object-contain"
+                unoptimized
+                preview={false}
+                size={40}
+                fit="contain"
+                className="rounded"
+                fallback={
+                  <span
+                    title="Preview no longer available"
+                    className="text-2xs text-muted-foreground"
+                  >
+                    —
+                  </span>
+                }
               />
               <EntityRefLink entity="image" id={key} />
             </div>

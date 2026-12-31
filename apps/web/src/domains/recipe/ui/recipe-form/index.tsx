@@ -170,9 +170,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     },
   });
   const submitting = isPending || saveVariant.isPending;
-  const saveError = saveVariant.error
-    ? getErrorMessage(saveVariant.error)
-    : error;
+  const saveError = saveVariant.error ?? error;
   const {
     handlePendingImagesChange,
     handleRemovedImagesChange,

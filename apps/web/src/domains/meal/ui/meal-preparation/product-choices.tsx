@@ -4,6 +4,7 @@ import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { getNutrientValueByKey } from "@cubby/schemas/usda-food";
 import { useQueries, useQuery } from "@tanstack/react-query";
 
+import { hasMissingAlternatives } from "~/domains/meal/intake-evidence";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
 import { Picker } from "~/entity/picker/picker";
@@ -26,7 +27,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { hasMissingAlternatives } from "../meal-measurement";
 import type { MealPreparation } from "./types";
 
 export function MealRecipeProductChoices({

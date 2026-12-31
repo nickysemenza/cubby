@@ -73,7 +73,7 @@ export const RecipeWorkflow: DetailSlotComponent<"recipe"> = ({
   // Held here so the screen stays awake through a change of view.
   const wakeLock = useWakeLock();
   useEffect(() => () => clearLocalRecipeView(recipe.id), [recipe.id]);
-  // Once opened, Cook stays mounted so timers and ticked steps outlive a look
+  // Once opened, Cook stays mounted so ticked steps outlive a look
   // at another view.
   const [cookedId, setCookedId] = useState<string | null>(null);
   if (view === "cook" && cookedId !== recipe.id) setCookedId(recipe.id);

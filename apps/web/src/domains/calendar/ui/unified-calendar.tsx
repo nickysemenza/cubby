@@ -81,7 +81,7 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
@@ -2054,7 +2054,7 @@ function CalendarRangeError({
   onRetry: () => void;
 }) {
   return (
-    <ErrorDisplay
+    <InlineLoadFailure
       error={error}
       title="the calendar"
       onRetry={onRetry}

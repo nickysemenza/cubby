@@ -33,7 +33,7 @@ import {
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { IntegrationIcon } from "~/ui/icons/integration.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import {
@@ -276,7 +276,7 @@ export function RailNeeds({ record }: { record: { id: string } }) {
         ) : null}
       </h3>
       {needs.error ? (
-        <ErrorDisplay error={needs.error} title="Needs you" />
+        <InlineLoadFailure error={needs.error} title="Needs you" />
       ) : null}
       {count > 0 ? (
         <ol className="grid min-w-0 gap-1">

@@ -1,0 +1,111 @@
+{
+  "_comment": "What a dragged run of calendar days says about itself. Web `calendarRangeSummary` and Swift `CalendarRangeTotals.summary` both read this. All values are synthetic.",
+  "cases": [
+    {
+      "name": "a finished three-day task counts days, not three tasks",
+      "today": "2026-12-12",
+      "start": "2026-12-10",
+      "end": "2026-12-12",
+      "days": [
+        {
+          "day": "2026-12-10",
+          "actualSpend": 12.5,
+          "plannedSpend": 0,
+          "taskCount": 1,
+          "openTaskCount": 0,
+          "mealCount": 2,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        },
+        {
+          "day": "2026-12-11",
+          "actualSpend": 0,
+          "plannedSpend": 0,
+          "taskCount": 1,
+          "openTaskCount": 0,
+          "mealCount": 1,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        },
+        {
+          "day": "2026-12-12",
+          "actualSpend": 0.1,
+          "plannedSpend": 0,
+          "taskCount": 2,
+          "openTaskCount": 1,
+          "mealCount": 1,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        }
+      ],
+      "summary": "3 days · $12.60 spent · 4 meals logged · Completed tasks shown on 3 days"
+    },
+    {
+      "name": "planned spend is said and later meals are not logged yet",
+      "today": "2026-12-10",
+      "start": "2026-12-10",
+      "end": "2026-12-11",
+      "days": [
+        {
+          "day": "2026-12-10",
+          "actualSpend": 20,
+          "plannedSpend": 0,
+          "taskCount": 0,
+          "openTaskCount": 0,
+          "mealCount": 1,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        },
+        {
+          "day": "2026-12-11",
+          "actualSpend": 0,
+          "plannedSpend": 35,
+          "taskCount": 1,
+          "openTaskCount": 1,
+          "mealCount": 2,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        }
+      ],
+      "summary": "2 days · $20 spent · $35 planned · 1 meal logged · No completed tasks shown"
+    },
+    {
+      "name": "a net refund keeps its minus",
+      "today": "2026-12-10",
+      "start": "2026-12-10",
+      "end": "2026-12-10",
+      "days": [
+        {
+          "day": "2026-12-10",
+          "actualSpend": -5,
+          "plannedSpend": 0,
+          "taskCount": 1,
+          "openTaskCount": 0,
+          "mealCount": 0,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        }
+      ],
+      "summary": "1 day · −$5 spent · 0 meals logged · Completed tasks shown on 1 day"
+    },
+    {
+      "name": "a day outside the read adds nothing",
+      "today": "2026-12-20",
+      "start": "2026-12-10",
+      "end": "2026-12-13",
+      "days": [
+        {
+          "day": "2026-12-10",
+          "actualSpend": 0,
+          "plannedSpend": 0,
+          "taskCount": 1,
+          "openTaskCount": 1,
+          "mealCount": 0,
+          "dinnerCount": 0,
+          "unslottedMealCount": 0
+        }
+      ],
+      "summary": "4 days · 0 meals logged · No completed tasks shown"
+    }
+  ]
+}

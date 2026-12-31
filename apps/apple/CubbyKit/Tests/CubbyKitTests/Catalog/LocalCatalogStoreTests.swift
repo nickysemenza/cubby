@@ -592,7 +592,11 @@ struct LocalCatalogStoreTests {
             )
         )
 
-        #expect(p95Ms < 5.0, "Expected 5k FTS5 query p95 < 5.0 ms, measured \(p95Ms) ms")
+        let isCI = ProcessInfo.processInfo.environment["CI"] != nil
+        let p50BudgetMs = isCI ? 15.0 : 5.0
+        let p95BudgetMs = isCI ? 25.0 : 5.0
+        #expect(p50Ms < p50BudgetMs, "Expected 5k FTS5 query p50 < \(p50BudgetMs) ms, measured \(p50Ms) ms")
+        #expect(p95Ms < p95BudgetMs, "Expected 5k FTS5 query p95 < \(p95BudgetMs) ms, measured \(p95Ms) ms")
     }
 
     // MARK: - Helpers

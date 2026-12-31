@@ -44,7 +44,7 @@ struct TreeDisclosure: View {
 /// Automatic siblings folded into one row (`list.tree.batch`): "16 Email imports" with its
 /// members by state, the most urgent member state, member progress and the newest activity.
 /// Expanding it pages the members.
-struct EntityBatchRow: View {
+struct BatchRow: View {
     let descriptor: EntityDescriptor
     let batch: ListBatch
     var depth = 0
@@ -91,7 +91,7 @@ struct EntityBatchRow: View {
 }
 
 /// A nested branch's paging and load state, under its parent.
-struct TreeBranchStatusRow: View {
+struct TreeStatusRow: View {
     let node: EntityTreeNode
     let model: GenericEntityListModel
     @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = TreeDisclosure.indentStep

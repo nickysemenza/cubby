@@ -117,7 +117,7 @@ struct ReceiveExpenseSheet: View {
                 case .loading:
                     LoadingIndicator(label: "Checking existing stock")
                 case .failed(let message):
-                    LoadFailureView(title: "Could not load stock", message: message) { await model.load() }
+                    LoadFailureView(title: "stock", message: message) { await model.load() }
                 case .loaded:
                     form
                 }

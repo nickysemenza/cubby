@@ -83,8 +83,8 @@ enum PurchaseReceipt {
         {
             return allocations.map {
                 Category(
-                    name: $0.spendingCategoryName ?? "Uncategorized", suggested: $0.suggested == true,
-                    amount: $0.amount, incomplete: $0.incomplete)
+                    name: $0.spendingCategoryName ?? SharedCopy.Spending.uncategorized,
+                    suggested: $0.suggested == true, amount: $0.amount, incomplete: $0.incomplete)
             }
         }
         let descriptor = EntityCatalog[.expense]
@@ -117,7 +117,7 @@ enum PurchaseReceipt {
                     parts.append("Unpriced share")
                 }
             }
-            if suggested { parts.append("Suggested") }
+            if suggested { parts.append(SharedCopy.Proposal.suggested) }
             if incomplete { parts.append("Allocation incomplete") }
             return parts.joined(separator: " · ")
         }
@@ -312,11 +312,7 @@ struct PurchaseReceiptLine: View {
             Label(label, icon: .info)
                 .padding(.horizontal, CubbyTokens.Space.sm)
                 .padding(.vertical, CubbyTokens.Space.xs)
-                .background(CubbyTokens.proposalSurface, in: .rect(cornerRadius: CubbyTokens.Radius.chip))
-                .overlay {
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
-                        .strokeBorder(CubbyTokens.proposalBorder, lineWidth: CubbyTokens.hairlineWidth)
-                }
+                .iridescentProposal(true, cornerRadius: CubbyTokens.Radius.chip)
         } else {
             Label(label, icon: .info)
                 .foregroundStyle(CubbyTokens.interaction)
@@ -416,7 +412,7 @@ struct PurchaseReceiptGaps: View {
                     PurchaseReceiptLine(
                         row: expense, columns: ["name", "cost", "lineKind"], contextFields: [],
                         product: product, showsFallbackImage: true)
-                    SheetCardDivider(inset: 0)
+                    Separator()
                     PurchaseReceiptTotals(row: purchase)
                 }
                 .padding(CubbyTokens.Space.md)

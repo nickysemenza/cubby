@@ -314,7 +314,7 @@
                     route: .entityDetail(.product, id: item.productId.rawValue), stack: .local)
             } label: {
                 HStack(spacing: CubbyTokens.Space.md) {
-                    Thumb(
+                    MediaCover(
                         url: item.cover.flatMap { URL(string: $0.url) }, size: 44, symbol: .apparel,
                         contentMode: .fit)
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

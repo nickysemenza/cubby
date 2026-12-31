@@ -184,6 +184,8 @@ const diaryWeekDay = z
     projectedHasEstimates: z.boolean(),
     /** Actual consumed totals at `asOf` (logged + assumed eaten). */
     nutrition: diaryMacros,
+    /** Supported eaten lower bounds by nutrient. An omitted key has no confirmed amount. */
+    certainNutrition: z.record(z.string(), z.number()).optional(),
     /** Actual plus planned; excludes skipped. */
     projectedNutrition: diaryMacros,
     /** Additional nutrients follow the same clock and member as the macros. */

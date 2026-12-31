@@ -49,7 +49,11 @@ import { readPathValue } from "~/entity/read-path";
 import type { ProvisionalDetailRow } from "~/entity/routing/detail-loader";
 import { isHostedRecords } from "~/lib/native-workspace/records";
 import { IconTile } from "~/ui/domain/icon-tile";
-import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
+import {
+  KindExplanation,
+  KindTag,
+  OptionGlyph,
+} from "~/ui/domain/option-glyph";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
@@ -344,6 +348,7 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
   const bag = detailRecordSchema.parse(record);
   const title =
     readRecordField(record, titleField, z.string().catch("")) || bag.id;
+  const kind = recordKindOf(queryClient, entity, record);
   const status = headerStatus(queryClient, entity, record);
   // A hosted native workspace confines navigation to this record: list links
   // in the trail would be dead there.
@@ -481,6 +486,14 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
           summary={
             <>
               <RecordContextLines entity={entity} record={record} />
+              {kind?.explanation ? (
+                <div className="basis-full">
+                  <KindExplanation
+                    option={kind}
+                    explanation={kind.explanation}
+                  />
+                </div>
+              ) : null}
               {absorbed ? (
                 <p className="basis-full text-sm text-foreground">
                   {absorbedRecordNotice(absorbed)}{" "}

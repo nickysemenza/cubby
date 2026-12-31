@@ -3,7 +3,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// Layer 2 — Primitives specimens (`CubbyButton`, `StatusPill`, `ActionChip`, `ChipCluster`,
-/// `ChoiceStrip`, `NativeCountBadge`, `ProductFamilyIndicator`, `ColorSwatch`, `cubbyField`).
+/// `Separator`, `ChoiceStrip`, `BadgeCount`, `ProductFamilyIndicator`, `ColorSwatch`, `cubbyField`).
 enum KitchenSinkPrimitivesSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -43,8 +43,16 @@ enum KitchenSinkPrimitivesSection {
             title: "ChipCluster",
             files: ["Primitives/ChipCluster.swift"],
             summary:
-                "Single-line horizontal chip cluster that collapses overflow into a tabular +N more readout."
+                "Single-line horizontal chip cluster that folds the rest behind a +N more button, which opens them in a popover."
         ) { ChipClusterSpecimen(config: $0) },
+        .rendered(
+            "separator",
+            layer: .primitives,
+            title: "Separator",
+            files: ["Primitives/Separator.swift"],
+            summary:
+                "The one hairline: full bleed or inset between rows, upright between figures, or a strong 2pt ink rule."
+        ) { SeparatorSpecimen(config: $0) },
         .rendered(
             "choiceStrip",
             layer: .primitives,
@@ -63,8 +71,8 @@ enum KitchenSinkPrimitivesSection {
         .rendered(
             "nativeCountBadge",
             layer: .primitives,
-            title: "NativeCountBadge",
-            files: ["Primitives/NativeCountBadge.swift"],
+            title: "BadgeCount",
+            files: ["Primitives/BadgeCount.swift"],
             summary: "Plain, muted, monospaced-digit trailing record counts with no badge box."
         ) { NativeCountBadgeSpecimen(config: $0) },
         .rendered(
@@ -312,6 +320,28 @@ private struct ActionChipSpecimen: View {
     }
 }
 
+private struct SeparatorSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            Text(config.pick("Full bleed", "Full bleed, between two blocks that share one sheet"))
+            Separator()
+            Text("Inset to the row's text").padding(.leading, CubbyTokens.Space.md)
+            Separator(inset: CubbyTokens.Space.md)
+            HStack(spacing: CubbyTokens.Space.md) {
+                Text("$41.90")
+                Separator(.vertical)
+                Text("12 items")
+            }
+            .font(.cubbyData)
+            .fixedSize(horizontal: false, vertical: true)
+            Separator(strong: true)
+        }
+        .font(.caption)
+    }
+}
+
 private struct ChipClusterSpecimen: View {
     let config: KitchenSinkConfig
 
@@ -512,7 +542,7 @@ private struct NativeCountBadgeSpecimen: View {
         HStack {
             Text(title).font(.subheadline)
             Spacer()
-            NativeCountBadge(count: count)
+            BadgeCount(count: count)
         }
     }
 }

@@ -86,7 +86,7 @@ struct RunPhotoProgressContent: View {
                 ForEach(review.images.filter { review.lifecycle.failedImageIds.contains($0.id) }, id: \.id) {
                     image in
                     HStack(alignment: .top) {
-                        Thumb(url: URL(string: image.originalUrl), size: 58)
+                        MediaCover(url: URL(string: image.originalUrl), size: 58)
                         VStack(alignment: .leading) {
                             Text(missingDescriptionText(image)).textSelection(.enabled)
                             Button("Retry this photo") {

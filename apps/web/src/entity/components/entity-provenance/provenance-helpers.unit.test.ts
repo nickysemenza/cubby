@@ -185,7 +185,7 @@ describe("score contribution grammar", () => {
 
   it("splits 100 evenly across counted checks", () => {
     expect(pointsPerCheck(3)).toBeCloseTo(33.33, 2);
-    expect(formatPoints(pointsPerCheck(3))).toBe("33");
+    expect(formatPoints(pointsPerCheck(3))).toBe("33.3");
     expect(formatPoints(pointsPerCheck(0))).toBe("0");
     expect(formatPoints(100 / 40)).toBe("2.5");
   });

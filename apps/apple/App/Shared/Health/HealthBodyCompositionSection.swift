@@ -255,7 +255,7 @@ private struct BodyCompositionLaneRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                PlotSwatch(style: lane.style)
+                ChartSwatch(style: lane.style)
                 Text(lane.label)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)

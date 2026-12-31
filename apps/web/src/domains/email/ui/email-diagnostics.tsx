@@ -28,7 +28,7 @@ import { DocumentIcon } from "~/ui/icons/document.gen";
 import { TimeIcon } from "~/ui/icons/time.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -117,7 +117,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
             including Luna when needed. Does not apply the result.
           </Description>
           {isForRecord && preview.error && (
-            <ErrorDisplay error={preview.error} />
+            <InlineLoadFailure error={preview.error} />
           )}
           {result && !preview.isPending && (
             <div aria-live="polite" className="space-y-1 text-sm">
@@ -213,7 +213,7 @@ export const EmailDiagnostics: DetailSlotComponent<"email"> = ({ record }) => {
           Preview settlement notice
         </Button>
         {settlement.isError && settlement.variables === record.id && (
-          <ErrorDisplay
+          <InlineLoadFailure
             title="settlement preview"
             error={settlement.error}
             onRetry={() => settlement.mutate(record.id)}

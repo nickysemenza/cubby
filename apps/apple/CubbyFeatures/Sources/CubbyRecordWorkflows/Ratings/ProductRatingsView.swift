@@ -38,7 +38,7 @@ package struct ProductRatingsView: View {
     package var body: some View {
         Group {
             if load.value == nil, let failure = load.failure {
-                LoadFailureView(title: "Couldn't load ratings", message: failure) { await reload() }
+                LoadFailureView(title: "ratings", message: failure) { await reload() }
             } else if load.value == nil {
                 LoadingIndicator.screen(label: "Loading ratings")
             } else if let scope {
@@ -91,7 +91,7 @@ package struct ProductRatingsView: View {
 
     private var chooseCategory: some View {
         ScrollView {
-            CubbyEmptyState(
+            EmptyState(
                 "Choose what to rate", icon: .rankings,
                 description: "Pick any product category. Nothing needs to be bought or in stock.",
                 style: .page

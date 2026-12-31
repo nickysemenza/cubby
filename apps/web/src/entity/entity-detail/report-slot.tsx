@@ -4,6 +4,7 @@ import type {
   ReportBlock,
   ReportRowState,
 } from "@cubby/schemas/entity-report";
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import {
   type QueryClient,
   useInfiniteQuery,
@@ -11,7 +12,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { cn } from "cn";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { ReportRefLink } from "~/entity/components/report-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
@@ -22,8 +23,11 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
 import { formatCurrency } from "~/lib/number-format";
+import { AllocationBar } from "~/ui/data-ink/allocation-bar";
+import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { SparkStrip } from "~/ui/data-ink/spark-echarts";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -37,7 +41,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { EnumPill } from "~/ui/primitives/enum-pill";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Row } from "~/ui/surfaces/row";
@@ -76,11 +80,11 @@ const TONE_TEXT = {
   destructive: "text-destructive",
   muted: "text-muted-foreground",
 } as const;
-const TONE_FILL = {
-  positive: "bg-positive",
-  warning: "bg-warning",
-  destructive: "bg-destructive",
-  muted: "bg-muted-foreground",
+const TONE_COLOR = {
+  positive: "var(--positive)",
+  warning: "var(--warning)",
+  destructive: "var(--destructive)",
+  muted: "var(--muted-foreground)",
 } as const;
 
 const formatValue = (value: number, format: "money" | "count" | "text") =>
@@ -124,63 +128,188 @@ function Stats({
   );
 }
 
-/** `stack` is one segmented bar against `marker`; every other mark is a ranked bar list. */
-function Chart({ block }: { block: Extract<ReportBlock, { kind: "chart" }> }) {
-  if (block.mark === "stack") {
-    const gross = block.series.reduce((sum, entry) => sum + entry.value, 0);
-    // Scale to whichever is larger so the marker stays on-bar when spend overruns it.
-    const scaleMax = Math.max(block.marker ?? 0, gross) || 1;
-    const markerPct =
-      block.marker != null && block.marker < scaleMax
-        ? (block.marker / scaleMax) * 100
-        : null;
-    return (
-      <figure
-        className="relative h-3 w-full overflow-hidden bg-muted"
-        aria-label={block.caption}
-      >
-        {block.caption && (
-          <figcaption className="sr-only">{block.caption}</figcaption>
-        )}
-        <div className="flex h-full w-full">
-          {block.series.map((entry) => (
-            <div
-              key={entry.label}
-              className={cn(
-                "h-full transition-[width]",
-                TONE_FILL[entry.tone ?? "positive"],
-              )}
-              style={{ width: `${(entry.value / scaleMax) * 100}%` }}
-            />
-          ))}
-        </div>
-        {markerPct != null && (
-          <div
-            className="absolute top-0 h-full w-px bg-foreground/40"
-            style={{ left: `${markerPct}%` }}
-          />
-        )}
-      </figure>
-    );
-  }
-  const max = Math.max(
-    ...block.series.map((entry) => Math.abs(entry.value)),
-    1,
+type ChartBlock = Extract<ReportBlock, { kind: "chart" }>;
+type ChartEntry = ChartBlock["series"][number];
+
+/** Labels can repeat, so a part's place in the server's order completes its key. */
+const keyedSeries = (block: ChartBlock) =>
+  block.series.map((entry, index) => ({
+    entry,
+    id: `${index}:${entry.label}`,
+  }));
+
+/** Each part's own hue, as Apple's category ramp, unless the server gave it a tone. */
+const partColor = (entry: ChartEntry, index: number) =>
+  entry.tone ? TONE_COLOR[entry.tone] : `var(--chart-${(index % 8) + 1})`;
+
+function ChartEntryLabel({ entry }: { entry: ChartEntry }) {
+  return entry.ref ? (
+    <ReportRefLink reference={entry.ref} text={entry.label} />
+  ) : (
+    entry.label
+  );
+}
+
+/** One segmented bar against the estimate, then each part in words. */
+function StackChart({ block }: { block: ChartBlock }) {
+  const [active, setActive] = useState<string | null>(null);
+  const parts = keyedSeries(block).map(({ entry, id }, index) => ({
+    entry,
+    id,
+    color: partColor(entry, index),
+  }));
+  const total = parts.reduce(
+    (sum, { entry }) => sum + Math.max(0, entry.value),
+    0,
   );
   return (
+    <>
+      <AllocationBar
+        // The larger of the two, so the marker stays on the bar once spend overruns it.
+        scale={Math.max(block.marker ?? 0, total)}
+        marker={block.marker}
+        activeId={active}
+        onActivate={setActive}
+        segments={parts.map(({ entry, id, color }) => ({
+          id,
+          value: entry.value,
+          color,
+        }))}
+      />
+      {block.marker != null && (
+        <Description size="xs">
+          {SHARED_COPY.reportChart.markerNote}
+        </Description>
+      )}
+      <ul className="text-xs">
+        {parts.map(({ entry, id, color }) => (
+          <li
+            key={id}
+            className={cn(
+              "flex min-h-7 items-center gap-2 rounded-chip",
+              active === id && "bg-well",
+            )}
+            onPointerEnter={() => setActive(id)}
+            onPointerLeave={() => setActive(null)}
+          >
+            <ChartSwatch color={color} />
+            <span className="min-w-0 flex-1 truncate">
+              <ChartEntryLabel entry={entry} />
+            </span>
+            <span className="font-mono tabular-nums">
+              {formatValue(entry.value, block.format)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** The server's order along the axis, its extremes in words, and every point on request. */
+function LineChart({ block }: { block: ChartBlock }) {
+  const { series, format } = block;
+  const labels = series.map(({ label }) => label);
+  const values = series.map(({ value }) => value);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const text = (index: number) => formatValue(values[index] ?? 0, format);
+  return (
+    <>
+      <SparkStrip
+        kind="line"
+        caption={block.title ?? "Trend"}
+        label={block.title ?? "Trend"}
+        values={values}
+        // The cursor finds a point by its key, so a repeated label takes its place too.
+        periods={
+          new Set(labels).size === labels.length
+            ? labels
+            : labels.map((label, index) => `${index}:${label}`)
+        }
+        describe={(index) => `${labels[index] ?? ""}, ${text(index)}`}
+        formatAxisLabel={(_, index) => labels[index] ?? ""}
+        summary={
+          low < high
+            ? fillCopy(SHARED_COPY.reportChart.extent, {
+                low: formatValue(low, format),
+                high: formatValue(high, format),
+              })
+            : text(values.length - 1)
+        }
+        meta={false}
+        height={120}
+      />
+      <RecordDetail summary={SHARED_COPY.reportChart.values} keepFolded>
+        <ul className="text-xs">
+          {keyedSeries(block).map(({ entry, id }) => (
+            <li key={id} className="flex justify-between gap-2 py-0.5">
+              <ChartEntryLabel entry={entry} />
+              <span className="font-mono tabular-nums">
+                {formatValue(entry.value, format)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </RecordDetail>
+    </>
+  );
+}
+
+/** Ranked amounts, each with its own bar. */
+function BarChart({ block }: { block: ChartBlock }) {
+  const max = Math.max(...block.series.map(({ value }) => Math.abs(value)), 1);
+  return (
     <Stack as="ul" gap="xs">
-      {block.series.map((entry) => (
-        <li key={entry.label} className="text-xs">
+      {keyedSeries(block).map(({ entry, id }) => (
+        <li key={id} className="text-xs">
           <Row align="center" justify="between">
-            <span className="truncate pr-2">{entry.label}</span>
+            <span className="truncate pr-2">
+              <ChartEntryLabel entry={entry} />
+            </span>
             <span className="font-mono tabular-nums">
               {formatValue(entry.value, block.format)}
             </span>
           </Row>
-          <MeterBar value={Math.abs(entry.value)} max={max} size="xs" />
+          <MeterBar
+            value={Math.abs(entry.value)}
+            max={max}
+            size="xs"
+            color={entry.tone && TONE_COLOR[entry.tone]}
+          />
         </li>
       ))}
     </Stack>
+  );
+}
+
+/** The mark the server names: parts of a whole, points along an axis, or ranked bars. */
+function Chart({ block }: { block: ChartBlock }) {
+  const empty = block.series.length === 0;
+  return (
+    <figure
+      className="flex min-w-0 flex-col gap-1.5"
+      aria-label={block.title ?? block.caption}
+    >
+      {/* A line's own header carries its title beside the reading. */}
+      {block.title && (empty || block.mark !== "line") ? (
+        <Eyebrow>{block.title}</Eyebrow>
+      ) : null}
+      {empty ? (
+        <EmptyState size="inline">{SHARED_COPY.reportChart.noData}</EmptyState>
+      ) : block.mark === "stack" ? (
+        <StackChart block={block} />
+      ) : block.mark === "line" ? (
+        <LineChart block={block} />
+      ) : (
+        <BarChart block={block} />
+      )}
+      {block.caption ? (
+        <figcaption className="text-xs text-muted-foreground">
+          {block.caption}
+        </figcaption>
+      ) : null}
+    </figure>
   );
 }
 
@@ -710,7 +839,7 @@ export function EntityReportSlot({
       ) : (
         <>
           {query.isError && !query.handledFailure ? (
-            <ErrorDisplay
+            <InlineLoadFailure
               error={query.error}
               title="this section"
               onRetry={query.refetch}

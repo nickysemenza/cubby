@@ -1,10 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useMemo, useState } from "react";
 
-import {
-  suggestedFooterRows,
-  suggestedSpendText,
-} from "~/domains/expense/ui/suggested-spend";
+import { suggestedFooterRows } from "~/domains/expense/ui/suggested-spend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import {
@@ -12,6 +9,7 @@ import {
   formatCurrency,
   formatDecimal,
 } from "~/lib/number-format";
+import { suggestedSpendText } from "~/lib/suggested-spend";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {

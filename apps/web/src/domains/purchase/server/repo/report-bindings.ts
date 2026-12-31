@@ -1,3 +1,5 @@
+import type { FinancialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
+
 import { withMessageIntakeProvenance } from "~/domains/message-intake/server/repo/operator-provenance";
 import { purchaseFinance } from "~/domains/purchase/server/repo/report-dependencies";
 import { purchaseFinancialSettlementReport } from "~/domains/purchase/server/repo/report-purchase-financial-settlement";
@@ -45,11 +47,24 @@ const heldPageText = async (
   }
 };
 
+/** The bank's difference from the expenses. Unverified money leaves it unknown. */
+const bankDelta = ({
+  delta,
+  unverifiedPostedTotal,
+}: FinancialReconciliationSummary): number | null =>
+  unverifiedPostedTotal === undefined ? delta : null;
+
 const reconciliationReport = reportDependency(async (execution) => {
   const { reconciliation, settlement } = await execution.read(purchaseFinance);
-  const { expectedRemainder, delta } = settlement!.financialReconciliation;
-  const text = await heldPageText(execution, expectedRemainder === 0);
-  const blocks = purchaseReconciliationReport(reconciliation!, delta);
+  const { financialReconciliation } = settlement!;
+  const text = await heldPageText(
+    execution,
+    financialReconciliation.expectedRemainder === 0,
+  );
+  const blocks = purchaseReconciliationReport(
+    reconciliation!,
+    bankDelta(financialReconciliation),
+  );
   if (text) blocks.unshift({ kind: "note", text });
   return { blocks };
 });
@@ -61,7 +76,7 @@ const gapSaidByReconciliation = reportDependency(async (execution) => {
     reconciliation === undefined ||
     !bankAgreesWithPaperwork(
       reconciliation,
-      settlement!.financialReconciliation.delta,
+      bankDelta(settlement!.financialReconciliation),
     )
   )
     return false;
