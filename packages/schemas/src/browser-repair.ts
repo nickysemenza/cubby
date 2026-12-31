@@ -358,6 +358,8 @@ const browserAgentCommandClaim = z.object({
   expectedHost: z.string().min(1).max(255),
   /** The store's own approved domain. The page may move to any host of it. */
   storeDomain: z.string().min(1).max(255).optional(),
+  /** Display name of the store being visited, for tab-group and activity copy. */
+  storeName: z.string().trim().min(1).max(240).optional(),
   /** The Run's approved site here. One order may link to listings on any host
    * of it. Unlike `storeDomain` it never lets the page itself move. */
   listingDomain: z.string().min(1).max(255).optional(),
@@ -403,7 +405,7 @@ export const browserAgentCommandResultInput = z.discriminatedUnion("outcome", [
     errorMessage: z.string().trim().min(1).max(1_000),
     /** Optional sanitized observed URL (origin + path only) for member recovery. */
     observedUrl: z.string().url().max(2_048).optional(),
-    /** A Product read stopped before inspecting an unfamiliar site. */
+    /** A read stopped before inspecting a redirected origin (origin only, no path or query). */
     redirectOrigin: productResearchRedirectOrigin.optional(),
   }),
 ]);
@@ -844,6 +846,12 @@ const savedPageRunInput = z
   );
 export type SavedPageRunInput = z.infer<typeof savedPageRunInput>;
 
+const observedRedirect = z.strictObject({
+  origin: productResearchRedirectOrigin,
+  at: z.iso.datetime(),
+  commandId: z.uuid(),
+});
+
 export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
@@ -861,6 +869,7 @@ export const purchaseRepairRunInput = z.union([
     targetGrantId: z.uuid().optional(),
     admission: repairAdmission.optional(),
     investigation: purchaseInvestigation.optional(),
+    observedRedirect: observedRedirect.optional(),
   }),
   z.object({
     kind: z.literal("purchase_repair"),
@@ -878,6 +887,7 @@ export const purchaseRepairRunInput = z.union([
     includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
     search: orderSearch.optional(),
+    observedRedirect: observedRedirect.optional(),
   }),
   z
     .object({

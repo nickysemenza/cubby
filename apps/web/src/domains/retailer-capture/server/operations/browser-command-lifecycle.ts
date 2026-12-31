@@ -22,7 +22,10 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
-import { productCaptureInput } from "@cubby/schemas/product-capture-research";
+import {
+  productCaptureInput,
+  productResearchRedirectOrigin,
+} from "@cubby/schemas/product-capture-research";
 import {
   enqueueBrowserCommandInput,
   readBrowserCommandInput,
@@ -1680,32 +1683,113 @@ export async function readBrowserCommand(
 
 const commandLog = createLogger("capture-command");
 
+function normalizeLabelPart(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Combines a store name with a product or order subject for Chrome claim copy,
+ * avoiding a repeated store prefix when the subject already starts with it.
+ */
+export function formatClaimLabel(
+  storeName: string | null | undefined,
+  subject: string | null | undefined,
+  fallback: string,
+): string {
+  const store = normalizeLabelPart(storeName);
+  const item = normalizeLabelPart(subject);
+  if (store && item) {
+    const storeLower = store.toLowerCase();
+    const itemLower = item.toLowerCase();
+    if (
+      itemLower === storeLower ||
+      (itemLower.startsWith(storeLower) &&
+        /^[\s·\-—:,(]/u.test(item.slice(store.length)))
+    ) {
+      return item;
+    }
+    return `${store} · ${item}`;
+  }
+  return item ?? store ?? fallback;
+}
+
 /** What a Run works on, named as Capture names it. */
 async function claimTarget(tx: Database, input: PurchaseRepairRunInput) {
   // It opens no page, so no browser ever gets a command of it.
   if (input.targetKind === "saved_page" || input.targetKind === "investigation")
-    return undefined;
-  if (input.targetKind === "vendor_account")
+    return { target: undefined, storeName: undefined };
+  if (input.targetKind === "vendor_account") {
+    const storeName = normalizeLabelPart(input.vendorName) ?? undefined;
     return {
-      kind: input.targetKind,
-      shortcode: input.vendorAccountShortcode,
-      label: input.vendorName,
+      storeName,
+      target: {
+        kind: input.targetKind,
+        shortcode: input.vendorAccountShortcode,
+        label: input.search
+          ? formatClaimLabel(
+              storeName,
+              "Order history",
+              input.vendorAccountShortcode,
+            )
+          : (storeName ?? input.vendorAccountShortcode),
+      },
     };
-  if (input.targetKind === "product")
+  }
+  if (input.targetKind === "product") {
+    let storeName: string | undefined;
+    if (input.vendorId) {
+      const [store] = await repositoryQueries(tx)
+        .select({ name: vendor.name })
+        .from(vendor)
+        .where(
+          and(
+            eq(vendor.id, parseEntityId("vendor", input.vendorId)),
+            notDeleted(vendor),
+          ),
+        );
+      storeName = normalizeLabelPart(store?.name) ?? undefined;
+    }
     return {
-      kind: input.targetKind,
-      shortcode: input.productShortcode,
-      label: input.productName,
+      storeName,
+      target: {
+        kind: input.targetKind,
+        shortcode: input.productShortcode,
+        label: formatClaimLabel(
+          storeName,
+          input.productName,
+          input.productShortcode,
+        ),
+      },
     };
+  }
   const shortcode = input.purchaseShortcode;
   const [row] = await repositoryQueries(tx)
-    .select({ label: purchase.displayLabel })
+    .select({
+      label: purchase.displayLabel,
+      orderId: purchase.orderId,
+      vendorName: vendor.name,
+    })
     .from(purchase)
+    .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
     .where(eq(purchase.shortcode, shortcode));
+  const storeName = normalizeLabelPart(row?.vendorName) ?? undefined;
+  const displayLabel = normalizeLabelPart(row?.label);
+  const orderId = normalizeLabelPart(row?.orderId);
+  const subject =
+    displayLabel &&
+    (!storeName || displayLabel.toLowerCase() !== storeName.toLowerCase())
+      ? displayLabel
+      : orderId
+        ? `Order ${orderId}`
+        : (displayLabel ?? shortcode);
   return {
-    kind: "purchase" as const,
-    shortcode,
-    label: row?.label || shortcode,
+    storeName,
+    target: {
+      kind: "purchase" as const,
+      shortcode,
+      label: formatClaimLabel(storeName, subject, shortcode),
+    },
   };
 }
 
@@ -1944,7 +2028,7 @@ export async function claimNextBrowserCommand(
     if (runInput === null) {
       const captureScope = productCaptureInput.parse(chosen.runInput);
       const [target] = await q
-        .select({ shortcode: product.shortcode })
+        .select({ shortcode: product.shortcode, name: product.name })
         .from(product)
         .where(
           and(
@@ -1952,6 +2036,16 @@ export async function claimNextBrowserCommand(
             notDeleted(product),
           ),
         );
+      const [store] = await q
+        .select({ name: vendor.name })
+        .from(vendor)
+        .where(
+          and(
+            eq(vendor.id, parseEntityId("vendor", captureScope.vendorId)),
+            notDeleted(vendor),
+          ),
+        );
+      const storeName = normalizeLabelPart(store?.name) ?? undefined;
       return {
         command: {
           id: chosen.command.id,
@@ -1960,6 +2054,7 @@ export async function claimNextBrowserCommand(
           kind: chosen.command.kind,
           url: chosen.command.url,
           expectedHost: chosen.command.expectedHost,
+          ...(storeName && { storeName }),
           sectionHint: null,
           claimExpiresAt: claimExpiresAt.toISOString(),
           skipImages: true as const,
@@ -1975,7 +2070,11 @@ export async function claimNextBrowserCommand(
             ? {
                 kind: "product" as const,
                 shortcode: target.shortcode,
-                label: "Product research",
+                label: formatClaimLabel(
+                  storeName,
+                  target.name,
+                  target.shortcode,
+                ),
               }
             : undefined,
         },
@@ -1988,6 +2087,7 @@ export async function claimNextBrowserCommand(
         browserHostMatchesDomain(chosen.command.expectedHost, domain),
       )
       .toSorted((a, b) => a.length - b.length)[0];
+    const claimedTarget = await claimTarget(tx, runInput);
     return {
       command: {
         id: chosen.command.id,
@@ -1997,6 +2097,7 @@ export async function claimNextBrowserCommand(
         url: chosen.command.url,
         expectedHost: chosen.command.expectedHost,
         storeDomain: isUnattended(run) ? undefined : storeDomain,
+        ...(claimedTarget.storeName && { storeName: claimedTarget.storeName }),
         listingDomain:
           storeDomain && holdsManyStores(storeDomain) ? undefined : storeDomain,
         sectionHint: null,
@@ -2005,7 +2106,7 @@ export async function claimNextBrowserCommand(
           !isUnattendedListing(run, runInput, chosen.command.url) && {
             skipImages: true as const,
           }),
-        target: await claimTarget(tx, runInput),
+        target: claimedTarget.target,
       },
       pendingCount: valid.length - 1 + waiting,
     };
@@ -2112,6 +2213,7 @@ export async function reportBrowserCommandResult(
       errorCode?: string | null;
       errorMessage?: string | null;
       observedUrl?: string;
+      redirectOrigin?: string;
     }) => {
       const updated = await q
         .update(browserAgentCommand)
@@ -2129,6 +2231,30 @@ export async function reportBrowserCommandResult(
         .returning({ status: browserAgentCommand.status });
       if (updated.length !== 1) {
         return { accepted: false, status: "expired" as const, signal: null };
+      }
+      const changedRedirectOrigin =
+        failure.errorCode === "host_changed" &&
+        failure.redirectOrigin &&
+        URL.parse(row.url)?.origin !== failure.redirectOrigin
+          ? productResearchRedirectOrigin.safeParse(failure.redirectOrigin).data
+          : undefined;
+      if (
+        changedRedirectOrigin &&
+        isUnattended(loaded.run) &&
+        !isUnattendedListing(loaded.run, loaded.input, row.url)
+      ) {
+        const observedRedirect = {
+          origin: changedRedirectOrigin,
+          at: now.toISOString(),
+          commandId: row.id,
+        };
+        await q
+          .update(runTable)
+          .set({
+            input: sql`coalesce(${runTable.input}, '{}'::jsonb) || ${JSON.stringify({ observedRedirect })}::jsonb`,
+            updatedAt: now,
+          })
+          .where(eq(runTable.id, row.runId));
       }
       return {
         accepted: true,
@@ -2199,6 +2325,9 @@ export async function reportBrowserCommandResult(
         return recordFailure({
           errorCode: refusal?.errorCode,
           errorMessage: refusal?.errorMessage,
+          ...(!landed &&
+            !(kept && !kept.page) &&
+            finalParsed && { redirectOrigin: finalParsed.origin }),
         });
       }
 
@@ -2252,6 +2381,7 @@ export async function reportBrowserCommandResult(
       errorCode: input.errorCode,
       errorMessage: input.errorMessage,
       observedUrl: input.observedUrl,
+      redirectOrigin: input.redirectOrigin,
     });
   });
 

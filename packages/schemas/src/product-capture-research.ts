@@ -121,7 +121,10 @@ export const productCaptureInput = z.strictObject({
   restoredBy: z.uuid().optional(),
   resumeRequestedAt: z.iso.datetime().optional(),
   resumeDismissed: z.literal(true).optional(),
+  /** Same-store redirect origin eligible for explicit member origin approval. */
   redirectOrigin: productResearchRedirectOrigin.optional(),
+  /** Validated changed origin from a terminal unresolved redirect, for unattended back-off. */
+  observedRedirectOrigin: productResearchRedirectOrigin.optional(),
   approvedOrigins: z.array(productResearchOriginApproval).max(8).optional(),
   handoff: productResearchHandoff
     .extend({

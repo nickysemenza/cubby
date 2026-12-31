@@ -1617,7 +1617,7 @@ async function finishActiveRun(
     await recordFingerprint(run.passiveFingerprint, expectedGrantId);
   }
   await releaseFinishedRun(runShortcode, expectedGrantId);
-  await markActiveRunTerminal(runShortcode, expectedGrantId);
+  await markActiveRunTerminal(runShortcode, expectedGrantId, status);
 }
 
 async function readPopupRunStatus(

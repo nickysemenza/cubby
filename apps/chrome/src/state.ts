@@ -476,6 +476,8 @@ export type ActiveRun = {
   claimed?: boolean;
   /** True once Cubby reports completed, failed, or cancelled (no longer blocks updates). */
   terminal?: boolean;
+  /** Last known terminal status reported by Cubby, so a missing poll never reads as Finished. */
+  terminalStatus?: "completed" | "failed" | "cancelled";
 };
 
 const MAX_ACTIVE_RUNS = 5;
@@ -568,12 +570,15 @@ export function upsertActiveRun(
 export function markActiveRunTerminal(
   runShortcode: string,
   expectedGrantId?: string | null,
+  status?: "completed" | "failed" | "cancelled",
 ) {
   return writeFor(expectedGrantId, async () => {
     const { activeRuns } = await readSession();
     const run = activeRuns.find((r) => r.runShortcode === runShortcode);
-    if (!run || run.terminal) return;
+    if (!run || (run.terminal && (!status || run.terminalStatus === status)))
+      return;
     run.terminal = true;
+    if (status) run.terminalStatus = status;
     await chrome.storage.session.set({ activeRuns });
   });
 }

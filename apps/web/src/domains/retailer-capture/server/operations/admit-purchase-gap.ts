@@ -398,7 +398,7 @@ async function nextCandidate(
   now: Date,
   isSent: (mail: OrderConfirmation) => boolean | Promise<boolean>,
 ): Promise<Candidate | null> {
-  for await (const order of repairableOrders(db, grant)) {
+  for await (const order of repairableOrders(db, grant, undefined, now)) {
     const { id, key, admission, url, money, askedAt, lost, confirmation } =
       order;
     // A member already had this repaired or looked at, or no browser came.
@@ -419,7 +419,7 @@ async function nextCandidate(
     };
   }
   const today = householdDateTime(householdLocalDate(now));
-  const history = await nextOrderSearch(db, grant, today);
+  const history = await nextOrderSearch(db, grant, today, now);
   if (!history) return null;
   const { vendorAccount: vendorAccountShortcode, url, search } = history;
   const given = [today, ...search.wanted.map(({ facts }) => facts)];

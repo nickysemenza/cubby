@@ -72,6 +72,7 @@ import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { proveAccountOrderPage, provingOrder } from "./history-walk";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { recordedPayments } from "./recorded-payments";
+import { isAccountInRedirectBackoff } from "./redirect-backoff";
 import { resolveStoreVendor } from "./store-resolver";
 import { latestProductCaptureStoreStop, stoppedAccounts } from "./store-stops";
 
@@ -521,12 +522,30 @@ async function planLine(
   line: CaptureLine,
   { member, grantId }: { member: CaptureMember; grantId: string },
   publicRunId: RunId | null,
-  options?: { recoveryOf?: string; retryOf?: string; recent?: boolean },
+  options?: {
+    recoveryOf?: string;
+    retryOf?: string;
+    memberResume?: true;
+    recent?: boolean;
+  },
+  now = new Date(),
 ): Promise<Plan | null> {
   const [account] = await memberAccounts(db, member, {
     vendorAccountIds: [parseEntityId("vendorAccount", line.accountId)],
   });
   if (!account || account.vendorId !== line.vendorId) return null;
+  if (
+    !options?.memberResume &&
+    (await isAccountInRedirectBackoff(
+      db,
+      {
+        vendorAccountId: account.vendorAccountId,
+        ledgerPartyId: member.ledgerPartyId,
+      },
+      now,
+    ))
+  )
+    return null;
   const stopped = await latestProductCaptureStoreStop(
     db,
     member,
@@ -613,6 +632,7 @@ type CapturePlanRequest = {
   binding: CaptureLineBinding;
   recoveryOf?: string;
   retryOf?: string;
+  memberResume?: true;
   expectedRevision?: string;
   expectedEvidenceKey?: string;
 };
@@ -622,14 +642,15 @@ export async function* productCapturePlans(
   grant: { member: CaptureMember; grantId: string },
   only?: CapturePlanRequest,
   scan?: { after: RunId | null; next?: RunId | null },
+  now = new Date(),
 ) {
   const { member } = grant;
   if (only?.publicRunId === null) {
-    yield* orderOnlyCapturePlans(db, grant, only);
+    yield* orderOnlyCapturePlans(db, grant, only, now);
     return;
   }
   const orderFirst = !only && (await reserveCaptureForOrder(db, member));
-  if (orderFirst) yield* orderOnlyCapturePlans(db, grant);
+  if (orderFirst) yield* orderOnlyCapturePlans(db, grant, undefined, now);
 
   const proven = await repositoryQueries(db)
     .select({
@@ -677,7 +698,7 @@ export async function* productCapturePlans(
       only?.binding,
     );
     for (const line of lines) {
-      const plan = await planLine(db, line, grant, prior.id, only);
+      const plan = await planLine(db, line, grant, prior.id, only, now);
       if (!plan) continue;
       if (!only && (await staleCaptureAlreadyTried(db, member, plan))) continue;
       yield plan;
@@ -685,7 +706,7 @@ export async function* productCapturePlans(
   }
   if (scan && proven.length < PAGE_SIZE) scan.next = null;
   if (!only && !orderFirst) {
-    for await (const plan of orderOnlyCapturePlans(db, grant)) {
+    for await (const plan of orderOnlyCapturePlans(db, grant, undefined, now)) {
       yield { ...plan, tryPurchaseGapFirst: true as const };
     }
   }
@@ -745,6 +766,7 @@ async function* orderOnlyCapturePlans(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
   only?: CapturePlanRequest,
+  now = new Date(),
 ) {
   if (only && !only.productId) return;
   for await (const candidate of unattendedResearchCandidates(
@@ -763,11 +785,19 @@ async function* orderOnlyCapturePlans(
       ? lines
       : await unfinishedOrderLines(db, grant.member, candidate.id, lines);
     for (const line of pending) {
-      const plan = await planLine(db, line, grant, null, {
-        recent: candidate.recent,
-        recoveryOf: only?.recoveryOf,
-        retryOf: only?.retryOf,
-      });
+      const plan = await planLine(
+        db,
+        line,
+        grant,
+        null,
+        {
+          recent: candidate.recent,
+          recoveryOf: only?.recoveryOf,
+          retryOf: only?.retryOf,
+          ...(only?.memberResume && { memberResume: true as const }),
+        },
+        now,
+      );
       if (!plan) continue;
       if (!only && (await staleCaptureAlreadyTried(db, grant.member, plan)))
         continue;
@@ -851,6 +881,7 @@ function resumeProductCapture({
     binding: saved.binding,
     expectedRevision: saved.revision,
     expectedEvidenceKey: saved.evidenceKey,
+    ...(saved.resumeRequestedAt && { memberResume: true as const }),
     ...(saved.result === productCaptureResult.enum.timeout ||
     saved.result === productCaptureResult.enum.unresolved
       ? { retryOf: id, recoveryOf: saved.recoveryOf }

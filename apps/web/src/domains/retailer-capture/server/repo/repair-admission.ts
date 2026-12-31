@@ -70,6 +70,7 @@ import {
   mailedOnlyTo,
   memberOwnsPurchase,
 } from "./purchase-scope";
+import { isAccountInRedirectBackoff } from "./redirect-backoff";
 import { repairReceiptSourcesSql } from "./repair-receipt";
 import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
 import { resolveStoreVendor } from "./store-resolver";
@@ -359,6 +360,7 @@ export async function* repairableOrders(
   db: Database,
   browser: Browser,
   own?: { runId: RunId; purchaseId: PurchaseId; url: string | null },
+  now = new Date(),
 ) {
   const { grantId, member } = browser;
   const accounts = await memberAccounts(db, member);
@@ -431,7 +433,16 @@ export async function* repairableOrders(
     if (!canOpen.has(account.vendorAccountId))
       canOpen.set(
         account.vendorAccountId,
-        (await mayOpen(db, browser, account)) > 0,
+        (await mayOpen(db, browser, account)) > 0 &&
+          (Boolean(own) ||
+            !(await isAccountInRedirectBackoff(
+              db,
+              {
+                vendorAccountId: account.vendorAccountId,
+                ledgerPartyId: member.ledgerPartyId,
+              },
+              now,
+            ))),
       );
     if (!canOpen.get(account.vendorAccountId)) continue;
     let start: URL | undefined;
