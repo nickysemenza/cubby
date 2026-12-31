@@ -281,13 +281,19 @@ test("working read shows ⏳ Cubby group, toolbar badge, live phase and favicon,
     );
     const options = await connect(harness);
 
-    // 1. Background Run command holds while loading/staging photo -> ⏳ Cubby + toolbar "…" + green working favicon.
+    // 1. Background Run command holds while loading/staging photo -> ⏳ Cubby · <store> + toolbar "…" + green working favicon.
     mock.commands.push({
       id: crypto.randomUUID(),
       runShortcode: "RUN-CCCC" as Run,
       kind: "read",
       url: productUrl,
       expectedHost: "shop.example",
+      storeName: "Example Supply",
+      target: {
+        kind: "product",
+        shortcode: "PRD-SYN22",
+        label: "Example Supply · Kettle",
+      },
       sectionHint: null,
       claimToken: crypto.randomUUID(),
       claimExpiresAt: new Date(Date.now() + 120_000).toISOString(),
@@ -309,7 +315,7 @@ test("working read shows ⏳ Cubby group, toolbar badge, live phase and favicon,
           ),
         ),
       )
-      .toEqual([{ title: "⏳ Cubby", color: "green" }]);
+      .toEqual([{ title: "⏳ Cubby · Example Supply", color: "green" }]);
     await expect
       .poll(() => worker.evaluate(() => chrome.action.getBadgeText({})))
       .toBe("…");
@@ -322,8 +328,50 @@ test("working read shows ⏳ Cubby group, toolbar badge, live phase and favicon,
     releasePhoto();
     await expect.poll(() => mock.results.length, { timeout: 15_000 }).toBe(1);
     await expect
+      .poll(() =>
+        worker.evaluate(async () =>
+          ((await chrome.tabGroups.query?.({})) ?? []).map(
+            ({ title, color }) => ({
+              title,
+              color,
+            }),
+          ),
+        ),
+      )
+      .toEqual([{ title: "Cubby", color: "green" }]);
+    await expect
       .poll(() => worker.evaluate(() => chrome.action.getBadgeText({})))
       .toBe("");
+
+    // Multi-store and old-server fallback formatting for the Cubby tab group title.
+    const formatted = await options.evaluate(async () => {
+      const { formatTabGroupTitle } = (await import(
+        chrome.runtime.getURL("tab-presence.js")
+      )) as typeof import("../src/tab-presence.ts");
+      return {
+        idle: formatTabGroupTitle("idle", ["Example Supply"]),
+        alert: formatTabGroupTitle("alert", ["Example Supply"]),
+        noStore: formatTabGroupTitle("working", []),
+        oneStore: formatTabGroupTitle("working", ["Example Supply"]),
+        dedupSameStore: formatTabGroupTitle("working", [
+          "Example Supply",
+          "example supply",
+        ]),
+        multiStore: formatTabGroupTitle("working", [
+          "Second Store",
+          "Example Supply",
+          "Third Store",
+        ]),
+      };
+    });
+    expect(formatted).toEqual({
+      idle: "Cubby",
+      alert: "⚠️ Cubby",
+      noStore: "⏳ Cubby",
+      oneStore: "⏳ Cubby · Example Supply",
+      dedupSameStore: "⏳ Cubby · Example Supply",
+      multiStore: "⏳ Cubby · Example Supply +2",
+    });
 
     // 2. Manual PageRead phase update & favicon restore + strict CSP preservation.
     const normal = await context.newPage();

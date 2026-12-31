@@ -18,6 +18,7 @@ import { isForbiddenBrowserHost } from "../policy/browser-policy";
 import { memberAccounts } from "../repo/grants";
 import { OTHER_LOGIN, provingOrder, searchFacts } from "../repo/history-walk";
 import { onAnothersCard, recordedPayments } from "../repo/recorded-payments";
+import { isAccountInRedirectBackoff } from "../repo/redirect-backoff";
 import {
   CANDIDATE_LIMIT,
   mayOpen,
@@ -45,6 +46,7 @@ export async function nextOrderSearch(
   db: Database,
   browser: Browser,
   today: Date,
+  now = new Date(),
 ) {
   const { grantId, member } = browser;
   const q = repositoryQueries(db);
@@ -67,7 +69,15 @@ export async function nextOrderSearch(
     if (
       !host ||
       isForbiddenBrowserHost(host) ||
-      !(await mayOpen(db, browser, account))
+      !(await mayOpen(db, browser, account)) ||
+      (await isAccountInRedirectBackoff(
+        db,
+        {
+          vendorAccountId: account.vendorAccountId,
+          ledgerPartyId: member.ledgerPartyId,
+        },
+        now,
+      ))
     )
       continue;
     const accountId = parseEntityId("vendorAccount", account.vendorAccountId);

@@ -1,10 +1,15 @@
 import {
+  browserAgentCommandClaimOut,
+  browserAgentCommandResultInput,
   browserCommandObservation,
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
 import { expect, it } from "vite-plus/test";
 
-import { scopeObservationLinks } from "./browser-command-lifecycle";
+import {
+  formatClaimLabel,
+  scopeObservationLinks,
+} from "./browser-command-lifecycle";
 
 // Every domain, URL, and order ID here is synthetic.
 const allowedOrigins = ["shop.example.test"];
@@ -174,4 +179,99 @@ it("keeps images but drops positions when filtering removes a link or order", ()
       [sibling],
     ),
   ).toEqual([gallery.links[1]]);
+});
+
+it("builds store-plus-subject claim labels without duplicating a leading store name", () => {
+  expect(
+    formatClaimLabel("Example Supply", "Synthetic Trail Kettle", "PRD-22222"),
+  ).toBe("Example Supply · Synthetic Trail Kettle");
+  expect(
+    formatClaimLabel("Example Supply", "Example Supply — Order 1001", "PUR-22"),
+  ).toBe("Example Supply — Order 1001");
+  expect(formatClaimLabel("Example Supply", "Example Supply", "PUR-22")).toBe(
+    "Example Supply",
+  );
+  expect(formatClaimLabel(null, "Synthetic Order", "PUR-22")).toBe(
+    "Synthetic Order",
+  );
+  expect(formatClaimLabel("Example Supply", null, "PUR-22")).toBe(
+    "Example Supply",
+  );
+  expect(formatClaimLabel(null, null, "PUR-22")).toBe("PUR-22");
+});
+
+it("keeps browser command claim and failure contracts compatible across old and new extension/server versions", () => {
+  const baseCommand = {
+    id: "00000000-0000-4000-8000-000000000010",
+    claimToken: "00000000-0000-4000-8000-000000000011",
+    runShortcode: "RUN-SYN22",
+    kind: "read" as const,
+    url: orderUrl1,
+    expectedHost: "shop.example.test",
+    sectionHint: null,
+    claimExpiresAt: "2026-08-11T18:05:00.000Z",
+  };
+  // Old server payload without `storeName` still parses on the new extension contract.
+  expect(
+    browserAgentCommandClaimOut.parse({
+      command: {
+        ...baseCommand,
+        target: {
+          kind: "product",
+          shortcode: "PRD-SYN22",
+          label: "Product research",
+        },
+      },
+      pendingCount: 0,
+    }).command?.storeName,
+  ).toBeUndefined();
+  // New server payload includes optional `storeName` and store+subject `target.label`.
+  expect(
+    browserAgentCommandClaimOut.parse({
+      command: {
+        ...baseCommand,
+        storeName: "Example Supply",
+        target: {
+          kind: "product",
+          shortcode: "PRD-SYN22",
+          label: "Example Supply · Synthetic Trail Kettle",
+        },
+      },
+      pendingCount: 0,
+    }).command,
+  ).toMatchObject({
+    storeName: "Example Supply",
+    target: { label: "Example Supply · Synthetic Trail Kettle" },
+  });
+
+  // Old extension failure without `redirectOrigin` stays valid.
+  expect(
+    browserAgentCommandResultInput.safeParse({
+      outcome: "failed",
+      claimToken: baseCommand.claimToken,
+      errorCode: "host_changed",
+      errorMessage: "Page redirected to a different host.",
+      observedUrl: "https://other.example.test/orders",
+    }).success,
+  ).toBe(true);
+
+  // New extension failure accepts origin-only `redirectOrigin` and rejects paths/queries.
+  expect(
+    browserAgentCommandResultInput.safeParse({
+      outcome: "failed",
+      claimToken: baseCommand.claimToken,
+      errorCode: "host_changed",
+      errorMessage: "Page redirected to a different host.",
+      redirectOrigin: "https://other.example.test",
+    }).success,
+  ).toBe(true);
+  expect(
+    browserAgentCommandResultInput.safeParse({
+      outcome: "failed",
+      claimToken: baseCommand.claimToken,
+      errorCode: "host_changed",
+      errorMessage: "Page redirected to a different host.",
+      redirectOrigin: "https://other.example.test/login?token=secret",
+    }).success,
+  ).toBe(false);
 });

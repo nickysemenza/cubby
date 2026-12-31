@@ -1,7 +1,7 @@
 import { browserAgentCommandClaimResponse } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { productCaptureInput } from "@cubby/schemas/product-capture-research";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
@@ -50,7 +50,9 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { signedInSince } from "../repo/browser-evidence";
 import { CAPTURE_PRODUCT_EVIDENCE } from "../repo/product-capture-target";
+import { UNATTENDED_REDIRECT_BACKOFF_MS } from "../repo/redirect-backoff";
 import { KEY_PREFIX } from "../repo/repair-retry";
+import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   ORIGIN,
   pageOf,
@@ -60,6 +62,7 @@ import {
   claimNextBrowserCommand,
   reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
+import { startBrowserInvestigateFromGrant } from "./browser-repair";
 import {
   BROWSER_GRANT_HEADER,
   BROWSER_INSTANCE_HEADER,
@@ -97,8 +100,16 @@ function orderProof(number: string, day: string) {
 
 describe("Capture Product research from a member’s accepted order", () => {
   const ctx = withTestDb();
-  const { household, load, pay, partnerOf, q, report, setRepairWritesSwitch } =
-    purchaseGapFixture(ctx);
+  const {
+    household,
+    load,
+    pay,
+    partnerOf,
+    q,
+    report,
+    setRepairWritesSwitch,
+    visit,
+  } = purchaseGapFixture(ctx);
 
   beforeEach(() => {
     vi.spyOn(runFeature, "runStructuredFeature").mockResolvedValue({
@@ -1085,25 +1096,38 @@ describe("Capture Product research from a member’s accepted order", () => {
   );
 
   it("issues one pending handoff across different Product rows at the same account", async () => {
-    const { grant, next, otherProduct, recordPublicResult } = await setup();
+    const { grant, otherProduct, recordPublicResult } = await setup();
     await markChromeConnected(grant.grantId);
-    const stop = async (origin: string) => {
+    const stop = async (origin: string, at = new Date()) => {
       const waiting = await load(
-        await admitProductCaptureResearch(ctx.db, grant),
+        await admitProductCaptureResearch(ctx.db, grant, at),
       );
-      const command = await next();
-      await reportBrowserCommandResult(ctx.db, grant, command.id, {
-        outcome: "failed",
-        claimToken: command.claimToken,
-        errorCode: "host_changed",
-        errorMessage: "Synthetic redirect",
-        redirectOrigin: origin,
-      });
+      const command = (
+        await claimNextBrowserCommand(ctx.db, grant, at, true, true)
+      ).command;
+      if (!command) throw new Error("Expected product capture command");
+      await reportBrowserCommandResult(
+        ctx.db,
+        grant,
+        command.id,
+        {
+          outcome: "failed",
+          claimToken: command.claimToken,
+          errorCode: "host_changed",
+          errorMessage: "Synthetic redirect",
+          redirectOrigin: origin,
+        },
+        at,
+      );
       return parseShortcodeFor("run", waiting.shortcode);
     };
-    const one = await stop(SUBDOMAIN);
+    const now = new Date();
+    const firstAt = new Date(
+      now.getTime() - UNATTENDED_REDIRECT_BACKOFF_MS - 60_000,
+    );
+    const one = await stop(SUBDOMAIN, firstAt);
     await recordPublicResult(otherProduct);
-    const two = await stop("https://accounts.store.example");
+    const two = await stop("https://accounts.store.example", now);
     const act = (runId: typeof one) =>
       requestProductResearchAction(ctx.db, grant.member, {
         runId,
@@ -1289,6 +1313,7 @@ describe("Capture Product research from a member’s accepted order", () => {
           claimToken: command.claimToken,
           errorCode: "host_changed",
           errorMessage: "Page redirected to a different host.",
+          redirectOrigin: "https://unrelated.example",
         });
       } else if (path === "missing direct page") {
         await read(command, {
@@ -1298,6 +1323,9 @@ describe("Capture Product research from a member’s accepted order", () => {
           text: "Page not found",
         });
       }
+      expect(
+        (await load(parseShortcodeFor("run", admitted.shortcode))).input,
+      ).not.toHaveProperty("observedRedirectOrigin");
       const history = path === "redirect" ? command : await next();
       expect(runFeature.runStructuredFeature).not.toHaveBeenCalled();
       expect(history.url).toBe(
@@ -1845,8 +1873,11 @@ describe("Capture Product research from a member’s accepted order", () => {
     expect(await q().$count(run, eq(run.purpose, "purchase_repair"))).toBe(0);
     const command = await next();
     expect(command.url).toBe(TEMPLATE_HISTORY + "/" + ITEM_ORDER);
-    expect(command.target).toMatchObject({ label: "Product research" });
-    expect(JSON.stringify(command)).not.toContain("Jamie Example");
+    expect(command.storeName).toBe(home.vendor.name);
+    expect(command.target).toMatchObject({
+      label: `${home.vendor.name} · Canvas Tote Printed With Jamie Example`,
+    });
+    expect(command.url).not.toContain("Jamie Example");
     expect(JSON.stringify(command)).not.toContain("00036000291452");
   });
 
@@ -2226,5 +2257,266 @@ ${PRODUCT}`,
         new Date(expiredAgain.getTime() + 6 * 60_000),
       ),
     ).toBeNull();
+  });
+
+  it("backs off unattended product research and purchase-gap admission after a terminal redirect, expires on schedule, and stays separate from store stops", async () => {
+    const { grant, home, otherProduct, recordPublicResult, next } =
+      await setup();
+    const gapOrder = await home.order("SYN-GAP-1");
+    await pay(home, gapOrder);
+
+    const startAt = new Date();
+    const first = await load(
+      await admitProductCaptureResearch(ctx.db, grant, startAt),
+    );
+    const command = await next();
+    expect(command.storeName).toBe(home.vendor.name);
+    expect(command.target).toMatchObject({
+      kind: "product",
+      label: `${home.vendor.name} · ${PRODUCT}`,
+    });
+    await recordPublicResult(otherProduct);
+    await reportBrowserCommandResult(
+      ctx.db,
+      grant,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "host_changed",
+        errorMessage: "Page redirected to a different host.",
+        redirectOrigin: "https://unrelated.example",
+      },
+      startAt,
+    );
+
+    const finished = await load(parseShortcodeFor("run", first.shortcode));
+    expect(finished.input).toMatchObject({
+      result: "unresolved",
+      observedRedirectOrigin: "https://unrelated.example",
+    });
+    expect(finished.input).not.toHaveProperty("redirectOrigin");
+
+    // Failed product research reports `status: "failed"` to Chrome and creates no sign-in prompt or store stop.
+    expect(
+      await readProductCaptureStatus(ctx.db, grant, first.shortcode),
+    ).toMatchObject({
+      status: "failed",
+      pendingIntervention: null,
+    });
+    const accountScope = {
+      vendorAccountId: home.account.id,
+      ledgerPartyId: home.party.id,
+    };
+    const { rows: stopCheck } = await q().execute<{
+      repair: boolean;
+      listings: boolean;
+    }>(sql`
+      SELECT ${signedInSince(accountScope)} AS repair, ${signedInSince(accountScope, true)} AS listings
+    `);
+    expect(stopCheck).toEqual([{ repair: true, listings: true }]);
+
+    // Both idle product research (for a different product) and idle purchase-gap admission are held back.
+    const duringBackoff = new Date(
+      startAt.getTime() + UNATTENDED_REDIRECT_BACKOFF_MS - 60_000,
+    );
+    expect(
+      await admitProductCaptureResearch(ctx.db, grant, duringBackoff),
+    ).toBeNull();
+    expect(await admitPurchaseGap(ctx.db, grant, duringBackoff)).toBeNull();
+
+    // Once the bounded back-off expires, unattended admission resumes.
+    const afterExpiry = new Date(
+      startAt.getTime() + UNATTENDED_REDIRECT_BACKOFF_MS + 60_000,
+    );
+    const resumed = await admitProductCaptureResearch(
+      ctx.db,
+      grant,
+      afterExpiry,
+    );
+    expect(resumed).toBeTruthy();
+  });
+
+  it("does not set redirect back-off for host_changed failures without a changed origin", async () => {
+    const { grant, otherProduct, recordPublicResult, next } = await setup();
+    await recordPublicResult(otherProduct);
+
+    const startAt = new Date();
+    const first = await load(
+      await admitProductCaptureResearch(ctx.db, grant, startAt),
+    );
+    const command = await next();
+    await reportBrowserCommandResult(
+      ctx.db,
+      grant,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "host_changed",
+        errorMessage: "Page navigated away during observation.",
+      },
+      startAt,
+    );
+    expect(
+      (await load(parseShortcodeFor("run", first.shortcode))).input,
+    ).not.toHaveProperty("observedRedirectOrigin");
+
+    // Different product at the same account stays eligible immediately.
+    expect(
+      await admitProductCaptureResearch(
+        ctx.db,
+        grant,
+        new Date(startAt.getTime() + 1_000),
+      ),
+    ).toBeTruthy();
+  });
+
+  it("exempts member-started work during redirect back-off and clears back-off on later success", async () => {
+    const { grant, home, otherProduct, recordPublicResult, next } =
+      await setup();
+    const gapOrder = await home.order("SYN-GAP-2");
+    await pay(home, gapOrder);
+    await recordPublicResult(otherProduct);
+
+    const startAt = new Date();
+    await admitProductCaptureResearch(ctx.db, grant, startAt);
+    const command = await next();
+    await reportBrowserCommandResult(
+      ctx.db,
+      grant,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "host_changed",
+        errorMessage: "Page redirected to a different host.",
+        redirectOrigin: "https://unrelated.example",
+      },
+      startAt,
+    );
+    expect(
+      await admitProductCaptureResearch(
+        ctx.db,
+        grant,
+        new Date(startAt.getTime() + 1_000),
+      ),
+    ).toBeNull();
+    expect(
+      await admitPurchaseGap(
+        ctx.db,
+        grant,
+        new Date(startAt.getTime() + 1_000),
+      ),
+    ).toBeNull();
+
+    // Member-started investigation at the same store is exempt, and its completed seed read clears back-off.
+    const manualAt = new Date(startAt.getTime() + 5_000);
+    const started = await startBrowserInvestigateFromGrant(ctx.db, grant, {
+      targetKind: "purchase",
+      shortcode: parseShortcodeFor("purchase", gapOrder.shortcode),
+      mode: "repair",
+      url: pageOf("SYN-GAP-2"),
+      initialObservation: {
+        url: pageOf("SYN-GAP-2"),
+        finalUrl: pageOf("SYN-GAP-2"),
+        origin: ORIGIN,
+        title: "Order SYN-GAP-2",
+        kind: "order",
+        headings: ["Order SYN-GAP-2"],
+        text: orderProof("SYN-GAP-2", gapOrder.date!),
+        tables: [],
+        identifiers: {},
+        links: [],
+        images: [],
+        challenge: { detected: false },
+        truncated: false,
+        observedAt: manualAt.toISOString(),
+      },
+    });
+    expect(started.runShortcode).toBeTruthy();
+    await q()
+      .update(browserAgentCommand)
+      .set({ completedAt: manualAt })
+      .where(
+        eq(browserAgentCommand.runId, parseEntityId("run", started.runId)),
+      );
+
+    // Later success cleared the back-off immediately for idle admission.
+    expect(
+      await admitProductCaptureResearch(
+        ctx.db,
+        grant,
+        new Date(manualAt.getTime() + 1_000),
+      ),
+    ).toBeTruthy();
+  });
+
+  it("backs off both idle purchase-gap and idle product research after a terminal unattended purchase-gap redirect", async () => {
+    const { grant, home, kettle } = await setup();
+    const firstOrder = await home.order("SYN-GAP-A");
+    const secondOrder = await home.order("SYN-GAP-B");
+    await pay(home, firstOrder);
+    await pay(home, secondOrder);
+
+    const startAt = new Date();
+    const gapCode = await admitPurchaseGap(ctx.db, grant, startAt);
+    expect(gapCode).toBeTruthy();
+    const startedGap = await load(gapCode);
+    const initialUrl = (startedGap.input as { initialUrl?: string | null })
+      .initialUrl;
+    if (!initialUrl) throw new Error("Expected purchase-gap initialUrl");
+    await visit(gapCode, initialUrl);
+    const { command } = await claimNextBrowserCommand(
+      ctx.db,
+      grant,
+      startAt,
+      true,
+      true,
+    );
+    if (!command) throw new Error("Expected purchase-gap browser command");
+    expect(command.storeName).toBe(home.vendor.name);
+    expect(command.target?.label).toContain(home.vendor.name);
+
+    await reportBrowserCommandResult(
+      ctx.db,
+      grant,
+      command.id,
+      {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "host_changed",
+        errorMessage: "Page redirected to a different host.",
+        redirectOrigin: "https://other-gateway.example",
+      },
+      startAt,
+    );
+    const gapRun = await load(gapCode);
+    expect(gapRun.input).toMatchObject({
+      observedRedirect: {
+        origin: "https://other-gateway.example",
+        commandId: command.id,
+      },
+    });
+    // Mark the purchase-gap Run terminal (unresolved).
+    await q()
+      .update(run)
+      .set({ status: "failed", endedAt: startAt })
+      .where(eq(run.id, gapRun.id));
+
+    // Neither a second purchase-gap order nor idle product research is admitted during back-off.
+    const checkAt = new Date(startAt.getTime() + 60_000);
+    expect(await admitPurchaseGap(ctx.db, grant, checkAt)).toBeNull();
+    expect(
+      await admitProductCaptureResearch(ctx.db, grant, checkAt),
+    ).toBeNull();
+    // Both become eligible again after expiry.
+    const expiredAt = new Date(
+      startAt.getTime() + UNATTENDED_REDIRECT_BACKOFF_MS + 60_000,
+    );
+    expect(
+      await admitProductCaptureResearch(ctx.db, grant, expiredAt),
+    ).toBeTruthy();
+    expect(kettle.id).toBeTruthy();
   });
 });

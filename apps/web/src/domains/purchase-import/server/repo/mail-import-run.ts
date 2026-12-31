@@ -39,6 +39,7 @@ import {
   runStatus,
   mailResearchRunInput,
   MAIL_IMPORT_SKILL_REVISION,
+  type MailResearchSelection,
 } from "@cubby/schemas/run-fields";
 import {
   ENDED_RUN_STATUSES,
@@ -386,7 +387,29 @@ type MailImportAdmission = {
   };
   /** An agent-routed gap was recorded under an older importer revision. */
   capabilityRecheck?: true;
+  /** Why automatic admission picked this source set; persisted only on `runInput`. */
+  selection?: MailResearchSelection;
 };
+
+function resolveMailSelection(
+  input: MailImportAdmission,
+  memberSelected: boolean,
+): MailResearchSelection | undefined {
+  if (memberSelected || input.receiptRepair) return undefined;
+  if (input.selection) return input.selection;
+  const isRecheck = Boolean(
+    input.sourceRecheck ||
+    input.waitRecheck ||
+    input.capabilityRecheck ||
+    input.senderRecheck?.purchase,
+  );
+  const isConfirmedSender = Boolean(
+    input.senderRecheck && !input.senderRecheck.purchase,
+  );
+  if (isRecheck && !isConfirmedSender) return "recheck";
+  if (isConfirmedSender && !isRecheck) return "confirmed_sender";
+  return undefined;
+}
 
 type PurchaseRecheck = {
   purchaseId: string;
@@ -1837,9 +1860,12 @@ export async function admitMailImport(
           : runEntityId.parse(crypto.randomUUID());
         if (!id) return [];
         const snapshot = await actorSnapshot(tx, actorId);
-        const runInput = senderRevision
-          ? { ...sourceSet, evidenceRevision: senderRevision }
-          : sourceSet;
+        const selection = resolveMailSelection(input, memberSelected);
+        const runInput = mailResearchRunInput.parse({
+          ...sourceSet,
+          ...(senderRevision ? { evidenceRevision: senderRevision } : {}),
+          ...(selection ? { selection } : {}),
+        });
         const row = await insertWithShortcode(tx, "run", {
           id,
           ledgerPartyId: party.id,
@@ -3271,6 +3297,7 @@ async function admitNewestPendingEmails(
               userId: target.userId,
               mailboxId: target.mailboxId,
               automatic: true,
+              selection: "backlog",
               messageIds: items.map(({ id }) => id),
             },
             claim,
@@ -3479,6 +3506,7 @@ async function admitPrioritySenderRechecks(
               {
                 ...mailbox,
                 automatic: true,
+                selection: "confirmed_sender",
                 messageIds: items.map(({ id }) => id),
                 senderRecheck: { sender, vendorId },
               },
@@ -3867,6 +3895,7 @@ export async function importPendingEmails(
                   userId: actorId,
                   mailboxId: target.mailboxId,
                   automatic: true,
+                  selection: "backlog",
                   messageIds: items.map(({ id }) => id),
                 }),
               "",
@@ -3907,6 +3936,7 @@ export async function importPendingEmails(
                 userId: actorId,
                 mailboxId: target.mailboxId,
                 automatic: true,
+                selection: "recheck",
                 sourceRecheck: true,
                 messageIds: items.map((row) => row.id),
                 expectedChecksums: items.map((row) => ({
@@ -4026,6 +4056,7 @@ export async function importPendingEmails(
                   userId: actorId,
                   mailboxId: target.mailboxId,
                   automatic: true,
+                  selection: "recheck",
                   messageIds: items.map(({ id }) => id),
                   expectedChecksums: items.map(({ id, rawChecksum }) => ({
                     orderMailId: id,
@@ -4122,6 +4153,7 @@ export async function importPendingEmails(
                   userId: actorId,
                   mailboxId: target.mailboxId,
                   automatic: true,
+                  selection: "recheck",
                   messageIds: [row.id],
                   expectedChecksums: [
                     { orderMailId: row.id, checksum: row.rawChecksum },
@@ -4174,6 +4206,7 @@ export async function importPendingEmails(
                 userId: actorId,
                 mailboxId: target.mailboxId,
                 automatic: true,
+                selection: "recheck",
                 capabilityRecheck: true,
                 messageIds: items.map((row) => row.id),
                 expectedChecksums: items.map((row) => ({
@@ -4310,6 +4343,9 @@ export async function importPendingEmails(
                     userId: actorId,
                     mailboxId: target.mailboxId,
                     automatic: true,
+                    selection: identity.purchase
+                      ? "recheck"
+                      : "confirmed_sender",
                     messageIds: items.map((row) => row.id),
                     senderRecheck: {
                       sender: identity.sender,

@@ -1307,7 +1307,10 @@ export async function captureUrlInBackground(options: {
       const initiatingGrantId = activeGrantId(connection, preState);
       if (!initiatingGrantId)
         return { ok: false, message: "Connect Cubby first." };
-      const read = new PageRead({ why: "Saving the page you requested" });
+      const read = new PageRead({
+        why: "Saving the page you requested",
+        storeName: displayDomain(options.url),
+      });
       const expectedOrderId = options.expectedOrderId?.trim() || null;
       const requireSamePath = Boolean(
         options.targets?.targetProductId || expectedOrderId,
@@ -1731,6 +1734,104 @@ function reportAgentFailure(
   );
 }
 
+type BackgroundFailureKind =
+  | keyof typeof pageFailures
+  | "denied_domain"
+  | "origin_not_approved"
+  | ["other", string];
+
+function commandStoreLabel(command: ClaimedAgentCommand): string {
+  return command.storeName?.trim() || displayDomain(command.url);
+}
+
+/** Formats store + subject for extension activity, staying readable on older servers too. */
+function commandActivityTitle(command: ClaimedAgentCommand): string {
+  const store = commandStoreLabel(command);
+  const label = command.target?.label?.trim();
+  if (!label) return `${store} · ${command.runShortcode}`;
+  const storeLower = store.toLowerCase();
+  const labelLower = label.toLowerCase();
+  if (
+    labelLower === storeLower ||
+    (labelLower.startsWith(storeLower) &&
+      /^[\s·\-—:,(]/u.test(label.slice(store.length)))
+  ) {
+    return label;
+  }
+  return `${store} · ${label}`;
+}
+
+/** Plain, token-free reason shown in extension activity when a background read fails. */
+function plainBackgroundFailureReason(
+  why: BackgroundFailureKind,
+  command: ClaimedAgentCommand,
+  url?: string,
+): string {
+  if (Array.isArray(why)) return "Couldn’t read page";
+  switch (why) {
+    case "host_mismatch": {
+      if (
+        isHttpsUrl(url) &&
+        new URL(url).origin !== new URL(command.url).origin
+      ) {
+        const host = displayDomain(url);
+        return host ? `Redirected to ${host}` : "Redirected to another site";
+      }
+      return "Redirected to an unexpected page";
+    }
+    case "navigated":
+      return "Page navigated away while reading";
+    case "human":
+      return "Store asked for verification while reading";
+    case "login_required":
+      return "Store requires sign-in";
+    case "root_redirect":
+      return "Store redirected to homepage (sign-in needed)";
+    case "captcha":
+      return "Store showed a verification check";
+    case "denied":
+    case "denied_domain":
+      return "Blocked address";
+    case "origin_not_approved":
+      return `No site permission for ${displayDomain(command.url)}`;
+    case "timeout":
+      return "Page timed out";
+    case "tab_closed":
+      return "Tab closed before reading finished";
+    case "stopped":
+      return "Stopped by you";
+    case "open_failed":
+      return "Couldn’t open background tab";
+    case "unreadable":
+      return "Couldn’t read page";
+  }
+}
+
+function recordCommandFailureActivity(
+  connection: Connection,
+  command: ClaimedAgentCommand,
+  grantId: string,
+  why: BackgroundFailureKind,
+  url?: string,
+) {
+  // Sign-in and verification checks are surfaced by the dedicated wait/question UI.
+  if (why === "login_required" || why === "root_redirect" || why === "captcha")
+    return Promise.resolve(false);
+  return appendActivity(
+    connection,
+    {
+      key: `agent-cmd:${command.id}`,
+      kind: "background",
+      at: new Date().toISOString(),
+      title: commandActivityTitle(command),
+      outcome: "failed",
+      detail: plainBackgroundFailureReason(why, command, url),
+      entityShortcode: command.runShortcode,
+    },
+    grantId,
+  );
+}
+
 async function executeClaimedAgentCommand(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -1740,8 +1841,25 @@ async function executeClaimedAgentCommand(
   if (activeGrantId(connection, initialState) !== initiatingGrantId) {
     return false;
   }
-  const fail = (code: AgentErrorCode, message: string) =>
-    reportAgentFailure(connection, command, initiatingGrantId, code, message);
+  const fail = async (
+    code: Extract<AgentErrorCode, "denied_domain" | "origin_not_approved">,
+    message: string,
+  ) => {
+    const reported = await reportAgentFailure(
+      connection,
+      command,
+      initiatingGrantId,
+      code,
+      message,
+    );
+    await recordCommandFailureActivity(
+      connection,
+      command,
+      initiatingGrantId,
+      code,
+    );
+    return reported;
+  };
   const verifiedUrl = verifiedPageUrl(command.url);
   if (
     !verifiedUrl ||
@@ -1985,20 +2103,32 @@ async function observeAgentPage(
           ...(kind === "root_redirect" && { only: "orders" }),
         });
     }
-    return reportAgentFailure(
+    // Only a real landing origin change (`host_mismatch`) carries `redirectOrigin`.
+    // Mid-read navigation (`navigated`) and media-stage challenges (`human`) also
+    // map to `host_changed` but must never trigger origin redirect back-off.
+    const redirectOrigin =
+      why === "host_mismatch" &&
+      isHttpsUrl(url) &&
+      new URL(url).origin !== new URL(command.url).origin
+        ? productResearchRedirectOrigin.safeParse(new URL(url).origin).data
+        : undefined;
+    const reported = await reportAgentFailure(
       connection,
       command,
       initiatingGrantId,
       errorCode,
       errorMessage,
       command.productResearch ? undefined : url,
-      command.productResearch &&
-        errorCode === "host_changed" &&
-        isHttpsUrl(url) &&
-        new URL(url).origin !== new URL(command.url).origin
-        ? productResearchRedirectOrigin.safeParse(new URL(url).origin).data
-        : undefined,
+      redirectOrigin,
     );
+    await recordCommandFailureActivity(
+      connection,
+      command,
+      initiatingGrantId,
+      why,
+      url,
+    );
+    return reported;
   };
   const stillBound = (url: string) =>
     agentBindingStillValid(connection, url, initiatingGrantId);
@@ -2009,6 +2139,7 @@ async function observeAgentPage(
       command.productResearch
         ? "Checking product details against your order"
         : "Checking your store records",
+      commandStoreLabel(command),
     ),
   );
   try {
@@ -2166,9 +2297,10 @@ async function observeAgentPage(
           key: `agent-cmd:${command.id}`,
           kind: "background",
           at: new Date().toISOString(),
-          title: `Observed ${displayDomain(bundle.pageUrl)} for ${command.runShortcode}`,
+          title: commandActivityTitle(command),
           outcome: "saved",
           detail: bundle.title || command.url,
+          entityShortcode: command.runShortcode,
         },
         initiatingGrantId,
       );
@@ -2480,8 +2612,18 @@ async function executeEvidenceClaim(
   return outcome;
 
   async function observe() {
+    const trackingLabel = (
+      await readState()
+    ).config?.config.trackingSites?.find(
+      (site) => site.origin === scope,
+    )?.label;
     const read = new PageRead(
-      runContext(connection.origin, claim.run, "Checking delivery progress"),
+      runContext(
+        connection.origin,
+        claim.run,
+        "Checking delivery progress",
+        trackingLabel || displayDomain(url),
+      ),
     );
     try {
       const guarded = await openGuardedBackgroundTab({

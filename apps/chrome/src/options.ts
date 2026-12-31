@@ -1873,12 +1873,35 @@ const STAGE_LABELS: Record<Stage, string> = {
 function outcomeLabel(record: ActivityRecord) {
   if (record.kind === "background" && record.previews?.length)
     return "Preview only";
-  if (record.outcome === "failed") return "Not sent";
+  if (record.outcome === "failed")
+    return record.kind === "background" ? "Couldn’t read" : "Not sent";
   if (record.outcome === "refused") return "Refused";
   if (record.outcome === "needs_human") return "Needs you";
   if (record.stage) return STAGE_LABELS[record.stage];
   if (record.outcome === "replayed") return "Already in Cubby";
   return record.outcome === "saved" ? "Saved" : "Sent";
+}
+
+function activeRunOutcome(
+  run: ActiveRun,
+  status: RunStatusResponse | undefined,
+): { label: string; problem: boolean } {
+  if (!runEnded(run)) {
+    return status?.pendingIntervention
+      ? { label: "Needs you", problem: true }
+      : { label: "Working", problem: false };
+  }
+  if (status?.pendingIntervention) {
+    return { label: "Needs you", problem: true };
+  }
+  const finalStatus = status?.status ?? run.terminalStatus;
+  if (finalStatus === "completed") {
+    return { label: "Finished", problem: false };
+  }
+  if (finalStatus === "failed" || finalStatus === "cancelled") {
+    return { label: "Couldn’t finish", problem: true };
+  }
+  return { label: "Couldn’t check", problem: true };
 }
 
 const isProblem = (record: ActivityRecord) =>
@@ -2012,6 +2035,12 @@ function activityRows(
         : orderStatus === "held" && orderId === page?.detected?.orderId,
       problem: isProblem(record),
       facts: [
+        record.kind === "background" &&
+        isProblem(record) &&
+        record.detail &&
+        !record.title.includes(record.detail)
+          ? record.detail
+          : null,
         shortDate(record.at),
         money(record.total),
         record.enrichment,
@@ -2028,18 +2057,17 @@ function activityRows(
   });
   const runs = session.activeRuns.map((run) => {
     const status = runStatuses.get(run.runShortcode);
+    const { label, problem } = activeRunOutcome(run, status);
     return {
       at: run.startedAt,
       title: run.targetLabel,
       href: at(run.runUrl),
       own: run === pageRun(session),
-      outcome: isRunning(run)
-        ? status?.pendingIntervention
-          ? "Needs you"
-          : "Working"
-        : !status || status.status === "completed"
-          ? "Finished"
-          : "Couldn’t finish",
+      problem,
+      facts: [
+        !isRunning(run) && problem && status?.summary ? status.summary : null,
+      ],
+      outcome: label,
     };
   });
   return [...saved, ...runs]

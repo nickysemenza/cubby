@@ -34,16 +34,22 @@ const loadStyles = () =>
     // The brand's shared tokens hang on `:root`, which a shadow tree lacks.
   ).then((sheets) => sheets.join("\n").replaceAll(":root,", ":host,")));
 
-export type ReadContext = { why: string; runUrl?: string };
+export type ReadContext = {
+  why: string;
+  runUrl?: string;
+  storeName?: string;
+};
 
 export function runContext(
   origin: string,
   run: string,
   why: string,
+  storeName?: string,
 ): ReadContext {
   return {
     why,
     runUrl: new URL("/runs/" + encodeURIComponent(run), origin).href,
+    ...(storeName ? { storeName } : {}),
   };
 }
 
@@ -339,12 +345,14 @@ export function onReadingTabsChanged(listener: () => void) {
   };
 }
 
-/** Tab IDs currently being read by at least one live `PageRead`. */
-export function activeReadingTabs(): Set<number> {
-  const active = new Set<number>();
+/** Active reading tabs mapped to their optional server/caller store label. */
+export function activeReadingTabStores(): Map<number, string | undefined> {
+  const active = new Map<number, string | undefined>();
   for (const read of reads) {
-    if (read.tabId !== undefined && !read.stopped && !read.over)
-      active.add(read.tabId);
+    if (read.tabId !== undefined && !read.stopped && !read.over) {
+      const store = read.context?.storeName?.trim() || undefined;
+      if (!active.has(read.tabId) || store) active.set(read.tabId, store);
+    }
   }
   return active;
 }

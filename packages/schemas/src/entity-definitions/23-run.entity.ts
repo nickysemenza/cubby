@@ -9,6 +9,7 @@ import {
 import { withQuiet } from "./select-control-options.js";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
+import { workGoalId } from "@cubby/schemas/values/work-goals";
 import type { RecordStage as KernelStage } from "../field-provenance";
 import { z } from "zod";
 import { dateTime } from "../codec";
@@ -667,6 +668,35 @@ const { definition, readSchemas } = defineEntityModel({
         ...labelField("whatLine", "Run kind and input scope"),
         label: "What",
         display: { list: false },
+      },
+      {
+        key: "workGoal",
+        kind: "text",
+        label: "Goal",
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Purpose" }, { label: "Input scope" }],
+        },
+        explanation: {
+          ruleId: "run.work-goal",
+          description:
+            "The household goal this Run serves, or System upkeep when it serves no household goal directly.",
+        },
+        display: {
+          list: false,
+          detail: false,
+        },
+        validation: readOnly(workGoalId.nullable().default(null)),
+      },
+      {
+        ...labelField("workGoalLabel", "Run goal"),
+        label: "Goal",
+        display: {
+          preview: true,
+          mobile: { slot: "subtitle", priority: 5 },
+          listHidden: true,
+        },
       },
       {
         ...labelField("outcomeLine", "Recorded counts and end state"),

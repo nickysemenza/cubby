@@ -218,6 +218,14 @@ const receiptRepairHandoff = z.object({
   grantId: z.string(),
   candidate: z.string().regex(/^mail_[a-f0-9]{32}$/u),
 });
+/** Why automatic mail admission chose a source set; omitted from replay key `sourceSet`. */
+export const mailResearchSelection = z.enum([
+  "new_mail",
+  "confirmed_sender",
+  "recheck",
+  "backlog",
+]);
+export type MailResearchSelection = z.infer<typeof mailResearchSelection>;
 /** Original retained sources; interpreted order identity remains a research decision. */
 export const mailResearchRunInput = z.object({
   kind: z.literal("mail_research"),
@@ -236,6 +244,8 @@ export const mailResearchRunInput = z.object({
    * frozen roster, independently of the replay `clientKey` a release clears.
    */
   evidenceRevision: sha256HexSchema.optional(),
+  /** Why automatic admission picked these sources; never included in replay hashing. */
+  selection: mailResearchSelection.optional(),
   receiptRepair: receiptRepairHandoff.optional(),
 });
 type MailResearchRunInput = z.infer<typeof mailResearchRunInput>;

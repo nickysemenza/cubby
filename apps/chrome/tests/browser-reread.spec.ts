@@ -4387,7 +4387,7 @@ for (const [label, destination] of [
   });
 }
 
-test("Product research reports only the HTTPS origin of an unfamiliar redirect", async () => {
+test("Product research reports only the HTTPS origin of an unfamiliar redirect and records activity without reading as Finished", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
   const order = "https://shop.example.com/orders/SYN-15";
@@ -4404,11 +4404,29 @@ test("Product research reports only the HTTPS origin of an unfamiliar redirect",
       }),
     );
     await harness.serve(destination, SIGN_IN);
+    const runShortcode =
+      "RUN-SYN25" as MockCubby["commands"][number]["runShortcode"];
+    mock.runStatuses.set(runShortcode, {
+      runShortcode,
+      status: "failed",
+      stage: null,
+      summary: "The store redirected Chrome to another site.",
+      steps: [],
+      pendingIntervention: null,
+      runUrl: `/runs/${runShortcode}`,
+    });
     queueRead(mock, order, "shop.example.com", {
+      runShortcode,
       productResearch: true,
       skipImages: true,
+      storeName: "Example Supply",
+      target: {
+        kind: "product",
+        shortcode: "PRD-SYN25",
+        label: "Example Supply · Synthetic Kettle",
+      },
     });
-    await connect(harness);
+    const popup = await connect(harness);
     await expect.poll(() => mock.results.length).toBe(1);
     expect(mock.results[0]).toMatchObject({
       outcome: "failed",
@@ -4421,6 +4439,112 @@ test("Product research reports only the HTTPS origin of an unfamiliar redirect",
         harness.context.pages().some((page) => page.url() === destination),
       )
       .toBe(false);
+
+    // Failed background read is recorded in extension activity with store, subject, and plain token-free reason.
+    const activity = await harness.worker.evaluate(async () => {
+      const stored = await chrome.storage.local.get("activity");
+      return (stored["activity"] ?? []) as {
+        title: string;
+        outcome: string;
+        detail: string;
+        entityShortcode?: string | null;
+      }[];
+    });
+    expect(activity[0]).toMatchObject({
+      title: "Example Supply · Synthetic Kettle",
+      outcome: "failed",
+      detail: "Redirected to unknown.example",
+      entityShortcode: runShortcode,
+    });
+    expect(JSON.stringify(activity[0])).not.toContain("private-path");
+    expect(JSON.stringify(activity[0])).not.toContain("session=synthetic");
+
+    // A terminal Run with missing status (404) never renders as "Finished" in the popup.
+    await harness.worker.evaluate(async () => {
+      const stored = await chrome.storage.session.get("activeRuns");
+      const activeRuns = Array.isArray(stored["activeRuns"])
+        ? stored["activeRuns"]
+        : [];
+      await chrome.storage.session.set({
+        activeRuns: [
+          ...activeRuns,
+          {
+            runShortcode: "RUN-SYN44",
+            runUrl: "/runs/RUN-SYN44",
+            targetLabel: "Example Supply · Missing Status",
+            startedAt: Date.now() - 1_000,
+            claimed: true,
+            terminal: true,
+          },
+        ],
+      });
+    });
+    await popup.reload();
+    await expect(popup.locator("#captures")).toContainText(
+      "Example Supply · Synthetic Kettle",
+    );
+    await expect(popup.locator("#captures")).toContainText("Couldn’t read");
+    await expect(popup.locator("#captures")).toContainText(
+      "Redirected to unknown.example",
+    );
+    await expect(popup.locator("#captures")).toContainText("Couldn’t finish");
+    await expect(popup.locator("#captures")).toContainText(
+      "Example Supply · Missing Status",
+    );
+    await expect(popup.locator("#captures")).toContainText("Couldn’t check");
+    await expect(popup.locator("#captures")).not.toContainText("Finished");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("purchase-repair read reports origin-only redirectOrigin on real host redirect and works with old-server claims", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const order = "https://shop.example.com/orders/SYN-16";
+  const destination = "https://gateway.example/auth?token=secret-token";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.context.route(order, (route) =>
+      route.fulfill({
+        status: 302,
+        headers: { location: destination },
+      }),
+    );
+    await harness.serve(destination, "<main><h1>Gateway</h1></main>");
+    // Simulate an older server claim (no `storeName`, plain `target.label`).
+    queueRead(mock, order, "shop.example.com", {
+      runShortcode:
+        "RUN-SYN26" as MockCubby["commands"][number]["runShortcode"],
+      target: {
+        kind: "purchase",
+        shortcode: "PUR-SYN26",
+        label: "Order SYN-16",
+      },
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({
+      outcome: "failed",
+      errorCode: "host_changed",
+      redirectOrigin: "https://gateway.example",
+    });
+    const activity = await harness.worker.evaluate(async () => {
+      const stored = await chrome.storage.local.get("activity");
+      return (stored["activity"] ?? []) as {
+        title: string;
+        outcome: string;
+        detail: string;
+      }[];
+    });
+    expect(activity[0]).toMatchObject({
+      title: "shop.example.com · Order SYN-16",
+      outcome: "failed",
+      detail: "Redirected to gateway.example",
+    });
+    expect(JSON.stringify(activity[0])).not.toContain("secret-token");
   } finally {
     await harness.cleanup();
   }

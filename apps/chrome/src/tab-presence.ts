@@ -7,9 +7,10 @@
  * - Unified global toolbar badge and tooltip across sign-in/CAPTCHA waits,
  *   paused carrier checks, and active reads.
  */
+import { isHttpsUrl } from "./api.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
-import { siteOf } from "./deny-list.ts";
-import { activeReadingTabs } from "./page-overlay.ts";
+import { displayDomain, siteOf } from "./deny-list.ts";
+import { activeReadingTabStores } from "./page-overlay.ts";
 import {
   effectiveTrackingOrigins,
   evidencePaused,
@@ -28,7 +29,8 @@ const GROUP_TITLES = {
   alert: "⚠️ Cubby",
 } as const;
 
-const CUBBY_GROUP_RE = /^(?:(?:⏳|⚠️)\s+)?Cubby$/u;
+const CUBBY_GROUP_RE = /^(?:(?:⏳|⚠️)\s+)?Cubby(?:\s+·\s+.+)?$/u;
+const MAX_STORE_TITLE_CHARS = 24;
 
 type StoredWait = {
   grantId?: string;
@@ -39,6 +41,53 @@ type StoredWait = {
 };
 
 type GroupState = keyof typeof GROUP_TITLES;
+
+function clipStoreLabel(name: string): string {
+  const clean = name.replace(/\s+/gu, " ").trim();
+  if (clean.length <= MAX_STORE_TITLE_CHARS) return clean;
+  return clean.slice(0, MAX_STORE_TITLE_CHARS - 1).trimEnd() + "…";
+}
+
+function uniqueStoreLabels(stores: readonly string[]): string[] {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of stores) {
+    const clean = raw.replace(/\s+/gu, " ").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+  }
+  unique.sort((a, b) => a.localeCompare(b));
+  return unique;
+}
+
+/**
+ * Formats the Cubby tab group title for idle, working (with one or several
+ * store names), and alert states while preserving the existing status markers.
+ * @public Read by the extension-page test.
+ */
+export function formatTabGroupTitle(
+  state: GroupState,
+  stores: readonly string[] = [],
+): string {
+  if (state !== "working") return GROUP_TITLES[state];
+  const unique = uniqueStoreLabels(stores);
+  if (unique.length === 0) return GROUP_TITLES.working;
+  const first = clipStoreLabel(unique[0]!);
+  if (unique.length === 1) return `${GROUP_TITLES.working} · ${first}`;
+  return `${GROUP_TITLES.working} · ${first} +${unique.length - 1}`;
+}
+
+function storeLabelForTab(
+  tab: Pick<chrome.tabs.Tab, "id" | "url">,
+  readingStores: ReadonlyMap<number, string | undefined>,
+): string {
+  const explicit = tab.id !== undefined ? readingStores.get(tab.id) : undefined;
+  if (explicit) return explicit;
+  return tab.url && isHttpsUrl(tab.url) ? displayDomain(tab.url) : "";
+}
 
 function canUseTabGroups() {
   return (
@@ -137,7 +186,7 @@ async function syncTabGroupsUnlocked(): Promise<void> {
   ]);
 
   const waitingTabIds = new Set(waits.map((wait) => wait.tabId));
-  const readingTabIds = activeReadingTabs();
+  const readingTabStores = activeReadingTabStores();
   const alerted = new Set(alertedList);
 
   const liveById = new Map(allGroups.map((group) => [group.id, group]));
@@ -179,15 +228,19 @@ async function syncTabGroupsUnlocked(): Promise<void> {
     const hasWaiting = tabs.some(
       (tab) => tab.id !== undefined && waitingTabIds.has(tab.id),
     );
-    const hasReading = tabs.some(
-      (tab) => tab.id !== undefined && readingTabIds.has(tab.id),
+    const readingTabs = tabs.filter(
+      (tab) => tab.id !== undefined && readingTabStores.has(tab.id),
     );
+    const hasReading = readingTabs.length > 0;
     const desiredState: GroupState = hasWaiting
       ? "alert"
       : hasReading
         ? "working"
         : "idle";
-    const desiredTitle = GROUP_TITLES[desiredState];
+    const desiredTitle = formatTabGroupTitle(
+      desiredState,
+      readingTabs.map((tab) => storeLabelForTab(tab, readingTabStores)),
+    );
     const desiredColor: chrome.tabGroups.Color =
       desiredState === "alert" ? "orange" : "green";
 
@@ -251,17 +304,9 @@ export async function tuckTabInCubbyGroup(
         await writeGroupMap(groupMap);
       }
       const alerted = new Set(await readAlertedGroups());
-      const isAlerted = alerted.has(assignedId);
-      const isReading = activeReadingTabs().has(tabId);
-      await updateGroup(assignedId, {
-        title: isAlerted
-          ? GROUP_TITLES.alert
-          : isReading
-            ? GROUP_TITLES.working
-            : GROUP_TITLES.idle,
-        color: isAlerted ? "orange" : "green",
-        ...(isAlerted ? {} : { collapsed: true }),
-      });
+      if (!alerted.has(assignedId)) {
+        await updateGroup(assignedId, { collapsed: true }).catch(() => {});
+      }
       await syncTabGroupsUnlocked();
     } catch {
       // Gracefully skip grouping where unsupported (e.g. headless or incognito).
@@ -305,7 +350,10 @@ async function refreshGlobalBadge(): Promise<void> {
       ...new Set(waits.map((wait) => siteOf(wait.url).replace(/\/$/u, ""))),
     ];
   }
-  const workingCount = state.paused ? 0 : activeReadingTabs().size;
+  const readingTabStores = state.paused
+    ? new Map<number, string | undefined>()
+    : activeReadingTabStores();
+  const workingCount = readingTabStores.size;
   if (revision !== badgeRevision) return;
 
   const attentionCount = waitingSites.length + pausedCarriers;
@@ -329,6 +377,17 @@ async function refreshGlobalBadge(): Promise<void> {
   }
 
   if (workingCount > 0) {
+    const workingStores = uniqueStoreLabels(
+      [...readingTabStores.values()].filter((store): store is string =>
+        Boolean(store),
+      ),
+    );
+    const workingTitle =
+      workingStores.length === 0
+        ? "Cubby is working…"
+        : workingStores.length === 1
+          ? `Cubby is reading ${clipStoreLabel(workingStores[0]!)}…`
+          : `Cubby is reading ${clipStoreLabel(workingStores[0]!)} +${workingStores.length - 1}…`;
     await chrome.action.setBadgeText({ text: "…" }).catch(() => {});
     await chrome.action
       .setBadgeBackgroundColor({ color: "#0d7d45" })
@@ -336,9 +395,7 @@ async function refreshGlobalBadge(): Promise<void> {
     await chrome.action
       .setBadgeTextColor?.({ color: "#ffffff" })
       .catch(() => {});
-    await chrome.action
-      .setTitle({ title: "Cubby is working…" })
-      .catch(() => {});
+    await chrome.action.setTitle({ title: workingTitle }).catch(() => {});
     return;
   }
 

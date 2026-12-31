@@ -254,12 +254,12 @@ async function* captureAdmissionPlans(
 ) {
   if (typeof resumeOnly === "string") {
     const resume = await findProductCaptureResume(db, grant, now, resumeOnly);
-    if (resume) yield* productCapturePlans(db, grant, resume);
+    if (resume) yield* productCapturePlans(db, grant, resume, undefined, now);
     return;
   }
   for await (const resume of pendingProductCaptureResumes(db, grant, now))
-    yield* productCapturePlans(db, grant, resume);
-  if (!resumeOnly) yield* productCapturePlans(db, grant, undefined, scan);
+    yield* productCapturePlans(db, grant, resume, undefined, now);
+  if (!resumeOnly) yield* productCapturePlans(db, grant, undefined, scan, now);
 }
 
 export function admitProductCaptureResume(
@@ -336,13 +336,20 @@ export async function admitProductCaptureResearch(
             resumed.retryOf !== plan.retryOf)
         )
           return null;
-        const { value: again } = await productCapturePlans(current, grant, {
-          productId,
-          publicRunId: plan.publicRunId,
-          binding,
-          recoveryOf: plan.recoveryOf,
-          retryOf: plan.retryOf,
-        }).next();
+        const { value: again } = await productCapturePlans(
+          current,
+          grant,
+          {
+            productId,
+            publicRunId: plan.publicRunId,
+            binding,
+            recoveryOf: plan.recoveryOf,
+            retryOf: plan.retryOf,
+            ...(resumed?.memberResume && { memberResume: true as const }),
+          },
+          undefined,
+          now,
+        ).next();
         if (!again || again.evidenceKey !== plan.evidenceKey) return null;
         const target = await lockProductResearchTarget(
           tx,
@@ -469,6 +476,9 @@ export async function admitProductCaptureResearch(
           ledgerPartyId: grant.member.ledgerPartyId,
           vendorId: parseEntityId("vendor", input.vendorId),
           vendorAccountId: parseEntityId("vendorAccount", input.accountId),
+          ...(input.retryOf
+            ? { predecessorRunId: parseEntityId("run", input.retryOf) }
+            : {}),
         });
         if (!continuation) {
           await recordProductResearchTurn(
@@ -1112,6 +1122,13 @@ function applyCaptureReport(
         );
       }
       if ("stop" in next) {
+        const changedRedirectOrigin =
+          report.outcome === "failed" &&
+          next.errorCode === "host_changed" &&
+          report.redirectOrigin &&
+          new URL(command.url).origin !== report.redirectOrigin
+            ? report.redirectOrigin
+            : undefined;
         await settleCaptureCommand(tx, command, "failed", now, {
           errorCode: next.errorCode,
           errorMessage: next.detail,
@@ -1122,16 +1139,17 @@ function applyCaptureReport(
           {
             ...scope,
             loginProvedBy: next.loginProvedBy ?? scope.loginProvedBy,
-            ...(report.outcome === "failed" &&
-              next.errorCode === "host_changed" &&
-              report.redirectOrigin &&
-              new URL(command.url).origin !== report.redirectOrigin &&
+            ...(changedRedirectOrigin &&
+              next.stop === "unresolved" && {
+                observedRedirectOrigin: changedRedirectOrigin,
+              }),
+            ...(changedRedirectOrigin &&
               (await captureStoreAllows(
                 current,
                 grant.member,
                 source.account,
-                new URL(report.redirectOrigin).href,
-              )) && { redirectOrigin: report.redirectOrigin }),
+                new URL(changedRedirectOrigin).href,
+              )) && { redirectOrigin: changedRedirectOrigin }),
           },
           next.stop,
           now,
@@ -1414,7 +1432,12 @@ export async function readProductCaptureStatus(
   return {
     runShortcode: parseShortcodeFor("run", row.shortcode),
     runUrl: `/runs/${row.shortcode}`,
-    status: row.status,
+    status:
+      row.status === "completed" &&
+      scope.result !== undefined &&
+      scope.result !== "verified"
+        ? "failed"
+        : row.status,
     stage: row.status === "running" ? "Reading store evidence" : null,
     summary: row.detail ?? SUMMARY,
     steps: [],

@@ -28,6 +28,7 @@ import type { Database } from "~/server/db";
 import { session } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
 import {
   auditLog,
@@ -40,16 +41,21 @@ import {
   isRepairQuestion,
   needsYouQuestion,
 } from "~/server/db/tables/needs-you";
-import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadQuestionHooks,
+  loadRunPhraseHooks,
+} from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
   DAILY_QUESTIONS_KEY_PREFIX,
   RUN_QUESTIONS_KEY_PREFIX,
+  runLineageSql,
   SIGN_IN_KEY_PREFIX,
   SHIPMENT_MILESTONE_KEY_PREFIX,
   shipmentMilestoneKind,
 } from "~/server/generic/push/repo/admission";
+import { createLogger } from "~/server/observability/log";
 
 import { isAlertForMember, resolveAlertOwners } from "./alert-ownership";
 import {
@@ -213,6 +219,49 @@ export async function sendDeviceAlert(
   return { accepted, error, registration: registration.generation };
 }
 
+const log = createLogger("push.delivery");
+
+const subtitleLineageRow = z.object({
+  id: z.string(),
+  purpose: z.string(),
+  input: z.unknown(),
+  progress: z.unknown(),
+  vendorId: z.string().nullable(),
+  parentRunId: z.string().nullable(),
+  predecessorRunId: z.string().nullable(),
+});
+
+/**
+ * Load every contributing receipt's Run and its ancestry over `parentRunId` and
+ * `predecessorRunId`, then derive one honest push subtitle.
+ */
+async function resolveResultSubtitle(
+  db: Database,
+  contributingRunIds: readonly (string | null)[],
+): Promise<string | undefined> {
+  const distinctIds = [...new Set(contributingRunIds)].filter(
+    (id): id is string => id !== null,
+  );
+  if (!distinctIds.length || contributingRunIds.includes(null))
+    return undefined;
+  // includes-deleted: Run ancestry retains attribution after retirement.
+  const lineage = await getDb(db).execute<
+    z.input<typeof subtitleLineageRow>
+  >(sql`
+    ${runLineageSql(sql`
+      SELECT u.r::text AS "rootKey", u.r AS "runId"
+      FROM unnest(${uuidArrayParam(distinctIds)}) AS u(r)
+    `)}
+    SELECT DISTINCT l.id::text AS id, r.purpose, r.input, r.progress, r."vendorId"::text AS "vendorId",
+      l."parentRunId"::text AS "parentRunId",
+      l."predecessorRunId"::text AS "predecessorRunId"
+    FROM lineage l
+    JOIN "Run" r ON r.id = l.id`);
+  const rows = z.array(subtitleLineageRow).parse(lineage.rows);
+  const { derivePushSubtitle } = await loadRunPhraseHooks();
+  return derivePushSubtitle(contributingRunIds, rows);
+}
+
 /**
  * One digest of the batch's receipts routed to `member` (either owned by
  * `member` or shared/unknown); receipts belonging to other members are filtered
@@ -245,6 +294,7 @@ async function resultContent(
       internalId: string;
       imageEntity: Entity;
       created: boolean;
+      runIds: Set<string | null>;
     }
   >();
   for (const receipt of receipts) {
@@ -271,6 +321,9 @@ async function resultContent(
     const amount = amountField ? record[amountField] : null;
     const title = recordTitle(entity, record);
     const groupKey = `${entity}:${record.id}`;
+    const existingGroup = groups.get(groupKey);
+    const runIds = existingGroup?.runIds ?? new Set<string | null>();
+    runIds.add(receipt.runId);
     groups.set(groupKey, {
       entity,
       id: record.id,
@@ -278,13 +331,20 @@ async function resultContent(
       detail: typeof amount === "number" ? formatCurrency(amount) : "",
       internalId: receipt.entityId,
       imageEntity: receipt.entityKind,
-      created:
-        receipt.entityKind === entity || groups.get(groupKey)?.created === true,
+      created: receipt.entityKind === entity || existingGroup?.created === true,
+      runIds,
     });
   }
   const results = [...groups.values()];
   const first = results[0];
   if (!first) return null;
+  const subtitle = await resolveResultSubtitle(
+    db,
+    results.flatMap((group) => [...group.runIds]),
+  ).catch((error: unknown) => {
+    log.warn("Push source lookup failed; sending without it", { error });
+    return undefined;
+  });
   let imageUrl: string | undefined;
   try {
     const covers = await resolveEntityDisplayCovers(db, [
@@ -305,6 +365,7 @@ async function resultContent(
           results.length === 1
             ? `${first.created ? "Added" : "Added to"} ${entityRoster[first.entity].singular}`
             : `Cubby added ${results.length} results`,
+        ...(subtitle ? { subtitle } : {}),
         body: results
           .slice(0, 3)
           .map((r) => [r.title, r.detail].filter(Boolean).join(" · "))

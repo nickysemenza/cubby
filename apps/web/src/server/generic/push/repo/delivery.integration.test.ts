@@ -11,6 +11,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -26,6 +27,7 @@ import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   deviceAlertDelivery,
+  run as runTable,
   shipmentItem,
   shipmentObservation,
   shipmentObservationCapture,
@@ -59,6 +61,8 @@ type SentPush = {
 
 const alertTitle = (pushes: readonly SentPush[]) =>
   pushes[0] ? JSON.parse(pushes[0].body).aps.alert.title : null;
+const alertSubtitle = (pushes: readonly SentPush[]) =>
+  pushes[0] ? JSON.parse(pushes[0].body).aps.alert.subtitle : undefined;
 const alertEntityId = (pushes: readonly SentPush[]) =>
   pushes[0] ? JSON.parse(pushes[0].body).entityId : null;
 
@@ -810,4 +814,82 @@ it("deduplicates a Run notice and skips quiet-hour admission", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("derives push subtitle after recipient filtering, across grouped Runs and predecessor lineage", async () => {
+  const { buyer, other, runOf, order, admit, dispatch, unsettled } =
+    await household();
+
+  const shopRun = await runOf("shop_sync", "scheduled", {
+    input: {
+      kind: "shop_sync",
+      mode: "incremental",
+      from: "2026-12-01",
+      to: "2026-12-02",
+    },
+  });
+  const recheckRun = await runOf("mail_import", "discovery", {
+    input: {
+      kind: "mail_research",
+      sources: [{ orderMailId: randomUUID(), checksum: "a".repeat(64) }],
+      selection: "recheck",
+    },
+  });
+
+  // Recipient filtering: buyer sees only Shop, other sees only mail re-check.
+  const buyerOrder = await order("Synthetic buyer Shop order", buyer.party.id);
+  const otherOrder = await order("Synthetic other mail order", other.party.id);
+  await admit("purchase", [buyerOrder.id], shopRun);
+  await admit("purchase", [otherOrder.id], recheckRun);
+
+  const filtered = await dispatch();
+  expect(alertSubtitle(filtered.buyer)).toBe(
+    "From a check for new Shop orders",
+  );
+  expect(alertSubtitle(filtered.other)).toBe("From a re-check of saved mail");
+  expect(await unsettled()).toBe(0);
+
+  // Grouped Purchase: Purchase from shop_sync + Expense on that Purchase from mail re-check
+  // collapse into one result row, keeping BOTH contributing Runs.
+  const groupedOrder = await order(
+    "Synthetic grouped purchase",
+    buyer.party.id,
+  );
+  const groupedLine = await createPurchaseEventRecord(ctx.db, "expense", {
+    purchaseId: groupedOrder.id,
+    name: ITEM,
+    date: "2026-12-01",
+    cost: moneyToMinor(18),
+    costType: "materials",
+    trade: "other",
+    economicRole: "vendor",
+    lineBasis: "item_line",
+    lineKind: "principal",
+  });
+  await admit("purchase", [groupedOrder.id], shopRun);
+  await admit("expense", [groupedLine.id], recheckRun);
+
+  const grouped = await dispatch();
+  expect(alertTitle(grouped.buyer)).toBe("Added Purchase");
+  expect(alertSubtitle(grouped.buyer)).toBe("From several sources");
+  expect(grouped.other).toEqual([]);
+  expect(await unsettled()).toBe(0);
+
+  // Predecessor retry lineage: retry without selection inherits predecessor's recheck selection.
+  const retryRun = await runOf("mail_import", "discovery", {
+    input: {
+      kind: "mail_research",
+      sources: [{ orderMailId: randomUUID(), checksum: "b".repeat(64) }],
+    },
+  });
+  await getDb(ctx.db)
+    .update(runTable)
+    .set({ predecessorRunId: recheckRun })
+    .where(eq(runTable.id, retryRun));
+  const retriedOrder = await order("Synthetic retried order", buyer.party.id);
+  await admit("purchase", [retriedOrder.id], retryRun);
+
+  const retried = await dispatch();
+  expect(alertSubtitle(retried.buyer)).toBe("From a re-check of saved mail");
+  expect(await unsettled()).toBe(0);
 });

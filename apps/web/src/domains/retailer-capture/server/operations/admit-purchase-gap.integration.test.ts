@@ -1395,7 +1395,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(about).toEqual({
         kind: "purchase",
         shortcode: target.shortcode,
-        label: "Order SYN-1001",
+        label: "Synthetic store · Order SYN-1001",
       });
       await reportBrowserCommandResult(ctx.db, home.primary, id, {
         claimToken,
