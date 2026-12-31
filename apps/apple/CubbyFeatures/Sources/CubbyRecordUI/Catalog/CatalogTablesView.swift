@@ -996,6 +996,10 @@ private struct CatalogTableSectionView: View {
         }
     }
 
+    private var showUnitPriceColumn: Bool {
+        table.rows.contains { $0.unitPrice != nil }
+    }
+
     private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
         base * columnScale
     }
@@ -1024,6 +1028,14 @@ private struct CatalogTableSectionView: View {
             }
             sortableHeaderCell(
                 "Last price", key: .lastPrice, width: scaledColumnWidth(96), alignment: .trailing)
+            if showUnitPriceColumn {
+                Text("Unit price")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .frame(width: scaledColumnWidth(112), alignment: .trailing)
+                    .frame(minHeight: 30)
+            }
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.xs)
@@ -1148,6 +1160,17 @@ private struct CatalogTableSectionView: View {
                         row.lastPrice.map { "Last price: \(ValueFormat.currency($0))" }
                             ?? "Last price: not known"
                     )
+                if showUnitPriceColumn {
+                    Text(row.unitPrice?.label ?? "")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .frame(width: scaledColumnWidth(112), alignment: .trailing)
+                        .accessibilityLabel(
+                            row.unitPrice.map { "Unit price: \($0.label)" }
+                                ?? "Unit price: not known"
+                        )
+                }
             }
             .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, CubbyTokens.Space.sm)

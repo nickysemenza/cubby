@@ -8,7 +8,7 @@
 
 import {
   compareNetQuantities,
-  extractNetQuantities,
+  extractNetQuantitiesWithSources,
   type NetQuantities,
 } from "./product-identity-variant-guards";
 import {
@@ -170,6 +170,8 @@ const packageText = (text: string) =>
 type DeclaredSize = {
   quantities: NetQuantities;
   weights: [dimension: string, value: number][];
+  /** Mass (g) and volume (ml) readings from explicit units, excluding bare "oz". */
+  explicit: ReadonlyMap<"mass" | "volume", number[]>;
   /** Every count, whatever it counts. A count of one says nothing. */
   counts: number[];
 };
@@ -179,7 +181,7 @@ export function declaredSize(fields: PackageFields): DeclaredSize {
   const texts = [fields.name, ...(fields.aliases ?? []), fields.size].flatMap(
     (text) => (text ? [packageText(text)] : []),
   );
-  const quantities = extractNetQuantities(texts);
+  const { quantities, explicit } = extractNetQuantitiesWithSources(texts);
   const weights: DeclaredSize["weights"] = [];
   const counts = new Set<number>();
   for (const [dimension, values] of quantities)
@@ -192,6 +194,7 @@ export function declaredSize(fields: PackageFields): DeclaredSize {
   return {
     quantities,
     weights,
+    explicit,
     counts: [...counts].filter((n) => n > 1 && n <= LARGEST_COUNT),
   };
 }

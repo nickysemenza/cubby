@@ -199,12 +199,18 @@ export function isMeasureUnit(unit: string): boolean {
 
 class QuantityCollector {
   readonly values = new Map<QuantityDimension, number[]>();
+  /** Continuous readings from an explicit unit, excluding bare "oz". */
+  readonly explicit = new Map<"mass" | "volume", number[]>();
 
-  add(dimension: QuantityDimension, value: number) {
+  private addTo<D extends QuantityDimension>(
+    target: Map<D, number[]>,
+    dimension: D,
+    value: number,
+  ) {
     if (!Number.isFinite(value) || value <= 0) return;
-    const list = this.values.get(dimension);
+    const list = target.get(dimension);
     if (!list) {
-      this.values.set(dimension, [value]);
+      target.set(dimension, [value]);
       return;
     }
     if (!list.some((existing) => quantitiesMatch(dimension, existing, value))) {
@@ -212,12 +218,21 @@ class QuantityCollector {
     }
   }
 
+  add(dimension: QuantityDimension, value: number) {
+    this.addTo(this.values, dimension, value);
+  }
+
   addContinuous(amount: string, rawUnit: string) {
     const unit = resolveContinuousUnit(rawUnit);
     if (!unit) return;
     const quantity = parseQuantityAmount(amount);
-    this.add(unit.dimension, quantity * unit.factor);
-    if (unit.ambiguousOunce) this.add("volume", quantity * ML_PER_FLUID_OUNCE);
+    const scaled = quantity * unit.factor;
+    this.add(unit.dimension, scaled);
+    if (unit.ambiguousOunce) {
+      this.add("volume", quantity * ML_PER_FLUID_OUNCE);
+    } else {
+      this.addTo(this.explicit, unit.dimension, scaled);
+    }
   }
 }
 
@@ -265,6 +280,26 @@ export function stripNetQuantityText(text: string): string {
   return consumeNetQuantities(text);
 }
 
+export type ExtractedNetQuantities = {
+  quantities: NetQuantities;
+  /** Mass (g) and volume (ml) readings from explicit units, excluding bare "oz". */
+  explicit: ReadonlyMap<"mass" | "volume", number[]>;
+};
+
+/**
+ * Extract declared net quantities along with which mass/volume readings came
+ * from explicit units (as opposed to an ambiguous bare "oz").
+ */
+export function extractNetQuantitiesWithSources(
+  texts: readonly (string | null | undefined)[],
+): ExtractedNetQuantities {
+  const collector = new QuantityCollector();
+  for (const raw of texts) {
+    if (raw?.trim()) consumeNetQuantities(raw, collector);
+  }
+  return { quantities: collector.values, explicit: collector.explicit };
+}
+
 /**
  * Extract declared net quantities (mass in grams, volume in milliliters,
  * counts by noun) from Product titles and a structured size value. A bare
@@ -273,11 +308,7 @@ export function stripNetQuantityText(text: string): string {
 export function extractNetQuantities(
   texts: readonly (string | null | undefined)[],
 ): NetQuantities {
-  const collector = new QuantityCollector();
-  for (const raw of texts) {
-    if (raw?.trim()) consumeNetQuantities(raw, collector);
-  }
-  return collector.values;
+  return extractNetQuantitiesWithSources(texts).quantities;
 }
 
 /** True when a structured size value is a net quantity (`15 lb`, `12 ct`) rather than an apparel size. */

@@ -813,7 +813,13 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     expect(byId.get(estimated.shortcode)?.unitPrice?.price).toBeCloseTo(8, 5);
     expect(byId.get(missingSize.shortcode)?.unitPrice).toBeNull();
 
+    const expectedServiceIds = [svc1.shortcode, svc2.shortcode].sort((a, b) =>
+      a.localeCompare(b),
+    );
     const svcGroup = await readProductGroup(ctx.db, svc1.id);
+    expect(
+      svcGroup.members.map((m) => m.id).sort((a, b) => a.localeCompare(b)),
+    ).toEqual(expectedServiceIds);
     expect(svcGroup.members.every((m) => m.unitPrice === null)).toBe(true);
 
     // Versions and Catalog (across categories catA and catB) agree on averages & Low/High badges.
@@ -832,17 +838,26 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     expect(
       grainVersions.find((v) => v.id === averaged.shortcode)?.unitPrice?.price,
     ).toBeCloseTo(5, 5);
+    const serviceVersions = versions.groups
+      .flatMap((g) => g.versions)
+      .filter((v) => v.id === svc1.shortcode || v.id === svc2.shortcode);
     expect(
-      versions.groups
-        .flatMap((g) => g.versions)
-        .filter((v) => v.id === svc1.shortcode || v.id === svc2.shortcode)
-        .every((v) => v.unitPrice === null),
-    ).toBe(true);
+      serviceVersions.map((v) => v.id).sort((a, b) => a.localeCompare(b)),
+    ).toEqual(expectedServiceIds);
+    expect(serviceVersions.every((v) => v.unitPrice === null)).toBe(true);
 
-    const [catalogA, catalogB] = await Promise.all([
+    const [catalogA, catalogB, serviceCatalog] = await Promise.all([
       readProductCatalog(ctx.db, catA.id),
       readProductCatalog(ctx.db, catB.id),
+      readProductCatalog(ctx.db, serviceCat.id),
     ]);
+    const serviceCatalogRows = serviceCatalog.tables
+      .flatMap((t) => t.rows)
+      .filter((r) => r.id === svc1.shortcode || r.id === svc2.shortcode);
+    expect(
+      serviceCatalogRows.map((r) => r.id).sort((a, b) => a.localeCompare(b)),
+    ).toEqual(expectedServiceIds);
+    expect(serviceCatalogRows.every((r) => r.unitPrice == null)).toBe(true);
     const rowsA = catalogA.tables.flatMap((t) => t.rows);
     const rowsB = catalogB.tables.flatMap((t) => t.rows);
     expect(rowsA.find((r) => r.id === freeSample.shortcode)).toMatchObject({
