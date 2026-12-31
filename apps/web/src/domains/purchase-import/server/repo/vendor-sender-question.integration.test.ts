@@ -31,10 +31,12 @@ import {
 } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
   proposeVendorSenderQuestion,
+  reconcilePrimaryVendorSenderQuestion,
   syncVendorSenderNeedsYouForEmail,
   VENDOR_SENDER_CLUSTER_KEY,
   vendorSenderDedupeKey,
 } from "~/domains/purchase-import/server/repo/vendor-sender-question";
+import * as vendorSenderQuestionModule from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { vendorHandlers } from "~/domains/vendor/server/operations.server";
 import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
@@ -42,7 +44,11 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { user } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   account,
@@ -3074,5 +3080,430 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     });
     expect(direct?.id).toBe(opened!.id);
     expect(direct?.status).toBe("open");
+  });
+
+  it("locks every open vendor_sender question for a sender in ORDER BY id ASC so concurrent confirmation + sibling reconciliation never deadlocks when two open questions exist for the same sender", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+
+    const { party, mailboxId } = await seedMemberAndMailbox("box-two-vendor");
+    const sender = "orders@notifications.synth-twovendor.example";
+    const display = `Synthetic Two Vendor Shop <${sender}>`;
+
+    // Two Vendors sharing this sender so we can land two open questions.
+    const sellerA = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Alpha Vendor",
+      orderEmailSenders: [],
+    });
+    const sellerB = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Beta Vendor",
+      orderEmailSenders: [],
+    });
+
+    const mailA = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-two-vendor-a",
+      sender: display,
+      subject: "Synthetic Alpha Vendor order #7001",
+      checksum: "aa".repeat(32),
+      claimSenderVendor: null,
+    });
+    const mailB = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-two-vendor-b",
+      sender: display,
+      subject: "Synthetic Beta Vendor order #7002",
+      checksum: "bb".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    // Wipe anything the natural producer opened and seed two explicit questions
+    // for the same normalized sender, one per Vendor, so the deadlock scenario
+    // is deterministic (two rows with `metadata.senderAddress = sender`).
+    await getDb(ctx.db)
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+
+    const qA = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: vendorSenderDedupeKey(sender, sellerA.entityId),
+      kind: "vendor_sender",
+      urgency: "missing_fact",
+      clusterKey: VENDOR_SENDER_CLUSTER_KEY,
+      prompt: "Confirm sender for Alpha?",
+      primaryEntity: "email",
+      primaryEntityId: mailA.emailRow.id,
+      primaryShortcode: mailA.emailRow.shortcode,
+      secondaryEntity: "vendor",
+      secondaryEntityId: sellerA.entityId,
+      secondaryShortcode: sellerA.output.id,
+      memberPartyId: null,
+      actions: [
+        {
+          id: `confirm_vendor_sender:${sellerA.entityId}`,
+          label: "Confirm for Alpha",
+          kind: "confirm_vendor_sender",
+          payload: {
+            sender,
+            vendorId: sellerA.output.id,
+            vendorEntityId: sellerA.entityId,
+            standing: true,
+          },
+        },
+      ],
+      metadata: {
+        senderAddress: sender,
+        emailChecksum: mailA.emailRow.checksum,
+        emailSubject: mailA.emailRow.subject,
+        missingFact: {
+          fact: "Confirm Alpha",
+          searchesTried: [],
+          supplier: "member",
+          unblocksCount: 1,
+          materialityMinor: 0,
+        },
+      },
+    });
+    const qB = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: vendorSenderDedupeKey(sender, sellerB.entityId),
+      kind: "vendor_sender",
+      urgency: "missing_fact",
+      clusterKey: VENDOR_SENDER_CLUSTER_KEY,
+      prompt: "Confirm sender for Beta?",
+      primaryEntity: "email",
+      primaryEntityId: mailB.emailRow.id,
+      primaryShortcode: mailB.emailRow.shortcode,
+      secondaryEntity: "vendor",
+      secondaryEntityId: sellerB.entityId,
+      secondaryShortcode: sellerB.output.id,
+      memberPartyId: null,
+      actions: [
+        {
+          id: `confirm_vendor_sender:${sellerB.entityId}`,
+          label: "Confirm for Beta",
+          kind: "confirm_vendor_sender",
+          payload: {
+            sender,
+            vendorId: sellerB.output.id,
+            vendorEntityId: sellerB.entityId,
+            standing: true,
+          },
+        },
+      ],
+      metadata: {
+        senderAddress: sender,
+        emailChecksum: mailB.emailRow.checksum,
+        emailSubject: mailB.emailRow.subject,
+        missingFact: {
+          fact: "Confirm Beta",
+          searchesTried: [],
+          supplier: "member",
+          unblocksCount: 1,
+          materialityMinor: 0,
+        },
+      },
+    });
+
+    expect(qA).toBeDefined();
+    expect(qB).toBeDefined();
+
+    // Run many concurrent rounds to maximize the chance of surfacing a
+    // deadlock on the old unordered FOR UPDATE / UPDATE paths. Even one
+    // Postgres deadlock aborts one task with `40P01` and fails this test.
+    for (let round = 0; round < 6; round++) {
+      await Promise.all([
+        // Confirmation on question B drives:
+        //   (1) `reReadOpenVendorSenderQuestion(forUpdate, senderAddress)` →
+        //       locks the full sender set in id ASC,
+        //   (2) `reconcilePrimaryVendorSenderQuestion` (via stale-primary
+        //       reconciler) → same ordered lock,
+        //   (3) `dismissOpenVendorSenderQuestionsForSender` → same ordered lock.
+        answerNeedsYouQuestion(
+          ctx.db,
+          ctx.actor,
+          {
+            questionId: qB!.id,
+            actionId: `confirm_vendor_sender:${sellerB.entityId}`,
+          },
+          { memberPartyId: party.id },
+        ).catch((error: unknown) => {
+          // A `CONSTRAINT_VIOLATION` from candidate ambiguity is fine; a raw
+          // Postgres deadlock (`40P01`) is NOT.
+          const msg = String(
+            error instanceof Error ? error.message : (error ?? ""),
+          );
+          if (/deadlock/i.test(msg)) throw error;
+        }),
+        // Independent transaction mimicking the post-commit reconcile hook
+        // for mailA's sender — must lock questions in the same id ASC order.
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await reconcilePrimaryVendorSenderQuestion(tx, {
+            id: mailA.emailRow.id,
+            sender: display,
+          });
+        }).catch((error: unknown) => {
+          const msg = String(
+            error instanceof Error ? error.message : (error ?? ""),
+          );
+          if (/deadlock/i.test(msg)) throw error;
+        }),
+      ]);
+
+      // Reopen the two seeded questions for the next round if the prior round
+      // answered or dismissed them. Lets subsequent rounds still exercise the
+      // concurrent lock paths against two live sibling questions.
+      await getDb(ctx.db)
+        .update(needsYouQuestion)
+        .set({
+          status: "open",
+          answeredActionId: null,
+          answeredByUserId: null,
+          answeredAt: null,
+          updatedAt: new Date(),
+        })
+        .where(inArray(needsYouQuestion.id, [qA!.id, qB!.id]));
+    }
+  });
+
+  it("reconciles a candidate-ambiguous primary Email to a still-unique sibling and confirms cleanly instead of dismissing the deduped question", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+
+    const { party, mailboxId } = await seedMemberAndMailbox("box-ambig");
+    const sender = "orders@notifications.synth-ambig.example";
+    // Use a generic sender display name that matches ZERO Vendors so the
+    // catalog falls through to the subject-match tier (where we can make the
+    // primary subject ambiguous without also making the sibling ambiguous).
+    const display = `Orders Processing Service <${sender}>`;
+
+    const sellerPrimary = await createRepoEntity(ctx, "vendor", {
+      name: "Syntheticambigprimaryshop",
+      orderEmailSenders: [],
+    });
+
+    // Primary email's subject contains BOTH Vendor names as whole words. Once
+    // the Collision Vendor is added below, subject-tier resolution returns two
+    // matches → ambiguous.
+    const primary = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-ambig-primary",
+      sender: display,
+      subject:
+        "Your Syntheticambigprimaryshop order including a Syntheticcollisionbrand gift card",
+      checksum: "c1".repeat(32),
+      claimSenderVendor: null,
+    });
+    // Sibling email's subject uniquely contains only the primary Vendor's name.
+    const sibling = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-ambig-sibling",
+      sender: display,
+      subject: "Your Syntheticambigprimaryshop order #4002",
+      checksum: "c2".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    const [question] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerPrimary.entityId),
+        ),
+      );
+    expect(question).toBeDefined();
+
+    // Pin the primary to the ambiguous Email so the natural producer's re-point
+    // doesn't hide the scenario we're testing.
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({
+        primaryEntityId: primary.emailRow.id,
+        primaryShortcode: primary.emailRow.shortcode,
+        metadata: {
+          ...question!.metadata,
+          emailChecksum: primary.emailRow.checksum,
+          emailSubject: primary.emailRow.subject,
+        },
+      })
+      .where(eq(needsYouQuestion.id, question!.id));
+
+    // Add the Collision Vendor whose name also appears in primary's subject.
+    // After this, catalog.resolveCandidate on primary returns null (two Vendors
+    // match the subject) → eligibility reason `candidate_mismatch_or_ambiguous`.
+    // The sibling's subject still uniquely matches the Primary Shop.
+    await createRepoEntity(ctx, "vendor", {
+      name: "Syntheticcollisionbrand",
+      orderEmailSenders: [],
+    });
+
+    const confirmed = await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: question!.id,
+        actionId: `confirm_vendor_sender:${sellerPrimary.entityId}`,
+      },
+      { memberPartyId: party.id },
+    );
+    expect(confirmed).toMatchObject({
+      questionId: question!.id,
+      kind: "confirm_vendor_sender",
+    });
+
+    const [after] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(after?.status).toBe("answered");
+    // Re-pointed to the unambiguous sibling rather than dismissed.
+    expect(after?.primaryEntityId).toBe(sibling.emailRow.id);
+
+    const [vRow] = await getDb(ctx.db)
+      .select({ senders: vendorTable.orderEmailSenders })
+      .from(vendorTable)
+      .where(eq(vendorTable.id, sellerPrimary.entityId));
+    expect(vRow?.senders).toEqual([sender]);
+  });
+
+  it("preserves refreshed vendor_sender metadata when the question is re-pointed between validation and markNeedsYouAnswered", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+
+    const { party, mailboxId } = await seedMemberAndMailbox("box-race-meta");
+    const sender = "orders@notifications.synth-racemeta.example";
+    const display = `Synthetic Race Meta Shop <${sender}>`;
+
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Race Meta Shop",
+      orderEmailSenders: [],
+    });
+
+    const primary = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-race-meta-primary",
+      sender: display,
+      subject: "Synthetic Race Meta Shop order #5001",
+      checksum: "d1".repeat(32),
+      claimSenderVendor: null,
+    });
+    const refreshed = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-race-meta-refreshed",
+      sender: display,
+      subject: "Synthetic Race Meta Shop order #5002",
+      checksum: "d2".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    const [question] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, seller.entityId),
+        ),
+      );
+    expect(question).toBeDefined();
+
+    // Pin question to the primary email so we can observe a controlled re-point.
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({
+        primaryEntityId: primary.emailRow.id,
+        primaryShortcode: primary.emailRow.shortcode,
+        metadata: {
+          ...question!.metadata,
+          emailChecksum: primary.emailRow.checksum,
+          emailSubject: primary.emailRow.subject,
+        },
+      })
+      .where(eq(needsYouQuestion.id, question!.id));
+
+    // Intercept the validator: let it run normally, then on its first ok result
+    // re-point the question row to the refreshed sibling in a separate
+    // transaction — simulating a concurrent post-commit sync landing between
+    // validation and `markNeedsYouAnswered` when `insideOuterTransaction` holds
+    // no FOR UPDATE on the question row.
+    let injected = false;
+    const originalValidate =
+      vendorSenderQuestionModule.validateVendorSenderQuestionForConfirmation;
+    const validateSpy = vi.spyOn(
+      vendorSenderQuestionModule,
+      "validateVendorSenderQuestionForConfirmation",
+    );
+    validateSpy.mockImplementation(async (tx, row, input) => {
+      const result = await originalValidate(tx, row, input);
+      if (!injected && result.eligible) {
+        injected = true;
+        await withTransactionDatabase(ctx.db, async (indepTx) => {
+          await getDb(indepTx)
+            .update(needsYouQuestion)
+            .set({
+              primaryEntityId: refreshed.emailRow.id,
+              primaryShortcode: refreshed.emailRow.shortcode,
+              metadata: {
+                ...row.metadata,
+                emailChecksum: refreshed.emailRow.checksum,
+                emailSubject: refreshed.emailRow.subject,
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(needsYouQuestion.id, question!.id));
+        });
+      }
+      return result;
+    });
+
+    // Drive confirmation through machinery.decide with an idempotency key so
+    // `insideOuterTransaction === true` and the validator holds no row lock.
+    const headers = new Headers({
+      "idempotency-key": "race-meta-vendor-sender-idemp-1",
+    });
+    const requestContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+        headers,
+      }),
+    );
+    const decided = await machineryHandlers.operations.decide({
+      data: {
+        questionId: question!.id,
+        actionId: `confirm_vendor_sender:${seller.entityId}`,
+      },
+      request: {
+        principal: systemPrincipal(requestContext),
+        signal: new AbortController().signal,
+        headers,
+      },
+    });
+    validateSpy.mockRestore();
+    expect(decided.ok).toBe(true);
+
+    const [after] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(after?.status).toBe("answered");
+    // Metadata must reflect the REFRESHED email, not the stale primary the
+    // validator originally captured.
+    expect(after?.primaryEntityId).toBe(refreshed.emailRow.id);
+    expect(after?.metadata?.emailChecksum).toBe(refreshed.emailRow.checksum);
+    expect(after?.metadata?.emailSubject).toBe(refreshed.emailRow.subject);
+    // And `senderAttributionUndo` must be recorded on top of that fresh metadata.
+    expect(after?.metadata?.senderAttributionUndo).toBeDefined();
   });
 });

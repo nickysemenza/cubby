@@ -43,6 +43,7 @@ import {
 } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
   dismissOpenVendorSenderQuestionsForSender,
+  lockOpenVendorSenderQuestionsForSender,
   reconcilePrimaryVendorSenderQuestion,
   validateVendorSenderQuestionForConfirmation,
   type VendorSenderEligibilityFailureReason,
@@ -1132,6 +1133,8 @@ function vendorSenderConfirmationRefusalMessage(
     case "sender_already_verified":
     case "sender_domain_proven":
       return "This sender address is already attributed to a Vendor.";
+    case "vendor_invalid":
+      return "The candidate Vendor on this question is no longer valid. The stale question has been closed.";
     case "email_checksum_mismatch":
     case "email_missing":
     case "email_not_missing_sender_hold":
@@ -1199,19 +1202,36 @@ const STALE_PRIMARY_RECONCILABLE_REASONS: ReadonlySet<VendorSenderEligibilityFai
     "email_has_purchaser_hold",
     "claim_has_proven_sender",
     "sender_mismatch",
+    // A newly added Vendor alias can make the primary Email's subject
+    // ambiguous while a sibling Email from the same sender still uniquely
+    // identifies the original Vendor; reconcile to the sibling instead of
+    // dismissing. Pure Vendor-identity failures (deleted Vendor, mismatched
+    // shortcode/entityId on the question itself) surface as `vendor_invalid`
+    // and remain non-reconcilable.
+    "candidate_mismatch_or_ambiguous",
   ]);
 
 async function reReadOpenVendorSenderQuestion(
   tx: Database,
   questionId: string,
-  options: { forUpdate?: boolean } = {},
+  options: { forUpdate?: boolean; senderAddress?: string } = {},
 ): Promise<NeedsYouQuestionRow | null> {
-  // Lock the row `FOR UPDATE` so even when this validator runs inside
-  // `cubby:money` (and skips `advisoryXactLock("vendor-sender-question")`),
-  // a concurrent `syncVendorSenderNeedsYouForEmailPostCommit` serializes on
-  // the row itself. `reconcilePrimaryVendorSenderQuestion` never acquires
-  // `sender-attribution`, `cubby:money`, or `Vendor FOR UPDATE`.
-  const base = repositoryQueries(tx)
+  if (options.forUpdate) {
+    // Lock the COMPLETE open `vendor_sender` question set for this sender
+    // `FOR UPDATE` in `ORDER BY id ASC` first, then pick `questionId` from
+    // that locked set. Locking a single question id in isolation deadlocks
+    // against `reconcilePrimaryVendorSenderQuestion` /
+    // `dismissOpenVendorSenderQuestionsForSender` when two open questions
+    // exist for the same sender (Vendor A and Vendor B) and each caller
+    // acquires them in the opposite order. This validator never acquires
+    // `sender-attribution`, `cubby:money`, or `Vendor FOR UPDATE`.
+    const locked = await lockOpenVendorSenderQuestionsForSender(tx, {
+      senderAddress: options.senderAddress ?? null,
+      includeQuestionId: questionId,
+    });
+    return locked.find((row) => row.id === questionId) ?? null;
+  }
+  const rows = await repositoryQueries(tx)
     .select()
     .from(needsYouQuestion)
     .where(
@@ -1221,7 +1241,6 @@ async function reReadOpenVendorSenderQuestion(
       ),
     )
     .limit(1);
-  const rows = options.forUpdate ? await base.for("update") : await base;
   return rows[0] ?? null;
 }
 
@@ -1295,6 +1314,7 @@ async function validateConfirmVendorSenderBeforeAnswer(
   const forUpdate = !insideOuterTransaction;
   const refreshed = await reReadOpenVendorSenderQuestion(tx, row.id, {
     forUpdate,
+    senderAddress: parsed.data.sender,
   });
   if (!refreshed) {
     return {
@@ -1356,6 +1376,7 @@ async function validateConfirmVendorSenderBeforeAnswer(
     }
     const refreshed = await reReadOpenVendorSenderQuestion(tx, row.id, {
       forUpdate,
+      senderAddress: parsed.data.sender,
     });
     if (!refreshed) {
       // Reconcile durably dismissed the question (no eligible siblings): either
@@ -1576,14 +1597,44 @@ async function answerConfirmVendorSenderAction(
       "This question has already been answered or dismissed.",
     );
   }
+  // Inside an outer session-receipt transaction, validation held no row lock,
+  // so a concurrent post-commit sync may have re-pointed the question between
+  // validation and `markNeedsYouAnswered`. `markNeedsYouAnswered`'s UPDATE
+  // locks the row `FOR UPDATE` inside `tx`, so after this point no further
+  // concurrent change can happen — but the row we just answered may already
+  // have different `primaryEntityId` / `metadata.emailChecksum` than what the
+  // validator saw. Re-validate against the live row before applying the
+  // sender attribution so `applyConfirmVendorSenderAction` writes
+  // `senderAttributionUndo` onto the REFRESHED metadata (not the stale copy
+  // the validator captured).
+  if (
+    answered.primaryEntityId !== liveRow.primaryEntityId ||
+    answered.metadata?.emailChecksum !== liveRow.metadata?.emailChecksum
+  ) {
+    const eligibility = await validateVendorSenderQuestionForConfirmation(
+      tx,
+      answered,
+      {
+        sender: checked.payload.sender,
+        vendorShortcode: checked.payload.vendorId,
+        vendorEntityId: checked.payload.vendorEntityId,
+      },
+    );
+    if (!eligibility.eligible) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        vendorSenderConfirmationRefusalMessage(eligibility.reason),
+      );
+    }
+  }
   const notice = await applyConfirmVendorSenderAction(
     tx,
     actor,
-    liveRow,
+    answered,
     checked.payload,
   );
   return {
-    questionId: liveRow.id,
+    questionId: answered.id,
     actionId: action.id,
     kind: action.kind,
     notice,

@@ -402,6 +402,54 @@ class VendorCatalog {
 }
 
 /**
+ * Locks every open `vendor_sender` Needs You question for one normalized sender
+ * address `FOR UPDATE` in deterministic `ORDER BY id ASC` order. Shared across
+ * reconciliation, confirmation, and sender-level dismissal so concurrent calls
+ * for the same sender acquire row locks in the same order and never deadlock
+ * when two open questions exist (for example Vendor A and Vendor B from the
+ * same sender).
+ *
+ * The caller may extend the locked set to a specific primary email id or
+ * question id so `reconcilePrimaryVendorSenderQuestion` and
+ * `validateConfirmVendorSenderBeforeAnswer` still lock the row they care about
+ * even if its `metadata.senderAddress` does not match (for example, when the
+ * sender address is unknown or has drifted).
+ */
+export async function lockOpenVendorSenderQuestionsForSender(
+  db: Database,
+  input: {
+    senderAddress?: string | null;
+    includePrimaryEmailId?: string | null;
+    includeQuestionId?: string | null;
+  },
+): Promise<NeedsYouQuestionRow[]> {
+  const matchers = [
+    input.senderAddress
+      ? sql`${needsYouQuestion.metadata}->>'senderAddress' = ${input.senderAddress}`
+      : null,
+    input.includePrimaryEmailId
+      ? eq(needsYouQuestion.primaryEntityId, input.includePrimaryEmailId)
+      : null,
+    input.includeQuestionId
+      ? eq(needsYouQuestion.id, input.includeQuestionId)
+      : null,
+  ].filter((clause): clause is NonNullable<typeof clause> => clause !== null);
+  if (matchers.length === 0) return [];
+  return await repositoryQueries(db)
+    .select()
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.kind, "vendor_sender"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        matchers.length === 1 ? matchers[0] : or(...matchers),
+      ),
+    )
+    .orderBy(asc(needsYouQuestion.id))
+    .for("update");
+}
+
+/**
  * Closes open `vendor_sender` questions for one normalized sender address
  * (for example, once the sender is verified, excluded, or no longer unmapped).
  */
@@ -413,6 +461,13 @@ export async function dismissOpenVendorSenderQuestionsForSender(
   const parsed = vendorEmailSender.safeParse(senderAddress(sender) ?? sender);
   if (!parsed.success) return 0;
   const normalized = parsed.data;
+  // Lock the complete open question set for this sender in `ORDER BY id ASC`
+  // first so concurrent confirmation/reconciliation callers for the same sender
+  // acquire row locks in the same deterministic order and never deadlock on the
+  // UPDATE below (Postgres cannot sort row locks inside a bare UPDATE).
+  await lockOpenVendorSenderQuestionsForSender(db, {
+    senderAddress: normalized,
+  });
   const rows = await repositoryQueries(db)
     .update(needsYouQuestion)
     .set({
@@ -481,7 +536,8 @@ export type VendorSenderEligibilityFailureReason =
   | "sender_already_verified"
   | "sender_domain_proven"
   | "claim_has_proven_sender"
-  | "candidate_mismatch_or_ambiguous";
+  | "candidate_mismatch_or_ambiguous"
+  | "vendor_invalid";
 
 type SenderBlockedReason =
   | "sender_excluded"
@@ -1105,33 +1161,19 @@ export async function reconcilePrimaryVendorSenderQuestion(
 ): Promise<void> {
   const q = repositoryQueries(db);
   const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
-  // Lock the open `NeedsYouQuestion` rows `FOR UPDATE` so a concurrent
-  // `validateConfirmVendorSenderBeforeAnswer` (which may skip the per-sender
-  // advisory lock inside `cubby:money`) serializes on the row itself.
+  // Lock the open `NeedsYouQuestion` rows `FOR UPDATE` in `ORDER BY id ASC` so
+  // a concurrent `validateConfirmVendorSenderBeforeAnswer` (which may skip the
+  // per-sender advisory lock inside `cubby:money`) and
+  // `dismissOpenVendorSenderQuestionsForSender` all acquire the same rows in
+  // the same order and never deadlock when two open questions exist for one
+  // sender (Vendor A and Vendor B).
   // `reconcilePrimaryVendorSenderQuestion` never acquires `sender-attribution`,
   // `cubby:money`, or `Vendor FOR UPDATE`, so there is no deadlock cycle.
-  const openForEmail = await q
-    .select({
-      id: needsYouQuestion.id,
-      primaryEntityId: needsYouQuestion.primaryEntityId,
-      secondaryEntityId: needsYouQuestion.secondaryEntityId,
-      metadata: needsYouQuestion.metadata,
-    })
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.kind, "vendor_sender"),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        eq(needsYouQuestion.primaryEntity, "email"),
-        fallbackSender
-          ? or(
-              eq(needsYouQuestion.primaryEntityId, row.id),
-              sql`${needsYouQuestion.metadata}->>'senderAddress' = ${fallbackSender}`,
-            )
-          : eq(needsYouQuestion.primaryEntityId, row.id),
-      ),
-    )
-    .for("update");
+  const lockedRows = await lockOpenVendorSenderQuestionsForSender(db, {
+    senderAddress: fallbackSender,
+    includePrimaryEmailId: row.id,
+  });
+  const openForEmail = lockedRows.filter((r) => r.primaryEntity === "email");
   if (openForEmail.length === 0) return;
 
   for (const existing of openForEmail) {
@@ -1275,7 +1317,7 @@ export async function validateVendorSenderQuestionForConfirmation(
   if (!row.secondaryEntityId || row.secondaryEntity !== "vendor") {
     return {
       eligible: false,
-      reason: "candidate_mismatch_or_ambiguous",
+      reason: "vendor_invalid",
       address: input.sender,
     };
   }
@@ -1293,7 +1335,7 @@ export async function validateVendorSenderQuestionForConfirmation(
   ) {
     return {
       eligible: false,
-      reason: "candidate_mismatch_or_ambiguous",
+      reason: "vendor_invalid",
       address: input.sender,
     };
   }
