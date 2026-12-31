@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "c5798ea8-95ba-4608-b5dc-9d092664917b",
+  "id": "6bf418e7-a3c6-490d-95e4-3afbd94dc93f",
   "prevIds": [
     "838203a0-19fc-4125-9c7e-f34b6c29db96"
   ],
@@ -119,6 +119,27 @@
         "n|col|public.SearchDocument.catalogXid",
         "n|col|public.SearchDocument.catalogRevision"
       ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_catalog_uninitialized_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_catalog_uninitialized_idx",
+        "n|idx|public.SearchDocument_catalog_uninitialized_idx",
+        "e|idx|public.SearchDocument_catalog_uninitialized_idx",
+        "n|rel|public.SearchDocument_catalog_uninitialized_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.updatedAt",
+        "n|col|public.SearchDocument.id"
+      ]
     }
   ],
   "deltas": [
@@ -221,7 +242,7 @@
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
-        "default": "pg_current_xact_id()",
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"
@@ -275,6 +296,36 @@
         ],
         "isUnique": false,
         "where": "\"catalogXid\" IS NOT NULL AND \"catalogRevision\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_catalog_uninitialized_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updatedAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "(\"catalogRevision\" IS NULL OR \"catalogXid\" IS NULL) AND \"entityKind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal')",
         "with": "",
         "method": "btree",
         "entityType": "indexes"

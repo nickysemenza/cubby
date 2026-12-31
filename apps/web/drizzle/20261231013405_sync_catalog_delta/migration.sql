@@ -11,24 +11,10 @@ VALUES ('default', 0)
 ON CONFLICT ("id") DO NOTHING;
 --> statement-breakpoint
 ALTER TABLE "SearchDocument" ADD COLUMN "catalogRevision" bigint;--> statement-breakpoint
-ALTER TABLE "SearchDocument" ADD COLUMN "catalogXid" xid8 DEFAULT pg_current_xact_id();--> statement-breakpoint
-WITH ordered AS (
-	SELECT id, nextval('"SearchDocument_catalogRevision_seq"') AS rev
-	FROM (
-		SELECT id
-		FROM "SearchDocument"
-		WHERE "catalogRevision" IS NULL
-		ORDER BY "updatedAt" ASC, id ASC
-	) sorted
-)
-UPDATE "SearchDocument" d
-SET "catalogRevision" = ordered.rev,
-	"catalogXid" = pg_current_xact_id()
-FROM ordered
-WHERE d.id = ordered.id;
---> statement-breakpoint
+ALTER TABLE "SearchDocument" ADD COLUMN "catalogXid" xid8;--> statement-breakpoint
 CREATE INDEX "SearchDocument_catalog_revision_idx" ON "SearchDocument" ("catalogRevision") WHERE "catalogRevision" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "SearchDocument_catalog_xid_revision_idx" ON "SearchDocument" ("catalogXid","catalogRevision") WHERE "catalogXid" IS NOT NULL AND "catalogRevision" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "SearchDocument_catalog_uninitialized_idx" ON "SearchDocument" ("updatedAt","id") WHERE ("catalogRevision" IS NULL OR "catalogXid" IS NULL) AND "entityKind" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal');--> statement-breakpoint
 CREATE OR REPLACE FUNCTION search_document_stamp_catalog_revision() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -66,3 +52,37 @@ CREATE TRIGGER "SearchDocument_stamp_catalog_revision_trigger"
 BEFORE INSERT OR UPDATE ON "SearchDocument"
 FOR EACH ROW
 EXECUTE FUNCTION search_document_stamp_catalog_revision();
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION entity_stamp_catalog_revision() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.kind IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal')
+    AND (
+      NEW."deletedAt" IS DISTINCT FROM OLD."deletedAt"
+      OR NEW."mergedIntoId" IS DISTINCT FROM OLD."mergedIntoId"
+      OR NEW.shortcode IS DISTINCT FROM OLD.shortcode
+    )
+  THEN
+    UPDATE "SearchDocument"
+    SET "catalogRevision" = NULL
+    WHERE "entityId" = NEW.id
+      AND "entityKind" = NEW.kind
+      AND "deletedAt" IS NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS "Entity_stamp_catalog_revision_trigger" ON "Entity";--> statement-breakpoint
+CREATE TRIGGER "Entity_stamp_catalog_revision_trigger"
+AFTER UPDATE ON "Entity"
+FOR EACH ROW
+WHEN (
+  NEW.kind IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'project', 'task', 'vendor', 'plant', 'planting', 'gardenEntry', 'meal')
+  AND (
+    NEW."deletedAt" IS DISTINCT FROM OLD."deletedAt"
+    OR NEW."mergedIntoId" IS DISTINCT FROM OLD."mergedIntoId"
+    OR NEW.shortcode IS DISTINCT FROM OLD.shortcode
+  )
+)
+EXECUTE FUNCTION entity_stamp_catalog_revision();

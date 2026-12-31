@@ -90,6 +90,10 @@ import {
   fuzzyExcludedEntityKinds,
   searchableEntitySchema,
 } from "@cubby/schemas/search-types";
+import {
+  CATALOG_SYNC_ENTITY_KINDS,
+  catalogSyncEntitySchema,
+} from "@cubby/schemas/sync";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -312,7 +316,7 @@ export const searchDocument = pgTable(
     /** Monotonic revision stamped by trigger on catalog-visible writes and tombstones. */
     catalogRevision: bigint("catalogRevision", { mode: "bigint" }),
     /** Writing transaction ID stamped alongside `catalogRevision` for commit-order-safe delta scans. */
-    catalogXid: pgXid8("catalogXid").default(sql`pg_current_xact_id()`),
+    catalogXid: pgXid8("catalogXid"),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -355,6 +359,11 @@ export const searchDocument = pgTable(
       .on(table.catalogXid, table.catalogRevision)
       .where(
         sql`${table.catalogXid} IS NOT NULL AND ${table.catalogRevision} IS NOT NULL`,
+      ),
+    index("SearchDocument_catalog_uninitialized_idx")
+      .on(table.updatedAt, table.id)
+      .where(
+        sql`(${table.catalogRevision} IS NULL OR ${table.catalogXid} IS NULL) AND ${table.entityKind} IN (${sqlEnumList(catalogSyncEntitySchema, CATALOG_SYNC_ENTITY_KINDS)})`,
       ),
   ],
 );

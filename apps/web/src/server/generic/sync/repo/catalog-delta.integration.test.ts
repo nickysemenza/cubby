@@ -31,6 +31,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import {
+  backfillPendingCatalogRevisions,
   encodeCatalogDeltaCursor,
   formatCatalogMemberKey,
   parseCatalogDeltaCursor,
@@ -577,6 +578,7 @@ describe("sync.catalogDelta", () => {
         serverRevision: boot.serverRevision,
         items: [],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: null,
       });
     }
@@ -772,6 +774,536 @@ describe("sync.catalogDelta", () => {
       op: "delete",
       entityKind: "product",
       entityId: product.entityId,
+    });
+  });
+
+  it("completes multi-page bootstrap cleanly when CatalogDeltaState.minRetainedRevision is above early page revisions", async () => {
+    const products = [];
+    for (let i = 1; i <= 5; i += 1) {
+      products.push(
+        await createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name: `Synthetic Retention Item ${i}` }),
+          ctx.actor,
+        ),
+      );
+    }
+    await refreshDocs(
+      ctx.db,
+      products.map((product) => ({
+        entityKind: "product" as const,
+        entityId: product.entityId,
+      })),
+    );
+
+    // Raise minRetainedRevision strictly above all 5 items' revisions (and above
+    // page 1's last row revision) so the old revision-based check would loop forever.
+    const maxRevResult = await getDb(ctx.db).execute<{ maxRev: string }>(sql`
+      SELECT COALESCE(MAX("catalogRevision"), 0)::text AS "maxRev"
+      FROM "SearchDocument"
+    `);
+    const elevatedMinRetained = BigInt(maxRevResult.rows[0]!.maxRev) + 100n;
+    const stateRowId = "default";
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "CatalogDeltaState" ("id", "minRetainedRevision")
+      VALUES (${stateRowId}, ${elevatedMinRetained.toString()}::bigint)
+      ON CONFLICT ("id") DO UPDATE
+      SET "minRetainedRevision" = EXCLUDED."minRetainedRevision",
+          "updatedAt" = now()
+    `);
+
+    const deliveredIds: string[] = [];
+    let cursor: string | null = null;
+    let firstPageCursor: string | null = null;
+    let pages = 0;
+
+    while (true) {
+      pages += 1;
+      const page = await readCatalogDelta(ctx.db, {
+        cursor,
+        limit: 2,
+        member: null,
+        memberKey: TEST_MEMBER_KEY,
+        appOrigin: TEST_ORIGIN,
+      });
+      expect(page.resetRequired).toBe(false);
+      expect(page.nextCursor).not.toBeNull();
+      if (pages === 1) {
+        firstPageCursor = page.nextCursor;
+      }
+      deliveredIds.push(...page.items.map((item) => item.entityId));
+      cursor = page.nextCursor;
+      if (!page.hasMore) break;
+      expect(pages).toBeLessThan(10);
+    }
+
+    const parsedFirst = parseCatalogDeltaCursor(firstPageCursor!);
+    expect(parsedFirst).toMatchObject({
+      mode: "bootstrap",
+      bootstrapMinRetainedRevision: elevatedMinRetained,
+    });
+    expect(parsedFirst!.revision).toBeLessThan(elevatedMinRetained);
+
+    expect(pages).toBe(3);
+    expect(new Set(deliveredIds)).toEqual(
+      new Set(products.map((product) => product.entityId)),
+    );
+
+    // Subsequent incremental pull succeeds without falsely tripping minRetainedRevision.
+    const idle = await readCatalogDelta(ctx.db, {
+      cursor,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(idle.resetRequired).toBe(false);
+    expect(idle.items).toEqual([]);
+    expect(idle.hasMore).toBe(false);
+
+    // New writes after bootstrap still stream cleanly in incremental mode.
+    const sixth = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Retention Item 6" }),
+      ctx.actor,
+    );
+    await refreshDocs(ctx.db, [
+      { entityKind: "product", entityId: sixth.entityId },
+    ]);
+    const afterSixth = await readCatalogDelta(ctx.db, {
+      cursor: idle.nextCursor,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(afterSixth.resetRequired).toBe(false);
+    expect(afterSixth.items).toHaveLength(1);
+    expect(afterSixth.items[0]).toMatchObject({
+      op: "upsert",
+      entityKind: "product",
+      entityId: sixth.entityId,
+    });
+
+    // If minRetainedRevision advances mid-bootstrap, an older bootstrap cursor resets.
+    await getDb(ctx.db).execute(sql`
+      UPDATE "CatalogDeltaState"
+      SET "minRetainedRevision" = ${(elevatedMinRetained + 10n).toString()}::bigint,
+          "updatedAt" = now()
+      WHERE id = ${stateRowId}
+    `);
+    const staleBootstrap = await readCatalogDelta(ctx.db, {
+      cursor: firstPageCursor,
+      limit: 2,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(staleBootstrap.resetRequired).toBe(true);
+    expect(staleBootstrap.nextCursor).toBeNull();
+  });
+
+  it("emits tombstones and shortcode updates when ONLY Entity.deletedAt, Entity.mergedIntoId, or Entity.shortcode changes", async () => {
+    const keeper = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Trigger Keeper" }),
+      ctx.actor,
+    );
+    const deletedOnly = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Trigger Delete Target" }),
+      ctx.actor,
+    );
+    const mergedOnly = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Trigger Merge Target" }),
+      ctx.actor,
+    );
+    await refreshDocs(ctx.db, [
+      { entityKind: "product", entityId: keeper.entityId },
+      { entityKind: "product", entityId: deletedOnly.entityId },
+      { entityKind: "product", entityId: mergedOnly.entityId },
+    ]);
+
+    // Insert a standalone Entity + SearchDocument row so we can update ONLY
+    // Entity.shortcode directly (without a payload FK blocking shortcode mutation).
+    const shortcodeEntityId = crypto.randomUUID();
+    const initialShortcode = "PRD-TRIG1A";
+    const updatedShortcode = "PRD-TRIG2B";
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "Entity" (id, kind, shortcode)
+      VALUES (${shortcodeEntityId}::uuid, ${catalogSyncEntitySchema.enum.product}, ${initialShortcode})
+    `);
+    await getDb(ctx.db).execute(sql`
+      INSERT INTO "SearchDocument" (
+        id, "entityKind", "entityId", title, body, "normalizedText", "sourceHash"
+      )
+      VALUES (
+        ${crypto.randomUUID()}::uuid,
+        ${catalogSyncEntitySchema.enum.product},
+        ${shortcodeEntityId}::uuid,
+        'Synthetic Shortcode Target',
+        'Synthetic Shortcode Target',
+        'synthetic shortcode target',
+        'synthetic-hash-shortcode'
+      )
+    `);
+
+    const boot = await readCatalogDelta(ctx.db, {
+      cursor: null,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(boot.resetRequired).toBe(false);
+    expect(boot.items).toHaveLength(4);
+    let cursor = boot.nextCursor!;
+
+    // 1. Mutate ONLY Entity.deletedAt (do NOT touch SearchDocument).
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Entity"
+      SET "deletedAt" = now()
+      WHERE id = ${deletedOnly.entityId}::uuid
+    `);
+    const afterDeletedAt = await readCatalogDelta(ctx.db, {
+      cursor,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(afterDeletedAt.items).toHaveLength(1);
+    expect(afterDeletedAt.items[0]).toMatchObject({
+      op: "delete",
+      entityKind: "product",
+      entityId: deletedOnly.entityId,
+    });
+    cursor = afterDeletedAt.nextCursor!;
+
+    // 2. Mutate ONLY Entity.mergedIntoId on an already-deleted entity (without
+    // touching SearchDocument) AND set mergedIntoId + deletedAt on a live entity.
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Entity"
+      SET "mergedIntoId" = ${keeper.entityId}::uuid
+      WHERE id = ${deletedOnly.entityId}::uuid
+    `);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Entity"
+      SET "deletedAt" = now(),
+          "mergedIntoId" = ${keeper.entityId}::uuid
+      WHERE id = ${mergedOnly.entityId}::uuid
+    `);
+    const afterMergedInto = await readCatalogDelta(ctx.db, {
+      cursor,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(afterMergedInto.items).toHaveLength(2);
+    expect(
+      afterMergedInto.items.map((item) => ({
+        op: item.op,
+        entityId: item.entityId,
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        { op: "delete", entityId: deletedOnly.entityId },
+        { op: "delete", entityId: mergedOnly.entityId },
+      ]),
+    );
+    cursor = afterMergedInto.nextCursor!;
+
+    // 3. Mutate ONLY Entity.shortcode (do NOT touch SearchDocument).
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Entity"
+      SET shortcode = ${updatedShortcode}
+      WHERE id = ${shortcodeEntityId}::uuid
+    `);
+    const afterShortcode = await readCatalogDelta(ctx.db, {
+      cursor,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(afterShortcode.items).toHaveLength(1);
+    expect(afterShortcode.items[0]).toMatchObject({
+      op: "upsert",
+      entityKind: "product",
+      entityId: shortcodeEntityId,
+      id: updatedShortcode,
+      title: "Synthetic Shortcode Target",
+    });
+  });
+
+  it("reports hasPendingCommits when committed catalog rows sit at or above snapshot xmin behind an open transaction", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Pending Commit Item" }),
+      ctx.actor,
+    );
+    await refreshDocs(ctx.db, [
+      { entityKind: "product", entityId: product.entityId },
+    ]);
+
+    const boot = await readCatalogDelta(ctx.db, {
+      cursor: null,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(boot.hasPendingCommits).toBe(false);
+    let cursor = boot.nextCursor!;
+
+    const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
+    const txA = await pool.connect();
+    const txB = await pool.connect();
+    try {
+      // Hold txA open with an assigned xid so xmin stays pinned <= xid(txA).
+      await txA.query("BEGIN");
+      await txA.query("SELECT pg_current_xact_id()");
+
+      // Commit txB at xid(txB) > xid(txA) >= xmin.
+      await txB.query("BEGIN");
+      await txB.query(
+        `UPDATE "SearchDocument" SET title = 'Synthetic Pending Commit Item V2' WHERE "entityKind" = 'product' AND "entityId" = $1::uuid`,
+        [product.entityId],
+      );
+      await txB.query("COMMIT");
+
+      const whileOpen = await readCatalogDelta(ctx.db, {
+        cursor,
+        limit: 50,
+        member: null,
+        memberKey: TEST_MEMBER_KEY,
+        appOrigin: TEST_ORIGIN,
+      });
+      expect(whileOpen.resetRequired).toBe(false);
+      expect(whileOpen.items).toEqual([]);
+      expect(whileOpen.hasMore).toBe(false);
+      expect(whileOpen.hasPendingCommits).toBe(true);
+      cursor = whileOpen.nextCursor!;
+
+      // Roll back txA — txB's committed change is now strictly below xmin.
+      await txA.query("ROLLBACK");
+
+      const afterRollback = await readCatalogDelta(ctx.db, {
+        cursor,
+        limit: 50,
+        member: null,
+        memberKey: TEST_MEMBER_KEY,
+        appOrigin: TEST_ORIGIN,
+      });
+      expect(afterRollback.resetRequired).toBe(false);
+      expect(afterRollback.items).toHaveLength(1);
+      expect(afterRollback.items[0]).toMatchObject({
+        op: "upsert",
+        entityKind: "product",
+        entityId: product.entityId,
+        title: "Synthetic Pending Commit Item V2",
+      });
+      expect(afterRollback.hasMore).toBe(false);
+      expect(afterRollback.hasPendingCommits).toBe(false);
+    } finally {
+      await txA.query("ROLLBACK").catch(() => undefined);
+      await txB.query("ROLLBACK").catch(() => undefined);
+      txA.release();
+      txB.release();
+      await pool.end();
+    }
+  });
+
+  it("lazily backfills pre-migration rows with NULL catalogRevision/catalogXid and delivers every row", async () => {
+    const products = [];
+    for (let i = 1; i <= 4; i += 1) {
+      products.push(
+        await createProductIdentityFixture(
+          ctx.db,
+          makeProductInput({ name: `Synthetic Pre-Migration Item ${i}` }),
+          ctx.actor,
+        ),
+      );
+    }
+    await refreshDocs(
+      ctx.db,
+      products.map((product) => ({
+        entityKind: "product" as const,
+        entityId: product.entityId,
+      })),
+    );
+
+    // Simulate pre-migration rows created before the catalog columns existed.
+    await getDb(ctx.db).execute(sql`
+      ALTER TABLE "SearchDocument"
+      DISABLE TRIGGER "SearchDocument_stamp_catalog_revision_trigger"
+    `);
+    try {
+      await getDb(ctx.db).execute(sql`
+        UPDATE "SearchDocument"
+        SET "catalogRevision" = NULL,
+            "catalogXid" = NULL
+        WHERE "entityKind" = ${catalogSyncEntitySchema.enum.product}
+      `);
+    } finally {
+      await getDb(ctx.db).execute(sql`
+        ALTER TABLE "SearchDocument"
+        ENABLE TRIGGER "SearchDocument_stamp_catalog_revision_trigger"
+      `);
+    }
+
+    // Verify bounded helper stamps at most batchSize rows at a time.
+    const stampedFirst = await backfillPendingCatalogRevisions(ctx.db, 2);
+    expect(stampedFirst).toBe(2);
+
+    // Now let readCatalogDelta lazily backfill the remaining 2 rows and deliver all 4.
+    const delivered: CatalogDeltaItem[] = [];
+    let cursor: string | null = null;
+    while (true) {
+      const page = await readCatalogDelta(ctx.db, {
+        cursor,
+        limit: 2,
+        member: null,
+        memberKey: TEST_MEMBER_KEY,
+        appOrigin: TEST_ORIGIN,
+      });
+      expect(page.resetRequired).toBe(false);
+      expect(page.hasPendingCommits).toBe(false);
+      delivered.push(...page.items);
+      cursor = page.nextCursor;
+      if (!page.hasMore) break;
+    }
+
+    expect(delivered).toHaveLength(4);
+    expect(new Set(delivered.map((item) => item.entityId))).toEqual(
+      new Set(products.map((product) => product.entityId)),
+    );
+    for (const item of delivered) {
+      expect(BigInt(item.revision)).toBeGreaterThan(0n);
+    }
+
+    const remainingNull = await getDb(ctx.db).execute<{ count: number }>(sql`
+      SELECT count(*)::int AS count
+      FROM "SearchDocument"
+      WHERE "catalogRevision" IS NULL OR "catalogXid" IS NULL
+    `);
+    expect(remainingNull.rows[0]?.count).toBe(0);
+  });
+
+  it("rejects out-of-range numeric cursors and impossible future xid/revision cursors cleanly without SQL errors", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Bounds Item" }),
+      ctx.actor,
+    );
+    await refreshDocs(ctx.db, [
+      { entityKind: "product", entityId: product.entityId },
+    ]);
+
+    const boot = await readCatalogDelta(ctx.db, {
+      cursor: null,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    const parsed = parseCatalogDeltaCursor(boot.nextCursor!)!;
+    expect(parsed.mode).toBe("incremental");
+
+    const prefix = `v1:${parsed.schemaVersion}:${parsed.memberKey}:${parsed.envFingerprint}`;
+
+    // 1. Out-of-range bigint (> 2^63 - 1) and xid8 (> 2^64 - 1) strings must
+    // fail parsing cleanly and return resetRequired: true without SQL errors.
+    const outOfRangeCursors = [
+      `${prefix}:i:${parsed.xid.toString()}:9223372036854775808`,
+      `${prefix}:i:18446744073709551616:${parsed.revision.toString()}`,
+      `${prefix}:i:999999999999999999999999999:1`,
+      `${prefix}:b:18446744073709551616:0:1:1`,
+      `${prefix}:b:${parsed.xid.toString()}:9223372036854775808:1:1`,
+    ];
+    for (const rawCursor of outOfRangeCursors) {
+      expect(parseCatalogDeltaCursor(rawCursor)).toBeNull();
+      const res = await readCatalogDelta(ctx.db, {
+        cursor: rawCursor,
+        member: null,
+        memberKey: TEST_MEMBER_KEY,
+        appOrigin: TEST_ORIGIN,
+      });
+      expect(res.resetRequired).toBe(true);
+      expect(res.items).toEqual([]);
+      expect(res.nextCursor).toBeNull();
+    }
+
+    // 2. Syntactically valid impossible future xid, revision, and bootstrap ceilingXid
+    // must return resetRequired: true instead of suppressing future deltas.
+    const futureCursors = [
+      encodeCatalogDeltaCursor({
+        ...parsed,
+        xid: parsed.xid + 100000n,
+      }),
+      encodeCatalogDeltaCursor({
+        ...parsed,
+        revision: parsed.revision + 100000n,
+      }),
+      encodeCatalogDeltaCursor({
+        mode: "bootstrap",
+        schemaVersion: parsed.schemaVersion,
+        memberKey: parsed.memberKey,
+        envFingerprint: parsed.envFingerprint,
+        ceilingXid: parsed.xid + 100000n,
+        bootstrapMinRetainedRevision: 0n,
+        xid: parsed.xid,
+        revision: parsed.revision,
+      }),
+    ];
+    for (const futureCursor of futureCursors) {
+      expect(parseCatalogDeltaCursor(futureCursor)).not.toBeNull();
+      const res = await readCatalogDelta(ctx.db, {
+        cursor: futureCursor,
+        member: null,
+        memberKey: TEST_MEMBER_KEY,
+        appOrigin: TEST_ORIGIN,
+      });
+      expect(res.resetRequired).toBe(true);
+      expect(res.items).toEqual([]);
+      expect(res.nextCursor).toBeNull();
+    }
+
+    // After resetting, a fresh bootstrap + subsequent mutation streams normally.
+    const recovered = await readCatalogDelta(ctx.db, {
+      cursor: null,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(recovered.resetRequired).toBe(false);
+    expect(recovered.items).toHaveLength(1);
+
+    await updateProduct(
+      ctx.db,
+      product.entityId,
+      { name: "Synthetic Bounds Item V2" },
+      ctx.actor,
+    );
+    await refreshDocs(ctx.db, [
+      { entityKind: "product", entityId: product.entityId },
+    ]);
+    const followUp = await readCatalogDelta(ctx.db, {
+      cursor: recovered.nextCursor,
+      limit: 50,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
+    expect(followUp.resetRequired).toBe(false);
+    expect(followUp.items).toHaveLength(1);
+    expect(followUp.items[0]).toMatchObject({
+      op: "upsert",
+      entityId: product.entityId,
+      title: "Synthetic Bounds Item V2",
     });
   });
 });
