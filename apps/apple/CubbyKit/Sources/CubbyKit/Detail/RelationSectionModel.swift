@@ -69,7 +69,9 @@ public final class RelationSectionModel: Identifiable {
         self.list = GenericEntityListModel(
             descriptor: target,
             client: client,
-            pageSize: plan.pageSize,
+            // The overview and the full tab page through one list, so its first page always holds
+            // every row the overview could draw.
+            pageSize: max(plan.pageSize, overviewLimit.map(OverviewRows.readSize) ?? 0),
             sort: sort,
             filters: scope,
             view: .table,
@@ -78,9 +80,8 @@ public final class RelationSectionModel: Identifiable {
     }
 
     private func recordHasMoreFromMeta() {
-        guard let meta = list.meta else { return }
-        let listed = meta.totalCount ?? (list.hasMore ? nil : list.rows.count)
-        let overflows = overviewLimit.flatMap { limit in listed.map { $0 > limit } } ?? false
+        guard list.meta != nil else { return }
+        let overflows = list.listedCount.map { OverviewRows.holds(overviewLimit, total: $0) } ?? false
         lastKnownHasMore = list.hasMore || overflows
     }
 
@@ -206,11 +207,15 @@ public final class RelationSectionModel: Identifiable {
     public var moneyTotal: Double? { moneySummary?.value }
 
     /// Heading count label (`"2"`, `"2 · $51"`, or `"2 · avg $1,175"`).
-    public var headingCountText: String? {
+    public var headingCountText: String? { headingCountText(rowsHeld: false) }
+
+    /// `headingCountText` beside rows that may not be all of them. The money covers every matching
+    /// row, so it says so (`"40 · $51 for all"`) when the list below it holds some back.
+    public func headingCountText(rowsHeld: Bool) -> String? {
         guard let count = effectiveDirectCount, count > 0 else { return nil }
         let label = ValueFormat.count(count)
         guard let summary = moneySummary else { return label }
-        let formatted = ValueFormat.currency(summary.value)
+        let formatted = ValueFormat.currency(summary.value) + (rowsHeld ? " for all" : "")
         return summary.kind == .avg
             ? "\(label) · avg \(formatted)"
             : "\(label) · \(formatted)"

@@ -554,6 +554,18 @@ struct FieldsSectionView: View {
 
     var hasVisibleRows: Bool { !visibleFields.isEmpty }
 
+    /// Recorded text too long to read in a narrow facts column. Text the page already leads with
+    /// as its title stays where it is.
+    var longProseFields: [FieldDescriptor] {
+        visibleFields.filter { field in
+            guard field.kind != .identifier, field.reference == nil, field.itemsPath == nil,
+                let value = displayText(field),
+                externalURL(field, value: value) == nil
+            else { return false }
+            return isLongProse(value) && value != row.title
+        }
+    }
+
     private var displayedRows: [FieldDescriptor] {
         let all = visibleFields
         guard let rowSlice else { return all }
@@ -1066,8 +1078,10 @@ struct FieldsSectionView: View {
     /// value column, prose wrapped into a narrow ragged-left block or truncated.
     private func isProse(_ field: FieldDescriptor, value: String) -> Bool {
         guard field.kind != .identifier, externalURL(field, value: value) == nil else { return false }
-        return field.controlKind == .textarea || value.count > 80 || value.contains("\n")
+        return field.controlKind == .textarea || isLongProse(value)
     }
+
+    private func isLongProse(_ value: String) -> Bool { value.count > 80 || value.contains("\n") }
 
     private func proseRow(_ field: FieldDescriptor, value: String) -> some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

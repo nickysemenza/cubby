@@ -315,8 +315,8 @@ public struct ReportPresentation: Hashable, Sendable {
         /// `report-limit.ts`. Both `RecordPageLoadStore` (for View all) and `RecordsBlockView`
         /// (for row slicing) call this so they never disagree.
         public func isCutTo(_ limit: Int?) -> Bool {
-            guard let limit, case .records(let records) = self else { return false }
-            return records.rows.count > limit
+            guard case .records(let records) = self else { return false }
+            return OverviewRows.holds(limit, total: records.rows.count)
                 && !records.filmstrip
                 && !records.timeline
                 && !records.hasOtherPresentation
