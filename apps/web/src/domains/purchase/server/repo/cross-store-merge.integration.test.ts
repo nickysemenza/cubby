@@ -1287,6 +1287,46 @@ describe("cross-store purchase merge", () => {
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 
+  it("does not let income on a paid order make room for another store's charge", async () => {
+    const world = await seedWorld();
+    const paid = await seedOrder(world, {
+      orderId: "SYN-INCOME-1",
+      lines: [{ name: "Coat", costMinor: 10000n }],
+    });
+    for (const [kind, amountMinor] of [
+      ["purchase", 10000n],
+      ["income", -4000n],
+    ] as const) {
+      const txRow = await seedBankTransaction(ctx.db, {
+        accountId: world.cardAccount.id,
+        amount: amountMinor,
+        kind,
+        status: "posted",
+        merchant: world.orderStore.name,
+        rawDescription: world.orderStore.name,
+        transactionDate: ORDER_DATE,
+        postedDate: ORDER_DATE,
+      });
+      await createPurchaseEventRecords(
+        ctx.db,
+        "FinancialTransactionAllocation",
+        [
+          {
+            transactionId: txRow.id,
+            purchaseId: paid.purchase.id,
+            amountMinor,
+            confirmsMerchant: false,
+          },
+        ],
+        ctx.actor,
+      );
+    }
+    const extra = await seedBankDonor(world, { amountMinor: 4000n });
+    await expect(merge(paid.purchase, [extra.purchase])).rejects.toThrow(
+      /exceeds the .* settlement tolerance/i,
+    );
+  });
+
   it("checks settlement conflicts against the final post-fold keeper when a same-store duplicate brings in a purchaser override", async () => {
     const world = await seedWorld();
     const memberB = await insertWithShortcode(ctx.db, "ledgerParty", {

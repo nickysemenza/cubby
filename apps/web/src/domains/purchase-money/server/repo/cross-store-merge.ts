@@ -519,8 +519,18 @@ export async function settleMergedPurchase(
       `${keeper.shortcode} has no priced order spending to reconcile against its bank charges.`,
     );
 
+  // Money that came back (sale income, reimbursements) is not payment to the
+  // store, so it must not hide a charge that overpays the order.
+  const reimbursementCodes = new Set(
+    liveExpenses
+      .filter((e) => e.economicRole === "reimbursement")
+      .map((e) => e.bookingTransactionCode),
+  );
   const grossAllocs = linkedAllocs.filter(
-    (a) => !refundGraph.allocationIds.has(a.allocation.id),
+    (a) =>
+      a.transaction.kind !== "income" &&
+      !reimbursementCodes.has(a.transaction.shortcode) &&
+      !refundGraph.allocationIds.has(a.allocation.id),
   );
   const storedValue = summarizeStoredValueEvidence(
     keeperId,
