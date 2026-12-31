@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "d91fc633-c637-447b-a088-126b379b018d",
+  "id": "7f1d9f54-1c9e-43e1-bf94-25bdb931efa8",
   "prevIds": [
     "bd9be0b1-64f0-45d6-9152-076c049fccf2"
   ],
@@ -47,7 +47,7 @@
       "sharedWrites": []
     },
     {
-      "statementType": "drop_column",
+      "statementType": "alter_column",
       "statementTarget": [
         "column",
         "public",
@@ -55,14 +55,14 @@
         "searchVector"
       ],
       "writes": [
-        "s|col|public.SearchDocument.searchVector",
-        "n|col|public.SearchDocument.searchVector",
-        "e|col|public.SearchDocument.searchVector"
+        "s|colprop|public.SearchDocument.searchVector.notNull"
       ],
       "reads": [
         "n|tbl|public.SearchDocument",
-        "n|sch|public"
-      ]
+        "n|sch|public",
+        "n|col|public.SearchDocument.searchVector"
+      ],
+      "sqlHash": "52c61f9763df093b"
     }
   ],
   "deltas": [
@@ -104,10 +104,6 @@
     },
     {
       "op": "drop",
-      "key": "columns\u0000[\"public\",\"SearchDocument\",\"searchVector\"]"
-    },
-    {
-      "op": "drop",
       "key": "indexes\u0000[\"public\",\"ImageEvidence_entity_fk_idx\"]"
     },
     {
@@ -125,6 +121,13 @@
     {
       "op": "drop",
       "key": "uniques\u0000[\"public\",\"ImageEvidence\",\"ImageEvidence_inputHash_key\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"SearchDocument\",\"searchVector\"]",
+      "set": {
+        "notNull": false
+      }
     }
   ]
 }

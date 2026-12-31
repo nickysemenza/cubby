@@ -266,6 +266,8 @@ export const searchDocument = pgTable(
     body: text("body").notNull(),
     imageText: text("imageText").notNull().default(""),
     normalizedText: text("normalizedText").notNull(),
+    /** Deprecated legacy full-text vector; kept nullable for zero-downtime rollout until the next wave drops it. */
+    searchVector: pgTsVector("searchVector"),
     /** Kind-tagged words of the names (`search-tags.ts`); NULL only on tombstones older than the column. */
     nameTags: pgTsVector("nameTags"),
     /** Kind-tagged words found only in the subtitle, body or photo captions. */
