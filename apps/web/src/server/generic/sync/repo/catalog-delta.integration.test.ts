@@ -1219,7 +1219,16 @@ describe("sync.catalogDelta", () => {
     const stampedFirst = await backfillPendingCatalogRevisions(ctx.db, 2);
     expect(stampedFirst).toBe(2);
 
-    // Now let readCatalogDelta lazily backfill the remaining 2 rows and deliver all 4.
+    // The first read lazily backfills the remaining 2 rows under a new xid, which
+    // a sibling database's open write can keep pending. Discard that page, then
+    // read all 4 rows once the backfill has settled.
+    await readCatalogDelta(ctx.db, {
+      cursor: null,
+      limit: 2,
+      member: null,
+      memberKey: TEST_MEMBER_KEY,
+      appOrigin: TEST_ORIGIN,
+    });
     const delivered: CatalogDeltaItem[] = [];
     let cursor: string | null = null;
     while (true) {
