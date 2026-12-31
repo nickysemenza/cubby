@@ -1829,6 +1829,7 @@ export const mergeVendors = async (
 ): Promise<{
   vendor: RawVendorOut;
   mergeSummary: VendorMergeSummaryOut;
+  receiptId: string;
 }> => {
   const { keepId, loserIds: losers } = await resolveMergeTargets(db, {
     entity: "vendor",
@@ -1836,324 +1837,338 @@ export const mergeVendors = async (
     mergeIds: input.mergeIds,
   });
 
-  const planSummary = await withMoneyLockTransaction(db, async (tx) => {
-    const { value } = await withWriteReceipt(
-      tx,
-      {
-        entityKind: "vendor",
-        survivorId: keepId,
-        donorIds: losers,
-        actor,
-      },
-      () =>
-        withInTransactionForeignPurchaseFx(
-          databaseForTransaction(tx),
+  const { receiptId, value: planSummary } = await withMoneyLockTransaction(
+    db,
+    async (tx) =>
+      withWriteReceipt(
+        tx,
+        {
+          entityKind: "vendor",
+          survivorId: keepId,
+          donorIds: losers,
           actor,
-          async () => {
-            // Take the Shipment lock before taking row locks on Vendor or
-            // Purchase rows so carrier repoints cannot invert lock order with
-            // concurrent Shipment writes referencing those Vendors.
-            await lockShipmentWrites(tx);
-            const targets = [keepId, ...losers];
-            const distinct = await readDistinctVendorPairs(tx);
-            if (
-              targets.some((left, index) =>
-                targets
-                  .slice(index + 1)
-                  .some((right) =>
-                    distinct.has(vendorPair(left, right).join("|")),
-                  ),
+        },
+        () =>
+          withInTransactionForeignPurchaseFx(
+            databaseForTransaction(tx),
+            actor,
+            async () => {
+              // Take the Shipment lock before taking row locks on Vendor or
+              // Purchase rows so carrier repoints cannot invert lock order with
+              // concurrent Shipment writes referencing those Vendors.
+              await lockShipmentWrites(tx);
+              const targets = [keepId, ...losers];
+              const distinct = await readDistinctVendorPairs(tx);
+              if (
+                targets.some((left, index) =>
+                  targets
+                    .slice(index + 1)
+                    .some((right) =>
+                      distinct.has(vendorPair(left, right).join("|")),
+                    ),
+                )
               )
-            )
-              throw createAppError(
-                "CONSTRAINT_VIOLATION",
-                DISTINCT_VENDOR_MERGE_BLOCKER,
-              );
-            await lockVendorSenderSet(tx, targets);
-            await lockAndValidateForDelete(tx, vendor, targets, "Vendor");
-            const designated = await tx
-              .select({ id: vendor.id })
-              .from(vendor)
-              .where(
-                and(inArray(vendor.id, targets), isNotNull(vendor.systemKey)),
-              );
-            if (designated.length)
-              throw createAppError(
-                "CONSTRAINT_VIOLATION",
-                SYSTEM_BRAND_MERGE_BLOCKER,
-              );
+                throw createAppError(
+                  "CONSTRAINT_VIOLATION",
+                  DISTINCT_VENDOR_MERGE_BLOCKER,
+                );
+              await lockVendorSenderSet(tx, targets);
+              await lockAndValidateForDelete(tx, vendor, targets, "Vendor");
+              const designated = await tx
+                .select({ id: vendor.id })
+                .from(vendor)
+                .where(
+                  and(inArray(vendor.id, targets), isNotNull(vendor.systemKey)),
+                );
+              if (designated.length)
+                throw createAppError(
+                  "CONSTRAINT_VIOLATION",
+                  SYSTEM_BRAND_MERGE_BLOCKER,
+                );
 
-            // The fold plan replaces notes; lock their rows before taking that snapshot.
-            await tx
-              .select({ id: purchase.id })
-              .from(purchase)
-              .where(
-                and(inArray(purchase.vendorId, targets), notDeleted(purchase)),
-              )
-              .orderBy(purchase.id)
-              .for("update");
-            const plan = await planVendorMerge(
-              tx,
-              keepId,
-              losers,
-              input.orderChoices,
-            );
-            if (plan.orderChoices.some(({ choice }) => choice === null))
-              throw createAppError(
-                "PURCHASE_MERGE_ORDER_COLLISION",
-                "Review the shared orders in Cubby on the web, or supply orderChoices over MCP.",
+              // The fold plan replaces notes; lock their rows before taking that snapshot.
+              await tx
+                .select({ id: purchase.id })
+                .from(purchase)
+                .where(
+                  and(
+                    inArray(purchase.vendorId, targets),
+                    notDeleted(purchase),
+                  ),
+                )
+                .orderBy(purchase.id)
+                .for("update");
+              const plan = await planVendorMerge(
+                tx,
+                keepId,
+                losers,
+                input.orderChoices,
               );
-            assertBookingFolds(plan.folded.map((fold) => fold.booking));
-            if (plan.orderChoices.length) {
+              if (plan.orderChoices.some(({ choice }) => choice === null))
+                throw createAppError(
+                  "PURCHASE_MERGE_ORDER_COLLISION",
+                  "Review the shared orders in Cubby on the web, or supply orderChoices over MCP.",
+                );
+              assertBookingFolds(plan.folded.map((fold) => fold.booking));
+              if (plan.orderChoices.length) {
+                await recordDecisions(
+                  databaseForTransaction(tx),
+                  actor,
+                  plan.orderChoices.map(({ survivorId, deadId, choice }) => {
+                    if (!choice)
+                      throw new Error("Shared order has no reviewed choice");
+                    return {
+                      channel: "identity" as const,
+                      kind: choice,
+                      subject: recordSubject("purchase", survivorId),
+                      field: recordSubject("purchase", deadId),
+                    };
+                  }),
+                );
+              }
+
+              const named = await tx
+                .select()
+                .from(vendor)
+                .where(inArray(vendor.id, targets));
+              const keeperNamed = named.find(({ id }) => id === keepId);
+              if (!keeperNamed) {
+                throw new Error("The keeper Vendor disappeared after locking.");
+              }
+              const donorRows = named.filter(({ id }) => id !== keepId);
+              const { logoImageId: carriedLogo, ...carried } = plan.carried;
+              // A carried `fields` column is the merging member's decision.
+              const carriedFields = holdFieldsValues("vendor", carried);
+              const carriedColumns = carriedFields.values;
+              if (Object.keys(carriedColumns).length > 0) {
+                await tx
+                  .update(vendor)
+                  .set(carriedColumns)
+                  .where(eq(vendor.id, keepId));
+                await carriedFields.settle(tx, actor, keepId, keeperNamed);
+              }
+              // The losers' names stay Vendor aliases so imports keep finding the keeper.
+              let aliasChange: { from: string[]; to: string[] } | undefined;
+              // Mail discovery and browser imports find the keeper by the losers'
+              // senders and domains too.
+              const unionChanges: Partial<
+                Record<
+                  "orderEmailSenders" | "browserDomains",
+                  { from: string[]; to: string[] }
+                >
+              > = {};
+              const policies = vendorEmailSenderPolicies.parse(
+                keeperNamed.orderEmailSenderPolicies,
+              );
+              for (const address of keeperNamed.orderEmailSenders)
+                policies[address] ??= "confirmed";
+              for (const other of donorRows) {
+                const otherPolicies = vendorEmailSenderPolicies.parse(
+                  other.orderEmailSenderPolicies,
+                );
+                for (const [address, policy] of Object.entries(otherPolicies))
+                  if (
+                    policies[address] === undefined ||
+                    (policies[address] === "learned" && policy !== "learned")
+                  )
+                    policies[address] = policy;
+                for (const address of other.orderEmailSenders)
+                  if (
+                    policies[address] === undefined ||
+                    (policies[address] === "learned" &&
+                      otherPolicies[address] === undefined)
+                  )
+                    policies[address] = "confirmed";
+              }
+              await tx
+                .update(vendor)
+                .set({ orderEmailSenderPolicies: policies })
+                .where(eq(vendor.id, keepId));
+              for (const key of [
+                "orderEmailSenders",
+                "browserDomains",
+              ] as const) {
+                const union = uniqBy(
+                  [
+                    ...keeperNamed[key],
+                    ...donorRows.flatMap((row) => row[key]),
+                  ],
+                  (value) => value.toLowerCase(),
+                ).filter(
+                  (value) =>
+                    key !== "orderEmailSenders" ||
+                    policies[value] !== "excluded",
+                );
+                if (JSON.stringify(union) !== JSON.stringify(keeperNamed[key]))
+                  unionChanges[key] = { from: keeperNamed[key], to: union };
+              }
+              if (unionChanges.orderEmailSenders || unionChanges.browserDomains)
+                await tx
+                  .update(vendor)
+                  .set({
+                    orderEmailSenders: unionChanges.orderEmailSenders?.to,
+                    browserDomains: unionChanges.browserDomains?.to,
+                  })
+                  .where(eq(vendor.id, keepId));
+
+              const seen = new Set([keeperNamed.name.toLowerCase()]);
+              const aliases = [
+                ...keeperNamed.aliases,
+                ...donorRows.flatMap((row) => [row.name, ...row.aliases]),
+              ].filter((alias) => {
+                const key = alias.toLowerCase();
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+              });
+              if (
+                JSON.stringify(aliases) !== JSON.stringify(keeperNamed.aliases)
+              ) {
+                await tx
+                  .update(vendor)
+                  .set({ aliases })
+                  .where(eq(vendor.id, keepId));
+                aliasChange = { from: keeperNamed.aliases, to: aliases };
+              }
+
+              let accountFold = { moved: 0, folded: 0 };
+              await applyMergePolicy(tx, {
+                entity: "vendor",
+                keepId,
+                loserIds: losers,
+                liveOnly: true,
+                overrides: {
+                  ...(
+                    await DECLARED_EDGE_MERGE_HOOKS.vendor({
+                      tx,
+                      keepId,
+                      losers,
+                      actor,
+                      plan,
+                      carriedLogo,
+                      onAccountFold: (value) => {
+                        accountFold = value;
+                      },
+                    })
+                  ).overrides,
+                  "Product.brandId": async (innerTx) => {
+                    const movedProducts = await repointEdge(
+                      innerTx,
+                      "vendor",
+                      "Product.brandId",
+                      { from: losers, to: keepId, liveOnly: true },
+                    );
+                    if (movedProducts.length)
+                      await refreshRepointedBrandProducts(
+                        innerTx,
+                        movedProducts,
+                      );
+                  },
+                },
+              });
+
+              await repointShipmentCarrierReferences(tx, keepId, losers, actor);
+
+              type VendorMergeSurvivorChanges = {
+                mergedFrom: { from: null; to: VendorId[] };
+                carriedOver?: { from: null; to: VendorMergePlan["carried"] };
+                foldedCharges?: { from: null; to: PurchaseId[] };
+                aliases?: { from: string[]; to: string[] };
+                orderEmailSenders?: { from: string[]; to: string[] };
+                browserDomains?: { from: string[]; to: string[] };
+              };
+              const survivorChanges: VendorMergeSurvivorChanges = {
+                mergedFrom: { from: null, to: losers },
+              };
+              if (aliasChange) survivorChanges.aliases = aliasChange;
+              Object.assign(survivorChanges, unionChanges);
+              if (Object.keys(plan.carried).length > 0) {
+                survivorChanges.carriedOver = { from: null, to: plan.carried };
+              }
+              if (plan.folded.length > 0) {
+                survivorChanges.foldedCharges = {
+                  from: null,
+                  to: plan.folded.map((entry) => entry.booking.absorbed.id),
+                };
+              }
+
+              const { removed } = await finalizeMerge(tx, {
+                entity: "vendor",
+                table: vendor,
+                keepId,
+                loserIds: losers,
+                removal: "soft",
+                actor,
+                survivorChanges,
+              });
               await recordDecisions(
                 databaseForTransaction(tx),
                 actor,
-                plan.orderChoices.map(({ survivorId, deadId, choice }) => {
-                  if (!choice)
-                    throw new Error("Shared order has no reviewed choice");
+                losers.map((loser) => {
+                  const [subject, field] = vendorPair(keepId, loser);
                   return {
                     channel: "identity" as const,
-                    kind: choice,
-                    subject: recordSubject("purchase", survivorId),
-                    field: recordSubject("purchase", deadId),
+                    kind: "same" as const,
+                    subject,
+                    field,
                   };
                 }),
               );
-            }
-
-            const named = await tx
-              .select()
-              .from(vendor)
-              .where(inArray(vendor.id, targets));
-            const keeperNamed = named.find(({ id }) => id === keepId);
-            if (!keeperNamed) {
-              throw new Error("The keeper Vendor disappeared after locking.");
-            }
-            const donorRows = named.filter(({ id }) => id !== keepId);
-            const { logoImageId: carriedLogo, ...carried } = plan.carried;
-            // A carried `fields` column is the merging member's decision.
-            const carriedFields = holdFieldsValues("vendor", carried);
-            const carriedColumns = carriedFields.values;
-            if (Object.keys(carriedColumns).length > 0) {
-              await tx
-                .update(vendor)
-                .set(carriedColumns)
-                .where(eq(vendor.id, keepId));
-              await carriedFields.settle(tx, actor, keepId, keeperNamed);
-            }
-            // The losers' names stay Vendor aliases so imports keep finding the keeper.
-            let aliasChange: { from: string[]; to: string[] } | undefined;
-            // Mail discovery and browser imports find the keeper by the losers'
-            // senders and domains too.
-            const unionChanges: Partial<
-              Record<
-                "orderEmailSenders" | "browserDomains",
-                { from: string[]; to: string[] }
-              >
-            > = {};
-            const policies = vendorEmailSenderPolicies.parse(
-              keeperNamed.orderEmailSenderPolicies,
-            );
-            for (const address of keeperNamed.orderEmailSenders)
-              policies[address] ??= "confirmed";
-            for (const other of donorRows) {
-              const otherPolicies = vendorEmailSenderPolicies.parse(
-                other.orderEmailSenderPolicies,
-              );
-              for (const [address, policy] of Object.entries(otherPolicies))
-                if (
-                  policies[address] === undefined ||
-                  (policies[address] === "learned" && policy !== "learned")
-                )
-                  policies[address] = policy;
-              for (const address of other.orderEmailSenders)
-                if (
-                  policies[address] === undefined ||
-                  (policies[address] === "learned" &&
-                    otherPolicies[address] === undefined)
-                )
-                  policies[address] = "confirmed";
-            }
-            await tx
-              .update(vendor)
-              .set({ orderEmailSenderPolicies: policies })
-              .where(eq(vendor.id, keepId));
-            for (const key of [
-              "orderEmailSenders",
-              "browserDomains",
-            ] as const) {
-              const union = uniqBy(
-                [...keeperNamed[key], ...donorRows.flatMap((row) => row[key])],
-                (value) => value.toLowerCase(),
-              ).filter(
-                (value) =>
-                  key !== "orderEmailSenders" || policies[value] !== "excluded",
-              );
-              if (JSON.stringify(union) !== JSON.stringify(keeperNamed[key]))
-                unionChanges[key] = { from: keeperNamed[key], to: union };
-            }
-            if (unionChanges.orderEmailSenders || unionChanges.browserDomains)
-              await tx
-                .update(vendor)
-                .set({
-                  orderEmailSenders: unionChanges.orderEmailSenders?.to,
-                  browserDomains: unionChanges.browserDomains?.to,
-                })
-                .where(eq(vendor.id, keepId));
-
-            const seen = new Set([keeperNamed.name.toLowerCase()]);
-            const aliases = [
-              ...keeperNamed.aliases,
-              ...donorRows.flatMap((row) => [row.name, ...row.aliases]),
-            ].filter((alias) => {
-              const key = alias.toLowerCase();
-              if (seen.has(key)) return false;
-              seen.add(key);
-              return true;
-            });
-            if (
-              JSON.stringify(aliases) !== JSON.stringify(keeperNamed.aliases)
-            ) {
-              await tx
-                .update(vendor)
-                .set({ aliases })
-                .where(eq(vendor.id, keepId));
-              aliasChange = { from: keeperNamed.aliases, to: aliases };
-            }
-
-            let accountFold = { moved: 0, folded: 0 };
-            await applyMergePolicy(tx, {
-              entity: "vendor",
-              keepId,
-              loserIds: losers,
-              liveOnly: true,
-              overrides: {
-                ...(
-                  await DECLARED_EDGE_MERGE_HOOKS.vendor({
-                    tx,
-                    keepId,
-                    losers,
+              await rekeyMergedVendorOrders(tx, keepId, losers);
+              for (const { booking, sourceConvergence } of plan.folded)
+                if (sourceConvergence && booking.rule !== "c") {
+                  await verifyDuplicateSourceOrder(
+                    databaseForTransaction(tx),
+                    sourceConvergence,
                     actor,
-                    plan,
-                    carriedLogo,
-                    onAccountFold: (value) => {
-                      accountFold = value;
-                    },
-                  })
-                ).overrides,
-                "Product.brandId": async (innerTx) => {
-                  const movedProducts = await repointEdge(
-                    innerTx,
-                    "vendor",
-                    "Product.brandId",
-                    { from: losers, to: keepId, liveOnly: true },
+                    true,
                   );
-                  if (movedProducts.length)
-                    await refreshRepointedBrandProducts(innerTx, movedProducts);
-                },
-              },
-            });
-
-            await repointShipmentCarrierReferences(tx, keepId, losers, actor);
-
-            type VendorMergeSurvivorChanges = {
-              mergedFrom: { from: null; to: VendorId[] };
-              carriedOver?: { from: null; to: VendorMergePlan["carried"] };
-              foldedCharges?: { from: null; to: PurchaseId[] };
-              aliases?: { from: string[]; to: string[] };
-              orderEmailSenders?: { from: string[]; to: string[] };
-              browserDomains?: { from: string[]; to: string[] };
-            };
-            const survivorChanges: VendorMergeSurvivorChanges = {
-              mergedFrom: { from: null, to: losers },
-            };
-            if (aliasChange) survivorChanges.aliases = aliasChange;
-            Object.assign(survivorChanges, unionChanges);
-            if (Object.keys(plan.carried).length > 0) {
-              survivorChanges.carriedOver = { from: null, to: plan.carried };
-            }
-            if (plan.folded.length > 0) {
-              survivorChanges.foldedCharges = {
-                from: null,
-                to: plan.folded.map((entry) => entry.booking.absorbed.id),
-              };
-            }
-
-            const { removed } = await finalizeMerge(tx, {
-              entity: "vendor",
-              table: vendor,
-              keepId,
-              loserIds: losers,
-              removal: "soft",
-              actor,
-              survivorChanges,
-            });
-            await recordDecisions(
-              databaseForTransaction(tx),
-              actor,
-              losers.map((loser) => {
-                const [subject, field] = vendorPair(keepId, loser);
-                return {
-                  channel: "identity" as const,
-                  kind: "same" as const,
-                  subject,
-                  field,
-                };
-              }),
-            );
-            await rekeyMergedVendorOrders(tx, keepId, losers);
-            for (const { booking, sourceConvergence } of plan.folded)
-              if (sourceConvergence && booking.rule !== "c") {
-                await verifyDuplicateSourceOrder(
-                  databaseForTransaction(tx),
-                  sourceConvergence,
-                  actor,
-                  true,
-                );
-                const bookings = await readPurchaseBookings(
-                  tx,
-                  [booking.survivor.id],
-                  [],
-                );
-                const settled = bookings.get(booking.survivor.id)?.allocations;
-                if (
-                  !settled ||
-                  settled.length !== booking.after.allocations.length ||
-                  booking.after.allocations.some(
-                    (expected) =>
-                      !settled.some(
-                        (actual) =>
-                          actual.transactionId === expected.transactionId &&
-                          actual.amountMinor === expected.amountMinor,
-                      ),
+                  const bookings = await readPurchaseBookings(
+                    tx,
+                    [booking.survivor.id],
+                    [],
+                  );
+                  const settled = bookings.get(
+                    booking.survivor.id,
+                  )?.allocations;
+                  if (
+                    !settled ||
+                    settled.length !== booking.after.allocations.length ||
+                    booking.after.allocations.some(
+                      (expected) =>
+                        !settled.some(
+                          (actual) =>
+                            actual.transactionId === expected.transactionId &&
+                            actual.amountMinor === expected.amountMinor,
+                        ),
+                    )
                   )
-                )
-                  throw createAppError(
-                    "CONSTRAINT_VIOLATION",
-                    "Source convergence changed the planned bank allocations.",
-                  );
-              }
+                    throw createAppError(
+                      "CONSTRAINT_VIOLATION",
+                      "Source convergence changed the planned bank allocations.",
+                    );
+                }
 
-            const summary: Omit<VendorMergeSummaryOut, "keepId"> = {
-              deletedIds: plan.deletedIds,
-              merged: removed,
-              purchasesRepointed: plan.repointed.length,
-              purchasesFolded: plan.folded.length,
-              vendorAccountsMoved: accountFold.moved,
-              vendorAccountsFolded: accountFold.folded,
-              carriedFields: Object.keys(plan.carried),
-            };
-            return summary;
-          },
-        ),
-    );
-    return value;
-  });
+              const summary: Omit<VendorMergeSummaryOut, "keepId"> = {
+                deletedIds: plan.deletedIds,
+                merged: removed,
+                purchasesRepointed: plan.repointed.length,
+                purchasesFolded: plan.folded.length,
+                vendorAccountsMoved: accountFold.moved,
+                vendorAccountsFolded: accountFold.folded,
+                carriedFields: Object.keys(plan.carried),
+              };
+              return summary;
+            },
+          ),
+      ),
+  );
 
   const output = await readVendorById(db, keepId);
   return {
     vendor: output,
     mergeSummary: { keepId: output.id, ...planSummary },
+    receiptId,
   };
 };
 

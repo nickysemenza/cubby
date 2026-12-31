@@ -3,6 +3,8 @@ import {
   duplicatesListOutputSchema,
   keepSeparateDuplicatesInputSchema,
   keepSeparateDuplicatesOutputSchema,
+  mergeDuplicatesInputSchema,
+  mergeDuplicatesOutputSchema,
 } from "@cubby/schemas/duplicates";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
@@ -31,6 +33,23 @@ export const duplicatesContract = defineContract(
         "expense",
         "financialTransaction",
         "problems",
+      ],
+    }),
+    merge: mutation({
+      exposure: "capability",
+      description:
+        "Merge one or many duplicate rows by question ID and chosen survivor shortcode. Requires a household member acting directly. Merges each row in its own transaction through the registered type's merge hook, re-checking that the row is still open, unchanged, and not marked separate. Bulk calls accept only proof and likely rows; possible rows are accepted only on their own.",
+      input: mergeDuplicatesInputSchema,
+      output: mergeDuplicatesOutputSchema,
+      invalidates: [
+        "vendor",
+        "vendorMerge",
+        "product",
+        "purchase",
+        "expense",
+        "financialTransaction",
+        "problems",
+        "connections",
       ],
     }),
   },

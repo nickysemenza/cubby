@@ -178,7 +178,17 @@ describe("write recorder: undo guards, refusals, concurrency, sweeps, audit priv
     );
     expect(refused.status).toBe("refused");
     if (refused.status !== "refused") throw new Error("Expected refused");
-    expect(refused.reason).toContain(survivingLine.output.id);
+    expect(refused.reason).not.toContain(survivingLine.output.id);
+    expect(refused.reason).not.toContain("Expense");
+    expect(
+      refused.changedRecords.some(
+        (r) =>
+          r.entity === "expense" &&
+          r.id === survivingLine.output.id &&
+          r.label === "Synthetic surviving line" &&
+          r.detail.length > 0,
+      ),
+    ).toBe(true);
   });
 
   it("refuses undo after adding a new row referencing the survivor and names it", async () => {
@@ -229,7 +239,17 @@ describe("write recorder: undo guards, refusals, concurrency, sweeps, audit priv
     );
     expect(refused.status).toBe("refused");
     if (refused.status !== "refused") throw new Error("Expected refused");
-    expect(refused.reason).toContain(addedPurchase.output.id);
+    expect(refused.reason).not.toContain(addedPurchase.output.id);
+    expect(refused.reason).not.toContain("Purchase");
+    expect(
+      refused.changedRecords.some(
+        (r) =>
+          r.reason === "reference_added" &&
+          r.entity === "purchase" &&
+          r.id === addedPurchase.output.id &&
+          r.detail === "Added after this merge",
+      ),
+    ).toBe(true);
   });
 
   it("refuses undo of an earlier merge after a later merge into the same survivor, then allows it once the later merge is undone", async () => {

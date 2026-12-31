@@ -241,7 +241,7 @@ export async function loadRecordPartyHooks() {
 /** Lazy loader for what Needs you asks a member, repair questions included. */
 export async function loadQuestionHooks() {
   const [
-    { openNeedsYouInScope },
+    { markNeedsYouAnswered, openNeedsYouInScope },
     { answerNeedsYouQuestion },
     { openRepairAsk, readRunAsks },
     { readSignInWait },
@@ -252,6 +252,7 @@ export async function loadQuestionHooks() {
     import("~/domains/retailer-capture/server/repo/sign-in-wait"),
   ]);
   return {
+    markNeedsYouAnswered,
     openNeedsYouInScope,
     answerNeedsYouQuestion,
     openRepairAsk,

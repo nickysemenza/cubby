@@ -125,6 +125,8 @@ export type UndoConflictMismatch = {
   tableName: string;
   pkKey: string;
   entityId?: string | null;
+  entityKind?: string;
+  entityShortcode?: string;
   label?: string;
   reason:
     | "row_missing"
@@ -169,33 +171,75 @@ function sanitizePublicText(text: string): string {
     .replace(UUID_INLINE_RE, "record");
 }
 
+export function formatUndoConflictDetail(
+  reason: UndoConflictMismatch["reason"],
+): string {
+  switch (reason) {
+    case "later_live_receipt":
+      return "Included in a later merge";
+    case "reference_added":
+      return "Added after this merge";
+    case "reference_removed":
+      return "Removed after this merge";
+    case "reference_changed":
+    case "column_changed":
+      return "Edited after this merge";
+    case "row_missing":
+      return "Deleted after this merge";
+    case "row_reappeared":
+      return "Restored after this merge";
+    case "decision_superseded":
+      return "Changed by a later decision";
+    case "constraint_violation":
+      return "Conflicts with current records";
+    case "unsupported_version":
+    case "receipt_tampered":
+    case "unknown_table":
+      return "Merge receipt could not be verified";
+  }
+}
+
 function formatUndoRefusalMessage(
   conflicts: readonly UndoConflictMismatch[],
 ): string {
-  const parts = conflicts.slice(0, 6).map((c) => {
-    const target = sanitizePublicText(c.label ?? c.tableName);
-    const detail = c.detail ? sanitizePublicText(c.detail) : undefined;
-    if (c.reason === "later_live_receipt")
-      return `blocked by a later merge${c.label ? ` on ${target}` : ""}${detail ? ` (${detail})` : ""}`;
-    if (c.reason === "unsupported_version")
-      return detail ?? "unsupported recorder version";
-    if (c.reason === "receipt_tampered")
-      return detail ?? "write receipt entry count mismatch";
-    if (c.reason === "unknown_table")
-      return detail ?? `unknown recorded table ${target}`;
-    if (c.reason === "constraint_violation")
-      return `${target}: ${detail ?? "constraint conflict"}`;
-    if (c.reason === "reference_added")
-      return `new referencing record ${target} added after merge`;
-    if (c.reason === "reference_removed")
-      return `referencing record ${target} removed after merge`;
-    if (c.reason === "reference_changed")
-      return `referencing record ${target} edited after merge`;
-    if (c.reason === "decision_superseded") return `${target} was superseded`;
-    return `${target}: ${c.reason}${c.changedColumns?.length ? ` [${c.changedColumns.join(", ")}]` : ""}`;
-  });
-  const more = conflicts.length > 6 ? ` (+${conflicts.length - 6} more)` : "";
-  return `Cannot undo merge: ${parts.join("; ")}${more}`;
+  if (conflicts.length === 0) {
+    return "This merge can’t be undone because related records changed afterward.";
+  }
+  const reasons = new Set(conflicts.map((conflict) => conflict.reason));
+  if (reasons.has("later_live_receipt")) {
+    return "A later merge touches the same records. Undo that merge first.";
+  }
+  if (
+    reasons.has("unsupported_version") ||
+    reasons.has("receipt_tampered") ||
+    reasons.has("unknown_table")
+  ) {
+    return "This merge receipt can’t be undone automatically.";
+  }
+  if (reasons.has("constraint_violation")) {
+    return "Undoing this merge conflicts with current records.";
+  }
+  const only = (allowed: ReadonlySet<UndoConflictMismatch["reason"]>) =>
+    [...reasons].every((reason) => allowed.has(reason));
+  if (only(new Set(["reference_added"]))) {
+    return conflicts.length === 1
+      ? "A linked record was added after this merge."
+      : "New linked records were added after this merge.";
+  }
+  if (only(new Set(["reference_removed", "row_missing", "row_reappeared"]))) {
+    return conflicts.length === 1
+      ? "A linked record was removed or restored after this merge."
+      : "Linked records were removed or restored after this merge.";
+  }
+  if (only(new Set(["column_changed", "reference_changed"]))) {
+    return conflicts.length === 1
+      ? "A record from this merge was edited afterward."
+      : "Records from this merge were edited afterward.";
+  }
+  if (only(new Set(["decision_superseded"]))) {
+    return "A later decision superseded part of this merge.";
+  }
+  return "Records from this merge changed afterward.";
 }
 
 export type WithWriteReceiptOptions = {
@@ -832,18 +876,35 @@ async function enrichConflictLabels(
 
   for (const c of conflicts) {
     if (c.decisionSlot) {
+      const subjectEntity = extractUuids(c.decisionSlot.subject)
+        .map((id) => ({ id, info: byId.get(id) }))
+        .find((entry) => entry.info?.shortcode);
+      if (subjectEntity?.info?.shortcode) {
+        c.entityId = subjectEntity.id;
+        c.entityKind = subjectEntity.info.kind;
+        c.entityShortcode = subjectEntity.info.shortcode;
+      }
       c.label = formatDecisionSlotLabel(c.decisionSlot, byId);
       c.detail = undefined;
       continue;
     }
+    const entity = c.entityId ? byId.get(c.entityId) : undefined;
+    const pkEntity =
+      !entity?.shortcode && c.pkKey
+        ? extractUuids(c.pkKey)
+            .map((id) => ({ id, info: byId.get(id) }))
+            .find((entry) => entry.info?.shortcode)
+        : undefined;
+    const resolvedEntity = entity?.shortcode
+      ? { id: c.entityId!, info: entity }
+      : pkEntity;
+    if (resolvedEntity?.info?.shortcode) {
+      c.entityId = resolvedEntity.id;
+      c.entityKind = resolvedEntity.info.kind;
+      c.entityShortcode = resolvedEntity.info.shortcode;
+    }
     if (!c.label) {
-      const entity = c.entityId ? byId.get(c.entityId) : undefined;
-      const pkShortcode =
-        !entity?.shortcode && c.pkKey
-          ? extractUuids(c.pkKey)
-              .map((id) => byId.get(id)?.shortcode)
-              .find((code): code is string => !!code)
-          : undefined;
+      const pkShortcode = pkEntity?.info?.shortcode ?? undefined;
       c.label = entity?.shortcode
         ? c.tableName === "WriteReceipt"
           ? entity.shortcode

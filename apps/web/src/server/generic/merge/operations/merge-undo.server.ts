@@ -1,6 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import { entityRefKey } from "@cubby/schemas/entity";
+import {
+  type ShortcodeEntity,
+  shortcodeEntities,
+} from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import { parseEntityRef } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { sql } from "drizzle-orm";
 
@@ -15,6 +20,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
+  formatUndoConflictDetail,
   inspectLatestUndoableMerge,
   readWriteReceiptHeader,
   type UndoConflictMismatch,
@@ -22,8 +28,22 @@ import {
 } from "~/server/db/write-recorder";
 import { createAppError } from "~/server/errors/app-error";
 import { undoMergeWriteReceipt } from "~/server/generic/merge/repo/write-recorder-invariants";
-import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  type EntityRef,
+  lookupEntityLabels,
+  resolveAllOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+const SHORTCODE_ENTITY_SET: ReadonlySet<string> = new Set(shortcodeEntities);
+
+function asShortcodeEntity(
+  kind: string | undefined,
+): ShortcodeEntity | undefined {
+  return kind && SHORTCODE_ENTITY_SET.has(kind)
+    ? (kind as ShortcodeEntity)
+    : undefined;
+}
 
 function parseSubjectCode(
   code: string,
@@ -43,15 +63,48 @@ function parseSubjectCode(
   return { entity, shortcode: parsed.shortcode };
 }
 
-function formatChangedRecords(conflicts: readonly UndoConflictMismatch[]) {
-  return conflicts.map((c) => ({
-    tableName: c.tableName,
-    record:
-      c.label ?? (c.detail ? `${c.tableName} (${c.detail})` : c.tableName),
-    reason: c.reason,
-    ...(c.blockingReceiptId ? { blockingReceiptId: c.blockingReceiptId } : {}),
-    ...(c.changedColumns?.length ? { changedColumns: c.changedColumns } : {}),
-  }));
+async function formatChangedRecords(
+  db: Database,
+  conflicts: readonly UndoConflictMismatch[],
+) {
+  const refs: EntityRef[] = [];
+  for (const c of conflicts) {
+    const entity = asShortcodeEntity(c.entityKind);
+    if (entity && c.entityId) {
+      refs.push(parseEntityRef(entity, c.entityId));
+    }
+  }
+  const labels =
+    refs.length > 0 ? await lookupEntityLabels(db, refs) : new Map();
+
+  return conflicts.map((c) => {
+    const entity = asShortcodeEntity(c.entityKind);
+    const parsedCode = c.entityShortcode
+      ? parseShortcode(c.entityShortcode)
+      : null;
+    const validRef =
+      entity && parsedCode && parsedCode.type === entity
+        ? {
+            entity,
+            id: parsedCode.shortcode,
+            label: c.entityId
+              ? (labels.get(entityRefKey(entity, c.entityId)) ?? null)
+              : null,
+          }
+        : undefined;
+    return {
+      tableName: c.tableName,
+      record:
+        c.label ?? (c.detail ? `${c.tableName} (${c.detail})` : c.tableName),
+      reason: c.reason,
+      detail: formatUndoConflictDetail(c.reason),
+      ...validRef,
+      ...(c.blockingReceiptId
+        ? { blockingReceiptId: c.blockingReceiptId }
+        : {}),
+      ...(c.changedColumns?.length ? { changedColumns: c.changedColumns } : {}),
+    };
+  });
 }
 
 async function resolveDonorShortcodes(
@@ -95,7 +148,7 @@ export async function runLatestUndoableMerge(
     return {
       status: "none",
       ...base,
-      reason: `No recorded merge receipt was found for ${shortcode}.`,
+      reason: "No merge receipt was found for this record.",
     };
   }
 
@@ -109,7 +162,7 @@ export async function runLatestUndoableMerge(
       status: "already_undone",
       ...meta,
       undoneAt: inspection.undoneAt.toISOString(),
-      reason: `Latest merge for ${shortcode} has already been undone.`,
+      reason: "This merge has already been undone.",
     };
   }
   if (inspection.status === "blocked") {
@@ -117,7 +170,7 @@ export async function runLatestUndoableMerge(
       status: "blocked",
       ...meta,
       reason: inspection.reason,
-      changedRecords: formatChangedRecords(inspection.conflicts),
+      changedRecords: await formatChangedRecords(db, inspection.conflicts),
     };
   }
   return {
@@ -157,7 +210,7 @@ export async function runUndoMerge(
     return {
       status: "refused",
       ...base,
-      reason: `Merge receipt does not belong to ${shortcode}.`,
+      reason: "This merge receipt belongs to a different record.",
       changedRecords: [],
     };
   }
@@ -181,7 +234,7 @@ export async function runUndoMerge(
         status: "refused",
         ...base,
         reason: error.message,
-        changedRecords: formatChangedRecords(error.conflicts),
+        changedRecords: await formatChangedRecords(db, error.conflicts),
       };
     }
     throw error;

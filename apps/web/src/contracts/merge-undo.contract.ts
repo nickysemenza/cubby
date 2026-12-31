@@ -13,6 +13,14 @@ const mergeUndoChangedRecordSchema = z.object({
   tableName: z.string(),
   record: z.string(),
   reason: z.string(),
+  /** Plain member-facing description of what changed on this record. */
+  detail: z.string(),
+  /** Linked Cubby entity kind when this conflict belongs to a public entity. */
+  entity: shortcodeEntitySchema.optional(),
+  /** Public shortcode for linking this changed record via `<EntityRefLink />`. */
+  id: anyEntityShortcodeSchema.optional(),
+  /** Resolved display label for the changed record, when available. */
+  label: z.string().nullable().optional(),
   blockingReceiptId: z.uuid().optional(),
   changedColumns: z.array(z.string()).optional(),
 });

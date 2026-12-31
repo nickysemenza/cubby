@@ -2,6 +2,8 @@ import {
   LIKELY_DUPLICATES_CLUSTER_KEY,
   type DuplicatesListOutput,
   type KeepSeparateDuplicatesOutput,
+  type MergeDuplicateRowInput,
+  type MergeDuplicatesOutput,
 } from "@cubby/schemas/duplicates";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import {
@@ -11,19 +13,25 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { UndoMergeOut } from "~/contracts/merge-undo.contract";
 import { WorkPage } from "~/domains/activity/ui/work-page";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import { Toaster } from "~/ui/primitives/sonner";
 
 import { LikelyDuplicatesListView } from "./likely-duplicates-list";
 import { ClusterRecords } from "./needs-you";
 
 const ID_STORE = "00000000-0000-4000-8000-000000000201";
+const ID_STORE_2 = "00000000-0000-4000-8000-000000000211";
 const ID_NESTED_PURCHASE = "00000000-0000-4000-8000-000000000202";
 const ID_GROUP_PURCHASE = "00000000-0000-4000-8000-000000000203";
 const ID_POSSIBLE_STORE = "00000000-0000-4000-8000-000000000204";
+const RECEIPT_1 = "00000000-0000-4000-8000-000000000901";
+const RECEIPT_2 = "00000000-0000-4000-8000-000000000902";
 
 function makeFixture(
   overrides: {
@@ -263,6 +271,7 @@ let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 let restore: (() => void) | undefined;
 
 afterEach(() => {
+  toast.dismiss();
   restore?.();
   harness?.dispose();
 });
@@ -385,30 +394,311 @@ describe("LikelyDuplicatesListView", () => {
     );
   });
 
-  it("renders Merge N selected only when every ticked row has isMergeAvailable", () => {
+  it("ticks strong rows, lets the member choose which record to keep, merges with toast Undo and per-row Undo, and renders refusal with EntityRefLink", async () => {
     harness = createBrowserTestHarness();
-    const onMerge = vi.fn();
+    const fixture = makeFixture({ isMergeAvailable: true });
+    // Add a second strong Store row so we can test bulk merge + per-row Undo.
+    const secondStoreRow = {
+      ...fixture.groups[0]!.rows[0]!,
+      id: ID_STORE_2,
+      digest: "digest-store-b",
+      defaultKeepId: "VEN-5M6N",
+      members: [
+        {
+          entity: "vendor" as const,
+          id: "VEN-3K4L",
+          label: "Cedar Market",
+          role: "member" as const,
+          facts: [
+            { key: "purchaseCount", label: "Purchases", value: "1 purchase" },
+          ],
+        },
+        {
+          entity: "vendor" as const,
+          id: "VEN-5M6N",
+          label: "Cedar Market Co.",
+          role: "member" as const,
+          facts: [
+            { key: "purchaseCount", label: "Purchases", value: "5 purchases" },
+          ],
+        },
+      ],
+    };
+    fixture.groups[0]!.rows.push(secondStoreRow);
+    fixture.groups[0]!.count = 2;
+    fixture.totalCount = 4;
 
-    render(
-      <LikelyDuplicatesListView
-        data={makeFixture({ isMergeAvailable: true })}
-        onKeepSeparate={async () => ({ appliedIds: [], skipped: [] })}
-        onMergeSelected={onMerge}
-      />,
+    const onMerge = vi.fn(
+      async (
+        rows: readonly MergeDuplicateRowInput[],
+      ): Promise<MergeDuplicatesOutput> => ({
+        merged: rows.map((row, idx) => ({
+          questionId: row.questionId,
+          receiptId: idx === 0 ? RECEIPT_1 : RECEIPT_2,
+          survivor: {
+            entity: "vendor" as const,
+            id: row.keepId,
+            label:
+              row.keepId === "VEN-4C5D"
+                ? "The North Bakery LLC"
+                : "Cedar Market Co.",
+          },
+        })),
+        skipped: [],
+      }),
+    );
+
+    const undoMerge = vi.fn(
+      async (input: {
+        entity?: string;
+        id: string;
+        receiptId: string;
+      }): Promise<UndoMergeOut> => {
+        if (input.receiptId === RECEIPT_1) {
+          return {
+            status: "undone",
+            entity: "vendor",
+            id: input.id,
+            receiptId: input.receiptId,
+            alreadyUndone: false,
+            restoredRows: 2,
+            deletedRows: 0,
+            reinsertedRows: 0,
+            restoredDecisions: 0,
+            appendedDecisions: 1,
+          };
+        }
+        return {
+          status: "refused",
+          entity: "vendor",
+          id: input.id,
+          receiptId: input.receiptId,
+          reason: "A linked record was added after this merge.",
+          changedRecords: [
+            {
+              tableName: "Purchase",
+              record: "Purchase PUR-9X8Y",
+              reason: "reference_added",
+              detail: "Added after this merge",
+              entity: "purchase",
+              id: "PUR-9X8Y",
+              label: "Cedar Market Order",
+            },
+          ],
+        };
+      },
+    );
+
+    const view = render(
+      <>
+        <LikelyDuplicatesListView
+          data={fixture}
+          onKeepSeparate={async () => ({ appliedIds: [], skipped: [] })}
+          onMerge={onMerge}
+          mergeUndoOperations={{ undoMerge }}
+        />
+        <Toaster />
+      </>,
       { wrapper: harness.wrapper },
     );
+
+    // Flip keeper on Store row 1 from default (VEN-2A3B) to VEN-4C5D.
+    const storeRow1Before = document.querySelector<HTMLElement>(
+      `[data-duplicate-row="${ID_STORE}"]`,
+    )!;
+    fireEvent.click(
+      within(storeRow1Before).getByRole("radio", {
+        name: "Keep The North Bakery LLC",
+      }),
+    );
+    // Store row 2 defaults to defaultKeepId (VEN-5M6N).
+    const storeRow2Before = document.querySelector<HTMLElement>(
+      `[data-duplicate-row="${ID_STORE_2}"]`,
+    )!;
+    expect(
+      within(storeRow2Before).getByRole("radio", {
+        name: "Keep Cedar Market Co.",
+      }),
+    ).toBeChecked();
 
     fireEvent.click(
       screen.getByRole("checkbox", {
         name: "Select Vendor: North Bakery (VEN-2A3B) and The North Bakery LLC (VEN-4C5D)",
       }),
     );
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "Select Vendor: Cedar Market (VEN-3K4L) and Cedar Market Co. (VEN-5M6N)",
+      }),
+    );
 
     const mergeButton = within(
       screen.getByTestId("likely-duplicates-bulk-bar"),
-    ).getByRole("button", { name: "Merge 1 selected" });
+    ).getByRole("button", { name: "Merge 2" });
     fireEvent.click(mergeButton);
-    expect(onMerge).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => {
+      expect(onMerge).toHaveBeenCalledWith([
+        { questionId: ID_STORE, keepId: "VEN-4C5D" },
+        { questionId: ID_STORE_2, keepId: "VEN-5M6N" },
+      ]);
+    });
+
+    // Even after refetch drops both merged rows from server data, both rows stay visible with per-row Undo.
+    view.rerender(
+      <>
+        <LikelyDuplicatesListView
+          data={{ totalCount: 0, possibleCount: 0, groups: [] }}
+          onKeepSeparate={async () => ({ appliedIds: [], skipped: [] })}
+          onMerge={onMerge}
+          mergeUndoOperations={{ undoMerge }}
+        />
+        <Toaster />
+      </>,
+    );
+
+    const row1 = document.querySelector(`[data-duplicate-row="${ID_STORE}"]`)!;
+    const row2 = document.querySelector(
+      `[data-duplicate-row="${ID_STORE_2}"]`,
+    )!;
+    expect(within(row1 as HTMLElement).getByText("Merged into")).toBeVisible();
+    expect(within(row2 as HTMLElement).getByText("Merged into")).toBeVisible();
+
+    // Undo row 1 -> succeeds and transitions to "Undone".
+    fireEvent.click(
+      within(row1 as HTMLElement).getByRole("button", { name: "Undo" }),
+    );
+    await waitFor(() => {
+      expect(undoMerge).toHaveBeenCalledWith({
+        entity: "vendor",
+        id: "VEN-4C5D",
+        receiptId: RECEIPT_1,
+      });
+    });
+    expect(
+      await within(row1 as HTMLElement).findByTestId(
+        `merge-undone-${RECEIPT_1}`,
+      ),
+    ).toHaveTextContent("Undone");
+
+    // Undo row 2 -> refused; shows plain reason + EntityRefLink without raw shortcode/UUID/table name.
+    fireEvent.click(
+      within(row2 as HTMLElement).getByRole("button", { name: "Undo" }),
+    );
+    const refusal = await within(row2 as HTMLElement).findByTestId(
+      "merge-undo-refusal",
+    );
+    expect(refusal).toHaveTextContent(
+      "A linked record was added after this merge.",
+    );
+    const link = within(refusal).getByRole("link", {
+      name: /Cedar Market Order/,
+    });
+    expect(link).toHaveAttribute("href", "/purchases/PUR-9X8Y");
+    expect(refusal.textContent).not.toContain("PUR-9X8Y");
+    expect(refusal.textContent).not.toContain("Purchase");
+    expect(refusal.textContent).not.toContain(RECEIPT_2);
+  });
+
+  it("merges a weak possible row one at a time from Compare and shows Undo on the success toast", async () => {
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "entity.list") {
+        return { ok: true, data: { items: [], total: 0 } };
+      }
+      return { ok: true, data: {} };
+    });
+    const fixture = makeFixture({ isMergeAvailable: true });
+    fixture.groups[0]!.possibleRows[0]!.isMergeAvailable = true;
+
+    const onMerge = vi.fn(
+      async (
+        rows: readonly MergeDuplicateRowInput[],
+      ): Promise<MergeDuplicatesOutput> => ({
+        merged: [
+          {
+            questionId: rows[0]!.questionId,
+            receiptId: RECEIPT_1,
+            survivor: {
+              entity: "vendor",
+              id: rows[0]!.keepId,
+              label: "River Hardware Outlet",
+            },
+          },
+        ],
+        skipped: [],
+      }),
+    );
+    const undoMerge = vi.fn(
+      async (input: {
+        entity?: string;
+        id: string;
+        receiptId: string;
+      }): Promise<UndoMergeOut> => ({
+        status: "undone",
+        entity: "vendor",
+        id: input.id,
+        receiptId: input.receiptId,
+        alreadyUndone: false,
+        restoredRows: 2,
+        deletedRows: 0,
+        reinsertedRows: 0,
+        restoredDecisions: 0,
+        appendedDecisions: 1,
+      }),
+    );
+
+    render(
+      <>
+        <LikelyDuplicatesListView
+          data={fixture}
+          onKeepSeparate={async () => ({ appliedIds: [], skipped: [] })}
+          onMerge={onMerge}
+          mergeUndoOperations={{ undoMerge }}
+        />
+        <Toaster />
+      </>,
+      { wrapper: harness.wrapper },
+    );
+
+    const possibleRegion = screen.getByTestId("likely-duplicates-possible");
+    fireEvent.click(
+      within(possibleRegion).getByRole("button", { name: "Possible" }),
+    );
+    expect(within(possibleRegion).queryAllByRole("checkbox")).toHaveLength(0);
+
+    fireEvent.click(
+      within(possibleRegion).getByRole("button", { name: "Compare" }),
+    );
+
+    const keepSelector = await screen.findByTestId("compare-keep-selector");
+    fireEvent.click(
+      within(keepSelector).getByRole("radio", {
+        name: /River Hardware Outlet/,
+      }),
+    );
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
+
+    await waitFor(() => {
+      expect(onMerge).toHaveBeenCalledWith([
+        { questionId: ID_POSSIBLE_STORE, keepId: "VEN-9J2K" },
+      ]);
+    });
+
+    // Toast with Undo appears for the single merge.
+    const mergeToast = await screen.findByTestId("merge-undo-toast");
+    expect(mergeToast).toHaveTextContent("Merged into River Hardware Outlet");
+    fireEvent.click(within(mergeToast).getByRole("button", { name: "Undo" }));
+
+    await waitFor(() => {
+      expect(undoMerge).toHaveBeenCalledWith({
+        entity: "vendor",
+        id: "VEN-9J2K",
+        receiptId: RECEIPT_1,
+      });
+    });
   });
 });
 

@@ -6,10 +6,15 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   applyKeepSeparateOutcome,
+  applyMergeOutcome,
   buildDuplicateListLayout,
+  defaultKeepIdForRow,
+  DUPLICATES_BATCH_MAX_ROWS,
   presentRowFact,
   reconcileSelectionByDigest,
   runKeepSeparateBatched,
+  runMergeBatched,
+  selectedKeepIdForRow,
   toggleRowsSelection,
 } from "./likely-duplicates-model";
 
@@ -407,5 +412,101 @@ describe("runKeepSeparateBatched and partial results", () => {
       "The facts changed. Check this pair again.",
     );
     expect(feedback.notice).toBe("Kept 1 separate · 1 skipped.");
+  });
+});
+
+describe("merge keeper defaults, batching, and retained merged rows", () => {
+  it("defaults keeper to defaultKeepId, falls back to first member, and respects explicit overrides", () => {
+    const rowWithDefault = makeStoreRow(makeId(80), "VEN-2A3B", "VEN-4C5D", {
+      defaultKeepId: "VEN-4C5D",
+    });
+    expect(defaultKeepIdForRow(rowWithDefault)).toBe("VEN-4C5D");
+    expect(selectedKeepIdForRow(rowWithDefault, new Map())).toBe("VEN-4C5D");
+    expect(
+      selectedKeepIdForRow(
+        rowWithDefault,
+        new Map([[rowWithDefault.id, "VEN-2A3B"]]),
+      ),
+    ).toBe("VEN-2A3B");
+
+    const rowWithoutDefault = makeStoreRow(makeId(81), "VEN-2A3B", "VEN-4C5D");
+    expect(defaultKeepIdForRow(rowWithoutDefault)).toBe("VEN-2A3B");
+  });
+
+  it("chunks merge batches by DUPLICATES_BATCH_MAX_ROWS and retains merged rows in layout after refetch", async () => {
+    const rows = Array.from(
+      { length: DUPLICATES_BATCH_MAX_ROWS + 5 },
+      (_, i) => ({
+        questionId: makeId(200 + i),
+        keepId: "VEN-2A3B",
+      }),
+    );
+    const sizes: number[] = [];
+    const res = await runMergeBatched(rows, async (batch) => {
+      sizes.push(batch.length);
+      return {
+        merged: batch.map((item) => ({
+          questionId: item.questionId,
+          receiptId: makeId(500),
+          survivor: {
+            entity: "vendor" as const,
+            id: item.keepId,
+            label: "North Bakery",
+          },
+        })),
+        skipped: [],
+      };
+    });
+    expect(sizes).toEqual([DUPLICATES_BATCH_MAX_ROWS, 5]);
+    expect(res.error).toBeNull();
+    expect(res.outcome.merged).toHaveLength(DUPLICATES_BATCH_MAX_ROWS + 5);
+
+    const storeRow = makeStoreRow(makeId(82), "VEN-2A3B", "VEN-4C5D", {
+      isMergeAvailable: true,
+    });
+    const outcome = applyMergeOutcome(
+      {
+        mergedById: new Map(),
+        skippedById: new Map(),
+        selected: new Map([[storeRow.id, storeRow.digest]]),
+      },
+      {
+        merged: [
+          {
+            questionId: storeRow.id,
+            receiptId: makeId(600),
+            survivor: {
+              entity: "vendor",
+              id: "VEN-2A3B",
+              label: "North Bakery",
+            },
+          },
+        ],
+        skipped: [],
+      },
+      new Map([
+        [
+          storeRow.id,
+          {
+            row: storeRow,
+            sectionEntity: "vendor",
+            sectionLabel: "Stores",
+            isPossible: false,
+          },
+        ],
+      ]),
+    );
+    expect(outcome.selected.size).toBe(0);
+    expect(outcome.mergedById.has(storeRow.id)).toBe(true);
+
+    // Even when server refetch returns zero groups, the merged row stays visible for Undo.
+    const layout = buildDuplicateListLayout([], new Set(), outcome.mergedById);
+    expect(layout.listedCount).toBe(0);
+    expect(layout.listedRows).toHaveLength(0);
+    expect(layout.listedSections).toHaveLength(1);
+    expect(layout.listedSections[0]!.rows).toHaveLength(1);
+    expect(layout.listedSections[0]!.rows[0]!.merged?.receiptId).toBe(
+      makeId(600),
+    );
   });
 });

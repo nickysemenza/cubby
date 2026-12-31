@@ -137,7 +137,7 @@ describe("Store (Vendor) duplicate policy", () => {
     );
     expect(typoWithoutPurchase.rank).toBe("none");
 
-    // 4. Related via alias -> strong with a Purchase pair.
+    // 4. Related ONLY via alias -> weak (`possible`) with a Purchase pair.
     const aliasRelated = evalVendorPair(
       makeVendor({
         id: VENDOR_1,
@@ -147,8 +147,50 @@ describe("Store (Vendor) duplicate policy", () => {
       makeVendor({ id: VENDOR_2, name: "Lumo Coffee" }),
       { likelyPurchasePairCount: 1 },
     );
-    expect(aliasRelated.rank).toBe("likely");
+    expect(aliasRelated.rank).toBe("possible");
     expect(aliasRelated.codes).toEqual(["store_likely_purchase_pair"]);
+    expect(aliasRelated.evidence[0]?.weight).toBe("weak");
+
+    const aliasToAlias = evalVendorPair(
+      makeVendor({
+        id: VENDOR_1,
+        name: "Summit Goods",
+        aliases: ["Bramble Bakery"],
+      }),
+      makeVendor({
+        id: VENDOR_2,
+        name: "Cedar Trading",
+        aliases: ["Bramble Baking"],
+      }),
+      { likelyPurchasePairCount: 2 },
+    );
+    expect(aliasToAlias.rank).toBe("possible");
+    expect(aliasToAlias.codes).toEqual(["store_likely_purchase_pair"]);
+    expect(aliasToAlias.evidence[0]?.weight).toBe("weak");
+
+    // Same normalized own name stays strong (`likely`) regardless of aliases.
+    const sameNormalizedWithAlias = evalVendorPair(
+      makeVendor({
+        id: VENDOR_1,
+        name: "Harbor Tea",
+        aliases: ["Old Harbor"],
+      }),
+      makeVendor({
+        id: VENDOR_2,
+        name: "The Harbor Tea LLC",
+        aliases: ["Harbor Beverage"],
+      }),
+      { likelyPurchasePairCount: 1 },
+    );
+    expect(sameNormalizedWithAlias.rank).toBe("likely");
+    expect(sameNormalizedWithAlias.codes).toContain(
+      "store_same_normalized_name",
+    );
+    expect(
+      sameNormalizedWithAlias.evidence.find(
+        (item) => item.code === "store_likely_purchase_pair",
+      )?.weight,
+    ).toBe("strong");
 
     // 5. Unrelated names with a Purchase pair (e.g. marketplace vs seller) -> none.
     const unrelated = evalVendorPair(

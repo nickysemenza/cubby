@@ -16,13 +16,27 @@ export type DuplicateMemberDisplay = {
   readonly shortcode: string;
   readonly label: string | null;
   readonly facts: readonly DuplicateDisplayFact[];
+  /** Optional connection weight and creation timestamp for default survivor suggestion. */
+  readonly connectionCount?: number;
+  readonly createdAt?: string;
 };
 
 /** Input passed to a registered type's merge hook once merging is enabled. */
-type DuplicateMergeHookInput<Id extends string = string> = {
+export type DuplicateMergeHookInput<Id extends string = string> = {
   readonly targetId: Id;
+  readonly targetShortcode: string;
   readonly donorIds: readonly Id[];
+  readonly donorShortcodes: readonly string[];
   readonly actor: ActorContext;
+};
+
+/** Result returned by a registered type's merge hook. */
+export type DuplicateMergeHookResult = {
+  readonly receiptId: string;
+  readonly survivor: {
+    readonly shortcode: string;
+    readonly label: string | null;
+  };
 };
 
 /**
@@ -58,7 +72,7 @@ type DuplicateTypeEntry<
   readonly merge?: (
     db: Database,
     input: DuplicateMergeHookInput<Id>,
-  ) => Promise<void>;
+  ) => Promise<DuplicateMergeHookResult>;
 };
 
 /**
@@ -86,7 +100,7 @@ export type AnyDuplicateTypeEntry = {
   readonly merge?: (
     db: Database,
     input: DuplicateMergeHookInput<string>,
-  ) => Promise<void>;
+  ) => Promise<DuplicateMergeHookResult>;
 };
 
 export type DuplicateTypeRegistry = {

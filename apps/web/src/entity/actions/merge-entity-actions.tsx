@@ -2,6 +2,7 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 
 import { entityPluralLabel } from "~/entity/entities";
 import {
+  type EntityMergeResult,
   entityMergeMutationOptions,
   type MergeCommand,
 } from "~/entity/entity-mutation";
@@ -9,6 +10,7 @@ import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.g
 
 import { useActionMutation } from "../hooks/use-action-mutation";
 import { EntityMergeDialog } from "../merge/entity-merge-dialog";
+import { useMergeUndo } from "../merge/merge-undo";
 import { VerbMenuItem } from "./action-verb-ui";
 import { defineEntityAction } from "./entity-action-definition";
 import { entityActionRowTitle } from "./entity-action-runtime";
@@ -117,9 +119,16 @@ export const kernelMerge = <TOutput,>(
 function useKernelMergeEntityAction(
   entity: MergeCommand["entity"],
 ): EntityActionHandles {
+  const mergeUndo = useMergeUndo();
   const mutation = useActionMutation({
     mutationFn: entityMergeMutationOptions(entity),
-    success: `${entityPluralLabel(entity)} merged`,
+    onSuccess: (result: EntityMergeResult<MergeCommand["entity"]>) => {
+      void mergeUndo.notifyMergeSuccess({
+        entity,
+        survivorId: result.item.id,
+        message: `${entityPluralLabel(entity)} merged`,
+      });
+    },
   });
   return useStagedMerge(entity, kernelMerge(entity, mutation));
 }
