@@ -1,9 +1,14 @@
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
+import { RECONCILIATION_TOLERANCE } from "@cubby/schemas/purchase";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
-import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
+import {
+  arePurchasersCompatible,
+  isWithinForeignFxTolerance,
+} from "~/domains/purchase-money/server/policy/order-match";
 import { plainDateDaysBetween } from "~/lib/household-date";
 import type {
   DuplicateCandidateBase,
@@ -11,10 +16,12 @@ import type {
 } from "~/server/generic/duplicates/core";
 import type { KnownDuplicateEvidenceItem } from "~/server/generic/duplicates/wording";
 
-/** Small rounding or estimated-tax gap (5 cents) between an order total and its card charge. */
-export const PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR = 5n;
+/** Rounding gap allowed between a USD order and its card charge: what a merge can book, so a listed match can be merged. */
+export const PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR = moneyToMinor(
+  RECONCILIATION_TOLERANCE,
+);
 
-/** Maximum FX drift (100 bps = 1%) allowed between a foreign-priced order's estimated USD total and the posted card charge. */
+/** Maximum FX drift (100 bps = 1%) for a weak foreign match. A strong same-store match uses the merge's own `isWithinForeignFxTolerance`. */
 export const PURCHASE_FOREIGN_TOTAL_TOLERANCE_BPS = 100n;
 
 /** Basis-point denominator for percentage tolerance checks. */
@@ -29,7 +36,7 @@ export const PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS = 1;
 /** Across different store names, an exact-amount match 2–5 days away is weak; wider gaps are coincidence. */
 export const PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS = 5;
 
-/** Same-store near-total (within 5 cents or FX tolerance) match window. */
+/** Same-store near-total (rounding or FX tolerance) match window. */
 export const PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS = 2;
 
 /** Same-store gap fully explained by recorded gift card or store credit match window. */
@@ -144,7 +151,7 @@ export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
 
 const absBigInt = (value: bigint): bigint => (value < 0n ? -value : value);
 
-/** Whether `absDiff` falls within the foreign-priced tolerance (at least 5 cents, up to 1% of the order). */
+/** Whether `absDiff` falls within the foreign-priced tolerance (rounding, or up to 1% of the order). */
 export function isWithinForeignTolerance(
   absDiffMinor: bigint,
   orderTotalMinor: bigint,
@@ -519,7 +526,8 @@ function evaluateUnpaidVsBankEvidence(
 
   const withinSameStoreNearTotal =
     absDiff <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR ||
-    (order.isForeignPriced && isWithinForeignTolerance(absDiff, orderTotal));
+    (order.isForeignPriced &&
+      isWithinForeignFxTolerance(bankTotal, orderTotal));
   if (
     withinSameStoreNearTotal &&
     daysApart <= PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS

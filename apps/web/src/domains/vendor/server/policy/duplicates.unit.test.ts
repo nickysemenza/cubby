@@ -63,6 +63,8 @@ describe("Store (Vendor) duplicate policy", () => {
     );
     // Meaningful words like "Market" are NOT stripped.
     expect(storeNameKey("Pearl")).not.toBe(storeNameKey("Pearl Market"));
+    expect(storeNameKey("東 Cafe")).not.toBe(storeNameKey("西 Cafe"));
+    expect(storeNameKey("東屋")).toBe("東屋");
   });
 
   it("rates equal normalized store names as strong even without live purchases, and keeps meaningful-word variants distinct", () => {

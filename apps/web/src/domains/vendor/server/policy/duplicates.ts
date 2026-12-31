@@ -83,7 +83,7 @@ export function storeNameWords(raw: string): readonly string[] {
     .replace(/['’]/gu, "")
     .replace(TRAILING_DOT_COM_RE, "");
 
-  const words = cleaned.split(/[^a-z0-9]+/u).filter(Boolean);
+  const words = cleaned.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   if (words.length > 1 && words[0] === "the") {
     words.shift();
   }
@@ -162,7 +162,7 @@ function smallSpellingDistance(
 }
 
 const letterCount = (word: string): number =>
-  word.replace(/[^a-z]/gu, "").length;
+  word.replace(/\P{L}/gu, "").length;
 
 function areStoreLabelsRelated(leftLabel: string, rightLabel: string): boolean {
   const leftWords = storeNameWords(leftLabel);

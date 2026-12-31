@@ -461,7 +461,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     );
   });
 
-  it("same-store near total (<= 5 cents within 2 days) strong; 6 cents or 3 days outside strong", () => {
+  it("same-store near total (1 cent, within 2 days) strong; 2 cents or 3 days outside strong", () => {
     const order = makeRecord({
       id: PUR_1,
       date: "2026-03-10",
@@ -473,7 +473,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-12",
-            bankAllocationTotalMinor: 8_005n,
+            bankAllocationTotalMinor: 8_001n,
           }),
         ),
       ).rank,
@@ -484,47 +484,47 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           order,
           makeBankRecord({
             date: "2026-03-08",
-            bankAllocationTotalMinor: 7_995n,
+            bankAllocationTotalMinor: 7_999n,
           }),
         ),
       ).rank,
     ).toBe("likely");
-    // 6 cents higher: nothing.
+    // 2 cents higher: nothing.
     expect(
       evalRank(
         pair(
           order,
           makeBankRecord({
             date: "2026-03-10",
-            bankAllocationTotalMinor: 8_006n,
+            bankAllocationTotalMinor: 8_002n,
           }),
         ),
       ).rank,
     ).toBe("none");
-    // 5 cents higher, 3 days apart: nothing.
+    // 1 cent higher, 3 days apart: nothing.
     expect(
       evalRank(
         pair(
           order,
           makeBankRecord({
             date: "2026-03-13",
-            bankAllocationTotalMinor: 8_005n,
+            bankAllocationTotalMinor: 8_001n,
           }),
         ),
       ).rank,
     ).toBe("none");
   });
 
-  it("foreign-priced unpaid order vs bank charge allows max(5 cents, 1%) tolerance: same-store 2d strong, cross-store 1d weak", () => {
+  it("foreign-priced unpaid order vs bank charge uses the merge FX tolerance at the same store (2d strong) and 1% across stores (1d weak)", () => {
     const fxOrder = makeRecord({
       id: PUR_1,
       vendorId: VENDOR_A,
       date: "2026-03-10",
       isForeignPriced: true,
-      statedTotalMinor: 10_000n, // $100 -> 1% = $1.00
+      statedTotalMinor: 10_000n, // $100 -> $2.00 merge FX tolerance, 1% = $1.00
     });
 
-    // Same store: 1% higher/lower within 2 days -> strong (likely).
+    // Same store: $1.00 higher/lower within 2 days -> strong (likely).
     expect(
       evalRank(
         pair(
@@ -549,7 +549,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
         ),
       ),
     ).toMatchObject({ rank: "likely", codes: ["same_store_near_total"] });
-    // Same store: > 1% higher ($101.01) -> none; 3 days apart -> none.
+    // Same store: over $2.00 higher -> none; 3 days apart -> none.
     expect(
       evalRank(
         pair(
@@ -557,7 +557,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
           makeBankRecord({
             vendorId: VENDOR_A,
             date: "2026-03-10",
-            bankAllocationTotalMinor: 10_101n,
+            bankAllocationTotalMinor: 10_201n,
           }),
         ),
       ).rank,
@@ -615,27 +615,6 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
         ),
       ).rank,
     ).toBe("none");
-
-    // Small foreign order ($3.00 -> 1% = 3c) still gets the 5-cent floor.
-    const smallFxOrder = makeRecord({
-      id: PUR_1,
-      vendorId: VENDOR_A,
-      date: "2026-03-10",
-      isForeignPriced: true,
-      statedTotalMinor: 300n,
-    });
-    expect(
-      evalRank(
-        pair(
-          smallFxOrder,
-          makeBankRecord({
-            vendorId: VENDOR_B,
-            date: "2026-03-10",
-            bankAllocationTotalMinor: 305n,
-          }),
-        ),
-      ).rank,
-    ).toBe("possible");
   });
 
   it("suppresses unpaid-vs-bank amount rules and split-charge groups when storedValueMinor covers the whole order", () => {
@@ -919,7 +898,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     ).toBe("none");
   });
 
-  it("same-store two split charges summing within 5 cents (-3..+14d) as one donor group", () => {
+  it("same-store two split charges summing within a cent (-3..+14d) as one donor group", () => {
     const target = makeRecord({
       id: PUR_1,
       date: "2026-03-10",
@@ -952,13 +931,13 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       };
     };
 
-    // Exact inside both date boundaries (-3 and +14) and 5-cent diff -> strong (likely).
+    // Exact inside both date boundaries (-3 and +14) and 1-cent diff -> strong (likely).
     expect(
-      evalRank(makeGroup("2026-03-07", 4_000n, "2026-03-24", 5_995n)),
+      evalRank(makeGroup("2026-03-07", 4_000n, "2026-03-24", 5_999n)),
     ).toMatchObject({ rank: "likely", codes: ["same_store_split_charges"] });
-    // 6-cent diff -> none.
+    // 2-cent diff -> none.
     expect(
-      evalRank(makeGroup("2026-03-10", 4_000n, "2026-03-12", 5_994n)).rank,
+      evalRank(makeGroup("2026-03-10", 4_000n, "2026-03-12", 5_998n)).rank,
     ).toBe("none");
     // -4 days -> none.
     expect(
@@ -969,7 +948,7 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
       evalRank(makeGroup("2026-03-10", 4_000n, "2026-03-25", 6_000n)).rank,
     ).toBe("none");
 
-    // Partial store credit ($25 on $100 order): accepts donors summing to $75 OR $100 (within 5 cents).
+    // Partial store credit ($25 on $100 order): accepts donors summing to $75 OR $100 (within a cent).
     const partialCreditTarget = makeRecord({
       ...target,
       storedValueMinor: 2_500n,

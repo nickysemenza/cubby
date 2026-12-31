@@ -157,7 +157,7 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       amountMinor: 6_400n,
     });
 
-    // 4. Same-store 2 split charges summing to order within 5 cents (-3..+14d) -> ONE group.
+    // 4. Same-store 2 split charges summing to order within a cent (-3..+14d) -> ONE group.
     // Place both donors inside -1..+4d so standalone pairs WOULD rank `possible`
     // without the core's group-member pair subsumption.
     const splitOrder = await insertFieldsFixture(ctx.db, "purchase", {
@@ -176,7 +176,7 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       accountId: account.entityId,
       vendorId: storeSplit.id,
       date: "2026-06-13",
-      amountMinor: 5_998n,
+      amountMinor: 5_999n,
     });
 
     // 5. Same-store gift-card-explained gap -> strong.

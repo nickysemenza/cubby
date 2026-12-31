@@ -371,7 +371,7 @@ export function buildPurchaseCandidatePairsSql(
 
 /**
  * Bounded set-based query for same-store 2-donor split-charge groups whose
- * charges sum to an unpaid order within 5 cents (-3..+14 days).
+ * charges sum to an unpaid order within a cent (-3..+14 days).
  */
 export function buildPurchaseSplitChargeGroupsSql(
   anchorIds: readonly PurchaseId[],
