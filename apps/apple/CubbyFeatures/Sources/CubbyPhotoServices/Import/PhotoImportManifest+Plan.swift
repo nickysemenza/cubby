@@ -253,7 +253,9 @@ extension PhotoImportManifest {
             guard result.meta.hasNextPage else {
                 // A row this build can't read is dropped from the page, not reported.
                 let received = Set(rows.map(\.id)).count
-                guard received >= result.meta.totalCount ?? received else { throw IncompleteMeals() }
+                guard received >= result.meta.totalCount ?? received,
+                    rows.allSatisfy({ $0.raw.recordValue("date")?.stringValue != nil })
+                else { throw IncompleteMeals() }
                 return rows
             }
             guard !result.items.isEmpty else { throw IncompleteMeals() }
@@ -261,7 +263,7 @@ extension PhotoImportManifest {
         }
     }
 
-    /// Some recorded meals are missing, so "no meal then" can't be concluded.
+    /// Some recorded meals are missing or unreadable, so "no meal then" can't be concluded.
     struct IncompleteMeals: Error {}
 
     /// The capture days, joined into runs so photos months apart don't fetch everything between.
@@ -343,9 +345,11 @@ extension PhotoImportManifest {
             case .new(let day, let slot, let sitting):
                 let key = newMealKeys[sitting] ?? sitting
                 self.newMealKeys[photo.id] = key
-                assignments[photo.id] = newMeal(
+                let proposed = newMeal(
                     option: create, day: day, slot: slot, capturedAt: photo.capturedAt,
-                    key: "\(planID):\(key):\(day):\(slot)", decision: .automaticPrimary)
+                    key: "\(planID):\(key)", decision: .automaticPrimary)
+                // A meal the member already moved a photo into keeps the day and slot they saw.
+                assignments[photo.id] = sharedDraft(proposed) ?? proposed
                 automaticMealIDs.insert(photo.id)
             case .choose(let mealIDs):
                 mealChoices[photo.id] = mealIDs.compactMap { rowsByID[$0] }
@@ -363,13 +367,26 @@ extension PhotoImportManifest {
         for (id, placement) in plan {
             if case .new(_, _, let sitting) = placement { sittings[sitting, default: []].append(id) }
         }
+        // When a sitting splits, the part with the photo the key is named after keeps it.
+        let claims = sittings.map { sitting, ids in
+            let known = Set(ids.compactMap { newMealKeys[$0] }).sorted()
+            return (sitting: sitting, own: known.first(where: ids.contains), known: known)
+        }.sorted { ($0.own == nil ? 1 : 0, $0.sitting) < ($1.own == nil ? 1 : 0, $1.sitting) }
         var taken: Set<String> = []
-        return sittings.sorted { $0.key < $1.key }.reduce(into: [:]) { keys, sitting in
-            let known = sitting.value.sorted().compactMap { newMealKeys[$0] }
-            let key = known.first { !taken.contains($0) } ?? sitting.key
+        return claims.reduce(into: [:]) { keys, claim in
+            var key =
+                ([claim.own].compactMap(\.self) + claim.known + [claim.sitting])
+                .first { !taken.contains($0) } ?? claim.sitting
+            while taken.contains(key) { key += "+" }
             taken.insert(key)
-            keys[sitting.key] = key
+            keys[claim.sitting] = key
         }
+    }
+
+    /// The assignment other photos already hold for the same new record, if any.
+    func sharedDraft(_ assignment: PhotoDestinationAssignment?) -> PhotoDestinationAssignment? {
+        guard let draft = assignment?.createDraft else { return nil }
+        return assignments.values.first { $0.createDraft?.id == draft.id }
     }
 
     private func newMeal(

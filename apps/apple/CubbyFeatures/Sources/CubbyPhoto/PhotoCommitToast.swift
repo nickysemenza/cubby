@@ -77,9 +77,16 @@ private struct PhotoCommitToast: View {
     }
 
     /// An expiring Undo always wins: older failures and attention notices wait until its window
-    /// closes, so Undo is never masked.
-    private var content: Content? {
-        if let job = coordinator.queue.activeUndo { return .undo(job) }
+    /// closes, and a second hand-off adds its own bar, so no Undo is ever masked.
+    private var contents: [Content] {
+        let undoable = coordinator.queue.undoableJobs.map(Content.undo)
+        guard undoable.isEmpty else {
+            return coordinator.uploads.reversed().map(Content.uploading) + undoable
+        }
+        return notice.map { [$0] } ?? []
+    }
+
+    private var notice: Content? {
         if let failure = coordinator.failure { return .failure(failure) }
         if let job = coordinator.queue.jobsNeedingAttention.last { return .attention(job) }
         if let upload = coordinator.uploads.last { return .uploading(upload) }
@@ -90,19 +97,22 @@ private struct PhotoCommitToast: View {
         return coordinator.added.map(Content.added)
     }
 
-    /// Stable while one hand-off moves from uploading to saved, so the bar updates in place
-    /// rather than sliding out and in again.
-    private var isShown: Bool { content != nil }
+    /// Bars keep their position as identity, so one hand-off moving from uploading to saved
+    /// updates in place rather than sliding out and in again.
+    private struct Slot: Identifiable {
+        let id: Int
+        let content: Content
+    }
 
     var body: some View {
-        let content = content
-        Group {
-            if let content {
-                bar(content)
+        let slots = contents.enumerated().map { Slot(id: $0.offset, content: $0.element) }
+        VStack(spacing: CubbyTokens.Space.xs) {
+            ForEach(slots) { slot in
+                bar(slot.content)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .snappy, value: isShown)
+        .animation(reduceMotion ? nil : .snappy, value: slots.count)
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.top, CubbyTokens.Space.xs)
     }

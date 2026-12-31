@@ -430,9 +430,9 @@ public final class PendingPhotoCommitQueue {
         }
     }
 
-    /// The newest job still inside its Undo window — what the Undo toast shows.
-    public var activeUndo: Job? {
-        jobs.last { if case .undoWindow = $0.phase { true } else { false } }
+    /// Every job still inside its Undo window, newest first. Each keeps its own Undo.
+    public var undoableJobs: [Job] {
+        jobs.reversed().filter { if case .undoWindow = $0.phase { true } else { false } }
     }
 
     public var hasActiveWork: Bool { jobs.contains { $0.phase.isActive } }

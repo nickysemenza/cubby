@@ -637,6 +637,16 @@ private struct PhotoPickerPresentations: ViewModifier {
     let onFiles: ([URL]) -> Void
     let onOpenRecord: (String) -> Void
 
+    /// Photos that came back uncommitted. The grid can select its own again; a camera shot or an
+    /// imported file lives nowhere else, so its sheet reopens unless it never closed.
+    private func restore(_ items: [PhotoSelectionItem]) {
+        guard items.allSatisfy({ appModel.photoLibrary.asset(for: $0.id) != nil }) else {
+            if assignBatch == nil { assignBatch = PhotoSelectionBatch(items: items, appModel: appModel) }
+            return
+        }
+        model.restoreSelection(items.map(\.id))
+    }
+
     func body(content: Content) -> some View {
         content
             .photoPreviewPresentation(item: $preview) { target in
@@ -666,7 +676,9 @@ private struct PhotoPickerPresentations: ViewModifier {
                 PhotoAssignSheet(
                     manifest: batch.manifest,
                     onAssigned: { ids in model.removeFromSelection(ids) },
-                    onReturned: { ids in model.restoreSelection(Array(ids)) },
+                    onReturned: { [items = batch.manifest.items] ids in
+                        restore(items.filter { ids.contains($0.id) })
+                    },
                     onSortWithCubby: { run in pendingRun = run })
             }
             .sheet(item: $runBatch) { batch in

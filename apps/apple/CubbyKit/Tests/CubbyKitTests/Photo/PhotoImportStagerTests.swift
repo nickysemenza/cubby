@@ -119,10 +119,17 @@ struct PhotoImportStagerTests {
     }
 
     private func stageUploadResponse(clientID: String, imageID: String) -> String {
-        """
-        {"items": [{"kind": "upload", "clientId": "\(clientID)", "imageId": "\(imageID)", \
-        "uploadUrl": "https://uploads.example/x", "key": "k", "url": "https://images.example/x.jpg"}]}
-        """
+        stageUploadResponse([clientID: imageID])
+    }
+
+    private func stageUploadResponse(_ imageIDs: [String: String]) -> String {
+        let items = imageIDs.map { clientID, imageID in
+            """
+            {"kind": "upload", "clientId": "\(clientID)", "imageId": "\(imageID)", \
+            "uploadUrl": "https://uploads.example/x", "key": "k", "url": "https://images.example/x.jpg"}
+            """
+        }
+        return #"{"items": [\#(items.joined(separator: ", "))]}"#
     }
 
     private func commitSuccessResponse(imageID: String) -> String {
@@ -204,6 +211,29 @@ struct PhotoImportStagerTests {
         await #expect(throws: CancellationError.self) { _ = try await waiter.value }
         gate.open()
         #expect(try await owner.value["c1"]?.imageID == ImageCode("IMG-NEW"))
+    }
+
+    /// Assigning one uploaded photo must not wait for the rest of the selection.
+    @Test(.timeLimit(.minutes(1))) func aWaiterGetsItsPhotoWhileOthersStillUpload() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        script.push(status: 200, json: stageUploadResponse(["first": "IMG-1", "slow": "IMG-2"]))
+        let gate = Gate()
+        let photos = try ["first", "slow"].map { try item(clientID: $0) }
+        let slowURL = photos[1].file.url
+        let session = PhotoStagingSession(
+            client: try makeClient(),
+            put: { file, _, _, _ in if file == slowURL { try await gate.pass() } })
+        let staged = photos.map {
+            PhotoStagingSession.Item(clientID: $0.clientID, file: $0.file, analysis: $0.analysis)
+        }
+
+        let owner = Task { try await session.stageIfNeeded(staged) }
+        await gate.arrivals()
+        #expect(try await session.stageIfNeeded([staged[0]])["first"]?.imageID == ImageCode("IMG-1"))
+        gate.open()
+        #expect(try await owner.value.count == 2)
     }
 
     /// B2: a definite 412 with a reconcilable reason releases the dead staged id instead of

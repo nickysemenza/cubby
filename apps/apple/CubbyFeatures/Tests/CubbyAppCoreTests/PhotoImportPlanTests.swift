@@ -12,7 +12,7 @@ import Testing
 @MainActor
 @Suite("Photo import plan", .serialized)
 struct PhotoImportPlanTests {
-    private func item(_ id: String, _ hour: Int?) throws -> PhotoSelectionItem {
+    private func item(_ id: String, _ hour: Int?, _ minute: Int = 10) throws -> PhotoSelectionItem {
         let image = try #require(
             CGContext(
                 data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
@@ -21,7 +21,7 @@ struct PhotoImportPlanTests {
         let capturedAt = try hour.map { hour in
             let day = try #require(HouseholdDay.date(from: "2026-03-03"))
             return try #require(
-                HouseholdDay.calendar.date(bySettingHour: hour, minute: 10, second: 0, of: day))
+                HouseholdDay.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day))
         }
         let file = try PhotoFile(
             url: URL(fileURLWithPath: "/unused-\(id)"), filename: "\(id).jpg", contentType: "image/jpeg",
@@ -127,6 +127,36 @@ struct PhotoImportPlanTests {
         #expect(manifest.planGroups.map(\.photoIDs) == [["early"], ["late"]])
     }
 
+    @Test func aSittingThatSplitsStartsTwoMeals() throws {
+        let manifest = try manifest(
+            [item("z", 12, 0), item("b", 12, 50), item("a", 13, 40)], meals: .loaded([]))
+        #expect(manifest.planGroups.count == 1)
+        manifest.typeScopes["b"] = .type(.expense)
+        manifest.placeMeals()
+        #expect(manifest.planGroups.map(\.photoIDs) == [["z"], ["a"]])
+    }
+
+    @Test func aMealTheMemberJoinedKeepsItsSlotWhenAnEarlierPhotoArrives() throws {
+        let manifest = try manifest(
+            [item("early", 11, 0), item("noon", 11, 55), item("late", 12, 50), item("stray", 20)],
+            meals: .loaded([]), food: ["late"])
+        let first = try #require(manifest.planGroups.first)
+        manifest.movePhotos(["stray"], toGroup: first.id)
+        for id in ["early", "noon"] { manifest.foodConfidence[id] = 0.9 }
+        manifest.placeMeals()
+        #expect(manifest.planGroups.map(\.title) == [first.title])
+        #expect(manifest.unplacedPhotoIDs.isEmpty)
+    }
+
+    @Test func returnedPhotosDoNotJoinAnOpenChooser() throws {
+        let manifest = try manifest([item("a", 19), item("b", 12)], meals: .loaded([]), food: ["a"])
+        manifest.handedOffPhotoIDs = ["a"]
+        manifest.selectPhotos(["b"])
+        manifest.restoreHandedOff(["a"])
+        #expect(manifest.selectedIDs == ["b"])
+        #expect(manifest.pendingPhotoIDs.contains("a"))
+    }
+
     @Test func aPhotoMovedIntoANewMealStaysWithItWhenItsSittingGrows() throws {
         let manifest = try manifest(
             [item("first", 19), item("second", 19), item("stray", 12)], meals: .loaded([]),
@@ -189,6 +219,12 @@ struct PhotoImportPlanTests {
         await #expect(throws: PhotoImportManifest.IncompleteMeals.self) {
             try await load(
                 #"{"items":[],"meta":{"pageIndex":0,"pageSize":50,"totalCount":0,"hasNextPage":true}}"#)
+        }
+        // One readable identity without a day: it can't be ruled out as the photo's meal.
+        await #expect(throws: PhotoImportManifest.IncompleteMeals.self) {
+            try await load(
+                #"{"items":[{"id":"MEL-1","name":"Synthetic"}],"meta":{"pageIndex":0,"pageSize":50,"totalCount":1,"hasNextPage":false}}"#
+            )
         }
     }
 

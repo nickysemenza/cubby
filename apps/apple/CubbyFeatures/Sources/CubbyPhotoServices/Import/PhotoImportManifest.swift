@@ -62,7 +62,7 @@ package final class PhotoImportManifest {
     package private(set) var committedPhotoIDs: Set<String> = []
     /// Photos frozen into a `PendingPhotoCommitQueue` job (`makePendingCommit`). Locked until the
     /// queue confirms (`markCommitted`) or the member undoes (`restoreHandedOff`).
-    package private(set) var handedOffPhotoIDs: Set<String> = []
+    package internal(set) var handedOffPhotoIDs: Set<String> = []
     var photoEvidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
     private var staging: PhotoStagingSession?
     private var eagerStagingTask: Task<Void, Never>?
@@ -1084,7 +1084,9 @@ package final class PhotoImportManifest {
         guard !undoSnapshot.isEmpty, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
         assignmentRevision += 1
         let snapshot = undoSnapshot
-        for item in snapshot where !isLocked(item.photoID) { assignments[item.photoID] = item.assignment }
+        for item in snapshot where !isLocked(item.photoID) {
+            assignments[item.photoID] = sharedDraft(item.assignment) ?? item.assignment
+        }
         selectedIDs = Set(snapshot.map(\.photoID))
         undoSnapshot = []
         undoManager?.removeAllActions(withTarget: self)
@@ -1452,7 +1454,9 @@ package final class PhotoImportManifest {
     package func restoreHandedOff(_ photoIDs: some Sequence<String>) {
         let restored = Set(photoIDs).intersection(handedOffPhotoIDs)
         handedOffPhotoIDs.subtract(restored)
-        selectedIDs.formUnion(restored)
+        // The plan selects photos only for the chooser it opens, so returned photos must not join
+        // whatever that chooser is deciding.
+        if !plansMeals { selectedIDs.formUnion(restored) }
         refreshRankedSuggestions()
         analysisRevision += 1
     }
