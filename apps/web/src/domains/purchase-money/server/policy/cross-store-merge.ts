@@ -26,7 +26,7 @@ const ok = { ok: true } as const;
 const fail = (reason: string) => ({ ok: false as const, reason });
 const usd = (minor: bigint) => formatCurrency(minorToMoney(minor));
 
-export type PolicyCheckResult = typeof ok | { ok: false; reason: string };
+type PolicyCheckResult = typeof ok | { ok: false; reason: string };
 
 export type VerifyBankOnlyDonorInput = {
   shortcode: string;

@@ -89,14 +89,18 @@ mod tests {
         .unwrap()
     }
 
+    fn assert_single_primary(q: &Quantity, expected_unit: &str, expected_value: f64) {
+        let resolved = resolve_quantity(Some(q), &[]);
+        assert!(resolved.extra.is_empty());
+        assert_eq!(resolved.primary.len(), 1);
+        assert_eq!(resolved.primary[0].unit().to_str(), expected_unit);
+        assert!((resolved.primary[0].value() - expected_value).abs() < 1e-9);
+    }
+
     #[test]
     fn plus_extra_with_bare_whole_recovers_sprig_and_sums() {
         let q = sprig_with_extra_garnish();
-        let resolved = resolve_quantity(Some(&q), &[]);
-        assert!(resolved.extra.is_empty());
-        assert_eq!(resolved.primary.len(), 1);
-        assert_eq!(resolved.primary[0].unit().to_str(), "sprig");
-        assert!((resolved.primary[0].value() - 2.0).abs() < 1e-9);
+        assert_single_primary(&q, "sprig", 2.0);
     }
 
     #[test]
@@ -113,11 +117,7 @@ mod tests {
         }))
         .unwrap();
 
-        let resolved = resolve_quantity(Some(&q), &[]);
-        assert!(resolved.extra.is_empty());
-        assert_eq!(resolved.primary.len(), 1);
-        assert_eq!(resolved.primary[0].unit().to_str(), "cup");
-        assert!((resolved.primary[0].value() - 1.0).abs() < 1e-9);
+        assert_single_primary(&q, "cup", 1.0);
     }
 
     #[test]

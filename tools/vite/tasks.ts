@@ -103,14 +103,15 @@ const cloneBase = spawnSync("git", ["merge-base", "HEAD", "origin/main"], {
   encoding: "utf8",
 }).stdout?.trim();
 const hasCloneBase = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(cloneBase ?? "");
-const skippedClones =
-  'echo "Skipping clone comparison: no merge base with origin/main"';
+const missingCloneBase = process.env.CI
+  ? 'echo "Missing merge base with origin/main for clone comparison" >&2 && exit 1'
+  : 'echo "Skipping clone comparison: no merge base with origin/main"';
 const checkWebClones = hasCloneBase
   ? `fallow audit --only-analyses duplication --no-css --changed-since ${cloneBase} --fail-on-findings --quiet`
-  : skippedClones;
+  : missingCloneBase;
 const checkNativeClones = hasCloneBase
   ? `jscpd --config .jscpd.json --baseline-from-ref ${cloneBase} --new-only --fail-on-new-clones`
-  : skippedClones;
+  : missingCloneBase;
 const checkNativeCache = {
   input: [
     "apps/apple/**",

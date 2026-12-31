@@ -374,7 +374,7 @@ test("ordinary dialogs cannot bypass Overlay but triggers and confirmations rema
   );
 });
 
-// Reuse the scoped harness so parallel Knip scans exclude the temporary file.
+// Reuse the scoped harness so parallel Fallow scans exclude the temporary file.
 test("relative dialog imports resolve against the caller", () => {
   const diagnostics = lintScopedFixture(
     "no-restricted-imports",

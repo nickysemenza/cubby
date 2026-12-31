@@ -186,7 +186,7 @@ export function resolvePurchaseOwner<T extends Owner>(
   };
 }
 
-export type PurchaseMergeCandidate<
+type PurchaseMergeCandidate<
   Id extends string = string,
   VId extends string = string,
 > = {
@@ -206,7 +206,7 @@ export type PurchaseMergeCandidate<
   keeperOrderRefusalReason?: string;
 };
 
-export type PurchaseMergeViolation<Id extends string = string> =
+type PurchaseMergeViolation<Id extends string = string> =
   | { kind: "cross-vendor"; offendingIds: Id[]; reasons?: string[] }
   | { kind: "order-collision"; offendingIds: Id[]; orderIds: string[] };
 
