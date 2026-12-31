@@ -73,10 +73,15 @@ const rowPricingAverage = z.object({
     .nullish(),
 });
 
+/** A Product read's own row holds live averages; embedded rows fall back to stored ones. */
 function readAveragePrices(
   row: Record<string, unknown>,
   stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
 ): ProductAveragePrice[] | undefined {
+  const fromRow = rowPricingAverage.safeParse(row);
+  if (fromRow.success && fromRow.data.pricing?.averagePrices != null) {
+    return fromRow.data.pricing.averagePrices;
+  }
   const priceRead = stored?.get("price");
   if (priceRead?.resultExists && priceRead.evidence !== undefined) {
     const parsed = storedEvidenceAverage.safeParse(priceRead.evidence);
@@ -90,10 +95,6 @@ function readAveragePrices(
     if (parsed.success && parsed.data.pricing.averagePrices != null) {
       return parsed.data.pricing.averagePrices;
     }
-  }
-  const fromRow = rowPricingAverage.safeParse(row);
-  if (fromRow.success && fromRow.data.pricing?.averagePrices != null) {
-    return fromRow.data.pricing.averagePrices;
   }
   return undefined;
 }

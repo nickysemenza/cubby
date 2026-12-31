@@ -3,9 +3,11 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { recordPrice } from "~/domains/price/server/repo/price";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
@@ -22,6 +24,31 @@ import { productPricesReport } from "./product-prices-report";
 // becomes unreachable; an ignored or inconvertible price reads as averaged.
 describe("Product prices report", () => {
   const ctx = withTestDb();
+
+  const kernel = (command: unknown) =>
+    executeEntity(
+      entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+      entityCommandSchema.parse(command),
+    );
+  /** The Unit price as the page header receives it. */
+  const readHeader = async (id: string) => {
+    const { item } = z.object({ item: z.unknown() }).parse(
+      await kernel({
+        action: "get",
+        entity: "product",
+        id,
+        missing: "error",
+      }),
+    );
+    return fieldValueOf(
+      entityFieldEnvelopeSchemas.product.detail.parse(item).fields
+        .unitPriceDetailLabel,
+    );
+  };
 
   it("lists every price behind the header's Unit price and closes with its average", async () => {
     const product = await createProductIdentityFixture(
@@ -255,23 +282,71 @@ describe("Product prices report", () => {
     expect(table.rows[3]?.ref?.id).toBe(pack.output.id);
     expect(table.footer).toEqual({ label: "Average of 3", value: "$2.33/oz" });
 
-    const { item } = await executeEntity(
-      entityKernelContextSchema.parse(
-        createTestRequestContext(ctx.db, {
-          auth: { userId: ctx.actor.userId },
-        }),
-      ),
-      {
-        action: "get",
-        entity: "product",
-        id: product.id,
-        missing: "error",
-      },
-    );
-    const header = fieldValueOf(
-      entityFieldEnvelopeSchemas.product.detail.parse(item).fields
-        .unitPriceDetailLabel,
-    );
+    const header = await readHeader(product.id);
     expect(header?.split(" · ")[0]).toBe(table.footer?.value);
+  });
+
+  it("matches the header after each write, before background work runs", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic ground sumac" }),
+      ctx.actor,
+    );
+    const save = async (price: number, seenOn: string) =>
+      z.object({ item: z.object({ id: z.string() }) }).parse(
+        await kernel({
+          action: "create",
+          entity: "price",
+          data: {
+            productId: product.id,
+            vendorId: null,
+            price,
+            amount: { value: 1, unit: "oz" },
+            seenOn,
+            estimated: false,
+            sourceUrl: null,
+          },
+        }),
+      ).item.id;
+    const expectUnitPrice = async (value: string) => {
+      const [table] = await productPricesReport(ctx.db, product.entityId);
+      if (table?.kind !== "table") throw new Error("Expected one table");
+      expect.soft(table.footer?.value).toBe(value);
+      expect
+        .soft((await readHeader(product.id))?.split(" · ")[0])
+        .toBe(table.footer?.value);
+    };
+    await save(1, "2026-01-01");
+    const edited = await save(3, "2026-02-01");
+    await drainFixtureDerivedWrites(ctx.db);
+    await expectUnitPrice("$2/oz");
+
+    await kernel({
+      action: "update",
+      entity: "price",
+      id: edited,
+      data: { price: 5 },
+    });
+    await expectUnitPrice("$3/oz");
+
+    const added = await save(9, "2026-03-01");
+    await expectUnitPrice("$5/oz");
+
+    await kernel({ action: "delete", entity: "price", ids: [added] });
+    await expectUnitPrice("$3/oz");
+
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic sumac refill",
+        date: "2026-04-10",
+        cost: 24,
+        productId: product.id,
+        productQuantity: 2,
+        productQuantityUnit: "oz",
+      }),
+    );
+    await expectUnitPrice("$6/oz");
   });
 });

@@ -260,6 +260,7 @@ import {
   productImageShortcodesOf,
 } from "./mappers";
 import {
+  loadAveragePrices,
   productReadPriceSql,
   productReadCostSql,
   resolveProductPricing,
@@ -727,14 +728,23 @@ export const productScaffold = listScaffold<
           }),
         );
       });
-      // Stock is read live so a member's own Expense or Inventory write shows
-      // at once; only price facts come from the hourly publication.
+      // Stock and the averages behind Unit price are read live so a member's own
+      // write shows at once; other price facts come from the hourly publication.
       const facts = bind.ids(({ db, ids }) =>
         loadProductStockFacts(db, productIds(ids)),
       );
+      const averages = bind.ids(async ({ db, ids, projection }) =>
+        // Cost, stock and food share these bindings without needing an average.
+        projection.some((key) => key.startsWith("unitPrice"))
+          ? loadAveragePrices(db, productIds(ids))
+          : undefined,
+      );
       const pricing = bind.batch(async (page) => {
-        const published = await stored.load(page.idPage);
-        const snapshots = await priceFacts.load(page.idPage);
+        const [published, snapshots, live] = await Promise.all([
+          stored.load(page.idPage),
+          priceFacts.load(page.idPage),
+          averages.load(page.idPage),
+        ]);
         return new Map(
           page.rows.map((row) => {
             const saved =
@@ -748,7 +758,7 @@ export const productScaffold = listScaffold<
             const measuredPrices = service ? [] : (saved.measuredPrices ?? []);
             const averagePrices = service
               ? []
-              : (saved.averagePrices ?? undefined);
+              : (live?.get(row.id) ?? saved.averagePrices ?? undefined);
             const selected = {
               ...saved,
               measuredPrices,
