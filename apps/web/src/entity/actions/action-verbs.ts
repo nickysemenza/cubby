@@ -28,6 +28,7 @@ import { SyncIcon } from "~/ui/icons/sync.gen";
 import { TaskIcon } from "~/ui/icons/task.gen";
 import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { UnlinkIcon } from "~/ui/icons/unlink.gen";
+import { VerifiedIcon } from "~/ui/icons/verified.gen";
 
 /**
  * The canonical presentation of a user-visible action verb: one label, one
@@ -83,6 +84,7 @@ export const actionVerbs = {
   inspect: { label: "Inspect", icon: SidebarIcon },
 
   // — opens a dialog or picker (trailing `...`) —————————————————————
+  edit: { label: "Edit", icon: EditIcon },
   editLocations: { label: "Edit locations", icon: EditIcon },
   discard: { label: "Discard...", icon: RemoveFromStackIcon },
   moveTo: { label: "Move to...", icon: TransferIcon },
@@ -136,7 +138,10 @@ export const actionVerbs = {
   markPurchased: { label: "Mark purchased", icon: SuccessIcon },
   markInstalled: { label: "Mark installed", icon: MaintenanceIcon },
   markAsStock: { label: "Mark as stock", icon: MaintenanceIcon },
+  markAsEstimate: { label: "Mark as estimate", icon: AdjustIcon },
+  markAsRealPrice: { label: "Mark as a real price", icon: VerifiedIcon },
   merge: { label: "Merge", icon: MergeIcon },
+  copyCode: { label: "Copy code", icon: CopyIcon },
   copyCodes: { label: "Copy codes", icon: CopyIcon },
   copyIdentifiers: { label: "Copy identifiers", icon: CopyIcon },
   duplicate: { label: "Duplicate", icon: CopyIcon },

@@ -12,23 +12,45 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { cn } from "cn";
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  Fragment,
+  type MouseEvent,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import { toast } from "sonner";
 
+import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
+import { DeleteEntityDialog } from "~/entity/actions/delete-entity-action";
+import { EntityActionClipboardContext } from "~/entity/actions/entity-action-runtime";
 import { ReportRefLink } from "~/entity/components/report-ref-link";
+import { detailEditRequest } from "~/entity/editing/editor-requests";
+import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
+import {
+  useEntityActionCommands,
+  useEntityCommands,
+} from "~/entity/editing/use-entity-commands";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
+import { relativeDay } from "~/lib/date-span";
 import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import { AllocationBar } from "~/ui/data-ink/allocation-bar";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { SparkStrip } from "~/ui/data-ink/spark-echarts";
+import { useCoarsePointer } from "~/ui/data-ink/table/row-activity";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -41,11 +63,20 @@ import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { EnumPill } from "~/ui/primitives/enum-pill";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
+import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -329,15 +360,44 @@ const TABLE_STATUS_STAGE = {
 >;
 
 type TableBlock = Extract<ReportBlock, { kind: "table" }>;
+type TableRowItem = TableBlock["rows"][number];
+type SavedPriceTarget = NonNullable<TableRowItem["savedPrices"]>[number];
+
+const NOT_AVERAGED_SUFFIX = " · not averaged";
+
+function keepsNativeContextMenu(event: MouseEvent<HTMLElement>) {
+  if (event.shiftKey) return true;
+  if (
+    event.target instanceof Element &&
+    event.target.closest("input, textarea, [contenteditable=true]")
+  )
+    return true;
+  return window.getSelection()?.isCollapsed === false;
+}
+
 function TableCellValue({
   row,
   index,
+  today,
 }: {
-  row: TableBlock["rows"][number];
+  row: TableRowItem;
   index: number;
+  today: string;
 }) {
   const text = row.cells[index] ?? "";
   const presentation = row.presentation?.[String(index)];
+  if (row.date?.column === index && text && text !== "—")
+    return (
+      <span className="block">
+        <span className="block whitespace-nowrap">{text}</span>
+        <span
+          className="block text-2xs leading-tight whitespace-nowrap text-muted-foreground"
+          suppressHydrationWarning
+        >
+          {relativeDay(row.date.day, today, "compact")}
+        </span>
+      </span>
+    );
   if (presentation?.kind === "status")
     return (
       <EnumPill
@@ -369,8 +429,21 @@ function TableCellValue({
         ) : null}
       </Stack>
     );
-  if (presentation?.kind === "figure")
+  if (presentation?.kind === "figure") {
+    if (text.endsWith(NOT_AVERAGED_SUFFIX)) {
+      return (
+        <span className="block">
+          <span className="block font-mono tabular-nums">
+            {text.slice(0, -NOT_AVERAGED_SUFFIX.length)}
+          </span>
+          <span className="block font-sans text-2xs leading-tight font-normal text-muted-foreground">
+            not averaged
+          </span>
+        </span>
+      );
+    }
     return <span className="font-mono tabular-nums">{text}</span>;
+  }
   if (presentation?.kind === "records")
     return presentation.records.length === 0 ? (
       <span className="text-muted-foreground">{text}</span>
@@ -392,6 +465,149 @@ function TableCellValue({
   return <ShortcodeProse>{text}</ShortcodeProse>;
 }
 
+/** Shared row-menu actions, edit dialog, and delete confirmation for saved Prices in report tables. */
+function useReportTableSavedPriceActions() {
+  const queryClient = useQueryClient();
+  const clipboard = useContext(EntityActionClipboardContext);
+  const priceCommands = useEntityCommands("price");
+  const priceActions = useEntityActionCommands("price");
+  const [editTargetId, setEditTargetId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SavedPriceTarget | null>(
+    null,
+  );
+  const [deleteFailures, setDeleteFailures] = useState<readonly string[]>([]);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  const editRequest = useMemo(
+    () =>
+      editTargetId
+        ? detailEditRequest(queryClient, "price", { id: editTargetId })
+        : null,
+    [editTargetId, queryClient],
+  );
+
+  const handleToggleEstimated = async (target: SavedPriceTarget) => {
+    const nextEstimated = !target.estimated;
+    setTogglingId(target.id);
+    try {
+      await priceActions.updateAction(
+        { id: target.id, data: { estimated: nextEstimated } },
+        "full",
+      );
+      toast.success(
+        nextEstimated ? "Marked as estimate" : "Marked as a real price",
+      );
+    } catch (error) {
+      showErrorToast(error, "Failed to update price");
+    } finally {
+      setTogglingId((current) => (current === target.id ? null : current));
+    }
+  };
+
+  const renderTargetItems = (
+    target: SavedPriceTarget,
+    separateDelete: boolean,
+  ) => {
+    const isBusy = togglingId === target.id || priceCommands.isPending;
+    return (
+      <>
+        <VerbMenuItem
+          verb="edit"
+          onSelect={(event) => {
+            event.stopPropagation();
+            setEditTargetId(target.id);
+          }}
+        />
+        <VerbMenuItem
+          verb={target.estimated ? "markAsRealPrice" : "markAsEstimate"}
+          disabled={isBusy}
+          onSelect={(event) => {
+            event.stopPropagation();
+            void handleToggleEstimated(target);
+          }}
+        />
+        <VerbMenuItem
+          verb="copyCode"
+          onSelect={(event) => {
+            event.stopPropagation();
+            void clipboard.copyShortcodes([target.id]);
+          }}
+        />
+        {separateDelete ? <DropdownMenuSeparator /> : null}
+        <VerbMenuItem
+          verb="delete"
+          onSelect={(event) => {
+            event.stopPropagation();
+            setDeleteFailures([]);
+            setDeleteTarget(target);
+          }}
+        />
+      </>
+    );
+  };
+
+  const menuItems = (targets: readonly SavedPriceTarget[]) => {
+    if (targets.length === 1) {
+      return renderTargetItems(targets[0]!, true);
+    }
+    return targets.map((target, index) => (
+      <Fragment key={target.id}>
+        {index > 0 ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{target.label}</DropdownMenuLabel>
+          {renderTargetItems(target, false)}
+        </DropdownMenuGroup>
+      </Fragment>
+    ));
+  };
+
+  const dialogs = (
+    <>
+      {editRequest ? (
+        <EntityEditDialog<"price">
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditTargetId(null);
+          }}
+          request={editRequest}
+        />
+      ) : null}
+      {deleteTarget ? (
+        <DeleteEntityDialog
+          entityLabel="Price"
+          items={[{ id: deleteTarget.id, name: deleteTarget.label }]}
+          failures={deleteFailures}
+          isPending={priceCommands.isPending}
+          onOpenChange={(open) => {
+            if (open) return;
+            setDeleteTarget(null);
+            setDeleteFailures([]);
+          }}
+          onSubmit={async () => {
+            const toastId = toast.loading("Deleting Price…");
+            const execution = await priceCommands
+              .remove([deleteTarget.id])
+              .finally(() => toast.dismiss(toastId));
+            if (!execution.ok) {
+              setDeleteFailures(
+                execution.issues.length > 0
+                  ? execution.issues.map((issue) => issue.message)
+                  : ["Failed to delete Price"],
+              );
+              return;
+            }
+            toast.success("Price deleted");
+            setDeleteTarget(null);
+            setDeleteFailures([]);
+          }}
+        />
+      ) : null}
+    </>
+  );
+
+  return { menuItems, dialogs };
+}
+
 /** A column whose every filled cell is a figure (money, a count, a dash) aligns right. */
 const FIGURE = /^(?:[-−+]?[$€£]?[\d.,]+%?|—)$/;
 const figureColumns = (block: TableBlock) =>
@@ -409,12 +625,16 @@ const figureColumns = (block: TableBlock) =>
   );
 
 /** A list table's row at phone width: its title opens the row's main record. */
-function tablePhoneRow(row: TableBlock["rows"][number]): PhoneRow {
+function tablePhoneRow(
+  row: TableRowItem,
+  today: string,
+  menuItems: (targets: readonly SavedPriceTarget[]) => ReactNode,
+): PhoneRow {
   const text = row.cells[0] ?? "";
   const lead = row.presentation?.["0"];
   const muted =
-    lead?.kind === "records" &&
-    lead.records.length === 0 &&
+    (row.muted === true ||
+      (lead?.kind === "records" && lead.records.length === 0)) &&
     "text-muted-foreground";
   const others = Object.entries(row.presentation ?? {}).flatMap(
     ([index, cell]) =>
@@ -422,6 +642,11 @@ function tablePhoneRow(row: TableBlock["rows"][number]): PhoneRow {
         ? cell.records.filter(({ ref }) => ref.id !== row.ref?.id)
         : [],
   );
+  const dateText =
+    row.date !== undefined ? row.cells[row.date.column] : undefined;
+  const relativeDate =
+    row.date !== undefined ? relativeDay(row.date.day, today, "compact") : null;
+  const savedPrices = row.savedPrices;
   return {
     kind: "row",
     id: row.id,
@@ -439,13 +664,35 @@ function tablePhoneRow(row: TableBlock["rows"][number]): PhoneRow {
       <span className={cn(muted)}>{text}</span>
     ),
     detail: (row.compact?.detail ?? row.cells.slice(1, -1)).map(
-      (node, index) => ({ id: `${index}`, node }),
+      (entry, index) => ({
+        id: `${index}`,
+        node:
+          relativeDate !== null && dateText && entry === dateText ? (
+            <span suppressHydrationWarning>{relativeDate}</span>
+          ) : (
+            entry
+          ),
+      }),
     ),
     trailing: (
-      <span className="font-mono text-sm text-foreground">
+      <span
+        className={cn(
+          "font-mono text-sm",
+          row.muted ? "text-muted-foreground" : "text-foreground",
+        )}
+      >
         {row.compact?.value ?? row.cells.at(-1)}
       </span>
     ),
+    actions:
+      savedPrices && savedPrices.length > 0 ? (
+        <LazyMoreMenu
+          aria-label="Price actions"
+          stopPropagation
+          className="-me-2 size-11 shrink-0 text-foreground-secondary"
+          items={() => menuItems(savedPrices)}
+        />
+      ) : undefined,
     // Above the title's stretched link.
     below: others.length > 0 && (
       <Row as="span" wrap gap="xs" className="relative z-10 w-fit pb-1">
@@ -470,6 +717,29 @@ function Table({
   limit?: number | null;
 }) {
   const mobile = useIsMobile();
+  const coarse = useCoarsePointer();
+  // oxlint-disable-next-line react/purity -- server and pre-subscription fallback until the shared display clock ticks
+  const now = useDisplayNow() ?? Date.now();
+  const today = householdLocalDate(new Date(now));
+  const savedPriceActions = useReportTableSavedPriceActions();
+  const [contextMenu, setContextMenu] = useState<{
+    targets: readonly SavedPriceTarget[];
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextAnchor = useMemo(
+    () =>
+      contextMenu && {
+        getBoundingClientRect: () =>
+          DOMRect.fromRect({
+            x: contextMenu.x,
+            y: contextMenu.y,
+            width: 0,
+            height: 0,
+          }),
+      },
+    [contextMenu],
+  );
   if (block.rows.length === 0)
     return block.empty ? (
       <Description size="xs">{block.empty}</Description>
@@ -483,18 +753,27 @@ function Table({
   const truncated = block.truncated ? (
     <Description size="xs">Showing the first rows only.</Description>
   ) : null;
+  const hasSavedPrices = block.rows.some(
+    (row) => (row.savedPrices?.length ?? 0) > 0,
+  );
   if (mobile && block.holdsRows)
     return (
       <Stack gap="xs">
         <PhoneRows
           label={block.title ?? block.columns[0] ?? "Rows"}
-          rows={rows.map(tablePhoneRow)}
+          rows={rows.map((row) =>
+            tablePhoneRow(row, today, savedPriceActions.menuItems),
+          )}
           held={held}
         />
         {footer ? (
           <Row
             justify="between"
-            className="border-t border-border pt-2 text-sm font-medium"
+            className={cn(
+              "border-t border-border pt-2 text-sm font-medium",
+              // Reserve the row-menu column width (size-11 minus -me-2 = 2.25rem) plus the ledger column gap.
+              hasSavedPrices && "pe-[calc(2.25rem+var(--brand-space-4))]",
+            )}
           >
             <span>{footer.label}</span>
             <span className="font-mono whitespace-nowrap tabular-nums">
@@ -503,58 +782,134 @@ function Table({
           </Row>
         ) : null}
         {truncated}
+        {savedPriceActions.dialogs}
       </Stack>
     );
   const figures = figureColumns(block);
   const last = block.columns.length - 1;
+  const hasStackedCells = block.rows.some(
+    (row) => row.date !== undefined || row.muted === true,
+  );
+  const handleRowContextMenu = (
+    row: TableRowItem,
+    event: MouseEvent<HTMLTableRowElement>,
+  ) => {
+    if (
+      event.defaultPrevented ||
+      coarse ||
+      keepsNativeContextMenu(event) ||
+      !row.savedPrices?.length
+    )
+      return;
+    event.preventDefault();
+    setContextMenu({
+      targets: row.savedPrices,
+      x: event.clientX,
+      y: event.clientY,
+    });
+  };
+  const columns: StaticTableColumn<TableRowItem>[] = block.columns.map<
+    StaticTableColumn<TableRowItem>
+  >((column, index) => ({
+    id: column,
+    header: column,
+    headClassName: cn(
+      "h-8 whitespace-normal",
+      figures[index] && "w-24 text-right",
+    ),
+    cellClassName: cn(
+      "break-words whitespace-normal",
+      hasStackedCells
+        ? "py-1.5 align-top"
+        : block.holdsRows
+          ? "align-baseline"
+          : "align-top",
+      figures[index] && "text-right font-mono tabular-nums",
+      figures[index] && block.holdsRows && "whitespace-nowrap",
+    ),
+    cell: (row) =>
+      index === 0 && row.ref && row.presentation?.["0"]?.kind !== "records" ? (
+        <ReportRefLink reference={row.ref} text={row.cells[index] ?? ""} />
+      ) : (
+        <TableCellValue row={row} index={index} today={today} />
+      ),
+    ...(footer && {
+      footer: index === 0 ? footer.label : index === last ? footer.value : null,
+      footerClassName: cn(
+        "whitespace-nowrap",
+        figures[index] && "text-right font-mono tabular-nums",
+      ),
+    }),
+  }));
+  if (hasSavedPrices) {
+    columns.push({
+      id: "__actions",
+      header: "",
+      headClassName: "h-8 w-9",
+      cellClassName: cn(
+        "w-9 text-right",
+        hasStackedCells ? "py-1 align-top" : "align-middle",
+      ),
+      cell: (row) =>
+        row.savedPrices && row.savedPrices.length > 0 ? (
+          <LazyMoreMenu
+            aria-label="Price actions"
+            stopPropagation
+            className="text-foreground-secondary"
+            items={() => savedPriceActions.menuItems(row.savedPrices!)}
+          />
+        ) : null,
+      ...(footer && { footer: null }),
+    });
+  }
   return (
     <Stack gap="xs">
-      <StaticTable<(typeof block.rows)[number]>
+      <StaticTable<TableRowItem>
         rows={rows}
         rowKey={(row) => row.id}
+        rowClassName={(row) =>
+          row.muted ? "text-muted-foreground" : undefined
+        }
+        rowProps={
+          hasSavedPrices
+            ? (row) =>
+                row.savedPrices?.length
+                  ? {
+                      onContextMenu: (event) =>
+                        handleRowContextMenu(row, event),
+                    }
+                  : undefined
+            : undefined
+        }
         className={cn(
           block.columns.length >= 8
             ? "min-w-6xl"
             : block.columns.length > 4 && "min-w-3xl",
         )}
-        columns={block.columns.map<
-          StaticTableColumn<(typeof block.rows)[number]>
-        >((column, index) => ({
-          id: column,
-          header: column,
-          headClassName: cn(
-            "h-8 whitespace-normal",
-            figures[index] && "w-24 text-right",
-          ),
-          cellClassName: cn(
-            "break-words whitespace-normal",
-            block.holdsRows ? "align-baseline" : "align-top",
-            figures[index] && "text-right font-mono tabular-nums",
-            figures[index] && block.holdsRows && "whitespace-nowrap",
-          ),
-          cell: (row) =>
-            index === 0 &&
-            row.ref &&
-            row.presentation?.["0"]?.kind !== "records" ? (
-              <ReportRefLink
-                reference={row.ref}
-                text={row.cells[index] ?? ""}
-              />
-            ) : (
-              <TableCellValue row={row} index={index} />
-            ),
-          ...(footer && {
-            footer:
-              index === 0 ? footer.label : index === last ? footer.value : null,
-            footerClassName: cn(
-              "whitespace-nowrap",
-              figures[index] && "text-right font-mono tabular-nums",
-            ),
-          }),
-        }))}
+        columns={columns}
       />
+      {contextMenu && contextAnchor ? (
+        <DropdownMenu
+          open
+          onOpenChange={(open) => {
+            if (!open) setContextMenu(null);
+          }}
+        >
+          <DropdownMenuContent
+            anchor={contextAnchor}
+            align="start"
+            sideOffset={0}
+            className="w-auto min-w-44"
+            aria-label="Price actions"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {savedPriceActions.menuItems(contextMenu.targets)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
       {held}
       {truncated}
+      {savedPriceActions.dialogs}
     </Stack>
   );
 }

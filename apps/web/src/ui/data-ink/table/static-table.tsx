@@ -51,6 +51,7 @@ export function StaticTable<T>({
   cellClassName,
   footerClassName,
   rowClassName,
+  rowProps,
   hideHeader = false,
   stickyFirstColumn = false,
   maxHeightClassName,
@@ -75,6 +76,10 @@ export function StaticTable<T>({
   /** Applied to every footer cell when any column defines `footer`. */
   footerClassName?: string;
   rowClassName?: string | ((row: T, index: number) => string | undefined);
+  rowProps?: (
+    row: T,
+    index: number,
+  ) => ComponentProps<typeof TableRow> | undefined;
   hideHeader?: boolean;
   /** Pin column 0 horizontally when wide reporting tables scroll. */
   stickyFirstColumn?: boolean;
@@ -156,14 +161,17 @@ export function StaticTable<T>({
       <TableBody>
         {rows.map((row, index) => {
           const detail = rowDetail?.(row, index);
+          const extraRowProps = rowProps?.(row, index);
           return (
             <Fragment key={rowKey(row, index)}>
               <TableRow
-                className={
+                {...extraRowProps}
+                className={cn(
                   typeof rowClassName === "function"
                     ? rowClassName(row, index)
-                    : rowClassName
-                }
+                    : rowClassName,
+                  extraRowProps?.className,
+                )}
               >
                 {visibleColumns.map((column, colIdx) => {
                   const props = column.cellProps?.(row, index);

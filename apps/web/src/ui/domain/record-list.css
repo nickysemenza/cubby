@@ -23,6 +23,37 @@
 .ledger.phone-rows > .ledger-row > [data-ledger-slot="leading"] {
   grid-row: 1 / span 2;
 }
+.ledger.phone-rows > .ledger-row > [data-ledger-slot="actions"] {
+  position: relative;
+  z-index: 10;
+  grid-column: 4;
+  grid-row: 1 / span 2;
+  align-self: center;
+  margin-block: 0;
+}
+/* Once any phone row carries a menu/action, reserve column 4 on every row so
+   all trailing values share one vertical right edge. */
+.ledger.phone-rows:has(> .ledger-row > [data-ledger-slot="actions"])
+  > .ledger-row
+  > [data-ledger-slot="trailing"] {
+  grid-column: 3;
+}
+@container ledger (max-width: 31.99rem) {
+  .ledger.phone-rows:has(> .ledger-row > [data-ledger-slot="actions"]):not(
+      :has(> .ledger-row > [data-ledger-slot="leading"])
+    )
+    > .ledger-row
+    > [data-ledger-slot="secondary"] {
+    grid-column: 1 / 4;
+  }
+  .ledger.phone-rows:has(> .ledger-row > [data-ledger-slot="actions"]):has(
+      > .ledger-row > [data-ledger-slot="leading"]
+    )
+    > .ledger-row
+    > [data-ledger-slot="secondary"] {
+    grid-column: 2 / 4;
+  }
+}
 .ledger.phone-rows
   > .ledger-row:not(:has(> [data-ledger-slot="secondary"]))
   > :is([data-ledger-slot="primary"], [data-ledger-slot="trailing"]) {

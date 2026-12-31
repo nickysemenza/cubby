@@ -480,6 +480,15 @@ describe("collapsePriceObservations and summarizeAveragePriceGroups", () => {
     ]);
     expect(collapsed).toHaveLength(2);
     expect(collapsed.map((row) => row.rowId)).toEqual(["0002", "0001"]);
+    expect(collapsed[0]?.collapsed).toEqual([
+      {
+        id: savedSameSeller.id,
+        source: "price",
+        estimated: false,
+        price: 48,
+        amount: { value: 1, unit: "lb" },
+      },
+    ]);
 
     const groups = summarizeAveragePriceGroups(collapsed);
     expect(groups).toEqual([

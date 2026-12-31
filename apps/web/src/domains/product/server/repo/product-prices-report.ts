@@ -2,7 +2,7 @@ import type {
   EntityReportOut,
   ReportBlock,
 } from "@cubby/schemas/entity-report";
-import type { ProductId } from "@cubby/schemas/identifiers";
+import { priceShortcode, type ProductId } from "@cubby/schemas/identifiers";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { rawProductDetail } from "@cubby/schemas/product-raw-read";
 
@@ -53,6 +53,36 @@ const recordRef = ({
   id,
 });
 
+type SavedPriceObservation = Pick<
+  ProductPriceObservation,
+  "id" | "source" | "estimated" | "price" | "amount"
+>;
+
+/** Every saved Price a row speaks for (itself and any folded ones), labelled to tell them apart. */
+function savedPricesFor(observation: ProductPriceObservation) {
+  const entries = [observation, ...(observation.collapsed ?? [])].filter(
+    (entry): entry is SavedPriceObservation => entry.source === "price",
+  );
+  if (entries.length === 0) return [];
+  const baseLabels = entries.map(
+    (entry) =>
+      `${entry.estimated ? "Estimate" : "Seen"} · ${formatCurrency(entry.price)} for ${formatAmount(entry.amount)}`,
+  );
+  const counts = new Map<string, number>();
+  for (const label of baseLabels) {
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return entries.map((entry, index) => {
+    const base = baseLabels[index]!;
+    const id = priceShortcode.parse(entry.id);
+    return {
+      id,
+      label: (counts.get(base) ?? 0) > 1 ? `${base} · ${id}` : base,
+      estimated: entry.estimated,
+    };
+  });
+}
+
 /** One pack's size in the page's unit, when what the price bought is a count. */
 function packText(
   { amount, rate }: ProductPriceObservation,
@@ -81,13 +111,16 @@ export async function productPricesReport(
   productId: ProductId,
 ): Promise<EntityReportOut["blocks"]> {
   const [observationsById, read] = await Promise.all([
-    loadProductPriceObservations(db, [productId]),
+    loadProductPriceObservations(db, [productId], {
+      includeServiceSavedPrices: true,
+    }),
     productScaffold.getByIds(db, [productId], Object.keys(priceInputs.shape)),
   ]);
   const observations = observationsById.get(productId) ?? [];
   const [record] = read.data;
   if (record === undefined) return [];
   const { category, ...product } = priceInputs.parse(record);
+  const service = isServiceProductCategory(category);
   const conversions = {
     ...product,
     // Only the observation itself may price its row.
@@ -97,49 +130,52 @@ export async function productPricesReport(
     price: null,
     measuredPrices: [],
   };
-  const [header, ...rows] = getProductDisplays([
-    {
-      ...product,
-      price: null,
-      measuredPrices: [],
-      averagePrices: summarizeAveragePriceGroups(observations),
-    },
-    ...observations.map((observation) => ({
-      ...conversions,
-      averagePrices: summarizeAveragePriceGroups([observation]),
-    })),
-  ]).map((display) => display.unitPrice.natural);
+  const [headerDisplay, ...rowDisplays] = service
+    ? [null]
+    : getProductDisplays([
+        {
+          ...product,
+          price: null,
+          measuredPrices: [],
+          averagePrices: summarizeAveragePriceGroups(observations),
+        },
+        ...observations.map((observation) => ({
+          ...conversions,
+          averagePrices: summarizeAveragePriceGroups([observation]),
+        })),
+      ]);
+  const header = headerDisplay?.unitPrice.natural ?? null;
+  const averagedInfo = headerDisplay?.averaged ?? null;
+  const contributingGroups = new Set(
+    (averagedInfo?.groups ?? []).map(
+      (group) => `${group.unit}\0${group.estimated ? "1" : "0"}`,
+    ),
+  );
+  const isAveraged = (observation: ProductPriceObservation) =>
+    !service &&
+    contributingGroups.has(
+      `${observation.normalizedUnit}\0${observation.estimated ? "1" : "0"}`,
+    );
+  const averagedCount = service ? 0 : (averagedInfo?.count ?? 0);
 
   const priced = observations.map((observation, index) => {
-    const natural = rows[index] ?? null;
+    const natural = service
+      ? null
+      : (rowDisplays[index]?.unitPrice.natural ?? null);
     return {
       observation,
       natural,
-      comparable: natural !== null && natural.unit === header?.unit,
+      comparable: !service && natural !== null && natural.unit === header?.unit,
     };
   });
-  // The average reads an estimate only when nothing real answers in its unit.
-  const estimatesCount = !priced.some(
-    ({ comparable, observation }) => comparable && !observation.estimated,
-  );
-  const isAveraged = ({ comparable, observation }: (typeof priced)[number]) =>
-    comparable && (estimatesCount || !observation.estimated);
-  const averaged = priced.filter(isAveraged).length;
 
   const table: ReportBlock = {
     kind: "table",
-    columns: ["Seller", "Date", "Type", "Price", "For", "Unit price"],
+    columns: service
+      ? ["Seller", "Date", "Type", "Price", "For"]
+      : ["Seller", "Date", "Type", "Price", "For", "Unit price"],
     rows: priced.map((row) => {
       const { observation, natural, comparable } = row;
-      const unitPrice = formatPerUnitPrice(
-        comparable && natural
-          ? natural
-          : {
-              price: observation.price / observation.amount.value,
-              unit: observation.amount.unit,
-            },
-      );
-      const averagedNote = isAveraged(row) ? [] : ["not averaged"];
       const date =
         observation.date === null ? null : formatPlainDate(observation.date);
       const folded = observation.collapsed ?? [];
@@ -148,6 +184,71 @@ export async function productPricesReport(
         ...new Set(folded.map(foldedText)),
       ].join(", ");
       const bought = formatAmount(observation.amount);
+      const priceText = formatCurrency(observation.price, 2, {
+        fixedCents: true,
+      });
+      const savedPrices = savedPricesFor(observation);
+      const rowDate =
+        observation.date === null
+          ? undefined
+          : { column: 1, day: observation.date };
+      const basePresentation = {
+        "0": {
+          kind: "records" as const,
+          records:
+            observation.seller !== null && observation.sellerShortcode !== null
+              ? [
+                  {
+                    label: observation.seller,
+                    ref: {
+                      entity: "vendor",
+                      id: observation.sellerShortcode,
+                    },
+                  },
+                ]
+              : [],
+        },
+        "2": {
+          kind: "records" as const,
+          records: [observation, ...folded].map((record) => ({
+            label: typeText(record),
+            ref: recordRef(record),
+          })),
+        },
+        "3": { kind: "figure" as const },
+      };
+
+      if (service) {
+        return {
+          id: observation.id,
+          ref: recordRef(observation),
+          cells: [
+            observation.seller ?? "No seller",
+            date ?? "—",
+            type,
+            priceText,
+            bought,
+          ],
+          presentation: basePresentation,
+          compact: {
+            value: priceText,
+            detail: [...(date ? [date] : []), type, `for ${bought}`],
+          },
+          ...(rowDate ? { date: rowDate } : {}),
+          ...(savedPrices.length > 0 ? { savedPrices } : {}),
+        };
+      }
+
+      const unitPrice = formatPerUnitPrice(
+        comparable && natural
+          ? natural
+          : {
+              price: observation.price / observation.amount.value,
+              unit: observation.amount.unit,
+            },
+      );
+      const averagedRow = isAveraged(observation);
+      const averagedNote = averagedRow ? [] : ["not averaged"];
       const pack = packText(observation, natural);
       return {
         id: observation.id,
@@ -156,35 +257,12 @@ export async function productPricesReport(
           observation.seller ?? "No seller",
           date ?? "—",
           type,
-          formatCurrency(observation.price, 2, { fixedCents: true }),
+          priceText,
           [bought, ...(pack ? [pack] : [])].join(" · "),
           [unitPrice, ...averagedNote].join(" · "),
         ],
         presentation: {
-          "0": {
-            kind: "records",
-            records:
-              observation.seller !== null &&
-              observation.sellerShortcode !== null
-                ? [
-                    {
-                      label: observation.seller,
-                      ref: {
-                        entity: "vendor",
-                        id: observation.sellerShortcode,
-                      },
-                    },
-                  ]
-                : [],
-          },
-          "2": {
-            kind: "records",
-            records: [observation, ...folded].map((record) => ({
-              label: typeText(record),
-              ref: recordRef(record),
-            })),
-          },
-          "3": { kind: "figure" },
+          ...basePresentation,
           "5": { kind: "figure" },
         },
         compact: {
@@ -196,18 +274,20 @@ export async function productPricesReport(
             ...averagedNote,
           ],
         },
+        ...(rowDate ? { date: rowDate } : {}),
+        ...(!averagedRow ? { muted: true } : {}),
+        ...(savedPrices.length > 0 ? { savedPrices } : {}),
       };
     }),
-    ...(header &&
-      averaged > 1 && {
+    ...(!service &&
+      header &&
+      averagedCount > 1 && {
         footer: {
-          label: `Average of ${averaged}`,
+          label: `Average of ${averagedCount}`,
           value: formatPerUnitPrice(header),
         },
       }),
-    empty: isServiceProductCategory(category)
-      ? "Not used for services."
-      : "None yet.",
+    empty: "None yet.",
     holdsRows: true,
   };
   return [table];

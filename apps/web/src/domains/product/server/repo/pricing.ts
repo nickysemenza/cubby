@@ -611,7 +611,10 @@ export type ProductPriceObservation = {
   /** Unrounded dollar rate per 1 `normalizedUnit` (`price / normalizedQuantity`). */
   rate: number;
   /** The records {@link collapsePriceObservations} folded into this one, if any. */
-  collapsed?: Pick<ProductPriceObservation, "id" | "source" | "estimated">[];
+  collapsed?: Pick<
+    ProductPriceObservation,
+    "id" | "source" | "estimated" | "price" | "amount"
+  >[];
 };
 
 const OBSERVATION_SOURCE_RANK: Record<
@@ -682,10 +685,10 @@ export function collapsePriceObservations(
     const bucket = buckets.get(key);
     const winner = bucket?.find((prior) => observationsMatchRate(prior, obs));
     if (winner) {
-      const { id, source, estimated } = obs;
+      const { id, source, estimated, price, amount } = obs;
       collapsed.set(winner, [
         ...(collapsed.get(winner) ?? []),
-        { id, source, estimated },
+        { id, source, estimated, price, amount },
       ]);
       continue;
     }
@@ -769,12 +772,16 @@ const observationRow = z.object({
 /**
  * Load collapsed price observations per Product (newest first): direct pack-count
  * and weighed Expenses, live saved Prices (mass normalized to `lb`), and ancestor
- * kit shares consolidated per Expense across paths. Services always yield `[]`.
+ * kit shares consolidated per Expense across paths. Services yield `[]` unless
+ * `includeServiceSavedPrices` is set (report reads only).
  */
 export const loadProductPriceObservations = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
-  options: { wholeCatalog?: boolean } = {},
+  options: {
+    wholeCatalog?: boolean;
+    includeServiceSavedPrices?: boolean;
+  } = {},
 ): Promise<Map<ProductId, ProductPriceObservation[]>> => {
   const result = new Map<ProductId, ProductPriceObservation[]>(
     ids.map((id) => [id, []]),
@@ -831,7 +838,11 @@ export const loadProductPriceObservations = async (
         LEFT JOIN "Vendor" v
           ON v.id = spr."vendorId" AND ${notDeleted("v")}
        WHERE ${sql.raw(liveAliasSqlText("spr"))}
-         AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}
+         ${
+           options.includeServiceSavedPrices
+             ? sql``
+             : sql`AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}`
+         }
          AND spr."amountValue" > 0
          AND spr."priceMinor" >= 0
          AND spr."productId" = ANY(${uuidArrayParam(ids)})

@@ -301,7 +301,7 @@ function ColumnNumber({ item }: { item: KeyNumber }) {
     <div
       data-key-number={item.id ?? item.label}
       className={cn(
-        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3",
+        "grid min-w-0 grid-cols-[minmax(min-content,1fr)_minmax(0,auto)] items-baseline gap-x-3",
         item.onSelect && "group/number relative cursor-pointer",
       )}
     >
@@ -320,7 +320,7 @@ function ColumnNumber({ item }: { item: KeyNumber }) {
       </dt>
       <dd
         className={cn(
-          "min-w-0 text-end font-mono text-lg/5 font-normal tracking-[-0.02em] text-foreground-strong tabular-nums",
+          "min-w-0 text-end font-mono text-lg/6 font-normal tracking-[-0.02em] text-balance wrap-break-word text-foreground-strong tabular-nums",
           item.tone && TONE_TEXT[item.tone],
         )}
       >
