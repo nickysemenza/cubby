@@ -7,6 +7,7 @@ import {
   inArray,
   like,
   ne,
+  notInArray,
   or,
   type SQL,
   sql,
@@ -221,7 +222,11 @@ export async function dismissNeedsYouForRecord(
   db: Database,
   entity: string,
   entityId: string,
-  options: { includeAlerts?: boolean; includeMissingFacts?: boolean } = {},
+  options: {
+    includeAlerts?: boolean;
+    includeMissingFacts?: boolean;
+    excludeClusterKeys?: readonly string[];
+  } = {},
 ): Promise<number> {
   const guarded = entity === "financialTransaction";
   const includeAlerts = options.includeAlerts ?? !guarded;
@@ -239,6 +244,11 @@ export async function dismissNeedsYouForRecord(
       ),
     ),
   ];
+  if (options.excludeClusterKeys?.length) {
+    conditions.push(
+      notInArray(needsYouQuestion.clusterKey, [...options.excludeClusterKeys]),
+    );
+  }
   if (!includeAlerts)
     conditions.push(
       ne(needsYouQuestion.kind, "world_anomaly"),

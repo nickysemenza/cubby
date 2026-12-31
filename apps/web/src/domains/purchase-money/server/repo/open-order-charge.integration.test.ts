@@ -1,5 +1,6 @@
 /** A charge meets an order whose mails print a number but no total. One order
  * must stay one Purchase, and a wrong join must be easy to take back for good. */
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "@cubby/schemas/duplicates";
 import type { EmailPurchaseDecisionValue } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
 import {
@@ -16,7 +17,7 @@ import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -247,11 +248,17 @@ describe("a charge beside an order without a total", () => {
       })
     ).items.map(({ id }) => id);
 
+  // The shared Likely duplicates list also names these pairs; these are the cards.
   const openQuestions = () =>
     getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.status, "open"));
+      .where(
+        and(
+          eq(needsYouQuestion.status, "open"),
+          ne(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+        ),
+      );
 
   const undo = (purchaseId: string, reconcileId: string) =>
     callMcpTool(

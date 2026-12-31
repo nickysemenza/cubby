@@ -10,7 +10,6 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
-import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   memberImportWorld,
@@ -40,6 +39,8 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import { createAppError } from "~/server/errors/app-error";
+import { canonicalPairKey } from "~/server/generic/duplicates/core";
+import { likelyDuplicateDedupeKey } from "~/server/generic/duplicates/storage";
 import type { AnalyticsEngineWriter } from "~/server/observability/analytics-engine";
 import { withInvocationDbOperationMetric } from "~/server/worker/db-operation-metric";
 
@@ -474,7 +475,9 @@ describe("purchase discovery sweep", () => {
         .from(needsYouQuestion),
     ).toEqual([
       {
-        dedupeKey: `duplicate:twin:${identityPairKey("financialTransaction", old.id, copy.id)}`,
+        dedupeKey: likelyDuplicateDedupeKey(
+          canonicalPairKey("financialTransaction", old.id, copy.id),
+        ),
       },
     ]);
   });
@@ -667,7 +670,7 @@ describe("purchase discovery sweep", () => {
     const { credits, order } = await refundWorld(2);
     const [first, next] = credits;
     await age();
-    const page = await discoverPurchases(
+    let page = await discoverPurchases(
       ctx.db,
       {
         phase: "refunds",
@@ -680,6 +683,9 @@ describe("purchase discovery sweep", () => {
       },
       claim(),
     );
+    while (!page.done) {
+      page = await discoverPurchases(ctx.db, page.cursor, claim());
+    }
     expect(page).toEqual({ cursor: null, done: true });
     expect(
       await getDb(ctx.db)
