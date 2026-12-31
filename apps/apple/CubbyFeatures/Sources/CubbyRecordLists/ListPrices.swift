@@ -16,6 +16,7 @@ final class ListPrices {
     private(set) var dates: [String] = []
     var reading = MarkSelection()
     private(set) var failed = false
+    private(set) var retrying = false
 
     func request(_ ids: [String]) -> Request { Request(ids: ids, revision: revision) }
     func invalidate() {
@@ -25,9 +26,12 @@ final class ListPrices {
     func load(_ ids: [String], client: CubbyClient) async {
         let requested = Set(ids)
         rows = rows.filter { requested.contains($0.key) }
-        failed = false
+        let wasFailed = failed
+        retrying = wasFailed
+        if !wasFailed { failed = false }
         // Shown prices stay until their replacement answers.
         let missing = stale ? ids : ids.filter { rows[$0] == nil }
+        var loadFailed = false
         do {
             for start in stride(from: 0, to: missing.count, by: 100) {
                 let slice = missing[start..<min(start + 100, missing.count)]
@@ -40,9 +44,11 @@ final class ListPrices {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            failed = true
+            loadFailed = true
         }
         guard !Task.isCancelled else { return }
+        retrying = false
+        failed = loadFailed
         if !failed { stale = false }
         dates = Set(rows.values.flatMap { $0.map(\.id) }).sorted()
         reading.prune(to: dates)
@@ -90,7 +96,22 @@ struct PaidPriceCell: View {
                 }
             }.font(.caption.monospacedDigit()).frame(maxWidth: .infinity, alignment: .trailing)
         } else if prices.failed && prices.rows[id] == nil {
-            Button("Retry prices") { prices.invalidate() }
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Label("Receipts unavailable", icon: .warning)
+                    .foregroundStyle(CubbyTokens.warning)
+                Button {
+                    prices.invalidate()
+                } label: {
+                    Label(
+                        prices.retrying ? SharedCopy.Loading.retrying : SharedCopy.Failure.retry,
+                        icon: .refresh
+                    )
+                }
+                .buttonStyle(.borderless)
+                .disabled(prices.retrying)
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }
