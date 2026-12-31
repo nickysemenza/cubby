@@ -3159,8 +3159,8 @@ const BUCKET_ORIGINAL_READ_CONCURRENCY = 4;
 
 /**
  * Fixed cap on stored-original reads per bucket resolver during a single
- * overview page load. Candidates past this cap stay not-waiting so a large
- * backlog cannot stall or time out the read-only overview.
+ * overview page load, so a large backlog cannot stall or time out the
+ * read-only overview. Past it, the DB checks alone decide.
  */
 const BUCKET_ORIGINAL_READ_CAP = 20;
 
@@ -3174,8 +3174,9 @@ const BUCKET_ORIGINAL_READ_CAP = 20;
  * / holder upper bounds for recovery candidates) so only viable candidates
  * touch stored originals. Surviving reads run with bounded concurrency
  * (`BUCKET_ORIGINAL_READ_CONCURRENCY`) and a fixed cap
- * (`BUCKET_ORIGINAL_READ_CAP`) per load: candidates past the cap stay
- * not-waiting (a warning logs how many), and per-candidate unreadable
+ * (`BUCKET_ORIGINAL_READ_CAP`) per load. Past the cap, a candidate whose
+ * purchaser group is recorded counts as waiting on its DB checks alone; one
+ * whose group only its original can prove stays not-waiting. Unreadable
  * originals are omitted without failing the overview while DB errors propagate.
  */
 async function resolveVerifiedStandingPurchaserEmailIds(
@@ -3255,18 +3256,23 @@ async function resolveVerifiedStandingPurchaserEmailIds(
   if (candidates.length === 0) return [];
 
   if (candidates.length > BUCKET_ORIGINAL_READ_CAP) {
-    log.warn(
-      "Standing purchaser bucket check hit original read cap; omitting remaining candidates from waiting",
-      {
-        cap: BUCKET_ORIGINAL_READ_CAP,
-        candidateCount: candidates.length,
-        skippedCount: candidates.length - BUCKET_ORIGINAL_READ_CAP,
-      },
-    );
+    log.warn("Standing purchaser bucket check hit original read cap", {
+      cap: BUCKET_ORIGINAL_READ_CAP,
+      candidateCount: candidates.length,
+      unreadCount: candidates.length - BUCKET_ORIGINAL_READ_CAP,
+    });
   }
-  const toCheck = candidates.slice(0, BUCKET_ORIGINAL_READ_CAP);
+  // A group with no recorded proof is only known from its original, so those
+  // use the reads first.
+  const ordered = [
+    ...candidates.filter((row) => row.evidence === null),
+    ...candidates.filter((row) => row.evidence !== null),
+  ];
+  const toCheck = ordered.slice(0, BUCKET_ORIGINAL_READ_CAP);
 
-  const verifiedRecordedIds: string[] = [];
+  const verifiedRecordedIds: string[] = ordered
+    .slice(BUCKET_ORIGINAL_READ_CAP)
+    .flatMap((row) => (row.evidence === null ? [] : [row.emailId]));
   const verifiedRecovered: {
     emailId: string;
     revision: string;
@@ -3377,9 +3383,7 @@ async function resolveVerifiedSenderEmailIds(
 }
 
 /**
- * Resolve bounded Stage 4 purchase-evidence retries where `newSenderMapping()`
- * is false (e.g. previously attempted sender mapping or member-stopped holder)
- * using the exact same order-key, `importedPurchaseRechecks` + effective-owner
+ * Resolve bounded Stage 4 purchase-evidence retries using the exact same order-key, `importedPurchaseRechecks` + effective-owner
  * (`purchaseOwnerMatchesPartySql`), revision, and `recheckHolderEligibleSql`
  * rules as `importPendingEmails` + `verifyLockedSenderRecheck` (read-only).
  *
@@ -3387,8 +3391,12 @@ async function resolveVerifiedSenderEmailIds(
  * eligibility) run before any stored original is hydrated. Surviving R2 reads
  * run with bounded concurrency (`BUCKET_ORIGINAL_READ_CONCURRENCY`) and a
  * fixed cap (`BUCKET_ORIGINAL_READ_CAP`) per load: candidates past the cap
- * stay not-waiting (a warning logs how many), and unreadable/truncated
- * originals are omitted without failing the overview.
+ * count as waiting on the DB checks alone, and unreadable/truncated originals
+ * are omitted without failing the overview.
+ *
+ * `purchaseMatchedSenders` holds each Email (with its sender) whose order
+ * matches newer purchase evidence, whoever owns it: Stage 4 then retries only
+ * on that purchase, never on the sender mapping alone.
  */
 async function resolveVerifiedPurchaseEvidenceEmailIds(
   db: Database,
@@ -3396,12 +3404,17 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
   enabledMailboxKeys: readonly string[],
   verifiedSenderIdentities: readonly SenderRecheckIdentity[],
   ledgerPartyId?: LedgerPartyId,
-): Promise<string[]> {
+): Promise<{
+  waitingEmailIds: string[];
+  purchaseMatchedSenders: ReadonlyMap<string, string>;
+}> {
+  const purchaseMatchedSenders = new Map<string, string>();
+  const none = { waitingEmailIds: [], purchaseMatchedSenders };
   if (
     enabledMailboxKeys.length === 0 ||
     verifiedSenderIdentities.length === 0
   ) {
-    return [];
+    return none;
   }
   const senderRows = await getDb(db)
     .select({
@@ -3439,11 +3452,10 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
         sql`${emailMailboxKeySql} = ANY(${textArrayParam(enabledMailboxKeys)})`,
         ledgerPartyId ? eq(emailTable.ledgerPartyId, ledgerPartyId) : undefined,
         senderRecheckable(),
-        sql`NOT (${newSenderMapping()})`,
       ),
     )
     .orderBy(asc(emailTable.id));
-  if (senderRows.length === 0) return [];
+  if (senderRows.length === 0) return none;
 
   const isCompleteReadableOriginal = async (row: {
     contentObjectKey: string | null;
@@ -3496,7 +3508,7 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
     byParty.set(row.ledgerPartyId, list);
     rowByEmailId.set(row.emailId, prepared);
   }
-  if (byParty.size === 0) return [];
+  if (byParty.size === 0) return none;
 
   const pendingChecks: {
     emailId: string;
@@ -3506,17 +3518,17 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
   for (const [partyId, partyRows] of byParty) {
     const orderIds = [...new Set(partyRows.flatMap((row) => [...row.printed]))];
     const vendorIds = [...new Set(partyRows.map((row) => row.vendorId))];
-    const imported = await importedPurchaseRechecks(
-      db,
-      partyId,
-      {
-        orderIds,
-        vendorIds,
-      },
-      { requireEffectiveOwner: true },
-    );
-    if (imported.length === 0) continue;
+    const requested = { orderIds, vendorIds };
+    const [matched, imported] = await Promise.all([
+      importedPurchaseRechecks(db, partyId, requested),
+      importedPurchaseRechecks(db, partyId, requested, {
+        requireEffectiveOwner: true,
+      }),
+    ]);
+    if (matched.length === 0) continue;
     for (const row of partyRows) {
+      if (matchPurchaseEvidenceRechecks(row, row.printed, matched).length > 0)
+        purchaseMatchedSenders.set(row.emailId, row.sender);
       const relevant = matchPurchaseEvidenceRechecks(
         row,
         row.printed,
@@ -3543,7 +3555,7 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
       }
     }
   }
-  if (pendingChecks.length === 0) return [];
+  if (pendingChecks.length === 0) return none;
 
   const checks = requestedRows(
     pendingChecks,
@@ -3567,7 +3579,7 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
       ),
     )
     .orderBy(asc(emailTable.id));
-  if (admitted.length === 0) return [];
+  if (admitted.length === 0) return none;
 
   const noObjectReadIds: string[] = [];
   const needsObjectRead: PreparedRow[] = [];
@@ -3578,14 +3590,11 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
     else noObjectReadIds.push(id);
   }
   if (needsObjectRead.length > BUCKET_ORIGINAL_READ_CAP) {
-    log.warn(
-      "Purchase-evidence bucket check hit original read cap; omitting remaining candidates from waiting",
-      {
-        cap: BUCKET_ORIGINAL_READ_CAP,
-        candidateCount: needsObjectRead.length,
-        skippedCount: needsObjectRead.length - BUCKET_ORIGINAL_READ_CAP,
-      },
-    );
+    log.warn("Purchase-evidence bucket check hit original read cap", {
+      cap: BUCKET_ORIGINAL_READ_CAP,
+      candidateCount: needsObjectRead.length,
+      unreadCount: needsObjectRead.length - BUCKET_ORIGINAL_READ_CAP,
+    });
   }
   const toRead = needsObjectRead.slice(0, BUCKET_ORIGINAL_READ_CAP);
   const readableIds = (
@@ -3596,7 +3605,16 @@ async function resolveVerifiedPurchaseEvidenceEmailIds(
         (await isCompleteReadableOriginal(row)) ? row.emailId : null,
     )
   ).filter((id): id is EmailId => id !== null);
-  return [...noObjectReadIds, ...readableIds];
+  return {
+    waitingEmailIds: [
+      ...noObjectReadIds,
+      ...readableIds,
+      ...needsObjectRead
+        .slice(BUCKET_ORIGINAL_READ_CAP)
+        .map((row) => row.emailId),
+    ],
+    purchaseMatchedSenders,
+  };
 }
 
 /**
@@ -3670,7 +3688,7 @@ export async function loadMailImportBucketContext(
         }),
       })),
   );
-  const [verifiedSenderEmailIds, verifiedPurchaseEvidenceEmailIds] =
+  const [senderEmailIds, { waitingEmailIds, purchaseMatchedSenders }] =
     await Promise.all([
       resolveVerifiedSenderEmailIds(
         db,
@@ -3687,12 +3705,28 @@ export async function loadMailImportBucketContext(
         options?.ledgerPartyId,
       ),
     ]);
+  // The front-of-queue pass retries a recently changed Vendor's senders on the
+  // mapping alone, whatever purchase the Email matches.
+  const prioritySenders = new Set(
+    purchaseMatchedSenders.size > 0
+      ? (await recentSenderMappings(db)).flatMap(({ sender, vendorId }) =>
+          verifiedSenderIdentities.some(
+            (row) => row.sender === sender && row.vendorId === vendorId,
+          )
+            ? [sender]
+            : [],
+        )
+      : [],
+  );
   return {
     importerRevision,
     enabledMailboxKeys,
-    verifiedSenderEmailIds,
+    verifiedSenderEmailIds: senderEmailIds.filter((id) => {
+      const sender = purchaseMatchedSenders.get(id);
+      return sender === undefined || prioritySenders.has(sender);
+    }),
     verifiedStandingPurchaserEmailIds,
-    verifiedPurchaseEvidenceEmailIds,
+    verifiedPurchaseEvidenceEmailIds: waitingEmailIds,
   };
 }
 
