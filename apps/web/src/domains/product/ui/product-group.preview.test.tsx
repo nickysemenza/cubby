@@ -56,6 +56,7 @@ const groupMembers = [
     facts: { amount: { value: "16 oz", from: "size" as const } },
     color: null,
     onHandUnits: 2,
+    onHandUnitsLabel: "2",
     purchased: {
       knownUnitCount: 2,
       orderCount: 1,
@@ -80,6 +81,7 @@ const groupMembers = [
     facts: { amount: { value: "32 oz", from: "size" as const } },
     color: null,
     onHandUnits: 1,
+    onHandUnitsLabel: "1",
     lastPaid: { date: "2026-05-03", price: 19.5, quantity: 1 },
     unitPrice: { price: 0.61, unit: "oz" as const, label: "$0.61/oz" },
   },
@@ -90,6 +92,7 @@ const groupMembers = [
     facts: { amount: { value: "64 oz", from: "size" as const } },
     color: null,
     onHandUnits: 0,
+    onHandUnitsLabel: "0",
     lastPaid: { date: "2026-02-18", price: 33.99, quantity: 1 },
     unitPrice: { price: 0.53, unit: "oz" as const, label: "$0.53/oz" },
   },

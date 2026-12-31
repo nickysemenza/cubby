@@ -27,7 +27,7 @@ public struct PendingImageUploader: Sendable {
         entity: EntityKey,
         service: any PhotoService,
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         }
     ) {
         self.entity = entity

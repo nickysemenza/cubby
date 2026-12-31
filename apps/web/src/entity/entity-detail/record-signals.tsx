@@ -47,14 +47,17 @@ function useGlanceReport(id: string, slots: ReportSlot[], enabled = true) {
 
 /** What a product.stock-summary report says: how many, and where. */
 function readProductStockSummary(blocks: EntityReportOut["blocks"]) {
-  let units: number | null = null;
+  let units: string | null = null;
   let isService = true;
   let places: ReportRecordRow[] = [];
   let placeCount = 0;
   for (const block of blocks) {
     if (block.kind === "stats") {
       isService = false;
-      units = block.figures[0]?.value ?? null;
+      const figure = block.figures[0];
+      units =
+        figure?.text ??
+        (figure?.value == null ? null : formatUnits(figure.value));
     } else if (block.kind === "records") {
       places = block.rows;
       placeCount = block.totalCount ?? block.rows.length;
@@ -143,7 +146,7 @@ export function ReportFigure({
     ) : null;
     if (part === "context") return place;
     if (stock.isService) return "Service";
-    if (stock.units != null) return formatUnits(stock.units);
+    if (stock.units !== null) return stock.units;
     return stock.placeCount > 0 ? countLabel(stock.placeCount, "place") : "0";
   }
   if (part === "context")

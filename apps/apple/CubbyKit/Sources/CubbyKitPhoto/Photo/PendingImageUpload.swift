@@ -30,7 +30,7 @@ public struct PendingImageUpload: Sendable {
     public init(
         service: any PhotoService,
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         }
     ) {
         self.service = service
@@ -57,7 +57,7 @@ public struct PendingImageUpload: Sendable {
                 width: file.width,
                 height: file.height))
         progress?(.uploading)
-        try await put(file.url, upload.uploadUrl, file.contentType)
+        try await put(file.url, upload.uploadUrl, file.contentType, nil)
         return Result(imageID: upload.imageId, url: upload.url)
     }
 }

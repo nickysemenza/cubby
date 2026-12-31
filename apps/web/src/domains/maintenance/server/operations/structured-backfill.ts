@@ -16,6 +16,7 @@ import {
   vendorId as vendorIdSchema,
 } from "@cubby/schemas/identifiers";
 import { productAttributes } from "@cubby/schemas/product-rating-profiles";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -55,7 +56,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 
 /** Product fields the backfill may fill from retained order lines. */
 const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
-export const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS, "sizeSystem"] as const;
+export const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS] as const;
 type BackfillField = (typeof BACKFILL_FIELDS)[number];
 
 export type AgreedStructuredIdentity = {
@@ -63,7 +64,6 @@ export type AgreedStructuredIdentity = {
   model: string | null;
   color: string | null;
   size: string | null;
-  sizeSystem: string | null;
 };
 
 /**
@@ -72,10 +72,10 @@ export type AgreedStructuredIdentity = {
  * key); lines silent on a field never veto it, two different values do.
  */
 export function agreedStructuredIdentity(
-  identities: readonly Pick<
+  identities: readonly (Pick<
     OrderLineStructuredIdentity,
-    "brandId" | "model" | "color" | "size" | "sizeSystem"
-  >[],
+    "brandId" | "model" | "color" | "size"
+  > & { sizeSystem?: string | null })[],
 ): AgreedStructuredIdentity {
   const agree = <T>(
     values: readonly (T | null | undefined)[],
@@ -94,27 +94,26 @@ export function agreedStructuredIdentity(
     }
     return chosen;
   };
-  let chosenSize: { size: string; system: string | null } | null = null;
+  let chosenSize: {
+    size: string;
+    normalized: ReturnType<typeof normalizeSizeValue>;
+  } | null = null;
   for (const identity of identities) {
-    const rawSize = identity.size?.trim();
-    if (!rawSize) continue;
-    if (!normalizeSizeValue(rawSize, identity.sizeSystem).size) continue;
-    const rawSystem = identity.sizeSystem?.trim() || null;
+    const combined = combineLegacySize(identity.size, identity.sizeSystem);
+    if (!combined) continue;
+    const normalized = normalizeSizeValue(combined);
+    if (!normalized.size) continue;
     if (!chosenSize) {
-      chosenSize = { size: rawSize, system: rawSystem };
+      chosenSize = { size: combined, normalized };
       continue;
     }
-    if (
-      compareNormalizedSize(
-        { size: chosenSize.size, sizeSystem: chosenSize.system },
-        { size: rawSize, sizeSystem: rawSystem },
-      ) !== "same"
-    ) {
+    if (compareNormalizedSize(chosenSize.normalized, normalized) !== "same") {
       chosenSize = null;
       break;
     }
-    if (!chosenSize.system && rawSystem)
-      chosenSize = { size: rawSize, system: rawSystem };
+    if (!chosenSize.normalized.sizeSystem && normalized.sizeSystem) {
+      chosenSize = { size: combined, normalized };
+    }
   }
   return {
     brandId: agree(
@@ -130,7 +129,6 @@ export function agreedStructuredIdentity(
       normalizeExactColor,
     ),
     size: chosenSize?.size ?? null,
-    sizeSystem: chosenSize?.system ?? null,
   };
 }
 
@@ -140,15 +138,13 @@ export type BackfillPlan = {
     model: string;
     color: string;
     size: string;
-    sizeSystem: string;
   }>;
   /** Fields a person holds (cleared or chose), never refilled. */
   held: BackfillField[];
 };
 
 /**
- * Fill only the Product's empty fields, skipping any a person holds. The size
- * system rides with a filled size when the Product has none.
+ * Fill only the Product's empty fields, skipping any a person holds.
  */
 export function planStructuredBackfill(
   current: {
@@ -156,7 +152,6 @@ export function planStructuredBackfill(
     model: string | null;
     color: string | null;
     size: string | null;
-    sizeSystem: string | null;
   },
   agreed: AgreedStructuredIdentity,
   heldFields: ReadonlySet<string>,
@@ -174,12 +169,6 @@ export function planStructuredBackfill(
   if (fillable("color") && agreed.color) plan.patch.color = agreed.color;
   if (fillable("size") && agreed.size) {
     plan.patch.size = agreed.size;
-    if (
-      current.sizeSystem === null &&
-      agreed.sizeSystem &&
-      !heldFields.has("sizeSystem")
-    )
-      plan.patch.sizeSystem = agreed.sizeSystem;
   }
   return plan;
 }
@@ -193,7 +182,6 @@ export const backfillProductRow = z.object({
   model: z.string().nullable(),
   color: z.string().nullable(),
   size: z.string().nullable(),
-  sizeSystem: z.string().nullable(),
   attributes: productAttributes,
 });
 export type BackfillProductRow = z.infer<typeof backfillProductRow>;
@@ -309,7 +297,6 @@ const EMPTY_AGREED: AgreedStructuredIdentity = {
   model: null,
   color: null,
   size: null,
-  sizeSystem: null,
 };
 const NO_HELD: ReadonlySet<string> = new Set();
 const EMPTY_GUARDS: BackfillGuards = {
@@ -347,7 +334,6 @@ export function dropCollision(patch: BackfillPlan["patch"]) {
     return;
   }
   delete patch.size;
-  delete patch.sizeSystem;
 }
 
 /** Rows whose empty fields an agreed identity could fill, before any guard. */
@@ -478,7 +464,7 @@ export async function loadBackfillGuards(
         (
           await q.execute<Record<string, unknown>>(sql`
             SELECT p.id::text AS id, p.shortcode, p.name, p."brandId"::text AS "brandId",
-              p.model, p.color, p.size, p."sizeSystem", p.attributes
+              p.model, p.color, p.size, p.attributes
             FROM "Product" p
             WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("p")}
             ${lockUpdate}`)
@@ -603,7 +589,6 @@ async function writePlannedBackfills(
     model: patch.model ?? null,
     color: patch.color ?? null,
     size: patch.size ?? null,
-    sizeSystem: patch.sizeSystem ?? null,
   }));
   const written = z.array(backfillProductRow).parse(
     (
@@ -613,13 +598,12 @@ async function writePlannedBackfills(
             model = coalesce(p.model, v.model),
             color = coalesce(p.color, v.color),
             size = coalesce(p.size, v.size),
-            "sizeSystem" = coalesce(p."sizeSystem", v."sizeSystem"),
             "updatedAt" = now()
           FROM jsonb_to_recordset(${JSON.stringify(values)}::jsonb)
-            AS v(id uuid, "brandId" uuid, model text, color text, size text, "sizeSystem" text)
+            AS v(id uuid, "brandId" uuid, model text, color text, size text)
           WHERE p.id = v.id AND ${notDeleted("p")}
           RETURNING p.id::text AS id, p.shortcode, p.name, p."brandId"::text AS "brandId",
-            p.model, p.color, p.size, p."sizeSystem", p.attributes`)
+            p.model, p.color, p.size, p.attributes`)
     ).rows,
   );
   const after = new Map(written.map((row) => [row.id, row]));

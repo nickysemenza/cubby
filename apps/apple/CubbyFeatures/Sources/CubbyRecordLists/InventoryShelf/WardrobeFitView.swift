@@ -155,13 +155,27 @@
             } label: {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(choice.name)
-                    let facts = [choice.brand, choice.cut, choice.size.map { "Label \($0)" }].compactMap {
-                        $0
-                    }
-                    if !facts.isEmpty {
-                        Text(facts.joined(separator: " · "))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    let facts = [choice.brand, choice.cut].compactMap { $0 }
+                    let cleanSize = choice.size?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !facts.isEmpty || (cleanSize != nil && !(cleanSize?.isEmpty ?? true)) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            if !facts.isEmpty {
+                                Text(facts.joined(separator: " · "))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let size = cleanSize, !size.isEmpty {
+                                Text(size)
+                                    .font(.caption.monospaced().weight(.medium))
+                                    .foregroundStyle(CubbyTokens.foreground)
+                                    .padding(.horizontal, CubbyTokens.Space.sm)
+                                    .padding(.vertical, CubbyTokens.Space.xs)
+                                    .background(
+                                        CubbyTokens.well,
+                                        in: .rect(cornerRadius: CubbyTokens.Radius.control)
+                                    )
+                            }
+                        }
                     }
                     if let verdict = choice.verdict {
                         Text(verdict.wardrobeLabel)

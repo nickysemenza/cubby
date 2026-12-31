@@ -66,6 +66,7 @@ import type { EntityTimelineImplementation } from "~/server/generic/entity-timel
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { productScaffold } from "./crud";
+import { weightText } from "./quantity-label";
 import { loadProductMovementExpenseDetails } from "./quantity-ledger";
 
 const movementProduct = rawProductDetail.pick({
@@ -95,6 +96,8 @@ export type ProductMovementLine = {
   /** Positive when money left the household, negative when it came back. */
   cost: number | null;
   quantity: number | null;
+  /** What a weighed line moved, such as `0.12 lb`. */
+  weight: string | null;
   signedQuantity: number | null;
   expenseDate: string | null;
   chargedTo: MovementProject | null;
@@ -489,6 +492,10 @@ export async function getProductMovementTimeline(
       kind: classification.kind,
       cost: row.cost,
       quantity: row.quantity,
+      weight:
+        row.weight !== null && row.weightUnit !== null
+          ? weightText({ value: row.weight, unit: row.weightUnit })
+          : null,
       signedQuantity: classification.signedQuantity,
       expenseDate: row.expenseDate,
       chargedTo:
@@ -532,6 +539,7 @@ export async function getProductMovementTimeline(
       kind: row.acquisitionConfirmed ? "acquired" : "linked",
       cost: null,
       quantity: null,
+      weight: null,
       signedQuantity: null,
       expenseDate: null,
       chargedTo: null,
@@ -682,7 +690,7 @@ const unitsLabel = (movement: ProductMovementLine) =>
   movement.provenanceOnly
     ? "Amount and quantity not itemized"
     : movement.quantity === null
-      ? "Quantity unknown"
+      ? (movement.weight ?? "Quantity unknown")
       : movement.quantity === 0
         ? "No unit moved"
         : countLabel(Math.abs(movement.quantity), "unit");

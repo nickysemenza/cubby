@@ -131,6 +131,7 @@ describe("category-based service Products", () => {
       expect(detail.onHandUnits).toBeNull();
       expect(detail.quantityVariance).toBeNull();
       expect(detail.stockStatusItems).toEqual([]);
+      expect(detail.totalBought).toBeNull();
       expect(detail.ownershipEvidence).toEqual({
         state: "uncertain",
         acquiredAt: null,
@@ -167,6 +168,9 @@ describe("category-based service Products", () => {
       const canonical = entityFieldEnvelopeSchemas.product.detail.parse(
         read.item,
       );
+      expect(canonical.fields.onHandUnitsLabel.result).toMatchObject({
+        kind: "live",
+      });
       expect(canonical.fields.price).toMatchObject({
         current: {
           assignment: null,

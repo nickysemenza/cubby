@@ -31,7 +31,6 @@ const product = (
   model: null,
   color: null,
   size: null,
-  sizeSystem: null,
   attributes: {},
   ...fields,
 });
@@ -43,7 +42,6 @@ const agreed = (
   model: null,
   color: null,
   size: null,
-  sizeSystem: null,
   ...fields,
 });
 
@@ -167,7 +165,7 @@ describe("selectPageBackfills", () => {
         [rows[0]!.id, agreed({ brandId: BRAND_A })],
         [rows[1]!.id, agreed({ brandId: BRAND_A })],
         [rows[2]!.id, agreed({ size: "750 mL" })],
-        [rows[3]!.id, agreed({ size: "750 mL", sizeSystem: "ml", model: "M" })],
+        [rows[3]!.id, agreed({ size: "750 mL", model: "M" })],
       ]),
       guardsFor(rows),
       10,

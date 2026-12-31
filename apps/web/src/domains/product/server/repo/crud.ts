@@ -1104,9 +1104,11 @@ export const productScaffold = listScaffold<
             quantityLedger: true,
             quantityVariance: true,
             onHandUnits: true,
+            onHandUnitsLabel: true,
             primaryPlacement: true,
             stockStatus: true,
             stockStatusItems: true,
+            totalBought: true,
             ledgerExpectedQuantityLabel: true,
             quantityVarianceLabel: true,
           }),
@@ -1132,9 +1134,11 @@ export const productScaffold = listScaffold<
               quantityLedger,
               quantityVariance: snapshot.quantityVariance,
               onHandUnits: snapshot.onHandUnits,
+              onHandUnitsLabel: snapshot.onHandUnitsLabel,
               primaryPlacement: snapshot.primaryPlacement,
               stockStatus: snapshot.stockStatus,
               stockStatusItems: snapshot.stockStatusItems,
+              totalBought: snapshot.totalBought,
               ledgerExpectedQuantityLabel: service
                 ? null
                 : expectedQuantityLabel(quantityLedger),
@@ -1743,7 +1747,6 @@ export async function createProvenProduct(
       {
         name: data.name,
         size: data.size,
-        sizeSystem: data.sizeSystem,
         model: data.model,
         color: data.color,
         categoryId: data.categoryId,
@@ -2025,7 +2028,6 @@ export const productAuditFields = [
 const CLEARABLE_FACTS = [
   "model",
   "size",
-  "sizeSystem",
   "color",
   "fit",
   "materialComposition",
@@ -2118,7 +2120,6 @@ export async function followUpProductUpdates(
       "aliases",
       "brandId",
       "model",
-      "sizeSystem",
       "size",
       "color",
       "fit",

@@ -504,7 +504,6 @@ describe("mergeProducts", () => {
 
   const apparelFacts = {
     size: "M",
-    sizeSystem: "Alpha",
     color: "Slate",
     fit: "Regular",
     materialComposition: "100% Cotton",
@@ -512,7 +511,6 @@ describe("mergeProducts", () => {
   };
   const clearedApparel = {
     size: null,
-    sizeSystem: null,
     color: null,
     fit: null,
     materialComposition: null,
@@ -523,7 +521,6 @@ describe("mergeProducts", () => {
       await getDb(ctx.db)
         .select({
           size: product.size,
-          sizeSystem: product.sizeSystem,
           color: product.color,
           fit: product.fit,
           materialComposition: product.materialComposition,

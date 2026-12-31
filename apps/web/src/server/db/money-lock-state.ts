@@ -95,6 +95,12 @@ const transactionFrames = new WeakMap<object, SavepointFrame>();
  */
 const activeSavepointChildren = new WeakMap<object, SavepointFrame>();
 
+/** Work each open savepoint frame hands its parent owner once it releases. */
+const savepointReleaseCallbacks = new WeakMap<
+  object,
+  ((parentOwner: object) => void)[]
+>();
+
 const instrumentedTransactions = new WeakSet<object>();
 
 const isNativeTransaction = (client: object): boolean =>
@@ -142,6 +148,22 @@ export function readMoneyLockParent(client: object): object | undefined {
 }
 
 /**
+ * Run `callback` with the parent owner once the savepoint `frame` releases, so
+ * other transaction-scoped lock state follows the same subtransaction as the
+ * money lock. Dropped on rollback. A top-level transaction has no parent to
+ * promote to, so registering on one does nothing.
+ */
+export function onSavepointFrameRelease(
+  frame: object,
+  callback: (parentOwner: object) => void,
+): void {
+  if (!isSavepointFrame(frame)) return;
+  const callbacks = savepointReleaseCallbacks.get(frame);
+  if (callbacks) callbacks.push(callback);
+  else savepointReleaseCallbacks.set(frame, [callback]);
+}
+
+/**
  * Wrap a native transaction client's `.transaction()` savepoint method once so
  * even direct `outer.transaction(child => ...)` savepoints:
  * 1. Push a savepoint frame SYNCHRONOUSLY before Drizzle queues `SAVEPOINT`
@@ -149,7 +171,8 @@ export function readMoneyLockParent(client: object): object | undefined {
  * 2. Parent the new frame under `activeMoneyLockOwner(client)` so calling
  *    `outer.transaction()` from inside an active child inherits that child's
  *    locks rather than skipping past it.
- * 3. Promote acquired locks to the parent frame ONLY on successful release.
+ * 3. Promote acquired locks, and run {@link onSavepointFrameRelease} work, to
+ *    the parent frame ONLY on successful release.
  */
 export function instrumentTransactionForMoneyLock(client: object): void {
   if (!("rollback" in client) || instrumentedTransactions.has(client)) return;
@@ -198,8 +221,11 @@ export function instrumentTransactionForMoneyLock(client: object): void {
       frame.tx = undefined;
       activeSavepointChildren.delete(parentOwner);
       moneyLockParents.delete(frame);
+      const releaseCallbacks = savepointReleaseCallbacks.get(frame);
+      savepointReleaseCallbacks.delete(frame);
       if (succeeded) {
         promoteMoneyLockHold(frame, parentOwner);
+        for (const callback of releaseCallbacks ?? []) callback(parentOwner);
       }
     }
   };

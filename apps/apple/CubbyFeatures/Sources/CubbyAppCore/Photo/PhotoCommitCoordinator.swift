@@ -25,9 +25,15 @@ package final class PhotoCommitCoordinator {
     /// A hand-off still staging, before its job reaches the queue.
     package struct Upload: Identifiable, Equatable {
         package let id: UUID
+        /// Where the photos are going, as in "Adding to <title>".
         package let title: String
         package let photoIDs: [String]
-        package var progress: Double?
+    }
+
+    /// A hand-off the server just confirmed, shown briefly.
+    package struct Added: Equatable {
+        package let id: String
+        package let title: String
     }
 
     /// A hand-off that failed before its job was queued; nothing was committed.
@@ -51,9 +57,10 @@ package final class PhotoCommitCoordinator {
     package private(set) var uploads: [Upload] = []
     package var failure: Failure?
     package var lastAttached: Attached?
+    package private(set) var added: Added?
 
     @ObservationIgnored private var handOffs: [String: HandOff] = [:]
-    @ObservationIgnored private var staging: [UUID: (handOff: HandOff, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var staging: [UUID: (handOff: HandOff, task: Task<Void, Never>?)] = [:]
     @ObservationIgnored private weak var appModel: AppModel?
     /// Mounted toast hosts, innermost presentation last; only the last one draws the toast.
     package private(set) var toastHosts: [UUID] = []
@@ -80,8 +87,15 @@ package final class PhotoCommitCoordinator {
     /// Library ids of every photo still staging, for the grid's upload badge.
     package var uploadingPhotoIDs: Set<String> { Set(uploads.flatMap(\.photoIDs)) }
 
+    /// The share of `upload`'s bytes sent, from the same meter the Assign sheet shows, so a
+    /// hand-off carries its progress over instead of starting again. `nil` until sizes are known.
+    package func progress(of upload: Upload) -> Double? {
+        staging[upload.id]?.handOff.manifest?.uploads.fraction(of: upload.photoIDs)
+    }
+
     /// Freezes `photoIDs` of `manifest` (each must already have a destination) into a queued group
-    /// commit. Returns at once; the photos are locked in the manifest while they stage.
+    /// commit. Returns at once; the photos are locked in the manifest while they stage. `title`
+    /// names the destination alone ("4 meals"); the toast words it.
     package func handOff(
         manifest: PhotoImportManifest, photoIDs: Set<String>, title: String,
         onReturned: (@MainActor (Set<String>) -> Void)? = nil,
@@ -116,7 +130,7 @@ package final class PhotoCommitCoordinator {
         }
         let cover = makeCover ? manifest.items.first(where: { photoIDs.contains($0.id) })?.id : nil
         stage(
-            manifest: manifest, photoIDs: photoIDs, title: "Added to \(title)", uploadID: uploadID,
+            manifest: manifest, photoIDs: photoIDs, title: title, uploadID: uploadID,
             pendingLocalIDs: pendingLocalIDs, onReturned: onReturned, onConfirmed: onConfirmed
         ) { payload in
             .attach(
@@ -147,14 +161,18 @@ package final class PhotoCommitCoordinator {
 
     /// Stops a hand-off that is still staging; nothing reaches the queue.
     package func cancelUpload(_ id: UUID) {
-        staging[id]?.task.cancel()
+        staging[id]?.task?.cancel()
+        staging[id]?.handOff.manifest?.endUploadHandOff(id)
     }
 
     /// Retires the coordinator (sign-out, account or server switch): nothing more is sent, any
     /// optimistic previews are cleared, and journals wait on disk unless `discardPersisted` is set.
     package func suspend(discardPersisted: Bool = false) {
-        for entry in staging.values {
-            entry.task.cancel()
+        for (id, entry) in staging {
+            entry.task?.cancel()
+            // Nothing may keep uploading for this session, sheet open or not.
+            entry.handOff.manifest?.endUploadHandOff(id)
+            entry.handOff.manifest?.cancelEagerStaging()
             for local in entry.handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
         }
         for handOff in handOffs.values {
@@ -165,6 +183,7 @@ package final class PhotoCommitCoordinator {
         handOffs = [:]
         failure = nil
         lastAttached = nil
+        added = nil
         queue.suspend(discardPersisted: discardPersisted)
     }
 
@@ -195,18 +214,17 @@ package final class PhotoCommitCoordinator {
             return
         }
         let session = appModel.sessionGeneration
-        uploads.append(Upload(id: uploadID, title: title, photoIDs: Array(photoIDs), progress: nil))
+        // Before the caller can close its sheet, which stops uploads nothing else is using.
+        manifest.beginUploadHandOff(uploadID)
+        uploads.append(Upload(id: uploadID, title: title, photoIDs: Array(photoIDs)))
         let client = appModel.client
-        let sink: @MainActor (PhotoImportTransactionProgress) -> Void = { [weak self] progress in
-            self?.report(progress, for: uploadID)
-        }
-        let task = Task { [weak self] in
+        staging[uploadID] = (handOff, nil)
+        // Runs up to its first wait before this returns, so the photos are already locked: a second
+        // tap can't hand them off twice and a late suggestion can't move them.
+        let task = Task.immediate { [weak self] in
             var acquired = false
             do {
-                let pending = try await manifest.makePendingCommit(photoIDs: photoIDs, client: client) {
-                    progress in
-                    Task { @MainActor in sink(progress) }
-                }
+                let pending = try await manifest.makePendingCommit(photoIDs: photoIDs, client: client)
                 acquired = true
                 try Task.checkCancellation()
                 guard let self, self.appModel?.sessionGeneration == session,
@@ -230,11 +248,11 @@ package final class PhotoCommitCoordinator {
                 Diagnostics.report(error, context: "photos.commit.handOff")
             }
         }
-        staging[uploadID] = (handOff, task)
+        staging[uploadID]?.task = task
     }
 
     private func finishStaging(_ id: UUID) {
-        staging.removeValue(forKey: id)
+        staging.removeValue(forKey: id)?.handOff.manifest?.endUploadHandOff(id)
         uploads.removeAll { $0.id == id }
     }
 
@@ -252,13 +270,12 @@ package final class PhotoCommitCoordinator {
         }
     }
 
-    private func report(_ progress: PhotoImportTransactionProgress, for id: UUID) {
-        guard let index = uploads.firstIndex(where: { $0.id == id }) else { return }
-        switch progress {
-        case .staging: uploads[index].progress = nil
-        case .uploading(let completed, let total):
-            uploads[index].progress = total > 0 ? Double(completed) / Double(total) : nil
-        case .committing: uploads[index].progress = 1
+    private func announceAdded(_ job: PendingPhotoCommitQueue.Job) {
+        let added = Added(id: job.id, title: job.title)
+        self.added = added
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if self?.added == added { self?.added = nil }
         }
     }
 
@@ -276,6 +293,7 @@ package final class PhotoCommitCoordinator {
             handOff?.onConfirmed?(PhotoCommitConfirmation(photoIDs: confirmed, destination: destination))
         }
         guard let appModel else { return }
+        if complete { announceAdded(job) }
         appModel.recordEntityMutation(keys: PhotoImportManifest.affectedKeys(of: job.work.payload))
         if complete, case .attach = job.work, let destination {
             lastAttached = Attached(

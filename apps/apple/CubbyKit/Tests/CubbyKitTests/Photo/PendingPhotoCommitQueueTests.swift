@@ -62,7 +62,7 @@ struct PendingPhotoCommitQueueTests {
 
         let id = queue.enqueue(.group(payload()), title: "Add to Sample")
         await window.arrivals()
-        #expect(queue.activeUndo?.id == id)
+        #expect(queue.undoableJobs.map(\.id) == [id])
         #expect(store.loadAll().map(\.id) == [id])
 
         #expect(queue.undo(jobID: id))
@@ -71,7 +71,7 @@ struct PendingPhotoCommitQueueTests {
 
         #expect(script.calls.withLock { $0.isEmpty })
         #expect(queue.jobs.isEmpty)
-        #expect(queue.activeUndo == nil)
+        #expect(queue.undoableJobs.isEmpty)
         #expect(store.loadAll().isEmpty)
     }
 

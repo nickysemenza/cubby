@@ -341,8 +341,8 @@ package struct ProductGroupDetailSlot: View {
     @ViewBuilder
     private func metadataLine(for member: ProductGroupOutMembersItem) -> some View {
         let hasPrice = member.lastPaid != nil
-        let hasStock = member.onHandUnits != nil
-        if hasPrice || hasStock {
+        let onHand = member.onHandUnitsLabel.valueIfPresent ?? nil
+        if hasPrice || onHand != nil {
             HStack(spacing: CubbyTokens.Space.sm) {
                 if let lastPaid = member.lastPaid {
                     let priceText = ValueFormat.currency(lastPaid.price)
@@ -359,11 +359,11 @@ package struct ProductGroupDetailSlot: View {
                         }
                     }
                 }
-                if let onHand = member.onHandUnits {
+                if let onHand {
                     HStack(spacing: CubbyTokens.Space.xs) {
                         Text("On hand")
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        Text(ValueFormat.number(onHand))
+                        Text(onHand)
                             .fontWeight(.semibold)
                             .foregroundStyle(CubbyTokens.foreground)
                     }

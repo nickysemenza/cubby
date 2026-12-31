@@ -161,7 +161,8 @@ describe("purchase discovery sweep", () => {
     );
     const mail = phase("admit_stored_mail");
     expect(mail?.blobs?.[2]).toBe("skipped");
-    expect(mail?.doubles?.[1]).toBe(1);
+    // One look for pending mail and one for a recently changed sender.
+    expect(mail?.doubles?.[1]).toBe(2);
     expect(mail?.doubles?.[13]).toBe(0);
     const finance = phase("finance_duplicates");
     expect(finance?.blobs?.[2]).toBe("deferred");

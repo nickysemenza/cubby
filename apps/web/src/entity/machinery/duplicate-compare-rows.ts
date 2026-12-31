@@ -778,9 +778,7 @@ export function buildProductCompareRows(
     makeRow(
       "size",
       "Size",
-      map((record) =>
-        textCell([record.size, record.sizeSystem].filter(Boolean).join(" ")),
-      ),
+      map((record) => textCell(record.size)),
     ),
     makeRow(
       "color",

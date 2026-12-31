@@ -109,6 +109,14 @@ export const productPresentation = defineEntityPresentation({
       filter: { descriptor: "sourceProductId" },
     },
     {
+      kind: "relation",
+      id: "expenses",
+      title: "Expenses",
+      relation: "expenses",
+      contextFields: ["totalBought"],
+      filter: { descriptor: "productIdFilter" },
+    },
+    {
       kind: "custom",
       id: "ownership",
       title: "Ownership & evidence",
@@ -186,7 +194,6 @@ export const productPresentation = defineEntityPresentation({
       title: "Apparel & specs",
       fields: [
         "attributes",
-        "sizeSystem",
         "size",
         "color",
         "garmentType",
@@ -769,7 +776,6 @@ export const productPresentation = defineEntityPresentation({
         id: "clothing",
         title: "Clothing",
         fields: [
-          "sizeSystem",
           "size",
           "color",
           "garmentType",

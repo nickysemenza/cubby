@@ -213,20 +213,27 @@ public actor PhotoStagingSession {
     private let client: CubbyClient
     private let put: PresignedUpload.FilePut
     private let maximumConcurrentUploads: Int
+    /// Every upload this session makes, whichever caller started it: a commit that joins eager
+    /// staging sees the same bytes the eager pass sent.
+    private let onUpload: (@Sendable (PhotoUploadEvent) -> Void)?
     private var staged: [String: PhotoStagedImage] = [:]
     private var parkedFresh: [String: PhotoStagedImage] = [:]
     private var inFlight: [String: Task<Void, Never>] = [:]
+    /// Callers waiting for one photo another caller is uploading.
+    private var waiting: [String: [AsyncStream<Void>.Continuation]] = [:]
     private var lastFailure: [String: PhotoImportCommitFailure] = [:]
 
     public init(
         client: CubbyClient,
         maximumConcurrentUploads: Int = 4,
+        onUpload: (@Sendable (PhotoUploadEvent) -> Void)? = nil,
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         }
     ) {
         self.client = client
         self.maximumConcurrentUploads = max(1, maximumConcurrentUploads)
+        self.onUpload = onUpload
         self.put = put
     }
 
@@ -237,6 +244,7 @@ public actor PhotoStagingSession {
     /// recovered from disk).
     public func seed(_ image: PhotoStagedImage, for clientID: String) {
         staged[clientID] = image
+        onUpload?(.reused(clientID))
     }
 
     /// Drops staged entries the server no longer has, so the next stage uploads fresh copies.
@@ -265,17 +273,18 @@ public actor PhotoStagingSession {
             throw PhotoImportCommitFailure.invalidStageResponse("duplicate photo selection ID")
         }
         // Join eager staging already running for these ids before deciding what is missing.
-        while let task = items.lazy.compactMap({ self.inFlight[$0.clientID] }).first {
-            await task.value
-            inFlight = inFlight.filter { $0.value != task }
-            try Task.checkCancellation()
+        while let item = items.first(where: { inFlight[$0.clientID] != nil }) {
+            try await settled(item.clientID)
         }
         applyDuplicateChoices(items)
 
         let unstaged = items.filter { staged[$0.clientID] == nil && inFlight[$0.clientID] == nil }
         if !unstaged.isEmpty {
             progress?(.staging)
-            for id in unstaged.map(\.clientID) { lastFailure.removeValue(forKey: id) }
+            for item in unstaged {
+                lastFailure.removeValue(forKey: item.clientID)
+                onUpload?(.began(item.clientID, total: item.file.size))
+            }
             let chunks = unstaged.chunked(into: PhotoImportLimits.maximumItemsPerRequest)
             let total = unstaged.count
             let completed = Mutex(0)
@@ -297,9 +306,7 @@ public actor PhotoStagingSession {
             } onCancel: {
                 task.cancel()
             }
-            for item in unstaged where inFlight[item.clientID] == task {
-                inFlight.removeValue(forKey: item.clientID)
-            }
+            for item in unstaged where inFlight[item.clientID] == task { settle(item.clientID) }
         }
         try Task.checkCancellation()
         let missing = items.filter { staged[$0.clientID] == nil }.map(\.clientID)
@@ -313,6 +320,25 @@ public actor PhotoStagingSession {
         return Dictionary(
             items.compactMap { item in staged[item.clientID].map { (item.clientID, $0) } },
             uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Waits for one photo another caller is uploading, not for the rest of that caller's photos.
+    /// Cancelling this caller ends its wait at once and leaves the upload to its owner.
+    private func settled(_ clientID: String) async throws {
+        let (finished, continuation) = AsyncStream<Void>.makeStream()
+        waiting[clientID, default: []].append(continuation)
+        for await _ in finished {}
+        try Task.checkCancellation()
+    }
+
+    private func settle(_ clientID: String) {
+        inFlight.removeValue(forKey: clientID)
+        for waiter in waiting.removeValue(forKey: clientID) ?? [] { waiter.finish() }
+    }
+
+    private func record(_ image: PhotoStagedImage, for clientID: String) {
+        staged[clientID] = image
+        settle(clientID)
     }
 
     /// `.reuse(id)` seeds the reused image; `.keepBoth` drops a reused entry (resending a reused,
@@ -330,13 +356,14 @@ public actor PhotoStagingSession {
                     parkedFresh[item.clientID] = current
                 }
                 staged[item.clientID] = PhotoStagedImage(imageID: imageID, reusedExisting: true)
+                onUpload?(.reused(item.clientID))
             case .automatic:
                 break
             }
         }
     }
 
-    private func stageChunk(_ items: [Item], onUpload: @escaping @Sendable () -> Void) async {
+    private func stageChunk(_ items: [Item], onFileDone: @escaping @Sendable () -> Void) async {
         let stageItems: [PhotoImportStageInputItemsItem] = items.compactMap { item in
             guard let contentType = PhotoImportStaging.contentType(for: item.file.contentType) else {
                 lastFailure[item.clientID] = .unsupportedContentType(item.file.contentType)
@@ -364,16 +391,25 @@ public actor PhotoStagingSession {
             let partitioned = try PhotoImportStaging.partition(
                 response, filesByID: files, invalidItemError: PhotoImportCommitFailure.invalidStageResponse)
             for existing in partitioned.existing {
-                staged[existing.id] = PhotoStagedImage(imageID: existing.imageID, reusedExisting: true)
+                onUpload?(.reused(existing.id))
+                record(
+                    PhotoStagedImage(imageID: existing.imageID, reusedExisting: true), for: existing.id)
             }
-            let results = await PresignedUpload.putFiles(
-                partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put
-            ) { _ in onUpload() }
-            for result in results {
-                if case .success = result.outcome {
-                    staged[result.id] = PhotoStagedImage(imageID: result.imageID, reusedExisting: false)
-                }
-            }
+            let onUpload = onUpload
+            _ = await PresignedUpload.putFiles(
+                partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put,
+                onSent: { transfer, sent in onUpload?(.sent(transfer.id, sent)) },
+                onResult: { result in
+                    if case .success = result.outcome {
+                        onUpload?(.finished(result.id))
+                        await self.record(
+                            PhotoStagedImage(imageID: result.imageID, reusedExisting: false), for: result.id)
+                    } else {
+                        // Whoever waits for this photo can retry it now.
+                        await self.settle(result.id)
+                    }
+                    onFileDone()
+                })
         } catch {
             // stageIfNeeded still reports all missing IDs together and preserves successful uploads.
             if !error.isCancellation {
@@ -1118,7 +1154,7 @@ public actor PhotoImportTransaction {
         deviceID: String? = nil,
         staging: PhotoStagingSession? = nil,
         put: @escaping PresignedUpload.FilePut = {
-            try await PresignedUpload.putFile($0, to: $1, contentType: $2)
+            try await PresignedUpload.putFile($0, to: $1, contentType: $2, onSent: $3)
         }
     ) {
         self.client = client

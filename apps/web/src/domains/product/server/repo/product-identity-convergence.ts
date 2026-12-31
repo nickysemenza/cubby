@@ -1343,7 +1343,6 @@ export async function findPhotoPurchaseDuplicatePairs(
       categoryId: product.categoryId,
       model: product.model,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       color: product.color,
       fit: product.fit,
       attributes: product.attributes,

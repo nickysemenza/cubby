@@ -118,7 +118,8 @@ export const loadProductStockFacts = async (
             quantity.onHandUnits !== null &&
             quantity.onHandUnits > 0 &&
             ledger.expectedQuantity <= 0 &&
-            ledger.unknownAcquisitionLines === 0,
+            ledger.unknownAcquisitionLines === 0 &&
+            ledger.measuredAcquisitionLines === 0,
           unknownQuantityLines:
             ledger.unknownAcquisitionLines + ledger.unknownExitLines > 0,
         },
@@ -128,6 +129,7 @@ export const loadProductStockFacts = async (
           ? { state: "none" }
           : classifyProductOnHand({
               units: quantity.onHandUnits,
+              label: quantity.onHandUnitsLabel,
               inventoryCount: inventory.length,
               locationCount: ledger.locationCount,
             }),

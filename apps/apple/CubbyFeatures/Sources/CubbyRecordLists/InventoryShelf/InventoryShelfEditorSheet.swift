@@ -1,6 +1,91 @@
 import CubbyKit
 import Foundation
 
+nonisolated enum InventoryShelfSizeScale {
+    static let defaultScales = ["US", "US W", "US M", "EU", "IT", "UK"]
+
+    private static let canonicalPrefixes: [String: String] = [
+        "us": "US",
+        "usa": "US",
+        "us w": "US W",
+        "us m": "US M",
+        "eu": "EU",
+        "eur": "EU",
+        "it": "IT",
+        "ita": "IT",
+        "uk": "UK",
+        "fr": "FR",
+        "fra": "FR",
+        "au": "AU",
+        "aus": "AU",
+        "de": "DE",
+        "jp": "JP",
+        "jpn": "JP",
+        "cm": "CM",
+    ]
+
+    private static let leadingPattern =
+        #"^(us\s+[wm](?=\s+\S|\s*[:#-])|usa|us|eur|eu|ita|it|uk|fra|fr|aus|au|de|jpn|jp|cm)(?=\s|$|[:#-])"#
+
+    private static func matchLeading(in raw: String) -> (canonical: String, rest: String)? {
+        let leadingTrimmed = String(raw.drop(while: \.isWhitespace))
+        let trimmed = leadingTrimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Disambiguate clothing "US M" (scale US, size M) from an empty-field
+        // prefix "US M " (trailing space right after tapping US M) or "US W".
+        if let bareRegex = try? NSRegularExpression(
+            pattern: #"^(us\s+m\s+|us\s+w\s*)$"#, options: [.caseInsensitive]),
+            bareRegex.firstMatch(
+                in: leadingTrimmed,
+                range: NSRange(leadingTrimmed.startIndex..., in: leadingTrimmed)) != nil
+        {
+            let collapsed =
+                trimmed
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+                .lowercased()
+            return (canonicalPrefixes[collapsed] ?? trimmed.uppercased(), "")
+        }
+
+        guard
+            let regex = try? NSRegularExpression(
+                pattern: leadingPattern, options: [.caseInsensitive]),
+            let match = regex.firstMatch(
+                in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+            let prefixRange = Range(match.range(at: 1), in: trimmed),
+            let fullRange = Range(match.range(at: 0), in: trimmed)
+        else { return nil }
+        let rawPrefix = trimmed[prefixRange]
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .lowercased()
+        let canonical = canonicalPrefixes[rawPrefix] ?? String(trimmed[prefixRange]).uppercased()
+        var rest = String(trimmed[fullRange.upperBound...])
+        while let first = rest.first, first.isWhitespace || first == ":" || first == "#" || first == "-" {
+            rest.removeFirst()
+        }
+        return (canonical, rest)
+    }
+
+    static func activeChip(in value: String, chips: [String] = defaultScales) -> String? {
+        guard let match = matchLeading(in: value) else { return nil }
+        return chips.first { $0 == match.canonical }
+    }
+
+    /// Apply or toggle a leading scale chip without losing widths, fractions, clothing size M, or secondary parts.
+    static func apply(_ scale: String, to current: String) -> String {
+        if let match = matchLeading(in: current) {
+            if match.canonical == scale {
+                return match.rest
+            }
+            return match.rest.isEmpty ? "\(scale) " : "\(scale) \(match.rest)"
+        }
+        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "\(scale) " : "\(scale) \(trimmed)"
+    }
+}
+
 nonisolated enum InventoryShelfEditSection: Equatable {
     case identity, maker, color, size, notes, tags, reminder(tag: String), discard
 
@@ -378,8 +463,14 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                 EmptyView()
             case .size:
                 Section {
-                    TextField("Size on the garment", text: $draft.size)
+                    TextField("Size on the label (e.g. M, US 7.5, IT 38)", text: $draft.size)
                         .focused($textFocused)
+                    sizeScaleStrip
+                    if !cleanSize.isEmpty {
+                        Button("Clear size", role: .destructive) { draft.size = "" }
+                    }
+                } footer: {
+                    Text("Tap a scale to prefix or swap it while keeping widths and fractions.")
                 }
             case .notes:
                 Section {
@@ -432,6 +523,34 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             Text(emptyLabel).tag(nil as String?)
             if let selected, !values.contains(selected) { Text(selected).tag(String?.some(selected)) }
             ForEach(values, id: \.self) { Text($0).tag(String?.some($0)) }
+        }
+
+        private var sizeScaleStrip: some View {
+            let scales =
+                choices?.sizeScales.isEmpty == false
+                ? (choices?.sizeScales ?? InventoryShelfSizeScale.defaultScales)
+                : InventoryShelfSizeScale.defaultScales
+            let active = InventoryShelfSizeScale.activeChip(in: draft.size, chips: scales)
+            return ScrollView(.horizontal) {
+                HStack(spacing: CubbyTokens.Space.xs) {
+                    ForEach(scales, id: \.self) { scale in
+                        let selected = active == scale
+                        Button {
+                            draft.size = InventoryShelfSizeScale.apply(scale, to: draft.size)
+                        } label: {
+                            InventoryShelfPill(
+                                title: scale,
+                                selected: selected,
+                                monospaced: true
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityLabel("Size scale \(scale)")
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
         }
 
         private var saveLabel: String {

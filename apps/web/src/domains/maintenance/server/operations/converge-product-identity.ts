@@ -84,7 +84,7 @@ const backfillCandidatesSql = sql`
     ${liveExpenseJoinSql}
     WHERE ${effectiveLineProductSql} IS NOT NULL
   )
-  SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem", p.attributes
+  SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p.attributes
   FROM "Product" p JOIN linked ON linked."productId" = p.id
   WHERE ${notDeleted("p")}
     AND (p."brandId" IS NULL OR p.model IS NULL OR p.color IS NULL OR p.size IS NULL)`;
@@ -177,7 +177,6 @@ async function loadAgreedIdentities(
         model: writable.model ?? null,
         color: writable.color ?? null,
         size: writable.size ?? null,
-        sizeSystem: writable.sizeSystem ?? null,
       },
     ]);
   }
@@ -196,7 +195,7 @@ async function loadFreshProduct(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem", p.attributes
+    SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p.attributes
     FROM "Product" p
     WHERE p.id = ${id}::uuid AND ${notDeleted("p")}
     LIMIT 1 FOR UPDATE`);

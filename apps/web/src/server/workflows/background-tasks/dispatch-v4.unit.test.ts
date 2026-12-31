@@ -19,6 +19,7 @@ import type {
 
 import {
   executeBackgroundJobV4,
+  runDerivedCatchUpPostWork,
   SWEEP_MULTI_PAGE_BUDGET_MS,
 } from "./dispatch-v4";
 
@@ -33,6 +34,11 @@ const {
   compactEntityKindCounts,
   runDirectProductCoverLookup,
   detectInventoryItems,
+  refreshDirtyCoachingMembers,
+  backfillPendingHealthDays,
+  reconcilePendingHealthTombstones,
+  archivePendingHealthReadings,
+  drainPendingHealthArchiveDeletions,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
   flagExpensiveQueries: vi.fn(async () => {}),
@@ -68,6 +74,31 @@ const {
     }> => ({ claimed: 0, failures: [], nextAt: null }),
   ),
   detectInventoryItems: vi.fn(async () => {}),
+  refreshDirtyCoachingMembers: vi.fn(async () => {}),
+  backfillPendingHealthDays: vi.fn(async () => ({
+    processedStreams: 0,
+    more: false,
+  })),
+  reconcilePendingHealthTombstones: vi.fn(async () => ({
+    reconciledStreams: 0,
+    reconciledTombstones: 0,
+    failedStreams: 0,
+    more: false,
+  })),
+  archivePendingHealthReadings: vi.fn(async () => ({
+    archivedMonths: 0,
+    archivedSamples: 0,
+    prunedReadings: 0,
+    prunedParts: 0,
+    prunedTombstones: 0,
+    segments: [],
+    more: false,
+  })),
+  drainPendingHealthArchiveDeletions: vi.fn(async () => ({
+    deletedCount: 0,
+    failedCount: 0,
+    failedKeys: [],
+  })),
 }));
 class LocationHasNoImagesToAnalyzeError extends Error {}
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- drives WorkDeferredError handling in location_inventory without model calls.
@@ -120,6 +151,24 @@ vi.mock("~/server/workflows/derived-computes", () => ({
   derivedComputes: {},
   renewConversionPage: vi.fn(async () => ({ cursor: null, done: true })),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates derived_catch_up health post-work orchestration in unit tests.
+vi.mock("~/domains/coaching/server/service/coaching.service", () => ({
+  refreshDirtyCoachingMembers,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids requiring USDA Durable Object binding in derived_catch_up unit tests.
+vi.mock("~/domains/usda-release/server/service/client", () => ({
+  requestUsdaRelease: vi.fn(() => fromPartial({})),
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates derived_catch_up health post-work orchestration in unit tests.
+vi.mock("~/domains/health/server/repo/archive", () => ({
+  backfillPendingHealthDays,
+  reconcilePendingHealthTombstones,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- isolates derived_catch_up health post-work orchestration in unit tests.
+vi.mock("~/domains/health/server/repo/health-archive-r2", () => ({
+  archivePendingHealthReadings,
+  drainPendingHealthArchiveDeletions,
+}));
 
 afterEach(() => {
   vi.useRealTimers();
@@ -146,6 +195,31 @@ afterEach(() => {
     fenced: [],
     more: false,
     lagMs: null,
+  });
+  refreshDirtyCoachingMembers.mockResolvedValue(undefined);
+  backfillPendingHealthDays.mockResolvedValue({
+    processedStreams: 0,
+    more: false,
+  });
+  reconcilePendingHealthTombstones.mockResolvedValue({
+    reconciledStreams: 0,
+    reconciledTombstones: 0,
+    failedStreams: 0,
+    more: false,
+  });
+  archivePendingHealthReadings.mockResolvedValue({
+    archivedMonths: 0,
+    archivedSamples: 0,
+    prunedReadings: 0,
+    prunedParts: 0,
+    prunedTombstones: 0,
+    segments: [],
+    more: false,
+  });
+  drainPendingHealthArchiveDeletions.mockResolvedValue({
+    deletedCount: 0,
+    failedCount: 0,
+    failedKeys: [],
   });
 });
 
@@ -962,4 +1036,31 @@ describe("multi-page singleton sweep loop", () => {
       expect(await gate.activeSlotCount("derived_snapshot")).toBe(0);
     },
   );
+
+  it("isolates backfillPendingHealthDays and reconcilePendingHealthTombstones failures so archivePendingHealthReadings and trailing deletion drain still run", async () => {
+    const fakeBucket = fromPartial<Env["ARCHIVE_BUCKET"]>({});
+    const env = fromPartial<Env>({
+      ARCHIVE_BUCKET: fakeBucket,
+    });
+
+    // 1. reconcilePendingHealthTombstones throws: archival and trailing drain must still run.
+    reconcilePendingHealthTombstones.mockRejectedValueOnce(
+      new Error("reconcile boom"),
+    );
+    await withCfEnv(env, () => runDerivedCatchUpPostWork(mockWhereDatabase()));
+    expect(backfillPendingHealthDays).toHaveBeenCalledTimes(1);
+    expect(reconcilePendingHealthTombstones).toHaveBeenCalledTimes(1);
+    expect(archivePendingHealthReadings).toHaveBeenCalledTimes(1);
+    expect(drainPendingHealthArchiveDeletions).toHaveBeenCalledTimes(2);
+
+    vi.clearAllMocks();
+
+    // 2. backfillPendingHealthDays throws: reconcile, archival, and trailing drain must still run.
+    backfillPendingHealthDays.mockRejectedValueOnce(new Error("backfill boom"));
+    await withCfEnv(env, () => runDerivedCatchUpPostWork(mockWhereDatabase()));
+    expect(backfillPendingHealthDays).toHaveBeenCalledTimes(1);
+    expect(reconcilePendingHealthTombstones).toHaveBeenCalledTimes(1);
+    expect(archivePendingHealthReadings).toHaveBeenCalledTimes(1);
+    expect(drainPendingHealthArchiveDeletions).toHaveBeenCalledTimes(2);
+  });
 });

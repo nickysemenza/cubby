@@ -1,0 +1,563 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "2a128df7-5ef5-4f40-b048-8ca4b21d860b",
+  "prevIds": [
+    "4a1dfe8b-e1c2-4273-ada9-cdb7e6bba0f4"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthArchiveFailure"
+      ],
+      "writes": [
+        "s|tbl|public.HealthArchiveFailure",
+        "n|tbl|public.HealthArchiveFailure",
+        "e|tbl|public.HealthArchiveFailure",
+        "n|rel|public.HealthArchiveFailure",
+        "n|type|public.HealthArchiveFailure",
+        "n|rel|public.HealthArchiveFailure_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReadingTombstone"
+      ],
+      "writes": [
+        "s|tbl|public.HealthReadingTombstone",
+        "n|tbl|public.HealthReadingTombstone",
+        "e|tbl|public.HealthReadingTombstone",
+        "n|rel|public.HealthReadingTombstone",
+        "n|type|public.HealthReadingTombstone",
+        "n|rel|public.HealthReadingTombstone_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "HealthArchiveDeletion",
+        "reservationExpiresAt"
+      ],
+      "writes": [
+        "s|col|public.HealthArchiveDeletion.reservationExpiresAt",
+        "n|col|public.HealthArchiveDeletion.reservationExpiresAt",
+        "e|col|public.HealthArchiveDeletion.reservationExpiresAt"
+      ],
+      "reads": [
+        "n|tbl|public.HealthArchiveDeletion",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "HealthArchiveSegment",
+        "uuidBloom"
+      ],
+      "writes": [
+        "s|col|public.HealthArchiveSegment.uuidBloom",
+        "n|col|public.HealthArchiveSegment.uuidBloom",
+        "e|col|public.HealthArchiveSegment.uuidBloom"
+      ],
+      "reads": [
+        "n|tbl|public.HealthArchiveSegment",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "HealthArchiveSegment",
+        "supersededAt"
+      ],
+      "writes": [
+        "s|col|public.HealthArchiveSegment.supersededAt",
+        "n|col|public.HealthArchiveSegment.supersededAt",
+        "e|col|public.HealthArchiveSegment.supersededAt"
+      ],
+      "reads": [
+        "n|tbl|public.HealthArchiveSegment",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthArchiveSegment",
+        "HealthArchiveSegment_stream_month_live_uidx"
+      ],
+      "writes": [
+        "s|idx|public.HealthArchiveSegment_stream_month_live_uidx",
+        "n|idx|public.HealthArchiveSegment_stream_month_live_uidx",
+        "e|idx|public.HealthArchiveSegment_stream_month_live_uidx",
+        "n|rel|public.HealthArchiveSegment_stream_month_live_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.HealthArchiveSegment",
+        "n|sch|public",
+        "n|col|public.HealthArchiveSegment.streamId",
+        "n|col|public.HealthArchiveSegment.monthKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthReadingTombstone",
+        "HealthReadingTombstone_unreconciled_idx"
+      ],
+      "writes": [
+        "s|idx|public.HealthReadingTombstone_unreconciled_idx",
+        "n|idx|public.HealthReadingTombstone_unreconciled_idx",
+        "e|idx|public.HealthReadingTombstone_unreconciled_idx",
+        "n|rel|public.HealthReadingTombstone_unreconciled_idx"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReadingTombstone",
+        "n|sch|public",
+        "n|col|public.HealthReadingTombstone.streamId",
+        "n|col|public.HealthReadingTombstone.updatedAt"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthArchiveFailure"
+      ],
+      "writes": [
+        "s|fk|public.HealthArchiveFailure.HealthArchiveFailure_streamId_HealthStream_id_fkey",
+        "n|fk|public.HealthArchiveFailure.HealthArchiveFailure_streamId_HealthStream_id_fkey",
+        "e|fk|public.HealthArchiveFailure.HealthArchiveFailure_streamId_HealthStream_id_fkey",
+        "n|con|public.HealthArchiveFailure.HealthArchiveFailure_streamId_HealthStream_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthArchiveFailure",
+        "n|sch|public",
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthArchiveFailure.streamId",
+        "n|col|public.HealthStream.id",
+        "e|uniqueness|public.HealthStream.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthReadingTombstone"
+      ],
+      "writes": [
+        "s|fk|public.HealthReadingTombstone.HealthReadingTombstone_streamId_HealthStream_id_fkey",
+        "n|fk|public.HealthReadingTombstone.HealthReadingTombstone_streamId_HealthStream_id_fkey",
+        "e|fk|public.HealthReadingTombstone.HealthReadingTombstone_streamId_HealthStream_id_fkey",
+        "n|con|public.HealthReadingTombstone.HealthReadingTombstone_streamId_HealthStream_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReadingTombstone",
+        "n|sch|public",
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthReadingTombstone.streamId",
+        "n|col|public.HealthStream.id",
+        "e|uniqueness|public.HealthStream.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthArchiveFailure",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthReadingTombstone",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "reservationExpiresAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "streamId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "monthKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "lastError",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "nextRetryAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveSegment",
+        "name": "uuidBloom",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveSegment",
+        "name": "supersededAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "streamId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "uuid",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "activeMonthKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "reconciledAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveSegment",
+        "name": "HealthArchiveSegment_stream_month_live_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "streamId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "monthKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"supersededAt\" IS NULL AND \"erasedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "HealthReadingTombstone_unreconciled_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "streamId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updatedAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"reconciledAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "HealthArchiveFailure_streamId_HealthStream_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "streamId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "HealthStream",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "HealthReadingTombstone_streamId_HealthStream_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "streamId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "HealthStream",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveFailure",
+        "name": "HealthArchiveFailure_pkey",
+        "columns": [
+          "streamId",
+          "monthKey"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReadingTombstone",
+        "name": "HealthReadingTombstone_pkey",
+        "columns": [
+          "streamId",
+          "uuid"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

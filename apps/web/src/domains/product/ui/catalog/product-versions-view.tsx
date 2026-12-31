@@ -242,7 +242,7 @@ function VersionsTable({
       id: "onHand",
       header: "On hand",
       numeric: true,
-      cell: ({ version }) => <ComparisonStock units={version.onHandUnits} />,
+      cell: ({ version }) => <ComparisonStock product={version} />,
     }),
     versionColumn({
       id: "purchased",

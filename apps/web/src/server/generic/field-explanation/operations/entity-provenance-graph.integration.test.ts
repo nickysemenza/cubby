@@ -65,7 +65,6 @@ describe("entity provenance graph API", () => {
       name: "Synthetic Storm Shell",
       brandId: brand.id,
       model: "STORM-V2",
-      sizeSystem: "Alpha",
       size: "M",
       color: "Black",
       fit: "Regular",

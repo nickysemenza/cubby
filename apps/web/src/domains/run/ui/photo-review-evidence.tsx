@@ -422,7 +422,7 @@ function OnHand({ product }: { product: PhotoProductEvidence }) {
         })}
       </Row>
     );
-  const units = product.quantity?.onHandUnits;
+  const units = product.quantity?.onHandUnitsLabel;
   return units == null ? null : (
     <p>
       <span className="text-muted-foreground">On hand</span> {units}

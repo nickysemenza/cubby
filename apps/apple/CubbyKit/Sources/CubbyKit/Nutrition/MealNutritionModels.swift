@@ -9,6 +9,13 @@ public enum HouseholdDay {
     /// Generated from `HOUSEHOLD_TIMEZONE` (`packages/schemas/src/values/client-constants.ts`).
     public static let timeZone = TimeZone(identifier: SharedConstants.householdTimeZoneIdentifier)!
 
+    /// Gregorian, in the household's time zone.
+    public static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }()
+
     /// Default household wall-clock start time (19:00) for an unslotted meal (`mealType == nil`).
     public static let defaultUnslottedMealStartMinutes = MealSlotPresentation.byID["dinner"]!.startMinutes
 

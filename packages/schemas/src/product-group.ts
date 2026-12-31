@@ -119,6 +119,8 @@ const productGroupMember = z.object({
   color: productColorFact.nullable(),
   /** This Product's own counted units; null when unknown. */
   onHandUnits: z.number().nullable(),
+  /** Stock as recorded, such as `1 oz`. */
+  onHandUnitsLabel: z.string().nullish(),
   lastPaid: z
     .object({
       date: z.iso.date(),

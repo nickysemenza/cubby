@@ -71,12 +71,14 @@ const ALPHA_TOKEN =
   "(?:extra[ -]){0,2}(?:small|large)|x{1,3}-?(?:small|large)|medium|one[ -]size|osfa|[2-3]x[sl]|x{0,3}[sl]|med|sm|lg|m|os";
 const NUMBER_TOKEN = "\\d{1,3}(?:\\.\\d+)?";
 
-/** A size approval can compare: letter, number, or waist by length. */
+const WIDTH_TOKEN =
+  "(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e)";
+
+/** A size approval can compare: letter, number (with optional width), or waist by length. */
 function comparableSize(raw: string, system?: string | null) {
   const reading = normalizeSizeValue(
     raw
       .trim()
-      .replace(/(\d)\s*(?:w|e{1,3}|wide)$/i, "$1")
       // "X-Large" is XL; the hyphens left join words, as in "one-size".
       .replace(/^(x{1,3})-?(s|l)(?:mall|arge)$/i, "$1$2")
       .replace(/^3xs$/i, "xxxs")
@@ -85,7 +87,10 @@ function comparableSize(raw: string, system?: string | null) {
   );
   if (
     !reading.size ||
-    !(ALPHA_SIZE.test(reading.size) || /^[\d.]+(?:x\d+)?$/.test(reading.size))
+    !(
+      ALPHA_SIZE.test(reading.size) ||
+      /^[\d.]+(?:x\d+)?(?:\s+(?:wide|narrow|ee|4e|[bce]))?$/.test(reading.size)
+    )
   )
     return [];
   // Waist by length is inches whatever region was saved with it, and
@@ -124,13 +129,13 @@ export function readPrintedSizes(
   const raw = [
     ...cleaned.matchAll(
       new RegExp(
-        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us|eu|uk|jp)\\s+(?=[a-z]))?((?:(?:us|eu|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*(?:[mdw]|e{1,3}))?|${ALPHA_TOKEN})(?![\\w.]|['’]\\w)`,
+        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s+(?=[a-z]))?((?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*${WIDTH_TOKEN})?|${ALPHA_TOKEN})(?![\\w/-]|\\.\\d|['’]\\w)(?!\\s*\\b(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee)\\b)`,
         "gi",
       ),
     ),
     ...cleaned.matchAll(
       new RegExp(
-        `\\b((?:us|eu|uk|jp)\\s*[:#-]?\\s*${NUMBER_TOKEN})(?![\\w.])`,
+        `\\b((?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*[:#-]?\\s*${NUMBER_TOKEN}(?:\\s*${WIDTH_TOKEN})?)(?![\\w/-]|\\.\\d)(?!\\s*\\b(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee)\\b)`,
         "gi",
       ),
     ),
@@ -202,7 +207,10 @@ export function relateSizes(
 
 function sizeText({ size, sizeSystem }: SizeReading): string {
   if (ALPHA_SIZE.test(size!)) return size!.toUpperCase();
-  return sizeSystem && ["us", "eu", "uk", "jp", "cm"].includes(sizeSystem)
+  if (sizeSystem === "us_w") return `US W ${size}`;
+  if (sizeSystem === "us_m") return `US M ${size}`;
+  return sizeSystem &&
+    ["us", "eu", "it", "fr", "au", "de", "uk", "jp", "cm"].includes(sizeSystem)
     ? `${sizeSystem.toUpperCase()} ${size}`
     : size!;
 }

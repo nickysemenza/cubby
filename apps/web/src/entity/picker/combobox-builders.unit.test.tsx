@@ -266,6 +266,9 @@ describe("product picker inventory evidence", () => {
       expectedQuantity: 1,
       unknownAcquisitionLines: 0,
       unknownExitLines: 0,
+      measuredAcquisitionLines: 0,
+      measuredExitLines: 0,
+      label: "1",
       locationCount: 0,
     },
   } as const;
@@ -299,18 +302,20 @@ describe("product picker inventory evidence", () => {
     expect(item.presentation).toBeUndefined();
   });
 
-  it("reports mixed units and lines without quantity in reference evidence", () => {
+  it("reports recorded units, weighed purchases and lines without quantity in reference evidence", () => {
     const item = buildProductComboboxItem({
       ...base,
       quantityLedger: {
         ...base.quantityLedger,
         unknownAcquisitionLines: 1,
+        measuredAcquisitionLines: 1,
+        label: "1 + 0.5 lb",
       },
-      onHand: { state: "mixed" },
+      onHand: { state: "mixed", label: "1 oz" },
     });
     expect(item.presentation).toEqual({
       trailing: [
-        { text: "Mixed units on hand", tone: "warning" },
+        { text: "1 oz on hand / 1 + 0.5 lb expected" },
         { text: "1 line without quantity", tone: "warning" },
       ],
     });
@@ -329,10 +334,11 @@ describe("product picker inventory evidence", () => {
     const mixed = buildProductComboboxItem({
       ...base,
       onHandUnits: null,
+      onHandUnitsLabel: "1 plant",
       inventoryEntry: [{ id: testShortcode("inventory", "INV-2ABC") }],
     });
     expect(mixed.presentation).toEqual({
-      trailing: [{ text: "Mixed units on hand", tone: "warning" }],
+      trailing: [{ text: "1 plant on hand / 1 expected" }],
     });
 
     const incomplete = buildProductComboboxItem({

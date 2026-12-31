@@ -851,6 +851,7 @@ export async function readProductCatalog(
           ...familyPrices.get(m.id),
           purchased: purchased.get(m.id),
           onHandUnits: quantities.get(m.id)?.onHandUnits ?? null,
+          onHandUnitsLabel: quantities.get(m.id)?.onHandUnitsLabel,
           photoUrl: covers.get(m.id) ?? null,
           specs,
           group,

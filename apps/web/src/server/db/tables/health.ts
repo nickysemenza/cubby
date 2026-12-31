@@ -7,6 +7,7 @@ import type {
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  customType,
   doublePrecision,
   index,
   integer,
@@ -19,6 +20,25 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+
+const pgBytea = customType<{
+  data: Uint8Array;
+  driverData: Buffer | Uint8Array | string;
+}>({
+  dataType() {
+    return "bytea";
+  },
+  toDriver(value: Uint8Array): Buffer {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  },
+  fromDriver(value: Buffer | Uint8Array | string): Uint8Array {
+    if (value instanceof Uint8Array) return value;
+    if (typeof value === "string" && value.startsWith("\\x")) {
+      return Buffer.from(value.slice(2), "hex");
+    }
+    return Buffer.from(value);
+  },
+});
 
 import {
   ledgerParty,
@@ -216,7 +236,9 @@ export const healthArchiveSegment = pgTable(
     minEnd: timestamp("minEnd").notNull(),
     maxEnd: timestamp("maxEnd").notNull(),
     sha256: text("sha256").notNull(),
+    uuidBloom: pgBytea("uuidBloom"),
     archivedAt: timestamp("archivedAt").notNull().defaultNow(),
+    supersededAt: timestamp("supersededAt", { mode: "date" }),
     erasedAt: timestamp("erasedAt"),
   },
   (t) => [
@@ -226,15 +248,47 @@ export const healthArchiveSegment = pgTable(
       t.minStart,
       t.maxStart,
     ),
+    uniqueIndex("HealthArchiveSegment_stream_month_live_uidx")
+      .on(t.streamId, t.monthKey)
+      .where(sql`${t.supersededAt} IS NULL AND ${t.erasedAt} IS NULL`),
   ],
 );
 
 export type HealthArchiveSegmentRow = typeof healthArchiveSegment.$inferSelect;
 
 /**
- * Compact per-UUID locator and durable tombstone registry so archived readings
- * resolve directly to their R2 segment and deleted UUIDs can never resurface
- * from older immutable segments or stale device replays.
+ * Compact tombstones-only registry for deleted or cross-month-moved health
+ * sample UUIDs. Normal live samples have zero rows here:
+ * - `activeMonthKey IS NULL`: permanently deleted/tombstoned across all R2
+ *   segments and stale device replays.
+ * - `activeMonthKey = 'YYYY-MM'`: cold sample was re-uploaded/moved into that
+ *   UTC month so older/other month segments mask any stale copy.
+ */
+export const healthReadingTombstone = pgTable(
+  "HealthReadingTombstone",
+  {
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    uuid: uuid("uuid").notNull(),
+    activeMonthKey: text("activeMonthKey"),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+    reconciledAt: timestamp("reconciledAt", { mode: "date" }).defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.streamId, t.uuid] }),
+    index("HealthReadingTombstone_unreconciled_idx")
+      .on(t.streamId, t.updatedAt)
+      .where(sql`${t.reconciledAt} IS NULL`),
+  ],
+);
+
+export type HealthReadingTombstoneRow =
+  typeof healthReadingTombstone.$inferSelect;
+
+/**
+ * Deprecated legacy per-UUID locator table retained temporarily for zero-downtime
+ * rollout (0 rows in production; unused by new code).
  */
 export const healthReadingLocator = pgTable(
   "HealthReadingLocator",
@@ -269,9 +323,31 @@ export const healthArchiveDeletion = pgTable("HealthArchiveDeletion", {
   objectKey: text("objectKey").primaryKey(),
   memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
   enqueuedAt: timestamp("enqueuedAt").notNull().defaultNow(),
+  reservationExpiresAt: timestamp("reservationExpiresAt", { mode: "date" }),
   attempts: integer("attempts").notNull().default(0),
   lastError: text("lastError"),
 });
 
 export type HealthArchiveDeletionRow =
   typeof healthArchiveDeletion.$inferSelect;
+
+/**
+ * Per-(streamId, monthKey) archival backoff tracker so a single failing month
+ * never blocks other healthy months or PHI deletion drains.
+ */
+export const healthArchiveFailure = pgTable(
+  "HealthArchiveFailure",
+  {
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    monthKey: text("monthKey").notNull(),
+    attempts: integer("attempts").notNull().default(1),
+    lastError: text("lastError").notNull(),
+    nextRetryAt: timestamp("nextRetryAt", { mode: "date" }).notNull(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.streamId, t.monthKey] })],
+);
+
+export type HealthArchiveFailureRow = typeof healthArchiveFailure.$inferSelect;

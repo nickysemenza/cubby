@@ -1114,6 +1114,18 @@ async function lockVendorSenderSet(
   return current;
 }
 
+/**
+ * After a member maps a sender: admit the Emails it unblocks now, then walk
+ * every phase for what else it can settle.
+ */
+export const wakeSenderRecheck = (db: Database) => {
+  const requestedAt = new Date().toISOString();
+  return publishBackgroundTasks(db, [
+    { kind: "maintenance.purchase-discovery", wake: "mail", requestedAt },
+    { kind: "maintenance.purchase-discovery", wake: "repair", requestedAt },
+  ]);
+};
+
 type VendorWriterData = VendorUpdateData &
   Partial<
     Pick<VendorCreateInput, "spendingProfile" | "defaultSpendingCategoryId">
@@ -1240,14 +1252,7 @@ export const updateVendor = defineMutationWriter({
       if (reclassifies) await validateProductPolicy(tx, { vendorId: id });
     });
 
-    if (data.orderEmailSenders !== undefined)
-      await publishBackgroundTasks(db, [
-        {
-          kind: "maintenance.purchase-discovery",
-          wake: "repair",
-          requestedAt: new Date().toISOString(),
-        },
-      ]);
+    if (data.orderEmailSenders !== undefined) await wakeSenderRecheck(db);
     return readOutput({ entityId: id });
   },
 });

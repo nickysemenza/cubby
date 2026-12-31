@@ -29,7 +29,7 @@ grouping, ownership, and location rules.
    to returned Products. Prefer a match with no own photo or prior photo
    import, regardless of vendor import. Read labels in context: fit text and
    size markers can differ. Populate legible structured fields (`brandId`,
-   `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`,
+   `model`, `color`, `size` with scale when printed like `US 7.5` or `IT 38`, `fit`, `materialComposition`,
    `careInstructions`) and
    verified `gtin_14` `externalIds` on `create` drafts so server pre-binding
    and later order convergence can prove exact variants deterministically.

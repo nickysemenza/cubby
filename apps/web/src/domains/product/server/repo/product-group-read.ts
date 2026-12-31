@@ -99,6 +99,7 @@ async function loadMemberDetails(db: Database, ids: ProductId[]) {
         member.color || facts.color?.value || member.specColor || null,
       ),
       onHandUnits: quantities.get(id)?.onHandUnits ?? null,
+      onHandUnitsLabel: quantities.get(id)?.onHandUnitsLabel,
       lastPaid: lastPaid.get(shortcode) ?? null,
       purchased: purchased.get(id),
       unitPrice: unitPrices.get(id) ?? null,

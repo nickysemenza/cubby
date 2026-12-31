@@ -222,7 +222,7 @@ private struct CatalogTableSectionView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             sectionHeader(processed: processed)
 
-            if !table.filterColumns.isEmpty || hasColorChips {
+            if !table.filterColumns.isEmpty || hasColorChips || hasSizeChips {
                 filterBar(processed: processed)
             }
 
@@ -427,6 +427,10 @@ private struct CatalogTableSectionView: View {
                         stackedFilterLabel("Color")
                         colorFilterChips
                     }
+                    if hasSizeChips {
+                        stackedFilterLabel("Size")
+                        sizeFilterChips
+                    }
                     ForEach(table.filterColumns, id: \.key) { column in
                         stackedFilterLabel(column.label)
                         ForEach(column.options, id: \.self) { option in
@@ -448,6 +452,9 @@ private struct CatalogTableSectionView: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 if hasColorChips {
                     filterRow("Color") { colorFilterChips }
+                }
+                if hasSizeChips {
+                    filterRow("Size") { sizeFilterChips }
                 }
                 ForEach(table.filterColumns, id: \.key) { column in
                     filterRow(column.label) {
@@ -505,6 +512,23 @@ private struct CatalogTableSectionView: View {
     private var hasColorChips: Bool {
         table.showColorColumn
             && (!table.colorFilter.isEmpty || CatalogTableModel.canGroupByColor(table))
+    }
+
+    private var hasSizeChips: Bool {
+        !table.sizeFilter.isEmpty
+    }
+
+    @ViewBuilder
+    private var sizeFilterChips: some View {
+        ForEach(table.sizeFilter, id: \.self) { size in
+            filterChipButton(
+                label: size,
+                selected: filters.sizes.contains(size),
+                accessibilityLabel: "Size: \(size)"
+            ) {
+                filters.toggle(size: size)
+            }
+        }
     }
 
     @ViewBuilder
@@ -670,7 +694,7 @@ private struct CatalogTableSectionView: View {
             for: table, row: row, filters: filters, sort: sort, limit: 3)
         let hasExpandableDetails =
             !table.specColumns.isEmpty || table.showSizeColumn || row.color != nil || row.finish != nil
-            || row.lastPrice != nil || row.onHandUnits != nil
+            || row.lastPrice != nil || (row.onHandUnitsLabel.valueIfPresent ?? nil) != nil
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
@@ -904,10 +928,10 @@ private struct CatalogTableSectionView: View {
                     value: (value?.isEmpty == false) ? value! : "—"
                 ))
         }
-        if let onHand = row.onHandUnits {
+        if let onHand = row.onHandUnitsLabel.valueIfPresent ?? nil {
             items.append(
                 SpecDetailItem(
-                    id: "onHand", label: "On hand", value: ValueFormat.number(onHand)
+                    id: "onHand", label: "On hand", value: onHand
                 ))
         }
         if let price = row.lastPrice {

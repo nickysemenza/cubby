@@ -76,6 +76,7 @@ const sampleTable: CatalogTableSectionOut = {
   showColorColumn: false,
   showFinishColumn: false,
   colorFilter: [],
+  sizeFilter: [],
   specColumns: [
     { key: "thread", label: "Thread", kind: "text", align: "start" },
     { key: "length", label: "Length", kind: "length", align: "end" },
@@ -187,6 +188,7 @@ describe("catalog-table-model", () => {
       showColorColumn: false,
       showFinishColumn: false,
       colorFilter: [],
+      sizeFilter: [],
       specColumns: [
         { key: "size", label: "Size", kind: "text", align: "start" },
       ],
@@ -311,6 +313,7 @@ describe("catalog-table-model", () => {
       showColorColumn: false,
       showFinishColumn: false,
       colorFilter: [],
+      sizeFilter: [],
       specColumns: [],
       filterColumns: [],
       rows: [sampleTable.rows[0]!],

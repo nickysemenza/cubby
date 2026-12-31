@@ -13,6 +13,7 @@ import {
 import { tradeSchema } from "./task-fields";
 import { compact, isEqual, partition, union } from "es-toolkit";
 import { z } from "zod";
+import { SIZE_LABEL_MAX } from "./size";
 import { agentImportRunPurpose } from "./import-run-agent";
 import { plainDate } from "./base-entity";
 
@@ -167,8 +168,24 @@ export const extractedPurchaseLine = z.object({
     .nullable()
     .optional()
     .describe(LINE_MODEL),
-  size: z.string().trim().min(1).max(100).nullable().optional(),
-  sizeSystem: z.string().trim().min(1).max(100).nullable().optional(),
+  size: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SIZE_LABEL_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Complete printed size label including any scale prefix (e.g. 'US 7.5', 'IT 38', 'UK 6', 'M', '32x30').",
+    ),
+  /** Legacy retained split scale; folded into `size` on write/re-read. */
+  sizeSystem: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SIZE_LABEL_MAX)
+    .nullable()
+    .optional(),
   color: z.string().trim().min(1).max(200).nullable().optional(),
   fit: z.string().trim().min(1).max(100).nullable().optional(),
   materialComposition: z.string().trim().min(1).max(500).nullable().optional(),

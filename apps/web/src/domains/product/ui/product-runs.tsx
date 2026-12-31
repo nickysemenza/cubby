@@ -86,7 +86,8 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
   useEntityMetadata("purchase");
   const effectiveProductOnHandUnits = fieldValueOf(product.fields.onHandUnits);
   const hasInventory =
-    effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0;
+    product.inventoryEntry.length > 0 ||
+    (effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0);
 
   const { service, evidence, ownPhotos } = projectProductOwnership(product);
   const purchasesSearch = useMemo(

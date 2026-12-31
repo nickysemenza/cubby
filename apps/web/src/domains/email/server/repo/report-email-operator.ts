@@ -20,6 +20,7 @@ import { operationCommandRequest } from "~/contracts/define";
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
 import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
 import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
+import { householdEmailImport } from "~/domains/email/server/repo/report-email";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import { readMailAttemptBudget } from "~/domains/purchase-import/server/repo/mail-attempts";
 import {
@@ -684,7 +685,8 @@ export async function emailOperatorReport(
     return {
       blocks: [{ kind: "note", text: "This Email is deleted.", tone: "muted" }],
     };
-  if (!("email" in facts))
+  if (!("email" in facts)) {
+    const household = await householdEmailImport(db, code, actor);
     return {
       blocks: [
         {
@@ -692,8 +694,10 @@ export async function emailOperatorReport(
           text: "This Email belongs to another member's mailbox; its pipeline is shown to its owner.",
           tone: "muted",
         },
+        ...(household?.blocks ?? []),
       ],
     };
+  }
   const { links, latestRun, runHealth, refusal, settled, email } = facts;
   const health = emailHealth(facts);
   const commands = emailCommands(facts, code, health);

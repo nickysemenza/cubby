@@ -5,7 +5,6 @@
   "aliases": [],
   "fdc_id": null,
   "model": null,
-  "sizeSystem": null,
   "size": null,
   "color": null,
   "colorSwatchHex": null,
@@ -65,6 +64,9 @@
     "expectedQuantity": 0,
     "unknownAcquisitionLines": 0,
     "unknownExitLines": 0,
+    "measuredAcquisitionLines": 0,
+    "measuredExitLines": 0,
+    "label": "0",
     "locationCount": 0
   },
   "attachments": [],
@@ -538,6 +540,48 @@
       }
     },
     "onHandUnits": {
+      "current": {
+        "assignment": null,
+        "controls": {
+          "kind": "readonly",
+          "reason": "computed"
+        }
+      },
+      "result": {
+        "kind": "live",
+        "decision": {
+          "outcome": {
+            "kind": "empty",
+            "reason": "unset"
+          },
+          "provenance": {
+            "kind": "computed"
+          }
+        }
+      }
+    },
+    "onHandUnitsLabel": {
+      "current": {
+        "assignment": null,
+        "controls": {
+          "kind": "readonly",
+          "reason": "computed"
+        }
+      },
+      "result": {
+        "kind": "live",
+        "decision": {
+          "outcome": {
+            "kind": "empty",
+            "reason": "unset"
+          },
+          "provenance": {
+            "kind": "computed"
+          }
+        }
+      }
+    },
+    "totalBought": {
       "current": {
         "assignment": null,
         "controls": {

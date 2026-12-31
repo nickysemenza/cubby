@@ -269,6 +269,7 @@ export const buildProductComboboxItem = (product: {
   quantityLedger?: ProductPickerItemOut["quantityLedger"];
   onHand?: ProductPickerItemOut["onHand"];
   onHandUnits?: number | null;
+  onHandUnitsLabel?: string | null;
   inventoryEntry?: readonly Pick<
     EntityDetailByEntity["product"]["inventoryEntry"][number],
     "id"
@@ -295,6 +296,7 @@ export const buildProductComboboxItem = (product: {
           ? undefined
           : classifyProductOnHand({
               units,
+              label: product.onHandUnitsLabel ?? null,
               inventoryCount: product.inventoryEntry.length,
               locationCount: ledger.locationCount,
             }));
@@ -357,20 +359,23 @@ function withProductInventoryPresentation(
 ): ComboboxItem<ProductShortcode> {
   const unknownLines = ledger.unknownAcquisitionLines + ledger.unknownExitLines;
   const expected = ledger.expectedQuantity;
-  const knownOnHand =
+  const weighed =
+    ledger.measuredAcquisitionLines + ledger.measuredExitLines > 0;
+  const units =
     onHand.state === "none"
       ? 0
       : onHand.state === "counted"
         ? onHand.units
         : null;
+  const onHandText =
+    onHand.state === "mixed" ? onHand.label : formatUnits(units ?? 0);
   const evidence: PickerChip[] = [
-    knownOnHand === null
-      ? { text: "Mixed units on hand", tone: "warning" }
-      : knownOnHand === expected
-        ? { text: `${formatUnits(knownOnHand)} on hand` }
-        : {
-            text: `${formatUnits(knownOnHand)} on hand / ${formatUnits(expected)} expected`,
-          },
+    {
+      text:
+        !weighed && units === expected
+          ? `${onHandText} on hand`
+          : `${onHandText} on hand / ${ledger.label} expected`,
+    },
   ];
   if (unknownLines > 0)
     evidence.push({

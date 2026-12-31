@@ -21,6 +21,7 @@ import {
   activeMoneyLockOwner,
   instrumentTransactionForMoneyLock,
   MoneyLockUpgradeError,
+  onSavepointFrameRelease,
   readDirectMoneyLockEntry,
   readMoneyLockParent,
   reserveMoneyLockHold,
@@ -82,6 +83,31 @@ export function repositoryParentDatabase(
   return parentTransactionDatabase(db);
 }
 
+/**
+ * The innermost open savepoint frame, or the transaction itself, that owns a
+ * lock taken through `db` now. Undefined on a pool handle, whose locks end with
+ * their statement.
+ */
+export function repositoryActiveSavepointOwner(
+  db: RepositoryQueryInput,
+): object | undefined {
+  const client = repositoryQueries(db);
+  if (!("rollback" in client)) return undefined;
+  instrumentTransactionForMoneyLock(client);
+  return activeMoneyLockOwner(client);
+}
+
+export function repositorySavepointParent(owner: object): object | undefined {
+  return readMoneyLockParent(owner);
+}
+
+export function repositoryOnSavepointRelease(
+  owner: object,
+  callback: (parentOwner: object) => void,
+): void {
+  onSavepointFrameRelease(owner, callback);
+}
+
 export function repositoryQueries(
   db: RepositoryQueryInput,
 ): RepositoryQueryClient {
@@ -103,11 +129,7 @@ export async function repositorySavepoint<T>(
       run: (tx: RepositoryQueryTransaction) => Promise<R>,
     ): Promise<R>;
   };
-  instrumentTransactionForMoneyLock(client);
-  return withBeforeCommitSavepoint(db, client, async (tx) => {
-    instrumentTransactionForMoneyLock(tx);
-    return run(tx);
-  });
+  return withBeforeCommitSavepoint(db, client, run);
 }
 
 /** Reuse the request/transaction runtime; projection never owns another client. */

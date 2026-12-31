@@ -31,10 +31,9 @@ package struct PhotoImportRunBatch: Identifiable {
     package let flow: PhotoImportRunFlow
 }
 
-/// The one Assign sheet. A tap on a suggestion, search result or record assigns the scoped
-/// photos and hands them to the commit queue at once (with Undo); the sheet stays open for any
-/// photos still unassigned and closes when none are left. There is no separate review or
-/// "Photos added" step.
+/// The one Assign sheet: Cubby's plan for where every photo goes, for the member to correct, then
+/// one Assign that hands every placed photo to the commit queue together (with one Undo). It
+/// closes when nothing is left, and stays open for photos that still need a place.
 package struct PhotoAssignSheet: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -63,11 +62,11 @@ package struct PhotoAssignSheet: View {
 
     package var body: some View {
         NavigationStack {
-            PhotoAssignContent(
-                manifest: manifest, seed: nil, tasks: tasks,
-                onAssigned: { ids, title in
+            PhotoPlanView(
+                manifest: manifest, tasks: tasks,
+                onAssign: { ids, title in
                     appModel.photoCommits.handOff(
-                        manifest: manifest, photoIDs: ids, title: "Added to \(title)",
+                        manifest: manifest, photoIDs: ids, title: title,
                         onReturned: { onReturned($0) }, onConfirmed: { onConfirmed($0.photoIDs) })
                     onAssigned(ids)
                 },
@@ -90,7 +89,7 @@ package struct PhotoAssignSheet: View {
             }
         }
         // Undo for a group committed while the sheet stays open shows above the sheet.
-        .photoCommitToast()
+        .photoCommitToast(belowBar: true)
         .onDisappear {
             // Nothing the member didn't hand off keeps resolving or uploading after the sheet goes.
             tasks.cancel()
@@ -169,9 +168,9 @@ struct PhotoAssignPush: Hashable, Identifiable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-/// The Assign sheet's body, also pushed by the attach picker when a record needs a decision.
-/// `onAssigned` receives the photos the member's last tap assigned (always inside the scope
-/// strip's selection) and the destination's name.
+/// Picks one destination for the photos selected in its strip: pushed by the Assign sheet's plan,
+/// and by the attach picker when a record needs a decision. `onAssigned` receives the photos the
+/// member's last tap assigned (always inside the strip's selection) and the destination's name.
 struct PhotoAssignContent: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
@@ -180,7 +179,9 @@ struct PhotoAssignContent: View {
     let tasks: PhotoAssignTasks
     let onAssigned: (Set<String>, String) -> Void
     let onFinished: () -> Void
-    var onSortWithCubby: ((PhotoImportRunBatch) -> Void)?
+    /// Whether this is one step of a larger plan: finished after one destination, with the
+    /// plan's own matching and uploads already running.
+    var isPlanStep = false
 
     /// Every screen pushed above the content, in order. The content shares its host's stack, so each
     /// level presents the next from this one list.
@@ -193,7 +194,6 @@ struct PhotoAssignContent: View {
     @State private var replacement: ReplacementConfirmation?
     @State private var notice: String?
     @State private var appliedSeed = false
-    @State private var didHandOffSort = false
 
     private struct RouteChoice: Identifiable {
         let type: PhotoSourceTypeOption
@@ -246,8 +246,10 @@ struct PhotoAssignContent: View {
         #endif
         .navigationDestination(item: push(at: 0)) { pushedLevel($0, depth: 0) }
         .task {
-            manifest.startAnalysis(client: appModel.client, matches: appModel.photoMatches)
-            if !manifest.isResumingImage { manifest.beginEagerStaging(client: appModel.client) }
+            if !isPlanStep {
+                manifest.startAnalysis(client: appModel.client, matches: appModel.photoMatches)
+                if !manifest.isResumingImage { manifest.beginEagerStaging(client: appModel.client) }
+            }
             applySeed()
         }
         .task(id: query) { await search() }
@@ -267,6 +269,8 @@ struct PhotoAssignContent: View {
         }
     }
 
+    private var verb: String { isPlanStep ? "Choose" : "Assign" }
+
     private var title: String {
         let count = scope.count
         return count == 1 ? "Assign photo" : "Assign \(count) photos"
@@ -275,7 +279,8 @@ struct PhotoAssignContent: View {
     // MARK: Sections
 
     @ViewBuilder private var suggestionsSection: some View {
-        let suggestions = Array(manifest.rankedSuggestions.prefix(PhotoSuggestionEngine.initialCount))
+        let ranked = manifest.suggestions(for: scope)
+        let suggestions = Array(ranked.prefix(PhotoSuggestionEngine.initialCount))
         Section("Suggested") {
             if suggestions.isEmpty {
                 if manifest.analysisState.isRunning {
@@ -289,7 +294,7 @@ struct PhotoAssignContent: View {
             ForEach(suggestions) { suggestion in
                 suggestionRow(suggestion)
             }
-            let remaining = manifest.rankedSuggestions.dropFirst(suggestions.count)
+            let remaining = ranked.dropFirst(suggestions.count)
             if !remaining.isEmpty {
                 DisclosureGroup("More suggestions (\(remaining.count))") {
                     ForEach(remaining) { suggestion in suggestionRow(suggestion) }
@@ -306,7 +311,7 @@ struct PhotoAssignContent: View {
                 [
                     EntityCatalog[suggestion.source].singular, suggestion.reasonLabel,
                     manifest.isResumingImage || developerOverlays ? score : nil,
-                ].compactMap { $0 }.joined(separator: " · "), isSuggestion: true)
+                ].compactMap { $0 }.joined(separator: " · "), isSuggestion: true), verb: verb
         ) {
             assign(source: suggestion.source, row: suggestion.row)
         }
@@ -321,17 +326,6 @@ struct PhotoAssignContent: View {
                 Label("Browse by type", icon: .list)
             }
             .accessibilityIdentifier("photos.assign.browse")
-            if let onSortWithCubby {
-                Button {
-                    sortWithCubby(onSortWithCubby)
-                } label: {
-                    PhotoAssignActionLabel(
-                        title: "Let Cubby sort", detail: "Start a photo run that groups these into new items",
-                        icon: .sweep)
-                }
-                .disabled(didHandOffSort)
-                .accessibilityIdentifier("photos.assign.run")
-            }
             if !manifest.isResumingImage {
                 Button {
                     manifest.markSelectedUnattached(photoIDs: scope)
@@ -368,7 +362,7 @@ struct PhotoAssignContent: View {
             }
             ForEach(results, id: \.row.id) { match in
                 PhotoAssignRecordRow(
-                    key: match.key, row: match.row, note: .init(EntityCatalog[match.key].singular)
+                    key: match.key, row: match.row, note: .init(EntityCatalog[match.key].singular), verb: verb
                 ) {
                     assign(source: match.key, row: match.row)
                 }
@@ -506,14 +500,9 @@ struct PhotoAssignContent: View {
         }
         manifest.selectPhotos(Array(scope))
         routeChoice = nil
-        if let primary = type.options.first(where: { $0.route.choice == .primary }) ?? type.options.first {
-            for requirement in manifest.ingressRequirements(for: primary, row: row, photoIDs: scope) {
-                if case .singleImageOnly(let selected) = requirement {
-                    notice =
-                        "\(row.title) holds one photo and \(selected) are selected. Tap photos above to keep one."
-                    return
-                }
-            }
+        if let limit = manifest.photoLimit(for: type, row: row, photoIDs: scope) {
+            notice = limit
+            return
         }
         // The photos this tap targets are frozen now: a strip edit while the lookup runs makes it
         // stale rather than committing other photos under this destination's name.
@@ -568,7 +557,9 @@ struct PhotoAssignContent: View {
                     id: "related:\(option.id):\(source.id)",
                     kind: .related(PhotoRelatedContext(option: option, source: source))))
         case .`self`:
-            if option.route.requiresReplaceConfirmation && source.imageURL != nil {
+            if let limit = manifest.photoLimit(for: option, row: source, photoIDs: scope) {
+                notice = limit
+            } else if option.route.requiresReplaceConfirmation && source.imageURL != nil {
                 replacement = ReplacementConfirmation(option: option, row: source)
             } else {
                 manifest.moveSelected(to: option, row: source, decision: .prompted)
@@ -641,35 +632,10 @@ struct PhotoAssignContent: View {
         onAssigned(assigned, title)
         query = ""
         let remaining = manifest.pendingPhotoIDs.filter { !assigned.contains($0) }
-        if remaining.isEmpty {
+        if remaining.isEmpty || isPlanStep {
             onFinished()
         } else {
             manifest.selectPhotos(remaining)
-        }
-    }
-
-    /// Hands the scope to a photo run with everything already prepared and staged, so the run
-    /// never re-reads, re-analyzes or re-uploads a photo (staged images carry no network cost).
-    private func sortWithCubby(_ handler: @escaping (PhotoImportRunBatch) -> Void) {
-        let ids = scope
-        guard !ids.isEmpty, !didHandOffSort else { return }
-        let session = appModel.sessionGeneration
-        tasks.startSort {
-            let staged = await manifest.stagedImages().filter { ids.contains($0.key) }
-            guard !Task.isCancelled, appModel.sessionGeneration == session, appModel.phase == .signedIn,
-                scope == ids
-            else { return }
-            do {
-                let flow = try appModel.makePhotoImportFlow()
-                manifest.cancelAnalysis()
-                let items = manifest.items.filter { ids.contains($0.id) }
-                let prepared = manifest.preparedPhotos.filter { ids.contains($0.key) }
-                flow.seed(prepared: prepared, staged: staged)
-                didHandOffSort = true
-                handler(PhotoImportRunBatch(items: items, flow: flow))
-            } catch {
-                notice = error.userMessage
-            }
         }
     }
 
@@ -753,11 +719,7 @@ private struct PhotoAssignStrip: View {
 
 /// Upload state and the duplicate decision, on one quiet line under the strip.
 private struct PhotoAssignStatusRow: View {
-    @Bindable var manifest: PhotoImportManifest
-
-    private var duplicateIDs: [String] {
-        manifest.pendingPhotoIDs.filter { manifest.duplicateCandidates[$0] != nil }
-    }
+    let manifest: PhotoImportManifest
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
@@ -769,29 +731,41 @@ private struct PhotoAssignStatusRow: View {
             .foregroundStyle(CubbyTokens.graphiteSecondary)
             .accessibilityIdentifier("photos.assign.staging")
             Spacer(minLength: 0)
-            if !manifest.isResumingImage && !duplicateIDs.isEmpty { duplicateMenu }
+            PhotoDuplicateMenu(manifest: manifest)
         }
     }
+}
 
-    private var duplicateMenu: some View {
+/// How to save photos Cubby already has; nothing when there are none.
+struct PhotoDuplicateMenu: View {
+    let manifest: PhotoImportManifest
+
+    private var duplicateIDs: [String] {
+        guard !manifest.isResumingImage else { return [] }
+        return manifest.pendingPhotoIDs.filter { manifest.duplicateCandidates[$0] != nil }
+    }
+
+    var body: some View {
         let ids = duplicateIDs
-        let decisions = Set(ids.map { manifest.duplicateSelection($0).map(Self.label) ?? "Automatic" })
-        return Menu {
-            Button("Use the existing Cubby images") {
-                for id in ids {
-                    if let first = manifest.duplicateCandidates[id]?.first {
-                        manifest.chooseExisting(first.id, for: id)
+        if !ids.isEmpty {
+            let decisions = Set(ids.map { manifest.duplicateSelection($0).map(Self.label) ?? "Automatic" })
+            Menu {
+                Button("Use the existing Cubby images") {
+                    for id in ids {
+                        if let first = manifest.duplicateCandidates[id]?.first {
+                            manifest.chooseExisting(first.id, for: id)
+                        }
                     }
                 }
+                Button("Add as separate images") { for id in ids { manifest.chooseNew(for: id) } }
+            } label: {
+                Label(
+                    "\(ids.count) already in Cubby · \(decisions.count == 1 ? decisions.first ?? "Automatic" : "Mixed")",
+                    icon: .photos)
             }
-            Button("Add as separate images") { for id in ids { manifest.chooseNew(for: id) } }
-        } label: {
-            Label(
-                "\(ids.count) already in Cubby · \(decisions.count == 1 ? decisions.first ?? "Automatic" : "Mixed")",
-                icon: .photos)
+            .font(.caption)
+            .accessibilityIdentifier("photos.assign.duplicates")
         }
-        .font(.caption)
-        .accessibilityIdentifier("photos.assign.duplicates")
     }
 
     private static func label(_ decision: PhotoDuplicateDecision) -> String {
@@ -803,20 +777,22 @@ private struct PhotoAssignStatusRow: View {
 }
 
 /// One tappable destination: the shared record row, why it is offered, and a 1-tap Assign.
-private struct PhotoAssignRecordRow: View {
+struct PhotoAssignRecordRow: View {
     let key: EntityKey
     let row: EntityRow
-    let note: EntityRowView.Note
+    let note: EntityRowView.Note?
+    /// "Choose" where the tap only edits the plan, "Assign" where it saves.
+    let verb: String
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             EntityRowView(
-                key: key, row: row, photoMode: true, note: note, accessory: .action("Assign"))
+                key: key, row: row, photoMode: true, note: note, accessory: .action(verb))
         }
         .buttonStyle(.plain)
         .recordListRowInsets()
-        .accessibilityHint("Assigns the photos to \(row.title)")
+        .accessibilityHint("\(verb)s \(row.title) for the photos")
     }
 }
 

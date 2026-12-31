@@ -22,6 +22,7 @@ import {
   productColorFamily,
   type ProductColorFamily,
 } from "@cubby/schemas/product-color";
+import { normalizeSizeFacetKey } from "@cubby/schemas/size";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { toggleInSet } from "~/lib/toggle-in-set";
@@ -134,6 +135,9 @@ const SPEC_KEY_PREFIX = "spec:";
 /** The color families' place among a table's filters; no spec key has a colon. */
 export const COLOR_FILTER_KEY = "color:family";
 
+/** Exact-label size filter key; keeps `US 8`, `UK 8`, and `US W 8` distinct. */
+export const SIZE_FILTER_KEY = "size:exact";
+
 const paletteOrder = new Map<ProductColorFamily, number>(
   productColorFamily.options.map((family, index) => [family, index]),
 );
@@ -204,6 +208,19 @@ function rowMatchesFilters(
     if (columnKey === COLOR_FILTER_KEY) {
       if (!row.color?.families.some((family) => selected.has(family)))
         return false;
+      continue;
+    }
+    if (columnKey === SIZE_FILTER_KEY) {
+      const key = normalizeSizeFacetKey(row.specs.size?.text ?? row.size);
+      if (!key) return false;
+      let matched = false;
+      for (const option of selected) {
+        if (normalizeSizeFacetKey(option) === key) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
       continue;
     }
     const cell = row.specs[columnKey];

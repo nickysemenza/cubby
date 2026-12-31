@@ -22,6 +22,7 @@ const stock = [
   {
     maker: firstMaker,
     type: "Shirt",
+    size: "M",
     color: { families: ["Black", "White", "Red"] },
     quantity: 4,
     unit: "each",
@@ -35,6 +36,7 @@ const stock = [
   {
     maker: firstMaker,
     type: "Shirt",
+    size: "US 8",
     color: { families: ["Navy"] },
     quantity: 1,
     unit: "each",
@@ -44,6 +46,7 @@ const stock = [
   {
     maker: secondMaker,
     type: "Shirt",
+    size: null,
     color: { families: ["Black"] },
     quantity: 2,
     unit: "each",
@@ -52,7 +55,7 @@ const stock = [
   },
 ] satisfies [StockFixture, StockFixture, StockFixture];
 
-const facets = ["maker", "color", "type", "tag", "category"];
+const facets = ["maker", "color", "type", "size", "tag", "category"];
 
 describe("wardrobe legacy descriptors", () => {
   it("accepts exact singular and plural categories for controlled types", () => {
@@ -465,6 +468,64 @@ describe("wardrobe facets", () => {
           },
         ]),
       },
+    });
+  });
+
+  it("exposes exact-label size facets sorted in size order without cross-scale merging or wire-prefix leaks", () => {
+    const shoes: StockFixture[] = [
+      { ...stock[0], type: "Sneaker", size: "US 10", quantity: 1, groups: [] },
+      { ...stock[0], type: "Sneaker", size: "US 8", quantity: 1, groups: [] },
+      { ...stock[0], type: "Sneaker", size: "UK 8", quantity: 1, groups: [] },
+      { ...stock[0], type: "Sneaker", size: "US W 8", quantity: 1, groups: [] },
+      { ...stock[0], type: "Loafer", size: "IT 38", quantity: 1, groups: [] },
+      { ...stock[0], type: "Shirt", size: "M", quantity: 1, groups: [] },
+      { ...stock[0], type: "Coat", size: null, quantity: 1, groups: [] },
+    ];
+    const all = selectInventoryShelfRows(shoes, {}, {}, facets);
+    expect(
+      all.facets.sizes.map((choice) => [choice.value, choice.label]),
+    ).toEqual([
+      ["@all", "All sizes"],
+      ["size:m", "M"],
+      ["size:us 8", "US 8"],
+      ["size:us 10", "US 10"],
+      ["size:us w 8", "US W 8"],
+      ["size:it 38", "IT 38"],
+      ["size:uk 8", "UK 8"],
+      ["@unknown", "No size"],
+    ]);
+    expect(all.choices.sizeScales).toEqual([
+      "US",
+      "US W",
+      "US M",
+      "EU",
+      "IT",
+      "UK",
+    ]);
+
+    const onlyUs8 = selectInventoryShelfRows(
+      shoes,
+      { size: "size:us 8" },
+      {},
+      facets,
+    );
+    expect(onlyUs8.rows).toHaveLength(1);
+    expect(onlyUs8.rows[0]?.size).toBe("US 8");
+
+    // Zero-result selected size preserves human label without leaking the `size:` wire prefix.
+    const empty = selectInventoryShelfRows(
+      shoes,
+      { type: "Coat", size: "size:it 38" },
+      {},
+      facets,
+    );
+    expect(empty.count).toBe(0);
+    expect(empty.facets.sizes).toContainEqual({
+      value: "size:it 38",
+      label: "IT 38",
+      count: 0,
+      quantity: 0,
+      hex: null,
     });
   });
 });

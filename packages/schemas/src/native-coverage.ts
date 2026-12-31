@@ -184,8 +184,15 @@ export const nativeCoverage = {
       "tag-list",
       "vendor-name",
     ]),
-    // `upc-lookup`/`usda-food` are plain text/number fields once their AI action strips away.
-    ...generic(["entity-select", "money", "url", "upc-lookup", "usda-food"]),
+    // `upc-lookup`/`usda-food`/`product-size` are plain text/number fields once their web helper strips away.
+    ...generic([
+      "entity-select",
+      "money",
+      "url",
+      "upc-lookup",
+      "usda-food",
+      "product-size",
+    ]),
     ...generic(STRUCTURED_VALUE_RENDERERS),
     // Field-level coverage owns the named web handoffs for this shared renderer.
     ...generic(["structured-field"]),
@@ -324,6 +331,7 @@ export const nativeCoverage = {
       "ownerLedgerPartyId",
       "product-category",
       "product-color",
+      "product-size",
       "product-artists",
       // #3324 still owns native charge annotations; the declared amount path is generic.
       "product-cost",

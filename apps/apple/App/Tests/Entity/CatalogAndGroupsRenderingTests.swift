@@ -43,6 +43,7 @@ struct CatalogAndGroupsRenderingTests {
               "showColorColumn": false,
               "showFinishColumn": false,
               "colorFilter": [],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "size", "label": "Size", "kind": "length", "align": "end" },
                 { "key": "fittingType", "label": "Fitting Type", "kind": "text", "align": "start" },
@@ -68,7 +69,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": 0.5,
                   "lastPrice": 8.40,
                   "lastPriceDate": "2026-04-10",
-                  "onHandUnits": 6,
+                  "onHandUnits": 6, "onHandUnitsLabel": "6",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "1/2\\"", "sortValue": 0.5, "filterOption": "1/2\\"" },
@@ -90,7 +91,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": 0.75,
                   "lastPrice": 10.60,
                   "lastPriceDate": "2026-04-10",
-                  "onHandUnits": 4,
+                  "onHandUnits": 4, "onHandUnitsLabel": "4",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "3/4\\"", "sortValue": 0.75, "filterOption": "3/4\\"" },
@@ -112,7 +113,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": 0.5,
                   "lastPrice": 7.20,
                   "lastPriceDate": "2026-04-11",
-                  "onHandUnits": 2,
+                  "onHandUnits": 2, "onHandUnitsLabel": "2",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "1/2\\"", "sortValue": 0.5, "filterOption": "1/2\\"" },
@@ -134,7 +135,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": 0.75,
                   "lastPrice": 11.40,
                   "lastPriceDate": "2026-04-11",
-                  "onHandUnits": 1,
+                  "onHandUnits": 1, "onHandUnitsLabel": "1",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "3/4\\"", "sortValue": 0.75, "filterOption": "3/4\\"" },
@@ -156,7 +157,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": 0.5,
                   "lastPrice": 2.45,
                   "lastPriceDate": "2026-05-02",
-                  "onHandUnits": 3,
+                  "onHandUnits": 3, "onHandUnitsLabel": "3",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "1/2\\"", "sortValue": 0.5, "filterOption": "1/2\\"" },
@@ -178,7 +179,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": 0.75,
                   "lastPrice": 5.80,
                   "lastPriceDate": "2026-05-04",
-                  "onHandUnits": 2,
+                  "onHandUnits": 2, "onHandUnitsLabel": "2",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "3/4\\"", "sortValue": 0.75, "filterOption": "3/4\\"" },
@@ -207,7 +208,7 @@ struct CatalogAndGroupsRenderingTests {
               "id": "PRD-2K0\(id)", "name": "\(name)", "brand": "Bramble",
               "color": \(color), "finish": \(finish.map { "\"\($0)\"" } ?? "null"),
               "size": null, "sizeSortValue": null, "lastPrice": \(14 + id), "lastPriceDate": "2026-04-10",
-              "onHandUnits": \(id % 3), "photoUrl": null,
+              "onHandUnits": \(id % 3), "onHandUnitsLabel": "\(id % 3)", "photoUrl": null,
               "specs": {
                 "material": { "text": "\(material)", "sortValue": null, "filterOption": "\(material)" }
               },
@@ -257,6 +258,7 @@ struct CatalogAndGroupsRenderingTests {
                 { "family": "White", "hex": "#F5F5F3" }, { "family": "Red", "hex": "#B9323B" },
                 { "family": "Blue", "hex": "#4779AB" }, { "family": "Gold", "hex": "#B69542" }
               ],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "material", "label": "Material", "kind": "text", "align": "start" }
               ],
@@ -324,7 +326,7 @@ struct CatalogAndGroupsRenderingTests {
                     "name": "Tangerine", "families": ["Orange"], "pattern": "solid",
                     "hexes": ["#E07B39"], "from": "brand"
                   },
-                  "onHandUnits": 2,
+                  "onHandUnits": 2, "onHandUnitsLabel": "2",
                   "lastPaid": { "date": "2026-04-15", "price": 8.64, "quantity": 1 },
                   "unitPrice": { "price": 0.06, "unit": "fl oz", "label": "$0.06 / fl oz" }
                 },
@@ -337,7 +339,7 @@ struct CatalogAndGroupsRenderingTests {
                     "count": { "value": "8-Pack", "from": "name" }
                   },
                   "color": null,
-                  "onHandUnits": 0,
+                  "onHandUnits": 0, "onHandUnitsLabel": "0",
                   "lastPaid": { "date": "2026-03-05", "price": 6.40, "quantity": 1 },
                   "unitPrice": { "price": 0.04, "unit": "fl oz", "label": "$0.04 / fl oz" }
                 }
@@ -502,7 +504,7 @@ struct CatalogAndGroupsRenderingTests {
                   "sizeSortValue": \(index % 2 == 0 ? 0.5 : 0.75),
                   "lastPrice": \(Double(index % 20) + 1.5),
                   "lastPriceDate": "2026-05-01",
-                  "onHandUnits": \(index % 5),
+                  "onHandUnits": \(index % 5), "onHandUnitsLabel": "\(index % 5)",
                   "photoUrl": null,
                   "specs": {
                     "size": { "text": "\(size)", "sortValue": \(index % 2 == 0 ? 0.5 : 0.75), "filterOption": "\(size)" },
@@ -520,6 +522,7 @@ struct CatalogAndGroupsRenderingTests {
               "showColorColumn": false,
               "showFinishColumn": false,
               "colorFilter": [],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "size", "label": "Size", "kind": "length", "align": "end" },
                 { "key": "material", "label": "Material", "kind": "text", "align": "start" }

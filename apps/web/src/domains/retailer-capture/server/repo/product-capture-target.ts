@@ -18,6 +18,7 @@ import {
   type ProductResearchOriginApproval,
 } from "@cubby/schemas/product-capture-research";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { SIZE_LABEL_MAX } from "@cubby/schemas/size";
 import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
@@ -129,7 +130,7 @@ const candidateLine = captureProductLineBinding.extend({
   savedUrl: z.string().nullable(),
   title: z.string().trim().min(1).max(300),
   color: z.string().trim().max(100).nullable(),
-  size: z.string().trim().max(100).nullable(),
+  size: z.string().trim().max(SIZE_LABEL_MAX).nullable(),
   sku: z.string().trim().max(120).nullable(),
   siblings: z.array(z.string()),
 });

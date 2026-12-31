@@ -247,7 +247,6 @@ async function productSummaries(
     brandName: string | null;
     model: string | null;
     size: string | null;
-    sizeSystem: string | null;
     color: string | null;
   })[]
 > {
@@ -263,7 +262,6 @@ async function productSummaries(
       brandName: productBrandNameSql(product.brandId),
       model: product.model,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       color: product.color,
     })
     .from(product)
@@ -288,7 +286,6 @@ async function productSummaries(
     brandName: row.brandName,
     model: row.model,
     size: row.size,
-    sizeSystem: row.sizeSystem,
     color: row.color,
   }));
 }
@@ -431,9 +428,7 @@ function comparisonIdentityFields(
 ) {
   const draft = row.productKind === "create" ? row.productCreate : null;
   const changes = row.review?.productChanges;
-  const saved = <K extends "model" | "size" | "sizeSystem" | "color">(
-    field: K,
-  ) => {
+  const saved = <K extends "model" | "size" | "color">(field: K) => {
     if (draft) return draft[field];
     return changes?.[field] === undefined ? selected?.[field] : changes[field];
   };
@@ -445,7 +440,7 @@ function comparisonIdentityFields(
         : selected?.brandName,
     model: saved("model"),
     size: saved("size"),
-    sizeSystem: saved("sizeSystem"),
+    sizeSystem: draft ? draft.sizeSystem : changes?.sizeSystem,
     color: saved("color"),
     identifiers: [
       ...identifiers,
@@ -1724,7 +1719,6 @@ async function conflictLostToRelabel(
       .select({
         name: product.name,
         size: product.size,
-        sizeSystem: product.sizeSystem,
       })
       .from(product)
       .where(eq(product.id, productId!));
@@ -1732,10 +1726,7 @@ async function conflictLostToRelabel(
     identity = {
       name: changes?.name ?? saved?.name ?? "",
       size: changes?.size === undefined ? saved?.size : changes.size,
-      sizeSystem:
-        changes?.sizeSystem === undefined
-          ? saved?.sizeSystem
-          : changes.sizeSystem,
+      sizeSystem: changes?.sizeSystem,
     };
   }
   const conflictWith = (asLabel: ReadonlySet<string>) =>
@@ -2637,6 +2628,7 @@ export async function updatePhotoGroupProductDraft(
               ...(input.brandId === undefined
                 ? {}
                 : { brandCreate: undefined }),
+              ...(input.size === undefined ? {} : { sizeSystem: undefined }),
               ...Object.fromEntries(
                 Object.entries(edits).filter(
                   ([, value]) => value !== undefined,

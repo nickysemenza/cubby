@@ -596,5 +596,76 @@ describe("product group plan", () => {
       },
     ]);
     expect(colors.map((m) => m.id)).toEqual(["b", "s"]);
+
+    // Shoe sizes with width `M` or dual EU slash never parse as metres or fractions,
+    // and sort numerically within their scale (`Size 9.5` < `Size 10.5`, `M8` < `M9.5`).
+    const shoes = sortProductGroupMembers([
+      {
+        id: "10.5",
+        name: "Synthetic Runner Size 10.5",
+        size: "Size 10.5",
+        color: null,
+        facts: { size: { value: "Size 10.5", from: "size" } },
+      },
+      {
+        id: "7.5m",
+        name: "Synthetic Runner 7.5 M",
+        size: "7.5 M",
+        color: null,
+        facts: { size: { value: "7.5 M", from: "size" } },
+      },
+      {
+        id: "9.5",
+        name: "Synthetic Runner Size 9.5",
+        size: "Size 9.5",
+        color: null,
+        facts: { size: { value: "Size 9.5", from: "size" } },
+      },
+    ]);
+    expect(shoes.map((m) => m.id)).toEqual(["7.5m", "9.5", "10.5"]);
+
+    const dualAndCompact = sortProductGroupMembers([
+      {
+        id: "m9.5",
+        name: "Synthetic Sandal M9.5",
+        size: "M9.5",
+        color: null,
+        facts: { size: { value: "M9.5", from: "size" } },
+      },
+      {
+        id: "m8",
+        name: "Synthetic Sandal M8",
+        size: "M8",
+        color: null,
+        facts: { size: { value: "M8", from: "size" } },
+      },
+      {
+        id: "eu",
+        name: "Synthetic Sandal EU 38/39",
+        size: "EU 38/39",
+        color: null,
+        facts: { size: { value: "EU 38/39", from: "size" } },
+      },
+    ]);
+    expect(dualAndCompact.map((m) => m.id)).toEqual(["eu", "m8", "m9.5"]);
+
+    // Non-apparel physical lengths still sort by length rather than apparel size.
+    const cable = sortProductGroupMembers([
+      {
+        id: "2m",
+        name: "Synthetic Cable 2 m",
+        size: "2 m",
+        color: null,
+        facts: { size: { value: "2 m", from: "size" } },
+      },
+      {
+        id: "50cm",
+        name: "Synthetic Cable 50 cm",
+        size: "50 cm",
+        color: null,
+        facts: { size: { value: "50 cm", from: "size" } },
+      },
+    ]);
+    expect(cable.map((m) => m.id)).toEqual(["50cm", "2m"]);
   });
 });

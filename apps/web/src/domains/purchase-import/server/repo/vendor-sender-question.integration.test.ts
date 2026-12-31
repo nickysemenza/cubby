@@ -287,7 +287,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       notice:
         "Confirmed from@notifications.synth-sport.example for Synthetic Sporting Goods.",
     });
-    expect(discoverySpy).toHaveBeenCalledWith("repair");
+    expect(discoverySpy.mock.calls).toEqual([["mail"], ["repair"]]);
 
     // No synchronous nested mail_import admission inside answerNeedsYouQuestion.
     const runsRightAfterConfirm = await getDb(ctx.db)

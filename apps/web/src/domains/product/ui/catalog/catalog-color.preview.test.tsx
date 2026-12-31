@@ -92,6 +92,7 @@ const table = finalizeCatalogTableSection({
     lastPrice: 20,
     lastPriceDate: "2026-05-01",
     onHandUnits: 1,
+    onHandUnitsLabel: "1",
     photoUrl: null,
     specs: {
       material: { text: material, sortValue: null },

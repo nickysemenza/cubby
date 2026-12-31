@@ -13,6 +13,7 @@
         let open: () -> Void
         let filterMaker: (InventoryShelfMaker) -> Void
         let editColor: () -> Void
+        let editSize: () -> Void
         @ViewBuilder let action: () -> Action
 
         var body: some View {
@@ -41,15 +42,25 @@
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
 
-                if showsMaker || showsColor {
+                if showsMaker || showsColor || showsSize {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             makerPill.fixedSize(horizontal: true, vertical: false)
                             colorPill.fixedSize(horizontal: true, vertical: false)
+                            sizePill.fixedSize(horizontal: true, vertical: false)
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             makerPill
-                            colorPill
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: CubbyTokens.Space.xs) {
+                                    colorPill.fixedSize(horizontal: true, vertical: false)
+                                    sizePill.fixedSize(horizontal: true, vertical: false)
+                                }
+                                VStack(alignment: .leading, spacing: 0) {
+                                    colorPill
+                                    sizePill
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,6 +110,18 @@
             fields.contains("color") && (canEditColor || item.color.displayName != nil)
         }
 
+        private var cleanSize: String? {
+            guard let raw = item.size?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+            else { return nil }
+            return raw
+        }
+
+        private var canEditSize: Bool { item.isApparel && item.canEdit && item.owner != nil }
+
+        private var showsSize: Bool {
+            fields.contains("size") && (canEditSize || cleanSize != nil)
+        }
+
         @ViewBuilder
         private var makerPill: some View {
             if showsMaker, let maker = item.maker {
@@ -134,6 +157,27 @@
             }
         }
 
+        @ViewBuilder
+        private var sizePill: some View {
+            if showsSize {
+                if canEditSize {
+                    Button(action: editSize) {
+                        InventoryShelfPill(
+                            title: cleanSize ?? "Size",
+                            icon: .edit,
+                            monospaced: cleanSize != nil,
+                            maxLines: 2
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit size for \(item.title)")
+                    .accessibilityValue(cleanSize ?? "Unknown")
+                } else if let size = cleanSize {
+                    InventoryShelfPill(title: size, monospaced: true, maxLines: 2)
+                }
+            }
+        }
+
         private var details: String {
             var values = fields.compactMap { field -> String? in
                 switch field {
@@ -147,7 +191,7 @@
                 default: nil
                 }
             }
-            if showGarmentFields, let size = item.size {
+            if showGarmentFields, !showsSize, let size = cleanSize {
                 values.insert(size, at: 0)
             }
             if showExtraOwner, !fields.contains("owner"), let ownerLabel {
@@ -192,6 +236,7 @@
         var selected = false
         var swatch: ColorSwatch?
         var icon: CubbyIcon?
+        var monospaced = false
         var maxLines = 1
 
         var body: some View {
@@ -207,7 +252,11 @@
                         .accessibilityHidden(true)
                 }
             }
-            .font(.caption.weight(.medium))
+            .font(
+                monospaced
+                    ? .caption.monospaced().weight(.medium)
+                    : .caption.weight(.medium)
+            )
             .foregroundStyle(selected ? CubbyTokens.interaction : CubbyTokens.foreground)
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)

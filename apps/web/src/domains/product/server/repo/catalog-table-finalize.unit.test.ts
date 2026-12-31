@@ -175,7 +175,7 @@ describe("finalizeCatalogTableSection", () => {
     });
   });
 
-  it("groups apparel sizes without grouping similarly named models", () => {
+  it("orders apparel sizes in wearing order in sizeFilter without affecting model chips", () => {
     const table = makeTableWithRows(
       9,
       (i) => {
@@ -191,8 +191,9 @@ describe("finalizeCatalogTableSection", () => {
       table.filterColumns.find(({ key }) => key === "model")?.options,
     ).toEqual(["M", "S", "Small"]);
     expect(
-      table.filterColumns.find(({ key }) => key === "size")?.options,
-    ).toEqual(["S", "M"]);
+      table.filterColumns.find(({ key }) => key === "size"),
+    ).toBeUndefined();
+    expect(table.sizeFilter).toEqual(["S", "Small", "M"]);
   });
 
   describe("filter chips rule (2 to 12 distinct values, at least 8 rows)", () => {
@@ -272,22 +273,53 @@ describe("finalizeCatalogTableSection", () => {
       ]);
     });
 
-    it("gives texts for one value one chip, in wearing order, and assigns canonical filterOption", () => {
-      const sizes = ["L", "MEDIUM", "M", "M", "SM", "S", "S", "15R US"];
-      const table = makeTableWithRows(
+    it("gives equal numeric spec values one chip and keeps exact size labels in wearing order", () => {
+      const lengths = [
+        '1"',
+        "1 in",
+        "1 in",
+        '2"',
+        "2 in",
+        "2 in",
+        '3"',
+        "3 in",
+      ];
+      const numericTable = makeTableWithRows(
+        lengths.length,
+        (i) => ({
+          length: {
+            text: lengths[i]!,
+            sortValue: i < 3 ? 25.4 : i < 6 ? 50.8 : 76.2,
+          },
+        }),
+        [{ key: "length", label: "Length", kind: "length", align: "end" }],
+      );
+      expect(numericTable.filterColumns[0]!.options).toEqual([
+        "1 in",
+        "2 in",
+        '3"',
+      ]);
+      expect(
+        numericTable.rows.filter(
+          (row) => row.specs.length?.filterOption === "1 in",
+        ),
+      ).toHaveLength(3);
+
+      const sizes = ["L", "MEDIUM", "M", "m", "SM", "S", "s", "15R US"];
+      const sizeTable = makeTableWithRows(
         sizes.length,
         (i) => ({ size: { text: sizes[i]!, sortValue: null } }),
         [{ key: "size", label: "Size", kind: "text", align: "start" }],
       );
-      expect(table.filterColumns[0]!.options).toEqual([
+      expect(sizeTable.filterColumns).toEqual([]);
+      expect(sizeTable.sizeFilter).toEqual([
         "S",
+        "SM",
         "M",
+        "MEDIUM",
         "L",
         "15R US",
       ]);
-      expect(
-        table.rows.filter((row) => row.specs.size?.filterOption === "M"),
-      ).toHaveLength(3);
     });
   });
 
@@ -421,6 +453,75 @@ describe("finalizeCatalogTableSection", () => {
 
       expect(table.showSizeColumn).toBe(false);
       expect(table.specColumns.map((col) => col.key)).toEqual(["diameter"]);
+    });
+
+    it("builds an exact-label sizeFilter without merging US 8, UK 8, and US W 8 or duplicating a Size spec filter", () => {
+      const labels = [
+        "US 10",
+        "US 8",
+        "UK 8",
+        "US W 8",
+        "IT 38",
+        "US 7.5",
+        "EU 38/39",
+        "M",
+        "XS",
+        "US 9.5",
+        "US 9",
+        "US 11",
+        "US 12",
+      ];
+      const builtIn = finalizeCatalogTableSection({
+        id: "footwear",
+        title: "Footwear",
+        specColumns: [],
+        rows: labels.map((label, index) =>
+          makeRow(`shoe-${index}`, {
+            name: `Synthetic Shoe ${index}`,
+            size: label,
+            sizeSortValue: null,
+          }),
+        ),
+      });
+      expect(builtIn.showSizeColumn).toBe(true);
+      expect(builtIn.sizeFilter).toHaveLength(13);
+      expect(builtIn.sizeFilter).toEqual([
+        "XS",
+        "M",
+        "US 7.5",
+        "US 8",
+        "US 9",
+        "US 9.5",
+        "US 10",
+        "US 11",
+        "US 12",
+        "US W 8",
+        "EU 38/39",
+        "IT 38",
+        "UK 8",
+      ]);
+
+      // When a table declares its own Size spec column, exact-label `sizeFilter`
+      // owns Size filtering and `filterColumns` does not emit a duplicate Size row.
+      const ownSize = finalizeCatalogTableSection({
+        id: "footwear-own",
+        title: "Footwear",
+        specColumns: [
+          { key: "size", label: "Size", kind: "text", align: "start" },
+        ],
+        rows: labels.slice(0, 8).map((label, index) =>
+          makeRow(`shoe-own-${index}`, {
+            name: `Synthetic Shoe ${index}`,
+            size: null,
+            specs: { size: { text: label, sortValue: 8 } },
+          }),
+        ),
+      });
+      expect(ownSize.showSizeColumn).toBe(false);
+      expect(ownSize.filterColumns.map((col) => col.key)).toEqual([]);
+      expect(ownSize.sizeFilter).toContain("US 8");
+      expect(ownSize.sizeFilter).toContain("UK 8");
+      expect(ownSize.sizeFilter).toContain("US W 8");
     });
   });
 });

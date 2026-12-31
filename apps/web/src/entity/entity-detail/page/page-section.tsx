@@ -19,6 +19,7 @@ import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { entityTimelineFor } from "~/entity/entity-timeline";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
+import { entityMetadata } from "~/entity/metadata";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { formatPlainDate } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
@@ -42,7 +43,7 @@ import {
   type SectionLoadReport,
   detailSlotsFor,
 } from "../detail-slots";
-import { EntityRecordFields } from "../entity-record-fields";
+import { EntityRecordFields, fieldRecorded } from "../entity-record-fields";
 import {
   EntityRelationTable,
   planRelationSection,
@@ -231,6 +232,13 @@ function RelationPageSection<E extends GenericDetailEntity>(
   } = props;
   const queryClient = useQueryClient();
   const { id, rows, count } = section;
+  // A fact that does not apply, such as stock on a service, has no row.
+  const contextFields = body.contextFields.filter((key) => {
+    const field = entityMetadata(queryClient, entity).fields.fields.find(
+      (candidate) => candidate.key === key,
+    );
+    return field !== undefined && fieldRecorded(entity, record, field);
+  });
   const plan = useMemo(() => {
     const declared = planRelationSection(queryClient, entity, {
       id,
@@ -266,11 +274,11 @@ function RelationPageSection<E extends GenericDetailEntity>(
         </>
       }
     >
-      {body.contextFields.length > 0 ? (
+      {contextFields.length > 0 ? (
         <EntityRecordFields
           entity={entity}
           record={record}
-          fields={body.contextFields}
+          fields={contextFields}
         />
       ) : null}
       <EntityRelationTable

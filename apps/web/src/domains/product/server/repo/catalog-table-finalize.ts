@@ -7,6 +7,11 @@ import {
   productColorFamily,
   standardProductSwatch,
 } from "@cubby/schemas/product-color";
+import {
+  compareSizeLabels,
+  normalizeSizeFacetKey,
+  parseSizeSortKey,
+} from "@cubby/schemas/size";
 
 import {
   catalogValue,
@@ -50,6 +55,16 @@ function normalizeForSizeMatch(value: string | null | undefined): string {
   return value?.trim().replace(/\s+/gu, " ").toLowerCase() ?? "";
 }
 
+function sizeCellSortValue(value: string): number | null {
+  const letter = LETTER_SIZE_ORDER.get(value.toLowerCase());
+  if (letter !== undefined) return letter;
+  const parsed = parseSizeSortKey(value);
+  if (!parsed) return null;
+  return (
+    parsed.groupOrder * 10_000 + parsed.primary * 10 + parsed.secondary * 0.01
+  );
+}
+
 function normalizeCatalogSpecCell(
   key: string,
   cell: RawCatalogSpecCell | undefined,
@@ -73,7 +88,7 @@ function normalizeCatalogSpecCell(
     typeof cell?.sortValue === "number" && Number.isFinite(cell.sortValue)
       ? cell.sortValue
       : key === "size"
-        ? (LETTER_SIZE_ORDER.get(trimmed.toLowerCase()) ?? null)
+        ? sizeCellSortValue(trimmed)
         : null;
   return { text: trimmed, canonical: null, sortValue };
 }
@@ -98,6 +113,7 @@ export interface RawCatalogRow {
   readonly unitPricePosition?: CatalogRowOut["unitPricePosition"];
   readonly purchased?: CatalogRowOut["purchased"];
   readonly onHandUnits: number | null;
+  readonly onHandUnitsLabel?: CatalogRowOut["onHandUnitsLabel"];
   readonly photoUrl: string | null;
   readonly specs: Readonly<Record<string, RawCatalogSpecCell>>;
   readonly group: { readonly id: string; readonly title: string } | null;
@@ -177,11 +193,41 @@ export function finalizeCatalogTableSection(input: {
     resolvedColumns = kept;
   }
 
+  const sizeFilter = (() => {
+    if (
+      (!showSizeColumn && !ownSize) ||
+      input.rows.length < MIN_FILTER_TABLE_ROWS
+    ) {
+      return [];
+    }
+    const labelsByKey = new Map<string, Map<string, number>>();
+    for (const row of input.rows) {
+      const raw = ownSize ? row.specs.size?.text : row.size;
+      const trimmed = raw?.trim().replace(/\s+/gu, " ") ?? "";
+      const key = normalizeSizeFacetKey(trimmed);
+      if (!key) continue;
+      const counts = labelsByKey.get(key) ?? new Map<string, number>();
+      counts.set(trimmed, (counts.get(trimmed) ?? 0) + 1);
+      labelsByKey.set(key, counts);
+    }
+    if (labelsByKey.size < MIN_FILTER_VALUES) return [];
+    return [...labelsByKey.values()]
+      .map(
+        (counts) =>
+          [...counts].reduce((best, next) =>
+            next[1] > best[1] ? next : best,
+          )[0],
+      )
+      .sort(compareSizeLabels);
+  })();
+
   const filterColumns: CatalogFilterColumnOut[] = [];
   const optionOfByColumn = new Map<string, Map<string, string>>();
 
   if (input.rows.length >= MIN_FILTER_TABLE_ROWS) {
     for (const column of resolvedColumns) {
+      // Exact-label `sizeFilter` owns Size filtering so `US 8` and `UK 8` never merge.
+      if (column.key === "size") continue;
       const values = new Map<
         string,
         { sortValue: number | null; texts: Map<string, number> }
@@ -253,6 +299,7 @@ export function finalizeCatalogTableSection(input: {
     showColorColumn,
     showFinishColumn,
     colorFilter,
+    sizeFilter,
     specColumns: resolvedColumns,
     filterColumns,
     rows,

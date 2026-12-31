@@ -21,6 +21,7 @@ struct CatalogTableModelTests {
               "showColorColumn": false,
               "showFinishColumn": false,
               "colorFilter": [],
+              "sizeFilter": [],
               "specColumns": [
                 { "key": "diameter", "label": "Diameter", "kind": "length", "align": "end" },
                 { "key": "shape", "label": "Shape", "kind": "text", "align": "start" },
@@ -42,7 +43,7 @@ struct CatalogTableModelTests {
                   "sizeSortValue": 0.5,
                   "lastPrice": 8.5,
                   "lastPriceDate": "2026-04-01",
-                  "onHandUnits": 4,
+                  "onHandUnits": 4, "onHandUnitsLabel": "4",
                   "photoUrl": null,
                   "specs": {
                     "diameter": { "text": "1/2 in", "sortValue": 0.5, "filterOption": "1/2 in" },
@@ -62,7 +63,7 @@ struct CatalogTableModelTests {
                   "sizeSortValue": 0.75,
                   "lastPrice": 10.25,
                   "lastPriceDate": "2026-04-02",
-                  "onHandUnits": 2,
+                  "onHandUnits": 2, "onHandUnitsLabel": "2",
                   "photoUrl": null,
                   "specs": {
                     "diameter": { "text": "3/4 IN.", "sortValue": 0.75, "filterOption": "3/4 in" },
@@ -188,6 +189,7 @@ struct CatalogTableModelTests {
               "colorFilter": [
                 { "family": "Black", "hex": "#242428" }, { "family": "Gold", "hex": "#B69542" }
               ],
+              "sizeFilter": [],
               "specColumns": [], "filterColumns": [], "rows": [\(rows)] }
             """)
         func shape(_ result: CatalogProcessedTable) -> [String] {
@@ -211,6 +213,35 @@ struct CatalogTableModelTests {
             groupByColor: true)
         #expect(
             shape(grouped) == ["Black 2", "Roll 4", "Roll 3", "Gold 1", "Roll 1", "Other 1", "Roll 2"])
+    }
+
+    @Test func filtersByExactSizeLabelWithoutMergingScales() throws {
+        func row(_ id: Int, _ size: String) -> String {
+            """
+            { "id": "PRD-2S0\(id)", "name": "Shoe \(id)", "brand": null, "color": null,
+              "finish": null, "size": "\(size)", "sizeSortValue": null, "lastPrice": null,
+              "lastPriceDate": null, "onHandUnits": null, "photoUrl": null, "specs": {},
+              "group": null }
+            """
+        }
+        let rows = [row(1, "US 8"), row(2, "UK 8"), row(3, "US W 8")].joined(separator: ",")
+        let table = try Self.decodeTable(
+            """
+            { "id": "shoes", "title": "Shoes", "showSizeColumn": true, "showColorColumn": false,
+              "showFinishColumn": false, "colorFilter": [],
+              "sizeFilter": ["US 8", "US W 8", "UK 8"],
+              "specColumns": [], "filterColumns": [], "rows": [\(rows)] }
+            """)
+        var filters = CatalogFilterState()
+        filters.toggle(size: "US 8")
+        #expect(filters.activeCount == 1)
+        let result = CatalogTableModel.filterAndSort(table: table, filters: filters, sort: nil)
+        #expect(result.matchingRowCount == 1)
+        if case .row(let matched, _, _, _) = result.entries.first {
+            #expect(matched.size == "US 8")
+        } else {
+            Issue.record("Expected exact match on US 8")
+        }
     }
 
     @Test func promotesActiveSortedAndFilteredSpecColumnsFirst() throws {
@@ -246,6 +277,7 @@ struct CatalogTableModelTests {
               "showColorColumn": false,
               "showFinishColumn": false,
               "colorFilter": [],
+              "sizeFilter": [],
               "specColumns": [],
               "filterColumns": [],
               "rows": []

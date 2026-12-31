@@ -94,10 +94,7 @@ struct PhotoPickerDock: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if model.isPreparing {
-                ProgressView(value: appModel.photoLibrary.selectionProgress)
-                    .progressViewStyle(.circular)
-                    .controlSize(.small)
-                    .accessibilityLabel("Downloading selected photos")
+                LoadingIndicator.spinner(label: "Opening photos")
             }
             Button(actionTitle(count: count), action: onAct)
                 .buttonStyle(.cubbyPrimary)
@@ -112,7 +109,7 @@ struct PhotoPickerDock: View {
 
     private var hint: String? {
         if let message = model.message { return message }
-        if model.isPreparing { return "Getting full-size photos…" }
+        if model.isPreparing { return "Opening photos…" }
         if model.selection.count >= model.mode.limit, model.mode.limit > 1 {
             return "Limit \(model.mode.limit)"
         }

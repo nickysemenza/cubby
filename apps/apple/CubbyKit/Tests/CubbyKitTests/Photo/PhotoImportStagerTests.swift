@@ -119,10 +119,17 @@ struct PhotoImportStagerTests {
     }
 
     private func stageUploadResponse(clientID: String, imageID: String) -> String {
-        """
-        {"items": [{"kind": "upload", "clientId": "\(clientID)", "imageId": "\(imageID)", \
-        "uploadUrl": "https://uploads.example/x", "key": "k", "url": "https://images.example/x.jpg"}]}
-        """
+        stageUploadResponse([clientID: imageID])
+    }
+
+    private func stageUploadResponse(_ imageIDs: [String: String]) -> String {
+        let items = imageIDs.map { clientID, imageID in
+            """
+            {"kind": "upload", "clientId": "\(clientID)", "imageId": "\(imageID)", \
+            "uploadUrl": "https://uploads.example/x", "key": "k", "url": "https://images.example/x.jpg"}
+            """
+        }
+        return #"{"items": [\#(items.joined(separator: ", "))]}"#
     }
 
     private func commitSuccessResponse(imageID: String) -> String {
@@ -154,7 +161,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
 
         // First attempt: `.reuse(IMG-OLD)` seeds `stagedByClientID` before any network call; the
         // commit itself is rejected with a 4xx whose reason isn't one that triggers reconciliation,
@@ -183,6 +190,52 @@ struct PhotoImportStagerTests {
         #expect(commitImages[0]["duplicateDecision"]?.stringValue == "keepBoth")
     }
 
+    /// A hand-off that joined the sheet's upload and was cancelled gives its photos back at once,
+    /// without stopping the upload it was only waiting for.
+    @Test(.timeLimit(.minutes(1))) func cancellingAWaiterLeavesTheUploadToItsOwner() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-NEW"))
+        let gate = Gate()
+        let session = PhotoStagingSession(
+            client: try makeClient(), put: { _, _, _, _ in try await gate.pass() })
+        let photo = try item()
+        let staged = PhotoStagingSession.Item(
+            clientID: photo.clientID, file: photo.file, analysis: photo.analysis)
+
+        let owner = Task { try await session.stageIfNeeded([staged]) }
+        await gate.arrivals()
+        let waiter = Task { try await session.stageIfNeeded([staged]) }
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+        gate.open()
+        #expect(try await owner.value["c1"]?.imageID == ImageCode("IMG-NEW"))
+    }
+
+    /// Assigning one uploaded photo must not wait for the rest of the selection.
+    @Test(.timeLimit(.minutes(1))) func aWaiterGetsItsPhotoWhileOthersStillUpload() async throws {
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let script = RequestScript()
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        script.push(status: 200, json: stageUploadResponse(["first": "IMG-1", "slow": "IMG-2"]))
+        let gate = Gate()
+        let photos = try ["first", "slow"].map { try item(clientID: $0) }
+        let slowURL = photos[1].file.url
+        let session = PhotoStagingSession(
+            client: try makeClient(),
+            put: { file, _, _, _ in if file == slowURL { try await gate.pass() } })
+        let staged = photos.map {
+            PhotoStagingSession.Item(clientID: $0.clientID, file: $0.file, analysis: $0.analysis)
+        }
+
+        let owner = Task { try await session.stageIfNeeded(staged) }
+        await gate.arrivals()
+        #expect(try await session.stageIfNeeded([staged[0]])["first"]?.imageID == ImageCode("IMG-1"))
+        gate.open()
+        #expect(try await owner.value.count == 2)
+    }
+
     /// B2: a definite 412 with a reconcilable reason releases the dead staged id instead of
     /// retrying it forever, and a subsequent commit re-stages a fresh upload.
     @Test func preconditionFailedWithMissingReconciliationExpiresTheStagedImage() async throws {
@@ -190,7 +243,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(
             status: 412,
@@ -225,7 +278,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(
             status: 412,
@@ -252,7 +305,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         // The commit POST fails at the transport layer (offline); the ensuing reconcile attempt
         // also fails offline, so the ambiguous commit surfaces as `.commitOutcomeUncertain`.
@@ -287,7 +340,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
 
@@ -325,7 +378,7 @@ struct PhotoImportStagerTests {
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
         let transaction = PhotoImportTransaction(
-            client: try makeClient(), deviceID: "installation-abc", put: { _, _, _ in })
+            client: try makeClient(), deviceID: "installation-abc", put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
 
@@ -342,7 +395,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
 
@@ -361,7 +414,7 @@ struct PhotoImportStagerTests {
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
         let transaction = PhotoImportTransaction(
-            client: try makeClient(), deviceID: "installation-abc", put: { _, _, _ in })
+            client: try makeClient(), deviceID: "installation-abc", put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
 
@@ -405,7 +458,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
 
@@ -422,7 +475,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "u1", imageID: "IMG-UNAT1"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-UNAT1"))
 
@@ -452,7 +505,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _ in })
+        let transaction = PhotoImportTransaction(client: try makeClient(), put: { _, _, _, _ in })
         script.push(status: 200, json: stageUploadResponse(clientID: "a", imageID: "IMG-A"))
         script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-A"))
         let first = try await transaction.commit([try item(clientID: "a")])
@@ -477,7 +530,7 @@ struct PhotoImportStagerTests {
         let script = RequestScript()
         PhotoImportStagerStub.handler.withLock { $0 = script.handler }
 
-        let staging = PhotoStagingSession(client: try makeClient(), put: { _, _, _ in })
+        let staging = PhotoStagingSession(client: try makeClient(), put: { _, _, _, _ in })
         let transaction = PhotoImportTransaction(client: try makeClient(), staging: staging)
         let photo = try item()
         script.push(status: 200, json: stageUploadResponse(clientID: "c1", imageID: "IMG-1"))

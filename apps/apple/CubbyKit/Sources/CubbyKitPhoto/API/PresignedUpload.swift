@@ -7,8 +7,12 @@ import Foundation
 /// must be exactly the size that was presigned.
 public enum PresignedUpload {
     public typealias Put = @Sendable (_ data: Data, _ url: URL, _ contentType: String) async throws -> Void
+    /// Bytes of one file sent so far.
+    public typealias SentBytes = @Sendable (Int64) -> Void
     public typealias FilePut =
-        @Sendable (_ fileURL: URL, _ url: URL, _ contentType: String) async throws -> Void
+        @Sendable (
+            _ fileURL: URL, _ url: URL, _ contentType: String, _ onSent: SentBytes?
+        ) async throws -> Void
 
     public struct FileTransfer: Sendable {
         public let id: String
@@ -63,13 +67,28 @@ public enum PresignedUpload {
         _ fileURL: URL,
         to url: URL,
         contentType: String,
+        onSent: SentBytes? = nil,
         session: URLSession = .cubbyShared
     ) async throws {
         let (body, response) = try await normalizingTransportCancellation {
             try await session.upload(
-                for: makeRequest(url: url, contentType: contentType), fromFile: fileURL)
+                for: makeRequest(url: url, contentType: contentType), fromFile: fileURL,
+                delegate: onSent.map(SentBytesDelegate.init))
         }
         try validate(response: response, body: body)
+    }
+
+    private final class SentBytesDelegate: NSObject, URLSessionTaskDelegate {
+        private let onSent: SentBytes
+
+        init(_ onSent: @escaping SentBytes) { self.onSent = onSent }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+            totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+        ) {
+            onSent(totalBytesSent)
+        }
     }
 
     /// Runs a bounded-concurrency batch of file PUTs while retaining each transfer's `PhotoFile`
@@ -79,17 +98,21 @@ public enum PresignedUpload {
         maxConcurrency: Int,
         put: @escaping FilePut,
         beforeUpload: (@Sendable (FileTransfer) async throws -> Void)? = nil,
+        onSent: (@Sendable (FileTransfer, Int64) -> Void)? = nil,
         onResult: (@Sendable (FileTransferResult) async -> Void)? = nil
     ) async -> [FileTransferResult] {
         await transfers.concurrentMap(limit: maxConcurrency) {
             await onResult?($0)
-        } _: { transfer in
+        } _: { (transfer: FileTransfer) async -> FileTransferResult in
             let outcome: Result<Void, any Error>
             do {
                 try Task.checkCancellation()
                 try await beforeUpload?(transfer)
                 defer { withExtendedLifetime(transfer.file) {} }
-                try await put(transfer.file.url, transfer.url, transfer.file.contentType)
+                var reportSent: SentBytes?
+                if let onSent { reportSent = { onSent(transfer, $0) } }
+                try await put(
+                    transfer.file.url, transfer.url, transfer.file.contentType, reportSent)
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)

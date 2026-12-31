@@ -133,7 +133,6 @@ export async function findProductIdentityReviewCandidates(
           size: product.size,
           ...(kind === "photo"
             ? {
-                sizeSystem: product.sizeSystem,
                 color: product.color,
                 categoryId: product.categoryId,
               }

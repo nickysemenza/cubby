@@ -25,7 +25,8 @@ struct WardrobeOutfitPiece: Identifiable, Hashable {
         case "pants", "trousers", "jeans", "shorts", "skirt", "leggings", "bottom", "skort": .bottom
         case "dress", "jumpsuit", "romper": .onePiece
         case "shoes", "shoe", "sneakers", "sneaker", "sandals", "sandal", "boots", "boot", "flats",
-            "flat", "heels", "heel", "loafers", "loafer", "flip-flop", "slipper":
+            "flat", "heels", "heel", "loafers", "loafer", "flip-flop", "slipper", "pump", "pumps",
+            "clog", "clogs", "mule", "mules", "dress shoe", "dress shoes", "dress-shoe", "dress-shoes":
             .shoes
         case "blazer", "jacket", "coat", "raincoat": .outerwear
         case "hat", "scarf", "belt", "gloves", "socks", "tights": .accessory
@@ -257,10 +258,10 @@ enum WardrobeOutfitMatching {
     }
 
     private static let singularGarments: Set<String> = [
-        "blazer", "blouse", "boot", "bottom", "camisole", "cardigan", "coat", "dress", "flat", "flip-flop",
-        "heel", "hoodie", "jacket", "jumpsuit", "loafer", "polo", "pump", "romper", "sandal", "shirt",
-        "shoe", "skirt", "skort", "slipper", "sneaker", "stiletto", "sweater", "sweatshirt", "tank", "tee",
-        "top", "trainer", "t-shirt", "vest", "wedge",
+        "blazer", "blouse", "boot", "bottom", "camisole", "cardigan", "clog", "coat", "dress", "flat",
+        "flip-flop", "heel", "hoodie", "jacket", "jumpsuit", "loafer", "mule", "polo", "pump", "romper",
+        "sandal", "shirt", "shoe", "skirt", "skort", "slipper", "sneaker", "stiletto", "sweater",
+        "sweatshirt", "tank", "tee", "top", "trainer", "t-shirt", "vest", "wedge",
     ]
 
     private static func words(_ text: String) -> [String] {

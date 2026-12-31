@@ -123,7 +123,8 @@ struct RootSplitView: View {
                 get: { model.navigator.section }, set: { model.navigator.section = $0 }
             )
         )
-        .frame(minWidth: 720, minHeight: 480)
+        // The sidebar, list and record columns at their narrowest, with their dividers.
+        .frame(minWidth: 850, minHeight: 480)
         .task {
             if browsing == nil {
                 browsing = NativeBrowserSession(

@@ -81,6 +81,8 @@ const catalogRowOutSchema = z.object({
   unitPricePosition: pricePosition.optional(),
   purchased: productPurchased.optional(),
   onHandUnits: z.number().nullable(),
+  /** Stock as recorded, such as `1 oz`. */
+  onHandUnitsLabel: z.string().nullish(),
   photoUrl: z.string().nullable(),
   specs: z.record(z.string(), catalogSpecCellOutSchema),
   group: z.object({ id: z.string(), title: z.string() }).nullable(),
@@ -97,6 +99,8 @@ const catalogTableSectionOutSchema = z.object({
   showFinishColumn: z.boolean(),
   /** Families to filter by, matching any of a row's `color.families`. Empty when filtering would not help. */
   colorFilter: z.array(colorFamilyShade),
+  /** Exact size labels to filter by, sorted naturally without converting scales. Empty when filtering would not help. */
+  sizeFilter: z.array(z.string()),
   specColumns: z.array(
     catalogTableColumnSchema.extend({ align: z.enum(["start", "end"]) }),
   ),

@@ -158,6 +158,12 @@ export async function publishGmailEvidence<T>(
     removed?: boolean;
     /** Notified when locked publication declines because the Email changed, was removed, or is frozen. */
     onDecline?: (reason: "removed" | "frozen" | "changed") => void;
+    /**
+     * Runs in the publication transaction before it locks the mailbox owner. A
+     * check that locks several members belongs here: after the owner's lock it
+     * would invert the ascending LedgerParty order and deadlock.
+     */
+    beforeLocks?: (tx: Database) => Promise<void>;
   },
   publish: (
     tx: Database,
@@ -177,6 +183,7 @@ export async function publishGmailEvidence<T>(
     // socket. An owned scope already entered with its own work class limits.
     if (!memberLimits)
       await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
+    if (input.beforeLocks) await input.beforeLocks(databaseForTransaction(tx));
     let observationId = initialObservationId;
     let observation: PublishedObservation | null = null;
     const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);

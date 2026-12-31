@@ -32,7 +32,15 @@ import {
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  notInArray,
+  sql,
+} from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { operationCommandRequest } from "~/contracts/define";
@@ -48,8 +56,10 @@ import {
   mailboxDisplay,
   readMailboxLabels,
 } from "~/domains/email/server/repo/mailbox-labels";
+import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import { hasRetainedEmailImportContent } from "~/domains/purchase-import/server/repo/email-content";
+import { memberSelectionStartsImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { formatCalendarDay } from "~/lib/date-format";
 import {
@@ -76,6 +86,7 @@ import {
 import { runRowState } from "~/server/generic/entity-report/repo/record-items";
 import type { ReportViewer } from "~/server/generic/entity-report/repo/records";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 /**
  * One count per association, then a ledger for each non-empty one; an empty association is only
@@ -1027,32 +1038,142 @@ const PROPOSER_LABEL = {
 } as const;
 
 /**
- * Another member's Email: its metadata, import outcome and Purchase links stay
- * readable, while its content and review belong to its owner.
+ * What a household member may do with another member's Email: start its import
+ * as its owner (`startEmailImport`), and nothing that shows its content. Null
+ * for a caller that is not a member acting directly; no block when an import
+ * would be refused or would only return the Run that already holds or booked it.
+ */
+export async function householdEmailImport(
+  db: Database,
+  code: string,
+  actor: ActorContext,
+): Promise<{ blocks: ReportBlock[] } | null> {
+  if (!isDirectMember(actor) || !(await currentMemberLedgerParty(db, actor)))
+    return null;
+  const client = getDb(db);
+  const [row] = await client
+    .select({
+      id: emailTable.id,
+      shortcode: emailTable.shortcode,
+      checksum: emailTable.checksum,
+      orderMailId: emailTable.orderMailId,
+      hasRetainedText: orderMail.hasRetainedText,
+      ownerName: ledgerParty.name,
+      holderPurpose: run.purpose,
+      isBooked: sql<boolean>`EXISTS (
+        SELECT FROM (${emailAcceptedEvidenceSql()}) accepted
+        WHERE accepted."evidenceChecksum" = ${emailTable.checksum}
+      )`,
+      status: emailTable.status,
+    })
+    .from(emailTable)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, emailTable.ledgerPartyId),
+        eq(ledgerParty.kind, "member"),
+        isNotNull(ledgerParty.userId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .innerJoin(
+      orderMail,
+      and(
+        eq(orderMail.id, emailTable.orderMailId),
+        eq(orderMail.rawChecksum, emailTable.checksum),
+      ),
+    )
+    .leftJoin(run, eq(run.id, emailTable.runId))
+    .where(
+      and(
+        eq(emailTable.shortcode, code),
+        eq(emailTable.classification, "related"),
+        notInArray(emailTable.status, ["deleted", "excluded"]),
+        notDeleted(emailTable),
+      ),
+    )
+    .limit(1);
+  if (
+    !row ||
+    (row.status === "completed" && row.isBooked) ||
+    !(await hasRetainedEmailImportContent(
+      client,
+      row.orderMailId,
+      row.hasRetainedText,
+    )) ||
+    !(await memberSelectionStartsImport(db, row.id))
+  )
+    return { blocks: [] };
+  const isRepeat = row.holderPurpose === "mail_import";
+  return {
+    blocks: [
+      {
+        kind: "records",
+        key: "email:household-import",
+        title: "Import",
+        rows: [],
+        empty: `You can import this Email for ${row.ownerName}. The import runs as ${row.ownerName}.`,
+        commands: [
+          {
+            id: `import:${row.shortcode}:${row.checksum}`,
+            label: isRepeat ? "Reprocess email" : "Import this Email",
+            prominent: true,
+            confirm: isRepeat
+              ? "Start a new import of this Email at its current original? Member decisions and accepted evidence are kept."
+              : null,
+            request: operationCommandRequest(
+              purchaseImportContract,
+              "emailImport",
+              {
+                items: [
+                  {
+                    id: parseShortcodeFor("email", row.shortcode),
+                    expectedChecksum: row.checksum,
+                  },
+                ],
+              },
+            ),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * Another member's Email: its metadata, import outcome and Purchase links
+ * stay readable, and a household member may import it, while its content and
+ * review belong to its owner.
  */
 async function foreignEmailReport(
-  client: ReportClient,
+  db: Database,
   email: EmailRow,
   ownerName: string,
   links: readonly EmailPurchaseLink[],
   outcome: ReportRecordRow | null,
+  actor: ActorContext,
 ): Promise<ReportBlock[]> {
+  const client = getDb(db);
+  const household = await householdEmailImport(db, email.shortcode, actor);
   return [
     {
       kind: "note",
-      text: `${ownerName}'s Email. Its content, Relevance review and import belong to ${ownerName}; only they can link or dismiss it.`,
+      text: household
+        ? `${ownerName}'s Email. Its content and Relevance review belong to ${ownerName}; only they can link or dismiss it.`
+        : `${ownerName}'s Email. Its content, Relevance review and import belong to ${ownerName}; only they can link or dismiss it.`,
     },
     ...(outcome
       ? [
           {
             kind: "records" as const,
-            title: "Import",
+            title: "Import status",
             presentation: "timeline" as const,
             rows: [outcome],
             empty: "",
           },
         ]
       : []),
+    ...(household?.blocks ?? []),
     await purchaseLinksBlock(client, email, links, false),
   ];
 }
@@ -1092,11 +1213,12 @@ export async function emailReviewReport(
   ).get(email.id);
   if (selected.ownerUserId !== actor.userId)
     return foreignEmailReport(
-      client,
+      db,
       email,
       selected.ownerName,
       links,
       outcomeRow(outcome, selected.hasAcceptedSource, null, selected.ownerName),
+      actor,
     );
   const shortcode = parseShortcodeFor("email", email.shortcode);
   const costs = await loadImportCosts(client, email);

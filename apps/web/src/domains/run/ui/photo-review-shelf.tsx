@@ -2,6 +2,7 @@ import type {
   PhotoGroupApprovalResult,
   PhotoGroupProposal,
 } from "@cubby/schemas/photo-import-run";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import { useId, type ReactNode } from "react";
@@ -53,12 +54,7 @@ export function proposalApparelFields(proposal: PhotoGroupProposal) {
 function cardSubtitle(proposal: PhotoGroupProposal): string {
   const fields = proposalApparelFields(proposal);
   const color = fields.color?.trim() || null;
-  const size = fields.size?.trim() || null;
-  const sizeSystem = fields.sizeSystem?.trim() || null;
-  const formattedSize =
-    size && sizeSystem && !size.toLowerCase().includes(sizeSystem.toLowerCase())
-      ? `${sizeSystem} ${size}`
-      : size;
+  const formattedSize = combineLegacySize(fields.size, fields.sizeSystem);
   const apparelSummary = [color, formattedSize].filter(Boolean).join(" · ");
   if (apparelSummary) return apparelSummary;
 
