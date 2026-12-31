@@ -1,0 +1,1560 @@
+{
+  "household": "Juniper and Fern",
+  "visionRun": {
+    "macOS": "27.3.1",
+    "revision": 2,
+    "thumbnailMaxPixels": 512
+  },
+  "home": {
+    "name": "Juniper Flat",
+    "timeZone": "America/Los_Angeles",
+    "latitude": 37.768,
+    "longitude": -122.482
+  },
+  "restaurants": [
+    {
+      "id": "brine-window",
+      "name": "Brine Window Table",
+      "timeZone": "America/Los_Angeles",
+      "latitude": 37.805,
+      "longitude": -122.49
+    },
+    {
+      "id": "copper-sail",
+      "name": "Copper Sail Supper Room",
+      "timeZone": "Europe/Lisbon",
+      "latitude": 38.69,
+      "longitude": -9.205
+    }
+  ],
+  "recipes": [
+    {
+      "id": "ginger-noodles",
+      "name": "Ginger noodles",
+      "servings": 2,
+      "instruction": "Simmer noodles in ginger broth and fold in shredded chicken.",
+      "ingredient": "Dried noodles",
+      "grams": 180
+    },
+    {
+      "id": "salmon-rice",
+      "name": "Herb salmon with rice",
+      "servings": 2,
+      "instruction": "Roast the salmon with thyme and serve with steamed rice.",
+      "ingredient": "Salmon fillet",
+      "grams": 300
+    },
+    {
+      "id": "bean-penne",
+      "name": "Penne with beans",
+      "servings": 2,
+      "instruction": "Toss cooked penne with beans and a spoonful of pasta water.",
+      "ingredient": "Dried penne",
+      "grams": 200
+    }
+  ],
+  "meals": [
+    {
+      "id": "breakfast",
+      "name": "Eggs, yogurt and pancakes",
+      "day": "2026-02-06",
+      "slot": "breakfast",
+      "expected": {
+        "picked": [
+          "cubby-demo-breakfast-eggs.jpg",
+          "cubby-demo-breakfast-yogurt.jpg",
+          "cubby-demo-breakfast-pancakes.jpg"
+        ],
+        "leftOut": [
+          {
+            "file": "cubby-demo-recipe-screen.jpg",
+            "kind": "screenshot"
+          },
+          {
+            "file": "cubby-demo-breakfast-pottery.jpg",
+            "kind": "notFood"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ginger-dinner",
+      "name": "Ginger noodle dinner",
+      "day": "2026-02-06",
+      "slot": "dinner",
+      "recipe": "ginger-noodles",
+      "expected": {
+        "picked": [
+          "cubby-demo-home-ginger-noodles.jpg",
+          "cubby-demo-home-bean-soup.jpg"
+        ],
+        "leftOut": [
+          {
+            "file": "cubby-demo-home-doubtful.jpg",
+            "kind": "doubtful"
+          },
+          {
+            "file": "cubby-demo-home-blurry.jpg",
+            "kind": "notFood"
+          }
+        ]
+      }
+    },
+    {
+      "id": "salmon-dinner",
+      "name": "Herb salmon with rice",
+      "day": "2026-02-09",
+      "slot": "dinner",
+      "recipe": "salmon-rice",
+      "expected": {
+        "picked": ["cubby-demo-home-salmon.jpg", "cubby-demo-home-rice.jpg"],
+        "leftOut": [
+          {
+            "file": "cubby-demo-home-pottery-detail.jpg",
+            "kind": "notFood"
+          }
+        ]
+      }
+    },
+    {
+      "id": "brine-dinner",
+      "name": "Pizza night",
+      "day": "2026-02-12",
+      "slot": "dinner",
+      "restaurant": "brine-window",
+      "expected": {
+        "picked": [
+          "cubby-demo-brine-pizza.jpg",
+          "cubby-demo-brine-pizza-again.jpg",
+          "cubby-demo-brine-salad.jpg",
+          "cubby-demo-brine-cake.jpg"
+        ],
+        "leftOut": []
+      }
+    },
+    {
+      "id": "trip-dinner",
+      "name": "Pasta after the ferry",
+      "day": "2026-02-18",
+      "slot": "dinner",
+      "restaurant": "copper-sail",
+      "expected": {
+        "picked": ["cubby-demo-trip-pasta.jpg", "cubby-demo-trip-no-gps.jpg"],
+        "leftOut": [
+          {
+            "file": "cubby-demo-trip-snack.jpg",
+            "kind": "apart",
+            "minutes": -168
+          },
+          {
+            "file": "cubby-demo-trip-view.jpg",
+            "kind": "notFood"
+          },
+          {
+            "file": "cubby-demo-trip-mile-away.jpg",
+            "kind": "elsewhere",
+            "meters": 1599
+          }
+        ]
+      }
+    },
+    {
+      "id": "late-dinner",
+      "name": "Midnight rice and pie",
+      "day": "2026-02-22",
+      "slot": "dinner",
+      "expected": {
+        "picked": [
+          "cubby-demo-late-fried-rice.jpg",
+          "cubby-demo-late-fried-chicken.jpg",
+          "cubby-demo-late-dessert.jpg"
+        ],
+        "leftOut": [
+          {
+            "file": "cubby-demo-late-walk.jpg",
+            "kind": "notFood"
+          }
+        ]
+      }
+    },
+    {
+      "id": "two-courses",
+      "name": "Salad and bean penne",
+      "day": "2026-02-26",
+      "slot": "dinner",
+      "recipe": "bean-penne",
+      "expected": {
+        "picked": [
+          "cubby-demo-courses-salad.jpg",
+          "cubby-demo-courses-penne.jpg",
+          "cubby-demo-courses-uncooked.jpg"
+        ],
+        "leftOut": [
+          {
+            "file": "cubby-demo-courses-afternoon-walk.jpg",
+            "kind": "notFood"
+          },
+          {
+            "file": "cubby-demo-courses-chair.jpg",
+            "kind": "notFood"
+          }
+        ]
+      }
+    }
+  ],
+  "charges": [
+    {
+      "restaurant": "brine-window",
+      "postedOn": "2026-02-12",
+      "amount": 48.7,
+      "currency": "USD",
+      "description": "BRINE WINDOW TABLE"
+    },
+    {
+      "restaurant": "brine-window",
+      "postedOn": "2026-02-13",
+      "amount": 51.2,
+      "currency": "USD",
+      "description": "BRINE WINDOW TABLE"
+    },
+    {
+      "restaurant": "copper-sail",
+      "postedOn": "2026-02-19",
+      "amount": 63.25,
+      "currency": "EUR",
+      "description": "COPPER SAIL SUPPER ROOM"
+    }
+  ],
+  "photos": [
+    {
+      "file": "cubby-demo-recipe-screen.jpg",
+      "capturedAt": "2026-02-06T16:20:00Z",
+      "offset": "-08:00",
+      "gps": null,
+      "screenshot": true,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "object",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.3367878496646881,
+            "identifier": "document"
+          },
+          {
+            "confidence": 0.312744140625,
+            "identifier": "printed_page"
+          },
+          {
+            "confidence": 0.240234375,
+            "identifier": "screenshot"
+          },
+          {
+            "confidence": 0.00805664248764515,
+            "identifier": "chart"
+          },
+          {
+            "confidence": 0.008056640625,
+            "identifier": "diagram"
+          },
+          {
+            "confidence": 0,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-breakfast-eggs.jpg",
+      "capturedAt": "2026-02-06T16:30:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.6733432412147522,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.6733432412147522,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.67333984375,
+            "identifier": "bowl"
+          },
+          {
+            "confidence": 0.05619796738028526,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.05615254491567612,
+            "identifier": "candy"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-breakfast-yogurt.jpg",
+      "capturedAt": "2026-02-06T16:34:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.3072158694267273,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.3072158694267273,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.302490234375,
+            "identifier": "bowl"
+          },
+          {
+            "confidence": 0.15234375,
+            "identifier": "drinking_glass"
+          },
+          {
+            "confidence": 0.10740910470485687,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-breakfast-pancakes.jpg",
+      "capturedAt": "2026-02-06T16:37:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.5348766446113586,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.4509277641773224,
+            "identifier": "baked_goods"
+          },
+          {
+            "confidence": 0.450927734375,
+            "identifier": "cake"
+          },
+          {
+            "confidence": 0.450927734375,
+            "identifier": "dessert"
+          },
+          {
+            "confidence": 0.450927734375,
+            "identifier": "pancake"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-breakfast-pottery.jpg",
+      "capturedAt": "2026-02-06T16:42:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "object",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.4077379107475281,
+            "identifier": "material"
+          },
+          {
+            "confidence": 0.40771484375,
+            "identifier": "raw_glass"
+          },
+          {
+            "confidence": 0.2947092056274414,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.29443359375,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.1619824469089508,
+            "identifier": "art"
+          },
+          {
+            "confidence": 0.0037544758524745703,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-doubtful.jpg",
+      "capturedAt": "2026-02-06T23:20:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.24
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.8227559924125671,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.82275390625,
+            "identifier": "rice"
+          },
+          {
+            "confidence": 0.38239386677742004,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.38239386677742004,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.3818359375,
+            "identifier": "bowl"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-ginger-noodles.jpg",
+      "capturedAt": "2026-02-07T02:05:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.8320320844650269,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.83203125,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.7991131544113159,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.7991131544113159,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.7978515625,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.46705442667007446,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-bean-soup.jpg",
+      "capturedAt": "2026-02-07T02:17:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.5935412049293518,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.5935412049293518,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.5810546875,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.5483236312866211,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.54541015625,
+            "identifier": "soup"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-blurry.jpg",
+      "capturedAt": "2026-02-07T02:23:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.11
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.06640636175870895,
+            "identifier": "light"
+          },
+          {
+            "confidence": 0.06640625,
+            "identifier": "spotlight"
+          },
+          {
+            "confidence": 0.037601131945848465,
+            "identifier": "outdoor"
+          },
+          {
+            "confidence": 0.03424593061208725,
+            "identifier": "celestial_body"
+          },
+          {
+            "confidence": 0.033935546875,
+            "identifier": "celestial_body_other"
+          },
+          {
+            "confidence": 0.000989648513495922,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-salmon.jpg",
+      "capturedAt": "2026-02-10T02:15:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.9506840109825134,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.95068359375,
+            "identifier": "salmon"
+          },
+          {
+            "confidence": 0.95068359375,
+            "identifier": "seafood"
+          },
+          {
+            "confidence": 0.2644050121307373,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.2644049823284149,
+            "identifier": "tableware"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-rice.jpg",
+      "capturedAt": "2026-02-10T02:18:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.8095930218696594,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.8095930218696594,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.79541015625,
+            "identifier": "chopsticks"
+          },
+          {
+            "confidence": 0.4711950421333313,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.47119140625,
+            "identifier": "rice"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-home-pottery-detail.jpg",
+      "capturedAt": "2026-02-10T02:32:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "object",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.46704134345054626,
+            "identifier": "material"
+          },
+          {
+            "confidence": 0.467041015625,
+            "identifier": "raw_glass"
+          },
+          {
+            "confidence": 0.40832582116127014,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.408203125,
+            "identifier": "rocks"
+          },
+          {
+            "confidence": 0.17188501358032227,
+            "identifier": "art"
+          },
+          {
+            "confidence": 0.005201675463467836,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-brine-pizza.jpg",
+      "capturedAt": "2026-02-13T02:42:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.805,
+        "longitude": -122.49
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.8510720133781433,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.83935546875,
+            "identifier": "pizza"
+          },
+          {
+            "confidence": 0.8176758289337158,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.75537109375,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.7216801643371582,
+            "identifier": "tableware"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-brine-pizza-again.jpg",
+      "capturedAt": "2026-02-13T02:43:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.805,
+        "longitude": -122.49
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.8570804595947266,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.845703125,
+            "identifier": "pizza"
+          },
+          {
+            "confidence": 0.6604742407798767,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.6186524629592896,
+            "identifier": "conveyance"
+          },
+          {
+            "confidence": 0.6186524629592896,
+            "identifier": "portal"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-brine-salad.jpg",
+      "capturedAt": "2026-02-13T02:56:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.805,
+        "longitude": -122.49
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.968913197517395,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.968913197517395,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.859375,
+            "identifier": "drinking_glass"
+          },
+          {
+            "confidence": 0.8564510345458984,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.8564453125,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.8353173732757568,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-brine-cake.jpg",
+      "capturedAt": "2026-02-13T03:12:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.805,
+        "longitude": -122.49
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.7999520301818848,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.7999517917633057,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.7998046875,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.654296875,
+            "identifier": "knife"
+          },
+          {
+            "confidence": 0.654296875,
+            "identifier": "tool"
+          },
+          {
+            "confidence": 0.6006625890731812,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-trip-snack.jpg",
+      "capturedAt": "2026-02-18T16:42:00Z",
+      "offset": "+00:00",
+      "gps": {
+        "latitude": 38.69,
+        "longitude": -9.205
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.6638553738594055,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.6638553738594055,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.6474609375,
+            "identifier": "bowl"
+          },
+          {
+            "confidence": 0.386962890625,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.370849609375,
+            "identifier": "material"
+          },
+          {
+            "confidence": 0.2801372706890106,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-trip-pasta.jpg",
+      "capturedAt": "2026-02-18T19:30:00Z",
+      "offset": "+00:00",
+      "gps": {
+        "latitude": 38.69,
+        "longitude": -9.205
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.9838656783103943,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.9838656783103943,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.94287109375,
+            "identifier": "fork"
+          },
+          {
+            "confidence": 0.84228515625,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.8178648948669434,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.43169286847114563,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-trip-no-gps.jpg",
+      "capturedAt": "2026-02-18T19:34:00Z",
+      "offset": "+00:00",
+      "gps": null,
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.9418951272964478,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.94189453125,
+            "identifier": "dessert"
+          },
+          {
+            "confidence": 0.94189453125,
+            "identifier": "tiramisu"
+          },
+          {
+            "confidence": 0.5156251788139343,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.5156251788139343,
+            "identifier": "utensil"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-trip-view.jpg",
+      "capturedAt": "2026-02-18T19:42:00Z",
+      "offset": "+00:00",
+      "gps": {
+        "latitude": 38.69,
+        "longitude": -9.205
+      },
+      "screenshot": false,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "landscape",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.9637251496315002,
+            "identifier": "outdoor"
+          },
+          {
+            "confidence": 0.9630627036094666,
+            "identifier": "sky"
+          },
+          {
+            "confidence": 0.90966796875,
+            "identifier": "blue_sky"
+          },
+          {
+            "confidence": 0.86376953125,
+            "identifier": "cloudy"
+          },
+          {
+            "confidence": 0.8072032928466797,
+            "identifier": "liquid"
+          },
+          {
+            "confidence": 0,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-trip-mile-away.jpg",
+      "capturedAt": "2026-02-18T19:44:00Z",
+      "offset": "+00:00",
+      "gps": {
+        "latitude": 38.7044,
+        "longitude": -9.205
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.9335941076278687,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.9335941076278687,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.93359375,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.43212890625,
+            "identifier": "material"
+          },
+          {
+            "confidence": 0.43212890625,
+            "identifier": "textile"
+          },
+          {
+            "confidence": 0.38981321454048157,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-late-fried-rice.jpg",
+      "capturedAt": "2026-02-23T06:20:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.9631782174110413,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.9631782174110413,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.9589954614639282,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.958984375,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.92919921875,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.09997904300689697,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-late-fried-chicken.jpg",
+      "capturedAt": "2026-02-23T06:27:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.9609845876693726,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.9609845876693726,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.953125,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.9268019199371338,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.9267578125,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.6628265976905823,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-late-dessert.jpg",
+      "capturedAt": "2026-02-23T08:22:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.6962894201278687,
+            "identifier": "food"
+          },
+          {
+            "confidence": 0.6962892413139343,
+            "identifier": "baked_goods"
+          },
+          {
+            "confidence": 0.6962890625,
+            "identifier": "pastry"
+          },
+          {
+            "confidence": 0.6962890625,
+            "identifier": "pie"
+          },
+          {
+            "confidence": 0.5582226514816284,
+            "identifier": "tableware"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-late-walk.jpg",
+      "capturedAt": "2026-02-23T08:35:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "landscape",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.9497098922729492,
+            "identifier": "outdoor"
+          },
+          {
+            "confidence": 0.9423442482948303,
+            "identifier": "sky"
+          },
+          {
+            "confidence": 0.90185546875,
+            "identifier": "cloudy"
+          },
+          {
+            "confidence": 0.7974362969398499,
+            "identifier": "liquid"
+          },
+          {
+            "confidence": 0.7974362969398499,
+            "identifier": "water"
+          },
+          {
+            "confidence": 0,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-courses-afternoon-walk.jpg",
+      "capturedAt": "2026-02-26T23:02:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "landscape",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.7275992631912231,
+            "identifier": "liquid"
+          },
+          {
+            "confidence": 0.7275992631912231,
+            "identifier": "water"
+          },
+          {
+            "confidence": 0.7275393009185791,
+            "identifier": "water_body"
+          },
+          {
+            "confidence": 0.7275390625,
+            "identifier": "lake"
+          },
+          {
+            "confidence": 0.7200527787208557,
+            "identifier": "outdoor"
+          },
+          {
+            "confidence": 0,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-courses-salad.jpg",
+      "capturedAt": "2026-02-27T01:56:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.9712902903556824,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.9712902903556824,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.93408203125,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.9287494421005249,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.92529296875,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.41018182039260864,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-courses-penne.jpg",
+      "capturedAt": "2026-02-27T03:15:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.92
+        }
+      ],
+      "vision": {
+        "food": true,
+        "labels": [
+          {
+            "confidence": 0.8882293701171875,
+            "identifier": "tableware"
+          },
+          {
+            "confidence": 0.8882293701171875,
+            "identifier": "utensil"
+          },
+          {
+            "confidence": 0.88818359375,
+            "identifier": "plate"
+          },
+          {
+            "confidence": 0.5273446440696716,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.52734375,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.5166158080101013,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-courses-uncooked.jpg",
+      "capturedAt": "2026-02-27T03:20:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": true,
+      "labels": [
+        {
+          "identifier": "food",
+          "confidence": 0.34
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.28062811493873596,
+            "identifier": "tool"
+          },
+          {
+            "confidence": 0.275634765625,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.275634765625,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.2724609375,
+            "identifier": "clothespin"
+          },
+          {
+            "confidence": 0.162353515625,
+            "identifier": "matches"
+          },
+          {
+            "confidence": 0.05932621657848358,
+            "identifier": "food"
+          }
+        ]
+      }
+    },
+    {
+      "file": "cubby-demo-courses-chair.jpg",
+      "capturedAt": "2026-02-27T04:04:00Z",
+      "offset": "-08:00",
+      "gps": {
+        "latitude": 37.768,
+        "longitude": -122.482
+      },
+      "screenshot": false,
+      "food": false,
+      "labels": [
+        {
+          "identifier": "object",
+          "confidence": 0.96
+        }
+      ],
+      "vision": {
+        "food": false,
+        "labels": [
+          {
+            "confidence": 0.3485473692417145,
+            "identifier": "structure"
+          },
+          {
+            "confidence": 0.34765625,
+            "identifier": "wood_processed"
+          },
+          {
+            "confidence": 0.11113809794187546,
+            "identifier": "furniture"
+          },
+          {
+            "confidence": 0.111083984375,
+            "identifier": "stool"
+          },
+          {
+            "confidence": 0.049136772751808167,
+            "identifier": "material"
+          },
+          {
+            "confidence": 0.000244140625,
+            "identifier": "food"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -99,6 +99,7 @@ jobs:
             apple:
               - ".github/workflows/ci.yaml"
               - 'apps/apple/**'
+              - 'fixtures/demo-household/**'
               - '.github/actions/setup-apple/**'
               - '{vite.config.ts,tools/{ensure,apple-ffi,rust-fingerprint,vite/tasks}.ts}'
               - 'package.json'
@@ -475,8 +476,10 @@ jobs:
           ffi-targets: ${{ github.event_name == 'workflow_dispatch' && 'sim,mac' || 'mac' }}
           ffi-profile: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'ci' }}
           build-cache: "true"
-      - name: Run CubbyKit and CubbyDesignSystem host tests
+      - name: Run Apple host tests
         run: bash apps/apple/tooling/build-timing.sh "Host tests" bash apps/apple/tooling/apple-check.sh host
+      - name: Compare demo household photos with Apple Vision
+        run: bash apps/apple/tooling/demo-household-vision.sh
       - name: Build and verify Safari Web Extension targets (macOS and iOS)
         run: bash apps/apple/tooling/build-timing.sh "Safari extension" bash apps/apple/tooling/apple-check.sh safari
       - name: Run iOS simulator build

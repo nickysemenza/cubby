@@ -1,3 +1,6 @@
+import { readDemoHousehold } from "cubby/demo-household";
+import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
+import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
 import { createImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
@@ -7,7 +10,7 @@ import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { eq } from "drizzle-orm";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -49,6 +52,88 @@ export async function seedLocalFixturePack(
       await seedPerformanceCorpus(context.db, testUserId(userId), {
         scale: pack === "performance" ? "default" : "production",
       });
+      return;
+    }
+    case "demo-household": {
+      const story = await readDemoHousehold();
+      const recipes = new Map<string, string>();
+      for (const recipe of story.recipes) {
+        const ingredient = await create("ingredient", {
+          name: recipe.ingredient,
+        });
+        const record = await create("recipe", {
+          name: recipe.name,
+          servings: recipe.servings,
+          sections: [
+            {
+              ingredients: [
+                {
+                  type: "ingredient",
+                  ingredientId: ingredient.id,
+                  recipeId: null,
+                  amounts: [{ value: recipe.grams, unit: "g" }],
+                },
+              ],
+              instructions: [{ instruction: recipe.instruction }],
+            },
+          ],
+        });
+        recipes.set(recipe.id, record.id);
+      }
+      for (const restaurant of story.restaurants) {
+        await create("place", {
+          name: restaurant.name,
+          kind: "restaurant",
+          latitude: restaurant.latitude,
+          longitude: restaurant.longitude,
+        });
+      }
+      for (const meal of story.meals) {
+        const recipe = meal.recipe && recipes.get(meal.recipe);
+        await create("meal", {
+          name: meal.name,
+          date: meal.day,
+          mealType: meal.slot,
+          mealKind: meal.restaurant ? "eating_out" : "cooked",
+          recipes: recipe
+            ? [{ recipeId: parseShortcodeFor("recipe", recipe) }]
+            : [],
+        });
+      }
+      const chargeDays = story.charges.map(({ postedOn }) => postedOn).sort();
+      // Statement intake preserves the provider rows as independent charge evidence.
+      await recordSourceTransactionRecords(
+        context.db,
+        recordSourceTransactionRecordsInput.parse({
+          import: {
+            source: "synthetic-bank",
+            label: "Demo household card export",
+            fingerprint: "demo-household-card-export-v1",
+            dateKind: "posted",
+            rowCountDeclared: story.charges.length,
+            coverage: {
+              account: "Demo household card",
+              from: chargeDays[0],
+              to: chargeDays.at(-1),
+              visibility: "all",
+            },
+          },
+          rows: story.charges.map((charge, index) => ({
+            rowPosition: index + 1,
+            accountDescriptor: "Demo household card",
+            statementDate: charge.postedOn,
+            providerAmount: -charge.amount,
+            providerData: { currency: charge.currency },
+            merchant: story.restaurants.find(
+              ({ id }) => id === charge.restaurant,
+            )?.name,
+            rawDescription: charge.description,
+            providerStatus: "posted",
+          })),
+          complete: true,
+        }),
+        context.actorContext,
+      );
       return;
     }
     case "recipes": {

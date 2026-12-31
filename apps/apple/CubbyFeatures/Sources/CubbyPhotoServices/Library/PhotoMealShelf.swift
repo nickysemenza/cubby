@@ -111,7 +111,13 @@ nonisolated package enum PhotoMealShelf {
                     in: $0.map { .init(identifier: $0.identifier, confidence: $0.confidence) })
             }
             let id = reading.item.id
-            if reading.isScreenshot {
+            var isScreenshot = reading.isScreenshot
+            #if DEBUG && targetEnvironment(simulator)
+                // addmedia cannot set the PhotoKit screenshot subtype.
+                isScreenshot =
+                    isScreenshot || self.labels.contains { $0.identifier == "cubby_demo_screenshot" }
+            #endif
+            if isScreenshot {
                 excluded = .screenshot
             } else if handedOff.contains(id) || membership.candidates[id]?.isEmpty == false {
                 excluded = .inCubby
