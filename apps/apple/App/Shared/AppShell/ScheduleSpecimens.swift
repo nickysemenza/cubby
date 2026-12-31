@@ -16,6 +16,23 @@ enum ScheduleSpecimens {
             summary: "Timed and all-day events, the calendar-tinted surface, and a task due on the schedule."
         ) { CalendarEntriesSpecimen(config: $0) },
         .rendered(
+            "diaryBudgetEvidence", layer: .entityChrome, title: "Diary budget evidence",
+            files: ["CubbyCooking/Nutrition/DiaryBudgetStrip.swift"],
+            summary: "Certainly eaten, possible or planned, and certainly over budget."
+        ) { _ in DiaryBudgetEvidenceSpecimen() },
+        .rendered(
+            "diaryNutrientTrends", layer: .entityChrome, title: "Diary nutrient trends",
+            files: ["CubbyCooking/Nutrition/NutrientTrendChart.swift"],
+            summary: "Measured and estimated intake, planned food, and the calorie goal."
+        ) { _ in DiaryNutrientTrendSpecimen() },
+        .rendered(
+            "recipeQuantity", layer: .entityChrome, title: "Recipe quantities",
+            files: ["CubbyCooking/Recipe/QuantityDisplay.swift"],
+            summary: "Authored ranges and their equivalents at the current scale."
+        ) { _ in
+            QuantityDisplay(.init(unit: "g", value: 120, upperValue: 180), factor: 2)
+        },
+        .rendered(
             "mealLogging", layer: .entityChrome, title: "Meal logging",
             files: [
                 "CubbyCooking/Nutrition/MealSlotPicker.swift",

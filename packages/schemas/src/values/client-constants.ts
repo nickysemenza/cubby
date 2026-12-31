@@ -73,3 +73,5 @@ export const LEFTOVER_WINDOW_DAYS = 7;
 
 /** A newly connected Health type uploads this many recent days before older history. */
 export const HEALTH_RECENT_SYNC_DAYS = 30;
+/** Settled daily periods considered for a personal normal. */
+export const HEALTH_NORMAL_DAYS = 30;

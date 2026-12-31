@@ -16,10 +16,10 @@ import {
   formatPercent,
 } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { Panel } from "~/ui/surfaces/panel";
 
-import { OutingStatStrip } from "./how-calculated-disclosure";
 import {
   countStat,
   decimalOrDash,
@@ -264,7 +264,9 @@ export function EntertainmentSpendingView({
         )}
       </div>
 
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Outing spending totals"
         items={[
           { label: "Total", value: formatCents(summary.totalCents) },
           ...BUCKETS.map(({ label, field }) => ({
@@ -432,7 +434,9 @@ export function CollectionOverlapView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Live and owned media totals"
         items={[
           countStat("Seen & owned", summary.bothCount),
           countStat("Seen only", summary.seenOnlyCount),

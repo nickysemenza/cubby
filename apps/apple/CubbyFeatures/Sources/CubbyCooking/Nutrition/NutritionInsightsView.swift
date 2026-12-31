@@ -303,8 +303,9 @@ private struct NutritionDayDetails: View {
             SheetCardDivider(inset: 0)
             ForEach(goals, id: \.nutrient) { item in
                 DiaryMacroBarRow(
-                    nutrient: item.nutrient, consumed: progress.consumed[item.nutrient],
-                    shown: shown[item.nutrient], goal: item.goal, estimated: shown.hasEstimates)
+                    nutrient: item.nutrient, shown: shown[item.nutrient], goal: item.goal,
+                    estimated: shown.hasEstimates,
+                    certainLower: progress.certainConsumed[item.nutrient, default: 0])
             }
         }
     }

@@ -56,6 +56,7 @@ import {
   ACTIVE_RUN_STATUSES,
   COMPANION_DEVICE_SYNC_MS,
   FOOD_HISTORY_DAYS,
+  HEALTH_NORMAL_DAYS,
   HEALTH_RECENT_SYNC_DAYS,
   LEFTOVER_WINDOW_DAYS,
   STALE_RUN_GRACE_MINUTES,
@@ -444,6 +445,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let leftoverWindowDays = ${LEFTOVER_WINDOW_DAYS}\n` +
         "    /// Recent days a new Health type uploads first (`HEALTH_RECENT_SYNC_DAYS`).\n" +
         `    public nonisolated static let healthRecentSyncDays = ${HEALTH_RECENT_SYNC_DAYS}\n` +
+        `    public nonisolated static let healthNormalDays = ${HEALTH_NORMAL_DAYS}\n` +
         "}\n\n" +
         `public struct MealSlotPresentation: Sendable {
     public let id: String

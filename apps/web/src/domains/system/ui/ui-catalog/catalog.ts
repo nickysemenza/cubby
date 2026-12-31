@@ -848,6 +848,13 @@ const SPECIMEN_SPECS = {
       },
     ],
     [
+      "nutrient-week",
+      "Daily nutrient evidence",
+      {
+        sourceFiles: ["domains/meal/ui/diary-nutrient-week.tsx"],
+      },
+    ],
+    [
       "plot-canvas",
       "PlotCanvas",
       {

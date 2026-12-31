@@ -1,4 +1,5 @@
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -184,6 +185,7 @@ function ArchiveForMember({
   const story = syncNarrative(status.data, title);
   const active = story.syncing;
   const total = coverage.reduce((a, r) => a + r.count, 0);
+  const withData = coverage.filter((row) => row.count > 0).length;
   const known = new Map(coverage.map((row) => [row.type, row]));
   const all = [...new Set([...known.keys(), ...types])];
   const query = filter.trim().toLowerCase();
@@ -210,6 +212,9 @@ function ArchiveForMember({
       <SyncHeader story={story} connected={connected}>
         <span>
           <strong>{formatCount(total)}</strong> samples
+        </span>
+        <span>
+          {SHARED_COPY.health.withData} <strong>{formatCount(withData)}</strong>
         </span>
         {oldest && (
           <span>

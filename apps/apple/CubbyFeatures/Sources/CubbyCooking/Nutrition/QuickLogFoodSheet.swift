@@ -13,8 +13,12 @@ struct LiveBudgetImpactStrip: View {
     var body: some View {
         if !impacts.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                Text(impacts.count > 1 ? "Both budgets after saving" : "Budget after saving")
-                    .cubbyEyebrow()
+                Text(
+                    impacts.count > 1
+                        ? SharedCopy.Nutrition.bothBudgetsAfterSaving
+                        : SharedCopy.Nutrition.budgetAfterSaving
+                )
+                .cubbyEyebrow()
                 ForEach(impacts) { item in
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

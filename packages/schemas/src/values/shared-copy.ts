@@ -16,6 +16,26 @@ export const SHARED_COPY = {
     couldNotSave: "Couldn't save",
     retry: "Retry",
   },
+  nutrition: {
+    budgetAfterSaving: "Budget after saving",
+    bothBudgetsAfterSaving: "Both budgets after saving",
+    editImpact: "Nutrition edit impact",
+    eaten: "Eaten",
+    estimated: "Estimated",
+    otherSource: "Estimated from another source",
+    upperRange: "Upper end of a range",
+    planned: "Planned",
+    someValuesMissing: "Some values missing",
+    reviewedIncomplete: "Reviewed as incomplete",
+  },
+  quantity: {
+    unitEquivalents: "Unit equivalents",
+  },
+  health: {
+    withData: "With data",
+    personalNormal:
+      "Latest {latest}. Middle half over {days} days: {low}–{high}. Median {median}.",
+  },
   cooking: {
     kitchenMode: "Kitchen mode",
   },

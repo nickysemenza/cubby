@@ -118,7 +118,7 @@
   },
   {
     "web": ["ui/data-ink/quantity-display"],
-    "only": "Apple formats quantities as text; no alternate-unit view yet"
+    "apple": ["CubbyCooking/Recipe/QuantityDisplay"]
   },
   { "web": ["ui/data-ink/range-pill-cell"], "only": "Desktop table cell" },
   { "web": ["ui/data-ink/scalar-value"], "only": "SwiftUI number formatting" },
@@ -749,6 +749,35 @@
   {
     "web": ["ui/primitives/separator"],
     "apple": ["CubbyDesignSystem/Surfaces/Summary/SummaryBlockModels"]
+  },
+  {
+    "web": [
+      "domains/meal/ui/add-food-dialog",
+      "domains/meal/ui/fast-log-sheet"
+    ],
+    "apple": ["CubbyCooking/Nutrition/QuickLogFoodSheet"]
+  },
+  {
+    "web": ["domains/meal/ui/diary-budget-strip"],
+    "apple": ["CubbyCooking/Nutrition/DiaryBudgetStrip"]
+  },
+  {
+    "web": ["domains/meal/ui/diary-nutrient-week"],
+    "apple": ["CubbyCooking/Nutrition/NutrientTrendChart"]
+  },
+  {
+    "web": ["domains/nutrition/ui/food-edit-impact-banner"],
+    "apple": ["CubbyCooking/Nutrition/FoodEditImpactDisclosure"]
+  },
+  {
+    "web": [
+      "domains/health/ui/health-archive",
+      "domains/health/ui/health-sleep-trends"
+    ],
+    "apple": [
+      "App/Shared/Health/HealthArchiveView",
+      "App/Shared/Health/HealthVitalsSection"
+    ]
   },
   {
     "apple": ["CubbyDesignSystem/Tokens/CubbyMetrics"],

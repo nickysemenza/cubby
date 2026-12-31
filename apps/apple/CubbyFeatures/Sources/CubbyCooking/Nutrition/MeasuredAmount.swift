@@ -129,6 +129,11 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
         return total
     }
 
+    func certainLower(rough: Bool, stale: Bool) -> Double? {
+        guard !rough, !stale else { return nil }
+        return factualTotal?.lower
+    }
+
     static func + (lhs: Self, rhs: Self) -> Self {
         guard let left = lhs.estimate else { return rhs }
         guard let right = rhs.estimate else { return lhs }

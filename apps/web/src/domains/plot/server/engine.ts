@@ -12,6 +12,7 @@ import {
 } from "@cubby/schemas/plot";
 
 import { readUnmatchedSpending } from "~/domains/financial-transaction/server/repo/financial-transaction";
+import { personalNormal } from "~/domains/health/health-normals";
 import { archiveMember } from "~/domains/health/server/repo/archive";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { householdLocalDate } from "~/lib/household-date";
@@ -391,7 +392,16 @@ export async function executePlotQuery(
     compare: input.compare,
     compareRange,
     buckets: trimmed.buckets,
-    series: trimmed.series,
+    series: trimmed.series.map((series) => {
+      if (
+        input.granularity !== "day" ||
+        (series.metric !== "health.resting_hr" &&
+          series.metric !== "health.hrv")
+      )
+        return series;
+      const normal = personalNormal(series.values, trimmed.buckets);
+      return normal ? { ...series, personalNormal: normal } : series;
+    }),
     formulas: input.formulas?.length
       ? evaluatePlotFormulas(input.formulas, {
           bucketCount: trimmed.buckets.length,

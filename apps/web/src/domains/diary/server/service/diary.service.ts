@@ -44,6 +44,7 @@ import {
   type UsualServingRow,
 } from "~/domains/diary/server/repo/reads";
 import type { DiaryRecipeRow } from "~/domains/diary/server/repo/recipe-reads";
+import { intakeSupportsGoals } from "~/domains/meal/intake-evidence";
 import {
   draftEvidence,
   publicEvidence,
@@ -109,6 +110,22 @@ function macros(totals: NutritionTotals): DiaryMacros {
       compactEstimateValue(totals.nutrition[key]),
     ]),
   ) as DiaryMacros;
+}
+
+function certainNutrition(foods: readonly MealNutritionFood[]) {
+  const amounts: Record<string, number> = {};
+  for (const food of foods) {
+    for (const key of TIER1_NUTRIENT_KEYS) {
+      const estimate = food.totals.nutrition[key];
+      if (
+        hasKnownEstimate(estimate) &&
+        intakeSupportsGoals(estimate, food.isEstimate, food.totals.stale)
+      ) {
+        amounts[key] = (amounts[key] ?? 0) + estimate.lower;
+      }
+    }
+  }
+  return amounts;
 }
 
 export interface DiaryDayCoaching {
@@ -221,6 +238,7 @@ export function diaryDay(params: {
     hasEstimates: person?.hasEstimates ?? false,
     projectedHasEstimates: person?.projectedHasEstimates ?? false,
     nutrition: person ? macros(person.totals) : UNKNOWN_MACROS,
+    certainNutrition: certainNutrition(actualFoods),
     projectedNutrition: person
       ? macros(person.projectedTotals)
       : UNKNOWN_MACROS,

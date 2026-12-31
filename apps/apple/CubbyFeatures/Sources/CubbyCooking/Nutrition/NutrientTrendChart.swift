@@ -28,7 +28,7 @@ struct NutrientTrendChart: View {
 
         init(_ day: NutrientTrend.Day) {
             self.day = day
-            certain = day.actual.factualTotal?.lower ?? 0
+            certain = day.certain
             isProxy = day.actual.bounds != nil && day.actual.factualTotal == nil
             possible = max(certain, day.actual.bounds?.upper ?? 0)
             planned = max(possible, day.projected.bounds?.upper ?? 0)
@@ -163,12 +163,14 @@ struct NutrientTrendChart: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(CubbyTokens.foreground)
                 if day.hasPlanned {
-                    Text("With planned \(MeasuredText.label(day.projected, style: style))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(
+                        "With planned \(MeasuredText.label(day.projected, style: style, estimated: day.projectedIsEstimated))"
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 if day.isReviewedIncomplete {
-                    Text("Reviewed as incomplete")
+                    Text(SharedCopy.Nutrition.reviewedIncomplete)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -188,22 +190,27 @@ struct NutrientTrendChart: View {
             day.hasEaten
             ? MeasuredText.spoken(day.actual, style: style, estimated: day.isEstimated) : "nothing eaten"
         let planned =
-            day.hasPlanned ? ", with planned \(MeasuredText.spoken(day.projected, style: style))" : ""
+            day.hasPlanned
+            ? ", with planned \(MeasuredText.spoken(day.projected, style: style, estimated: day.projectedIsEstimated))"
+            : ""
         let review = day.isReviewedIncomplete ? ", reviewed as incomplete" : ""
         return "\(title(day)): \(eaten)\(planned)\(review)"
     }
 
     private func legend(_ bars: [Bar]) -> some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
-            swatch(trend.nutrient.fill, "Eaten")
+            swatch(trend.nutrient.fill, SharedCopy.Nutrition.eaten)
             if bars.contains(where: \.isProxy) {
-                swatch(trend.nutrient.fill.opacity(0.35), "Estimated from another source")
+                swatch(trend.nutrient.fill.opacity(0.35), SharedCopy.Nutrition.otherSource)
             }
-            if bars.contains(where: { !$0.isProxy && $0.possible > $0.certain }) {
-                swatch(trend.nutrient.fill.opacity(0.5), "Upper end of a range")
+            if bars.contains(where: { !$0.isProxy && !$0.day.isEstimated && $0.possible > $0.certain }) {
+                swatch(trend.nutrient.fill.opacity(0.5), SharedCopy.Nutrition.upperRange)
+            }
+            if bars.contains(where: { !$0.isProxy && $0.day.isEstimated && $0.possible > $0.certain }) {
+                swatch(trend.nutrient.fill.opacity(0.5), SharedCopy.Nutrition.estimated)
             }
             if bars.contains(where: { $0.planned > $0.possible && $0.day.hasPlanned }) {
-                swatch(trend.nutrient.fill.opacity(0.2), "Planned")
+                swatch(trend.nutrient.fill.opacity(0.2), SharedCopy.Nutrition.planned)
             }
             if let goal = trend.goal {
                 let target = MeasuredText.label(
@@ -211,7 +218,7 @@ struct NutrientTrendChart: View {
                 swatch(CubbyTokens.positive, "Goal \(target)")
             }
             if bars.contains(where: { $0.isUnknown || $0.isPartial }) {
-                swatch(CubbyTokens.warning, "Some values missing")
+                swatch(CubbyTokens.warning, SharedCopy.Nutrition.someValuesMissing)
             }
         }
     }
@@ -228,5 +235,33 @@ struct NutrientTrendChart: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+package struct DiaryNutrientTrendSpecimen: View {
+    package init() {}
+
+    package var body: some View {
+        let days = [
+            day("2027-04-15", actual: 1_600, certain: 1_600),
+            day("2027-04-16", actual: 1_900, certain: 1_200, planned: 350),
+            day("2027-04-17", actual: 2_100, certain: 0),
+        ]
+        NutrientTrendChart(trend: NutrientTrend(.calories, days: days), dates: days.map(\.date)) { _ in }
+    }
+
+    private func day(
+        _ date: String, actual: Double, certain: Double, planned: Double = 0
+    ) -> DiaryWeekDaySummary {
+        let nutrient = DiaryNutrient.calories
+        let eaten = MacroRollup(manual: [nutrient.manualKey: actual], isEstimate: actual > certain)
+        var projected = eaten
+        projected.calories = MeasuredAmount(known: actual + planned)
+        let plannedCount = planned > 0 ? 1 : 0
+        return DiaryWeekDaySummary(
+            date: date, status: .logged, entries: 1 + plannedCount, eaten: 1, planned: plannedCount,
+            skipped: 0, actual: eaten, projected: projected, review: nil, reviewNote: nil,
+            target: .init(calories: 2_000, protein: 90, carbs: 230, fat: 65),
+            contributors: nil, certainNutrition: [nutrient.rawValue: certain])
     }
 }

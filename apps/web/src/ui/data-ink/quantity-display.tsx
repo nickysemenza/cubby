@@ -1,4 +1,5 @@
 import type { QuantityPresentation } from "@cubby/schemas/availability";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 
 import {
@@ -92,7 +93,7 @@ export function QuantityDisplay({
       content={
         <div className="space-y-1 py-0.5 text-left">
           <div className="text-2xs font-medium text-muted-foreground">
-            Unit equivalents
+            {SHARED_COPY.quantity.unitEquivalents}
           </div>
           <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-xs tabular-nums">
             {familyGroups.map((group) => (
