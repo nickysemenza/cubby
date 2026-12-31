@@ -249,7 +249,7 @@ function MailboxRows({
                 { id: "progress", node: progress },
                 {
                   id: "last",
-                  node: <LastSearched row={entry.row} clock="day" />,
+                  node: <LastSearched row={entry.row} />,
                 },
                 { id: "found", node: <FoundCount row={entry.row} named /> },
                 {

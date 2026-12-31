@@ -34,6 +34,16 @@ const QUERIES = [
 
 const capture: string | undefined = import.meta.env.VITE_MAIL_SEARCH_CAPTURE;
 
+/** Waits out the dialog's opening transition, so a capture shows it at rest. */
+const settled = (dialog: HTMLElement) =>
+  waitFor(() => {
+    if (
+      getComputedStyle(dialog).opacity !== "1" ||
+      dialog.getBoundingClientRect().bottom > window.innerHeight + 1
+    )
+      throw new Error("The dialog is still opening");
+  });
+
 const search = (
   overrides: { sam?: object; samRow?: object } = {},
 ): VendorMailSearch => {
@@ -228,11 +238,7 @@ describe("Vendor Mail search", () => {
         const dialog = await screen.findByRole("dialog", {
           name: "Search and import",
         });
-        await Promise.all(
-          dialog
-            .getAnimations({ subtree: true })
-            .map(({ finished }) => finished),
-        );
+        await settled(dialog);
         await page.screenshot({
           element: dialog,
           path: `${capture}-${width}-${theme}-import.png`,

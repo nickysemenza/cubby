@@ -144,14 +144,11 @@ export function QueueCell({ row }: { row: MailCoverageRow }) {
 
 export function LastSearched({
   row,
-  clock,
 }: {
   row: Pick<MailSearchRow, "lastSearchedAt">;
-  /** `day` leaves how long ago to the tooltip, for a phone's one line. */
-  clock?: "day";
 }) {
   return row.lastSearchedAt ? (
-    <DateDisplay timestamp={row.lastSearchedAt} clock={clock} />
+    <DateDisplay timestamp={row.lastSearchedAt} />
   ) : (
     <StatusText tone="muted">Never</StatusText>
   );
