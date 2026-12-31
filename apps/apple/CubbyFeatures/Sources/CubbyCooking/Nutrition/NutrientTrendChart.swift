@@ -237,3 +237,31 @@ struct NutrientTrendChart: View {
         }
     }
 }
+
+package struct DiaryNutrientTrendSpecimen: View {
+    package init() {}
+
+    package var body: some View {
+        let days = [
+            day("2027-04-15", actual: 1_600, certain: 1_600),
+            day("2027-04-16", actual: 1_900, certain: 1_200, planned: 350),
+            day("2027-04-17", actual: 2_100, certain: 0),
+        ]
+        NutrientTrendChart(trend: NutrientTrend(.calories, days: days), dates: days.map(\.date)) { _ in }
+    }
+
+    private func day(
+        _ date: String, actual: Double, certain: Double, planned: Double = 0
+    ) -> DiaryWeekDaySummary {
+        let nutrient = DiaryNutrient.calories
+        let eaten = MacroRollup(manual: [nutrient.manualKey: actual], isEstimate: actual > certain)
+        var projected = eaten
+        projected.calories = MeasuredAmount(known: actual + planned)
+        let plannedCount = planned > 0 ? 1 : 0
+        return DiaryWeekDaySummary(
+            date: date, status: .logged, entries: 1 + plannedCount, eaten: 1, planned: plannedCount,
+            skipped: 0, actual: eaten, projected: projected, review: nil, reviewNote: nil,
+            target: .init(calories: 2_000, protein: 90, carbs: 230, fat: 65),
+            contributors: nil, certainNutrition: [nutrient.rawValue: certain])
+    }
+}

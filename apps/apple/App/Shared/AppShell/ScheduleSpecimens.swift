@@ -21,6 +21,11 @@ enum ScheduleSpecimens {
             summary: "Certainly eaten, possible or planned, and certainly over budget."
         ) { _ in DiaryBudgetEvidenceSpecimen() },
         .rendered(
+            "diaryNutrientTrends", layer: .entityChrome, title: "Diary nutrient trends",
+            files: ["CubbyCooking/Nutrition/NutrientTrendChart.swift"],
+            summary: "Measured and estimated intake, planned food, and the calorie goal."
+        ) { _ in DiaryNutrientTrendSpecimen() },
+        .rendered(
             "recipeQuantity", layer: .entityChrome, title: "Recipe quantities",
             files: ["CubbyCooking/Recipe/QuantityDisplay.swift"],
             summary: "Authored ranges and their equivalents at the current scale."
