@@ -95,20 +95,31 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   diagnostics: (context) =>
     readKernelDiagnostics(context.db, context.actorContext),
   retry: (_context, input) => retryKernelWork(input),
-  status: async (context) =>
-    readWorkStatus(
+  status: async (context) => {
+    const direct = isDirectMember(context.actorContext);
+    const memberPartyId = direct
+      ? ((await context.currentParty())?.id ?? null)
+      : null;
+    return readWorkStatus(
       context.db,
       new Date(),
-      (await context.currentParty())?.id ?? null,
-    ),
+      memberPartyId,
+      memberPartyId !== null,
+    );
+  },
   forRecord: async (context, input) => {
     const record = await resolveShortcode(context.db, input.id);
     if (!record) return { items: [] };
+    const direct = isDirectMember(context.actorContext);
+    const memberPartyId = direct
+      ? ((await context.currentParty())?.id ?? null)
+      : null;
     return {
       items: await readNeedsYouForRecord(context.db, {
         entity: record.entity,
         entityId: record.id,
-        memberPartyId: (await context.currentParty())?.id ?? null,
+        memberPartyId,
+        directMember: memberPartyId !== null,
       }),
     };
   },

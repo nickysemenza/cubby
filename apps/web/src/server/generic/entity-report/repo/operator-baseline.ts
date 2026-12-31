@@ -515,6 +515,7 @@ export async function buildOperatorBaseline(
   code: string,
   now = Date.now(),
   viewer: LedgerPartyId | null = null,
+  directMember = false,
 ): Promise<OperatorBaseline> {
   const [identity] = await operatorRows(
     db,
@@ -580,7 +581,7 @@ export async function buildOperatorBaseline(
           CASE WHEN "primaryEntityId" = ${id}::uuid THEN "secondaryShortcode" ELSE "primaryShortcode" END AS "otherCode",
           ${isoText(sql`"createdAt"`)} AS at
         FROM ${needsYouQuestion}
-        WHERE ${openQuestionForMember(viewer)} AND ("primaryEntityId" = ${id}::uuid OR "secondaryEntityId" = ${id}::uuid)
+        WHERE ${openQuestionForMember(viewer, undefined, directMember)} AND ("primaryEntityId" = ${id}::uuid OR "secondaryEntityId" = ${id}::uuid)
         ORDER BY "createdAt" DESC LIMIT 10`,
     ),
     operatorRows(

@@ -344,16 +344,18 @@ describe("Needs you scope", () => {
           directMember,
         ),
       ).toMatchObject({ totalCount: visible.length, alertCount });
-      if (directMember) continue;
       expect(
-        (
-          await readNeedsYouForRecord(ctx.db, {
-            entity: FINANCE.primaryEntity,
-            entityId: record,
-            memberPartyId,
-          })
-        ).map(({ id }) => id),
-      ).toEqual(visible);
+        new Set(
+          (
+            await readNeedsYouForRecord(ctx.db, {
+              entity: FINANCE.primaryEntity,
+              entityId: record,
+              memberPartyId,
+              directMember,
+            })
+          ).map(({ id }) => id),
+        ),
+      ).toEqual(new Set(visible));
     }
     expect(
       await readNeedsYouQuestions(ctx.db, {

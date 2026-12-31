@@ -360,6 +360,7 @@ export async function readNeedsYouForRecord(
     entity: string;
     entityId: string;
     memberPartyId?: string | null;
+    directMember?: boolean;
   },
 ): Promise<NeedsYouQuestionWire[]> {
   const recordMatch = or(
@@ -377,7 +378,10 @@ export async function readNeedsYouForRecord(
     ])}::jsonb`,
   );
   const where = and(
-    openNeedsYouInScope({ memberPartyId: input.memberPartyId }),
+    openNeedsYouInScope({
+      memberPartyId: input.memberPartyId,
+      directMember: input.directMember,
+    }),
     recordMatch,
   );
 

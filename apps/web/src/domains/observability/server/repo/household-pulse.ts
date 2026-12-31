@@ -132,6 +132,7 @@ export async function readHouseholdPulse(
   inspect: () => Promise<CalendarFeedInspection | null>,
   forceRefresh = false,
   preferSnapshot = false,
+  directMember = true,
 ) {
   // The seen watermark is a Durable Object read independent of the snapshot.
   const watermarkRead = getDatabaseFreshnessPort()?.readObservabilitySnapshot(
@@ -164,7 +165,7 @@ export async function readHouseholdPulse(
       ]);
       const [items, needsYouCount] = await Promise.all([
         outcomeItems(db, start, member.since ?? start),
-        countOpenNeedsYouQuestions(db, member.id).then(
+        countOpenNeedsYouQuestions(db, member.id, null, directMember).then(
           (open) => open.totalCount,
         ),
       ]);
