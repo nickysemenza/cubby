@@ -84,7 +84,6 @@ import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense
 import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-link-hold";
-import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
 import {
   financialAccountPurchaser,
   soleCardAccess,
@@ -125,6 +124,7 @@ import {
   collectForeignPurchaseFxSnaps,
   snapForeignPurchasesFxAfterCommit,
   snapForeignPurchasesFxInTransaction,
+  withInTransactionForeignPurchaseFx,
 } from "~/domains/fx/server/repo/fx-snap";
 import {
   dismissNeedsYouForRecord,
@@ -271,7 +271,13 @@ import {
 } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/domains/purchase-money/server/repo/payment-match";
 import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
+import {
+  internalStep,
+  purchaseIdsWithAcceptedOrderSource,
+  softDeleteEntityRows,
+} from "~/domains/purchase-money/server/repo/purchase-event-helpers";
 import { resolveSiblingDomainFromOrderMails } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { readSettlementAdjustmentExpenseId } from "~/domains/purchase-money/server/repo/settlement-adjustment";
 import {
   loadSiblingVendorIds,
   loadVendorDomains,
@@ -369,6 +375,10 @@ import {
   decisionCurrentState,
 } from "~/server/db/tables/field-provenance";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  currentWriteReceiptId,
+  withWriteReceipt,
+} from "~/server/db/write-recorder";
 import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
 import {
   resolveEntityIdentity,
@@ -376,10 +386,8 @@ import {
 } from "~/server/entity-kernel/repo/entity-identity";
 import {
   insertPayloadWithIdentity,
-  redirectAndTombstoneEntityIdentities,
   repointEntityMergeRedirects,
   restoreEntityIdentities,
-  tombstoneEntityIdentities,
 } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   AppError,
@@ -387,7 +395,6 @@ import {
   createAppError,
 } from "~/server/errors/app-error";
 import {
-  auditedInRun,
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
@@ -765,14 +772,7 @@ export type ReconcilePurchaseOrderResult =
       observationId?: string;
     };
 
-/**
- * Cubby's own step inside another actor's write: never a member's edit, but
- * part of the same Run.
- */
-function internalStep({ runId, receiptRunId }: ActorContext): ActorContext {
-  const within = runId ?? receiptRunId;
-  return within ? auditedInRun(systemActor(), within) : systemActor();
-}
+export { softDeleteEntityRows };
 
 function txEffectiveDate(
   row: Pick<
@@ -6234,246 +6234,277 @@ async function reconcileGroupedDuplicateInternal(
         const innerDb = databaseForTransaction(innerTx);
         const innerQ = repositoryQueries(innerDb);
 
-        const { purchaseIds: fxPurchaseIds } =
-          await collectForeignPurchaseFxSnaps(async () => {
-            for (const donor of validatedDonors) {
-              const isCrossVendor =
-                candidate.requiresNonConfirmingMerchant ||
-                donor.lumpRow.vendorId !== orderRow.vendorId;
-              const nextConfirmsMerchant =
-                await resolveAllocationConfirmsMerchant(innerDb, {
-                  merchant: donor.linkedTx.merchant,
-                  rawDescription: donor.linkedTx.rawDescription,
-                  targetVendorId: orderRow.vendorId,
-                  requested: isCrossVendor
-                    ? false
-                    : donor.soleAlloc.confirmsMerchant,
-                  context: merchantCtx,
-                });
-              if (donor.soleAlloc.confirmsMerchant !== nextConfirmsMerchant) {
-                await restoreSettlementAllocations(
-                  innerTx,
-                  {
-                    updates: [
-                      {
-                        allocationId: donor.soleAlloc.id,
-                        confirmsMerchant: nextConfirmsMerchant,
-                      },
-                    ],
-                  },
-                  actor,
-                );
-              }
-
-              // Retire the donor's replaceable bank-lump Expense before folding so
-              // spend is never double-counted, then reuse `foldChargeInto` to
-              // preserve member notes, attachments, email links, and merge redirects.
-              // Pass `internalStep` for the internal lump-tombstone audit entry so
-              // undoing this reconciliation does not falsely flag the restored lump
-              // Expense as member-edited.
-              // An empty order has no spending of its own, so there it moves.
-              if (isEmptyOrder)
-                await pinEffectiveOuting(
-                  innerTx,
-                  donor.soleExpense.id,
-                  orderRow,
-                );
-              else
-                await retireMatchingBankLumpBeforeFold(
-                  innerDb,
-                  orderId,
-                  donor.lumpRow.id,
-                  internalStep(actor),
-                  { matchTotalMinor: donor.soleAlloc.amountMinor },
-                );
-              const remainingDonorExpenses = await innerQ
-                .select({ id: expense.id })
-                .from(expense)
-                .where(
-                  and(
-                    eq(expense.purchaseId, donor.lumpRow.id),
-                    notDeleted(expense),
-                  ),
-                )
-                .limit(1);
-              if (!isEmptyOrder && remainingDonorExpenses.length > 0) {
-                throw createAppError(
-                  "CONSTRAINT_VIOLATION",
-                  `Candidate ${donor.lumpRow.shortcode} still has a live expense before fold.`,
-                );
-              }
-
-              await foldChargeInto(
-                innerTx,
-                donor.lumpRow.id,
-                orderId,
-                isEmptyOrder ? internalStep(actor) : actor,
-              );
-
-              await dismissNeedsYouForRecord(
-                innerDb,
-                "financialTransaction",
-                donor.linkedTx.id,
-              );
-              await dismissNeedsYouForRecord(
-                innerDb,
-                "purchase",
-                donor.lumpRow.id,
-                {
-                  includeAlerts: true,
-                  includeMissingFacts: true,
-                },
-              );
-
-              const [subject, other] = [
-                `purchase:${orderId}`,
-                `purchase:${donor.lumpRow.id}`,
-              ].sort();
-              const [writtenIdentityDecision] = await innerQ
-                .insert(decision)
-                .values({
-                  channel: "identity",
-                  subject: subject!,
-                  slot: other!,
-                  field: other!,
-                  kind: "same",
-                  ...decisionActor(actor),
-                  other: other!,
-                })
-                .returning({ id: decision.id });
-
-              const ownAttachments = donorAttachments.filter(
-                (row) => row.entityId === donor.lumpRow.id,
-              );
-              const ownEmailLinks = donorEmailLinks.filter(
-                (row) => row.purchaseId === donor.lumpRow.id,
-              );
-              const ownShipments = donorShipments.filter(
-                (row) => row.purchaseId === donor.lumpRow.id,
-              );
-              const ownExpenseAttributions = donorExpenseAttributions.filter(
-                (row) => row.expenseId === donor.soleExpense.id,
-              );
-              const ownTransitiveRedirects = transitiveRedirects.filter(
-                (row) => row.mergedIntoId === donor.lumpRow.id,
-              );
-              donorReceipts.push({
-                lumpId: donor.lumpRow.id,
-                lumpShortcode: donor.lumpRow.shortcode,
-                expenseId: donor.soleExpense.id,
-                expenseAttributionIds: ownExpenseAttributions.map(
-                  (row) => row.id,
-                ),
-                allocationId: donor.soleAlloc.id,
-                transactionId: donor.linkedTx.id,
-                originalConfirmsMerchant: donor.soleAlloc.confirmsMerchant,
-                nextConfirmsMerchant,
-                amountMinor: donor.soleAlloc.amountMinor.toString(),
-                attachmentIds: ownAttachments.map((row) => row.id),
-                attachmentImageIds: ownAttachments.map((row) => row.imageId),
-                emailLinkIds: ownEmailLinks.map((row) => row.id),
-                ...(ownShipments.length > 0
-                  ? { shipmentIds: ownShipments.map((row) => row.id) }
-                  : {}),
-                redirectedEntityIds: ownTransitiveRedirects.map(
-                  (row) => row.id,
-                ),
-                identityDecisionId: writtenIdentityDecision!.id,
-              });
-            }
-          });
-
-        // Snap foreign-currency FX inside this transaction BEFORE capturing the
-        // undo digest so a post-commit FX snap cannot mutate Purchase/Expense
-        // rows after `afterDigest` is sealed and self-invalidate undo.
-        await snapForeignPurchasesFxInTransaction(
-          innerDb,
-          fxPurchaseIds,
-          internalStep(actor),
-        );
-        const orderExpensesBefore = await captureFxAffectedSurvivorExpenses(
-          innerQ,
-          orderExpenses,
-          orderExpenseAttributionsBefore,
-        );
-
-        await validateProductPolicy(innerTx, { purchaseId: orderId });
-        const movedShipmentIds = donorShipments.map((row) => row.id);
-        await assertMovedShipmentItemsValid(innerDb, movedShipmentIds);
-        await dismissOpenGroupedDuplicateReviewsForOrder(innerDb, orderId);
-        await refreshPurchaseReadSnapshots(innerTx, [orderId, ...lumpIds]);
-
-        // Derive audit and return `confirmsMerchant` from actual resulting rows.
-        const movedAllocRows = await innerQ
-          .select({
-            confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
-          })
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              inArray(
-                financialTransactionAllocation.id,
-                validatedDonors.map((donor) => donor.soleAlloc.id),
-              ),
-              notDeleted(financialTransactionAllocation),
-            ),
-          );
-        const resultingConfirmsMerchant = movedAllocRows.some(
-          (row) => row.confirmsMerchant,
-        );
-
-        await logAuditEntry(innerDb, actor, {
-          entityKind: "purchase",
-          entityId: orderId,
-          action: "update",
-          changes: {
-            reconcileId: { from: null, to: reconcileId },
-            reconciledBankLumpIds: {
-              from: null,
-              to: candidate.bankPurchaseIds,
-            },
-            confirmsMerchant: {
-              from: null,
-              to: resultingConfirmsMerchant,
-            },
+        const { value: resultingConfirmsMerchant } = await withWriteReceipt(
+          innerTx,
+          {
+            section: "grouped-duplicate-settlement",
+            entityKind: "purchase",
+            survivorId: orderId,
+            donorIds: lumpIds,
+            actor,
           },
-        });
+          async (writeReceiptId) => {
+            const { purchaseIds: fxPurchaseIds } =
+              await collectForeignPurchaseFxSnaps(async () => {
+                for (const donor of validatedDonors) {
+                  const isCrossVendor =
+                    candidate.requiresNonConfirmingMerchant ||
+                    donor.lumpRow.vendorId !== orderRow.vendorId;
+                  const nextConfirmsMerchant =
+                    await resolveAllocationConfirmsMerchant(innerDb, {
+                      merchant: donor.linkedTx.merchant,
+                      rawDescription: donor.linkedTx.rawDescription,
+                      targetVendorId: orderRow.vendorId,
+                      requested: isCrossVendor
+                        ? false
+                        : donor.soleAlloc.confirmsMerchant,
+                      context: merchantCtx,
+                    });
+                  if (
+                    donor.soleAlloc.confirmsMerchant !== nextConfirmsMerchant
+                  ) {
+                    await restoreSettlementAllocations(
+                      innerTx,
+                      {
+                        updates: [
+                          {
+                            allocationId: donor.soleAlloc.id,
+                            confirmsMerchant: nextConfirmsMerchant,
+                          },
+                        ],
+                      },
+                      actor,
+                    );
+                  }
 
-        const afterDigest = await computeGroupedReconcileUndoDigest(innerDb, {
-          orderId,
-          lumpIds,
-          expenseIds: validatedExpenseIds,
-          allocationIds: validatedDonors.map((donor) => donor.soleAlloc.id),
-          transactionIds: validatedDonors.map((donor) => donor.linkedTx.id),
-          emailLinkIds: donorEmailLinks.map((row) => row.id),
-          shipmentIds: movedShipmentIds,
-          redirectedEntityIds: transitiveRedirects.map((row) => row.id),
-        });
-        const receipt = groupedReconcileUndoReceiptSchema.parse({
-          reconcileId,
-          orderPurchaseId: orderId,
-          orderShortcode: orderRow.shortcode,
-          afterDigest,
-          orderBefore,
-          ...(orderExpensesBefore.length > 0 ? { orderExpensesBefore } : {}),
-          ...(isEmptyOrder && {
-            joinedLineBefore: validatedDonors[0]!.soleExpense,
-          }),
-          survivorExistingImageIds: survivorAttachments.map(
-            (row) => row.imageId,
-          ),
-          donors: donorReceipts,
-        });
-        await innerQ.insert(decision).values({
-          channel: "assignment",
-          subject: `purchase:${orderId}`,
-          slot: `${GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX}${reconcileId}`,
-          field: DUPLICATE_FOLD_FIELD,
-          kind: "set",
-          value: receipt,
-          ...decisionActor(actor),
-        });
+                  // Retire the donor's replaceable bank-lump Expense before folding so
+                  // spend is never double-counted, then reuse `foldChargeInto` to
+                  // preserve member notes, attachments, email links, and merge redirects.
+                  // Pass `internalStep` for the internal lump-tombstone audit entry so
+                  // undoing this reconciliation does not falsely flag the restored lump
+                  // Expense as member-edited.
+                  // An empty order has no spending of its own, so there it moves.
+                  if (isEmptyOrder)
+                    await pinEffectiveOuting(
+                      innerTx,
+                      donor.soleExpense.id,
+                      orderRow,
+                    );
+                  else
+                    await retireMatchingBankLumpBeforeFold(
+                      innerDb,
+                      orderId,
+                      donor.lumpRow.id,
+                      internalStep(actor),
+                      { matchTotalMinor: donor.soleAlloc.amountMinor },
+                    );
+                  const remainingDonorExpenses = await innerQ
+                    .select({ id: expense.id })
+                    .from(expense)
+                    .where(
+                      and(
+                        eq(expense.purchaseId, donor.lumpRow.id),
+                        notDeleted(expense),
+                      ),
+                    )
+                    .limit(1);
+                  if (!isEmptyOrder && remainingDonorExpenses.length > 0) {
+                    throw createAppError(
+                      "CONSTRAINT_VIOLATION",
+                      `Candidate ${donor.lumpRow.shortcode} still has a live expense before fold.`,
+                    );
+                  }
 
+                  await foldChargeInto(
+                    innerTx,
+                    donor.lumpRow.id,
+                    orderId,
+                    isEmptyOrder ? internalStep(actor) : actor,
+                  );
+
+                  await dismissNeedsYouForRecord(
+                    innerDb,
+                    "financialTransaction",
+                    donor.linkedTx.id,
+                  );
+                  await dismissNeedsYouForRecord(
+                    innerDb,
+                    "purchase",
+                    donor.lumpRow.id,
+                    {
+                      includeAlerts: true,
+                      includeMissingFacts: true,
+                    },
+                  );
+
+                  const [subject, other] = [
+                    `purchase:${orderId}`,
+                    `purchase:${donor.lumpRow.id}`,
+                  ].sort();
+                  const [writtenIdentityDecision] = await innerQ
+                    .insert(decision)
+                    .values({
+                      channel: "identity",
+                      subject: subject!,
+                      slot: other!,
+                      field: other!,
+                      kind: "same",
+                      ...decisionActor(actor),
+                      other: other!,
+                    })
+                    .returning({ id: decision.id });
+
+                  const ownAttachments = donorAttachments.filter(
+                    (row) => row.entityId === donor.lumpRow.id,
+                  );
+                  const ownEmailLinks = donorEmailLinks.filter(
+                    (row) => row.purchaseId === donor.lumpRow.id,
+                  );
+                  const ownShipments = donorShipments.filter(
+                    (row) => row.purchaseId === donor.lumpRow.id,
+                  );
+                  const ownExpenseAttributions =
+                    donorExpenseAttributions.filter(
+                      (row) => row.expenseId === donor.soleExpense.id,
+                    );
+                  const ownTransitiveRedirects = transitiveRedirects.filter(
+                    (row) => row.mergedIntoId === donor.lumpRow.id,
+                  );
+                  donorReceipts.push({
+                    lumpId: donor.lumpRow.id,
+                    lumpShortcode: donor.lumpRow.shortcode,
+                    expenseId: donor.soleExpense.id,
+                    expenseAttributionIds: ownExpenseAttributions.map(
+                      (row) => row.id,
+                    ),
+                    allocationId: donor.soleAlloc.id,
+                    transactionId: donor.linkedTx.id,
+                    originalConfirmsMerchant: donor.soleAlloc.confirmsMerchant,
+                    nextConfirmsMerchant,
+                    amountMinor: donor.soleAlloc.amountMinor.toString(),
+                    attachmentIds: ownAttachments.map((row) => row.id),
+                    attachmentImageIds: ownAttachments.map(
+                      (row) => row.imageId,
+                    ),
+                    emailLinkIds: ownEmailLinks.map((row) => row.id),
+                    ...(ownShipments.length > 0
+                      ? { shipmentIds: ownShipments.map((row) => row.id) }
+                      : {}),
+                    redirectedEntityIds: ownTransitiveRedirects.map(
+                      (row) => row.id,
+                    ),
+                    identityDecisionId: writtenIdentityDecision!.id,
+                  });
+                }
+              }, writeReceiptId);
+
+            // Snap foreign-currency FX inside this transaction BEFORE capturing the
+            // undo digest so a post-commit FX snap cannot mutate Purchase/Expense
+            // rows after `afterDigest` is sealed and self-invalidate undo.
+            await snapForeignPurchasesFxInTransaction(
+              innerDb,
+              fxPurchaseIds,
+              internalStep(actor),
+            );
+            const orderExpensesBefore = await captureFxAffectedSurvivorExpenses(
+              innerQ,
+              orderExpenses,
+              orderExpenseAttributionsBefore,
+            );
+
+            await validateProductPolicy(innerTx, { purchaseId: orderId });
+            const movedShipmentIds = donorShipments.map((row) => row.id);
+            await assertMovedShipmentItemsValid(innerDb, movedShipmentIds);
+            await dismissOpenGroupedDuplicateReviewsForOrder(innerDb, orderId);
+
+            // Derive audit and return `confirmsMerchant` from actual resulting rows.
+            const movedAllocRows = await innerQ
+              .select({
+                confirmsMerchant:
+                  financialTransactionAllocation.confirmsMerchant,
+              })
+              .from(financialTransactionAllocation)
+              .where(
+                and(
+                  inArray(
+                    financialTransactionAllocation.id,
+                    validatedDonors.map((donor) => donor.soleAlloc.id),
+                  ),
+                  notDeleted(financialTransactionAllocation),
+                ),
+              );
+            const nextConfirmsMerchantResult = movedAllocRows.some(
+              (row) => row.confirmsMerchant,
+            );
+
+            await logAuditEntry(innerDb, actor, {
+              entityKind: "purchase",
+              entityId: orderId,
+              action: "update",
+              changes: {
+                mergedFrom: { from: null, to: lumpIds },
+                mergeReceiptId: { from: null, to: writeReceiptId },
+                reconcileId: { from: null, to: reconcileId },
+                reconciledBankLumpIds: {
+                  from: null,
+                  to: candidate.bankPurchaseIds,
+                },
+                confirmsMerchant: {
+                  from: null,
+                  to: nextConfirmsMerchantResult,
+                },
+              },
+            });
+
+            const afterDigest = await computeGroupedReconcileUndoDigest(
+              innerDb,
+              {
+                orderId,
+                lumpIds,
+                expenseIds: validatedExpenseIds,
+                allocationIds: validatedDonors.map(
+                  (donor) => donor.soleAlloc.id,
+                ),
+                transactionIds: validatedDonors.map(
+                  (donor) => donor.linkedTx.id,
+                ),
+                emailLinkIds: donorEmailLinks.map((row) => row.id),
+                shipmentIds: movedShipmentIds,
+                redirectedEntityIds: transitiveRedirects.map((row) => row.id),
+              },
+            );
+            const receipt = groupedReconcileUndoReceiptSchema.parse({
+              reconcileId,
+              orderPurchaseId: orderId,
+              orderShortcode: orderRow.shortcode,
+              afterDigest,
+              orderBefore,
+              ...(orderExpensesBefore.length > 0
+                ? { orderExpensesBefore }
+                : {}),
+              ...(isEmptyOrder && {
+                joinedLineBefore: validatedDonors[0]!.soleExpense,
+              }),
+              survivorExistingImageIds: survivorAttachments.map(
+                (row) => row.imageId,
+              ),
+              donors: donorReceipts,
+            });
+            await innerQ.insert(decision).values({
+              channel: "assignment",
+              subject: `purchase:${orderId}`,
+              slot: `${GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX}${reconcileId}`,
+              field: DUPLICATE_FOLD_FIELD,
+              kind: "set",
+              value: receipt,
+              ...decisionActor(actor),
+            });
+
+            return nextConfirmsMerchantResult;
+          },
+        );
+
+        await refreshPurchaseReadSnapshots(innerTx, [orderId, ...lumpIds]);
         return resultingConfirmsMerchant;
       },
     );
@@ -7905,35 +7936,6 @@ async function reconcileBankTransactionTarget(
     actor,
     bookingDecisions,
   });
-}
-
-export async function softDeleteEntityRows(
-  tx: Database,
-  entityKind: "purchase" | "expense",
-  ids: readonly string[],
-  now: Date,
-  mergedIntoId?: string,
-): Promise<void> {
-  if (ids.length === 0) return;
-  const q = repositoryQueries(tx);
-  if (entityKind === "expense")
-    // SAFETY: every "expense" caller passes Expense row ids.
-    await removeExpenseChildren(tx, ids as readonly ExpenseId[]);
-  if (mergedIntoId) {
-    await redirectAndTombstoneEntityIdentities(tx, mergedIntoId, ids, now);
-  } else {
-    await tombstoneEntityIdentities(tx, ids, now, { pruneSnapshots: false });
-  }
-  await q
-    .update(searchDocument)
-    .set({ deletedAt: now })
-    .where(
-      and(
-        eq(searchDocument.entityKind, entityKind),
-        inArray(searchDocument.entityId, [...ids]),
-        notDeleted(searchDocument),
-      ),
-    );
 }
 
 type OrderLineDecisionChoice = {
@@ -11446,11 +11448,10 @@ async function applyBankOrderFold(
     };
   }
 
-  let activeSurvivorExpenses: readonly (typeof expense.$inferSelect)[] =
+  const activeSurvivorExpenses: readonly (typeof expense.$inferSelect)[] =
     survivorExpenses;
-  let promotedTransactions: (typeof financialTransaction.$inferSelect)[] = [];
-  let supersededIds = new Set<string>();
-  let appliedFoldRevision = false;
+  const promotedTransactions: (typeof financialTransaction.$inferSelect)[] = [];
+  const supersededIds = new Set<string>();
 
   const [verifiedSurvivorAllocAccounts, verifiedBankAllocAccounts] =
     await Promise.all([
@@ -11633,113 +11634,299 @@ async function applyBankOrderFold(
       };
     }
 
-    const rewritten = await rewriteOrderExpensesFromRevision(tx, {
-      observation,
-      eventKey,
-      scopeDecisions,
-      existingRow: survivorRow,
-      existingItemLines: survivorVendorExpenses,
-      metadataProtectedIds: revisionProtection.metadataProtectedIds,
-      priorOtherObs,
-      booking,
-      enrichment,
-      orderDate,
-      orderTotalMinor,
-      provenance: buildOrderProvenance(eventKey, observation.id),
-      actor,
-    });
-    if (!rewritten) {
-      return {
-        kind: "conservation_mismatch",
-        reason: "bank_duplicate_amount_mismatch",
-        observationId: observation.id,
-        purchaseId: survivorRow.id,
-        expectedMinor: survivorTotalMinor,
-        actualMinor: bankSettledMinor,
-      };
+    const foldRevisionRollback = Symbol("bank_order_fold_abort");
+    class BankOrderFoldAbort extends Error {
+      constructor(readonly result: ReconcilePurchaseOrderResult) {
+        super(String(foldRevisionRollback));
+      }
     }
+    try {
+      return await withTransaction(tx, async (foldTx) => {
+        const foldDb = databaseForTransaction(foldTx);
+        const { value: result } = await withWriteReceipt(
+          foldTx,
+          {
+            section: "bank-order-fold",
+            entityKind: "purchase",
+            survivorId: survivorRow.id,
+            donorIds: [bankDuplicateRow.id],
+            actor,
+          },
+          (writeReceiptId) =>
+            withInTransactionForeignPurchaseFx(foldDb, actor, async () => {
+              const rewritten = await rewriteOrderExpensesFromRevision(foldDb, {
+                observation,
+                eventKey,
+                scopeDecisions,
+                existingRow: survivorRow,
+                existingItemLines: survivorVendorExpenses,
+                metadataProtectedIds: revisionProtection.metadataProtectedIds,
+                priorOtherObs,
+                booking,
+                enrichment,
+                orderDate,
+                orderTotalMinor,
+                provenance: buildOrderProvenance(eventKey, observation.id),
+                actor,
+              });
+              if (!rewritten) {
+                throw new BankOrderFoldAbort({
+                  kind: "conservation_mismatch",
+                  reason: "bank_duplicate_amount_mismatch",
+                  observationId: observation.id,
+                  purchaseId: survivorRow.id,
+                  expectedMinor: survivorTotalMinor,
+                  actualMinor: bankSettledMinor,
+                });
+              }
 
-    activeSurvivorExpenses = await readExpensesOf(q, [survivorRow.id]);
-    promotedTransactions = verifiedBankTxs;
-    supersededIds = new Set(priorOtherObs.map((p) => p.id));
-    appliedFoldRevision = true;
+              const activeExpenses = await readExpensesOf(
+                repositoryQueries(foldDb),
+                [survivorRow.id],
+              );
+              const sources = await readFoldSources(foldDb, [
+                survivorRow.id,
+                bankDuplicateRow.id,
+              ]);
+              const gross = bankDuplicateExpenses.filter(
+                (row) => !bankRefundIds.has(row.id),
+              );
+              const retired = await retireMatchingBankLumpFromLoaded(
+                foldDb,
+                activeExpenses.filter((row) => !survivorRefundIds.has(row.id)),
+                gross,
+                actor,
+                allowDirectMismatchFold
+                  ? { matchTotalMinor: bankSettledMinor }
+                  : undefined,
+              );
+              if (!retired) {
+                throw createAppError(
+                  "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+                  "Bank duplicate lump could not be retired after applying the revised order receipt.",
+                );
+              }
+              await foldChargeInto(
+                foldTx,
+                bankDuplicateRow.id,
+                survivorRow.id,
+                actor,
+              );
+              await validateProductPolicy(foldTx, {
+                purchaseId: survivorRow.id,
+              });
+              if (verifiedBankTxs.length > 0) {
+                await promoteOrderProvenTransactions(foldDb, {
+                  purchaseId: survivorRow.id,
+                  transactions: verifiedBankTxs,
+                  actor,
+                });
+              }
+              const [current] = await repositoryQueries(foldDb)
+                .select()
+                .from(purchase)
+                .where(eq(purchase.id, survivorRow.id));
+              await applyPurchaseEnrichment(
+                foldDb,
+                current!,
+                enrichment,
+                actor,
+                {
+                  provenance: buildOrderProvenance(eventKey, observation.id),
+                },
+              );
+              if (
+                isForeignCurrency(effectiveCurrency) &&
+                foreignCoverageComplete
+              ) {
+                await snapForeignPurchasesFxAfterCommit(foldDb, [
+                  survivorRow.id,
+                ]);
+              }
+              await bindFoldSources(foldDb, {
+                observation,
+                survivorRow,
+                effectiveVendorId,
+                enrichment,
+                sources,
+                supersededIds: new Set(priorOtherObs.map((p) => p.id)),
+                windowDays: input.windowDays,
+                actor,
+              });
+              await verifyFoldBindings(
+                foldDb,
+                [...sources, observation],
+                survivorRow.id,
+              );
+              await promoteSettledPurchaseIfProven(foldDb, {
+                purchaseId: survivorRow.id,
+                vendorRow,
+                observation,
+                candidate,
+                canonOrderId: enrichment.orderId ?? null,
+                purchaserId,
+                eventKey,
+                actor,
+              });
+              await logAuditEntry(foldDb, actor, {
+                entityKind: "purchase",
+                entityId: survivorRow.id,
+                action: "update",
+                changes: {
+                  mergedFrom: { from: null, to: [bankDuplicateRow.id] },
+                  mergeReceiptId: { from: null, to: writeReceiptId },
+                },
+              });
+              await closeFoldedPurchases(foldDb, survivorRow.id, [
+                bankDuplicateRow.id,
+              ]);
+              return {
+                kind: "merged_duplicate" as const,
+                purchaseId: survivorRow.id,
+                purchaseShortcode: survivorRow.shortcode,
+                mergedPurchaseId: bankDuplicateRow.id,
+                mergedPurchaseShortcode: bankDuplicateRow.shortcode,
+                transferredAllocations: bankDuplicateAllocs.length,
+              };
+            }),
+        );
+        return result;
+      });
+    } catch (error) {
+      if (error instanceof BankOrderFoldAbort) return error.result;
+      throw error;
+    }
   }
 
-  const sources = await readFoldSources(tx, [
-    survivorRow.id,
-    bankDuplicateRow.id,
-  ]);
-  // Only the gross lump is replaced. The shared fold carries the paired
-  // credit, allocations, accepted source links and metadata atomically.
-  const gross = bankDuplicateExpenses.filter(
-    (row) => !bankRefundIds.has(row.id),
-  );
-  const retired = await retireMatchingBankLumpFromLoaded(
-    tx,
-    activeSurvivorExpenses.filter((row) => !survivorRefundIds.has(row.id)),
-    gross,
-    actor,
-    allowDirectMismatchFold ? { matchTotalMinor: bankSettledMinor } : undefined,
-  );
-  if (!retired) {
-    if (appliedFoldRevision) {
-      // Throw inside the foldBankOrder savepoint so the revision rolls back atomically.
-      throw createAppError(
-        "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-        "Bank duplicate lump could not be retired after applying the revised order receipt.",
+  class BankOrderFoldUnreplaceable extends Error {
+    constructor(readonly result: ReconcilePurchaseOrderResult) {
+      super("bank_lump_not_replaceable");
+    }
+  }
+  try {
+    return await withTransaction(tx, async (foldTx) => {
+      const foldDb = databaseForTransaction(foldTx);
+      const sources = await readFoldSources(foldDb, [
+        survivorRow.id,
+        bankDuplicateRow.id,
+      ]);
+      const gross = bankDuplicateExpenses.filter(
+        (row) => !bankRefundIds.has(row.id),
       );
-    }
-    return {
-      kind: "conservation_mismatch",
-      reason: "bank_lump_not_replaceable",
-      observationId: observation.id,
-      purchaseId: survivorRow.id,
-      expectedMinor: survivorTotalMinor,
-      actualMinor: sumMinor(gross.map((row) => row.cost ?? 0n)),
-    };
-  }
-  await withTransaction(tx, async (inner) => {
-    await foldChargeInto(inner, bankDuplicateRow.id, survivorRow.id, actor);
-    await validateProductPolicy(inner, { purchaseId: survivorRow.id });
-  });
-  if (promotedTransactions.length > 0) {
-    await promoteOrderProvenTransactions(tx, {
-      purchaseId: survivorRow.id,
-      transactions: promotedTransactions,
-      actor,
+      const { value: result } = await withWriteReceipt(
+        foldTx,
+        {
+          section: "bank-order-fold",
+          entityKind: "purchase",
+          survivorId: survivorRow.id,
+          donorIds: [bankDuplicateRow.id],
+          actor,
+        },
+        (writeReceiptId) =>
+          withInTransactionForeignPurchaseFx(foldDb, actor, async () => {
+            // Only the gross lump is replaced. The shared fold carries the paired
+            // credit, allocations, accepted source links and metadata atomically.
+            const retired = await retireMatchingBankLumpFromLoaded(
+              foldDb,
+              activeSurvivorExpenses.filter(
+                (row) => !survivorRefundIds.has(row.id),
+              ),
+              gross,
+              actor,
+              allowDirectMismatchFold
+                ? { matchTotalMinor: bankSettledMinor }
+                : undefined,
+            );
+            if (!retired) {
+              throw new BankOrderFoldUnreplaceable({
+                kind: "conservation_mismatch",
+                reason: "bank_lump_not_replaceable",
+                observationId: observation.id,
+                purchaseId: survivorRow.id,
+                expectedMinor: survivorTotalMinor,
+                actualMinor: sumMinor(gross.map((row) => row.cost ?? 0n)),
+              });
+            }
+            await foldChargeInto(
+              foldTx,
+              bankDuplicateRow.id,
+              survivorRow.id,
+              actor,
+            );
+            await validateProductPolicy(foldTx, { purchaseId: survivorRow.id });
+            if (promotedTransactions.length > 0) {
+              await promoteOrderProvenTransactions(foldDb, {
+                purchaseId: survivorRow.id,
+                transactions: promotedTransactions,
+                actor,
+              });
+            }
+            const [current] = await repositoryQueries(foldDb)
+              .select()
+              .from(purchase)
+              .where(eq(purchase.id, survivorRow.id));
+            await applyPurchaseEnrichment(foldDb, current!, enrichment, actor, {
+              provenance: buildOrderProvenance(eventKey, observation.id),
+            });
+            if (
+              isForeignCurrency(effectiveCurrency) &&
+              foreignCoverageComplete
+            ) {
+              await snapForeignPurchasesFxAfterCommit(foldDb, [survivorRow.id]);
+            }
+            await bindFoldSources(foldDb, {
+              observation,
+              survivorRow,
+              effectiveVendorId,
+              enrichment,
+              sources,
+              supersededIds,
+              windowDays: input.windowDays,
+              actor,
+            });
+            await verifyFoldBindings(
+              foldDb,
+              [...sources, observation],
+              survivorRow.id,
+            );
+            await promoteSettledPurchaseIfProven(foldDb, {
+              purchaseId: survivorRow.id,
+              vendorRow,
+              observation,
+              candidate,
+              canonOrderId: enrichment.orderId ?? null,
+              purchaserId,
+              eventKey,
+              actor,
+            });
+            await logAuditEntry(foldDb, actor, {
+              entityKind: "purchase",
+              entityId: survivorRow.id,
+              action: "update",
+              changes: {
+                mergedFrom: { from: null, to: [bankDuplicateRow.id] },
+                mergeReceiptId: { from: null, to: writeReceiptId },
+              },
+            });
+            await closeFoldedPurchases(foldDb, survivorRow.id, [
+              bankDuplicateRow.id,
+            ]);
+            return {
+              kind: "merged_duplicate" as const,
+              purchaseId: survivorRow.id,
+              purchaseShortcode: survivorRow.shortcode,
+              mergedPurchaseId: bankDuplicateRow.id,
+              mergedPurchaseShortcode: bankDuplicateRow.shortcode,
+              transferredAllocations: bankDuplicateAllocs.length,
+            };
+          }),
+      );
+      return result;
     });
+  } catch (error) {
+    if (error instanceof BankOrderFoldUnreplaceable) return error.result;
+    throw error;
   }
-  const [current] = await repositoryQueries(tx)
-    .select()
-    .from(purchase)
-    .where(eq(purchase.id, survivorRow.id));
-  await applyPurchaseEnrichment(tx, current!, enrichment, actor, {
-    provenance: buildOrderProvenance(eventKey, observation.id),
-  });
-  if (isForeignCurrency(effectiveCurrency) && foreignCoverageComplete) {
-    await snapForeignPurchasesFxAfterCommit(tx, [survivorRow.id]);
-  }
-  await bindFoldSources(tx, {
-    observation,
-    survivorRow,
-    effectiveVendorId,
-    enrichment,
-    sources,
-    supersededIds,
-    windowDays: input.windowDays,
-    actor,
-  });
-  await verifyFoldBindings(tx, [...sources, observation], survivorRow.id);
-  await closeFoldedPurchases(tx, survivorRow.id, [bankDuplicateRow.id]);
-
-  return {
-    kind: "merged_duplicate",
-    purchaseId: survivorRow.id,
-    purchaseShortcode: survivorRow.shortcode,
-    mergedPurchaseId: bankDuplicateRow.id,
-    mergedPurchaseShortcode: bankDuplicateRow.shortcode,
-    transferredAllocations: bankDuplicateAllocs.length,
-  };
 }
 
 /** Live charges of one account and amount within the posting window of a day. */
@@ -13753,383 +13940,420 @@ async function applyBankOrderSetFold(
     }),
   );
 
-  // 3. Retire ALL validated lump expenses in one batch (only after whole-set validation).
-  const unallocatedTotalMinor = sumMinor(
-    plan.legs
-      .filter((l) => l.source === "unallocated")
-      .map((l) => l.amountMinor),
-  );
-  const retired = await retireValidatedSettlementSetLumps(tx, {
-    survivorExpenses,
-    lumpExpenses: validatedLumpExpenses,
-    unallocatedTotalMinor,
-    existingPositiveAllocatedMinor,
-    unbackedStoredValueMinor: plan.unbackedStoredValueMinor,
-    actor,
-    provenance,
-  });
-  if (!retired) {
-    throw createAppError(
-      "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-      "Bank lump set failed whole-set retirement validation.",
+  // 3-9. Execute the settlement fold; when retiring/folding bank lumps, wrap in
+  // its own named WriteReceipt section so undoing the fold leaves any outer
+  // import work (including a newly created order survivor) intact.
+  const executeSettlementSetFold = async (
+    writeReceiptId: string | null,
+  ): Promise<ReconcilePurchaseOrderResult> => {
+    // 3. Retire ALL validated lump expenses in one batch (only after whole-set validation).
+    const unallocatedTotalMinor = sumMinor(
+      plan.legs
+        .filter((l) => l.source === "unallocated")
+        .map((l) => l.amountMinor),
     );
-  }
+    const retired = await retireValidatedSettlementSetLumps(tx, {
+      survivorExpenses,
+      lumpExpenses: validatedLumpExpenses,
+      unallocatedTotalMinor,
+      existingPositiveAllocatedMinor,
+      unbackedStoredValueMinor: plan.unbackedStoredValueMinor,
+      actor,
+      provenance,
+    });
+    if (!retired) {
+      throw createAppError(
+        "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+        "Bank lump set failed whole-set retirement validation.",
+      );
+    }
 
-  // 4. Fold every bank lump Purchase into survivorRow via `foldChargeInto` and
-  // attach unallocated legs, collecting FX snap enrollments so we execute FX
-  // snapping inside the transaction BEFORE sealing `afterDigest`.
-  const createdAllocations: Array<{
-    allocationId: string;
-    transactionId: string;
-    amountMinor: string;
-  }> = [];
-  const { purchaseIds: fxPurchaseIds } = await collectForeignPurchaseFxSnaps(
-    async () => {
-      if (lumpPurchaseIds.length > 0) {
-        await withTransaction(tx, async (inner) => {
-          for (const lumpId of lumpPurchaseIds) {
-            await foldChargeInto(inner, lumpId, survivorRow.id, actor);
-          }
-          await validateProductPolicy(inner, { purchaseId: survivorRow.id });
-        });
-        // Ensure a bank lump never asserts confirmsMerchant=true when unmatched or blocked by policy.
-        const confirmsMerchantDowngrades: {
-          allocationId: string;
-          confirmsMerchant: boolean;
-        }[] = [];
-        for (const leg of plan.legs) {
-          if (leg.source === "bank_lump") {
-            const lumpAlloc = lumpAllocByPurchaseId.get(
-              parseEntityId("purchase", leg.bankLumpPurchaseId!),
-            );
-            const matchedTx = txById.get(leg.transactionId);
-            if (lumpAlloc && lumpAlloc.confirmsMerchant) {
-              const nextConfirmsMerchant = matchedTx
-                ? await resolveAllocationConfirmsMerchant(tx, {
-                    merchant: matchedTx.merchant,
-                    rawDescription: matchedTx.rawDescription,
-                    targetVendorId: survivorRow.vendorId,
-                    requested: leg.confirmsMerchant,
-                  })
-                : false;
-              if (!nextConfirmsMerchant) {
-                confirmsMerchantDowngrades.push({
-                  allocationId: lumpAlloc.id,
-                  confirmsMerchant: false,
-                });
+    // 4. Fold every bank lump Purchase into survivorRow via `foldChargeInto` and
+    // attach unallocated legs, collecting FX snap enrollments so we execute FX
+    // snapping inside the transaction BEFORE sealing `afterDigest`.
+    const createdAllocations: Array<{
+      allocationId: string;
+      transactionId: string;
+      amountMinor: string;
+    }> = [];
+    const { purchaseIds: fxPurchaseIds } = await collectForeignPurchaseFxSnaps(
+      async () => {
+        if (lumpPurchaseIds.length > 0) {
+          await withTransaction(tx, async (inner) => {
+            for (const lumpId of lumpPurchaseIds) {
+              await foldChargeInto(inner, lumpId, survivorRow.id, actor);
+            }
+            await validateProductPolicy(inner, { purchaseId: survivorRow.id });
+          });
+          // Ensure a bank lump never asserts confirmsMerchant=true when unmatched or blocked by policy.
+          const confirmsMerchantDowngrades: {
+            allocationId: string;
+            confirmsMerchant: boolean;
+          }[] = [];
+          for (const leg of plan.legs) {
+            if (leg.source === "bank_lump") {
+              const lumpAlloc = lumpAllocByPurchaseId.get(
+                parseEntityId("purchase", leg.bankLumpPurchaseId!),
+              );
+              const matchedTx = txById.get(leg.transactionId);
+              if (lumpAlloc && lumpAlloc.confirmsMerchant) {
+                const nextConfirmsMerchant = matchedTx
+                  ? await resolveAllocationConfirmsMerchant(tx, {
+                      merchant: matchedTx.merchant,
+                      rawDescription: matchedTx.rawDescription,
+                      targetVendorId: survivorRow.vendorId,
+                      requested: leg.confirmsMerchant,
+                    })
+                  : false;
+                if (!nextConfirmsMerchant) {
+                  confirmsMerchantDowngrades.push({
+                    allocationId: lumpAlloc.id,
+                    confirmsMerchant: false,
+                  });
+                }
               }
             }
           }
-        }
-        if (confirmsMerchantDowngrades.length > 0) {
-          await restoreSettlementAllocations(
-            tx,
-            { updates: confirmsMerchantDowngrades },
-            actor,
-          );
-        }
-      }
-
-      // 5. Attach all matched unallocated transactions onto survivorRow.
-      const unallocatedLegs = plan.legs.filter(
-        (leg) => leg.source === "unallocated",
-      );
-      if (unallocatedLegs.length > 0) {
-        const committed = await commitSettlementAllocations(
-          tx,
-          unallocatedLegs.map((leg) => ({
-            transactionId: txById.get(leg.transactionId)!.id,
-            next: [
-              {
-                purchaseId: survivorRow.id,
-                amountMinor: leg.amountMinor,
-                confirmsMerchant: leg.confirmsMerchant,
-              },
-            ],
-          })),
-          actor,
-          { merchantConfirmation: "policy" },
-        );
-        for (const leg of unallocatedLegs) {
-          const matchedTx = txById.get(leg.transactionId)!;
-          const inserted = committed.allocationsByTransaction.get(
-            matchedTx.id,
-          )?.[0];
-          if (inserted) {
-            createdAllocations.push({
-              allocationId: inserted.id,
-              transactionId: matchedTx.id,
-              amountMinor: leg.amountMinor.toString(),
-            });
+          if (confirmsMerchantDowngrades.length > 0) {
+            await restoreSettlementAllocations(
+              tx,
+              { updates: confirmsMerchantDowngrades },
+              actor,
+            );
           }
-          await Promise.all([
-            withKernelApply(provenance, () =>
-              logAuditEntry(tx, actor, {
-                entityKind: "purchase",
-                entityId: survivorRow.id,
-                action: "update",
-                changes: {
-                  allocationAdded: {
-                    from: null,
-                    to: {
-                      transactionId: matchedTx.id,
-                      transactionShortcode: matchedTx.shortcode,
-                      amountMinor: leg.amountMinor.toString(),
+        }
+
+        // 5. Attach all matched unallocated transactions onto survivorRow.
+        const unallocatedLegs = plan.legs.filter(
+          (leg) => leg.source === "unallocated",
+        );
+        if (unallocatedLegs.length > 0) {
+          const committed = await commitSettlementAllocations(
+            tx,
+            unallocatedLegs.map((leg) => ({
+              transactionId: txById.get(leg.transactionId)!.id,
+              next: [
+                {
+                  purchaseId: survivorRow.id,
+                  amountMinor: leg.amountMinor,
+                  confirmsMerchant: leg.confirmsMerchant,
+                },
+              ],
+            })),
+            actor,
+            { merchantConfirmation: "policy" },
+          );
+          for (const leg of unallocatedLegs) {
+            const matchedTx = txById.get(leg.transactionId)!;
+            const inserted = committed.allocationsByTransaction.get(
+              matchedTx.id,
+            )?.[0];
+            if (inserted) {
+              createdAllocations.push({
+                allocationId: inserted.id,
+                transactionId: matchedTx.id,
+                amountMinor: leg.amountMinor.toString(),
+              });
+            }
+            await Promise.all([
+              withKernelApply(provenance, () =>
+                logAuditEntry(tx, actor, {
+                  entityKind: "purchase",
+                  entityId: survivorRow.id,
+                  action: "update",
+                  changes: {
+                    allocationAdded: {
+                      from: null,
+                      to: {
+                        transactionId: matchedTx.id,
+                        transactionShortcode: matchedTx.shortcode,
+                        amountMinor: leg.amountMinor.toString(),
+                      },
                     },
                   },
-                },
-              }),
-            ),
-            dismissNeedsYouForRecord(tx, "financialTransaction", matchedTx.id),
-          ]);
+                }),
+              ),
+              dismissNeedsYouForRecord(
+                tx,
+                "financialTransaction",
+                matchedTx.id,
+              ),
+            ]);
+          }
         }
-      }
-    },
-  );
+      },
+      writeReceiptId ?? currentWriteReceiptId(tx),
+    );
 
-  // 6. Promote all order-proven transactions.
-  await promoteOrderProvenTransactions(tx, {
-    purchaseId: survivorRow.id,
-    transactions: plan.legs.flatMap((leg) => {
-      const row = txById.get(leg.transactionId);
-      return row ? [row] : [];
-    }),
-    actor,
-  });
-  const postPromoteRows = await q
-    .select({
-      id: financialTransaction.id,
-      proofTier: financialTransaction.proofTier,
-    })
-    .from(financialTransaction)
-    .where(inArray(financialTransaction.id, allLegTxIds));
-  const promotedProofTiers = postPromoteRows.flatMap((row) => {
-    const beforeTier = proofTierBeforeByTx.get(row.id);
-    return beforeTier && beforeTier !== row.proofTier
-      ? [{ transactionId: row.id, proofTierBefore: beforeTier }]
-      : [];
-  });
-
-  // 7. Enrich survivor & preserve provenance / source bindings.
-  if (!createdNewSurvivor) {
-    const [current] = await q
-      .select()
-      .from(purchase)
-      .where(eq(purchase.id, survivorRow.id));
-    await applyPurchaseEnrichment(tx, current!, enrichment, actor, {
-      provenance,
-    });
-    await bindFoldSources(tx, {
-      observation,
-      survivorRow,
-      effectiveVendorId,
-      enrichment,
-      sources,
-      windowDays: input.windowDays,
+    // 6. Promote all order-proven transactions.
+    await promoteOrderProvenTransactions(tx, {
+      purchaseId: survivorRow.id,
+      transactions: plan.legs.flatMap((leg) => {
+        const row = txById.get(leg.transactionId);
+        return row ? [row] : [];
+      }),
       actor,
     });
-    if (sources.length > 0) {
-      await verifyFoldBindings(tx, [...sources, observation], survivorRow.id);
-    }
-  }
-
-  // 8. Verify final allocations, retired lumps, and money conservation inside the savepoint.
-  const finalSurvivorAllocs = await verifySettlementSetPostState(tx, {
-    survivorId: survivorRow.id,
-    lumpPurchaseIds,
-    allLegTxIds,
-    txById,
-    plan,
-    orderTotalMinor,
-  });
-
-  // 8b. Promote the surviving Purchase to its proven more-specific sibling
-  // Vendor inside the fold savepoint BEFORE sealing `afterDigest`, so undo
-  // verifies the post-promotion digest and restores the previous Vendor.
-  await promoteSettledPurchaseIfProven(tx, {
-    purchaseId: survivorRow.id,
-    vendorRow: input.vendorRow,
-    observation,
-    candidate: input.candidate,
-    canonOrderId: input.canonOrderId,
-    purchaserId: input.purchaserId,
-    eventKey,
-    actor,
-  });
-
-  // 9. Snap any collected foreign-currency FX inside the transaction BEFORE
-  // sealing `afterDigest`, dismiss NeedsYou on retired lumps, refresh snapshots,
-  // record undo receipt, and audit.
-  await snapForeignPurchasesFxInTransaction(
-    tx,
-    fxPurchaseIds,
-    internalStep(actor),
-  );
-  const survivorExpensesBefore = createdNewSurvivor
-    ? undefined
-    : await captureFxAffectedSurvivorExpenses(
-        q,
-        survivorExpenses,
-        survivorExpenseAttributionsBefore,
-      );
-  const fxAffectedExpenseIds =
-    survivorExpensesBefore?.map((e) => parseEntityId("expense", e.id)) ?? [];
-  await closeFoldedPurchases(tx, survivorRow.id, lumpPurchaseIds);
-
-  const [aliasesAfter, emailLinkDecisionsAfter] = await Promise.all([
-    q
-      .select({ id: entityExternalId.id })
-      .from(entityExternalId)
-      .where(
-        and(
-          eq(entityExternalId.entityKind, "purchase"),
-          eq(entityExternalId.entityId, survivorRow.id),
-          notDeleted(entityExternalId),
-        ),
-      )
-      .orderBy(asc(entityExternalId.id)),
-    q
+    const postPromoteRows = await q
       .select({
-        subject: decisionCurrentState.subject,
-        slot: decisionCurrentState.slot,
+        id: financialTransaction.id,
+        proofTier: financialTransaction.proofTier,
       })
-      .from(decisionCurrentState)
-      .where(
-        and(
-          eq(decisionCurrentState.channel, "assignment"),
-          eq(decisionCurrentState.kind, "set"),
-          sql`${decisionCurrentState.slot} LIKE ${`link:${survivorRow.id}:%`}`,
+      .from(financialTransaction)
+      .where(inArray(financialTransaction.id, allLegTxIds));
+    const promotedProofTiers = postPromoteRows.flatMap((row) => {
+      const beforeTier = proofTierBeforeByTx.get(row.id);
+      return beforeTier && beforeTier !== row.proofTier
+        ? [{ transactionId: row.id, proofTierBefore: beforeTier }]
+        : [];
+    });
+
+    // 7. Enrich survivor & preserve provenance / source bindings.
+    if (!createdNewSurvivor) {
+      const [current] = await q
+        .select()
+        .from(purchase)
+        .where(eq(purchase.id, survivorRow.id));
+      await applyPurchaseEnrichment(tx, current!, enrichment, actor, {
+        provenance,
+      });
+      await bindFoldSources(tx, {
+        observation,
+        survivorRow,
+        effectiveVendorId,
+        enrichment,
+        sources,
+        windowDays: input.windowDays,
+        actor,
+      });
+      if (sources.length > 0) {
+        await verifyFoldBindings(tx, [...sources, observation], survivorRow.id);
+      }
+    }
+
+    // 8. Verify final allocations, retired lumps, and money conservation inside the savepoint.
+    const finalSurvivorAllocs = await verifySettlementSetPostState(tx, {
+      survivorId: survivorRow.id,
+      lumpPurchaseIds,
+      allLegTxIds,
+      txById,
+      plan,
+      orderTotalMinor,
+    });
+
+    // 8b. Promote the surviving Purchase to its proven more-specific sibling
+    // Vendor inside the fold savepoint BEFORE sealing `afterDigest`, so undo
+    // verifies the post-promotion digest and restores the previous Vendor.
+    await promoteSettledPurchaseIfProven(tx, {
+      purchaseId: survivorRow.id,
+      vendorRow: input.vendorRow,
+      observation,
+      candidate: input.candidate,
+      canonOrderId: input.canonOrderId,
+      purchaserId: input.purchaserId,
+      eventKey,
+      actor,
+    });
+
+    // 9. Snap any collected foreign-currency FX inside the transaction BEFORE
+    // sealing `afterDigest`, dismiss NeedsYou on retired lumps, refresh snapshots,
+    // record undo receipt, and audit.
+    await snapForeignPurchasesFxInTransaction(
+      tx,
+      fxPurchaseIds,
+      internalStep(actor),
+    );
+    const survivorExpensesBefore = createdNewSurvivor
+      ? undefined
+      : await captureFxAffectedSurvivorExpenses(
+          q,
+          survivorExpenses,
+          survivorExpenseAttributionsBefore,
+        );
+    const fxAffectedExpenseIds =
+      survivorExpensesBefore?.map((e) => parseEntityId("expense", e.id)) ?? [];
+    await closeFoldedPurchases(tx, survivorRow.id, lumpPurchaseIds);
+
+    const [aliasesAfter, emailLinkDecisionsAfter] = await Promise.all([
+      q
+        .select({ id: entityExternalId.id })
+        .from(entityExternalId)
+        .where(
+          and(
+            eq(entityExternalId.entityKind, "purchase"),
+            eq(entityExternalId.entityId, survivorRow.id),
+            notDeleted(entityExternalId),
+          ),
+        )
+        .orderBy(asc(entityExternalId.id)),
+      q
+        .select({
+          subject: decisionCurrentState.subject,
+          slot: decisionCurrentState.slot,
+        })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            eq(decisionCurrentState.channel, "assignment"),
+            eq(decisionCurrentState.kind, "set"),
+            sql`${decisionCurrentState.slot} LIKE ${`link:${survivorRow.id}:%`}`,
+          ),
+        )
+        .orderBy(
+          asc(decisionCurrentState.subject),
+          asc(decisionCurrentState.slot),
         ),
+    ]);
+    const createdOrderAliasIds = aliasesAfter
+      .filter((row) => !aliasIdsBefore.has(row.id))
+      .map((row) => row.id);
+    const createdEmailLinkDecisions = emailLinkDecisionsAfter
+      .filter(
+        (row) =>
+          row.subject.startsWith("email:") &&
+          !emailLinkKeysBefore.has(`${row.subject}|${row.slot}`),
       )
-      .orderBy(
-        asc(decisionCurrentState.subject),
-        asc(decisionCurrentState.slot),
-      ),
-  ]);
-  const createdOrderAliasIds = aliasesAfter
-    .filter((row) => !aliasIdsBefore.has(row.id))
-    .map((row) => row.id);
-  const createdEmailLinkDecisions = emailLinkDecisionsAfter
-    .filter(
-      (row) =>
-        row.subject.startsWith("email:") &&
-        !emailLinkKeysBefore.has(`${row.subject}|${row.slot}`),
-    )
-    .map((row) => ({
-      subject: row.subject,
-      slot: row.slot,
-      emailId: row.subject.slice("email:".length),
-    }));
+      .map((row) => ({
+        subject: row.subject,
+        slot: row.slot,
+        emailId: row.subject.slice("email:".length),
+      }));
 
-  const afterDigest = await computeSettlementFoldDependencyDigest(tx, {
-    survivorPurchaseId: survivorRow.id,
-    lumpPurchaseIds,
-    lumpExpenseIds: validatedLumpExpenses.map((e) => e.id),
-    legTransactionIds: allLegTxIds,
-    observationIds: sourceBindingsBefore.map((b) => b.observationId),
-    transitiveRedirectEntityIds: transitiveRedirects.map((r) => r.entityId),
-    includeFx: true,
-    fxAffectedExpenseIds,
-    expenseDigestVersion: 1,
-    createdExpenseIds: createdExpenseIds.map((id) =>
-      parseEntityId("expense", id),
-    ),
-  });
-  const actorKind =
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const);
-  await q.insert(decision).values({
-    channel: "assignment",
-    kind: "set",
-    subject: settlementFoldSubject(survivorRow.id),
-    slot: SETTLEMENT_FOLD_SLOT,
-    field: SETTLEMENT_FOLD_SLOT,
-    value: {
-      foldId,
+    const afterDigest = await computeSettlementFoldDependencyDigest(tx, {
       survivorPurchaseId: survivorRow.id,
-      effectiveVendorId,
-      createdNewSurvivor,
-      createdExpenseIds,
-      survivorBefore: survivorBeforeSnapshot,
-      ...(survivorExpensesBefore?.length ? { survivorExpensesBefore } : {}),
-      retiredLumps: retiredLumpSnapshots,
-      createdAllocations,
-      sourceBindingsBefore,
-      promotedProofTiers,
-      transitiveRedirects,
-      createdOrderAliasIds,
-      createdEmailLinkDecisions,
-      digestIncludesFx: true,
+      lumpPurchaseIds,
+      lumpExpenseIds: validatedLumpExpenses.map((e) => e.id),
+      legTransactionIds: allLegTxIds,
+      observationIds: sourceBindingsBefore.map((b) => b.observationId),
+      transitiveRedirectEntityIds: transitiveRedirects.map((r) => r.entityId),
+      includeFx: true,
+      fxAffectedExpenseIds,
       expenseDigestVersion: 1,
-      afterDigest,
-    },
-    other: null,
-    actorKind,
-    actorId: actor.agentId ?? actor.userId,
-  });
+      createdExpenseIds: createdExpenseIds.map((id) =>
+        parseEntityId("expense", id),
+      ),
+    });
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    await q.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      subject: settlementFoldSubject(survivorRow.id),
+      slot: SETTLEMENT_FOLD_SLOT,
+      field: SETTLEMENT_FOLD_SLOT,
+      value: {
+        foldId,
+        survivorPurchaseId: survivorRow.id,
+        effectiveVendorId,
+        createdNewSurvivor,
+        createdExpenseIds,
+        survivorBefore: survivorBeforeSnapshot,
+        ...(survivorExpensesBefore?.length ? { survivorExpensesBefore } : {}),
+        retiredLumps: retiredLumpSnapshots,
+        createdAllocations,
+        sourceBindingsBefore,
+        promotedProofTiers,
+        transitiveRedirects,
+        createdOrderAliasIds,
+        createdEmailLinkDecisions,
+        digestIncludesFx: true,
+        expenseDigestVersion: 1,
+        afterDigest,
+      },
+      other: null,
+      actorKind,
+      actorId: actor.agentId ?? actor.userId,
+    });
 
-  await withKernelApply(provenance, () =>
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: survivorRow.id,
-      action: "update",
-      changes: {
-        settlementSetConverged: {
-          from: null,
-          to: {
-            foldId,
-            observationId: observation.id,
-            foldedPurchaseIds: lumpPurchaseIds,
-            attachedTransactionIds: plan.unallocatedTransactionIds,
-            settledTransactionIds: plan.legs.map((l) => l.transactionId),
-            newlySettledMinor: plan.newlySettledMinor.toString(),
-            unbackedStoredValueMinor: plan.unbackedStoredValueMinor.toString(),
+    await withKernelApply(provenance, () =>
+      logAuditEntry(tx, actor, {
+        entityKind: "purchase",
+        entityId: survivorRow.id,
+        action: "update",
+        changes: {
+          ...(lumpPurchaseIds.length > 0
+            ? {
+                mergedFrom: { from: null, to: lumpPurchaseIds },
+                ...(writeReceiptId
+                  ? { mergeReceiptId: { from: null, to: writeReceiptId } }
+                  : {}),
+              }
+            : {}),
+          settlementSetConverged: {
+            from: null,
+            to: {
+              foldId,
+              observationId: observation.id,
+              foldedPurchaseIds: lumpPurchaseIds,
+              attachedTransactionIds: plan.unallocatedTransactionIds,
+              settledTransactionIds: plan.legs.map((l) => l.transactionId),
+              newlySettledMinor: plan.newlySettledMinor.toString(),
+              unbackedStoredValueMinor:
+                plan.unbackedStoredValueMinor.toString(),
+            },
           },
         },
-      },
-    }),
-  );
+      }),
+    );
 
-  if (plan.bankLumpsToFold.length > 0) {
-    const firstLump = plan.bankLumpsToFold[0]!;
+    if (plan.bankLumpsToFold.length > 0) {
+      const firstLump = plan.bankLumpsToFold[0]!;
+      return {
+        kind: "merged_duplicate",
+        purchaseId: survivorRow.id,
+        purchaseShortcode: survivorRow.shortcode,
+        mergedPurchaseId: firstLump.purchaseId,
+        mergedPurchaseShortcode: firstLump.shortcode,
+        mergedPurchaseIds: lumpPurchaseIds,
+        matchedTransactionIds: plan.legs.map((l) => l.transactionId),
+        transferredAllocations: plan.legs.length,
+        settlementFoldId: foldId,
+      };
+    }
+    if (createdNewSurvivor) {
+      return {
+        kind: "created_from_order",
+        purchaseId: survivorRow.id,
+        purchaseShortcode: survivorRow.shortcode,
+        createdExpenseIds,
+        matchedTransactionIds: plan.legs.map((l) => l.transactionId),
+        paymentOutcomes: [],
+        settlementFoldId: foldId,
+      };
+    }
+    const firstLeg = plan.legs[0]!;
+    const matchedAlloc = finalSurvivorAllocs.find(
+      (a) => a.transactionId === firstLeg.transactionId,
+    );
     return {
-      kind: "merged_duplicate",
+      kind: "allocated_existing",
       purchaseId: survivorRow.id,
       purchaseShortcode: survivorRow.shortcode,
-      mergedPurchaseId: firstLump.purchaseId,
-      mergedPurchaseShortcode: firstLump.shortcode,
-      mergedPurchaseIds: lumpPurchaseIds,
-      matchedTransactionIds: plan.legs.map((l) => l.transactionId),
-      transferredAllocations: plan.legs.length,
+      transactionId: firstLeg.transactionId,
+      allocationId: matchedAlloc!.id,
       settlementFoldId: foldId,
     };
-  }
-  if (createdNewSurvivor) {
-    return {
-      kind: "created_from_order",
-      purchaseId: survivorRow.id,
-      purchaseShortcode: survivorRow.shortcode,
-      createdExpenseIds,
-      matchedTransactionIds: plan.legs.map((l) => l.transactionId),
-      paymentOutcomes: [],
-      settlementFoldId: foldId,
-    };
-  }
-  const firstLeg = plan.legs[0]!;
-  const matchedAlloc = finalSurvivorAllocs.find(
-    (a) => a.transactionId === firstLeg.transactionId,
-  );
-  return {
-    kind: "allocated_existing",
-    purchaseId: survivorRow.id,
-    purchaseShortcode: survivorRow.shortcode,
-    transactionId: firstLeg.transactionId,
-    allocationId: matchedAlloc!.id,
-    settlementFoldId: foldId,
   };
+
+  if (lumpPurchaseIds.length > 0) {
+    const { value } = await withWriteReceipt(
+      tx,
+      {
+        section: "bank-order-set-fold",
+        entityKind: "purchase",
+        survivorId: survivorRow.id,
+        donorIds: lumpPurchaseIds,
+        actor,
+      },
+      (writeReceiptId) => executeSettlementSetFold(writeReceiptId),
+    );
+    return value;
+  }
+  return executeSettlementSetFold(null);
 }
 
 const foldBankOrderSet = (tx: Database, input: BankOrderSetFoldInput) =>
@@ -14576,7 +14800,6 @@ async function loadOrderCandidateGraph(
         `orderObservation:${observation.id}`,
         eventKey,
         `purchaseEvent:${eventKey}`,
-        ...(linkedPurchaseId ? [`purchase:${linkedPurchaseId}`] : []),
       ]),
       purchaseIds.length > 0
         ? q
@@ -15500,19 +15723,30 @@ async function handleCancelledExistingOrderPurchase(
 }
 
 /** Live Expenses and matching credit allocations that are refund-paired on this Purchase. */
-async function refundPairedGraphIds(
+export async function refundPairedGraphIds(
   tx: Database,
   expenses: readonly (typeof expense.$inferSelect)[],
   allocations: readonly (typeof financialTransactionAllocation.$inferSelect)[],
-): Promise<{ expenseIds: Set<string>; allocationIds: Set<string> }> {
-  const credits = expenses.filter(
-    (e) => e.bookingTransactionCode && e.cost !== null && e.cost < 0n,
+): Promise<{
+  expenseIds: Set<string>;
+  allocationIds: Set<string>;
+  unmatchedRefundCodes: Set<string>;
+}> {
+  const booked = expenses.filter(
+    (e) =>
+      e.deletedAt === null &&
+      e.bookingTransactionCode !== null &&
+      e.economicRole !== "reimbursement",
   );
   const creditAllocs = allocations.filter(
     (a) => a.deletedAt === null && a.amountMinor < 0n,
   );
-  if (!credits.length || !creditAllocs.length)
-    return { expenseIds: new Set(), allocationIds: new Set() };
+  if (!booked.length || !creditAllocs.length)
+    return {
+      expenseIds: new Set(),
+      allocationIds: new Set(),
+      unmatchedRefundCodes: new Set(),
+    };
   const transactions = await repositoryQueries(tx)
     .select({
       id: financialTransaction.id,
@@ -15530,7 +15764,7 @@ async function refundPairedGraphIds(
       ),
     );
   return pairedRefundIds(
-    credits,
+    booked,
     creditAllocs,
     new Map(transactions.map((t) => [t.id, t])),
   );
@@ -15543,52 +15777,58 @@ function pairedRefundIds(
     string,
     Pick<typeof financialTransaction.$inferSelect, "shortcode" | "status">
   >,
-): { expenseIds: Set<string>; allocationIds: Set<string> } {
-  const creditAllocs = allocations.filter(
-    (a) => a.deletedAt === null && a.amountMinor < 0n,
-  );
-  const pairs = creditAllocs.flatMap((a) => {
+): {
+  expenseIds: Set<string>;
+  allocationIds: Set<string>;
+  unmatchedRefundCodes: Set<string>;
+} {
+  const allocByCode = new Map<string, { totalMinor: bigint; ids: string[] }>();
+  for (const a of allocations) {
+    if (a.deletedAt !== null || a.amountMinor >= 0n) continue;
     const linked = byId.get(a.transactionId);
-    return linked
-      ? [
-          {
-            transactionCode: linked.shortcode,
-            amountMinor: a.amountMinor,
-            live: linked.status !== "void",
-          },
-        ]
-      : [];
-  });
-  const pairedExpenses = expenses.filter((e) =>
-    isRefundPairedLine(
-      {
-        costMinor: e.cost,
-        bookingTransactionCode: e.bookingTransactionCode,
-      },
-      pairs,
-    ),
-  );
-  const pairedCodes = new Set(
-    pairedExpenses.flatMap((e) =>
-      e.bookingTransactionCode ? [e.bookingTransactionCode] : [],
-    ),
-  );
-  const allocationIds = new Set(
-    creditAllocs
-      .filter((a) => {
-        const linked = byId.get(a.transactionId);
-        return (
-          linked &&
-          linked.status !== "void" &&
-          pairedCodes.has(linked.shortcode)
-        );
-      })
-      .map((a) => a.id),
-  );
-  return {
-    expenseIds: new Set(pairedExpenses.map((e) => e.id)),
-    allocationIds,
-  };
+    if (!linked || linked.status === "void") continue;
+    const entry = allocByCode.get(linked.shortcode) ?? {
+      totalMinor: 0n,
+      ids: [],
+    };
+    entry.totalMinor += a.amountMinor;
+    entry.ids.push(a.id);
+    allocByCode.set(linked.shortcode, entry);
+  }
+
+  const expensesByCode = new Map<string, (typeof expense.$inferSelect)[]>();
+  for (const e of expenses) {
+    if (
+      e.deletedAt !== null ||
+      !e.bookingTransactionCode ||
+      e.economicRole === "reimbursement"
+    )
+      continue;
+    const list = expensesByCode.get(e.bookingTransactionCode) ?? [];
+    list.push(e);
+    expensesByCode.set(e.bookingTransactionCode, list);
+  }
+
+  const expenseIds = new Set<string>();
+  const allocationIds = new Set<string>();
+  const unmatchedRefundCodes = new Set<string>();
+  for (const [code, allocGroup] of allocByCode) {
+    const linkedExpenses = expensesByCode.get(code);
+    if (!linkedExpenses?.length) continue;
+    if (linkedExpenses.some((e) => e.cost === null || e.cost >= 0n)) {
+      unmatchedRefundCodes.add(code);
+      continue;
+    }
+    const expenseTotal = sumMinor(linkedExpenses.map((e) => e.cost!));
+    if (expenseTotal !== allocGroup.totalMinor) {
+      unmatchedRefundCodes.add(code);
+      continue;
+    }
+    for (const e of linkedExpenses) expenseIds.add(e.id);
+    for (const id of allocGroup.ids) allocationIds.add(id);
+  }
+
+  return { expenseIds, allocationIds, unmatchedRefundCodes };
 }
 
 async function hasUnlinkedOrderSpending(
@@ -18024,13 +18264,20 @@ async function handleExistingOrderPurchase(
   }
 
   // Case E4: Payment evidence disagreement against already-accepted observation(s).
+  // Exclude any provenance-owned settlement adjustment so both payment-disagreement
+  // detection and multi-source refinement compare against the exact order lines.
   const incomingPaymentSig =
     candidate.payments.length > 0
       ? normalizedPaymentsSignature(candidate.payments)
       : null;
+  const existingSettlementAdjustmentId =
+    await readSettlementAdjustmentExpenseId(tx, existingRow.id);
+  const orderItemLines = existingSettlementAdjustmentId
+    ? existingItemLines.filter((e) => e.id !== existingSettlementAdjustmentId)
+    : existingItemLines;
   const existingItemizedTotal =
-    existingItemLines.length > 0
-      ? sumMinor(existingItemLines.map((e) => e.cost!))
+    orderItemLines.length > 0
+      ? sumMinor(orderItemLines.map((e) => e.cost!))
       : null;
 
   if (
@@ -18069,7 +18316,7 @@ async function handleExistingOrderPurchase(
   const refinementResult = await tryHandleMultiSourceRefinement(tx, input, {
     provenance,
     priorOtherObs,
-    existingItemLines,
+    existingItemLines: orderItemLines,
     existingItemizedTotal,
     hasPendingNewProductChoice,
   });
@@ -19981,13 +20228,22 @@ async function reconcileRegularOrderObservationTarget(
     );
   }
   const { purchaserId, purchaserOverrideId, vendorAccountId } = observedTarget;
-  const match = await matchReceiptPayment(tx, observedTarget.match, {
+  const resolvedMatch = await matchReceiptPayment(tx, observedTarget.match, {
     effectiveVendorId,
     vendorRow,
     candidate,
     booking: initialBooking,
     purchaserId,
   });
+  const match =
+    resolvedMatch.kind === "merge_bank_into_itemized" &&
+    (
+      await loadDistinctPurchaseIds(tx, [
+        `purchase:${resolvedMatch.survivor.id}`,
+      ])
+    ).has(resolvedMatch.bankDuplicate.id)
+      ? ({ kind: "existing_order", purchase: resolvedMatch.survivor } as const)
+      : resolvedMatch;
   if (match.kind === "ambiguous") {
     if (match.reason === "unowned_sibling_order")
       return receiptTargetConflict(
@@ -20692,7 +20948,7 @@ export async function retireMatchingBankLumpBeforeFold(
   );
 }
 
-async function retireMatchingBankLumpFromLoaded(
+export async function retireMatchingBankLumpFromLoaded(
   tx: Database,
   keeperExpenses: readonly (typeof expense.$inferSelect)[],
   loserExpenses: readonly (typeof expense.$inferSelect)[],
@@ -20750,14 +21006,7 @@ async function retireMatchingBankLumpFromLoaded(
   return true;
 }
 
-/**
- * Selects the surviving keeper for a member-confirmed Purchase pair merge
- * (preferring itemized `item_line` Purchases, then `orderId`, then `primary`)
- * and soft-deletes a matching un-edited bank-lump `allocation` Expense on the
- * loser so `mergePurchases` never double-counts spend or attaches a lump line
- * onto an itemized Purchase.
- */
-export async function preparePurchasePairMerge(
+export async function planPurchasePairMerge(
   tx: Database,
   input: {
     primary: { id: PurchaseId; shortcode: string; orderId: string | null };
@@ -20767,12 +21016,32 @@ export async function preparePurchasePairMerge(
 ): Promise<{
   keeper: { id: PurchaseId; shortcode: string; orderId: string | null };
   loser: { id: PurchaseId; shortcode: string; orderId: string | null };
+  sameVendor: boolean;
+  keeperExpenses: readonly (typeof expense.$inferSelect)[];
+  loserExpenses: readonly (typeof expense.$inferSelect)[];
 }> {
   const q = repositoryQueries(tx);
-  const liveExpenses = await readExpensesOf(q, [
-    input.primary.id,
-    input.secondary.id,
+  const [liveExpenses, pairVendors] = await Promise.all([
+    readExpensesOf(q, [input.primary.id, input.secondary.id]),
+    q
+      .select({ id: purchase.id, vendorId: purchase.vendorId })
+      .from(purchase)
+      .where(
+        and(
+          inArray(purchase.id, [input.primary.id, input.secondary.id]),
+          notDeleted(purchase),
+        ),
+      ),
   ]);
+  const primaryVendorId = pairVendors.find(
+    (row) => row.id === input.primary.id,
+  )?.vendorId;
+  const secondaryVendorId = pairVendors.find(
+    (row) => row.id === input.secondary.id,
+  )?.vendorId;
+  const sameVendor =
+    primaryVendorId !== undefined && primaryVendorId === secondaryVendorId;
+
   const primaryExpenses = liveExpenses.filter(
     (e) => e.purchaseId === input.primary.id,
   );
@@ -20805,6 +21074,21 @@ export async function preparePurchasePairMerge(
   ) {
     keeper = input.secondary;
     loser = input.primary;
+  } else if (
+    !sameVendor &&
+    primaryItemLines === secondaryItemLines &&
+    Boolean(input.primary.orderId) === Boolean(input.secondary.orderId)
+  ) {
+    const acceptedIds = await purchaseIdsWithAcceptedOrderSource(tx, [
+      input.primary.id,
+      input.secondary.id,
+    ]);
+    const primaryHasSource = acceptedIds.has(input.primary.id);
+    const secondaryHasSource = acceptedIds.has(input.secondary.id);
+    if (!primaryHasSource && secondaryHasSource) {
+      keeper = input.secondary;
+      loser = input.primary;
+    }
   }
 
   const keeperExpenses =
@@ -20812,12 +21096,40 @@ export async function preparePurchasePairMerge(
   const loserExpenses =
     loser.id === input.primary.id ? primaryExpenses : secondaryExpenses;
 
-  await retireMatchingBankLumpFromLoaded(
-    tx,
-    keeperExpenses,
-    loserExpenses,
-    input.actor,
-  );
+  return { keeper, loser, sameVendor, keeperExpenses, loserExpenses };
+}
 
-  return { keeper, loser };
+/**
+ * Selects the surviving keeper for a member-confirmed Purchase pair merge
+ * (preferring itemized `item_line` Purchases, then `orderId`, then `primary`)
+ * and soft-deletes a matching un-edited bank-lump `allocation` Expense on the
+ * loser so `mergePurchases` never double-counts spend or attaches a lump line
+ * onto an itemized Purchase.
+ */
+export async function preparePurchasePairMerge(
+  tx: Database,
+  input: {
+    primary: { id: PurchaseId; shortcode: string; orderId: string | null };
+    secondary: { id: PurchaseId; shortcode: string; orderId: string | null };
+    actor: ActorContext;
+  },
+): Promise<{
+  keeper: { id: PurchaseId; shortcode: string; orderId: string | null };
+  loser: { id: PurchaseId; shortcode: string; orderId: string | null };
+}> {
+  const plan = await planPurchasePairMerge(tx, input);
+
+  // Same-store pairs keep the exact existing retirement path; cross-store pairs
+  // defer inspection and retirement into `mergePurchases` so nothing is retired
+  // before cross-store validation succeeds and rows are inspected only once.
+  if (plan.sameVendor) {
+    await retireMatchingBankLumpFromLoaded(
+      tx,
+      plan.keeperExpenses,
+      plan.loserExpenses,
+      input.actor,
+    );
+  }
+
+  return { keeper: plan.keeper, loser: plan.loser };
 }

@@ -1,5 +1,5 @@
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -12,8 +12,12 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   decision,
+  emailPurchaseLink,
+  expense,
+  financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
+  purchase,
   vendor,
 } from "~/server/db/schema";
 import { loadDuplicateTypeRegistry } from "~/server/entity-kernel/plugins";
@@ -594,7 +598,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry lists all four types; Purchases have no merge hook yet.
+    // 1. Production registry lists all four types with merge hooks enabled.
     const prodRegistry = await loadDuplicateTypeRegistry();
     expect(prodRegistry.get("vendor")?.active).toBe(true);
     expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(true);
@@ -611,8 +615,8 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(prodRegistry.get("product")?.merge).toBeDefined();
     expect(prodRegistry.get("product")?.volumeBudget).toBe(200);
     expect(prodRegistry.get("purchase")?.active).toBe(true);
-    expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(false);
-    expect(prodRegistry.get("purchase")?.merge).toBeUndefined();
+    expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(true);
+    expect(prodRegistry.get("purchase")?.merge).toBeDefined();
     expect(prodRegistry.get("purchase")?.volumeBudget).toBe(200);
 
     // Seed a split-charge Purchase group (1 unpaid order target + 2 same-store bank donors).
@@ -725,7 +729,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const purchaseGroup = fullList.groups.find((g) => g.entity === "purchase")!;
     expect(purchaseGroup.label).toBe("Purchases");
     expect(purchaseGroup.count).toBe(2);
-    expect(purchaseGroup.isMergeAvailable).toBe(false);
+    expect(purchaseGroup.isMergeAvailable).toBe(true);
 
     // Verify group row shape, prompt wording, and Purchase display facts.
     const groupRow = purchaseGroup.rows.find((row) => row.kind === "group")!;
@@ -795,13 +799,15 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
 
   it("merges Store rows per-transaction, enforces stale/marked-distinct/bulk-possible/unsupported rules, isolates batch failures, and undo restores both without returning to the list", async () => {
     const { party, actor } = await createMemberContext();
-    const activePurchaseType: AnyDuplicateTypeEntry = {
+    const unsupportedPurchaseType: AnyDuplicateTypeEntry = {
       ...purchaseDuplicateType,
       active: true,
+      isMergeAvailable: false,
+      merge: undefined,
     };
     const registry = createDuplicateTypeRegistry([
       activeVendorType,
-      activePurchaseType,
+      unsupportedPurchaseType,
     ]);
 
     // 1. Pair 1: `likely` Store pair for merge + undo round-trip.
@@ -1186,5 +1192,491 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(open.map((row) => row.id)).toEqual(
       expect.arrayContaining([rows[1]!.questionId, rows[2]!.questionId]),
     );
+  });
+
+  it("merges Purchase duplicate rows without inflating spend, enforces keeper/conservation/batch rules, and supports undo without relisting", async () => {
+    const { party, actor } = await createMemberContext();
+    const cardAccount = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Visa",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const registry = await loadDuplicateTypeRegistry();
+
+    const makeVerifiedCardPlaceholder = async (input: {
+      vendorId: VendorId;
+      date: string;
+      amountMinor: bigint;
+    }) => {
+      const pur = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: input.vendorId,
+        date: input.date,
+        orderId: null,
+        statedTotal: input.amountMinor,
+      });
+      const tx = await insert(ctx.db, "financialTransaction", {
+        accountId: cardAccount.entityId,
+        kind: "purchase",
+        status: "posted",
+        postedDate: input.date,
+        transactionDate: input.date,
+        amount: input.amountMinor,
+        merchant: "Synthetic Card Charge",
+      });
+      await getDb(ctx.db).insert(financialTransactionAllocation).values({
+        transactionId: tx.id,
+        purchaseId: pur.id,
+        amountMinor: input.amountMinor,
+        confirmsMerchant: true,
+      });
+      await insertFieldsFixture(ctx.db, "expense", {
+        purchaseId: pur.id,
+        name: "Synthetic Card Charge",
+        cost: input.amountMinor,
+        date: input.date,
+        costType: "services",
+        lineBasis: "allocation",
+        lineKind: "principal",
+        economicRole: "vendor",
+        bookingTransactionCode: tx.shortcode,
+      });
+      return pur;
+    };
+
+    const assertPlainRefusal = (detail: string) => {
+      expect(detail.length).toBeGreaterThan(0);
+      expect(detail).not.toMatch(/\b(?:PUR|FTX|EXP|VEN|SHP)-[A-Z0-9]{4,}\b/u);
+      expect(detail).not.toMatch(
+        /\b(?:FinancialTransaction|SourceOrderObservation|lineBasis|allocation|placeholder|Drift|booking)\b/u,
+      );
+    };
+
+    const readSpendAndAlloc = async (purchaseId: string) => {
+      const [expRows, allocRows] = await Promise.all([
+        getDb(ctx.db)
+          .select({ cost: expense.cost })
+          .from(expense)
+          .where(
+            and(
+              eq(expense.purchaseId, parseEntityId("purchase", purchaseId)),
+              sql`${expense.deletedAt} IS NULL`,
+              eq(expense.economicRole, "vendor"),
+              eq(expense.future, false),
+            ),
+          ),
+        getDb(ctx.db)
+          .select({
+            amountMinor: financialTransactionAllocation.amountMinor,
+            confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+          })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(
+                financialTransactionAllocation.purchaseId,
+                parseEntityId("purchase", purchaseId),
+              ),
+              sql`${financialTransactionAllocation.deletedAt} IS NULL`,
+            ),
+          ),
+      ]);
+      return {
+        spendMinor: expRows.reduce((acc, row) => acc + (row.cost ?? 0n), 0n),
+        allocMinor: allocRows.reduce((acc, row) => acc + row.amountMinor, 0n),
+        allocs: allocRows,
+      };
+    };
+
+    const listPurchaseRows = async () => {
+      const listed = await readLikelyDuplicatesList(ctx.db, registry, {
+        entity: "purchase",
+      });
+      const group = listed.groups.find((g) => g.entity === "purchase");
+      return [...(group?.rows ?? []), ...(group?.possibleRows ?? [])];
+    };
+
+    const findPurchaseRow = (
+      rows: Awaited<ReturnType<typeof listPurchaseRows>>,
+      codes: readonly string[],
+    ) =>
+      rows.find((row) => {
+        const ids = new Set(row.members.map((m) => m.id));
+        return (
+          ids.size === codes.length && codes.every((code) => ids.has(code))
+        );
+      });
+
+    // 1. Single same-store placeholder + unpaid order (seed bank placeholder FIRST
+    //    so older createdAt does NOT make it the default keeper).
+    const sameStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Same-Store Roasters",
+    });
+    const sameBank = await makeVerifiedCardPlaceholder({
+      vendorId: sameStore.id,
+      date: "2026-06-01",
+      amountMinor: 4_500n,
+    });
+    const sameOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: sameStore.id,
+      date: "2026-06-01",
+      orderId: "SYN-DUP-SAME-1",
+      statedTotal: 4_500n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: sameOrder.id,
+      name: "Synthetic Espresso Beans",
+      cost: 4_500n,
+      date: "2026-06-01",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    // 2. $100 order + $40 + $60 same-store placeholders group.
+    const splitStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Split Supply",
+    });
+    const splitOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: splitStore.id,
+      date: "2026-06-05",
+      orderId: "SYN-DUP-SPLIT-100",
+      statedTotal: 10_000n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: splitOrder.id,
+      name: "Synthetic Workbench Top",
+      cost: 10_000n,
+      date: "2026-06-05",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const split40 = await makeVerifiedCardPlaceholder({
+      vendorId: splitStore.id,
+      date: "2026-06-06",
+      amountMinor: 4_000n,
+    });
+    const split60 = await makeVerifiedCardPlaceholder({
+      vendorId: splitStore.id,
+      date: "2026-06-07",
+      amountMinor: 6_000n,
+    });
+
+    // 3. Cross-store pair one day apart: seller keeps items, marketplace bank charge moves over.
+    const sellerStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Ceramic Studio",
+    });
+    const marketplaceStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Marketplace Pay",
+    });
+    const crossBank = await makeVerifiedCardPlaceholder({
+      vendorId: marketplaceStore.id,
+      date: "2026-06-11",
+      amountMinor: 7_500n,
+    });
+    const crossOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: sellerStore.id,
+      date: "2026-06-10",
+      orderId: "SYN-DUP-CROSS-75",
+      statedTotal: 7_500n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: crossOrder.id,
+      name: "Synthetic Stoneware Bowl",
+      cost: 7_500n,
+      date: "2026-06-10",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    // 4. Two itemized same-store orders with different totals (linked by mail referencing diffOrderA's order number).
+    const diffStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Tool Works",
+    });
+    const diffOrderA = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: diffStore.id,
+      date: "2026-06-15",
+      orderId: "SYN-DIFF-TOTAL-1",
+      statedTotal: 4_000n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: diffOrderA.id,
+      name: "Synthetic Mallet",
+      cost: 4_000n,
+      date: "2026-06-15",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const diffOrderB = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: diffStore.id,
+      date: "2026-06-15",
+      orderId: null,
+      statedTotal: 5_500n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: diffOrderB.id,
+      name: "Synthetic Chisel Set",
+      cost: 5_500n,
+      date: "2026-06-15",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const diffEmail = await insertFieldsFixture(ctx.db, "email", {
+      mailboxId: "synthetic-mailbox",
+      messageId: "msg-syn-diff-total-1@synthetic.example",
+      checksum: "c".repeat(64),
+      status: "completed",
+      subject: "Synthetic Tool Works order SYN-DIFF-TOTAL-1",
+      sender: "orders@synthetic-tools.example",
+      receivedAt: new Date("2026-06-15T12:00:00Z"),
+      ledgerPartyId: party.id,
+      orderKeys: ["SYN-DIFF-TOTAL-1"],
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: diffEmail.id,
+      purchaseId: diffOrderB.id,
+      kind: "accepted",
+    });
+
+    // 5. Extra pair for batch test (one good + one failing in one batch).
+    const batchStore = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Batch Bookstore",
+    });
+    const batchOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: batchStore.id,
+      date: "2026-06-20",
+      orderId: "SYN-DUP-BATCH-1",
+      statedTotal: 2_800n,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: batchOrder.id,
+      name: "Synthetic Field Guide",
+      cost: 2_800n,
+      date: "2026-06-20",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    const batchBank = await makeVerifiedCardPlaceholder({
+      vendorId: batchStore.id,
+      date: "2026-06-20",
+      amountMinor: 2_800n,
+    });
+
+    await sweepDuplicateTypePage(ctx.db, registry.get("purchase")!);
+    const rows = await listPurchaseRows();
+
+    const rowSame = findPurchaseRow(rows, [
+      sameOrder.shortcode,
+      sameBank.shortcode,
+    ])!;
+    const rowSplit = findPurchaseRow(rows, [
+      splitOrder.shortcode,
+      split40.shortcode,
+      split60.shortcode,
+    ])!;
+    const rowCross = findPurchaseRow(rows, [
+      crossOrder.shortcode,
+      crossBank.shortcode,
+    ])!;
+    const rowDiff = findPurchaseRow(rows, [
+      diffOrderA.shortcode,
+      diffOrderB.shortcode,
+    ])!;
+    const rowBatchGood = findPurchaseRow(rows, [
+      batchOrder.shortcode,
+      batchBank.shortcode,
+    ])!;
+
+    expect(rowSame).toBeDefined();
+    expect(rowSplit).toBeDefined();
+    expect(rowCross).toBeDefined();
+    expect(rowDiff).toBeDefined();
+    expect(rowBatchGood).toBeDefined();
+
+    // Default keeper is always the order/itemized side, never the bank-only placeholder.
+    expect(rowSame.defaultKeepId).toBe(sameOrder.shortcode);
+    expect(rowSplit.defaultKeepId).toBe(splitOrder.shortcode);
+    expect(rowCross.defaultKeepId).toBe(crossOrder.shortcode);
+
+    // E) Bank-only keeper explicitly chosen -> refused with exact plain message and no change.
+    const bankKeeperRefused = await mergeDuplicates(
+      ctx.db,
+      registry,
+      actor,
+      party.id,
+      { rows: [{ questionId: rowSame.id, keepId: sameBank.shortcode }] },
+    );
+    expect(bankKeeperRefused.merged).toEqual([]);
+    expect(bankKeeperRefused.skipped).toEqual([
+      {
+        questionId: rowSame.id,
+        reason: "merge_failed",
+        detail:
+          "Keep the order, not the bank charge. Its items and store stay on the merged purchase.",
+      },
+    ]);
+
+    // F) Batch with one good row and one failing row (different-total itemized pair).
+    const batchRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [
+        { questionId: rowBatchGood.id, keepId: batchOrder.shortcode },
+        { questionId: rowDiff.id, keepId: diffOrderA.shortcode },
+      ],
+    });
+    expect(batchRes.skipped).toEqual([
+      expect.objectContaining({
+        questionId: rowDiff.id,
+        reason: "merge_failed",
+      }),
+    ]);
+    expect(batchRes.merged).toHaveLength(1);
+    expect(batchRes.merged[0]!.questionId).toBe(rowBatchGood.id);
+    assertPlainRefusal(batchRes.skipped[0]!.detail);
+
+    // Both different-total itemized orders stay live and their question stays open.
+    const diffLive = await getDb(ctx.db)
+      .select({ id: purchase.id, deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(
+        sql`${purchase.id} IN (${diffOrderA.id}::uuid, ${diffOrderB.id}::uuid)`,
+      );
+    expect(diffLive).toHaveLength(2);
+    expect(diffLive.every((r) => r.deletedAt === null)).toBe(true);
+    const [diffQ] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, rowDiff.id));
+    expect(diffQ?.status).toBe("open");
+
+    // A void charge fails verification -> refused, not folded as an ordinary booking.
+    const setSameBankStatus = (status: "posted" | "void") =>
+      getDb(ctx.db)
+        .update(financialTransaction)
+        .set({ status })
+        .where(
+          sql`${financialTransaction.id} IN (SELECT "transactionId" FROM "FinancialTransactionAllocation" WHERE "purchaseId" = ${sameBank.id}::uuid)`,
+        );
+    await setSameBankStatus("void");
+    const voidRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [{ questionId: rowSame.id, keepId: sameOrder.shortcode }],
+    });
+    expect(voidRes.merged).toEqual([]);
+    expect(voidRes.skipped[0]?.reason).toBe("merge_failed");
+    await setSameBankStatus("posted");
+
+    // A) Single same-store placeholder -> merges to $45 spend and $45 allocated, preserves confirmsMerchant, undoable.
+    const sameRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [{ questionId: rowSame.id, keepId: sameOrder.shortcode }],
+    });
+    expect(sameRes.skipped).toEqual([]);
+    expect(sameRes.merged).toHaveLength(1);
+    const sameTotals = await readSpendAndAlloc(sameOrder.id);
+    expect(sameTotals.spendMinor).toBe(4_500n);
+    expect(sameTotals.allocMinor).toBe(4_500n);
+    expect(sameTotals.allocs[0]?.confirmsMerchant).toBe(true);
+
+    // B) $100 order + $40 + $60 same-store placeholders -> ONE receipt, $100 spend and $100 allocated.
+    const splitRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [{ questionId: rowSplit.id, keepId: splitOrder.shortcode }],
+    });
+    expect(splitRes.skipped).toEqual([]);
+    expect(splitRes.merged).toHaveLength(1);
+    const splitTotals = await readSpendAndAlloc(splitOrder.id);
+    expect(splitTotals.spendMinor).toBe(10_000n);
+    expect(splitTotals.allocMinor).toBe(10_000n);
+    expect(splitTotals.allocs).toHaveLength(2);
+
+    // C) Cross-store pair one day apart -> seller keeps items & store, marketplace charge moves over with confirmsMerchant=false.
+    const crossRes = await mergeDuplicates(ctx.db, registry, actor, party.id, {
+      rows: [{ questionId: rowCross.id, keepId: crossOrder.shortcode }],
+    });
+    expect(crossRes.skipped).toEqual([]);
+    expect(crossRes.merged).toHaveLength(1);
+    const [crossSurvivor] = await getDb(ctx.db)
+      .select({ vendorId: purchase.vendorId })
+      .from(purchase)
+      .where(eq(purchase.id, crossOrder.id));
+    expect(crossSurvivor?.vendorId).toBe(sellerStore.id);
+    const crossTotals = await readSpendAndAlloc(crossOrder.id);
+    expect(crossTotals.spendMinor).toBe(7_500n);
+    expect(crossTotals.allocMinor).toBe(7_500n);
+    expect(crossTotals.allocs[0]?.confirmsMerchant).toBe(false);
+
+    // Undo each merged row and verify full restoration + never relisted after re-sweep.
+    for (const mergedRow of [
+      sameRes.merged[0]!,
+      splitRes.merged[0]!,
+      crossRes.merged[0]!,
+      batchRes.merged[0]!,
+    ]) {
+      const undo = await runUndoMerge(
+        ctx.db,
+        {
+          entity: "purchase",
+          id: mergedRow.survivor.id,
+          receiptId: mergedRow.receiptId,
+        },
+        actor,
+      );
+      expect(undo.status).toBe("undone");
+    }
+
+    const restoredIds = [
+      sameOrder.id,
+      sameBank.id,
+      splitOrder.id,
+      split40.id,
+      split60.id,
+      crossOrder.id,
+      crossBank.id,
+      batchOrder.id,
+      batchBank.id,
+    ];
+    const restoredRows = await getDb(ctx.db)
+      .select({ id: purchase.id, deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(inArray(purchase.id, restoredIds));
+    expect(restoredRows).toHaveLength(restoredIds.length);
+    expect(restoredRows.every((r) => r.deletedAt === null)).toBe(true);
+
+    const [restoredCrossBank] = await getDb(ctx.db)
+      .select({ vendorId: purchase.vendorId })
+      .from(purchase)
+      .where(eq(purchase.id, crossBank.id));
+    expect(restoredCrossBank?.vendorId).toBe(marketplaceStore.id);
+
+    await sweepDuplicateTypePage(ctx.db, registry.get("purchase")!);
+    const afterUndoRows = await listPurchaseRows();
+    expect(
+      findPurchaseRow(afterUndoRows, [sameOrder.shortcode, sameBank.shortcode]),
+    ).toBeUndefined();
+    expect(
+      findPurchaseRow(afterUndoRows, [
+        splitOrder.shortcode,
+        split40.shortcode,
+        split60.shortcode,
+      ]),
+    ).toBeUndefined();
+    expect(
+      findPurchaseRow(afterUndoRows, [
+        crossOrder.shortcode,
+        crossBank.shortcode,
+      ]),
+    ).toBeUndefined();
+    expect(
+      findPurchaseRow(afterUndoRows, [
+        batchOrder.shortcode,
+        batchBank.shortcode,
+      ]),
+    ).toBeUndefined();
   });
 });

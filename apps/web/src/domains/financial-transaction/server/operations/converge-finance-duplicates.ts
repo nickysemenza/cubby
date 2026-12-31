@@ -60,6 +60,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
+import { withWriteReceipt } from "~/server/db/write-recorder";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
@@ -414,44 +415,56 @@ export async function convergeFinanceDuplicatesPage(
           (row) => row.id === proposed.id,
         );
         if (!group) return false;
-        for (const donor of group.donors) {
-          await retireMatchingBankLumpBeforeFold(
-            tx,
-            group.id,
-            donor.id,
-            actor,
-            {
-              matchTotalMinor: donor.amount,
-            },
-          );
-        }
-        const remaining = await repositoryQueries(tx)
-          .select({ id: expense.id })
-          .from(expense)
-          .where(
-            and(
-              inArray(
-                expense.purchaseId,
-                group.donors.map((row) => row.id),
-              ),
-              notDeleted(expense),
-            ),
-          )
-          .limit(1);
-        if (remaining.length)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "Split payment still has a live bank expense.",
-          );
-        await mergePurchases(
+        await withWriteReceipt(
           tx,
           {
-            keepId: parseShortcodeFor("purchase", group.shortcode),
-            mergeIds: group.donors.map((row) =>
-              parseShortcodeFor("purchase", row.shortcode),
-            ),
+            section: "split-order-payments",
+            entityKind: "purchase",
+            survivorId: group.id,
+            donorIds: group.donors.map((row) => row.id),
+            actor,
           },
-          actor,
+          async () => {
+            for (const donor of group.donors) {
+              await retireMatchingBankLumpBeforeFold(
+                tx,
+                group.id,
+                donor.id,
+                actor,
+                {
+                  matchTotalMinor: donor.amount,
+                },
+              );
+            }
+            const remaining = await repositoryQueries(tx)
+              .select({ id: expense.id })
+              .from(expense)
+              .where(
+                and(
+                  inArray(
+                    expense.purchaseId,
+                    group.donors.map((row) => row.id),
+                  ),
+                  notDeleted(expense),
+                ),
+              )
+              .limit(1);
+            if (remaining.length)
+              throw createAppError(
+                "CONSTRAINT_VIOLATION",
+                "Split payment still has a live bank expense.",
+              );
+            await mergePurchases(
+              tx,
+              {
+                keepId: parseShortcodeFor("purchase", group.shortcode),
+                mergeIds: group.donors.map((row) =>
+                  parseShortcodeFor("purchase", row.shortcode),
+                ),
+              },
+              actor,
+            );
+          },
         );
         return true;
       }),

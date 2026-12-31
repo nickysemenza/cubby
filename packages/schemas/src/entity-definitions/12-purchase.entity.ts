@@ -2370,6 +2370,7 @@ const { definition, readSchemas } = defineEntityModel({
     },
     delete: { mode: "soft", bulk: true },
     merge: true,
+    mergeUndo: true,
     // Web refuses a merge across vendors before the kernel merge runs.
     mergeFlow: "specialized",
   },

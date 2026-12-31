@@ -120,7 +120,12 @@ import {
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
-import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import {
+  collectForeignPurchaseFxSnaps,
+  snapForeignPurchasesFxAfterCommit,
+  snapForeignPurchasesFxInTransaction,
+  withInTransactionForeignPurchaseFx,
+} from "~/domains/fx/server/repo/fx-snap";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import {
   resolveMemberAssignee,
@@ -134,6 +139,11 @@ import {
 } from "~/domains/product/server/repo/price-sync";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
+import {
+  inspectCrossStoreMerge,
+  prepareCrossStoreMergePreFold,
+  settleMergedPurchase,
+} from "~/domains/purchase-money/server/repo/cross-store-merge";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { awaitingOrderDetailsSql } from "~/domains/purchase-money/server/repo/notice-purchase";
 import {
@@ -143,8 +153,10 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
-  preparePurchasePairMerge,
+  planPurchasePairMerge,
+  type preparePurchasePairMerge,
   retireMatchingBankLumpBeforeFold,
+  retireMatchingBankLumpFromLoaded,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
@@ -255,6 +267,10 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import {
+  currentWriteReceiptId,
+  withWriteReceipt,
+} from "~/server/db/write-recorder";
+import {
   readMutationById,
   savedAuthoredColumns,
   type MutationReceipt,
@@ -273,6 +289,7 @@ import {
   logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "~/server/generic/duplicates/storage";
 import {
   loadPurchaseDocumentEvidence,
   loadPurchaseExpenseEvidence,
@@ -3221,31 +3238,160 @@ export async function foldPurchasePair(
   input: Parameters<typeof preparePurchasePairMerge>[1],
   observationId?: string,
 ) {
-  const pair = await preparePurchasePairMerge(tx, input);
-  await mergePurchases(
-    tx,
-    {
-      keepId: parseShortcodeFor("purchase", pair.keeper.shortcode),
-      mergeIds: [parseShortcodeFor("purchase", pair.loser.shortcode)],
-      sameOrder: true,
-    },
-    input.actor,
-    observationId,
+  return withTransaction(tx, async (innerTx) => {
+    await acquireMoneyLock(innerTx);
+    const database = databaseForTransaction(innerTx);
+    const plan = await planPurchasePairMerge(database, input);
+    await withWriteReceipt(
+      innerTx,
+      {
+        section: "fold-purchase-pair",
+        entityKind: "purchase",
+        survivorId: plan.keeper.id,
+        donorIds: [plan.loser.id],
+        actor: input.actor,
+      },
+      async () => {
+        if (plan.sameVendor) {
+          await retireMatchingBankLumpFromLoaded(
+            database,
+            plan.keeperExpenses,
+            plan.loserExpenses,
+            input.actor,
+          );
+        }
+        await mergePurchases(
+          database,
+          {
+            keepId: parseShortcodeFor("purchase", plan.keeper.shortcode),
+            mergeIds: [parseShortcodeFor("purchase", plan.loser.shortcode)],
+            sameOrder: true,
+          },
+          input.actor,
+          observationId,
+        );
+      },
+    );
+    return { keeper: plan.keeper, loser: plan.loser };
+  });
+}
+
+async function applyPurchaseMergeFolds(
+  tx: DrizzleTransaction,
+  database: Database,
+  input: {
+    keepId: PurchaseId;
+    keeper: {
+      id: PurchaseId;
+      vendorId: VendorId;
+      orderId: string | null;
+    };
+    losers: PurchaseId[];
+    rows: readonly { id: PurchaseId; vendorId: VendorId }[];
+    folds: Exclude<
+      ReturnType<typeof planBookingFolds>[number],
+      { rule: "c" }
+    >[];
+    notes: string | null;
+    survivingOrderId: string | null;
+    actor: ActorContext;
+    preserveLikelyDuplicates?: boolean;
+  },
+): Promise<void> {
+  const {
+    keepId,
+    keeper,
+    losers,
+    rows,
+    folds,
+    notes,
+    survivingOrderId,
+    actor,
+    preserveLikelyDuplicates,
+  } = input;
+  // Fold while each source Purchase is still live so inherited Expense
+  // attribution can be resolved and preserved. Each fold soft-deletes its
+  // source, which also vacates the partial unique-index slot before the
+  // keeper adopts an order id below.
+  for (const fold of folds) {
+    await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
+      notes,
+      lineCarries: fold.carries,
+      carriedDefaults: fold.carriedDefaults,
+    });
+  }
+  const folded = new Set(folds.map((fold) => fold.absorbed.id));
+  for (const loser of losers) {
+    if (!folded.has(loser)) {
+      const loserRow = rows.find((row) => row.id === loser);
+      if (loserRow?.vendorId === keeper.vendorId) {
+        await retireMatchingBankLumpBeforeFold(database, keepId, loser, actor);
+      }
+      await foldChargeInto(tx, loser, keepId, actor, { notes });
+    }
+  }
+  await Promise.all(
+    losers.map((loser) =>
+      dismissNeedsYouForRecord(database, "purchase", loser, {
+        includeAlerts: true,
+        includeMissingFacts: true,
+        ...(preserveLikelyDuplicates
+          ? { excludeClusterKeys: [LIKELY_DUPLICATES_CLUSTER_KEY] }
+          : {}),
+      }),
+    ),
   );
-  return pair;
+  // Carried metadata (a category) can reclassify the keeper's own lines.
+  await validateProductPolicy(tx, { purchaseId: keepId });
+
+  if (survivingOrderId !== keeper.orderId) {
+    await updatePurchaseEventWhere(
+      tx,
+      "purchase",
+      { orderId: survivingOrderId },
+      eq(purchase.id, keepId),
+      actor,
+    );
+  }
+  const receiptId = currentWriteReceiptId(tx);
+  await logAuditEntry(tx, actor, {
+    entityKind: "purchase",
+    entityId: keepId,
+    action: "update",
+    changes: {
+      mergedFrom: { from: null, to: losers },
+      ...(receiptId ? { mergeReceiptId: { from: null, to: receiptId } } : {}),
+    },
+  });
+  // Folded lines and carried currency can move the survivor's FX figures.
+  const [survivor] = await tx
+    .select({
+      sourceCurrency: purchase.sourceCurrency,
+      fxStatus: purchase.fxStatus,
+      lifecycleDisposition: purchase.lifecycleDisposition,
+    })
+    .from(purchase)
+    .where(eq(purchase.id, keepId));
+  if (survivor && followsFx(survivor))
+    await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
 }
 
 /**
- * Refuses cross-vendor merges and sets carrying more than one order identity.
- * Order ids compare normalized, so `Trip ID: X` and `x` are one identity.
+ * Refuses cross-vendor merges (except verified bank-only donors into a proven
+ * order) and sets carrying more than one order identity. Order ids compare
+ * normalized, so `Trip ID: X` and `x` are one identity.
  */
 export const mergePurchases = async (
   db: Database,
   input: MergePurchasesInput,
   actor: ActorContext,
   observationId?: string,
+  options?: { duplicateListMerge?: boolean },
 ): Promise<
-  Omit<MergePurchasesOut, "purchase"> & { purchase: RawPurchaseOut }
+  Omit<MergePurchasesOut, "purchase"> & {
+    purchase: RawPurchaseOut;
+    receiptId?: string;
+  }
 > => {
   if (input.sourceOrder || input.reviewedDocuments) {
     const [duplicate] = input.mergeIds;
@@ -3281,7 +3427,7 @@ export const mergePurchases = async (
     keepId: input.keepId,
     mergeIds: input.mergeIds,
   });
-  const deletedIds = await withTransaction(db, async (tx) => {
+  const { deletedIds, receiptId } = await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
     // Lock every row first so a concurrent merge can't interleave and leave the
     // unique index deciding the outcome.
@@ -3312,21 +3458,96 @@ export const mergePurchases = async (
       );
     }
 
-    const [violation] = checkPurchaseMergeSet(rows, keeper);
-    if (violation) {
-      if (violation.kind === "cross-vendor") {
-        throw createAppError(
-          "PURCHASE_MERGE_VENDOR_MISMATCH",
-          `Cannot merge purchases across vendors: ${violation.offendingIds.join(", ")} belong to a different vendor than ${keepId}.`,
-        );
-      }
+    const database = databaseForTransaction(tx);
+    const duplicateListMerge = options?.duplicateListMerge === true;
+    const crossStoreDonorIds = losers.filter(
+      (id) => rows.find((r) => r.id === id)?.vendorId !== keeper.vendorId,
+    );
+    const inspectDonorIds = duplicateListMerge ? losers : crossStoreDonorIds;
+    const verifiedCrossStore = inspectDonorIds.length
+      ? await inspectCrossStoreMerge(database, keeper, losers, inspectDonorIds)
+      : null;
+
+    if (duplicateListMerge && verifiedCrossStore?.keeperIsBankOnly) {
       throw createAppError(
-        "PURCHASE_MERGE_ORDER_COLLISION",
-        `Cannot merge purchases that each carry an order id (${violation.orderIds.join(", ")}) — those are separate transactions.`,
+        "CONSTRAINT_VIOLATION",
+        "Keep the order, not the bank charge. Its items and store stay on the merged purchase.",
       );
     }
 
-    const database = databaseForTransaction(tx);
+    const violations = checkPurchaseMergeSet(
+      verifiedCrossStore
+        ? rows.map((row) => {
+            const status = verifiedCrossStore.donorStatus.get(row.id);
+            return {
+              ...row,
+              verifiedBankOnly: status?.verifiedBankOnly ?? false,
+              ...(status?.refusalReason
+                ? { bankOnlyRefusalReason: status.refusalReason }
+                : {}),
+              ...(row.id === keeper.id &&
+              verifiedCrossStore.keeperOrderRefusalReason
+                ? {
+                    keeperOrderRefusalReason:
+                      verifiedCrossStore.keeperOrderRefusalReason,
+                  }
+                : {}),
+            };
+          })
+        : rows,
+      keeper,
+    );
+    const orderCollision = violations.find((v) => v.kind === "order-collision");
+    if (orderCollision) {
+      throw createAppError(
+        "PURCHASE_MERGE_ORDER_COLLISION",
+        `Cannot merge purchases that each carry an order id (${orderCollision.orderIds.join(", ")}) — those are separate transactions.`,
+      );
+    }
+    const crossVendor = violations.find((v) => v.kind === "cross-vendor");
+    if (crossVendor) {
+      const detail = crossVendor.reasons?.length
+        ? ` ${crossVendor.reasons.join(" ")}`
+        : "";
+      throw createAppError(
+        "PURCHASE_MERGE_VENDOR_MISMATCH",
+        `Cannot merge purchases across stores:${detail || ` ${crossVendor.offendingIds.join(", ")} belong to a different store than ${keeper.shortcode}.`}`,
+      );
+    }
+
+    if (duplicateListMerge) {
+      // A charge that failed verification must not fall through to the
+      // ordinary booking fold, which does not check its settlement.
+      const unverified = losers
+        .map((id) => verifiedCrossStore?.donorStatus.get(id))
+        .find((status) => status?.holdsOnlyCharges && !status.verifiedBankOnly);
+      if (unverified)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          unverified.refusalReason ?? "This bank charge cannot be merged.",
+        );
+    }
+
+    const verifiedBankOnlyIds = new Set(
+      losers.filter(
+        (id) =>
+          verifiedCrossStore?.donorStatus.get(id)?.verifiedBankOnly === true,
+      ),
+    );
+    const useBankOnlySettlement =
+      verifiedCrossStore !== null &&
+      (crossStoreDonorIds.length > 0 || verifiedBankOnlyIds.size > 0);
+    if (
+      duplicateListMerge &&
+      verifiedBankOnlyIds.size > 0 &&
+      verifiedCrossStore?.keeperOrderRefusalReason
+    ) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        verifiedCrossStore.keeperOrderRefusalReason,
+      );
+    }
+
     const sources = await readFoldSources(
       database,
       [keepId, ...losers],
@@ -3336,8 +3557,19 @@ export const mergePurchases = async (
       keeper,
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
     ];
-    const orderIdBearers = orderedTargets.filter((row) => row.orderId !== null);
-    const foldTargets = input.sameOrder ? orderedTargets : orderIdBearers;
+    const sameStoreTargets = useBankOnlySettlement
+      ? orderedTargets.filter(
+          (row) =>
+            row.id === keeper.id ||
+            (row.vendorId === keeper.vendorId &&
+              !verifiedBankOnlyIds.has(row.id)),
+        )
+      : orderedTargets;
+    const orderIdBearers = sameStoreTargets.filter(
+      (row) => row.orderId !== null,
+    );
+    const foldTargets =
+      input.sameOrder || duplicateListMerge ? sameStoreTargets : orderIdBearers;
     const [foldKeeper, ...foldDonors] = foldTargets;
     // Consolidate proven duplicates before combining id-less bookings. When
     // `sameOrder` is asserted (duplicate convergence), fold every loser through
@@ -3365,67 +3597,68 @@ export const mergePurchases = async (
       ...losers.map((id) => rows.find((row) => row.id === id)?.notes),
     );
 
-    // Fold while each source Purchase is still live so inherited Expense
-    // attribution can be resolved and preserved. Each fold soft-deletes its
-    // source, which also vacates the partial unique-index slot before the
-    // keeper adopts an order id below.
-    for (const fold of folds) {
-      await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
-        notes,
-        lineCarries: fold.carries,
-        carriedDefaults: fold.carriedDefaults,
-      });
-    }
-    const folded = new Set(folds.map((fold) => fold.absorbed.id));
-    for (const loser of losers) {
-      if (!folded.has(loser)) {
-        await retireMatchingBankLumpBeforeFold(database, keepId, loser, actor);
-        await foldChargeInto(tx, loser, keepId, actor, { notes });
-      }
-    }
-    await Promise.all(
-      losers.map((loser) =>
-        dismissNeedsYouForRecord(database, "purchase", loser, {
-          includeAlerts: true,
-          includeMissingFacts: true,
-        }),
-      ),
-    );
-    // Carried metadata (a category) can reclassify the keeper's own lines.
-    await validateProductPolicy(tx, { purchaseId: keepId });
-
-    if (survivingOrderId !== keeper.orderId) {
-      await updatePurchaseEventWhere(
-        tx,
-        "purchase",
-        { orderId: survivingOrderId },
-        eq(purchase.id, keepId),
+    const foldInput = {
+      keepId,
+      keeper,
+      losers,
+      rows,
+      folds,
+      notes,
+      survivingOrderId,
+      actor,
+      preserveLikelyDuplicates: duplicateListMerge,
+    };
+    const { receiptId: mergeReceiptId } = await withWriteReceipt(
+      tx,
+      {
+        entityKind: "purchase",
+        survivorId: keepId,
+        donorIds: losers,
         actor,
-      );
-    }
-    await logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: keepId,
-      action: "update",
-      changes: { mergedFrom: { from: null, to: losers } },
-    });
-    // Folded lines and carried currency can move the survivor's FX figures.
-    const [survivor] = await tx
-      .select({
-        sourceCurrency: purchase.sourceCurrency,
-        fxStatus: purchase.fxStatus,
-        lifecycleDisposition: purchase.lifecycleDisposition,
-      })
-      .from(purchase)
-      .where(eq(purchase.id, keepId));
-    if (survivor && followsFx(survivor))
-      await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
-    await settleFoldSources(database, sources, actor, keepId);
+      },
+      async () => {
+        if (useBankOnlySettlement && verifiedCrossStore) {
+          await prepareCrossStoreMergePreFold(
+            database,
+            verifiedCrossStore,
+            actor,
+          );
+          const { purchaseIds: fxPurchaseIds } =
+            await collectForeignPurchaseFxSnaps(
+              () => applyPurchaseMergeFolds(tx, database, foldInput),
+              currentWriteReceiptId(tx),
+            );
+          if (fxPurchaseIds.length > 0) {
+            await snapForeignPurchasesFxInTransaction(
+              database,
+              fxPurchaseIds,
+              actor,
+            );
+          }
+          await settleMergedPurchase(tx, database, keepId, actor);
+          await withInTransactionForeignPurchaseFx(database, actor, () =>
+            settleFoldSources(database, sources, actor, keepId),
+          );
+        } else {
+          await withInTransactionForeignPurchaseFx(
+            database,
+            actor,
+            async () => {
+              await applyPurchaseMergeFolds(tx, database, foldInput);
+              await settleFoldSources(database, sources, actor, keepId);
+            },
+          );
+        }
+      },
+    );
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
     const codesById = new Map(rows.map((row) => [row.id, row.shortcode]));
-    return losers.map((id) =>
-      parseShortcodeFor("purchase", codesById.get(id)!),
-    );
+    return {
+      deletedIds: losers.map((id) =>
+        parseShortcodeFor("purchase", codesById.get(id)!),
+      ),
+      receiptId: mergeReceiptId,
+    };
   });
 
   return {
@@ -3435,6 +3668,7 @@ export const mergePurchases = async (
       deletedIds,
       merged: deletedIds.length,
     },
+    receiptId,
   };
 };
 
