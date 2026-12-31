@@ -29,12 +29,19 @@ const REIMPORT_FILTER_SQL = sql`reimport.channel = ${sql.raw("'assignment'")}
   AND reimport.kind = ${sql.raw("'set'")}
   AND reimport.value->>'observationId' IS NOT NULL`;
 
+/** The scope that made Postgres expect about two Emails and probe per receipt. */
+const OBSERVED_EMAILS_ONLY_SQL = sql`AND e.id = ANY(ARRAY(
+  SELECT DISTINCT "emailId" FROM "SourceOrderObservation"
+  WHERE "emailId" IS NOT NULL
+))`;
+
 /**
- * Exact pre-change SQL for `readSenderAttributions` (<=50 senders branch) kept
- * as a reference oracle for row-for-row equality and buffer regression tests.
+ * Email-first SQL kept as a reference oracle for row-for-row equality and
+ * buffer regression tests.
  */
 function legacyScopedSenderEvidenceSummaryQuerySql(
   requested: readonly string[],
+  mailScope: SQL = sql``,
 ): SQL {
   return sql`
     WITH scoped_emails AS MATERIALIZED (
@@ -42,6 +49,7 @@ function legacyScopedSenderEvidenceSummaryQuerySql(
         ${senderAddressSql(sql`e.sender`)} AS sender
       FROM "Email" e
       WHERE ${notDeleted("e")}
+        ${mailScope}
         AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(requested)})
     ),
     distinct_evidence AS (
@@ -110,14 +118,47 @@ function legacyScopedSenderEvidenceSummaryQuerySql(
 }
 
 type PlanNode = {
+  "Node Type": string;
+  "Relation Name"?: string;
+  "CTE Name"?: string;
+  "Actual Loops": number;
+  Plans?: PlanNode[];
   "Shared Hit Blocks"?: number;
   "Shared Read Blocks"?: number;
   "Temp Read Blocks"?: number;
   "Temp Written Blocks"?: number;
 };
 
+const flattenPlan = (node: PlanNode): PlanNode[] => [
+  node,
+  ...(node.Plans ?? []).flatMap(flattenPlan),
+];
+
 describe("sender-attribution-read observed-email scoping", () => {
   const ctx = withTestDb();
+
+  const explainPlan = async (query: SQL) => {
+    const { rows } = await getDb(ctx.db).execute<{
+      "QUERY PLAN": [{ Plan: PlanNode }];
+    }>(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`);
+    const plan = rows[0]!["QUERY PLAN"][0].Plan;
+    const nodes = flattenPlan(plan);
+    return {
+      nodes,
+      buffers:
+        (plan["Shared Hit Blocks"] ?? 0) + (plan["Shared Read Blocks"] ?? 0),
+      tempBlocks:
+        (plan["Temp Read Blocks"] ?? 0) + (plan["Temp Written Blocks"] ?? 0),
+      /** Most times any one scan of the table was restarted. */
+      probes: (table: string) =>
+        Math.max(
+          0,
+          ...nodes
+            .filter((node) => node["Relation Name"] === table)
+            .map((node) => node["Actual Loops"]),
+        ),
+    };
+  };
 
   it("loads an exclusion-only vendor for a normalized scoped sender", async () => {
     await insert(ctx.db, "vendor", {
@@ -592,19 +633,6 @@ describe("sender-attribution-read observed-email scoping", () => {
       sql`ANALYZE "Email", "SourceOrderObservation", "Decision", "Entity", "Purchase", "Vendor", "VendorAccount"`,
     );
 
-    const explainPlan = async (query: SQL) => {
-      const { rows } = await q.execute<{
-        "QUERY PLAN": [{ Plan: PlanNode }];
-      }>(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`);
-      const plan = rows[0]!["QUERY PLAN"][0].Plan;
-      return {
-        buffers:
-          (plan["Shared Hit Blocks"] ?? 0) + (plan["Shared Read Blocks"] ?? 0),
-        tempBlocks:
-          (plan["Temp Read Blocks"] ?? 0) + (plan["Temp Written Blocks"] ?? 0),
-      };
-    };
-
     const requested = [
       "busy@shop.example",
       ...Array.from({ length: 25 }, (_, i) => `absent${i}@other.example`),
@@ -625,5 +653,163 @@ describe("sender-attribution-read observed-email scoping", () => {
     expect(current.tempBlocks).toBe(0);
     expect(current.buffers).toBeGreaterThan(0);
     expect(legacy.buffers / current.buffers).toBeGreaterThanOrEqual(3);
+  });
+
+  it("hash-joins a large batch of senders that each have many receipts", async () => {
+    const q = getDb(ctx.db);
+    const member = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Bulk Receipt Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const otherMember = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic Bulk Other Member",
+      kind: "member",
+    });
+    // Shop 0 has no account, 1 the reader's, 2 a deleted one, 3 another member's.
+    const shops = await Promise.all(
+      Array.from({ length: 4 }, async (_, i) => {
+        const shop = await insert(ctx.db, "vendor", {
+          name: `Synthetic Bulk Shop ${i}`,
+        });
+        const account =
+          i === 0
+            ? null
+            : await insert(ctx.db, "vendorAccount", {
+                vendorId: shop.id,
+                ledgerPartyId: i === 1 ? member.id : otherMember.id,
+                deletedAt: i === 2 ? new Date("2026-05-02T00:00:00Z") : null,
+              });
+        return { i, vendorId: shop.id, accountId: account?.id ?? null };
+      }),
+    );
+
+    // 3,000 receipts over 50 senders (60 each), one Purchase per receipt.
+    // Every 10th Purchase is merged into its neighbour; every 25th receipt is
+    // reimported, some onto a merged Purchase.
+    const receipts = 3_000;
+    const purchaseId = (g: SQL) => sql`md5('bulk-purchase-' || ${g})::uuid`;
+    const emailId = (g: SQL) => sql`md5('bulk-email-' || ${g})::uuid`;
+    const observationId = (g: SQL) =>
+      sql`md5('bulk-observation-' || ${g})::uuid`;
+    const series = sql`generate_series(1, ${sql.raw(String(receipts))}) g`;
+    await q.execute(sql`
+      INSERT INTO "Entity" (id, kind, shortcode)
+      SELECT ${purchaseId(sql`g`)}, ${entitySchema.enum.purchase}, 'PUR-BLK' || lpad(g::text, 6, '0')
+      FROM ${series}
+      UNION ALL
+      SELECT ${emailId(sql`g`)}, ${entitySchema.enum.email}, 'EML-BLK' || lpad(g::text, 6, '0')
+      FROM generate_series(1, 9000) g
+    `);
+    await q.execute(sql`
+      INSERT INTO "Purchase" (id, shortcode, "vendorId", "vendorAccountId", "orderId", "deletedAt")
+      SELECT ${purchaseId(sql`g`)}, 'PUR-BLK' || lpad(g::text, 6, '0'),
+        shop."vendorId", shop."accountId", 'SYN-BULK-' || g,
+        CASE WHEN g % 10 = 0 THEN '2026-05-03'::timestamp END
+      FROM ${series}
+      JOIN jsonb_to_recordset(${JSON.stringify(shops)}::jsonb)
+        AS shop(i int, "vendorId" uuid, "accountId" uuid) ON shop.i = g % 4
+    `);
+    await q.execute(sql`
+      UPDATE "Entity" absorbed SET "mergedIntoId" = ${purchaseId(sql`(g + 1)`)},
+        "deletedAt" = '2026-05-03'::timestamp
+      FROM ${series}
+      WHERE g % 10 = 0 AND g < ${sql.raw(String(receipts))}
+        AND absorbed.id = ${purchaseId(sql`g`)}
+    `);
+    // The remaining 6,000 Emails carry no receipt.
+    await q.execute(sql`
+      INSERT INTO "Email" (
+        id, shortcode, "ledgerPartyId", provider, "mailboxId", "messageId",
+        sender, subject, checksum, status
+      )
+      SELECT ${emailId(sql`g`)}, 'EML-BLK' || lpad(g::text, 6, '0'), ${member.id}::uuid,
+        ${"gmail"}, 'mbox-bulk', 'msg-bulk-' || g,
+        'Bulk Shop <shop' || (g % 50) || '@bulk.example>',
+        'Synthetic receipt ' || g, lpad(g::text, 64, 'c'), ${"completed"}
+      FROM generate_series(1, 9000) g
+    `);
+    await q.execute(sql`
+      INSERT INTO "SourceOrderObservation" (
+        id, "ledgerPartyId", "purchaseId", "vendorId", "emailId",
+        "orderKey", "sourceKind", "sourceExternalKey", checksum,
+        "contentFingerprint", "productBindings", extraction
+      )
+      SELECT ${observationId(sql`g`)}, ${member.id}::uuid, p.id, p."vendorId", ${emailId(sql`g`)},
+        'ok-bulk-' || g, ${"email"}, 'ext-bulk-' || g,
+        lpad(g::text, 64, 'c'), lpad(g::text, 64, 'c'), '[]'::jsonb, '{"status":"ready"}'::jsonb
+      FROM ${series}
+      JOIN "Purchase" p ON p.id = ${purchaseId(sql`g`)}
+    `);
+    await q.execute(sql`
+      INSERT INTO "Decision" (subject, channel, slot, field, kind, "actorKind", value)
+      SELECT 'purchase:' || ${purchaseId(sql`(g + 15)`)}, ${"assignment"},
+        'reimport-purchase:' || ${observationId(sql`g`)}, ${"reimport-purchase"},
+        ${"set"}, ${"member"},
+        jsonb_build_object(
+          'observationId', ${observationId(sql`g`)},
+          'purchaseId', ${purchaseId(sql`(g + 15)`)}
+        )
+      FROM ${series}
+      WHERE g % 25 = 0 AND g + 15 <= ${sql.raw(String(receipts))}
+    `);
+    await q.execute(
+      sql`ANALYZE "Email", "SourceOrderObservation", "Decision", "Entity", "Purchase", "Vendor", "VendorAccount"`,
+    );
+
+    const requested = Array.from(
+      { length: 40 },
+      (_, i) => `shop${i}@bulk.example`,
+    );
+    const summaries = async (query: SQL) =>
+      (
+        await q.execute<{ sender: string; evidenceCount: number }>(
+          sql`SELECT * FROM (${query}) s ORDER BY sender`,
+        )
+      ).rows;
+
+    const large = await summaries(senderEvidenceSummaryQuerySql(requested));
+    expect(large).toHaveLength(requested.length);
+    expect(large).toEqual(
+      await summaries(legacyScopedSenderEvidenceSummaryQuerySql(requested)),
+    );
+    const small = (
+      await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          summaries(
+            senderEvidenceSummaryQuerySql(requested.slice(i * 5, i * 5 + 5)),
+          ),
+        ),
+      )
+    ).flat();
+    const bySender = (rows: typeof large) =>
+      new Map(rows.map((row) => [row.sender, row]));
+    expect(bySender(small)).toEqual(bySender(large));
+    const unscoped = await summaries(senderEvidenceSummaryQuerySql());
+    expect(unscoped).toHaveLength(50);
+    expect(
+      bySender(unscoped.filter((row) => requested.includes(row.sender))),
+    ).toEqual(bySender(large));
+
+    const probing = await explainPlan(
+      legacyScopedSenderEvidenceSummaryQuerySql(
+        requested,
+        OBSERVED_EMAILS_ONLY_SQL,
+      ),
+    );
+    const current = await explainPlan(senderEvidenceSummaryQuerySql(requested));
+
+    expect(probing.probes("Entity")).toBeGreaterThan(1_000);
+    expect(probing.probes("Purchase")).toBeGreaterThan(1_000);
+    expect(current.probes("Entity")).toBe(1);
+    expect(current.probes("Purchase")).toBe(1);
+    expect(
+      current.nodes.some((node) => node["Node Type"] === "Hash Join"),
+    ).toBe(true);
+    expect(
+      current.nodes.some((node) => node["CTE Name"] === "merged_entities"),
+    ).toBe(true);
+    expect(current.tempBlocks).toBe(0);
+    expect(probing.buffers / current.buffers).toBeGreaterThanOrEqual(10);
   });
 });

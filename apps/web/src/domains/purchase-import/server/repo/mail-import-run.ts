@@ -137,7 +137,7 @@ import {
   householdDaysAgo,
   householdLocalDate,
 } from "~/lib/household-date";
-import { senderAddress } from "~/lib/vendor/domains";
+import { broadcastSender, senderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   boundTransaction,
@@ -538,6 +538,36 @@ const memberStoppedHolder = sql`coalesce(${run.failureCode}, '') IN (${sql.join(
 const evidenceInstant = (at: Date | SQL) =>
   at instanceof Date ? sql`${at.toISOString()}::timestamp` : at;
 
+/**
+ * Sender and importer rechecks read the holder's attempt, not the newest one,
+ * so a later judgment also counts when an agent recorded it for a member, when
+ * a member's edit elsewhere made Cubby reopen the question, or when another
+ * Run settled the Email. Only a purchaser answer leaves the gap open. A
+ * reopened question leaves `Email.updatedAt` alone, so that cannot stand in for
+ * this check. A Decision at the same instant counts, as it does in reconcile.
+ */
+const noJudgmentSince = (since: SQL, laterOutcome: SQL) => sql`NOT EXISTS (
+  SELECT 1 FROM "Decision" d
+  WHERE d.subject = 'email:' || ${emailTable.id}::text
+    AND d.slot <> ${"purchaser"}
+    AND (d."actorKind" <> ${"system"} OR d.slot LIKE 'outcome:%')
+    AND d.at >= ${since})
+  AND NOT EXISTS (
+  SELECT 1 FROM "RunOperation" later
+  WHERE later.kind = 'target_outcome' AND later.state = ${sqlEnumConstant(runStatus, runStatus.enum.completed)}
+    AND later."targetEntityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)}
+    AND later."targetEntityId" = ${emailTable.id}
+    AND ${laterOutcome})`;
+
+/**
+ * The holder recorded no outcome, so every judgment since it started stands:
+ * another Run can settle the Email before the holder fails.
+ */
+const noJudgmentSinceHolderStarted = noJudgmentSince(
+  sql`${run.startedAt}`,
+  sql`later."completedAt" >= ${run.startedAt}`,
+);
+
 const outcomeFreeAttempt = (
   sourceChanged: boolean,
   newEvidenceAt?: Date | SQL,
@@ -549,17 +579,24 @@ const outcomeFreeAttempt = (
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(${run.input}->'sources', '[]'::jsonb)) frozen
     WHERE frozen->>'orderMailId' = ${emailTable.orderMailId}::text
       AND frozen->>'checksum' ${sourceChanged ? sql`<>` : sql`=`} ${emailTable.checksum})
+  AND ${sourceChanged ? sql`true` : noJudgmentSinceHolderStarted}
   AND ${newEvidenceAt ? sql`${run.endedAt} < ${evidenceInstant(newEvidenceAt)}` : sql`true`})`;
 
 /**
  * A re-fetch also moves `Email.updatedAt`, so a wait stays touched only by a
- * member's later decision. Their purchaser answer is what a wait wakes for.
+ * member's later decision. Their purchaser answer is what a wait wakes for, and
+ * a decision at the same instant is the reading's own.
  */
 const noLaterMemberDecision = sql`NOT EXISTS (
   SELECT 1 FROM "Decision" d
   WHERE d.subject = 'email:' || ${emailTable.id}::text
     AND d."actorKind" = ${"member"} AND d.slot <> ${"purchaser"}
     AND d.at > outcome."completedAt")`;
+
+const noJudgmentSinceOutcome = noJudgmentSince(
+  sql`outcome."completedAt"`,
+  sql`(later."completedAt", later.id) > (outcome."completedAt", outcome.id)`,
+);
 
 const unresolvedOutcome = (
   sourceChanged: boolean,
@@ -580,7 +617,7 @@ const unresolvedOutcome = (
         WHERE frozen->>'orderMailId' = ${emailTable.orderMailId}::text
         AND frozen->>'checksum' = outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint')`
         : sql`outcome.result->${runTargetOutcomeReceipt.keyof().enum.target}::text->>'targetFingerprint' = ${emailTable.checksum}
-        AND (outcome."completedAt" >= ${emailTable.updatedAt} OR ${wait ? noLaterMemberDecision : sql`false`})`
+        AND ${wait ? sql`(outcome."completedAt" >= ${emailTable.updatedAt} OR ${noLaterMemberDecision})` : noJudgmentSinceOutcome}`
     }
     AND NOT EXISTS (SELECT 1 FROM "RunOperation" newer
       WHERE newer."runId" = outcome."runId" AND newer.kind = 'target_outcome'
@@ -3011,7 +3048,8 @@ export async function importPendingEmails(
       ...new Set(
         page.flatMap(({ sender }) => {
           const address = senderAddress(sender);
-          return address ? [address] : [];
+          // A broadcast address never names one seller, so no step below uses it.
+          return address && !broadcastSender(address) ? [address] : [];
         }),
       ),
     ];
