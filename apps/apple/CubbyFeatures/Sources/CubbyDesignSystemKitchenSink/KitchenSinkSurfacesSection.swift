@@ -31,6 +31,14 @@ enum KitchenSinkSurfacesSection {
                 "Recessed 6pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
         ) { WellInsetSpecimen(config: $0) },
         .rendered(
+            "noticeSurface",
+            layer: .surfaces,
+            title: "Notice surface",
+            files: ["Surfaces/NoticeSurface.swift"],
+            summary:
+                "The tinted card behind a page notice or a delivered box, in a condition's fill and ink."
+        ) { NoticeSurfaceSpecimen(config: $0) },
+        .rendered(
             "cubbyEmptyState",
             layer: .surfaces,
             title: "EmptyState",
@@ -139,6 +147,25 @@ private struct SheetCardSpecimen: View {
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
+    }
+}
+
+private struct NoticeSurfaceSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Label(SharedCopy.Receiving.deliveredNotPutAway, icon: .warning)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.warningInk)
+            Text(
+                config.worstCase
+                    ? "Extra long cotton percale sheet set with matching pillowcases" : "Linen sheets"
+            )
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .noticeSurface(ink: CubbyTokens.warningInk, fill: CubbyTokens.warningSurface)
     }
 }
 

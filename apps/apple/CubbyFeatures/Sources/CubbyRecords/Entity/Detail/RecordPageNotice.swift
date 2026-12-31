@@ -394,16 +394,7 @@ private struct RecordPageNoticeCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(CubbyTokens.Space.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                .fill(surfaceColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
-                .strokeBorder(accentColor.opacity(0.28), lineWidth: CubbyTokens.hairlineWidth)
-        )
+        .noticeSurface(ink: accentColor, fill: surfaceColor)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(notice.accessibilityIdentifier ?? "recordPage.notice.\(notice.id)")
     }

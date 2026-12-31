@@ -1,6 +1,7 @@
 import type { ReportRecordRow } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { SHIPMENT_STATUS_LABELS } from "@cubby/schemas/shipment-fields";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 
 import { ReceiveArrival } from "~/domains/home/ui/arriving";
@@ -184,8 +185,8 @@ function ShipmentReceive({ shipment }: { shipment: string }) {
     return null;
   return (
     <PageNotice>
-      <Alert variant="success">
-        <AlertTitle>Delivered, not put away yet</AlertTitle>
+      <Alert variant="warning">
+        <AlertTitle>{SHARED_COPY.receiving.deliveredNotPutAway}</AlertTitle>
         <AlertDescription>
           <ReceiveArrival receivable={arrival.receivable} />
         </AlertDescription>
