@@ -1,5 +1,12 @@
 import type { BackgroundOverview } from "@cubby/schemas/background-overview";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -14,10 +21,15 @@ import {
   buildSyntheticOwnerAccountOverview,
   buildSyntheticRestrictedAccountOverview,
   PINNED_NOW_MS,
+  SYNTH_ACCOUNT_OWNER,
   SYNTH_ACCOUNT_RESTRICTED,
+  SYNTH_PARTY_A,
+  SYNTH_PARTY_B,
   SYNTH_RUN_MAIN,
   SYNTH_RUN_PARENT,
   SYNTH_RUN_PREV,
+  SYNTH_VENDOR_A,
+  SYNTH_VENDOR_B,
 } from "./background-overview.fixtures";
 import { backgroundSearchSchema } from "./background-search";
 
@@ -54,9 +66,19 @@ function syntheticEntityLabel(entity: string, id: string): string {
     return "Shelf photo batch";
   }
   if (entity === "vendorAccount") {
-    return id === SYNTH_ACCOUNT_RESTRICTED
-      ? "Sample Hardware · Sam"
-      : "Example Grocer · Alex";
+    if (id === SYNTH_ACCOUNT_OWNER) return "Example Grocer · Alex";
+    if (id === SYNTH_ACCOUNT_RESTRICTED) return "Sample Hardware · Sam";
+    return "Retailer account";
+  }
+  if (entity === "vendor") {
+    if (id === SYNTH_VENDOR_A) return "Example Grocer";
+    if (id === SYNTH_VENDOR_B) return "Sample Hardware";
+    return "Example Store";
+  }
+  if (entity === "ledgerParty") {
+    if (id === SYNTH_PARTY_A) return "Alex";
+    if (id === SYNTH_PARTY_B) return "Sam";
+    return "Member";
   }
   return id;
 }
@@ -169,6 +191,9 @@ async function mountPage({
           : buildSyntheticOwnerAccountOverview();
       return { ok: true, data: data as unknown as OperationWireValue };
     }
+    if (operation === "entityMedia.displayImages") {
+      return { ok: true, data: {} as unknown as OperationWireValue };
+    }
     if (operation === "entity.list") {
       const req = input as {
         entity?: string;
@@ -185,7 +210,25 @@ async function mountPage({
           displayName,
           name: displayName,
           label: displayName,
-          fields: {},
+          title: displayName,
+          fields:
+            entity === "vendorAccount"
+              ? {
+                  displayName: {
+                    current: {
+                      assignment: null,
+                      controls: { kind: "readonly", reason: "computed" },
+                    },
+                    result: {
+                      kind: "live",
+                      decision: {
+                        outcome: { kind: "value", value: displayName },
+                        provenance: { kind: "computed" },
+                      },
+                    },
+                  },
+                }
+              : {},
         };
       });
       return {
@@ -205,8 +248,7 @@ async function mountPage({
     return new Promise(() => {});
   });
   render(null, { wrapper: harness.wrapper });
-  if (!search)
-    await screen.findByRole("table", { name: "Background work goals" });
+  if (!search) await screen.findByTestId("goal-ledger");
   await settle(250);
 }
 
@@ -250,16 +292,15 @@ describe("Background work browser preview", () => {
           .getByRole("button", { name: "Expand Import order email" })
           .click();
       });
+      const importTable = screen.getByRole("table", {
+        name: "Alex · Saved order mail",
+      });
       await act(async () => {
-        screen
-          .getByRole("button", { name: "Expand Alex · Retained order mail" })
+        within(importTable)
+          .getByRole("cell", { name: "Inspect Example Grocer · Alex" })
           .click();
       });
-      await act(async () => {
-        screen.getByRole("button", { name: "Example Grocer · Alex" }).click();
-      });
       const body = await screen.findByTestId("account-inspector-body");
-      // The panel fades in, so the first read can catch it at zero opacity.
       await waitFor(() => expect(body).toBeVisible());
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       await shoot(`bg-1440-${theme}-account-inspector`, {
@@ -270,7 +311,7 @@ describe("Background work browser preview", () => {
     }
   }, 60_000);
 
-  it("renders desktop 1440 light/dark with expanded goal, open why panel, and night/unavailable state", async () => {
+  it("renders desktop 1440 light/dark with every goal expanded, 28px rows, open why panel, and night/unavailable state", async () => {
     const width = 1440;
     const baseHeight = 1000;
     await page.viewport(width, baseHeight);
@@ -281,18 +322,26 @@ describe("Background work browser preview", () => {
         theme,
       });
       await act(async () => {
-        screen
-          .getByRole("button", { name: "Expand Import order email" })
-          .click();
+        screen.getByRole("button", { name: "Expand all" }).click();
       });
-      await act(async () => {
-        screen
-          .getByRole("button", { name: "Expand Alex · Retained order mail" })
-          .click();
-      });
+      await settle(150);
+
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       expect(screen.getByTestId("why-panel")).toBeVisible();
-      await shoot(`bg-1440-${theme}-expanded-why`, { width, baseHeight });
+
+      // Measured compact tables have 28px body rows and 24px headers at 1440.
+      const importTable = screen.getByRole("table", {
+        name: "Alex · Saved order mail",
+      });
+      const bodyRows = Array.from(importTable.querySelectorAll("tbody tr"));
+      expect(bodyRows.length).toBe(10);
+      for (const row of bodyRows) {
+        expect(Math.round(row.getBoundingClientRect().height)).toBe(28);
+      }
+      const headerRow = importTable.querySelector("thead tr")!;
+      expect(Math.round(headerRow.getBoundingClientRect().height)).toBe(24);
+
+      await shoot(`bg-1440-${theme}-expanded-all`, { width, baseHeight });
     }
 
     // Night / unavailable state at 1440 light & dark.
@@ -346,7 +395,7 @@ describe("Background work browser preview", () => {
     });
   }, 60_000);
 
-  it("renders phone 375 light/dark overview and night/unavailable state without page overflow", async () => {
+  it("renders phone 375 light/dark with every goal expanded, >=44px rows, and sideways table scroll without page overflow", async () => {
     const width = 375;
     const baseHeight = 812;
     await page.viewport(width, baseHeight);
@@ -357,20 +406,29 @@ describe("Background work browser preview", () => {
         theme,
       });
       await act(async () => {
-        screen
-          .getByRole("button", { name: "Expand Import order email" })
-          .click();
+        screen.getByRole("button", { name: "Expand all" }).click();
       });
-      await act(async () => {
-        screen
-          .getByRole("button", { name: "Expand Alex · Retained order mail" })
-          .click();
-      });
-      // Page itself must never overflow horizontally; table scrolls inside its own container.
+      await settle(150);
+
+      // Page itself must never overflow horizontally.
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+      // Compact goal table scrolls sideways inside its own container and keeps >=44px rows.
+      const importTable = screen.getByRole("table", {
+        name: "Alex · Saved order mail",
+      });
+      const tableContainer = importTable.closest(
+        '[data-slot="table-container"]',
+      ) as HTMLElement;
+      expect(tableContainer.scrollWidth).toBeGreaterThan(
+        tableContainer.clientWidth,
+      );
+      for (const row of Array.from(importTable.querySelectorAll("tbody tr"))) {
+        expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      }
+
       // On phones, why panel is never inserted above the list before selecting.
       expect(screen.queryByTestId("why-panel")).toBeNull();
-      await shoot(`bg-375-${theme}-overview`, { width, baseHeight });
+      await shoot(`bg-375-${theme}-expanded-all`, { width, baseHeight });
     }
 
     // Night / unavailable state on 375 dark.

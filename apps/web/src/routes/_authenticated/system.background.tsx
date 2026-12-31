@@ -1,3 +1,4 @@
+import { BACKGROUND_ACCOUNT_LIMIT_MAX } from "@cubby/schemas/background-overview";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorComponent, RoutePending } from "#web/route-chrome";
@@ -38,7 +39,9 @@ export const Route = createFileRoute("/_authenticated/system/background")({
   loader: ({ context, deps }) => {
     if (deps.view === "overview") {
       const overview = context.queryClient.prefetchQuery(
-        observability.backgroundOverview.queryOptions({}),
+        observability.backgroundOverview.queryOptions({
+          accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        }),
       );
       if (import.meta.env.SSR) return overview;
     } else if (deps.view === "mail") {

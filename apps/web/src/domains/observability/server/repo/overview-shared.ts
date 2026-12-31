@@ -17,6 +17,7 @@ import {
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import {
+  mailboxCoverage,
   summarizeMailSearchProgress,
   type MailboxCoverage,
   type MailboxScopedQuery,
@@ -34,7 +35,8 @@ import {
   type WorkGoalId,
 } from "@cubby/schemas/values/work-goals";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { IMAGE_PROCESSING_NEXT_ITEM_RULE } from "~/domains/image-processing/server/repo/image-processing";
 import { NEEDS_YOU_NEXT_ITEM_RULE } from "~/domains/needs-you/server/repo/read-needs-you";
@@ -45,6 +47,11 @@ import {
   MAIL_DISCOVERY_NEW_MAIL_RULE,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import { MAIL_SORT_NEXT_ITEM_RULE } from "~/domains/purchase-import/server/repo/gmail/retained-classification-admission";
+import {
+  listGmailSyncTargets,
+  listMemberMailboxes,
+  listUnallocatedChargeSummaries,
+} from "~/domains/purchase-import/server/repo/gmail/targets";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
 import { vendorMailQueries } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { MAIL_IMPORT_NEXT_ITEM_RULE } from "~/domains/purchase-import/server/repo/mail-import-run";
@@ -68,10 +75,17 @@ import {
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { mailboxCursor } from "~/server/db/retained-tables";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
 import { isDirectMember } from "~/server/lib/member-actor";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+import { createLogger } from "~/server/observability/log";
 
 import { entityRecordCompleteSql } from "./cohorts";
+
+const log = createLogger("overview-shared");
 
 type CronGateEntry = CronGateStatus["gates"][number];
 const jobSchedule = (key: LiveScheduledJobKey) =>
@@ -184,6 +198,102 @@ export const PRODUCT_RESEARCH_GAP_SQL = sql`q.checks IS NOT NULL AND EXISTS (
   SELECT 1 FROM jsonb_each_text(q.checks) c(k, v)
   WHERE c.v = ${checkState.gap} AND c.k = ANY(${textArrayParam(researchCheckKeys)})
 )`;
+
+export type GoalTotals = {
+  done: number;
+  total: number;
+  open: number;
+};
+
+/**
+ * Shared checked-purchases CTE backing both the `itemize_purchases` live
+ * overview (goal totals + per-account rows) and daily progress recording.
+ */
+export function checkedItemizationPurchasesCteSql(
+  purchaseRulesVersion: number = storedEntryFor("purchase").rulesVersion,
+) {
+  return sql`
+    SELECT p.id, p."vendorAccountId", q.checks->>'purchase_itemization' AS state
+    FROM "Purchase" p
+    JOIN "QualitySnapshot" q
+      ON q."entityId" = p.id
+      AND q.kind = ${"purchase"}
+      AND q."rulesVersion" = ${purchaseRulesVersion}
+    WHERE ${notDeleted("p")}
+      AND q.checks->>'purchase_itemization' IS NOT NULL
+      AND q.checks->>'purchase_itemization' IS DISTINCT FROM ${checkState.not_applicable}`;
+}
+
+/** Shared live household totals for `itemize_purchases` (same definition as the account query). */
+export async function readItemizationTotals(db: Database): Promise<GoalTotals> {
+  const { rows } = await repositoryQueries(db).execute<{
+    total: number;
+    open: number;
+  }>(sql`
+    WITH checked_purchases AS (
+      ${checkedItemizationPurchasesCteSql()}
+    )
+    SELECT
+      count(*)::int AS total,
+      count(*) FILTER (WHERE state = ${checkState.gap})::int AS open
+    FROM checked_purchases`);
+  const total = rows[0]?.total ?? 0;
+  const open = rows[0]?.open ?? 0;
+  return {
+    done: Math.max(0, total - open),
+    total,
+    open,
+  };
+}
+
+/**
+ * Shared product-completeness CTEs (`waits`, `all_products`) backing both the
+ * `research_products` live overview (goal totals + per-account rows) and daily
+ * progress recording.
+ */
+export function productCompletenessCtesSql(
+  productRulesVersion: number = storedEntryFor("product").rulesVersion,
+) {
+  return sql`
+    waits AS MATERIALIZED (
+      SELECT w."entityId", to_jsonb(array_agg(w."check")) AS checks
+      FROM "DataException" w
+      WHERE w."entityKind" = ${"product"} AND ${waitingQualitySql(sql`w`)}
+      GROUP BY w."entityId"
+    ),
+    all_products AS MATERIALIZED (
+      SELECT pr.id AS "productId",
+        (${PRODUCT_COMPLETE_SQL}) AS is_complete
+      FROM "Product" pr
+      LEFT JOIN "QualitySnapshot" q
+        ON q."entityId" = pr.id
+        AND q.kind = ${"product"}
+        AND q."rulesVersion" = ${productRulesVersion}
+      LEFT JOIN waits w ON w."entityId" = pr.id
+      WHERE ${notDeleted("pr")}
+    )`;
+}
+
+/** Shared live household totals for `research_products` (same definition as the account query). */
+export async function readProductResearchTotals(
+  db: Database,
+): Promise<GoalTotals> {
+  const { rows } = await repositoryQueries(db).execute<{
+    total: number;
+    done: number;
+    open: number;
+  }>(sql`
+    WITH ${productCompletenessCtesSql()}
+    SELECT
+      count(*)::int AS total,
+      count(*) FILTER (WHERE is_complete)::int AS done,
+      count(*) FILTER (WHERE NOT is_complete)::int AS open
+    FROM all_products`);
+  const total = rows[0]?.total ?? 0;
+  const done = rows[0]?.done ?? 0;
+  const open = rows[0]?.open ?? 0;
+  return { done, total, open };
+}
 
 export const safePartyCode = (
   c: string | null | undefined,
@@ -364,6 +474,95 @@ export function sumMailSearchProgress(
   };
 }
 
+/** Holds a per-member ordinal, never the raw Google account id. */
+export const mailboxSearchesSchema = z.array(
+  z.object({
+    memberShortcode: z.string(),
+    memberName: z.string(),
+    /** Opaque 1-based per-member ordinal; raw Google account ids never enter snapshots or responses. */
+    mailboxOrdinal: z.number().int().positive(),
+    lastPolledAt: z.string().nullable(),
+    searchesCompleted: z.number().int().nonnegative(),
+    searchesTotal: z.number().int().nonnegative(),
+    /** True when a non-null stored coverage value failed schema parsing (distinct from absent coverage). */
+    coverageInvalid: z.boolean().optional(),
+  }),
+);
+
+/**
+ * Search progress per mailbox over the same targets discovery and Mail coverage
+ * use. Listing targets scans related mail senders, so callers cache this read.
+ */
+export async function readMailboxSearches(
+  db: Database,
+  now: Date = new Date(),
+): Promise<z.infer<typeof mailboxSearchesSchema>> {
+  const q = repositoryQueries(db);
+  const mailboxMembers = await listMemberMailboxes(db);
+  const chargeSummaries = await listUnallocatedChargeSummaries(
+    db,
+    householdLocalDate(now),
+  );
+  const cursorRows = await q
+    .select({
+      ledgerPartyId: mailboxCursor.ledgerPartyId,
+      mailboxId: mailboxCursor.mailboxId,
+      lastPolledAt: mailboxCursor.lastPolledAt,
+      coverage: mailboxCursor.coverage,
+    })
+    .from(mailboxCursor)
+    .where(eq(mailboxCursor.provider, "gmail"));
+  const cursorByKey = new Map(
+    cursorRows.map((row) => [`${row.ledgerPartyId}:${row.mailboxId}`, row]),
+  );
+  const syncTargets = await listGmailSyncTargets(db, undefined, undefined, {
+    members: mailboxMembers,
+    chargeSummaries,
+    today: householdLocalDate(now),
+  });
+  const ordinalByMember = new Map<string, number>();
+  return mailboxMembers.map((mb) => {
+    const mailboxOrdinal = (ordinalByMember.get(mb.memberShortcode) ?? 0) + 1;
+    ordinalByMember.set(mb.memberShortcode, mailboxOrdinal);
+    const cursor = cursorByKey.get(`${mb.ledgerPartyId}:${mb.mailboxId}`);
+    const target = syncTargets.find(
+      (t) =>
+        t.ledgerPartyId === mb.ledgerPartyId && t.mailboxId === mb.mailboxId,
+    );
+    let parsedCoverage: MailboxCoverage | null = null;
+    let coverageInvalid = false;
+    if (cursor?.coverage !== null && cursor?.coverage !== undefined) {
+      const parsed = mailboxCoverage.safeParse(cursor.coverage);
+      if (parsed.success) {
+        parsedCoverage = parsed.data;
+      } else {
+        coverageInvalid = true;
+        log.warn("Malformed mailbox coverage", {
+          memberShortcode: mb.memberShortcode,
+          mailboxOrdinal,
+          issueCount: parsed.error.issues.length,
+        });
+      }
+    }
+    const sums = coverageInvalid
+      ? { completed: 0, total: 0 }
+      : sumMailSearchProgress(
+          parsedCoverage,
+          target?.scopedQueries ?? [],
+          target?.recentChargeKeys,
+        );
+    return {
+      memberShortcode: mb.memberShortcode,
+      memberName: mb.name,
+      mailboxOrdinal,
+      lastPolledAt: cursor?.lastPolledAt?.toISOString() ?? null,
+      searchesCompleted: sums.completed,
+      searchesTotal: sums.total,
+      ...(coverageInvalid ? { coverageInvalid: true } : {}),
+    };
+  });
+}
+
 /** Verified Gmail discovery targets for one Vendor (no browserDomains or unverified senders). */
 export async function loadVerifiedVendorMailTargets(
   db: Database,
@@ -524,6 +723,8 @@ export function makeGoal(
         | "blocker"
         | "nextAt"
         | "overlapNote"
+        | "oldestWaitingAt"
+        | "trend"
         | "sources"
       >
     >,
@@ -543,6 +744,8 @@ export function makeGoal(
     blocker: params.blocker ?? null,
     nextAt: params.nextAt ?? null,
     overlapNote: params.overlapNote ?? null,
+    oldestWaitingAt: params.oldestWaitingAt ?? null,
+    trend: params.trend ?? null,
     sources: params.sources ?? [],
   };
 }
@@ -572,6 +775,8 @@ export function makeGoalSource(params: {
   nextAt?: string | null;
   accounts?: BackgroundGoalAccount[];
   accountsTotal?: number;
+  measures?: BackgroundGoalSource["measures"];
+  overlap?: BackgroundGoalSource["overlap"];
 }): BackgroundGoalSource {
   const accounts = params.accounts ?? [];
   const accountsTotal = params.accountsTotal ?? accounts.length;
@@ -588,5 +793,7 @@ export function makeGoalSource(params: {
     accounts,
     accountsTotal,
     accountsTruncated: accountsTotal > accounts.length,
+    measures: params.measures ?? null,
+    overlap: params.overlap ?? null,
   };
 }

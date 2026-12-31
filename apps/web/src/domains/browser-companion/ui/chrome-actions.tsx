@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -164,7 +164,7 @@ function StartInvestigationButton({
   );
 }
 
-type ReconciliationTarget =
+export type ReconciliationTarget =
   | { vendorShortcode: DetailRecordOf<"vendor">["id"]; mode: "repair" }
   | Extract<
       StartPurchaseRepairInput,
@@ -173,12 +173,59 @@ type ReconciliationTarget =
 
 const reconciliationDate = z.iso.date();
 
+function UncontrolledReconciliationDialog({
+  target,
+  browserAvailable,
+}: {
+  target: ReconciliationTarget;
+  browserAvailable: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <ReconciliationDialog
+      target={target}
+      browserAvailable={browserAvailable}
+      open={open}
+      onOpenChange={setOpen}
+      trigger={(starting) => (
+        <DialogTrigger
+          disabled={starting}
+          render={<Button type="button" variant="outline" size="sm" />}
+        >
+          Reconcile now
+        </DialogTrigger>
+      )}
+    />
+  );
+}
+
 function ReconcileNow({ target }: { target: ReconciliationTarget }) {
+  const { status } = useChromeBridgeStatus();
+  return (
+    <UncontrolledReconciliationDialog
+      target={target}
+      browserAvailable={!!status?.connected && !status.paused}
+    />
+  );
+}
+
+/** Controlled reconciliation dialog (no trigger); mounts Chrome bridge status only when rendered. */
+export function ControlledReconciliationDialog({
+  target,
+  open,
+  onOpenChange,
+}: {
+  target: ReconciliationTarget;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const { status } = useChromeBridgeStatus();
   return (
     <ReconciliationDialog
       target={target}
       browserAvailable={!!status?.connected && !status.paused}
+      open={open}
+      onOpenChange={onOpenChange}
     />
   );
 }
@@ -195,7 +242,7 @@ export function ReconcileWorkRecord({
 }) {
   if (entity === "purchase")
     return (
-      <ReconciliationDialog
+      <UncontrolledReconciliationDialog
         browserAvailable={browserAvailable}
         target={{
           purchaseShortcode: purchaseShortcode.parse(id),
@@ -205,7 +252,7 @@ export function ReconcileWorkRecord({
     );
   if (entity === "vendorAccount")
     return (
-      <ReconciliationDialog
+      <UncontrolledReconciliationDialog
         browserAvailable={browserAvailable}
         target={{
           vendorAccountShortcode: vendorAccountShortcode.parse(id),
@@ -215,7 +262,7 @@ export function ReconcileWorkRecord({
     );
   if (entity === "vendor")
     return (
-      <ReconciliationDialog
+      <UncontrolledReconciliationDialog
         browserAvailable={browserAvailable}
         target={{ vendorShortcode: vendorShortcode.parse(id), mode: "repair" }}
       />
@@ -223,22 +270,34 @@ export function ReconcileWorkRecord({
   return null;
 }
 
-function ReconciliationDialog({
+export function ReconciliationDialog({
   target,
   browserAvailable,
+  open,
+  onOpenChange,
+  trigger,
 }: {
   target: ReconciliationTarget;
   browserAvailable: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger?: ReactNode | ((starting: boolean) => ReactNode);
 }) {
   const navigate = useNavigate();
   const id = useId();
-  const [open, setOpen] = useState(false);
   const [includedOnly, setIncludedOnly] = useState(false);
   const [mode, setMode] = useState<"fill_gaps" | "refresh_all">("fill_gaps");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [starting, setStarting] = useState(false);
   const account = !("purchaseShortcode" in target);
+
+  const resetDraft = () => {
+    setMode("fill_gaps");
+    setIncludedOnly(false);
+    setFrom("");
+    setTo("");
+  };
 
   const start = async () => {
     const startDate = account ? from.trim() : "";
@@ -266,7 +325,7 @@ function ReconciliationDialog({
       };
       const data = await run.startRepair.call(input);
       if (browserAvailable) void wakeChromeAgentCommands();
-      setOpen(false);
+      onOpenChange(false);
       toast.success(
         data.created
           ? "Started reconciliation."
@@ -290,13 +349,8 @@ function ReconciliationDialog({
     <Overlay
       open={open}
       onOpenChange={(next) => {
-        if (next) {
-          setMode("fill_gaps");
-          setIncludedOnly(false);
-          setFrom("");
-          setTo("");
-        }
-        setOpen(next);
+        if (next) resetDraft();
+        onOpenChange(next);
       }}
       title={
         "vendorShortcode" in target
@@ -305,14 +359,7 @@ function ReconciliationDialog({
             ? "Reconcile account"
             : "Reconcile purchase"
       }
-      trigger={
-        <DialogTrigger
-          disabled={starting}
-          render={<Button type="button" variant="outline" size="sm" />}
-        >
-          Reconcile now
-        </DialogTrigger>
-      }
+      trigger={typeof trigger === "function" ? trigger(starting) : trigger}
       primary={{
         label: "Start reconciliation",
         pendingLabel: "Starting…",

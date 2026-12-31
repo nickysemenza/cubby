@@ -176,20 +176,37 @@ function WhyPanelBody({
             </dd>
           </div>
 
-          {event.runId || event.vendorAccountId || event.vendorId ? (
+          {event.runId ||
+          event.vendorAccountId ||
+          event.vendorId ||
+          event.memberShortcode ? (
             <div>
               <dt className="text-xs text-muted-foreground">Records</dt>
               <dd className="mt-1 flex flex-wrap items-center gap-2">
                 {event.runId ? (
-                  <EntityRefLink entity="run" id={event.runId} />
+                  <div className="flex max-w-full min-w-0 items-center">
+                    <EntityRefLink entity="run" id={event.runId} />
+                  </div>
                 ) : null}
                 {event.vendorAccountId ? (
-                  <EntityRefLink
-                    entity="vendorAccount"
-                    id={event.vendorAccountId}
-                  />
+                  <div className="flex max-w-full min-w-0 items-center">
+                    <EntityRefLink
+                      entity="vendorAccount"
+                      id={event.vendorAccountId}
+                    />
+                  </div>
                 ) : event.vendorId ? (
-                  <EntityRefLink entity="vendor" id={event.vendorId} />
+                  <div className="flex max-w-full min-w-0 items-center">
+                    <EntityRefLink entity="vendor" id={event.vendorId} />
+                  </div>
+                ) : null}
+                {event.memberShortcode ? (
+                  <div className="flex max-w-full min-w-0 items-center">
+                    <EntityRefLink
+                      entity="ledgerParty"
+                      id={event.memberShortcode}
+                    />
+                  </div>
                 ) : null}
               </dd>
             </div>
@@ -314,19 +331,23 @@ export function RecentActivitySection({
             </EmptyState>
           </div>
         ) : (
-          <ul className="divide-y divide-border border-t border-border">
-            {events.map((event) => {
-              const pressed = isPhone
-                ? selectedEventId === event.id
-                : desktopSelected?.id === event.id;
-              return (
-                <li key={event.id}>
-                  <button
-                    type="button"
-                    aria-pressed={pressed}
-                    onClick={() => onSelectEvent(event.id)}
+          <RecordPillHost host="prose">
+            <ul className="divide-y divide-border border-t border-border">
+              {events.map((event) => {
+                const pressed = isPhone
+                  ? selectedEventId === event.id
+                  : desktopSelected?.id === event.id;
+                const hasPills = Boolean(
+                  event.vendorAccountId ||
+                  event.vendorId ||
+                  event.memberShortcode ||
+                  event.runId,
+                );
+                return (
+                  <li
+                    key={event.id}
                     className={cn(
-                      "grid w-full grid-cols-[4.75rem_minmax(0,1fr)_auto] items-start gap-3 px-4 py-2 text-left transition-colors duration-(--brand-motion-fast) ease-cozy hover:bg-well/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset max-md:min-h-11",
+                      "relative grid grid-cols-[4.75rem_minmax(0,1fr)_auto] items-start gap-3 px-4 py-2 transition-colors duration-(--brand-motion-fast) ease-cozy hover:bg-well/60 max-md:min-h-11",
                       pressed && "bg-link-surface hover:bg-link-surface",
                     )}
                   >
@@ -336,21 +357,58 @@ export function RecentActivitySection({
                     >
                       {formatInstant(event.at, "clock")}
                     </span>
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm leading-5 font-medium text-foreground">
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <button
+                        type="button"
+                        aria-pressed={pressed}
+                        onClick={() => onSelectEvent(event.id)}
+                        className="min-w-0 truncate rounded-chip text-left text-sm leading-5 font-medium text-foreground after:absolute after:inset-0 hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
                         {event.subject}
-                      </span>
+                      </button>
                       <span className="block truncate text-xs leading-4 text-foreground-secondary">
                         {event.goalLabel}
                         {event.reason ? ` · ${event.reason}` : ""}
                       </span>
-                    </span>
+                      {hasPills ? (
+                        <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5">
+                          {event.vendorAccountId ? (
+                            <div className="flex max-w-full min-w-0 items-center">
+                              <EntityRefLink
+                                entity="vendorAccount"
+                                id={event.vendorAccountId}
+                              />
+                            </div>
+                          ) : event.vendorId ? (
+                            <div className="flex max-w-full min-w-0 items-center">
+                              <EntityRefLink
+                                entity="vendor"
+                                id={event.vendorId}
+                              />
+                            </div>
+                          ) : null}
+                          {event.memberShortcode ? (
+                            <div className="flex max-w-full min-w-0 items-center">
+                              <EntityRefLink
+                                entity="ledgerParty"
+                                id={event.memberShortcode}
+                              />
+                            </div>
+                          ) : null}
+                          {event.runId ? (
+                            <div className="flex max-w-full min-w-0 items-center">
+                              <EntityRefLink entity="run" id={event.runId} />
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                     <span className="shrink-0">{eventStatusBadge(event)}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                  </li>
+                );
+              })}
+            </ul>
+          </RecordPillHost>
         )}
       </div>
 

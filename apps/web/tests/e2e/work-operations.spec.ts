@@ -56,10 +56,10 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
   await gotoAuthenticatedPage(page, "/system/background");
-  const goalsTable = page.getByRole("table", { name: "Background work goals" });
+  const goalsList = page.getByRole("list", { name: "Background work goals" });
   const quietHoursEmpty = page.getByText(/No quiet-hours copy was retained/i);
-  await expect(goalsTable.or(quietHoursEmpty)).toBeVisible();
-  if (await goalsTable.isVisible()) {
+  await expect(goalsList.or(quietHoursEmpty)).toBeVisible();
+  if (await goalsList.isVisible()) {
     await expect(
       page.getByRole("region", { name: "Shared limits" }),
     ).toBeVisible();
@@ -108,10 +108,10 @@ test("navigate Background work, accessible SystemMap list, Infra Database, and Q
 }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await gotoAuthenticatedPage(page, "/system/background");
-  const goalsTable = page.getByRole("table", { name: "Background work goals" });
+  const goalsList = page.getByRole("list", { name: "Background work goals" });
   const quietHoursEmpty = page.getByText(/No quiet-hours copy was retained/i);
-  await expect(goalsTable.or(quietHoursEmpty)).toBeVisible();
-  if (await goalsTable.isVisible()) {
+  await expect(goalsList.or(quietHoursEmpty)).toBeVisible();
+  if (await goalsList.isVisible()) {
     await expect(
       page.getByRole("heading", { name: "Stuck items", level: 2 }),
     ).toBeVisible();
@@ -147,7 +147,7 @@ test("navigate Background work, accessible SystemMap list, Infra Database, and Q
 
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoAuthenticatedPage(page, "/system/background");
-  await expect(goalsTable.or(quietHoursEmpty)).toBeVisible();
+  await expect(goalsList.or(quietHoursEmpty)).toBeVisible();
   const mobilePageOverflow = await page.evaluate(
     () =>
       document.documentElement.scrollWidth >

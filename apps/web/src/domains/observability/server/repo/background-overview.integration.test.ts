@@ -1,3 +1,4 @@
+import { BACKGROUND_ACCOUNT_LIMIT_MAX } from "@cubby/schemas/background-overview";
 import { buildActorContext } from "@cubby/schemas/context";
 import { dataChecksByEntity } from "@cubby/schemas/data-quality";
 import { emailLinkState } from "@cubby/schemas/email-fields";
@@ -6,6 +7,7 @@ import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { CAPTURE_PRODUCT_KIND } from "@cubby/schemas/product-capture-research";
 import {
+  MAIL_IMPORT_SKILL_REVISION,
   runCause,
   runPurpose,
   runStatus,
@@ -19,7 +21,23 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import {
+  commitPurchaseImport,
+  preparePurchaseImport,
+} from "~/domains/purchase-import/server/operations/import-orders";
+import { settleMail } from "~/domains/purchase-import/server/operations/mail-tool";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { recordEmailClassificationObservation } from "~/domains/purchase-import/server/repo/gmail/observations";
+import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
+import {
+  buildMailImportBucketSendersSql,
+  loadMailImportBucketContext,
+} from "~/domains/purchase-import/server/repo/mail-import-run";
+import {
+  setHistoricalMailImport,
+  setMailImport,
+} from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import * as readCronGateModule from "~/domains/work/server/repo/read-cron-gate";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { account, user } from "~/server/db/auth.schema";
@@ -29,22 +47,41 @@ import {
   auditLog,
   deviceAlertDelivery,
   email as emailTable,
+  financialTransaction,
+  financialTransactionAllocation,
+  goalProgressDay,
   mailboxCursor,
   orderMail,
+  purchase as purchaseTable,
   qualitySnapshot,
   run as runTable,
+  runOperation,
   shopSyncWindowReceipt,
+  vendorAccount as vendorAccountTable,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { readBackgroundOverview } from "./background-overview";
 import {
+  buildItemizationAccountsSql,
   buildOverviewRunRowsSql,
+  buildProductAccountsSql,
   buildUnlinkedMailAccountsSql,
   readMailboxSearches,
 } from "./background-overview-inputs";
+import {
+  recordDailyGoalProgress,
+  upsertDailyGoalProgress,
+} from "./goal-progress-day";
 import { readHouseholdPulse } from "./household-pulse";
+import { readImportOrderEmailFraction } from "./import-order-email-progress";
+import { buildPaymentMatchSummarySql } from "./purchases";
 import { readQualityOverview } from "./quality";
 import { readSourcesOverview } from "./sources";
 import {
@@ -64,6 +101,7 @@ async function seedMember(
   tag: string,
   name: string,
   mailboxId: string,
+  options?: { enableMailImport?: boolean; connectGoogleAccount?: boolean },
 ) {
   const uid = testUserId(tag);
   const q = getDb(db);
@@ -76,16 +114,21 @@ async function seedMember(
       emailVerified: true,
     })
     .onConflictDoNothing();
-  await q
-    .insert(account)
-    .values({
-      id: `acc-${tag}`,
-      accountId: mailboxId,
-      providerId: "google",
-      userId: uid,
-      scope: "https://www.googleapis.com/auth/gmail.readonly",
-    })
-    .onConflictDoNothing();
+  if (options?.connectGoogleAccount !== false) {
+    await q
+      .insert(account)
+      .values({
+        id: `acc-${tag}`,
+        accountId: mailboxId,
+        providerId: "google",
+        userId: uid,
+        scope: "https://www.googleapis.com/auth/gmail.readonly",
+      })
+      .onConflictDoNothing();
+  }
+  if (options?.enableMailImport !== false) {
+    await setMailImport(db, { mailboxId, enabled: true });
+  }
   const party = await insertFieldsFixture(db, "ledgerParty", {
     name,
     kind: "member",
@@ -107,6 +150,7 @@ type PlanNode = {
   "Relation Name"?: string;
   "Index Name"?: string;
   "Parent Relationship"?: string;
+  "Subplan Name"?: string;
   Plans?: PlanNode[];
 };
 
@@ -267,6 +311,15 @@ describe("background overview and vendor account overview", () => {
       .where(eq(emailTable.id, emailA1.id));
 
     // Email 2: explicitly attributed to vendorBeta on sharedSender (must NOT count under vendorAlpha!).
+    const [omBeta] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberA.partyId,
+        vendorId: vendorBeta.id,
+        rawChecksum: "2".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
     const emailA2 = await insertFieldsFixture(ctx.db, "email", {
       provider: "gmail",
       mailboxId: rawGoogleAccountIdA,
@@ -282,10 +335,19 @@ describe("background overview and vendor account overview", () => {
     });
     await q
       .update(emailTable)
-      .set({ attributedVendorId: vendorBeta.id })
+      .set({ attributedVendorId: vendorBeta.id, orderMailId: omBeta!.id })
       .where(eq(emailTable.id, emailA2.id));
 
     // Email 3: unattributed (attributedVendorId: null) on sharedSender (counts under both sibling brands as shared).
+    const [omShared] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberA.partyId,
+        vendorId: null,
+        rawChecksum: "3".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
     const emailA3 = await insertFieldsFixture(ctx.db, "email", {
       provider: "gmail",
       mailboxId: rawGoogleAccountIdA,
@@ -299,6 +361,10 @@ describe("background overview and vendor account overview", () => {
       status: "pending",
       attributedVendorId: null,
     });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omShared!.id })
+      .where(eq(emailTable.id, emailA3.id));
 
     // Email 4: undecided email for vendorAlpha.
     await insertFieldsFixture(ctx.db, "email", {
@@ -766,7 +832,18 @@ describe("background overview and vendor account overview", () => {
     // Item 11: Only accountAlpha (being imported by mailRun) reads as running; sibling accountBeta reads as waiting.
     const importMail = dataA.goals.find((g) => g.id === "import_order_email")!;
     expect(importMail.progress).toMatchObject({ kind: "fraction", total: 3 });
-    expect(importMail.overlapNote).toContain("each email once");
+    expect(importMail.overlapNote).toBeNull();
+    expect(importMail.oldestWaitingAt).toBe(
+      new Date(DAYTIME_NOW.getTime() - 50 * 60_000).toISOString(),
+    );
+    const memberASource = importMail.sources.find(
+      (s) => s.memberShortcode === memberA.partyShortcode,
+    );
+    expect(memberASource?.overlap).toEqual({
+      inSeveralRows: 1,
+      extraRowCount: 1,
+      inNoRow: 0,
+    });
     const mailAccounts = importMail.sources.flatMap((s) => s.accounts);
     const alphaRow = mailAccounts.find(
       (a) => a.vendorAccountId === accountAlpha.shortcode,
@@ -776,6 +853,17 @@ describe("background overview and vendor account overview", () => {
     );
     expect(alphaRow?.state).toBe("running");
     expect(betaRow?.state).toBe("waiting");
+    expect(alphaRow?.measures).toMatchObject({
+      kind: "import_mail",
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 60_000).toISOString(),
+    });
+    expect(betaRow?.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 2,
+      triedNoOrder: 0,
+      failed: 0,
+      notImportable: 0,
+    });
 
     // An unattributed email in the active Run reaches its brands by sender.
     await q
@@ -797,14 +885,32 @@ describe("background overview and vendor account overview", () => {
       .set({ runId: null })
       .where(eq(emailTable.id, emailA3.id));
 
-    // Item 12: Shared products across accountAlpha and accountBeta flag countsShared + overlapNote.
+    // Item 12: Shared products across accountAlpha and accountBeta flag countsShared + structured overlap (overlapNote dropped),
+    // failure text appears ONCE on goal blocker (not repeated in reason or source blocker), and direct owner sees per-account Chrome failures.
     const researchGoal = dataA.goals.find((g) => g.id === "research_products")!;
-    expect(researchGoal.overlapNote).toContain("each product once");
+    expect(researchGoal.overlapNote).toBeNull();
+    expect(researchGoal.sources[0]?.overlap).toEqual({
+      inSeveralRows: 1,
+      extraRowCount: 1,
+      inNoRow: 0,
+    });
+    expect(researchGoal.blocker?.summary).toBe(
+      "The store redirected Chrome to another site.",
+    );
+    expect(researchGoal.reason).not.toContain(
+      "The store redirected Chrome to another site.",
+    );
+    expect(researchGoal.sources[0]?.blocker).toBeNull();
+    const researchAccounts = researchGoal.sources.flatMap((s) => s.accounts);
+    expect(researchAccounts.every((a) => a.countsShared)).toBe(true);
     expect(
-      researchGoal.sources
-        .flatMap((s) => s.accounts)
-        .every((a) => a.countsShared),
-    ).toBe(true);
+      researchAccounts.find((a) => a.vendorAccountId === accountAlpha.shortcode)
+        ?.measures,
+    ).toMatchObject({ kind: "research", failed: 1 });
+    expect(
+      researchAccounts.find((a) => a.vendorAccountId === accountBeta.shortcode)
+        ?.measures,
+    ).toMatchObject({ kind: "research", failed: 0 });
 
     // Direct owner sees browser_read_failed, redirectOrigin, and browser_evidence Run details.
     expect(
@@ -838,6 +944,15 @@ describe("background overview and vendor account overview", () => {
       false,
     );
     expect(dataB.stuck.otherMemberStuckWork).toBe(true);
+    // Member B never sees Member A's per-account Chrome research failures.
+    expect(
+      dataB.goals
+        .find((g) => g.id === "research_products")!
+        .sources.flatMap((s) => s.accounts)
+        .every(
+          (a) => a.measures?.kind === "research" && a.measures.failed === null,
+        ),
+    ).toBe(true);
 
     // 3. Delegated agent acting for Member A gets NO Chrome-derived details (item 7).
     const overviewAgent = await readOverviewFor(memberA.delegatedActor, {
@@ -859,6 +974,14 @@ describe("background overview and vendor account overview", () => {
       outcome: null,
       error: null,
     });
+    expect(
+      dataAgent.goals
+        .find((g) => g.id === "research_products")!
+        .sources.flatMap((s) => s.accounts)
+        .every(
+          (a) => a.measures?.kind === "research" && a.measures.failed === null,
+        ),
+    ).toBe(true);
 
     // 4. Per-VendorAccount read for direct owner (Member A).
     const vacAlphaCode = parseShortcodeFor(
@@ -1203,10 +1326,17 @@ describe("background overview and vendor account overview", () => {
       degradedOverview.data!.goals.find((g) => g.id === "sort_retained_mail")
         ?.state,
     ).toBe("unknown");
+    // Itemize and research read their own live totals directly from Postgres,
+    // so a Quality snapshot outage degrades scorecard-only details without
+    // losing their live totals; nutrition still requires the quality scorecard.
     expect(
       degradedOverview.data!.goals.find((g) => g.id === "itemize_purchases")
         ?.state,
-    ).toBe("unknown");
+    ).not.toBe("unknown");
+    expect(
+      degradedOverview.data!.goals.find((g) => g.id === "research_products")
+        ?.state,
+    ).not.toBe("unknown");
     expect(
       degradedOverview.data!.goals.find((g) => g.id === "nutrition")?.state,
     ).toBe("unknown");
@@ -1344,13 +1474,47 @@ describe("background overview and vendor account overview", () => {
     const emailNodes = collectPlanNodes(
       emailPlanRows.rows[0]!["QUERY PLAN"][0]!.Plan,
     );
+    const unlinkedRelatedCte = emailNodes.find(
+      (n) => n["Subplan Name"] === "CTE unlinked_related",
+    );
+    expect(unlinkedRelatedCte).toBeDefined();
+    const unlinkedRelatedNodes = collectPlanNodes(unlinkedRelatedCte!);
     expect(
-      emailNodes.some(
+      unlinkedRelatedNodes.some(
         (n) => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "Email",
       ),
     ).toBe(false);
     expect(
-      emailNodes.some(
+      unlinkedRelatedNodes.some(
+        (n) =>
+          (n["Node Type"] === "Index Scan" ||
+            n["Node Type"] === "Index Only Scan" ||
+            n["Node Type"] === "Bitmap Index Scan") &&
+          (n["Relation Name"] === "Email" ||
+            (n["Index Name"] ?? "").startsWith("Email_")),
+      ),
+    ).toBe(true);
+
+    const bucketSendersPlanRows = await q.execute<{
+      "QUERY PLAN": { Plan: PlanNode }[];
+    }>(
+      sql`EXPLAIN (FORMAT JSON) ${buildMailImportBucketSendersSql([
+        emailLinkState.enum.none,
+        emailLinkState.enum.suggested,
+        emailLinkState.enum.dismissed,
+        emailLinkState.enum.distinct,
+      ])}`,
+    );
+    const bucketSendersNodes = collectPlanNodes(
+      bucketSendersPlanRows.rows[0]!["QUERY PLAN"][0]!.Plan,
+    );
+    expect(
+      bucketSendersNodes.some(
+        (n) => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "Email",
+      ),
+    ).toBe(false);
+    expect(
+      bucketSendersNodes.some(
         (n) =>
           (n["Node Type"] === "Index Scan" ||
             n["Node Type"] === "Index Only Scan" ||
@@ -1392,5 +1556,2779 @@ describe("background overview and vendor account overview", () => {
     expect(
       vacRunNodes.some((n) => n["Index Name"] === "Email_orderMailId_key"),
     ).toBe(true);
+  });
+
+  it("classifies disjoint complete email buckets, excludes finished mail, never shows Queued for tried-only, and aligns sort_retained_mail", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+    const member = await seedMember(
+      ctx.db,
+      "bktm1",
+      "Member Buckets",
+      "409876543210987654324",
+    );
+    const memberTriedOnly = await seedMember(
+      ctx.db,
+      "bktm2",
+      "Member Tried Only",
+      "409876543210987654325",
+    );
+
+    const vendorMain = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Bucket Store",
+      orderEmailSenders: ["orders@bucket-store.example"],
+    });
+    const vendorFinishedOnly = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Finished Only Store",
+      orderEmailSenders: ["orders@finished-only.example"],
+    });
+    const vendorNewSender = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Newly Mapped Store",
+      orderEmailSenders: ["orders@newly-mapped.example"],
+    });
+
+    const acctMain = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorMain.id,
+      ledgerPartyId: member.partyId,
+    });
+    const acctFinishedOnly = await insertFieldsFixture(
+      ctx.db,
+      "vendorAccount",
+      {
+        vendorId: vendorFinishedOnly.id,
+        ledgerPartyId: member.partyId,
+      },
+    );
+    const acctNewSender = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorNewSender.id,
+      ledgerPartyId: member.partyId,
+    });
+    const acctTriedOnly = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorMain.id,
+      ledgerPartyId: memberTriedOnly.partyId,
+    });
+
+    const makeRun = (
+      party: typeof member,
+      overrides: Partial<Parameters<typeof insertFieldsFixture<"run">>[2]> = {},
+    ) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "mail_import",
+        trigger: "discovery",
+        cause: "source_discovered",
+        status: "completed",
+        actorUserId: party.userId,
+        actorName: "Member",
+        actorEmail: "member@example.test",
+        actorLedgerPartyShortcode: party.partyShortcode,
+        actorLedgerPartyName: "Member",
+        actorLedgerPartyKind: "member",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        ledgerPartyId: party.partyId,
+        startedAt: new Date(DAYTIME_NOW.getTime() - 40 * 60_000),
+        endedAt: new Date(DAYTIME_NOW.getTime() - 30 * 60_000),
+        input: { kind: "mail_research", selection: "backlog", sources: [] },
+        ...overrides,
+      });
+
+    const endedRun = await makeRun(member, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+    });
+    const oldSkillRun = await makeRun(member, {
+      skillRevision: "purchase-import@0",
+      endedAt: new Date(DAYTIME_NOW.getTime() - 25 * 60_000),
+    });
+    const liveHolderRun = await makeRun(member, {
+      status: "running",
+      endedAt: null,
+      heartbeatAt: DAYTIME_NOW,
+    });
+    const triedOnlyRun = await makeRun(memberTriedOnly, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000),
+    });
+
+    let msgSeq = 0;
+    const seedMail = async (opts: {
+      party?: typeof member;
+      vendorId?: typeof vendorMain.id | null;
+      sender?: string;
+      status:
+        | "pending"
+        | "researching"
+        | "unsettled"
+        | "completed"
+        | "excluded"
+        | "deleted";
+      classification?: "related" | "unrelated" | "uncertain";
+      checksum?: string;
+      withRetainedOrderMail?: boolean;
+      orderMailChecksum?: string;
+      hasRetainedText?: boolean;
+      runId?: typeof endedRun.id | null;
+      funnelFailed?: boolean;
+      importAttempts?: { revision: string; count: number; transient?: number };
+    }) => {
+      msgSeq += 1;
+      const party = opts.party ?? member;
+      const checksum = opts.checksum ?? String(msgSeq).padStart(64, "a");
+      let omId: string | null = null;
+      if (opts.withRetainedOrderMail) {
+        const [om] = await q
+          .insert(orderMail)
+          .values({
+            ledgerPartyId: party.partyId,
+            vendorId: opts.vendorId ?? null,
+            rawChecksum: opts.orderMailChecksum ?? checksum,
+            hasRetainedText: opts.hasRetainedText ?? true,
+          })
+          .returning({ id: orderMail.id });
+        omId = om!.id;
+      }
+      const row = await insertFieldsFixture(ctx.db, "email", {
+        provider: "gmail",
+        mailboxId:
+          party === member ? "409876543210987654324" : "409876543210987654325",
+        messageId: `msg-bkt-${msgSeq}`,
+        checksum,
+        ledgerPartyId: party.partyId,
+        sender: opts.sender ?? "orders@bucket-store.example",
+        subject: `Synthetic Bucket Email ${msgSeq}`,
+        receivedAt: new Date(DAYTIME_NOW.getTime() - msgSeq * 60_000),
+        classification: opts.classification ?? "related",
+        status: opts.status,
+        attributedVendorId: opts.vendorId ?? null,
+        runId: opts.runId ?? null,
+      });
+      await q
+        .update(emailTable)
+        .set({
+          orderMailId: omId,
+          attributedVendorId: opts.vendorId ?? null,
+          funnelFailed: opts.funnelFailed ?? false,
+          importAttempts: opts.importAttempts ?? null,
+        })
+        .where(eq(emailTable.id, row.id));
+      return { email: row, orderMailId: omId, checksum };
+    };
+
+    // --- WAITING on acctMain (5 distinct reasons) ---
+    // 1. First admission (pending + retained content, unowned)
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "pending",
+      withRetainedOrderMail: true,
+    });
+    // 2. Actively researching / live mail_import holder
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "researching",
+      withRetainedOrderMail: true,
+      runId: liveHolderRun.id,
+    });
+    // 3. Changed evidence (Stage 1): ended run attempted old checksum, OrderMail + Email now have new checksum
+    const oldChecksum = "b".repeat(64);
+    const newChecksum = "c".repeat(64);
+    const changed = await seedMail({
+      vendorId: vendorMain.id,
+      status: "pending",
+      checksum: newChecksum,
+      withRetainedOrderMail: true,
+      orderMailChecksum: newChecksum,
+      runId: endedRun.id,
+    });
+    await q
+      .update(runTable)
+      .set({
+        input: {
+          kind: "mail_research",
+          selection: "backlog",
+          sources: [
+            { orderMailId: changed.orderMailId!, checksum: oldChecksum },
+          ],
+        },
+      })
+      .where(eq(runTable.id, endedRun.id));
+    // 4. Settled wait (Stage 2a): ended run waited on an order that has since arrived
+    const waited = await seedMail({
+      vendorId: vendorMain.id,
+      status: "unsettled",
+      withRetainedOrderMail: true,
+      runId: endedRun.id,
+    });
+    await q.insert(runOperation).values({
+      runId: endedRun.id,
+      operationId: "op-wait-1",
+      kind: "target_outcome",
+      inputFingerprint: "fp-wait-1",
+      state: "completed",
+      completedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      result: {
+        target: {
+          entityKind: "email",
+          entityId: waited.email.id,
+          state: "unresolved",
+          targetFingerprint: waited.checksum,
+        },
+        mailOutcome: {
+          id: "outcome-wait-1",
+          checksum: waited.checksum,
+          judgment: {
+            kind: "unresolved",
+            category: "missing_evidence",
+            waitingOn: {
+              kind: "order",
+              orderId: "SYN-WAIT-100",
+              vendorId: vendorMain.id,
+            },
+          },
+        },
+      },
+    });
+    const arrivedPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendorMain.id,
+      vendorAccountId: acctMain.id,
+      orderId: "SYN-WAIT-100",
+      date: "2026-12-04",
+    });
+    await q
+      .update(purchaseTable)
+      .set({ createdAt: new Date(DAYTIME_NOW.getTime() - 5 * 60_000) })
+      .where(eq(purchaseTable.id, arrivedPurchase.id));
+    // 5. Importer capability revision (Stage 3): old skillRevision + agent-gap unresolved outcome
+    const outdated = await seedMail({
+      vendorId: vendorMain.id,
+      status: "unsettled",
+      withRetainedOrderMail: true,
+      runId: oldSkillRun.id,
+    });
+    await q.insert(runOperation).values({
+      runId: oldSkillRun.id,
+      operationId: "op-cap-1",
+      kind: "target_outcome",
+      inputFingerprint: "fp-cap-1",
+      state: "completed",
+      completedAt: new Date(DAYTIME_NOW.getTime() - 25 * 60_000),
+      result: {
+        target: {
+          entityKind: "email",
+          entityId: outdated.email.id,
+          state: "unresolved",
+          targetFingerprint: outdated.checksum,
+        },
+        mailOutcome: {
+          id: "outcome-cap-1",
+          checksum: outdated.checksum,
+          judgment: {
+            kind: "unresolved",
+            category: "missing_evidence",
+          },
+        },
+      },
+    });
+
+    // --- WAITING via Stage 4 verified new sender mapping (on acctNewSender) ---
+    const senderEmail = await seedMail({
+      vendorId: vendorNewSender.id,
+      sender: "orders@newly-mapped.example",
+      status: "unsettled",
+      withRetainedOrderMail: true,
+      runId: endedRun.id,
+    });
+    await q.insert(runOperation).values({
+      runId: endedRun.id,
+      operationId: "op-sender-1",
+      kind: "target_outcome",
+      inputFingerprint: "fp-sender-1",
+      state: "completed",
+      completedAt: new Date(DAYTIME_NOW.getTime() - 12 * 60_000),
+      result: {
+        target: {
+          entityKind: "email",
+          entityId: senderEmail.email.id,
+          state: "unresolved",
+          targetFingerprint: senderEmail.checksum,
+        },
+        mailOutcome: {
+          id: "outcome-sender-1",
+          checksum: senderEmail.checksum,
+          judgment: {
+            kind: "unresolved",
+            category: "unattributed",
+          },
+        },
+      },
+    });
+
+    // --- FAILED on acctMain (1) ---
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "unsettled",
+      withRetainedOrderMail: false,
+      runId: endedRun.id,
+      funnelFailed: true,
+    });
+
+    // --- TRIED NO ORDER on acctMain (1): recent unsettled email must NOT be waiting ---
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "unsettled",
+      withRetainedOrderMail: true,
+      runId: endedRun.id,
+      funnelFailed: false,
+    });
+
+    // --- NOT IMPORTABLE on acctMain (3 distinct reasons) ---
+    // a. Missing retained content (shell)
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "pending",
+      withRetainedOrderMail: true,
+      hasRetainedText: false,
+    });
+    // b. Attempts exhausted
+    const exhaustedChecksum = "d".repeat(64);
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "pending",
+      checksum: exhaustedChecksum,
+      withRetainedOrderMail: true,
+      importAttempts: { revision: exhaustedChecksum, count: 99 },
+    });
+    // c. Recently unreadable stored original (`recentlyUnreadable` compares
+    // against Postgres `statement_timestamp()`, not fake JS timers).
+    const unreadable = await seedMail({
+      vendorId: vendorMain.id,
+      status: "pending",
+      withRetainedOrderMail: true,
+    });
+    await q.execute(sql`
+      INSERT INTO "EmailRetrievalFailure" ("emailId", error, "createdAt")
+      VALUES (${unreadable.email.id}::uuid, ${"The stored original could not be read."}, statement_timestamp() - interval '10 minutes')
+    `);
+
+    // --- FINISHED statuses: included in the unified population ---
+    // completed without a link = triedNoOrder; excluded/deleted = notImportable.
+    await seedMail({
+      vendorId: vendorFinishedOnly.id,
+      sender: "orders@finished-only.example",
+      status: "completed",
+      withRetainedOrderMail: true,
+    });
+    await seedMail({
+      vendorId: vendorFinishedOnly.id,
+      sender: "orders@finished-only.example",
+      status: "excluded",
+      withRetainedOrderMail: true,
+    });
+    await seedMail({
+      vendorId: vendorFinishedOnly.id,
+      sender: "orders@finished-only.example",
+      status: "deleted",
+      withRetainedOrderMail: true,
+    });
+
+    // Finished undecided email: must count as sorted in BOTH sort_retained_mail goal and member row!
+    await seedMail({
+      vendorId: vendorMain.id,
+      status: "excluded",
+      classification: "uncertain",
+    });
+
+    // --- Member 2: ONLY triedNoOrder emails (never "Queued") ---
+    await seedMail({
+      party: memberTriedOnly,
+      vendorId: vendorMain.id,
+      status: "unsettled",
+      withRetainedOrderMail: true,
+      runId: triedOnlyRun.id,
+    });
+
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      activeSlotHolders: {},
+      sweeps: [],
+    });
+
+    const overview = await readBackgroundOverview(
+      ctx.db,
+      member.actor,
+      {
+        readSources: async () => ({
+          data: await readSourcesOverview(
+            ctx.db,
+            {
+              shopGate: async () => ({
+                provider: "shop",
+                connected: false,
+                status: "open",
+                retryAt: null,
+                streak: 0,
+                upstream429Count: 0,
+                localDeferralCount: 0,
+                lastUpstream429At: null,
+                lastErrorDetail: null,
+                updatedAt: null,
+              }),
+              parcelAccount: async () => null,
+            },
+            DAYTIME_NOW,
+          ),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        readQuality: async () => ({
+          data: await readQualityOverview(ctx.db),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        readPulse: async () => ({ data: null, computedAt: null }),
+        readMailSearches: async () => ({
+          data: await readMailboxSearches(ctx.db, DAYTIME_NOW),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        resolveParty: async () => ({
+          id: member.partyId,
+          shortcode: member.partyShortcode,
+        }),
+      },
+      { now: DAYTIME_NOW, accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+    );
+
+    const data = overview.data!;
+    const importGoal = data.goals.find((g) => g.id === "import_order_email")!;
+    const mainSource = importGoal.sources.find(
+      (s) => s.memberShortcode === member.partyShortcode,
+    )!;
+    const mainAcctRow = mainSource.accounts.find(
+      (a) => a.vendorAccountId === acctMain.shortcode,
+    )!;
+    expect(mainAcctRow.measures).toEqual({
+      kind: "import_mail",
+      waiting: 5,
+      failed: 1,
+      triedNoOrder: 1,
+      notImportable: 3,
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000).toISOString(),
+    });
+    // Disjoint and complete: sum of the 4 buckets equals account openCount (10).
+    const mainMeasures = mainAcctRow.measures;
+    if (mainMeasures?.kind !== "import_mail") {
+      throw new Error("Expected import_mail measures");
+    }
+    expect(
+      mainMeasures.waiting +
+        mainMeasures.failed +
+        mainMeasures.triedNoOrder +
+        mainMeasures.notImportable,
+    ).toBe(10);
+
+    // Verified new sender mapping counted as waiting on acctNewSender.
+    const newSenderRow = mainSource.accounts.find(
+      (a) => a.vendorAccountId === acctNewSender.shortcode,
+    )!;
+    expect(newSenderRow.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 1,
+      failed: 0,
+      triedNoOrder: 0,
+      notImportable: 0,
+    });
+
+    // Account with only finished unlinked emails reconciles as triedNoOrder (completed) + notImportable (excluded/deleted).
+    const finishedOnlyRow = mainSource.accounts.find(
+      (a) => a.vendorAccountId === acctFinishedOnly.shortcode,
+    )!;
+    expect(finishedOnlyRow.state).toBe("done");
+    expect(finishedOnlyRow.stateLabel).toBe("Tried");
+    expect(finishedOnlyRow.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 2,
+    });
+
+    // Member source carries distinct import_mail measures and reconciles exactly with goal totals.
+    expect(mainSource.measures).toEqual({
+      kind: "import_mail",
+      waiting: 6,
+      triedNoOrder: 2,
+      failed: 1,
+      notImportable: 5,
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000).toISOString(),
+    });
+
+    // Tried-only member must NOT show "Queued" (neither member nor account row).
+    const triedSource = importGoal.sources.find(
+      (s) => s.memberShortcode === memberTriedOnly.partyShortcode,
+    )!;
+    expect(triedSource.state).toBe("done");
+    expect(triedSource.stateLabel).not.toBe("Queued");
+    expect(triedSource.measures).toEqual({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 0,
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000).toISOString(),
+    });
+    const triedAcctRow = triedSource.accounts.find(
+      (a) => a.vendorAccountId === acctTriedOnly.shortcode,
+    )!;
+    expect(triedAcctRow.state).toBe("done");
+    expect(triedAcctRow.stateLabel).not.toBe("Queued");
+    expect(triedAcctRow.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 0,
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000).toISOString(),
+    });
+
+    // Exact goal-to-member-to-account reconciliation and daily fraction unity.
+    expect(importGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 15,
+    });
+    expect(await readImportOrderEmailFraction(ctx.db)).toEqual({
+      done: 0,
+      total: 15,
+    });
+
+    // Sort goal and member rows agree (done = known - waiting, even with finished undecided mail).
+    const sortGoal = data.goals.find((g) => g.id === "sort_retained_mail")!;
+    const memberSortedSum = sortGoal.sources.reduce(
+      (sum, s) =>
+        sum + (s.measures?.kind === "sort_mail" ? s.measures.sorted : 0),
+      0,
+    );
+    const memberTotalSum = sortGoal.sources.reduce(
+      (sum, s) =>
+        sum + (s.measures?.kind === "sort_mail" ? s.measures.total : 0),
+      0,
+    );
+    expect(sortGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: memberSortedSum,
+      total: memberTotalSum,
+    });
+    expect(memberSortedSum).toBe(memberTotalSum);
+    expect(sortGoal.state).toBe("done");
+    expect(MAIL_IMPORT_SKILL_REVISION).toBeTruthy();
+  });
+
+  it("reconciles 3-way shared senders/products and unassigned records via overlap, handles >100 merchants + unnamed merchant, and records daily progress idempotently", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+    const member = await seedMember(
+      ctx.db,
+      "recm1",
+      "Member Reconcile",
+      "509876543210987654325",
+    );
+    const sharedSender = "orders@three-brands.example";
+    const vendors = await Promise.all(
+      ["Brand One", "Brand Two", "Brand Three"].map((name) =>
+        insertFieldsFixture(ctx.db, "vendor", {
+          name: `Synthetic ${name}`,
+          orderEmailSenders: [sharedSender],
+        }),
+      ),
+    );
+    const accounts = await Promise.all(
+      vendors.map((v) =>
+        insertFieldsFixture(ctx.db, "vendorAccount", {
+          vendorId: v.id,
+          ledgerPartyId: member.partyId,
+        }),
+      ),
+    );
+
+    // 1. One unattributed email shared across 3 accounts -> inSeveralRows: 1, extraRowCount: 2.
+    //    One unassigned email (unknown sender) -> inNoRow: 1.
+    const [om1, om2] = await q
+      .insert(orderMail)
+      .values([
+        {
+          ledgerPartyId: member.partyId,
+          rawChecksum: "e".repeat(64),
+          hasRetainedText: true,
+        },
+        {
+          ledgerPartyId: member.partyId,
+          rawChecksum: "f".repeat(64),
+          hasRetainedText: true,
+        },
+      ])
+      .returning({ id: orderMail.id });
+    const sharedMail = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: "509876543210987654325",
+      messageId: "msg-rec-shared",
+      checksum: "e".repeat(64),
+      ledgerPartyId: member.partyId,
+      sender: sharedSender,
+      subject: "Shared 3-way",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 30 * 60_000),
+      classification: "related",
+      status: "pending",
+    });
+    const unassignedMail = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: "509876543210987654325",
+      messageId: "msg-rec-unassigned",
+      checksum: "f".repeat(64),
+      ledgerPartyId: member.partyId,
+      sender: "orders@no-vendor-account.example",
+      subject: "No account",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      classification: "related",
+      status: "pending",
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: om1!.id })
+      .where(eq(emailTable.id, sharedMail.id));
+    await q
+      .update(emailTable)
+      .set({ orderMailId: om2!.id })
+      .where(eq(emailTable.id, unassignedMail.id));
+
+    // 2. Itemize: 1 assigned gap purchase + 1 unassigned gap purchase (vendorAccountId: null) -> inNoRow: 1.
+    const assignedPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendors[0]!.id,
+      vendorAccountId: accounts[0]!.id,
+      date: "2026-12-03",
+    });
+    const unassignedPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendors[0]!.id,
+      vendorAccountId: null,
+      date: "2026-12-03",
+    });
+    const purchasesFor3Way = await Promise.all(
+      accounts.slice(1).map((acct, idx) =>
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendors[idx + 1]!.id,
+          vendorAccountId: acct.id,
+          date: "2026-12-03",
+        }),
+      ),
+    );
+    await q.insert(qualitySnapshot).values([
+      {
+        entityId: assignedPurchase.id,
+        kind: "purchase",
+        rulesVersion: storedEntryFor("purchase").rulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: unassignedPurchase.id,
+        kind: "purchase",
+        rulesVersion: storedEntryFor("purchase").rulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+    ]);
+
+    // 3. Research: 1 incomplete product bought on all 3 accounts (inSeveralRows: 1, extraRowCount: 2)
+    //    + 1 incomplete product with no account (inNoRow: 1).
+    const sharedProd = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic 3-Account Product",
+    });
+    await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Unassigned Product",
+    });
+    for (const p of [assignedPurchase, ...purchasesFor3Way]) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        purchaseId: p.id,
+        productId: sharedProd.id,
+        name: "Synthetic 3-Account Product",
+        cost: 500n,
+        costType: "materials",
+        lineKind: "principal",
+        date: "2026-12-03",
+      });
+    }
+
+    // 4. Charges: 105 distinct unmatched merchants (103 named + 1 unnamed "" + 1 matching known vendor
+    //    with a soft-deleted purchase allocation so it MUST still count as unmatched!).
+    const finAccount = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.partyId,
+    });
+    for (let i = 1; i <= 103; i++) {
+      await seedBankTransaction(ctx.db, {
+        accountId: finAccount.id,
+        kind: "purchase",
+        status: "posted",
+        transactionDate: "2026-12-03",
+        postedDate: "2026-12-03",
+        merchant: `Synthetic Merchant ${String(i).padStart(3, "0")}`,
+        amount: BigInt(i * 100),
+      });
+    }
+    await seedBankTransaction(ctx.db, {
+      accountId: finAccount.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "   ",
+      amount: 99999n,
+    });
+    const deletedPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendors[0]!.id,
+      vendorAccountId: accounts[0]!.id,
+      date: "2026-12-03",
+    });
+    await q
+      .update(purchaseTable)
+      .set({ deletedAt: DAYTIME_NOW })
+      .where(eq(purchaseTable.id, deletedPurchase.id));
+    const chargeWithDeletedPurchase = await seedBankTransaction(ctx.db, {
+      accountId: finAccount.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: `  ${vendors[0]!.name}  `,
+      amount: 88888n,
+    });
+    await q.insert(financialTransactionAllocation).values({
+      transactionId: chargeWithDeletedPurchase.id,
+      purchaseId: deletedPurchase.id,
+      amountMinor: 88888n,
+    });
+
+    // 5. Daily progress: missing inputs write nothing; same-day upsert is idempotent;
+    //    5+ days over 7+ days produces trend with estimatedFinishDay.
+    expect(await upsertDailyGoalProgress(ctx.db, {}, DAYTIME_NOW)).toEqual([]);
+    const beforeRows = await q.select().from(goalProgressDay);
+    expect(beforeRows).toHaveLength(0);
+
+    // Seed 4 prior saved days for `match_payments` showing steady net open drop (200 -> 140 -> 105).
+    await q.insert(goalProgressDay).values([
+      { goalId: "match_payments", day: "2026-11-26", done: 0, total: 185 },
+      { goalId: "match_payments", day: "2026-11-28", done: 20, total: 185 },
+      { goalId: "match_payments", day: "2026-11-30", done: 40, total: 185 },
+      { goalId: "match_payments", day: "2026-12-02", done: 60, total: 185 },
+    ]);
+    const firstWrite = await recordDailyGoalProgress(ctx.db, DAYTIME_NOW);
+    const secondWrite = await recordDailyGoalProgress(ctx.db, DAYTIME_NOW);
+    expect(firstWrite.length).toBeGreaterThanOrEqual(7);
+    expect(secondWrite).toEqual(firstWrite);
+    const todayRows = await q
+      .select()
+      .from(goalProgressDay)
+      .where(eq(goalProgressDay.day, "2026-12-04"));
+    expect(todayRows).toHaveLength(firstWrite.length);
+
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      activeSlotHolders: {},
+      sweeps: [],
+    });
+
+    const ports = {
+      readSources: async () => ({
+        data: await readSourcesOverview(
+          ctx.db,
+          {
+            shopGate: async () => ({
+              provider: "shop",
+              connected: false,
+              status: "open",
+              retryAt: null,
+              streak: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              lastUpstream429At: null,
+              lastErrorDetail: null,
+              updatedAt: null,
+            }),
+            parcelAccount: async () => null,
+          },
+          DAYTIME_NOW,
+        ),
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readQuality: async () => ({
+        data: await readQualityOverview(ctx.db),
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readPulse: async () => ({ data: null, computedAt: null }),
+      readMailSearches: async () => ({
+        data: await readMailboxSearches(ctx.db, DAYTIME_NOW),
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      resolveParty: async () => ({
+        id: member.partyId,
+        shortcode: member.partyShortcode,
+      }),
+    };
+
+    const fullOverview = await readBackgroundOverview(
+      ctx.db,
+      member.actor,
+      ports,
+      { now: DAYTIME_NOW, accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+    );
+    const defaultOverview = await readBackgroundOverview(
+      ctx.db,
+      member.actor,
+      ports,
+      { now: DAYTIME_NOW },
+    );
+    const data = fullOverview.data!;
+
+    // Import reconciliation: 3 rows of 1 each - extraRowCount(2) + inNoRow(1) = 2 distinct emails.
+    const importSrc = data.goals
+      .find((g) => g.id === "import_order_email")!
+      .sources.find((s) => s.memberShortcode === member.partyShortcode)!;
+    expect(importSrc.overlap).toEqual({
+      inSeveralRows: 1,
+      extraRowCount: 2,
+      inNoRow: 1,
+    });
+    const importRowSum = importSrc.accounts.reduce(
+      (sum, a) =>
+        sum +
+        (a.measures?.kind === "import_mail"
+          ? a.measures.waiting +
+            a.measures.triedNoOrder +
+            a.measures.failed +
+            a.measures.notImportable
+          : 0),
+      0,
+    );
+    expect(
+      importRowSum -
+        importSrc.overlap!.extraRowCount +
+        importSrc.overlap!.inNoRow,
+    ).toBe(2);
+
+    // Itemize reconciliation: sum(missing) + inNoRow === goal open (2).
+    const itemizeGoal = data.goals.find((g) => g.id === "itemize_purchases")!;
+    const itemizeSrc = itemizeGoal.sources[0]!;
+    expect(itemizeSrc.overlap).toEqual({
+      inSeveralRows: 0,
+      extraRowCount: 0,
+      inNoRow: 1,
+    });
+    const itemizeMissingSum = itemizeSrc.accounts.reduce(
+      (sum, a) =>
+        sum + (a.measures?.kind === "itemize" ? a.measures.missing : 0),
+      0,
+    );
+    expect(itemizeMissingSum + itemizeSrc.overlap!.inNoRow).toBe(2);
+
+    // Research reconciliation: 3 rows of 1 left each - extraRowCount(2) + inNoRow(1) === 2 incomplete products.
+    const researchGoal = data.goals.find((g) => g.id === "research_products")!;
+    const researchSrc = researchGoal.sources[0]!;
+    expect(researchSrc.overlap).toEqual({
+      inSeveralRows: 1,
+      extraRowCount: 2,
+      inNoRow: 1,
+    });
+    const researchLeftSum = researchSrc.accounts.reduce(
+      (sum, a) => sum + (a.measures?.kind === "research" ? a.measures.left : 0),
+      0,
+    );
+    expect(
+      researchLeftSum -
+        researchSrc.overlap!.extraRowCount +
+        researchSrc.overlap!.inNoRow,
+    ).toBe(2);
+
+    // Match payments: >100 merchants (105 total), default slices to 10, max returns all 105,
+    // unnamed merchant has `merchant: null`, deleted-purchase allocation counts as unmatched.
+    const paymentsGoal = data.goals.find((g) => g.id === "match_payments")!;
+    expect(paymentsGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 105,
+    });
+    const paymentsSrc = paymentsGoal.sources[0]!;
+    expect(paymentsSrc.accounts).toHaveLength(105);
+    expect(paymentsSrc.accountsTotal).toBe(105);
+    expect(paymentsSrc.accountsTruncated).toBe(false);
+    const totalChargesInRows = paymentsSrc.accounts.reduce(
+      (sum, a) =>
+        sum + (a.measures?.kind === "charges" ? a.measures.charges : 0),
+      0,
+    );
+    expect(totalChargesInRows + (paymentsSrc.overlap?.inNoRow ?? 0)).toBe(105);
+    const unnamedRow = paymentsSrc.accounts.find(
+      (a) => a.measures?.kind === "charges" && a.measures.merchant === null,
+    );
+    expect(unnamedRow).toBeDefined();
+    expect(unnamedRow?.label).toBe("Unknown merchant");
+    const knownVendorRow = paymentsSrc.accounts.find(
+      (a) => a.vendorId === vendors[0]!.shortcode,
+    );
+    expect(knownVendorRow?.measures).toEqual({
+      kind: "charges",
+      charges: 1,
+      totalCents: 88888,
+      merchant: vendors[0]!.name,
+    });
+
+    const defaultPaymentsSrc = defaultOverview.data!.goals.find(
+      (g) => g.id === "match_payments",
+    )!.sources[0]!;
+    expect(defaultPaymentsSrc.accounts).toHaveLength(10);
+    expect(defaultPaymentsSrc.accountsTotal).toBe(105);
+    expect(defaultPaymentsSrc.accountsTruncated).toBe(true);
+
+    // Daily progress recorded matches live overview fractions and feeds `trend`.
+    const recordedMatches = firstWrite.map((saved) => {
+      const g = data.goals.find((goal) => goal.id === saved.goalId)!;
+      if (g.progress.kind !== "fraction") {
+        throw new Error(`Expected fraction progress for ${saved.goalId}`);
+      }
+      return { goalId: g.id, done: g.progress.done, total: g.progress.total };
+    });
+    expect(recordedMatches).toEqual(
+      firstWrite.map(({ goalId, done, total }) => ({ goalId, done, total })),
+    );
+    expect(paymentsGoal.trend).not.toBeNull();
+    expect(paymentsGoal.trend?.points).toHaveLength(5);
+    expect(paymentsGoal.trend?.estimatedFinishDay).not.toBeNull();
+
+    // Verify bucket context + query plan helper compiles and runs cleanly.
+    const bucketCtx = await loadMailImportBucketContext(ctx.db, [
+      emailLinkState.enum.none,
+      emailLinkState.enum.suggested,
+      emailLinkState.enum.dismissed,
+      emailLinkState.enum.distinct,
+    ]);
+    const bucketPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+      sql`EXPLAIN (FORMAT JSON) ${buildUnlinkedMailAccountsSql(10, bucketCtx)}`,
+    );
+    expect(bucketPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+  });
+
+  it("reconciles live itemize/research totals against stale quality, counts distinct latest-failed incomplete products, projects itemize repair row states, prefers consistent stored merchantVendorId with trimTextSql, preserves saved progress on malformed mailbox coverage, and runs daily_goal_progress idempotently", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+    const memberA = await seedMember(
+      ctx.db,
+      "rfma1",
+      "Member Review A",
+      "609876543210987654321",
+    );
+    const memberB = await seedMember(
+      ctx.db,
+      "rfmb2",
+      "Member Review B",
+      "609876543210987654322",
+    );
+    await setHistoricalMailImport(ctx.db, true);
+
+    const [
+      vendorRun,
+      vendorStall,
+      vendorFail,
+      vendorCleared,
+      vendorNameMatch,
+      vendorOther,
+    ] = await Promise.all([
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Repair Run" }),
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Repair Stall" }),
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Repair Fail" }),
+      insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Repair Cleared",
+      }),
+      insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Unique Store",
+      }),
+      insertFieldsFixture(ctx.db, "vendor", { name: "Synthetic Alt Vendor" }),
+    ]);
+
+    const [acctRun, acctStall, acctFail, acctCleared] = await Promise.all([
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorRun.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorStall.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorFail.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+      insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: vendorCleared.id,
+        ledgerPartyId: memberA.partyId,
+      }),
+    ]);
+
+    // 1. Itemize purchases: 4 accounts each with 1 gap purchase + 1 unassigned gap + 1 passed purchase
+    //    -> live totals: total=6, open=5, done=1, inNoRow=1; sum(rows open)=4; 4 + 1 = 5.
+    const [pRun, pStall, pFail, pCleared, pUnassigned, pDone] =
+      await Promise.all([
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorRun.id,
+          vendorAccountId: acctRun.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorStall.id,
+          vendorAccountId: acctStall.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorFail.id,
+          vendorAccountId: acctFail.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorCleared.id,
+          vendorAccountId: acctCleared.id,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorRun.id,
+          vendorAccountId: null,
+          date: "2026-12-03",
+        }),
+        insertFieldsFixture(ctx.db, "purchase", {
+          vendorId: vendorRun.id,
+          vendorAccountId: acctRun.id,
+          date: "2026-12-03",
+        }),
+      ]);
+    const purchaseRulesVersion = storedEntryFor("purchase").rulesVersion;
+    await q.insert(qualitySnapshot).values([
+      {
+        entityId: pRun.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pStall.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pFail.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pCleared.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pUnassigned.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "gap" },
+      },
+      {
+        entityId: pDone.id,
+        kind: "purchase",
+        rulesVersion: purchaseRulesVersion,
+        checks: { purchase_itemization: "pass" },
+      },
+    ]);
+
+    // Itemize repair runs for the 4 accounts (Fix 3):
+    const repairBase = {
+      purpose: "purchase_repair" as const,
+      trigger: "scheduled" as const,
+      cause: "scheduled" as const,
+      actorUserId: memberA.userId,
+      actorName: "Member Review A",
+      actorEmail: "rfma1@example.test",
+      actorLedgerPartyShortcode: memberA.partyShortcode,
+      actorLedgerPartyName: "Member Review A",
+      actorLedgerPartyKind: "member" as const,
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      ledgerPartyId: memberA.partyId,
+    };
+    // Account 1: active running (fresh heartbeat) -> Repairing.
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "running",
+      vendorId: vendorRun.id,
+      vendorAccountId: acctRun.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 2 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 30_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctRun.id,
+      }),
+    });
+    // Account 2: active running but stalled (stale updatedAt > 20m ago) -> paused / Stalled.
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "running",
+      vendorId: vendorStall.id,
+      vendorAccountId: acctStall.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 45 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 40 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctStall.id,
+      }),
+    });
+    // Account 3: earlier completed, then newer failed -> failed / Failed.
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "completed",
+      vendorId: vendorFail.id,
+      vendorAccountId: acctFail.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 60 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctFail.id,
+      }),
+    });
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "failed",
+      vendorId: vendorFail.id,
+      vendorAccountId: acctFail.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctFail.id,
+      }),
+    });
+    // Account 4: earlier failed, then newer completed -> waiting (cleared).
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "failed",
+      vendorId: vendorCleared.id,
+      vendorAccountId: acctCleared.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 60 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 55 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctCleared.id,
+      }),
+    });
+    await insertFieldsFixture(ctx.db, "run", {
+      ...repairBase,
+      status: "completed",
+      vendorId: vendorCleared.id,
+      vendorAccountId: acctCleared.id,
+      startedAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000),
+      endedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+      updatedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+      input: fromPartial({
+        kind: "purchase_repair",
+        targetKind: "vendor_account",
+        vendorAccountId: acctCleared.id,
+      }),
+    });
+
+    // 2. Research products (Fix 2):
+    //    - prodMultiFail (incomplete, bought on acctRun): 2 failed commands -> counts as 1 distinct product.
+    //    - prodCleared (incomplete, bought on acctRun): failed then usable completed -> cleared (0).
+    //    - prodChallenge (incomplete, bought on acctRun): failed then completed with challenge -> still failed (1).
+    //    - prodComplete (complete, bought on acctRun): failed command -> excluded because complete (0).
+    //    - prodUnbought (incomplete, NOT bought on acctRun): failed command referencing acctRun -> excluded (0).
+    const [
+      prodMultiFail,
+      prodCleared,
+      prodChallenge,
+      prodComplete,
+      prodUnbought,
+    ] = await Promise.all([
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Multi-Fail Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Cleared Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Challenge Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Complete Product",
+      }),
+      insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Unbought Product",
+      }),
+    ]);
+    const allPassProductChecks = Object.fromEntries(
+      dataChecksByEntity.product.options.map((check) => [
+        check,
+        "pass" as const,
+      ]),
+    );
+    await q.insert(qualitySnapshot).values({
+      entityId: prodComplete.id,
+      kind: "product",
+      rulesVersion: storedEntryFor("product").rulesVersion,
+      checks: allPassProductChecks,
+    });
+    for (const prod of [
+      prodMultiFail,
+      prodCleared,
+      prodChallenge,
+      prodComplete,
+    ]) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        purchaseId: pRun.id,
+        productId: prod.id,
+        name: prod.name,
+        cost: 500n,
+        costType: "materials",
+        lineKind: "principal",
+        date: "2026-12-03",
+      });
+    }
+    const seedProductRun = (productId: string, minutesAgo: number) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "product_enrichment",
+        trigger: "scheduled",
+        cause: "scheduled",
+        status: "completed",
+        actorUserId: memberA.userId,
+        actorName: "Member Review A",
+        actorEmail: "rfma1@example.test",
+        actorLedgerPartyShortcode: memberA.partyShortcode,
+        actorLedgerPartyName: "Member Review A",
+        actorLedgerPartyKind: "member",
+        coordinatorModel: "synthetic-model",
+        ledgerPartyId: memberA.partyId,
+        vendorId: vendorRun.id,
+        vendorAccountId: acctRun.id,
+        startedAt: new Date(DAYTIME_NOW.getTime() - minutesAgo * 60_000),
+        endedAt: new Date(DAYTIME_NOW.getTime() - (minutesAgo - 1) * 60_000),
+        updatedAt: new Date(DAYTIME_NOW.getTime() - (minutesAgo - 1) * 60_000),
+        input: fromPartial({
+          kind: CAPTURE_PRODUCT_KIND,
+          productId,
+        }),
+      });
+    const [runMultiFail, runCleared, runChallenge, runComplete, runUnbought] =
+      await Promise.all([
+        seedProductRun(prodMultiFail.id, 30),
+        seedProductRun(prodCleared.id, 28),
+        seedProductRun(prodChallenge.id, 26),
+        seedProductRun(prodComplete.id, 24),
+        seedProductRun(prodUnbought.id, 22),
+      ]);
+    const okObservation = {
+      url: "https://repair-run.example/item/1",
+      finalUrl: "https://repair-run.example/item/1",
+      origin: "https://repair-run.example",
+      title: "Synthetic Item",
+      kind: "product" as const,
+      headings: ["Synthetic Item"],
+      text: "Synthetic Item",
+      tables: [],
+      identifiers: {},
+      links: [],
+      images: [],
+      challenge: { detected: false },
+      truncated: false,
+      observedAt: new Date(DAYTIME_NOW.getTime() - 5 * 60_000).toISOString(),
+    };
+    await q.insert(browserAgentCommand).values([
+      {
+        runId: runMultiFail.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-mf-1",
+        piTaskId: "task-mf-1",
+        kind: "read",
+        url: "https://repair-run.example/item/mf-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 25 * 60_000),
+      },
+      {
+        runId: runMultiFail.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-mf-2",
+        piTaskId: "task-mf-2",
+        kind: "read",
+        url: "https://repair-run.example/item/mf-2",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      },
+      {
+        runId: runCleared.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-cl-1",
+        piTaskId: "task-cl-1",
+        kind: "read",
+        url: "https://repair-run.example/item/cl-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 18 * 60_000),
+      },
+      {
+        runId: runCleared.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-cl-2",
+        piTaskId: "task-cl-2",
+        kind: "read",
+        url: "https://repair-run.example/item/cl-2",
+        expectedHost: "repair-run.example",
+        status: "completed",
+        observation: okObservation,
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000),
+      },
+      {
+        runId: runChallenge.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-ch-1",
+        piTaskId: "task-ch-1",
+        kind: "read",
+        url: "https://repair-run.example/item/ch-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 16 * 60_000),
+      },
+      {
+        runId: runChallenge.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-ch-2",
+        piTaskId: "task-ch-2",
+        kind: "read",
+        url: "https://repair-run.example/item/ch-2",
+        expectedHost: "repair-run.example",
+        status: "completed",
+        observation: {
+          ...okObservation,
+          challenge: { detected: true, reason: "captcha" as const },
+        },
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 8 * 60_000),
+      },
+      {
+        runId: runComplete.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-co-1",
+        piTaskId: "task-co-1",
+        kind: "read",
+        url: "https://repair-run.example/item/co-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 14 * 60_000),
+      },
+      {
+        runId: runUnbought.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-ub-1",
+        piTaskId: "task-ub-1",
+        kind: "read",
+        url: "https://repair-run.example/item/ub-1",
+        expectedHost: "repair-run.example",
+        status: "failed",
+        errorCode: "timeout",
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 12 * 60_000),
+      },
+    ]);
+
+    // 3. Payment merchant trimming (Fix 4) + consistent stored merchantVendorId (Fix 5):
+    const finAcct = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Review Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: memberA.partyId,
+    });
+    // Consistent stored merchantVendorId across a tab/newline-padded group (one set, one null).
+    const storedTx1 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "\tCORNER CAFE POS #9\n",
+      amount: 1500n,
+    });
+    await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: "CORNER CAFE POS #9",
+      amount: 2500n,
+    });
+    await q
+      .update(financialTransaction)
+      .set({ merchantVendorId: vendorRun.id })
+      .where(eq(financialTransaction.id, storedTx1.id));
+
+    // Conflicting stored merchantVendorId on a group whose text matches vendorNameMatch -> falls back to unique name match.
+    const conflictTx1 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: `  ${vendorNameMatch.name}\t`,
+      amount: 1000n,
+    });
+    const conflictTx2 = await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: vendorNameMatch.name,
+      amount: 1200n,
+    });
+    await q
+      .update(financialTransaction)
+      .set({ merchantVendorId: vendorRun.id })
+      .where(eq(financialTransaction.id, conflictTx1.id));
+    await q
+      .update(financialTransaction)
+      .set({ merchantVendorId: vendorOther.id })
+      .where(eq(financialTransaction.id, conflictTx2.id));
+
+    // Tab/newline whitespace-only merchant collapses into merchant: null.
+    await seedBankTransaction(ctx.db, {
+      accountId: finAcct.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-03",
+      postedDate: "2026-12-03",
+      merchant: " \t\n ",
+      amount: 900n,
+    });
+
+    // 4. Malformed mailbox coverage (Fix 7):
+    //    Seed a good saved point for today, then write malformed JSON to Member A's MailboxCursor.coverage.
+    await q.insert(goalProgressDay).values({
+      goalId: "find_old_order_email",
+      day: "2026-12-04",
+      done: 5,
+      total: 10,
+      recordedAt: new Date(DAYTIME_NOW.getTime() - 60_000),
+    });
+    await q.insert(mailboxCursor).values({
+      ledgerPartyId: memberA.partyId,
+      provider: "gmail",
+      mailboxId: "609876543210987654321",
+      coverage: { broken: "not-a-valid-coverage-object" } as never,
+    });
+
+    const searchedMailboxes = await readMailboxSearches(ctx.db, DAYTIME_NOW);
+    const mbA = searchedMailboxes.find(
+      (m) => m.memberShortcode === memberA.partyShortcode,
+    );
+    const mbB = searchedMailboxes.find(
+      (m) => m.memberShortcode === memberB.partyShortcode,
+    );
+    expect(mbA?.coverageInvalid).toBe(true);
+    // Absent coverage (no cursor row for memberB) is NOT invalid.
+    expect(mbB?.coverageInvalid).toBeUndefined();
+
+    // Fix 6 + Fix 7: execute daily_goal_progress twice (idempotent), preserving saved find_old_order_email (5/10).
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "daily_goal_progress",
+    });
+    const savedToday = await q
+      .select()
+      .from(goalProgressDay)
+      .where(eq(goalProgressDay.day, "2026-12-04"));
+    const savedByGoal = new Map(savedToday.map((r) => [r.goalId, r]));
+    expect(savedByGoal.get("find_old_order_email")).toMatchObject({
+      done: 5,
+      total: 10,
+    });
+    expect(savedByGoal.get("itemize_purchases")).toMatchObject({
+      done: 1,
+      total: 6,
+    });
+    expect(savedByGoal.get("research_products")).toMatchObject({
+      done: 1,
+      total: 5,
+    });
+
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      activeSlotHolders: {},
+      sweeps: [],
+    });
+
+    // Deliberately stale quality snapshot (Fix 1): says 0 open purchases & 0 incomplete products
+    // while live DB has 5 open purchases & 4 incomplete products.
+    const staleQuality = await readQualityOverview(ctx.db);
+    const staleQualityModified = {
+      ...staleQuality,
+      entityScorecard: staleQuality.entityScorecard.map((entry) =>
+        entry.entityType === "purchase"
+          ? {
+              ...entry,
+              unassessed: 2,
+              checkCounts: {
+                ...entry.checkCounts,
+                purchase_itemization: { open: 0, applicable: 99 },
+              },
+            }
+          : entry.entityType === "product"
+            ? {
+                ...entry,
+                totalRecords: 99,
+                completeRecords: 99,
+                unassessed: 0,
+              }
+            : entry,
+      ),
+    };
+    const ports = {
+      readSources: async () => ({
+        data: await readSourcesOverview(
+          ctx.db,
+          {
+            shopGate: async () => ({
+              provider: "shop",
+              connected: false,
+              status: "open",
+              retryAt: null,
+              streak: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              lastUpstream429At: null,
+              lastErrorDetail: null,
+              updatedAt: null,
+            }),
+            parcelAccount: async () => null,
+          },
+          DAYTIME_NOW,
+        ),
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readQuality: async () => ({
+        data: staleQualityModified,
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      readPulse: async () => ({ data: null, computedAt: null }),
+      readMailSearches: async () => ({
+        data: searchedMailboxes,
+        computedAt: DAYTIME_NOW.toISOString(),
+      }),
+      resolveParty: async () => ({
+        id: memberA.partyId,
+        shortcode: memberA.partyShortcode,
+      }),
+    };
+
+    const overviewA = await readBackgroundOverview(
+      ctx.db,
+      memberA.actor,
+      ports,
+      {
+        now: DAYTIME_NOW,
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+      },
+    );
+    const dataA = overviewA.data!;
+
+    // Fix 1: itemize_purchases matches live totals (1/6, 5 open) and reconciles exactly, ignoring stale 99/99 scorecard.
+    const itemizeGoal = dataA.goals.find((g) => g.id === "itemize_purchases")!;
+    expect(itemizeGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 1,
+      total: 6,
+    });
+    expect(itemizeGoal.state).toBe("running");
+    expect(itemizeGoal.reason).toContain("5 of 6");
+    expect(itemizeGoal.progress.detail).toContain("2 unassessed");
+    const itemizeSrc = itemizeGoal.sources[0]!;
+    const itemizeOpenSum = itemizeSrc.accounts.reduce(
+      (sum, a) =>
+        sum + (a.measures?.kind === "itemize" ? a.measures.missing : 0),
+      0,
+    );
+    expect(
+      itemizeOpenSum -
+        (itemizeSrc.overlap?.extraRowCount ?? 0) +
+        (itemizeSrc.overlap?.inNoRow ?? 0),
+    ).toBe(5);
+
+    // Fix 3: Itemize row statuses for Member A.
+    const itemizeAcctById = new Map(
+      itemizeSrc.accounts.map((a) => [a.vendorAccountId, a]),
+    );
+    expect(itemizeAcctById.get(acctRun.shortcode)).toMatchObject({
+      state: "running",
+      stateLabel: "Repairing",
+    });
+    expect(itemizeAcctById.get(acctStall.shortcode)).toMatchObject({
+      state: "paused",
+      stateLabel: "Stalled",
+    });
+    expect(itemizeAcctById.get(acctFail.shortcode)).toMatchObject({
+      state: "failed",
+      stateLabel: "Failed",
+    });
+    expect(itemizeAcctById.get(acctCleared.shortcode)).toMatchObject({
+      state: "waiting",
+    });
+
+    // Fix 1 & 2: research_products matches live totals (1/5, 4 open), reconciles exactly, and failed === 2
+    // (prodMultiFail + prodChallenge; prodCleared cleared, prodComplete excluded, prodUnbought excluded).
+    const researchGoal = dataA.goals.find((g) => g.id === "research_products")!;
+    expect(researchGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 1,
+      total: 5,
+    });
+    expect(researchGoal.sources[0]?.progress).toMatchObject({
+      kind: "count",
+      value: 4,
+    });
+    const researchSrc = researchGoal.sources[0]!;
+    const researchOpenSum = researchSrc.accounts.reduce(
+      (sum, a) => sum + (a.measures?.kind === "research" ? a.measures.left : 0),
+      0,
+    );
+    expect(
+      researchOpenSum -
+        (researchSrc.overlap?.extraRowCount ?? 0) +
+        (researchSrc.overlap?.inNoRow ?? 0),
+    ).toBe(4);
+    expect(
+      researchSrc.accounts.find((a) => a.vendorAccountId === acctRun.shortcode)
+        ?.measures,
+    ).toEqual({
+      kind: "research",
+      researched: 1,
+      left: 3,
+      failed: 2,
+      total: 4,
+    });
+
+    // Fix 4 & 5: Merchant grouping uses trimTextSql and prefers consistent stored merchantVendorId.
+    const paymentsSrc = dataA.goals.find((g) => g.id === "match_payments")!
+      .sources[0]!;
+    const storedVendorRow = paymentsSrc.accounts.find(
+      (a) =>
+        a.measures?.kind === "charges" &&
+        a.measures.merchant === "CORNER CAFE POS #9",
+    );
+    expect(storedVendorRow).toMatchObject({
+      vendorId: vendorRun.shortcode,
+      label: vendorRun.name,
+      measures: {
+        kind: "charges",
+        charges: 2,
+        totalCents: 4000,
+        merchant: "CORNER CAFE POS #9",
+      },
+    });
+    const conflictFallbackRow = paymentsSrc.accounts.find(
+      (a) =>
+        a.measures?.kind === "charges" &&
+        a.measures.merchant === vendorNameMatch.name,
+    );
+    expect(conflictFallbackRow).toMatchObject({
+      vendorId: vendorNameMatch.shortcode,
+      label: vendorNameMatch.name,
+      measures: {
+        kind: "charges",
+        charges: 2,
+        totalCents: 2200,
+        merchant: vendorNameMatch.name,
+      },
+    });
+    const blankRow = paymentsSrc.accounts.find(
+      (a) => a.measures?.kind === "charges" && a.measures.merchant === null,
+    );
+    expect(blankRow?.measures).toEqual({
+      kind: "charges",
+      charges: 1,
+      totalCents: 900,
+      merchant: null,
+    });
+
+    // Fix 7: Malformed mailbox coverage renders find_old_order_email as unknown (unavailable), not zero.
+    const oldMailGoal = dataA.goals.find(
+      (g) => g.id === "find_old_order_email",
+    )!;
+    expect(oldMailGoal.state).toBe("unknown");
+    expect(oldMailGoal.progress).toMatchObject({
+      kind: "freshness",
+      label: "Unavailable",
+    });
+
+    // Privacy check (Fix 2 & Fix 3): Member B sees waiting on Member A's itemize rows and null failed on research rows.
+    const overviewB = await readBackgroundOverview(
+      ctx.db,
+      memberB.actor,
+      {
+        ...ports,
+        resolveParty: async () => ({
+          id: memberB.partyId,
+          shortcode: memberB.partyShortcode,
+        }),
+      },
+      { now: DAYTIME_NOW, accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+    );
+    const itemizeB = overviewB.data!.goals.find(
+      (g) => g.id === "itemize_purchases",
+    )!;
+    expect(
+      itemizeB.sources[0]!.accounts.every((a) => a.state === "waiting"),
+    ).toBe(true);
+    const researchB = overviewB.data!.goals.find(
+      (g) => g.id === "research_products",
+    )!;
+    expect(
+      researchB.sources[0]!.accounts.every(
+        (a) => a.measures?.kind === "research" && a.measures.failed === null,
+      ),
+    ).toBe(true);
+
+    // Verify EXPLAIN plans for changed account queries compile cleanly and execute without error.
+    const itemizePlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+      sql`EXPLAIN (FORMAT JSON) ${buildItemizationAccountsSql(10, memberA.userId)}`,
+    );
+    expect(itemizePlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+    const productPlan = await q.execute<{ "QUERY PLAN": { Plan: PlanNode }[] }>(
+      sql`EXPLAIN (FORMAT JSON) ${buildProductAccountsSql(10, {
+        userId: memberA.userId,
+        partyId: memberA.partyId,
+      })}`,
+    );
+    expect(productPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+    const paymentsPlan = await q.execute<{
+      "QUERY PLAN": { Plan: PlanNode }[];
+    }>(sql`EXPLAIN (FORMAT JSON) ${buildPaymentMatchSummarySql(10)}`);
+    expect(paymentsPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+  });
+
+  it("enforces one-population reconciliation, mailbox gate, recheck protections, purchase-evidence retries, oldestWaitingAt, member measures, and account side-panel buckets", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+
+    const enabledMailboxId = "609876543210987654321";
+    const disabledMailboxId = "609876543210987654322";
+    const disconnectedMailboxId = "609876543210987654323";
+
+    const memberEnabled = await seedMember(
+      ctx.db,
+      "fixm1",
+      "Member Enabled",
+      enabledMailboxId,
+      { enableMailImport: true, connectGoogleAccount: true },
+    );
+    const memberDisabled = await seedMember(
+      ctx.db,
+      "fixm2",
+      "Member Disabled",
+      disabledMailboxId,
+      { enableMailImport: false, connectGoogleAccount: true },
+    );
+    const memberDisconnected = await seedMember(
+      ctx.db,
+      "fixm3",
+      "Member Disconnected",
+      disconnectedMailboxId,
+      { enableMailImport: true, connectGoogleAccount: false },
+    );
+
+    const sharedNotImportableSender = "orders@shared-ni.example";
+    const vendorA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Fix Store A",
+      orderEmailSenders: ["orders@fix-a.example", sharedNotImportableSender],
+    });
+    const vendorB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Fix Store B",
+      orderEmailSenders: ["orders@fix-b.example", sharedNotImportableSender],
+    });
+    await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorA.id,
+      ledgerPartyId: memberEnabled.partyId,
+    });
+    const acctB = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorB.id,
+      ledgerPartyId: memberEnabled.partyId,
+    });
+    const acctDisabled = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorA.id,
+      ledgerPartyId: memberDisabled.partyId,
+    });
+    const acctDisconnected = await insertFieldsFixture(
+      ctx.db,
+      "vendorAccount",
+      {
+        vendorId: vendorA.id,
+        ledgerPartyId: memberDisconnected.partyId,
+      },
+    );
+
+    const makeRun = (
+      party: typeof memberEnabled,
+      overrides: Partial<Parameters<typeof insertFieldsFixture<"run">>[2]> = {},
+    ) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "mail_import",
+        trigger: "discovery",
+        cause: "source_discovered",
+        status: "completed",
+        actorUserId: party.userId,
+        actorName: "Member",
+        actorEmail: "member@example.test",
+        actorLedgerPartyShortcode: party.partyShortcode,
+        actorLedgerPartyName: "Member",
+        actorLedgerPartyKind: "member",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        ledgerPartyId: party.partyId,
+        createdAt: new Date(DAYTIME_NOW.getTime() - 95 * 60_000),
+        startedAt: new Date(DAYTIME_NOW.getTime() - 90 * 60_000),
+        endedAt: new Date(DAYTIME_NOW.getTime() - 60 * 60_000),
+        input: { kind: "mail_research", selection: "backlog", sources: [] },
+        ...overrides,
+      });
+
+    // --- Fix 1: Linked emails + finished statuses + disjoint failed (funnelFailed on waiting & excluded must NOT count as failed) ---
+    // 2 linked related emails on memberEnabled -> done = 2
+    for (let i = 1; i <= 2; i++) {
+      const linkedRow = await insertFieldsFixture(ctx.db, "email", {
+        provider: "gmail",
+        mailboxId: enabledMailboxId,
+        messageId: `msg-fix-linked-${i}`,
+        checksum: String(100 + i).padStart(64, "1"),
+        ledgerPartyId: memberEnabled.partyId,
+        sender: "orders@fix-a.example",
+        subject: `Linked Order ${i}`,
+        receivedAt: new Date(DAYTIME_NOW.getTime() - (200 + i) * 60_000),
+        classification: "related",
+        status: "completed",
+        attributedVendorId: vendorA.id,
+      });
+      await q
+        .update(emailTable)
+        .set({ linkState: "linked", funnelLinked: true })
+        .where(eq(emailTable.id, linkedRow.id));
+    }
+
+    // Completed unlinked email on acctA -> triedNoOrder (1)
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-completed-unlinked",
+      checksum: "2".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Completed Without Link",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 180 * 60_000),
+      classification: "related",
+      status: "completed",
+      attributedVendorId: vendorA.id,
+    });
+
+    // Excluded email with funnelFailed = true -> MUST be notImportable, NOT failed!
+    const excludedWithFail = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-excluded-fail",
+      checksum: "3".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Excluded With Stale Fail Flag",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 170 * 60_000),
+      classification: "related",
+      status: "excluded",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ funnelFailed: true })
+      .where(eq(emailTable.id, excludedWithFail.id));
+
+    // Shared notImportable email (unattributed on sharedNotImportableSender -> in BOTH acctA and acctB)
+    // AND unassigned notImportable email (unknown sender -> in NO account row).
+    // Proves source.measures.notImportable uses distinct member total (not sum of account rows!).
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-shared-deleted",
+      checksum: "4".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: sharedNotImportableSender,
+      subject: "Shared Deleted Status",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 165 * 60_000),
+      classification: "related",
+      status: "deleted",
+      attributedVendorId: null,
+    });
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-unassigned-excluded",
+      checksum: "5".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@no-account-at-all.example",
+      subject: "Unassigned Excluded",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 160 * 60_000),
+      classification: "related",
+      status: "excluded",
+      attributedVendorId: null,
+    });
+
+    // Waiting email with stale funnelFailed = true -> MUST be waiting, NOT failed!
+    const waitingNewerAt = new Date(DAYTIME_NOW.getTime() - 30 * 60_000);
+    const [omWaitingNewer] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberEnabled.partyId,
+        vendorId: vendorA.id,
+        rawChecksum: "6".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
+    const waitingWithFailFlag = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-waiting-fail-flag",
+      checksum: "6".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Waiting With Stale Fail",
+      receivedAt: waitingNewerAt,
+      classification: "related",
+      status: "pending",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omWaitingNewer!.id, funnelFailed: true })
+      .where(eq(emailTable.id, waitingWithFailFlag.id));
+
+    // --- Fix 3a: Member-review protected capability recheck must NOT count as waiting ---
+    const oldSkillRun = await makeRun(memberEnabled, {
+      status: "running",
+      skillRevision: "purchase-import@0",
+      endedAt: null,
+    });
+    const protectedCapMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-protected-cap",
+      sender: "orders@fix-a.example",
+      subject: "Protected Capability Gap",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 400 * 60_000),
+      checksum: "7".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic protected capability gap email",
+        bodyHtml: null,
+      },
+    });
+    await q
+      .update(emailTable)
+      .set({
+        status: "researching",
+        attributedVendorId: vendorA.id,
+        runId: oldSkillRun.id,
+      })
+      .where(eq(emailTable.id, protectedCapMail.emailId));
+    await settleMail(ctx.db, {
+      mail: protectedCapMail,
+      importRunId: oldSkillRun.id,
+      status: "unsettled",
+      detail: "Synthetic missing order details",
+      judgment: {
+        kind: "unresolved",
+        category: "missing_evidence",
+        reason: "Synthetic missing order details",
+      },
+    });
+    await q
+      .update(runTable)
+      .set({
+        status: "needs_review",
+        endedAt: new Date(DAYTIME_NOW.getTime() - 50 * 60_000),
+      })
+      .where(eq(runTable.id, oldSkillRun.id));
+    // Member relevance review protects this email from automatic capability recheck.
+    const capPrediction = await recordEmailClassificationObservation(ctx.db, {
+      emailId: protectedCapMail.emailId,
+      checksum: "7".repeat(64),
+      classification: "related",
+      stage: "decision",
+      reason: "Synthetic retained prediction",
+      classificationVersion: "synthetic-v1",
+    });
+    await reviewEmailEvidence(
+      ctx.db,
+      {
+        db: ctx.db,
+        actorContext: memberEnabled.actor,
+        currentUserId: () => memberEnabled.userId,
+        currentParty: async () => ({
+          id: memberEnabled.partyId,
+          shortcode: memberEnabled.partyShortcode,
+        }),
+      } as unknown as Parameters<typeof reviewEmailEvidence>[1],
+      {
+        kind: "email_relevance",
+        id: capPrediction.id,
+        checksum: capPrediction.checksum,
+        operationId: crypto.randomUUID(),
+        verdict: "wrong",
+        intent: "history",
+      },
+    );
+
+    // --- Fix 3b: Purchaser question without recorded purchaserGroup ---
+    // Standing purchaser is enabled on acctB (Vendor B), NOT on acctA (Vendor A).
+    // Email actually comes from Vendor A -> readStandingPurchaserRecheck rejects it -> triedNoOrder!
+    await q
+      .update(vendorAccountTable)
+      .set({
+        standingMailPurchaser: true,
+        updatedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      })
+      .where(eq(vendorAccountTable.id, acctB.id));
+    const purchaserRun = await makeRun(memberEnabled, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 40 * 60_000),
+    });
+    const wrongVendorPurchaserMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-wrong-vendor-purchaser",
+      sender: "orders@fix-a.example",
+      subject: "Synthetic Order Receipt From A",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 350 * 60_000),
+      checksum: "8".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Thanks for your order at Synthetic Fix Store A.",
+        bodyHtml: null,
+        headers: {
+          from: "orders@fix-a.example",
+          to: "fixm1@example.test",
+        },
+      },
+    });
+    await q
+      .update(emailTable)
+      .set({
+        status: "unsettled",
+        attributedVendorId: vendorA.id,
+        runId: purchaserRun.id,
+      })
+      .where(eq(emailTable.id, wrongVendorPurchaserMail.emailId));
+    await q.insert(runOperation).values([
+      {
+        runId: purchaserRun.id,
+        operationId: "op-fix-purchaser-claim",
+        kind: "claim_next_work",
+        inputFingerprint: "fp-fix-purchaser-claim",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 43 * 60_000),
+        result: {
+          email: {
+            mailboxId: enabledMailboxId,
+            messageId: "msg-fix-wrong-vendor-purchaser",
+            checksum: "8".repeat(64),
+          },
+          known: { senderVendor: { id: vendorA.shortcode } },
+        },
+      },
+      {
+        runId: purchaserRun.id,
+        operationId: "op-fix-purchaser-wrong-vendor",
+        kind: "target_outcome",
+        inputFingerprint: "fp-fix-purchaser-wrong-vendor",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 42 * 60_000),
+        result: {
+          target: {
+            entityKind: "email",
+            entityId: wrongVendorPurchaserMail.emailId,
+            state: "unresolved",
+            targetFingerprint: "8".repeat(64),
+          },
+          mailOutcome: {
+            id: "outcome-fix-purchaser-wrong-vendor",
+            checksum: "8".repeat(64),
+            judgment: {
+              kind: "unresolved",
+              category: "identity_ambiguity",
+              question: "purchaser",
+              reason: "Who bought this order?",
+            },
+          },
+        },
+      },
+    ]);
+
+    // --- Fix 4 & Fix 5: Purchase-evidence retry when newSenderMapping() is false, AND oldestWaitingAt ---
+    // Email on acctB was already attempted with the verified sender mapping (newSenderMapping() = false via claimedWithSenderVendor / evidenceRevision),
+    // prints order SYN-RETRY-777, and a newer accepted Purchase for SYN-RETRY-777 arrives -> counts as WAITING!
+    // Received 240 min ago -> MUST become importGoal.oldestWaitingAt (older than 30m pending email, newer than 400m protected non-waiting & 500m disabled-mailbox email!).
+    const retryReceivedAt = new Date(DAYTIME_NOW.getTime() - 240 * 60_000);
+    const retryMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-pe-retry",
+      sender: "orders@fix-b.example",
+      subject: "Order SYN-RETRY-777 update",
+      receivedAt: retryReceivedAt,
+      checksum: "9".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Order SYN-RETRY-777 shipped.",
+        bodyHtml: null,
+      },
+    });
+    const prevAttemptedSenderRun = await makeRun(memberEnabled, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 45 * 60_000),
+    });
+    await q
+      .update(emailTable)
+      .set({
+        status: "unsettled",
+        attributedVendorId: vendorB.id,
+        runId: prevAttemptedSenderRun.id,
+      })
+      .where(eq(emailTable.id, retryMail.emailId));
+    // Claim op proving senderVendor was already known -> makes newSenderMapping() FALSE!
+    await q.insert(runOperation).values([
+      {
+        runId: prevAttemptedSenderRun.id,
+        operationId: "op-fix-pe-claim",
+        kind: "claim_next_work",
+        inputFingerprint: "fp-fix-pe-claim",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 48 * 60_000),
+        result: {
+          email: {
+            mailboxId: enabledMailboxId,
+            messageId: "msg-fix-pe-retry",
+            checksum: "9".repeat(64),
+          },
+          known: { senderVendor: { id: vendorB.shortcode } },
+        },
+      },
+      {
+        runId: prevAttemptedSenderRun.id,
+        operationId: "op-fix-pe-outcome",
+        kind: "target_outcome",
+        inputFingerprint: "fp-fix-pe-outcome",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 46 * 60_000),
+        result: {
+          target: {
+            entityKind: "email",
+            entityId: retryMail.emailId,
+            state: "unresolved",
+            targetFingerprint: "9".repeat(64),
+          },
+          mailOutcome: {
+            id: "outcome-fix-pe-retry",
+            checksum: "9".repeat(64),
+            judgment: { kind: "unresolved", category: "missing_evidence" },
+          },
+        },
+      },
+    ]);
+    // Commit an accepted order for SYN-RETRY-777 AFTER the unresolved outcome -> enables Stage 4 purchase-evidence retry!
+    const retryProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Retry Bottle" }),
+      memberEnabled.actor,
+    );
+    const captureRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      vendorAccountId: acctB.id,
+      trigger: "manual",
+    });
+    const preparedRetry = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: captureRun.id,
+          operationId: "prepare:syn-retry-777",
+        },
+        orders: [
+          {
+            stableOrderId: "syn-retry-777",
+            itemOperationId: "item:syn-retry-777",
+            vendorId: vendorB.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: "syn-retry:777:v1",
+              checksum: "e".repeat(64),
+            },
+            evidenceChecksum: "e".repeat(64),
+            extractionRevision: "syn-retry@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-RETRY-777",
+                orderedAt: "2026-12-04",
+                merchant: vendorB.name,
+                currency: "USD",
+                printedGrandTotal: 19,
+                lines: [
+                  {
+                    title: "Synthetic Retry Bottle",
+                    amount: 19,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: ["syn-retry-line-1"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      memberEnabled.actor,
+    );
+    await commitPurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: captureRun.id,
+          operationId: "commit:syn-retry-777",
+        },
+        prepareOperationId: preparedRetry.operationId,
+        defaultTrade: "other",
+        resolutions: [
+          {
+            stableOrderId: "syn-retry-777",
+            stableLineId: "syn-retry-line-1",
+            resolution: { kind: "existing", productId: retryProduct.id },
+          },
+        ],
+      },
+      memberEnabled.actor,
+    );
+
+    // --- Fix 2: Disabled mailbox & Disconnected mailbox ---
+    // Disabled mailbox: never-imported pending email (received 500m ago) -> notImportable (NOT waiting, must NOT affect oldestWaitingAt!),
+    // tried unsettled email -> triedNoOrder, AND actively researching email -> STILL waiting!
+    const disabledPendingAt = new Date(DAYTIME_NOW.getTime() - 500 * 60_000);
+    const [omDisabledPending] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberDisabled.partyId,
+        vendorId: vendorA.id,
+        rawChecksum: "a".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
+    const disabledPending = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disabledMailboxId,
+      messageId: "msg-fix-disabled-pending",
+      checksum: "a".repeat(64),
+      ledgerPartyId: memberDisabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disabled Mailbox Pending",
+      receivedAt: disabledPendingAt,
+      classification: "related",
+      status: "pending",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omDisabledPending!.id })
+      .where(eq(emailTable.id, disabledPending.id));
+
+    const disabledEndedRun = await makeRun(memberDisabled, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 25 * 60_000),
+    });
+    const disabledTried = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disabledMailboxId,
+      messageId: "msg-fix-disabled-tried",
+      checksum: "b".repeat(64),
+      ledgerPartyId: memberDisabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disabled Mailbox Tried",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      classification: "related",
+      status: "unsettled",
+      attributedVendorId: vendorA.id,
+      runId: disabledEndedRun.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ funnelFailed: false })
+      .where(eq(emailTable.id, disabledTried.id));
+
+    const disabledActiveAt = new Date(DAYTIME_NOW.getTime() - 10 * 60_000);
+    const disabledActiveRun = await makeRun(memberDisabled, {
+      status: "running",
+      endedAt: null,
+      heartbeatAt: DAYTIME_NOW,
+    });
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disabledMailboxId,
+      messageId: "msg-fix-disabled-active",
+      checksum: "c".repeat(64),
+      ledgerPartyId: memberDisabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disabled Mailbox Active Import",
+      receivedAt: disabledActiveAt,
+      classification: "related",
+      status: "researching",
+      attributedVendorId: vendorA.id,
+      runId: disabledActiveRun.id,
+    });
+
+    // Disconnected mailbox (no Google account row, even though mailboxId is enabled):
+    // never-imported pending email -> notImportable (NOT waiting!).
+    const [omDisconnectedPending] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberDisconnected.partyId,
+        vendorId: vendorA.id,
+        rawChecksum: "d".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
+    const disconnectedPending = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disconnectedMailboxId,
+      messageId: "msg-fix-disconnected-pending",
+      checksum: "d".repeat(64),
+      ledgerPartyId: memberDisconnected.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disconnected Mailbox Pending",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 600 * 60_000),
+      classification: "related",
+      status: "pending",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omDisconnectedPending!.id })
+      .where(eq(emailTable.id, disconnectedPending.id));
+
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      activeSlotHolders: {},
+      sweeps: [],
+    });
+
+    // Intentionally return STALE sources globalEmailFunnel values (999/1000/99) to prove
+    // buildImportOrderEmailGoal derives done, total, failed, and member fractions from the live read.
+    const liveSources = await readSourcesOverview(
+      ctx.db,
+      {
+        shopGate: async () => ({
+          provider: "shop",
+          connected: false,
+          status: "open",
+          retryAt: null,
+          streak: 0,
+          upstream429Count: 0,
+          localDeferralCount: 0,
+          lastUpstream429At: null,
+          lastErrorDetail: null,
+          updatedAt: null,
+        }),
+        parcelAccount: async () => null,
+      },
+      DAYTIME_NOW,
+    );
+    const staleSources = {
+      ...liveSources,
+      globalEmailFunnel: {
+        ...liveSources.globalEmailFunnel,
+        linked: 999,
+        related: 1000,
+        failed: 99,
+      },
+    };
+
+    const overview = await readBackgroundOverview(
+      ctx.db,
+      memberEnabled.actor,
+      {
+        readSources: async () => ({
+          data: staleSources,
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        readQuality: async () => ({
+          data: await readQualityOverview(ctx.db),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        readPulse: async () => ({ data: null, computedAt: null }),
+        readMailSearches: async () => ({
+          data: await readMailboxSearches(ctx.db, DAYTIME_NOW),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        resolveParty: async () => ({
+          id: memberEnabled.partyId,
+          shortcode: memberEnabled.partyShortcode,
+        }),
+      },
+      { now: DAYTIME_NOW, accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+    );
+
+    const importGoal = overview.data!.goals.find(
+      (g) => g.id === "import_order_email",
+    )!;
+
+    // Member Enabled:
+    // - linked = 2
+    // - waiting = 2 (waitingWithFailFlag on acctA + retryMail purchase-evidence retry on acctB)
+    // - triedNoOrder = 3 (completed unlinked + protectedCapEmail + wrongVendorPurchaserMail on acctA)
+    // - failed = 0 (stale funnelFailed on waiting & excluded are NOT in the disjoint failed bucket!)
+    // - notImportable = 3 (excludedWithFail on acctA + sharedDeleted on acctA&acctB + unassignedExcluded in no row)
+    // Total = 2 + 8 = 10.
+    const enabledSrc = importGoal.sources.find(
+      (s) => s.memberShortcode === memberEnabled.partyShortcode,
+    )!;
+    expect(enabledSrc.progress).toMatchObject({
+      kind: "fraction",
+      done: 2,
+      total: 10,
+    });
+    expect(enabledSrc.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 2,
+      triedNoOrder: 3,
+      failed: 0,
+      notImportable: 3,
+    });
+    // Account row sums double-count sharedDeleted (in acctA & acctB) and omit unassignedExcluded,
+    // while source.measures.notImportable holds the exact distinct member count (3) and overlap reconciles!
+    expect(enabledSrc.overlap).toEqual({
+      inSeveralRows: 1,
+      extraRowCount: 1,
+      inNoRow: 1,
+    });
+    const enabledRowSum = enabledSrc.accounts.reduce(
+      (sum, a) =>
+        sum +
+        (a.measures?.kind === "import_mail"
+          ? a.measures.waiting +
+            a.measures.triedNoOrder +
+            a.measures.failed +
+            a.measures.notImportable
+          : 0),
+      0,
+    );
+    expect(
+      enabledRowSum -
+        enabledSrc.overlap!.extraRowCount +
+        enabledSrc.overlap!.inNoRow,
+    ).toBe(8);
+    expect(
+      enabledSrc.accounts.find((a) => a.vendorAccountId === acctB.shortcode)
+        ?.measures,
+    ).toMatchObject({
+      kind: "import_mail",
+      waiting: 1, // Fix 4: purchase-evidence retry!
+      triedNoOrder: 0,
+      failed: 0,
+      notImportable: 1, // sharedDeleted
+    });
+
+    // Member Disabled (Fix 2): active researching = waiting (1), tried = 1, pending = notImportable (1).
+    const disabledSrc = importGoal.sources.find(
+      (s) => s.memberShortcode === memberDisabled.partyShortcode,
+    )!;
+    expect(disabledSrc.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 3,
+    });
+    expect(disabledSrc.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 1,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 1,
+    });
+
+    // Member Disconnected (Fix 2): never-imported pending = notImportable (1), NOT waiting!
+    const disconnectedSrc = importGoal.sources.find(
+      (s) => s.memberShortcode === memberDisconnected.partyShortcode,
+    )!;
+    expect(disconnectedSrc.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 1,
+    });
+    expect(disconnectedSrc.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 0,
+      failed: 0,
+      notImportable: 1,
+    });
+    expect(disconnectedSrc.state).toBe("done");
+    expect(disconnectedSrc.stateLabel).toBe("Not importable");
+
+    // Household Goal reconciliation (Fix 1):
+    // done = 2, remaining = 8 + 3 + 1 = 12, total = 14. Disjoint failed = 0 (NOT stale 99 or funnelFailed!).
+    expect(importGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 2,
+      total: 14,
+      detail: "0 failed · 3 waiting",
+    });
+    expect(importGoal.blocker).toBeNull();
+    const totalFromMembers = importGoal.sources.reduce(
+      (sum, s) =>
+        sum +
+        (s.measures?.kind === "import_mail"
+          ? s.measures.waiting +
+            s.measures.triedNoOrder +
+            s.measures.failed +
+            s.measures.notImportable
+          : 0),
+      0,
+    );
+    expect(totalFromMembers).toBe(12);
+
+    // Fix 5: oldestWaitingAt = retryReceivedAt (240m ago), NOT newer pending (30m), NOT protected/disabled older non-waiting emails!
+    expect(importGoal.oldestWaitingAt).toBe(retryReceivedAt.toISOString());
+
+    // Fix 1 daily progress recorder parity: recordDailyGoalProgress writes the exact same done/total!
+    const recorded = await recordDailyGoalProgress(ctx.db, DAYTIME_NOW);
+    const savedImport = recorded.find((r) => r.goalId === "import_order_email");
+    expect(savedImport).toMatchObject({
+      goalId: "import_order_email",
+      done: 2,
+      total: 14,
+    });
+
+    // Fix 6: Account side panel (vendor-account-overview.ts) reuses bucket classification!
+    // 1. Disconnected account (only notImportable email) -> NOT "Queued"!
+    const vacDisconnected = await readVendorAccountOverview(
+      ctx.db,
+      memberDisconnected.actor,
+      parseShortcodeFor("vendorAccount", acctDisconnected.shortcode),
+      DAYTIME_NOW,
+    );
+    const vacDisconnectedImport = vacDisconnected.goals.find(
+      (g) => g.goalId === "import_order_email",
+    )!;
+    expect(vacDisconnectedImport.state).toBe("done");
+    expect(vacDisconnectedImport.stateLabel).toBe("Not importable");
+
+    // 2. Tried-only account: flip disabledActive to unsettled so acctDisabled has ONLY triedNoOrder + notImportable (0 waiting).
+    await q
+      .update(emailTable)
+      .set({ status: "unsettled", runId: disabledEndedRun.id })
+      .where(eq(emailTable.messageId, "msg-fix-disabled-active"));
+    await q
+      .update(runTable)
+      .set({ status: "completed", endedAt: DAYTIME_NOW })
+      .where(eq(runTable.id, disabledActiveRun.id));
+    const vacTriedOnly = await readVendorAccountOverview(
+      ctx.db,
+      memberDisabled.actor,
+      parseShortcodeFor("vendorAccount", acctDisabled.shortcode),
+      DAYTIME_NOW,
+    );
+    const vacTriedImport = vacTriedOnly.goals.find(
+      (g) => g.goalId === "import_order_email",
+    )!;
+    expect(vacTriedImport.state).toBe("done");
+    expect(vacTriedImport.stateLabel).toBe("Tried");
+    expect(vacTriedImport.stateLabel).not.toBe("Queued");
+
+    // 3. Account with a waiting purchase-evidence retry (acctB) -> "Queued"!
+    const vacWaiting = await readVendorAccountOverview(
+      ctx.db,
+      memberEnabled.actor,
+      parseShortcodeFor("vendorAccount", acctB.shortcode),
+      DAYTIME_NOW,
+    );
+    const vacWaitingImport = vacWaiting.goals.find(
+      (g) => g.goalId === "import_order_email",
+    )!;
+    expect(vacWaitingImport.state).toBe("waiting");
+    expect(vacWaitingImport.stateLabel).toBe("Queued");
+  });
+
+  it("executes mail bucket and fraction queries well under 1s on 5,000 synthetic emails", async () => {
+    const q = getDb(ctx.db);
+    const mailboxId = "909876543210987654321";
+    const member = await seedMember(ctx.db, "bnch1", "Member Bench", mailboxId);
+    const vendors = [];
+    for (let i = 1; i <= 10; i++) {
+      const v = await insertFieldsFixture(ctx.db, "vendor", {
+        name: `Synthetic Bench Store ${i}`,
+        orderEmailSenders: [`orders@bench-${i}.example`],
+      });
+      await insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: v.id,
+        ledgerPartyId: member.partyId,
+      });
+      vendors.push(v);
+    }
+    const endedRun = await insertFieldsFixture(ctx.db, "run", {
+      purpose: runPurpose.enum.mail_import,
+      trigger: runTrigger.enum.discovery,
+      cause: runCause.enum.source_discovered,
+      status: runStatus.enum.completed,
+      skillRevision: MAIL_IMPORT_SKILL_REVISION,
+      actorUserId: member.userId,
+      actorName: "Member Bench",
+      actorEmail: "bnch1@example.test",
+      actorLedgerPartyShortcode: member.partyShortcode,
+      actorLedgerPartyName: "Member Bench",
+      actorLedgerPartyKind: "member",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      ledgerPartyId: member.partyId,
+      startedAt: new Date("2026-12-01T10:00:00Z"),
+      endedAt: new Date("2026-12-01T10:05:00Z"),
+      input: { kind: "mail_research", selection: "backlog", sources: [] },
+    });
+    const vendorIds = vendors.map((v) => v.id);
+    const oldTs = new Date("2026-08-01T00:00:00Z");
+
+    await q.execute(sql`
+      WITH seeded AS (
+        SELECT g, gen_random_uuid() AS id, 'EML-BN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 5000) g
+      ),
+      ent AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${"email"}, shortcode FROM seeded
+        RETURNING id
+      ),
+      om_rows AS (
+        INSERT INTO "OrderMail" (id, "ledgerPartyId", "vendorId", "rawChecksum", "hasRetainedText")
+        SELECT
+          gen_random_uuid(),
+          ${member.partyId}::uuid,
+          (${sql.raw(`ARRAY[${vendorIds.map((id) => `'${id}'::uuid`).join(",")}]`)})[(s.g % 10) + 1],
+          lpad(s.g::text, 64, '0'),
+          true
+        FROM seeded s
+        WHERE s.g > 4700 AND s.g <= 4900
+        RETURNING id, "rawChecksum"
+      )
+      INSERT INTO "Email" (
+        id, shortcode, provider, "mailboxId", "messageId", checksum, "ledgerPartyId",
+        sender, subject, "receivedAt", classification, status, "linkState", "funnelLinked",
+        "funnelFailed", "attributedVendorId", "orderMailId", "runId"
+      )
+      SELECT
+        s.id,
+        s.shortcode,
+        ${"gmail"},
+        ${mailboxId},
+        'msg-bench-' || s.g::text,
+        lpad(s.g::text, 64, '0'),
+        ${member.partyId}::uuid,
+        'orders@bench-' || ((s.g % 10) + 1)::text || '.example',
+        'Synthetic Bench Mail ' || s.g::text,
+        ${oldTs}::timestamp + (s.g * interval '1 minute'),
+        CASE WHEN s.g <= 2500 THEN ${mailboxClassification.enum.unrelated} ELSE ${mailboxClassification.enum.related} END,
+        CASE
+          WHEN s.g <= 2500 THEN ${"completed"}
+          WHEN s.g <= 4700 THEN ${"completed"}
+          WHEN s.g <= 4780 THEN ${"pending"}
+          WHEN s.g <= 4940 THEN ${"unsettled"}
+          WHEN s.g <= 4970 THEN ${"completed"}
+          ELSE ${"excluded"}
+        END,
+        CASE WHEN s.g > 2500 AND s.g <= 4700 THEN ${emailLinkState.enum.linked} ELSE ${emailLinkState.enum.none} END,
+        (s.g > 2500 AND s.g <= 4700),
+        (s.g > 4900 AND s.g <= 4940),
+        (${sql.raw(`ARRAY[${vendorIds.map((id) => `'${id}'::uuid`).join(",")}]`)})[(s.g % 10) + 1],
+        om.id,
+        CASE WHEN s.g > 4780 AND s.g <= 4940 THEN ${endedRun.id}::uuid ELSE NULL END
+      FROM seeded s
+      JOIN ent e ON e.id = s.id
+      LEFT JOIN om_rows om ON om."rawChecksum" = lpad(s.g::text, 64, '0')
+    `);
+    await q.execute(sql`ANALYZE "Email"`);
+    await q.execute(sql`ANALYZE "OrderMail"`);
+    await q.execute(sql`ANALYZE "Run"`);
+    await q.execute(sql`ANALYZE "Vendor"`);
+    await q.execute(sql`ANALYZE "VendorAccount"`);
+
+    const unlinkedStates = [
+      emailLinkState.enum.none,
+      emailLinkState.enum.suggested,
+      emailLinkState.enum.dismissed,
+      emailLinkState.enum.distinct,
+    ] as const;
+
+    const bucketCtx = await loadMailImportBucketContext(ctx.db, unlinkedStates);
+    const accountsPlan = await q.execute<{
+      "QUERY PLAN": { "Execution Time": number; Plan: PlanNode }[];
+    }>(
+      sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${buildUnlinkedMailAccountsSql(BACKGROUND_ACCOUNT_LIMIT_MAX, bucketCtx)}`,
+    );
+    const frac = await readImportOrderEmailFraction(ctx.db);
+
+    expect(frac).toEqual({ done: 2200, total: 2500 });
+    expect(
+      accountsPlan.rows[0]!["QUERY PLAN"][0]!["Execution Time"],
+    ).toBeLessThan(1000);
   });
 });

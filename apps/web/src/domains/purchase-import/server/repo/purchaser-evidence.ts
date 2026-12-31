@@ -393,12 +393,22 @@ export async function runVendorAccountFor(
   return account?.id ?? null;
 }
 
+export type StandingPurchaserReadOptions = {
+  /**
+   * Called when hydrating or parsing the retained original fails (e.g., missing
+   * or corrupt R2 object). When provided, unreadable originals return
+   * `undefined` instead of throwing, while database errors still propagate.
+   */
+  onUnreadableOriginal?: (error: unknown) => void;
+};
+
 /** The retained original, its direct recipient and its proven seller define the group. */
 export async function readPurchaserGroup(
   db: Database,
   emailId: EmailId,
   checksum: string,
   htmlText?: string | null,
+  options?: StandingPurchaserReadOptions,
 ): Promise<{ partyId: LedgerPartyId; vendorId: VendorId } | undefined> {
   const q = getDb(db);
   const [mailRow] = await q
@@ -415,7 +425,14 @@ export async function readPurchaserGroup(
     )
     .limit(1);
   if (!mailRow) return;
-  const mail = await hydrateRetainedMailRow(mailRow);
+  let mail: RetainedMail;
+  try {
+    mail = await hydrateRetainedMailRow(mailRow);
+  } catch (error) {
+    if (!options?.onUnreadableOriginal) throw error;
+    options.onUnreadableOriginal(error);
+    return undefined;
+  }
   const members = await q
     .select({
       partyId: ledgerParty.id,
@@ -537,8 +554,15 @@ async function checkedPurchaserGroup(
   db: Database,
   id: EmailId,
   question: z.infer<typeof recordedPurchaserQuestion>["mailOutcome"],
+  options?: StandingPurchaserReadOptions,
 ) {
-  const current = await readPurchaserGroup(db, id, question.checksum);
+  const current = await readPurchaserGroup(
+    db,
+    id,
+    question.checksum,
+    undefined,
+    options,
+  );
   if (
     current &&
     (!question.purchaserGroup ||
@@ -576,10 +600,11 @@ export async function readStandingPurchaserRecheck(
   id: EmailId,
   checksum: string,
   outcomeId: string,
+  options?: StandingPurchaserReadOptions,
 ) {
   const question = await currentPurchaserQuestion(db, id, checksum);
   if (question?.id !== outcomeId) return;
-  const group = await checkedPurchaserGroup(db, id, question);
+  const group = await checkedPurchaserGroup(db, id, question, options);
   const account = group ? await standingAccount(db, group) : null;
   if (account && account.updatedAt > question.completedAt) return account;
 }

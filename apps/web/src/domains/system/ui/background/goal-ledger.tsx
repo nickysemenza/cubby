@@ -1,19 +1,27 @@
 import type {
+  ActiveWorkRun,
   BackgroundGoalAccount,
   BackgroundGoalEntry,
   BackgroundGoalSource,
+  BackgroundGoalTrend,
+  BackgroundRecentEvent,
   RunsByHourBucket,
+  StuckWorkItem,
 } from "@cubby/schemas/background-overview";
 import type { VendorAccountShortcode } from "@cubby/schemas/identifiers";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
-import { formatInstant } from "~/lib/date-format";
-import { formatCount } from "~/lib/number-format";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
-  StaticTable,
-  type StaticTableColumn,
-} from "~/ui/data-ink/table/static-table";
+  formatCalendarDay,
+  formatCompactRelative,
+  formatInstant,
+} from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { formatCount } from "~/lib/number-format";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { InsightsIcon } from "~/ui/icons/insights.gen";
@@ -22,35 +30,40 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Input } from "~/ui/primitives/input";
+import type { SortState } from "~/ui/primitives/sortable-head";
 
 import { GoalProgressCell, GoalStateBadge } from "./goal-progress";
+import {
+  FallbackSourcesTable,
+  MeasuredSourceSection,
+  MemberSourcesTable,
+} from "./goal-section-table";
+import {
+  defaultGoalTableSort,
+  type GoalTableKind,
+  isNeedsYouGoal,
+  isSortMailGoal,
+  latestEventForGoal,
+  sourceAccountsTableKind,
+} from "./goal-table-model";
 import { RunsByHourStrip } from "./runs-by-hour-strip";
 
-type GoalFilter = "all" | "running" | "stuck" | "waiting" | "done" | "unknown";
+type GoalFilter =
+  | "all"
+  | "running"
+  | "stuck"
+  | "needsYou"
+  | "waiting"
+  | "done"
+  | "unknown";
 
-type LedgerRow =
-  | { kind: "goal"; key: string; goal: BackgroundGoalEntry; isOpen: boolean }
-  | { kind: "overlap"; key: string; note: string }
-  | {
-      kind: "source";
-      key: string;
-      source: BackgroundGoalSource;
-      isOpen: boolean;
-    }
-  | {
-      kind: "account";
-      key: string;
-      account: BackgroundGoalAccount;
-      selected: boolean;
-    }
-  | {
-      kind: "truncated";
-      key: string;
-      shown: number;
-      total: number;
-    };
+const MAX_ACTIVE_RUN_LINES = 2;
 
-function matchesFilter(goal: BackgroundGoalEntry, filter: GoalFilter): boolean {
+function matchesFilter(
+  goal: BackgroundGoalEntry,
+  filter: GoalFilter,
+  stuckItems: readonly StuckWorkItem[],
+): boolean {
   switch (filter) {
     case "all":
       return true;
@@ -58,6 +71,8 @@ function matchesFilter(goal: BackgroundGoalEntry, filter: GoalFilter): boolean {
       return goal.state === "running";
     case "stuck":
       return goal.state === "failed" || goal.state === "paused";
+    case "needsYou":
+      return isNeedsYouGoal(goal, stuckItems);
     case "waiting":
       return goal.state === "waiting" || goal.state === "off";
     case "done":
@@ -77,30 +92,36 @@ function accountMatchesQuery(
     .includes(needle);
 }
 
+function sourceOwnMatchesQuery(
+  source: BackgroundGoalSource,
+  needle: string,
+): boolean {
+  return `${source.label} ${source.stateLabel} ${source.reason} ${source.blocker ?? ""} ${source.progress.label}`
+    .toLowerCase()
+    .includes(needle);
+}
+
 function sourceMatchesQuery(
   source: BackgroundGoalSource,
   needle: string,
 ): boolean {
-  if (
-    `${source.label} ${source.stateLabel} ${source.reason} ${source.blocker ?? ""} ${source.progress.label}`
-      .toLowerCase()
-      .includes(needle)
-  ) {
-    return true;
-  }
+  if (sourceOwnMatchesQuery(source, needle)) return true;
   return source.accounts.some((account) =>
     accountMatchesQuery(account, needle),
   );
 }
 
+function goalOwnMatchesQuery(
+  goal: BackgroundGoalEntry,
+  needle: string,
+): boolean {
+  return `${goal.label} ${goal.target} ${goal.stateLabel} ${goal.reason} ${goal.nextItemRule} ${goal.schedule ?? ""} ${goal.blocker?.summary ?? ""} ${goal.progress.label}`
+    .toLowerCase()
+    .includes(needle);
+}
+
 function goalMatchesQuery(goal: BackgroundGoalEntry, needle: string): boolean {
-  if (
-    `${goal.label} ${goal.target} ${goal.stateLabel} ${goal.reason} ${goal.nextItemRule} ${goal.schedule ?? ""} ${goal.blocker?.summary ?? ""} ${goal.progress.label}`
-      .toLowerCase()
-      .includes(needle)
-  ) {
-    return true;
-  }
+  if (goalOwnMatchesQuery(goal, needle)) return true;
   return goal.sources.some((source) => sourceMatchesQuery(source, needle));
 }
 
@@ -116,26 +137,173 @@ function formatNextAt(nextAt: string | null) {
   );
 }
 
+function GoalTrendLine({ trend }: { trend: BackgroundGoalTrend }) {
+  const delta =
+    trend.doneChange > 0
+      ? `+${formatCount(trend.doneChange)}`
+      : formatCount(trend.doneChange);
+  return (
+    <p className="font-mono text-2xs leading-4 text-muted-foreground tabular-nums">
+      <span>
+        {delta} since {formatCalendarDay(trend.sinceDay, "monthDay")}
+      </span>
+      {trend.estimatedFinishDay ? (
+        <span>
+          {" · "}about {formatCalendarDay(trend.estimatedFinishDay, "monthDay")}{" "}
+          at this pace
+        </span>
+      ) : null}
+    </p>
+  );
+}
+
+function ActiveRunsSummary({
+  goalLabel,
+  items,
+  now,
+}: {
+  goalLabel: string;
+  items: readonly ActiveWorkRun[];
+  now: number | undefined;
+}) {
+  if (items.length === 0) return null;
+  const shown = items.slice(0, MAX_ACTIVE_RUN_LINES);
+  const extra = items.length - shown.length;
+
+  return (
+    <RecordPillHost host="prose">
+      <ul
+        aria-label={`Active runs for ${goalLabel}`}
+        className="mt-1 flex min-w-0 flex-col gap-1 border-t border-hairline-soft pt-1"
+      >
+        {shown.map((item) => (
+          <li
+            key={item.runId}
+            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs leading-4"
+          >
+            <div className="flex max-w-full min-w-0 items-center">
+              <EntityRefLink entity="run" id={item.runId} name={item.subject} />
+            </div>
+            {item.stalled ? (
+              <Badge variant="warning" size="xs">
+                Stalled
+              </Badge>
+            ) : null}
+            {item.reason ? (
+              <span className="min-w-0 truncate text-muted-foreground">
+                {item.reason}
+              </span>
+            ) : null}
+            {item.startedAt ? (
+              <span
+                className="shrink-0 font-mono text-muted-foreground tabular-nums"
+                title={formatInstant(item.startedAt, "timestampExact")}
+              >
+                {now === undefined
+                  ? formatInstant(item.startedAt, "clock")
+                  : formatCompactRelative(item.startedAt, now)}
+              </span>
+            ) : null}
+          </li>
+        ))}
+        {extra > 0 ? (
+          <li>
+            <Link
+              to="/system/runs"
+              className="rounded-chip text-2xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              +{formatCount(extra)} more
+            </Link>
+          </li>
+        ) : null}
+      </ul>
+    </RecordPillHost>
+  );
+}
+
+function LatestEventStrip({
+  event,
+  now,
+  onOpen,
+}: {
+  event: BackgroundRecentEvent;
+  now: number | undefined;
+  onOpen: (eventId: string) => void;
+}) {
+  const outcome = event.outcome ?? event.error;
+  const when =
+    now === undefined
+      ? formatInstant(event.at, "dateShortTime")
+      : formatCompactRelative(event.at, now);
+
+  return (
+    <div className="flex min-w-0 items-center">
+      <button
+        type="button"
+        onClick={() => onOpen(event.id)}
+        className="group flex max-w-full min-w-0 items-baseline gap-1.5 rounded-chip px-1 py-0.5 text-left text-xs text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:items-center pointer-coarse:min-h-11 pointer-coarse:items-center"
+      >
+        <span className="shrink-0 font-medium text-foreground-secondary">
+          Latest:
+        </span>
+        <span className="min-w-0 truncate">
+          <span className="font-medium text-foreground group-hover:text-link group-hover:underline">
+            {event.subject}
+          </span>
+          {outcome ? (
+            <span className="text-foreground-secondary"> · {outcome}</span>
+          ) : null}
+          <span
+            className="font-mono text-2xs text-muted-foreground tabular-nums"
+            title={formatInstant(event.at, "timestampExact")}
+          >
+            {" · "}
+            {when}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+}
+
+const GOAL_GRID_COLS =
+  "md:grid md:grid-cols-[minmax(13rem,1.25fr)_minmax(12rem,1.15fr)_minmax(14rem,1.35fr)_minmax(12rem,1.1fr)_minmax(10rem,0.95fr)] md:items-start md:gap-4";
+
 export function GoalLedger({
   goals,
   runsByHour,
+  activeItems = [],
+  recentEvents = [],
+  stuckItems = [],
   selectedAccountId,
   onSelectAccount,
+  onOpenWhyEvent,
   defaultExpandedGoalIds = [],
 }: {
   goals: readonly BackgroundGoalEntry[];
   runsByHour: readonly RunsByHourBucket[];
+  activeItems?: readonly ActiveWorkRun[];
+  recentEvents?: readonly BackgroundRecentEvent[];
+  stuckItems?: readonly StuckWorkItem[];
   selectedAccountId: VendorAccountShortcode | null;
   onSelectAccount: (accountId: VendorAccountShortcode) => void;
+  onOpenWhyEvent?: (eventId: string) => void;
   defaultExpandedGoalIds?: readonly string[];
 }) {
+  const now = useDisplayNow();
   const [filter, setFilter] = useState<GoalFilter>("all");
   const [query, setQuery] = useState("");
   const [showRunsChart, setShowRunsChart] = useState(false);
   const [expandedGoals, setExpandedGoals] = useState<ReadonlySet<string>>(
     () => new Set(defaultExpandedGoalIds),
   );
-  const [expandedSources, setExpandedSources] = useState<ReadonlySet<string>>(
+  const [collapsedSources, setCollapsedSources] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [sortByTable, setSortByTable] = useState<
+    Record<string, SortState<string>>
+  >({});
+  const [showAllTables, setShowAllTables] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
 
@@ -151,11 +319,13 @@ export function GoalLedger({
       all: goals.length,
       running: 0,
       stuck: 0,
+      needsYou: 0,
       waiting: 0,
       done: 0,
       unknown: 0,
     };
     for (const goal of goals) {
+      if (isNeedsYouGoal(goal, stuckItems)) out.needsYou += 1;
       if (goal.state === "running") out.running += 1;
       else if (goal.state === "failed" || goal.state === "paused")
         out.stuck += 1;
@@ -165,17 +335,27 @@ export function GoalLedger({
       else if (goal.state === "unknown") out.unknown += 1;
     }
     return out;
-  }, [goals]);
+  }, [goals, stuckItems]);
+
+  const activeByGoal = useMemo(() => {
+    const map = new Map<BackgroundGoalEntry["id"], ActiveWorkRun[]>();
+    for (const item of activeItems) {
+      const list = map.get(item.goalId) ?? [];
+      list.push(item);
+      map.set(item.goalId, list);
+    }
+    return map;
+  }, [activeItems]);
 
   const needle = query.trim().toLowerCase();
   const visibleGoals = useMemo(
     () =>
       goals.filter(
         (goal) =>
-          matchesFilter(goal, activeFilter) &&
+          matchesFilter(goal, activeFilter, stuckItems) &&
           (!needle || goalMatchesQuery(goal, needle)),
       ),
-    [goals, activeFilter, needle],
+    [goals, activeFilter, needle, stuckItems],
   );
 
   const expandableGoalIds = useMemo(
@@ -198,8 +378,8 @@ export function GoalLedger({
     });
   };
 
-  const toggleSource = (sourceId: string) => {
-    setExpandedSources((prev) => {
+  const toggleSourceCollapsed = (sourceId: string) => {
+    setCollapsedSources((prev) => {
       const next = new Set(prev);
       if (next.has(sourceId)) next.delete(sourceId);
       else next.add(sourceId);
@@ -207,469 +387,39 @@ export function GoalLedger({
     });
   };
 
+  const toggleShowAll = (tableKey: string) => {
+    setShowAllTables((prev) => {
+      const next = new Set(prev);
+      if (next.has(tableKey)) next.delete(tableKey);
+      else next.add(tableKey);
+      return next;
+    });
+  };
+
+  const tableControls = (tableKey: string, kind: GoalTableKind) => ({
+    sort: sortByTable[tableKey] ?? defaultGoalTableSort(kind),
+    onSort: (next: SortState<string>) =>
+      setSortByTable((prev) => ({ ...prev, [tableKey]: next })),
+    showAll: showAllTables.has(tableKey),
+    onToggleShowAll: () => toggleShowAll(tableKey),
+    selectedAccountId,
+    onSelectAccount,
+  });
+
   const toggleExpandAll = () => {
     if (allExpanded) {
       setExpandedGoals(new Set());
-      setExpandedSources(new Set());
       return;
     }
     setExpandedGoals(new Set(expandableGoalIds));
-    const sourceIds: string[] = [];
-    for (const goal of visibleGoals) {
-      for (const source of goal.sources) {
-        if (source.accounts.length > 0) sourceIds.push(source.id);
-      }
-    }
-    setExpandedSources(new Set(sourceIds));
+    setCollapsedSources(new Set());
   };
-
-  const ledgerRows = useMemo<readonly LedgerRow[]>(() => {
-    const out: LedgerRow[] = [];
-    for (const goal of visibleGoals) {
-      const hasSources = goal.sources.length > 0;
-      const isGoalOpen =
-        hasSources && (expandedGoals.has(goal.id) || Boolean(needle));
-      out.push({
-        kind: "goal",
-        key: `goal:${goal.id}`,
-        goal,
-        isOpen: isGoalOpen,
-      });
-      if (!isGoalOpen) continue;
-      if (goal.overlapNote) {
-        out.push({
-          kind: "overlap",
-          key: `overlap:${goal.id}`,
-          note: goal.overlapNote,
-        });
-      }
-      const matchingSources = goal.sources.filter(
-        (source) =>
-          !needle ||
-          goalMatchesQuery({ ...goal, sources: [] }, needle) ||
-          sourceMatchesQuery(source, needle),
-      );
-      for (const source of matchingSources) {
-        const hasAccounts = source.accounts.length > 0;
-        const isSourceOpen =
-          hasAccounts && (expandedSources.has(source.id) || Boolean(needle));
-        out.push({
-          kind: "source",
-          key: `source:${source.id}`,
-          source,
-          isOpen: isSourceOpen,
-        });
-        if (!isSourceOpen) continue;
-        const matchingAccounts = needle
-          ? source.accounts.filter((account) =>
-              accountMatchesQuery(account, needle),
-            )
-          : source.accounts;
-        const shownAccounts =
-          matchingAccounts.length > 0 ? matchingAccounts : source.accounts;
-        shownAccounts.forEach((account, idx) => {
-          const accountId = account.vendorAccountId;
-          out.push({
-            kind: "account",
-            key: `account:${source.id}:${accountId ?? account.vendorId ?? idx}`,
-            account,
-            selected: Boolean(accountId && selectedAccountId === accountId),
-          });
-        });
-        if (source.accountsTruncated) {
-          out.push({
-            kind: "truncated",
-            key: `truncated:${source.id}`,
-            shown: source.accounts.length,
-            total: source.accountsTotal,
-          });
-        }
-      }
-    }
-    return out;
-  }, [visibleGoals, expandedGoals, expandedSources, needle, selectedAccountId]);
-
-  const columns: readonly StaticTableColumn<LedgerRow>[] = [
-    {
-      id: "goal",
-      header: "Goal and target",
-      width: "220px",
-      headClassName: "bg-sheet border-r border-border",
-      cellProps: (row) => {
-        if (row.kind === "overlap") {
-          return {
-            colSpan: 5,
-            className:
-              "h-auto border-r-0 bg-well py-2 pl-8 text-2xs leading-4 whitespace-normal text-muted-foreground",
-          };
-        }
-        if (row.kind === "truncated") {
-          return {
-            colSpan: 5,
-            className:
-              "h-auto border-r-0 bg-well/20 py-2 pl-12 font-mono text-2xs whitespace-normal text-muted-foreground tabular-nums",
-          };
-        }
-        if (row.kind === "goal") {
-          return {
-            className:
-              "h-auto border-r border-border bg-sheet py-2 align-top whitespace-normal",
-          };
-        }
-        if (row.kind === "source") {
-          return {
-            className:
-              "h-auto border-r border-border bg-sheet py-2 pl-6 align-top whitespace-normal",
-          };
-        }
-        return {
-          className: cn(
-            "h-auto border-r border-border bg-sheet py-2 pl-12 align-top whitespace-normal",
-            row.selected && "bg-selection-surface",
-          ),
-        };
-      },
-      cell: (row) => {
-        if (row.kind === "overlap") return row.note;
-        if (row.kind === "truncated") {
-          return `Showing ${formatCount(row.shown)} of ${formatCount(row.total)} accounts`;
-        }
-        if (row.kind === "goal") {
-          const { goal, isOpen } = row;
-          const hasSources = goal.sources.length > 0;
-          return (
-            <div
-              data-goal-id={goal.id}
-              data-goal-state={goal.state}
-              className="flex items-start gap-2"
-            >
-              {hasSources ? (
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  aria-label={`${isOpen ? "Collapse" : "Expand"} ${goal.label}`}
-                  onClick={() => toggleGoal(goal.id)}
-                  className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-chip text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:relative max-md:after:absolute max-md:after:-inset-2.5"
-                >
-                  {isOpen ? (
-                    <ChevronDownIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <ChevronRightIcon aria-hidden className="size-3.5" />
-                  )}
-                </button>
-              ) : (
-                <span
-                  aria-hidden
-                  className="mt-0.5 inline-block size-5 shrink-0"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                {hasSources ? (
-                  <button
-                    type="button"
-                    onClick={() => toggleGoal(goal.id)}
-                    className="text-left text-sm leading-5 font-semibold text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    {goal.label}
-                  </button>
-                ) : (
-                  <span className="block text-sm leading-5 font-semibold text-foreground">
-                    {goal.label}
-                  </span>
-                )}
-                <p className="mt-0.5 text-xs leading-4 text-muted-foreground">
-                  {goal.target}
-                </p>
-              </div>
-            </div>
-          );
-        }
-        if (row.kind === "source") {
-          const { source, isOpen } = row;
-          const hasAccounts = source.accounts.length > 0;
-          return (
-            <div data-source-id={source.id} className="flex items-start gap-2">
-              {hasAccounts ? (
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  aria-label={`${isOpen ? "Collapse" : "Expand"} ${source.label}`}
-                  onClick={() => toggleSource(source.id)}
-                  className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-chip text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:relative max-md:after:absolute max-md:after:-inset-2.5"
-                >
-                  {isOpen ? (
-                    <ChevronDownIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <ChevronRightIcon aria-hidden className="size-3.5" />
-                  )}
-                </button>
-              ) : (
-                <span
-                  aria-hidden
-                  className="mt-0.5 inline-block size-5 shrink-0"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                {hasAccounts ? (
-                  <button
-                    type="button"
-                    onClick={() => toggleSource(source.id)}
-                    className="text-left text-xs leading-4 font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    {source.label}
-                  </button>
-                ) : (
-                  <span className="block text-xs leading-4 font-medium text-foreground">
-                    {source.label}
-                  </span>
-                )}
-                {source.accountsTotal > 0 ? (
-                  <span className="block font-mono text-2xs text-muted-foreground tabular-nums">
-                    {formatCount(source.accountsTotal)}{" "}
-                    {source.accountsTotal === 1 ? "account" : "accounts"}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          );
-        }
-        const { account, selected } = row;
-        const accountId = account.vendorAccountId;
-        return (
-          <div className="flex flex-wrap items-center gap-2">
-            {accountId ? (
-              <button
-                type="button"
-                aria-pressed={selected}
-                onClick={() => onSelectAccount(accountId)}
-                className="rounded-chip text-left text-xs leading-4 font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:inline-flex max-md:min-h-11 max-md:items-center"
-              >
-                {account.label}
-              </button>
-            ) : (
-              <span className="text-xs leading-4 font-medium text-foreground">
-                {account.label}
-              </span>
-            )}
-            {account.countsShared ? (
-              <Badge variant="outline" size="xs">
-                Shared
-              </Badge>
-            ) : null}
-          </div>
-        );
-      },
-    },
-    {
-      id: "progress",
-      header: "Progress",
-      width: "210px",
-      cellProps: (row) =>
-        row.kind === "overlap" || row.kind === "truncated"
-          ? null
-          : { className: "h-auto py-2 align-top whitespace-normal" },
-      cell: (row) => {
-        if (row.kind === "goal") {
-          const { goal } = row;
-          return (
-            <div className="flex flex-col gap-2">
-              <GoalProgressCell progress={goal.progress} state={goal.state} />
-              {goal.secondaryMeasure ? (
-                <div className="border-t border-hairline-soft pt-1">
-                  <span className="block text-2xs text-muted-foreground">
-                    {goal.secondaryMeasure.label}
-                  </span>
-                  <GoalProgressCell
-                    progress={goal.secondaryMeasure.progress}
-                    compact
-                  />
-                </div>
-              ) : null}
-            </div>
-          );
-        }
-        if (row.kind === "source") {
-          return (
-            <GoalProgressCell
-              progress={row.source.progress}
-              state={row.source.state}
-              compact
-            />
-          );
-        }
-        if (row.kind === "account") {
-          return (
-            <GoalProgressCell
-              progress={row.account.progress}
-              state={row.account.state}
-              compact
-            />
-          );
-        }
-        return null;
-      },
-    },
-    {
-      id: "now",
-      header: "Happening now",
-      width: "240px",
-      cellProps: (row) =>
-        row.kind === "overlap" || row.kind === "truncated"
-          ? null
-          : { className: "h-auto py-2 align-top whitespace-normal" },
-      cell: (row) => {
-        if (row.kind === "goal") {
-          return (
-            <div className="flex flex-col gap-1">
-              <div>
-                <GoalStateBadge
-                  state={row.goal.state}
-                  label={row.goal.stateLabel}
-                />
-              </div>
-              <p className="text-xs leading-4 text-foreground-secondary">
-                {row.goal.reason}
-              </p>
-            </div>
-          );
-        }
-        if (row.kind === "source") {
-          return (
-            <div className="flex flex-col gap-1">
-              <div>
-                <GoalStateBadge
-                  state={row.source.state}
-                  label={row.source.stateLabel}
-                />
-              </div>
-              <p className="text-2xs leading-4 text-foreground-secondary">
-                {row.source.reason}
-              </p>
-            </div>
-          );
-        }
-        if (row.kind === "account") {
-          return (
-            <div className="flex flex-col gap-1">
-              <div>
-                <GoalStateBadge
-                  state={row.account.state}
-                  label={row.account.stateLabel}
-                />
-              </div>
-              <p className="text-2xs leading-4 text-foreground-secondary">
-                {row.account.reason}
-              </p>
-            </div>
-          );
-        }
-        return null;
-      },
-    },
-    {
-      id: "next",
-      header: "Next and rule",
-      width: "230px",
-      cellProps: (row) =>
-        row.kind === "overlap" || row.kind === "truncated"
-          ? null
-          : { className: "h-auto py-2 align-top whitespace-normal" },
-      cell: (row) => {
-        if (row.kind === "goal") {
-          return (
-            <div className="flex flex-col gap-1">
-              {formatNextAt(row.goal.nextAt)}
-              {row.goal.schedule ? (
-                <span className="text-2xs font-medium text-foreground-secondary">
-                  {row.goal.schedule}
-                </span>
-              ) : null}
-              <p className="text-2xs leading-4 text-muted-foreground">
-                {row.goal.nextItemRule}
-              </p>
-            </div>
-          );
-        }
-        if (row.kind === "source") {
-          return (
-            formatNextAt(row.source.nextAt) ?? (
-              <span className="text-2xs text-muted-foreground">—</span>
-            )
-          );
-        }
-        if (row.kind === "account") {
-          return <span className="text-2xs text-muted-foreground">—</span>;
-        }
-        return null;
-      },
-    },
-    {
-      id: "blocker",
-      header: "Blocker",
-      width: "180px",
-      cellProps: (row) =>
-        row.kind === "overlap" || row.kind === "truncated"
-          ? null
-          : { className: "h-auto py-2 align-top whitespace-normal" },
-      cell: (row) => {
-        if (row.kind === "goal") {
-          const { blocker } = row.goal;
-          if (!blocker) {
-            return <span className="text-xs text-muted-foreground">—</span>;
-          }
-          return (
-            <div className="flex flex-col gap-0.5">
-              <span
-                className={cn(
-                  "text-xs leading-4 font-medium",
-                  blocker.actor === "chrome"
-                    ? "text-destructive"
-                    : blocker.actor === "provider" || blocker.actor === "member"
-                      ? "text-warning-ink"
-                      : "text-foreground-secondary",
-                )}
-              >
-                {blocker.summary}
-              </span>
-              {blocker.untilLabel ? (
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {blocker.untilLabel}
-                </span>
-              ) : blocker.untilAt ? (
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  Until {formatInstant(blocker.untilAt, "monthDayTime")}
-                </span>
-              ) : null}
-            </div>
-          );
-        }
-        if (row.kind === "source") {
-          return row.source.blocker ? (
-            <span className="text-2xs leading-4 text-foreground-secondary">
-              {row.source.blocker}
-            </span>
-          ) : (
-            <span className="text-2xs text-muted-foreground">—</span>
-          );
-        }
-        if (row.kind === "account") {
-          return row.account.blocker ? (
-            <span className="text-2xs leading-4 text-foreground-secondary">
-              {row.account.blocker}
-            </span>
-          ) : (
-            <span className="text-2xs text-muted-foreground">—</span>
-          );
-        }
-        return null;
-      },
-    },
-  ];
 
   const filterChips: readonly { id: GoalFilter; label: string }[] = [
     { id: "all", label: "All" },
     { id: "running", label: "Running" },
     { id: "stuck", label: "Stuck" },
+    { id: "needsYou", label: "Needs you" },
     { id: "waiting", label: "Waiting" },
     { id: "done", label: "Caught up" },
     ...(hasUnknown ? [{ id: "unknown" as const, label: "Unknown" }] : []),
@@ -766,33 +516,286 @@ export function GoalLedger({
         </div>
       ) : null}
 
-      <div className="overflow-hidden rounded-sheet bg-sheet shadow-sheet">
-        <StaticTable
-          aria-label="Background work goals"
-          rows={ledgerRows}
-          columns={columns}
-          rowKey={(row) => row.key}
-          stickyFirstColumn
-          layout="fixed"
-          className="min-w-4xl"
-          rowClassName={(row) => {
-            if (row.kind === "overlap") return "bg-well hover:bg-well";
-            if (row.kind === "truncated") return "bg-well/20 hover:bg-well/20";
-            if (row.kind === "source") return "bg-well/40 align-top";
-            if (row.kind === "account") {
-              return cn(
-                "bg-well/20 align-top",
-                row.selected && "bg-selection-surface",
-              );
-            }
-            return "align-top";
-          }}
-          emptyMessage={
+      <div
+        data-testid="goal-ledger"
+        className="overflow-hidden rounded-sheet bg-sheet shadow-sheet"
+      >
+        <div
+          aria-hidden
+          className={cn(
+            "hidden border-b border-border px-3 py-1.5 text-2xs font-medium text-muted-foreground",
+            GOAL_GRID_COLS,
+          )}
+        >
+          <span>Goal and target</span>
+          <span>Progress</span>
+          <span>Happening now</span>
+          <span>Next and rule</span>
+          <span>Blocker</span>
+        </div>
+
+        {visibleGoals.length === 0 ? (
+          <div className="px-4 py-4">
             <EmptyState size="inline">
               No goals match the current filter.
             </EmptyState>
-          }
-        />
+          </div>
+        ) : (
+          <ul
+            aria-label="Background work goals"
+            className="divide-y divide-border"
+          >
+            {visibleGoals.map((goal) => {
+              const hasSources = goal.sources.length > 0;
+              const isOpen =
+                hasSources && (expandedGoals.has(goal.id) || Boolean(needle));
+              const goalActiveRuns =
+                goal.state === "running"
+                  ? (activeByGoal.get(goal.id) ?? [])
+                  : [];
+              const latestEvent = isOpen
+                ? latestEventForGoal(recentEvents, goal.id)
+                : null;
+              const ownMatched = !needle || goalOwnMatchesQuery(goal, needle);
+              const matchingSources = needle
+                ? goal.sources.filter(
+                    (source) =>
+                      ownMatched || sourceMatchesQuery(source, needle),
+                  )
+                : goal.sources;
+              const sortMail = isSortMailGoal(goal);
+              const measuredSources = matchingSources.filter(
+                (source) => sourceAccountsTableKind(source) !== null,
+              );
+              const fallbackSources = matchingSources.filter(
+                (source) => sourceAccountsTableKind(source) === null,
+              );
+
+              return (
+                <li
+                  key={goal.id}
+                  data-goal-id={goal.id}
+                  data-goal-state={goal.state}
+                  className="min-w-0"
+                >
+                  <div
+                    className={cn(
+                      "flex flex-col gap-2 px-3 py-2.5",
+                      GOAL_GRID_COLS,
+                    )}
+                  >
+                    {/* 1. Goal and target */}
+                    <div className="flex min-w-0 items-start gap-2">
+                      {hasSources ? (
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          aria-label={`${isOpen ? "Collapse" : "Expand"} ${goal.label}`}
+                          onClick={() => toggleGoal(goal.id)}
+                          className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-chip text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:relative max-md:after:absolute max-md:after:-inset-2.5"
+                        >
+                          {isOpen ? (
+                            <ChevronDownIcon aria-hidden className="size-3.5" />
+                          ) : (
+                            <ChevronRightIcon
+                              aria-hidden
+                              className="size-3.5"
+                            />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          aria-hidden
+                          className="mt-0.5 inline-block size-5 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        {hasSources ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleGoal(goal.id)}
+                            className="text-left text-sm leading-5 font-semibold text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          >
+                            {goal.label}
+                          </button>
+                        ) : (
+                          <span className="block text-sm leading-5 font-semibold text-foreground">
+                            {goal.label}
+                          </span>
+                        )}
+                        <p className="mt-0.5 text-xs leading-4 text-muted-foreground">
+                          {goal.target}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 2. Progress + trend + oldestWaitingAt */}
+                    <div className="flex min-w-0 flex-col gap-1.5 pl-7 md:pl-0">
+                      <GoalProgressCell
+                        progress={goal.progress}
+                        state={goal.state}
+                      />
+                      {goal.trend ? <GoalTrendLine trend={goal.trend} /> : null}
+                      {goal.oldestWaitingAt ? (
+                        <p
+                          className="text-2xs leading-4 text-muted-foreground"
+                          title={formatInstant(
+                            goal.oldestWaitingAt,
+                            "timestampExact",
+                          )}
+                        >
+                          Oldest waiting email received{" "}
+                          <span className="font-mono tabular-nums">
+                            {formatInstant(goal.oldestWaitingAt, "dateShort")}
+                          </span>
+                        </p>
+                      ) : null}
+                      {goal.secondaryMeasure ? (
+                        <div className="border-t border-hairline-soft pt-1">
+                          <span className="block text-2xs text-muted-foreground">
+                            {goal.secondaryMeasure.label}
+                          </span>
+                          <GoalProgressCell
+                            progress={goal.secondaryMeasure.progress}
+                            compact
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* 3. Happening now + active runs */}
+                    <div className="flex min-w-0 flex-col gap-1 pl-7 md:pl-0">
+                      <div>
+                        <GoalStateBadge
+                          state={goal.state}
+                          label={goal.stateLabel}
+                        />
+                      </div>
+                      <p className="text-xs leading-4 text-foreground-secondary">
+                        {goal.reason}
+                      </p>
+                      <ActiveRunsSummary
+                        goalLabel={goal.label}
+                        items={goalActiveRuns}
+                        now={now}
+                      />
+                    </div>
+
+                    {/* 4. Next and rule */}
+                    <div className="flex min-w-0 flex-col gap-1 pl-7 md:pl-0">
+                      {formatNextAt(goal.nextAt)}
+                      {goal.schedule ? (
+                        <span className="text-2xs font-medium text-foreground-secondary">
+                          {goal.schedule}
+                        </span>
+                      ) : null}
+                      <p className="text-2xs leading-4 text-muted-foreground">
+                        {goal.nextItemRule}
+                      </p>
+                    </div>
+
+                    {/* 5. Blocker */}
+                    <div className="flex min-w-0 flex-col gap-0.5 pl-7 md:pl-0">
+                      {goal.blocker ? (
+                        <>
+                          <span
+                            className={cn(
+                              "text-xs leading-4 font-medium",
+                              goal.blocker.actor === "chrome"
+                                ? "text-destructive"
+                                : goal.blocker.actor === "provider" ||
+                                    goal.blocker.actor === "member"
+                                  ? "text-warning-ink"
+                                  : "text-foreground-secondary",
+                            )}
+                          >
+                            {goal.blocker.summary}
+                          </span>
+                          {goal.blocker.untilLabel ? (
+                            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                              {goal.blocker.untilLabel}
+                            </span>
+                          ) : goal.blocker.untilAt ? (
+                            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                              Until{" "}
+                              {formatInstant(
+                                goal.blocker.untilAt,
+                                "monthDayTime",
+                              )}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="text-xs text-muted-foreground max-md:hidden">
+                          —
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {isOpen ? (
+                    <div className="flex min-w-0 flex-col gap-2.5 border-t border-border bg-well/25 px-3 py-2.5 sm:px-4">
+                      {latestEvent && onOpenWhyEvent ? (
+                        <LatestEventStrip
+                          event={latestEvent}
+                          now={now}
+                          onOpen={onOpenWhyEvent}
+                        />
+                      ) : null}
+
+                      {sortMail ? (
+                        <MemberSourcesTable
+                          goal={goal}
+                          sources={matchingSources}
+                          {...tableControls(goal.id, "sort_mail")}
+                        />
+                      ) : (
+                        <>
+                          {measuredSources.map((source) => {
+                            const kind = sourceAccountsTableKind(source)!;
+                            const filteredAccounts = needle
+                              ? source.accounts.filter((account) =>
+                                  accountMatchesQuery(account, needle),
+                                )
+                              : source.accounts;
+                            const accounts =
+                              filteredAccounts.length > 0
+                                ? filteredAccounts
+                                : source.accounts;
+                            const isSourceOpen =
+                              !collapsedSources.has(source.id) ||
+                              Boolean(needle);
+                            return (
+                              <MeasuredSourceSection
+                                key={source.id}
+                                goal={goal}
+                                source={source}
+                                accounts={accounts}
+                                isOpen={isSourceOpen}
+                                onToggleOpen={() =>
+                                  toggleSourceCollapsed(source.id)
+                                }
+                                kind={kind}
+                                {...tableControls(source.id, kind)}
+                              />
+                            );
+                          })}
+
+                          {fallbackSources.length > 0 ? (
+                            <FallbackSourcesTable
+                              goal={goal}
+                              sources={fallbackSources}
+                            />
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
     </section>
   );

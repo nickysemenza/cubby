@@ -3,6 +3,7 @@ import {
   cursorProgress,
   fractionProgress,
   freshnessProgress,
+  type BackgroundGoalAccount,
   type BackgroundOverview,
   type VendorAccountOverview,
 } from "@cubby/schemas/background-overview";
@@ -11,10 +12,21 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 const PINNED_NOW_ISO = "2026-11-15T20:45:00.000Z";
 export const PINNED_NOW_MS = Date.parse(PINNED_NOW_ISO);
 
-const SYNTH_PARTY_A = parseShortcodeFor("ledgerParty", "LPY-4K7M");
-const SYNTH_PARTY_B = parseShortcodeFor("ledgerParty", "LPY-8N3P");
-const SYNTH_VENDOR_A = parseShortcodeFor("vendor", "VEN-4K7M");
-const SYNTH_VENDOR_B = parseShortcodeFor("vendor", "VEN-8N3P");
+export const SYNTH_PARTY_A = parseShortcodeFor("ledgerParty", "LPY-4K7M");
+export const SYNTH_PARTY_B = parseShortcodeFor("ledgerParty", "LPY-8N3P");
+export const SYNTH_VENDOR_A = parseShortcodeFor("vendor", "VEN-4K7M");
+export const SYNTH_VENDOR_B = parseShortcodeFor("vendor", "VEN-8N3P");
+const SYNTH_VENDOR_C = parseShortcodeFor("vendor", "VEN-5R2T");
+const SYNTH_VENDOR_D = parseShortcodeFor("vendor", "VEN-6W9X");
+const SYNTH_VENDOR_E = parseShortcodeFor("vendor", "VEN-7Y4Z");
+const SYNTH_VENDOR_F = parseShortcodeFor("vendor", "VEN-9B2C");
+const SYNTH_VENDOR_G = parseShortcodeFor("vendor", "VEN-2D5F");
+const SYNTH_VENDOR_H = parseShortcodeFor("vendor", "VEN-3G8H");
+const SYNTH_VENDOR_J = parseShortcodeFor("vendor", "VEN-4J6K");
+const SYNTH_VENDOR_M = parseShortcodeFor("vendor", "VEN-5M7N");
+const SYNTH_VENDOR_P = parseShortcodeFor("vendor", "VEN-6P9Q");
+const SYNTH_VENDOR_R = parseShortcodeFor("vendor", "VEN-7R3S");
+
 export const SYNTH_ACCOUNT_OWNER = parseShortcodeFor(
   "vendorAccount",
   "VACCT-4K7M",
@@ -23,10 +35,23 @@ export const SYNTH_ACCOUNT_RESTRICTED = parseShortcodeFor(
   "vendorAccount",
   "VACCT-8N3P",
 );
+const SYNTH_ACCOUNT_C = parseShortcodeFor("vendorAccount", "VACCT-5R2T");
+const SYNTH_ACCOUNT_D = parseShortcodeFor("vendorAccount", "VACCT-6W9X");
+const SYNTH_ACCOUNT_E = parseShortcodeFor("vendorAccount", "VACCT-7Y4Z");
+const SYNTH_ACCOUNT_F = parseShortcodeFor("vendorAccount", "VACCT-9B2C");
+const SYNTH_ACCOUNT_G = parseShortcodeFor("vendorAccount", "VACCT-2D5F");
+const SYNTH_ACCOUNT_H = parseShortcodeFor("vendorAccount", "VACCT-3G8H");
+const SYNTH_ACCOUNT_J = parseShortcodeFor("vendorAccount", "VACCT-4J6K");
+const SYNTH_ACCOUNT_M = parseShortcodeFor("vendorAccount", "VACCT-5M7N");
+const SYNTH_ACCOUNT_P = parseShortcodeFor("vendorAccount", "VACCT-6P9Q");
+const SYNTH_ACCOUNT_R = parseShortcodeFor("vendorAccount", "VACCT-7R3S");
+
 export const SYNTH_RUN_MAIN = parseShortcodeFor("run", "RUN-4K7M");
 export const SYNTH_RUN_PREV = parseShortcodeFor("run", "RUN-4K7N");
 export const SYNTH_RUN_PARENT = parseShortcodeFor("run", "RUN-4K7P");
 const SYNTH_RUN_STUCK = parseShortcodeFor("run", "RUN-4K7Q");
+export const SYNTH_RUN_STALLED = parseShortcodeFor("run", "RUN-4K7R");
+const SYNTH_RUN_EXTRA = parseShortcodeFor("run", "RUN-4K7S");
 
 const HOUR_MS = 3_600_000;
 
@@ -45,6 +70,199 @@ function syntheticRunsByHour() {
   });
 }
 
+function makeImportAccount(spec: {
+  accountId: typeof SYNTH_ACCOUNT_OWNER;
+  vendorId: typeof SYNTH_VENDOR_A;
+  label: string;
+  memberShortcode: typeof SYNTH_PARTY_A;
+  waiting: number;
+  triedNoOrder: number;
+  failed: number;
+  notImportable?: number;
+  lastImportAt: string | null;
+  state: BackgroundGoalAccount["state"];
+  stateLabel: string;
+  countsShared?: boolean;
+}): BackgroundGoalAccount {
+  const open = spec.waiting + spec.triedNoOrder + spec.failed;
+  return {
+    vendorAccountId: spec.accountId,
+    vendorId: spec.vendorId,
+    label: spec.label,
+    memberShortcode: spec.memberShortcode,
+    progress: countProgress(open, "unlinked emails"),
+    state: spec.state,
+    stateLabel: spec.stateLabel,
+    reason:
+      spec.waiting > 0
+        ? `${spec.waiting} related emails waiting for import.`
+        : "Tried emails only.",
+    blocker: null,
+    countsShared: spec.countsShared ?? false,
+    measures: {
+      kind: "import_mail",
+      waiting: spec.waiting,
+      triedNoOrder: spec.triedNoOrder,
+      failed: spec.failed,
+      notImportable: spec.notImportable ?? 0,
+      lastImportAt: spec.lastImportAt,
+    },
+  };
+}
+
+function syntheticImportMailAccounts(): BackgroundGoalAccount[] {
+  // Intentionally unsorted so default sort (most waiting, then most tried) is exercised.
+  return [
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_C,
+      vendorId: SYNTH_VENDOR_C,
+      label: "Sample Seeds · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 2,
+      triedNoOrder: 48,
+      failed: 0,
+      lastImportAt: "2026-11-14T19:00:00.000Z",
+      state: "waiting",
+      stateLabel: "Queued",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_OWNER,
+      vendorId: SYNTH_VENDOR_A,
+      label: "Example Grocer · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 9,
+      triedNoOrder: 114,
+      failed: 2,
+      notImportable: 2,
+      lastImportAt: "2026-11-15T20:41:00.000Z",
+      state: "running",
+      stateLabel: "Importing",
+      countsShared: true,
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_RESTRICTED,
+      vendorId: SYNTH_VENDOR_B,
+      label: "Sample Hardware · Sam",
+      memberShortcode: SYNTH_PARTY_B,
+      waiting: 6,
+      triedNoOrder: 32,
+      failed: 1,
+      lastImportAt: "2026-11-13T18:30:00.000Z",
+      state: "waiting",
+      stateLabel: "Queued",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_D,
+      vendorId: SYNTH_VENDOR_D,
+      label: "North Roasters · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 4,
+      triedNoOrder: 15,
+      failed: 0,
+      notImportable: 1,
+      lastImportAt: "2026-11-15T17:10:00.000Z",
+      state: "running",
+      stateLabel: "Importing",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_E,
+      vendorId: SYNTH_VENDOR_E,
+      label: "Harbor Pharmacy · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 4,
+      triedNoOrder: 62,
+      failed: 0,
+      lastImportAt: "2026-11-12T15:00:00.000Z",
+      state: "waiting",
+      stateLabel: "Queued",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_F,
+      vendorId: SYNTH_VENDOR_F,
+      label: "Meadow Nursery · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 1,
+      triedNoOrder: 24,
+      failed: 0,
+      lastImportAt: "2026-11-11T12:00:00.000Z",
+      state: "waiting",
+      stateLabel: "Queued",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_G,
+      vendorId: SYNTH_VENDOR_G,
+      label: "Pine Outdoor · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 0,
+      triedNoOrder: 85,
+      failed: 0,
+      lastImportAt: "2026-11-14T08:00:00.000Z",
+      state: "done",
+      stateLabel: "Tried",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_H,
+      vendorId: SYNTH_VENDOR_H,
+      label: "Summit Kitchen · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 0,
+      triedNoOrder: 51,
+      failed: 1,
+      lastImportAt: "2026-11-10T10:00:00.000Z",
+      state: "failed",
+      stateLabel: "Failed",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_J,
+      vendorId: SYNTH_VENDOR_J,
+      label: "Bay Stationery · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 0,
+      triedNoOrder: 33,
+      failed: 0,
+      lastImportAt: "2026-11-09T14:20:00.000Z",
+      state: "done",
+      stateLabel: "Tried",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_M,
+      vendorId: SYNTH_VENDOR_M,
+      label: "Valley Pet Supply · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 0,
+      triedNoOrder: 19,
+      failed: 0,
+      lastImportAt: "2026-11-08T11:00:00.000Z",
+      state: "done",
+      stateLabel: "Tried",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_P,
+      vendorId: SYNTH_VENDOR_P,
+      label: "Cedar Books · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 0,
+      triedNoOrder: 12,
+      failed: 0,
+      lastImportAt: null,
+      state: "done",
+      stateLabel: "Tried",
+    }),
+    makeImportAccount({
+      accountId: SYNTH_ACCOUNT_R,
+      vendorId: SYNTH_VENDOR_R,
+      label: "River Bikes · Alex",
+      memberShortcode: SYNTH_PARTY_A,
+      waiting: 0,
+      triedNoOrder: 5,
+      failed: 0,
+      lastImportAt: null,
+      state: "done",
+      stateLabel: "Tried",
+    }),
+  ];
+}
+
 export function buildSyntheticBackgroundOverview(
   overrides: {
     night?: boolean;
@@ -53,6 +271,7 @@ export function buildSyntheticBackgroundOverview(
 ): BackgroundOverview {
   const night = overrides.night ?? false;
   const includeUnknown = overrides.includeUnknown ?? false;
+  const importAccounts = syntheticImportMailAccounts();
 
   return {
     meta: {
@@ -92,6 +311,8 @@ export function buildSyntheticBackgroundOverview(
           },
           nextAt: null,
           overlapNote: null,
+          oldestWaitingAt: null,
+          trend: null,
           sources: [
             {
               id: "find-old:alex",
@@ -106,6 +327,8 @@ export function buildSyntheticBackgroundOverview(
               accounts: [],
               accountsTotal: 0,
               accountsTruncated: false,
+              measures: null,
+              overlap: null,
             },
           ],
         },
@@ -124,17 +347,125 @@ export function buildSyntheticBackgroundOverview(
           reason: "Last mailbox check succeeded at 12:30 PM.",
           nextItemRule: "Polls enabled mailboxes every two hours.",
           schedule: "Every 2 h, 7 AM–9 PM PT",
-          blocker: null,
+          blocker: night
+            ? {
+                summary: "Quiet hours",
+                actor: "quiet_hours",
+                untilAt: "2026-11-16T15:00:00.000Z",
+                untilLabel: "Until 7:00 AM",
+              }
+            : null,
           nextAt: "2026-11-15T22:00:00.000Z",
           overlapNote: null,
-          sources: [],
+          oldestWaitingAt: null,
+          trend: null,
+          sources: [
+            {
+              id: "read-new-mail:alex",
+              label: "Alex · Gmail inbox",
+              memberShortcode: SYNTH_PARTY_A,
+              progress: freshnessProgress(
+                "2026-11-15T20:30:00.000Z",
+                "Checked 12:30 PM",
+              ),
+              state: "done",
+              stateLabel: "Current",
+              reason: "Last polled at 12:30 PM.",
+              blocker: night ? "Quiet hours" : null,
+              nextAt: "2026-11-15T22:00:00.000Z",
+              accounts: [],
+              accountsTotal: 0,
+              accountsTruncated: false,
+              measures: null,
+              overlap: null,
+            },
+          ],
+        },
+        {
+          id: "sort_retained_mail",
+          label: "Sort saved mail",
+          target: "Decide which saved messages are order emails.",
+          progress: fractionProgress(270, 327, "emails sorted", {
+            detail: "57 waiting for classification",
+          }),
+          secondaryMeasure: null,
+          state: "waiting",
+          stateLabel: "57 waiting",
+          reason: "57 saved emails waiting to be classified before import.",
+          nextItemRule: "Newest saved mail first.",
+          schedule: null,
+          blocker: night
+            ? {
+                summary: "Quiet hours",
+                actor: "quiet_hours",
+                untilAt: "2026-11-16T15:00:00.000Z",
+                untilLabel: "Until 7:00 AM",
+              }
+            : null,
+          nextAt: null,
+          overlapNote: null,
+          oldestWaitingAt: null,
+          trend: {
+            points: [
+              { day: "2026-11-08", done: 206, total: 310 },
+              { day: "2026-11-15", done: 270, total: 327 },
+            ],
+            sinceDay: "2026-11-08",
+            doneChange: 64,
+            openChange: -47,
+            estimatedFinishDay: null,
+          },
+          sources: [
+            {
+              id: "sort-mail:alex",
+              label: "Alex · Saved mail",
+              memberShortcode: SYNTH_PARTY_A,
+              progress: fractionProgress(180, 192, "emails sorted"),
+              state: "waiting",
+              stateLabel: "12 waiting",
+              reason: "12 messages queued for relevance sorting.",
+              blocker: null,
+              nextAt: null,
+              accounts: [],
+              accountsTotal: 0,
+              accountsTruncated: false,
+              measures: {
+                kind: "sort_mail",
+                sorted: 180,
+                waiting: 12,
+                total: 192,
+              },
+              overlap: null,
+            },
+            {
+              id: "sort-mail:sam",
+              label: "Sam · Saved mail",
+              memberShortcode: SYNTH_PARTY_B,
+              progress: fractionProgress(90, 135, "emails sorted"),
+              state: "waiting",
+              stateLabel: "45 waiting",
+              reason: "45 messages queued for relevance sorting.",
+              blocker: null,
+              nextAt: null,
+              accounts: [],
+              accountsTotal: 0,
+              accountsTruncated: false,
+              measures: {
+                kind: "sort_mail",
+                sorted: 90,
+                waiting: 45,
+                total: 135,
+              },
+              overlap: null,
+            },
+          ],
         },
         {
           id: "import_order_email",
           label: "Import order email",
           target: "Link saved order emails already in Cubby to purchases.",
           progress: fractionProgress(420, 500, "emails linked", {
-            detail: "3 failed · 45 ready",
+            detail: "4 failed · 26 waiting",
           }),
           secondaryMeasure: null,
           state: "running",
@@ -145,53 +476,47 @@ export function buildSyntheticBackgroundOverview(
           schedule: "Daily, 7 AM PT",
           blocker: null,
           nextAt: "2026-11-15T21:00:00.000Z",
-          overlapNote:
-            "Some brands share a sender, so an email can appear under more than one account. The total above counts each email once.",
+          overlapNote: null,
+          oldestWaitingAt: "2026-11-10T16:15:00.000Z",
+          trend: {
+            points: [
+              { day: "2026-11-08", done: 278, total: 480 },
+              { day: "2026-11-15", done: 420, total: 500 },
+            ],
+            sinceDay: "2026-11-08",
+            doneChange: 142,
+            openChange: -38,
+            estimatedFinishDay: "2026-11-28",
+          },
           sources: [
             {
               id: "import-mail:alex",
-              label: "Alex · Retained order mail",
+              label: "Alex · Saved order mail",
               memberShortcode: SYNTH_PARTY_A,
               progress: fractionProgress(310, 360, "emails linked", {
-                detail: "32 ready · 2 failed",
+                detail: "26 waiting · 4 failed",
               }),
               state: "running",
               stateLabel: "Running (2)",
               reason: "2 active runs importing saved order emails.",
               blocker: null,
               nextAt: "2026-11-15T21:00:00.000Z",
-              accounts: [
-                {
-                  vendorAccountId: SYNTH_ACCOUNT_OWNER,
-                  vendorId: SYNTH_VENDOR_A,
-                  label: "Example Grocer · Alex",
-                  memberShortcode: SYNTH_PARTY_A,
-                  progress: countProgress(24, "unlinked emails", {
-                    shared: true,
-                    detail: "Shared across sibling brands",
-                  }),
-                  state: "running",
-                  stateLabel: "Importing",
-                  reason:
-                    "Other brands use the same sender, so these emails also count there.",
-                  blocker: null,
-                  countsShared: true,
-                },
-                {
-                  vendorAccountId: SYNTH_ACCOUNT_RESTRICTED,
-                  vendorId: SYNTH_VENDOR_B,
-                  label: "Sample Hardware · Sam",
-                  memberShortcode: SYNTH_PARTY_B,
-                  progress: countProgress(9, "unlinked emails"),
-                  state: "waiting",
-                  stateLabel: "Queued",
-                  reason: "9 related emails awaiting import.",
-                  blocker: null,
-                  countsShared: false,
-                },
-              ],
-              accountsTotal: 5,
-              accountsTruncated: true,
+              accounts: importAccounts,
+              accountsTotal: importAccounts.length,
+              accountsTruncated: false,
+              measures: {
+                kind: "import_mail",
+                waiting: 26,
+                triedNoOrder: 512,
+                failed: 4,
+                notImportable: 4,
+                lastImportAt: null,
+              },
+              overlap: {
+                inSeveralRows: 5,
+                extraRowCount: 6,
+                inNoRow: 2,
+              },
             },
           ],
         },
@@ -219,7 +544,207 @@ export function buildSyntheticBackgroundOverview(
           },
           nextAt: "2026-11-15T22:15:00.000Z",
           overlapNote: null,
+          oldestWaitingAt: null,
+          trend: null,
           sources: [],
+        },
+        {
+          id: "itemize_purchases",
+          label: "Itemize purchases",
+          target: "Fill missing line items on recorded purchases.",
+          progress: fractionProgress(82, 95, "purchases itemized", {
+            detail: "13 still need items",
+          }),
+          secondaryMeasure: null,
+          state: "waiting",
+          stateLabel: "Waiting",
+          reason: "13 of 95 checked purchases still need items.",
+          nextItemRule:
+            "When Chrome is idle, order repair and product research take turns.",
+          schedule: null,
+          blocker: null,
+          nextAt: null,
+          overlapNote: null,
+          oldestWaitingAt: null,
+          trend: null,
+          sources: [
+            {
+              id: "itemize:verified-accounts",
+              label: "Verified retailer accounts",
+              memberShortcode: null,
+              progress: fractionProgress(82, 95, "purchases itemized"),
+              state: "waiting",
+              stateLabel: "13 left",
+              reason: "Eligible for Chrome order repair when Chrome is idle.",
+              blocker: null,
+              nextAt: null,
+              accounts: [
+                {
+                  vendorAccountId: SYNTH_ACCOUNT_RESTRICTED,
+                  vendorId: SYNTH_VENDOR_B,
+                  label: "Sample Hardware · Sam",
+                  memberShortcode: SYNTH_PARTY_B,
+                  progress: fractionProgress(10, 12, "itemized"),
+                  state: "waiting",
+                  stateLabel: "2 left",
+                  reason: "2 checked purchases still need line items.",
+                  blocker: null,
+                  countsShared: false,
+                  measures: {
+                    kind: "itemize",
+                    itemized: 10,
+                    missing: 2,
+                    total: 12,
+                  },
+                },
+                {
+                  vendorAccountId: SYNTH_ACCOUNT_OWNER,
+                  vendorId: SYNTH_VENDOR_A,
+                  label: "Example Grocer · Alex",
+                  memberShortcode: SYNTH_PARTY_A,
+                  progress: fractionProgress(34, 42, "itemized"),
+                  state: "running",
+                  stateLabel: "Repairing",
+                  reason: "Reading order page in Chrome.",
+                  blocker: null,
+                  countsShared: false,
+                  measures: {
+                    kind: "itemize",
+                    itemized: 34,
+                    missing: 8,
+                    total: 42,
+                  },
+                },
+                {
+                  vendorAccountId: SYNTH_ACCOUNT_C,
+                  vendorId: SYNTH_VENDOR_C,
+                  label: "Sample Seeds · Alex",
+                  memberShortcode: SYNTH_PARTY_A,
+                  progress: fractionProgress(18, 21, "itemized"),
+                  state: "failed",
+                  stateLabel: "Failed",
+                  reason: "Order page redirected.",
+                  blocker: null,
+                  countsShared: false,
+                  measures: {
+                    kind: "itemize",
+                    itemized: 18,
+                    missing: 3,
+                    total: 21,
+                  },
+                },
+              ],
+              accountsTotal: 3,
+              accountsTruncated: false,
+              measures: null,
+              overlap: {
+                inSeveralRows: 0,
+                extraRowCount: 0,
+                inNoRow: 4,
+              },
+            },
+          ],
+        },
+        {
+          id: "match_payments",
+          label: "Match payments",
+          target: "Link posted bank charges to recorded purchases.",
+          progress: fractionProgress(184, 191, "charges matched", {
+            detail: "7 unmatched · 3 held",
+          }),
+          secondaryMeasure: null,
+          state: "waiting",
+          stateLabel: "Bank synced Nov 15",
+          reason:
+            "7 of 191 posted purchase charges lack a linked purchase; 3 statement rows held for review.",
+          nextItemRule: "Updated on each bank sync.",
+          schedule: null,
+          blocker: {
+            summary: "3 statement rows held for review",
+            actor: "member",
+            untilAt: null,
+            untilLabel: null,
+          },
+          nextAt: null,
+          overlapNote: null,
+          oldestWaitingAt: null,
+          trend: null,
+          sources: [
+            {
+              id: "payments:bank-imports",
+              label: "Unmatched charges by merchant",
+              memberShortcode: null,
+              progress: freshnessProgress(
+                "2026-11-15T18:00:00.000Z",
+                "Synced Nov 15",
+              ),
+              state: "waiting",
+              stateLabel: "7 unmatched",
+              reason: "Updated on each statement import.",
+              blocker: null,
+              nextAt: null,
+              accounts: [
+                {
+                  vendorAccountId: null,
+                  vendorId: SYNTH_VENDOR_A,
+                  label: "Example Grocer",
+                  memberShortcode: SYNTH_PARTY_A,
+                  progress: countProgress(2, "unmatched charges"),
+                  state: "waiting",
+                  stateLabel: "Unmatched",
+                  reason: "Bank charge without a linked purchase.",
+                  blocker: null,
+                  countsShared: false,
+                  measures: {
+                    kind: "charges",
+                    charges: 2,
+                    totalCents: 6_450,
+                    merchant: "EXAMPLE GROCER #102",
+                  },
+                },
+                {
+                  vendorAccountId: null,
+                  vendorId: null,
+                  label: "MAPLE BAKERY POS #7",
+                  memberShortcode: null,
+                  progress: countProgress(3, "unmatched charges"),
+                  state: "waiting",
+                  stateLabel: "Unmatched",
+                  reason: "Bank charge without a linked purchase.",
+                  blocker: null,
+                  countsShared: false,
+                  measures: {
+                    kind: "charges",
+                    charges: 3,
+                    totalCents: 12_800,
+                    merchant: "MAPLE BAKERY POS #7",
+                  },
+                },
+                {
+                  vendorAccountId: null,
+                  vendorId: null,
+                  label: "Unnamed merchant",
+                  memberShortcode: null,
+                  progress: countProgress(1, "unmatched charge"),
+                  state: "waiting",
+                  stateLabel: "Unmatched",
+                  reason: "Bank charge without a linked purchase.",
+                  blocker: null,
+                  countsShared: false,
+                  measures: {
+                    kind: "charges",
+                    charges: 1,
+                    totalCents: 1_950,
+                    merchant: null,
+                  },
+                },
+              ],
+              accountsTotal: 3,
+              accountsTruncated: false,
+              measures: null,
+              overlap: null,
+            },
+          ],
         },
         {
           id: "research_products",
@@ -250,7 +775,71 @@ export function buildSyntheticBackgroundOverview(
               },
           nextAt: "2026-11-16T03:00:00.000Z",
           overlapNote: null,
-          sources: [],
+          oldestWaitingAt: null,
+          trend: null,
+          sources: includeUnknown
+            ? []
+            : [
+                {
+                  id: "research:store-accounts",
+                  label: "Retailer store listings (Chrome)",
+                  memberShortcode: null,
+                  progress: countProgress(80, "incomplete products"),
+                  state: "failed",
+                  stateLabel: "Failed",
+                  reason: "Reads store product pages when Chrome is idle.",
+                  blocker: null,
+                  nextAt: "2026-11-16T03:00:00.000Z",
+                  accounts: [
+                    {
+                      vendorAccountId: SYNTH_ACCOUNT_RESTRICTED,
+                      vendorId: SYNTH_VENDOR_B,
+                      label: "Sample Hardware · Sam",
+                      memberShortcode: SYNTH_PARTY_B,
+                      progress: fractionProgress(14, 18, "products complete"),
+                      state: "waiting",
+                      stateLabel: "4 open",
+                      reason: "4 products incomplete.",
+                      blocker: null,
+                      countsShared: false,
+                      measures: {
+                        kind: "research",
+                        researched: 14,
+                        left: 4,
+                        failed: null,
+                        total: 18,
+                      },
+                    },
+                    {
+                      vendorAccountId: SYNTH_ACCOUNT_OWNER,
+                      vendorId: SYNTH_VENDOR_A,
+                      label: "Example Grocer · Alex",
+                      memberShortcode: SYNTH_PARTY_A,
+                      progress: fractionProgress(22, 34, "products complete"),
+                      state: "waiting",
+                      stateLabel: "12 open",
+                      reason: "12 products incomplete.",
+                      blocker: null,
+                      countsShared: true,
+                      measures: {
+                        kind: "research",
+                        researched: 22,
+                        left: 12,
+                        failed: null,
+                        total: 34,
+                      },
+                    },
+                  ],
+                  accountsTotal: 2,
+                  accountsTruncated: false,
+                  measures: null,
+                  overlap: {
+                    inSeveralRows: 3,
+                    extraRowCount: 3,
+                    inNoRow: 0,
+                  },
+                },
+              ],
         },
         {
           id: "photos_and_search",
@@ -270,6 +859,8 @@ export function buildSyntheticBackgroundOverview(
           blocker: null,
           nextAt: "2026-11-16T15:15:00.000Z",
           overlapNote: null,
+          oldestWaitingAt: null,
+          trend: null,
           sources: [],
         },
         {
@@ -293,11 +884,13 @@ export function buildSyntheticBackgroundOverview(
           },
           nextAt: null,
           overlapNote: null,
+          oldestWaitingAt: null,
+          trend: null,
           sources: [],
         },
       ],
       activeNow: {
-        total: night ? null : 2,
+        total: night ? null : 3,
         items: night
           ? []
           : [
@@ -313,6 +906,34 @@ export function buildSyntheticBackgroundOverview(
                 vendorAccountId: SYNTH_ACCOUNT_OWNER,
                 vendorId: SYNTH_VENDOR_A,
                 holdsCoordinatorSlot: true,
+                stalled: false,
+              },
+              {
+                runId: SYNTH_RUN_STALLED,
+                purpose: "mail_import",
+                goalId: "import_order_email",
+                goalLabel: "Import order email",
+                subject: "North Roasters · 2 order emails",
+                reason: "Waiting on worker heartbeat",
+                startedAt: "2026-11-15T20:10:00.000Z",
+                memberShortcode: SYNTH_PARTY_A,
+                vendorAccountId: SYNTH_ACCOUNT_D,
+                vendorId: SYNTH_VENDOR_D,
+                holdsCoordinatorSlot: true,
+                stalled: true,
+              },
+              {
+                runId: SYNTH_RUN_EXTRA,
+                purpose: "mail_import",
+                goalId: "import_order_email",
+                goalLabel: "Import order email",
+                subject: "Sample Seeds · 1 order email",
+                reason: "Backlog pass",
+                startedAt: "2026-11-15T20:39:00.000Z",
+                memberShortcode: SYNTH_PARTY_A,
+                vendorAccountId: SYNTH_ACCOUNT_C,
+                vendorId: SYNTH_VENDOR_C,
+                holdsCoordinatorSlot: false,
                 stalled: false,
               },
             ],
@@ -373,6 +994,7 @@ export function buildSyntheticBackgroundOverview(
             error: "Blocked until Nov 15, 2:15 PM",
             at: "2026-11-15T20:10:00.000Z",
             controlledByViewer: true,
+            needsMemberAction: false,
           },
           {
             kind: "photo_inventory",
@@ -384,6 +1006,7 @@ export function buildSyntheticBackgroundOverview(
             error: "Synthetic extraction error",
             at: "2026-11-13T18:00:00.000Z",
             controlledByViewer: true,
+            needsMemberAction: false,
           },
         ],
       },

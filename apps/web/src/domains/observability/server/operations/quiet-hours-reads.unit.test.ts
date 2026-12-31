@@ -1,4 +1,5 @@
 import {
+  BACKGROUND_ACCOUNT_LIMIT_MAX,
   countProgress,
   cursorProgress,
   fractionProgress,
@@ -11,8 +12,14 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { observabilityHandlers } from "~/domains/observability/server/operations/observability.server";
-import { projectBackgroundOverview } from "~/domains/observability/server/repo/background-overview";
-import type { BackgroundOverviewSnapshot } from "~/domains/observability/server/repo/background-overview-inputs";
+import {
+  overviewSnapshotKey,
+  projectBackgroundOverview,
+} from "~/domains/observability/server/repo/background-overview";
+import {
+  backgroundOverviewSnapshotSchema,
+  type BackgroundOverviewSnapshot,
+} from "~/domains/observability/server/repo/background-overview-inputs";
 import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
 import { workQueueHandlers } from "~/domains/work/server/operations/work-queue.server";
 import * as readCronGateModule from "~/domains/work/server/repo/read-cron-gate";
@@ -937,49 +944,50 @@ describe("quiet-hours zero-Postgres reads", () => {
       quiet: false,
       partial: i === 23,
     }));
-    const emptySnapshot: BackgroundOverviewSnapshot = {
-      directMember: true,
-      accountLimit: 10,
-      historyEnabledAt: null,
-      inputComputedAt: {
+    const emptySnapshot: BackgroundOverviewSnapshot =
+      backgroundOverviewSnapshotSchema.parse({
+        directMember: true,
+        accountLimit: 10,
+        historyEnabledAt: null,
+        inputComputedAt: {
+          sources: null,
+          quality: null,
+          pulse: null,
+          mailSearches: null,
+        },
+        memberUserToShortcode: {},
+        memberNameByCode: {},
+        mailboxes: [],
+        shopBackfills: [],
+        scheduledJobRuns: [],
         sources: null,
         quality: null,
-        pulse: null,
-        mailSearches: null,
-      },
-      memberUserToShortcode: {},
-      memberNameByCode: {},
-      mailboxes: [],
-      shopBackfills: [],
-      scheduledJobRuns: [],
-      sources: null,
-      quality: null,
-      recipesMissingNutritionCount: null,
-      activeParcelsCount: null,
-      paymentMatchStats: null,
-      activeTotal: 0,
-      activeItems: [],
-      activeItemRunIds: {},
-      activeMailImportKeys: [],
-      slotHoldersById: {},
-      recentEvents: [],
-      browserFailedEvents: [],
-      latestProductBrowserSuccessAt: null,
-      stuckRunItems: [],
-      stuckRunsTotal: 0,
-      otherMemberStuckWork: false,
-      chrome: {
-        connectedBrowsers: 0,
-        activeGrants: 0,
-        lastSeenAt: null,
-        unattendedEnabledMembers: 0,
-      },
-      openQuestions: null,
-      itemizationAccountRows: [],
-      productAccountRows: [],
-      mailAccountRows: [],
-      runsByHour: emptyRunsByHour,
-    };
+        recipesMissingNutritionCount: null,
+        activeParcelsCount: null,
+        paymentMatchStats: null,
+        activeTotal: 0,
+        activeItems: [],
+        activeItemRunIds: {},
+        activeMailImportKeys: [],
+        slotHoldersById: {},
+        recentEvents: [],
+        browserFailedEvents: [],
+        latestProductBrowserSuccessAt: null,
+        stuckRunItems: [],
+        stuckRunsTotal: 0,
+        otherMemberStuckWork: false,
+        chrome: {
+          connectedBrowsers: 0,
+          activeGrants: 0,
+          lastSeenAt: null,
+          unattendedEnabledMembers: 0,
+        },
+        openQuestions: null,
+        itemizationAccountRows: [],
+        productAccountRows: [],
+        mailAccountRows: [],
+        runsByHour: emptyRunsByHour,
+      });
 
     const projected = projectBackgroundOverview(
       emptySnapshot,
@@ -1034,226 +1042,227 @@ describe("quiet-hours zero-Postgres reads", () => {
       partial: i === 23,
     }));
 
-    const daytimeSnapshot: BackgroundOverviewSnapshot = {
-      directMember: true,
-      accountLimit: 10,
-      historyEnabledAt: null,
-      inputComputedAt: {
-        sources: "2026-12-05T06:50:00.000Z",
-        quality: "2026-12-05T06:45:00.000Z",
-        pulse: "2026-12-05T06:52:00.000Z",
-        mailSearches: "2026-12-05T06:51:00.000Z",
-      },
-      memberUserToShortcode: { [memberUserId]: memberCode },
-      memberNameByCode: { [memberCode]: "Member Night" },
-      mailboxes: [
-        {
-          memberShortcode: memberCode,
-          memberName: "Member Night",
-          mailboxOrdinal: 1,
-          lastPolledAt: "2026-12-05T06:40:00.000Z",
-          searchesCompleted: 2,
-          searchesTotal: 5,
+    const daytimeSnapshot: BackgroundOverviewSnapshot =
+      backgroundOverviewSnapshotSchema.parse({
+        directMember: true,
+        accountLimit: 10,
+        historyEnabledAt: null,
+        inputComputedAt: {
+          sources: "2026-12-05T06:50:00.000Z",
+          quality: "2026-12-05T06:45:00.000Z",
+          pulse: "2026-12-05T06:52:00.000Z",
+          mailSearches: "2026-12-05T06:51:00.000Z",
         },
-      ],
-      shopBackfills: [],
-      scheduledJobRuns: [
-        {
-          purpose: "mail_discovery",
-          shortcode: "RUN-NGHT3",
-          status: "running",
-          livePhase: "listing",
-          liveDetail: "daytime crawl",
-          startedAt: "2026-12-05T06:30:00.000Z",
-          endedAt: null,
-          failureCode: null,
-          dispatchError: null,
-          waitingUntil: null,
-          durationMs: null,
-        },
-      ],
-      sources: {
-        sources: [],
-        globalEmailFunnel: {
-          known: 10,
-          related: 5,
-          disregarded: 5,
-          previewReady: 0,
-          accepted: 5,
-          linked: 5,
-          failed: 0,
-          bodyDropped: 0,
-          previewSkipped: 0,
-          pending: 0,
-          unsettled: 0,
-          approximateInboxNote: "",
-        },
-        mailImportQueue: {
-          waitingClassification: 0,
-          readyToImport: 0,
-          researching: 0,
-          activeRuns: 0,
-          maxActiveRuns: 4,
-          oldestReadyReceivedAt: null,
-          newestReadyReceivedAt: null,
-          lastHourCompletedRuns: 0,
-          lastHourCompletedEmails: 0,
-          lastHourAvgEmailsPerRun: null,
-          lastHourMedianDurationSec: null,
-        },
-        mailByMember: [],
-        shopTimeline: {
-          connectedMembers: 1,
-          activeRetryAt: expiredShopRetryIso,
-          totalUpstream429s: 0,
-          totalLocalDeferrals: 0,
-          recentWindows: [],
-        },
-        bankBalanceSheet: {
-          declaredRows: 0,
-          retainedMemberships: 0,
-          uniqueOccurrences: 0,
-          acceptedTransactions: 0,
-          allocatedPurchases: 0,
-          heldOrReviewCount: 0,
-          unmatchedCount: 0,
-        },
-        orderRecoveryInbox: [],
-        attachmentSearch: {
-          totalImages: 0,
-          photoVectorsReady: 0,
-          photoVectorsPending: 0,
-          photoVectorsBackingOff: 0,
-          photoVectorsParked: 0,
-          pdfTotal: 0,
-          pdfMarkdownCached: 0,
-          textVectorsReady: 0,
-          textVectorsStale: 0,
-          textVectorsMissing: 0,
-        },
-        providerGates: [
+        memberUserToShortcode: { [memberUserId]: memberCode },
+        memberNameByCode: { [memberCode]: "Member Night" },
+        mailboxes: [
           {
-            gateKey: `gmail:${memberCode}`,
-            provider: "gmail",
-            label: "Member Night · Gmail",
-            connected: true,
-            status: "open",
-            blockedUntil: null,
-            streak: 0,
-            upstream429Count: 0,
-            localDeferralCount: 0,
-            lastErrorDetail: null,
-            waitingRunCount: 0,
-            updatedAt: null,
-          },
-          {
-            gateKey: "shop",
-            provider: "shop",
-            label: "Shop",
-            connected: true,
-            status: "rate_limited",
-            blockedUntil: expiredShopRetryIso,
-            streak: 2,
-            upstream429Count: 2,
-            localDeferralCount: 0,
-            lastErrorDetail: null,
-            waitingRunCount: 0,
-            updatedAt: null,
+            memberShortcode: memberCode,
+            memberName: "Member Night",
+            mailboxOrdinal: 1,
+            lastPolledAt: "2026-12-05T06:40:00.000Z",
+            searchesCompleted: 2,
+            searchesTotal: 5,
           },
         ],
-      },
-      quality: {
-        entityScorecard: [
+        shopBackfills: [],
+        scheduledJobRuns: [
           {
-            entityType: "product",
-            label: "Product",
-            totalRecords: 3,
-            satisfied: 10,
-            open: 4,
-            excepted: 0,
-            notApplicable: 0,
-            unassessed: 0,
-            completeRecords: 2,
-            unavailableRecords: 0,
-            completenessPct: 71,
-            blockers: {
-              researchGaps: 4,
-              needsYou: 0,
-              waitingEvidence: 2,
-              terminalExempt: 0,
-              diagnosticGaps: 0,
+            purpose: "mail_discovery",
+            shortcode: "RUN-NGHT3",
+            status: "running",
+            livePhase: "listing",
+            liveDetail: "daytime crawl",
+            startedAt: "2026-12-05T06:30:00.000Z",
+            endedAt: null,
+            failureCode: null,
+            dispatchError: null,
+            waitingUntil: null,
+            durationMs: null,
+          },
+        ],
+        sources: {
+          sources: [],
+          globalEmailFunnel: {
+            known: 10,
+            related: 5,
+            disregarded: 5,
+            previewReady: 0,
+            accepted: 5,
+            linked: 5,
+            failed: 0,
+            bodyDropped: 0,
+            previewSkipped: 0,
+            pending: 0,
+            unsettled: 0,
+            approximateInboxNote: "",
+          },
+          mailImportQueue: {
+            waitingClassification: 0,
+            readyToImport: 0,
+            researching: 0,
+            activeRuns: 0,
+            maxActiveRuns: 4,
+            oldestReadyReceivedAt: null,
+            newestReadyReceivedAt: null,
+            lastHourCompletedRuns: 0,
+            lastHourCompletedEmails: 0,
+            lastHourAvgEmailsPerRun: null,
+            lastHourMedianDurationSec: null,
+          },
+          mailByMember: [],
+          shopTimeline: {
+            connectedMembers: 1,
+            activeRetryAt: expiredShopRetryIso,
+            totalUpstream429s: 0,
+            totalLocalDeferrals: 0,
+            recentWindows: [],
+          },
+          bankBalanceSheet: {
+            declaredRows: 0,
+            retainedMemberships: 0,
+            uniqueOccurrences: 0,
+            acceptedTransactions: 0,
+            allocatedPurchases: 0,
+            heldOrReviewCount: 0,
+            unmatchedCount: 0,
+          },
+          orderRecoveryInbox: [],
+          attachmentSearch: {
+            totalImages: 0,
+            photoVectorsReady: 0,
+            photoVectorsPending: 0,
+            photoVectorsBackingOff: 0,
+            photoVectorsParked: 0,
+            pdfTotal: 0,
+            pdfMarkdownCached: 0,
+            textVectorsReady: 0,
+            textVectorsStale: 0,
+            textVectorsMissing: 0,
+          },
+          providerGates: [
+            {
+              gateKey: `gmail:${memberCode}`,
+              provider: "gmail",
+              label: "Member Night · Gmail",
+              connected: true,
+              status: "open",
+              blockedUntil: null,
+              streak: 0,
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              lastErrorDetail: null,
+              waitingRunCount: 0,
+              updatedAt: null,
             },
-            checkCounts: {},
+            {
+              gateKey: "shop",
+              provider: "shop",
+              label: "Shop",
+              connected: true,
+              status: "rate_limited",
+              blockedUntil: expiredShopRetryIso,
+              streak: 2,
+              upstream429Count: 2,
+              localDeferralCount: 0,
+              lastErrorDetail: null,
+              waitingRunCount: 0,
+              updatedAt: null,
+            },
+          ],
+        },
+        quality: {
+          entityScorecard: [
+            {
+              entityType: "product",
+              label: "Product",
+              totalRecords: 3,
+              satisfied: 10,
+              open: 4,
+              excepted: 0,
+              notApplicable: 0,
+              unassessed: 0,
+              completeRecords: 2,
+              unavailableRecords: 0,
+              completenessPct: 71,
+              blockers: {
+                researchGaps: 4,
+                needsYou: 0,
+                waitingEvidence: 2,
+                terminalExempt: 0,
+                diagnosticGaps: 0,
+              },
+              checkCounts: {},
+            },
+          ],
+        },
+        recipesMissingNutritionCount: null,
+        activeParcelsCount: 0,
+        paymentMatchStats: {
+          totalPurchaseCharges: 0,
+          matchedPurchaseCharges: 0,
+          unmatchedPurchaseCharges: 0,
+        },
+        activeTotal: 1,
+        activeItems: [
+          {
+            runId: runCode as never,
+            purpose: "mail_import",
+            goalId: "import_order_email",
+            goalLabel: "Import order email",
+            subject: "Daytime run",
+            reason: null,
+            startedAt: expiredShopRetryIso,
+            memberShortcode: memberCode as never,
+            vendorAccountId: null,
+            vendorId: null,
+            holdsCoordinatorSlot: true,
+            stalled: false,
           },
         ],
-      },
-      recipesMissingNutritionCount: null,
-      activeParcelsCount: 0,
-      paymentMatchStats: {
-        totalPurchaseCharges: 0,
-        matchedPurchaseCharges: 0,
-        unmatchedPurchaseCharges: 0,
-      },
-      activeTotal: 1,
-      activeItems: [
-        {
-          runId: runCode as never,
-          purpose: "mail_import",
-          goalId: "import_order_email",
-          goalLabel: "Import order email",
-          subject: "Daytime run",
-          reason: null,
-          startedAt: expiredShopRetryIso,
-          memberShortcode: memberCode as never,
-          vendorAccountId: null,
-          vendorId: null,
-          holdsCoordinatorSlot: true,
-          stalled: false,
+        activeItemRunIds: { [runCode]: runUuid },
+        activeMailImportKeys: [],
+        slotHoldersById: {
+          [runUuid]: {
+            runId: runCode as never,
+            purpose: "mail_import",
+            goalId: "import_order_email",
+            goalLabel: "Import order email",
+            subject: "Daytime run",
+            memberShortcode: memberCode as never,
+          },
         },
-      ],
-      activeItemRunIds: { [runCode]: runUuid },
-      activeMailImportKeys: [],
-      slotHoldersById: {
-        [runUuid]: {
-          runId: runCode as never,
-          purpose: "mail_import",
-          goalId: "import_order_email",
-          goalLabel: "Import order email",
-          subject: "Daytime run",
-          memberShortcode: memberCode as never,
+        recentEvents: [],
+        browserFailedEvents: [],
+        latestProductBrowserSuccessAt: null,
+        stuckRunItems: [],
+        stuckRunsTotal: 0,
+        otherMemberStuckWork: false,
+        chrome: {
+          connectedBrowsers: 0,
+          activeGrants: 0,
+          lastSeenAt: null,
+          unattendedEnabledMembers: 0,
         },
-      },
-      recentEvents: [],
-      browserFailedEvents: [],
-      latestProductBrowserSuccessAt: null,
-      stuckRunItems: [],
-      stuckRunsTotal: 0,
-      otherMemberStuckWork: false,
-      chrome: {
-        connectedBrowsers: 0,
-        activeGrants: 0,
-        lastSeenAt: null,
-        unattendedEnabledMembers: 0,
-      },
-      openQuestions: { totalCount: 0, alertCount: 0, clusterCount: 0 },
-      itemizationAccountRows: [],
-      productAccountRows: [
-        {
-          vendorAccountShortcode: "VACCT-NGHT2",
-          vendorShortcode: "VEN-NGHT2",
-          vendorName: "Synthetic Store",
-          memberShortcode: memberCode,
-          memberName: "Member Night",
-          done: 2,
-          total: 3,
-          openCount: 1,
-          countsShared: false,
-          totalAccounts: 1,
-        },
-      ],
-      mailAccountRows: [],
-      runsByHour: emptyRunsByHour,
-    };
+        openQuestions: { totalCount: 0, alertCount: 0, clusterCount: 0 },
+        itemizationAccountRows: [],
+        productAccountRows: [
+          {
+            vendorAccountShortcode: "VACCT-NGHT2",
+            vendorShortcode: "VEN-NGHT2",
+            vendorName: "Synthetic Store",
+            memberShortcode: memberCode,
+            memberName: "Member Night",
+            done: 2,
+            total: 3,
+            openCount: 1,
+            countsShared: false,
+            totalAccounts: 1,
+          },
+        ],
+        mailAccountRows: [],
+        runsByHour: emptyRunsByHour,
+      });
 
     // Live CronGate at night: absent slot pool (must project as 0, not yesterday's 1!),
     // member-specific gmail:<userId> rate limit active, daytime shop block expired,
@@ -1406,5 +1415,515 @@ describe("quiet-hours zero-Postgres reads", () => {
     expect(projected.sharedLimits.quietHours.untilAt).toBe(
       new Date(QUIET_UNTIL_MS).toISOString(),
     );
+  });
+
+  it("shares one quiet-hours snapshot across accountLimit values, slices on read, and parses legacy snapshots safely", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NIGHT_INSTANT);
+    const owner = new DatabaseFreshnessFake();
+    setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue(
+      makeCronGateStatus(),
+    );
+
+    const req = makeRequest("night-limit");
+    const uid = testUserId("night-limit");
+    const actor = buildActorContext(uid, "web");
+    const cachedAt = "2026-12-05T06:55:00.000Z";
+    const emptyRunsByHour = Array.from({ length: 24 }, (_, i) => ({
+      hourStart: new Date(
+        NIGHT_INSTANT.getTime() - (23 - i) * 3_600_000,
+      ).toISOString(),
+      count: 0,
+      quiet: false,
+      partial: i === 23,
+    }));
+    const baseSources = {
+      sources: [],
+      globalEmailFunnel: {
+        known: 0,
+        related: 0,
+        disregarded: 0,
+        previewReady: 0,
+        accepted: 0,
+        linked: 0,
+        failed: 0,
+        bodyDropped: 0,
+        previewSkipped: 0,
+        pending: 0,
+        unsettled: 0,
+        approximateInboxNote: "",
+      },
+      mailImportQueue: {
+        waitingClassification: 0,
+        readyToImport: 0,
+        researching: 0,
+        activeRuns: 0,
+        maxActiveRuns: 4,
+        oldestReadyReceivedAt: null,
+        newestReadyReceivedAt: null,
+        lastHourCompletedRuns: 0,
+        lastHourCompletedEmails: 0,
+        lastHourAvgEmailsPerRun: null,
+        lastHourMedianDurationSec: null,
+      },
+      mailByMember: [],
+      shopTimeline: {
+        connectedMembers: 0,
+        activeRetryAt: null,
+        totalUpstream429s: 0,
+        totalLocalDeferrals: 0,
+        recentWindows: [],
+      },
+      bankBalanceSheet: {
+        declaredRows: 0,
+        retainedMemberships: 0,
+        uniqueOccurrences: 0,
+        acceptedTransactions: 0,
+        allocatedPurchases: 0,
+        heldOrReviewCount: 0,
+        unmatchedCount: 0,
+      },
+      orderRecoveryInbox: [],
+      attachmentSearch: {
+        totalImages: 0,
+        photoVectorsReady: 0,
+        photoVectorsPending: 0,
+        photoVectorsBackingOff: 0,
+        photoVectorsParked: 0,
+        pdfTotal: 0,
+        pdfMarkdownCached: 0,
+        textVectorsReady: 0,
+        textVectorsStale: 0,
+        textVectorsMissing: 0,
+      },
+      providerGates: [],
+    };
+    const basePayload = {
+      directMember: true,
+      accountLimit: 10,
+      historyEnabledAt: null,
+      inputComputedAt: {
+        sources: cachedAt,
+        quality: null,
+        pulse: null,
+        mailSearches: null,
+      },
+      memberUserToShortcode: {},
+      memberNameByCode: {},
+      mailboxes: [],
+      shopBackfills: [],
+      scheduledJobRuns: [],
+      sources: baseSources,
+      quality: null,
+      recipesMissingNutritionCount: null,
+      activeParcelsCount: 0,
+      paymentMatchStats: {
+        totalPurchaseCharges: 15,
+        matchedPurchaseCharges: 0,
+        unmatchedPurchaseCharges: 15,
+      },
+      activeTotal: 0,
+      activeItems: [],
+      activeItemRunIds: {},
+      activeMailImportKeys: [],
+      slotHoldersById: {},
+      recentEvents: [],
+      browserFailedEvents: [],
+      latestProductBrowserSuccessAt: null,
+      stuckRunItems: [],
+      stuckRunsTotal: 0,
+      otherMemberStuckWork: false,
+      chrome: {
+        connectedBrowsers: 0,
+        activeGrants: 0,
+        lastSeenAt: null,
+        unattendedEnabledMembers: 0,
+      },
+      openQuestions: { totalCount: 0, alertCount: 0, clusterCount: 0 },
+      itemizationAccountRows: [],
+      productAccountRows: [],
+      mailAccountRows: [],
+      runsByHour: emptyRunsByHour,
+    };
+
+    // 1. Legacy per-limit snapshot (without any new fields) under `:10` still
+    // serves a night read requesting `BACKGROUND_ACCOUNT_LIMIT_MAX` safely.
+    await owner.writeObservabilitySnapshot(
+      `${overviewSnapshotKey(actor)}:10`,
+      1,
+      JSON.stringify(basePayload),
+      cachedAt,
+    );
+    const legacyRead = unwrapOk(
+      await observabilityHandlers.operations.backgroundOverview({
+        data: { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+        request: req,
+      }),
+    );
+    expect(legacyRead.meta.nightMode).toBe(true);
+    expect(legacyRead.data).not.toBeNull();
+    expect(
+      legacyRead.data!.goals.find((g) => g.id === "match_payments")?.progress,
+    ).toMatchObject({ kind: "fraction", done: 0, total: 15 });
+
+    // 2. Unified key stores full rows and slices cleanly per caller limit.
+    const merchants = Array.from({ length: 15 }, (_, idx) => ({
+      merchant: `Synthetic Merchant ${idx + 1}`,
+      vendorShortcode: null,
+      vendorName: null,
+      memberShortcode: null,
+      charges: 1,
+      totalCents: (15 - idx) * 100,
+    }));
+    await owner.writeObservabilitySnapshot(
+      overviewSnapshotKey(actor),
+      1,
+      JSON.stringify({
+        ...basePayload,
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        paymentMerchantRows: merchants,
+        paymentMerchantsTotal: merchants.length,
+      }),
+      cachedAt,
+    );
+
+    const fullNight = unwrapOk(
+      await observabilityHandlers.operations.backgroundOverview({
+        data: { accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+        request: req,
+      }),
+    );
+    const fullPayments = fullNight.data!.goals.find(
+      (g) => g.id === "match_payments",
+    )!;
+    expect(fullPayments.sources[0]?.accounts).toHaveLength(15);
+    expect(fullPayments.sources[0]?.accountsTotal).toBe(15);
+    expect(fullPayments.sources[0]?.accountsTruncated).toBe(false);
+
+    const defaultNight = unwrapOk(
+      await observabilityHandlers.operations.backgroundOverview({
+        data: {},
+        request: req,
+      }),
+    );
+    const defaultPayments = defaultNight.data!.goals.find(
+      (g) => g.id === "match_payments",
+    )!;
+    expect(defaultPayments.sources[0]?.accounts).toHaveLength(10);
+    expect(defaultPayments.sources[0]?.accountsTotal).toBe(15);
+    expect(defaultPayments.sources[0]?.accountsTruncated).toBe(true);
+  });
+
+  it("uses live itemization/product totals over stale quality, preserves unknown on failed read, projects itemize row status, flags malformed mail coverage, and reports upkeep failure text once", () => {
+    const emptyRunsByHour = Array.from({ length: 24 }, (_, i) => ({
+      hourStart: new Date(
+        NIGHT_INSTANT.getTime() - (23 - i) * 3_600_000,
+      ).toISOString(),
+      count: 0,
+      quiet: false,
+      partial: i === 23,
+    }));
+    const memberCode = "LPY-FX222";
+    const baseSnapshot = {
+      directMember: true,
+      viewerPartyShortcode: memberCode,
+      accountLimit: 10,
+      historyEnabledAt: "2026-12-01T00:00:00.000Z",
+      inputComputedAt: {
+        sources: "2026-12-05T06:50:00.000Z",
+        quality: "2026-12-05T06:45:00.000Z",
+        pulse: "2026-12-05T06:52:00.000Z",
+        mailSearches: "2026-12-05T06:51:00.000Z",
+      },
+      memberUserToShortcode: {},
+      memberNameByCode: { [memberCode]: "Member Fix" },
+      mailboxes: [
+        {
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          mailboxOrdinal: 1,
+          lastPolledAt: "2026-12-05T06:40:00.000Z",
+          searchesCompleted: 0,
+          searchesTotal: 0,
+          coverageInvalid: true,
+        },
+      ],
+      shopBackfills: [],
+      scheduledJobRuns: [],
+      sources: null,
+      quality: {
+        entityScorecard: [
+          {
+            entityType: "purchase" as const,
+            label: "Purchase",
+            totalRecords: 10,
+            open: 5,
+            satisfied: 5,
+            excepted: 0,
+            notApplicable: 0,
+            unassessed: 2,
+            completeRecords: 5,
+            unavailableRecords: 0,
+            completenessPct: 50,
+            blockers: {
+              researchGaps: 0,
+              needsYou: 0,
+              waitingEvidence: 0,
+              diagnosticGaps: 0,
+              terminalExempt: 0,
+            },
+            checkCounts: {
+              // Stale cached scorecard says 5 open out of 10.
+              purchase_itemization: { open: 5, applicable: 10 },
+            },
+          },
+          {
+            entityType: "product" as const,
+            label: "Product",
+            totalRecords: 20,
+            open: 10,
+            satisfied: 10,
+            excepted: 0,
+            notApplicable: 0,
+            unassessed: 3,
+            completeRecords: 10,
+            unavailableRecords: 0,
+            completenessPct: 50,
+            blockers: {
+              researchGaps: 4,
+              needsYou: 0,
+              waitingEvidence: 1,
+              diagnosticGaps: 0,
+              terminalExempt: 0,
+            },
+            checkCounts: {},
+          },
+        ],
+      },
+      recipesMissingNutritionCount: null,
+      activeParcelsCount: null,
+      paymentMatchStats: null,
+      activeTotal: 2,
+      activeItems: [
+        {
+          runId: "RUN-AC222" as const,
+          purpose: "purchase_repair" as const,
+          goalId: "itemize_purchases" as const,
+          goalLabel: "Itemize purchases",
+          subject: "Store Running",
+          reason: "Repairing",
+          startedAt: "2026-12-05T06:55:00.000Z",
+          memberShortcode: memberCode as `LPY-${string}`,
+          vendorAccountId: "VACCT-RN222" as const,
+          vendorId: "VEN-RN222" as const,
+          holdsCoordinatorSlot: true,
+          stalled: false,
+        },
+        {
+          runId: "RUN-ST222" as const,
+          purpose: "purchase_repair" as const,
+          goalId: "itemize_purchases" as const,
+          goalLabel: "Itemize purchases",
+          subject: "Store Stalled",
+          reason: "Repairing",
+          startedAt: "2026-12-05T06:00:00.000Z",
+          memberShortcode: memberCode as `LPY-${string}`,
+          vendorAccountId: "VACCT-ST222" as const,
+          vendorId: "VEN-ST222" as const,
+          holdsCoordinatorSlot: true,
+          stalled: true,
+        },
+      ],
+      activeItemRunIds: {
+        "RUN-AC222": "50000000-0000-4000-8000-000000000011",
+        "RUN-ST222": "50000000-0000-4000-8000-000000000012",
+      },
+      activeMailImportKeys: [],
+      slotHoldersById: {},
+      recentEvents: [],
+      browserFailedEvents: [],
+      latestProductBrowserSuccessAt: null,
+      stuckRunItems: [],
+      stuckRunsTotal: 0,
+      otherMemberStuckWork: false,
+      chrome: {
+        connectedBrowsers: 1,
+        activeGrants: 1,
+        lastSeenAt: "2026-12-05T06:55:00.000Z",
+        unattendedEnabledMembers: 1,
+      },
+      openQuestions: null,
+      itemizationAccountRows: [
+        {
+          vendorAccountShortcode: "VACCT-RN222",
+          vendorShortcode: "VEN-RN222",
+          vendorName: "Store Running",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 3,
+          total: 4,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: true,
+        },
+        {
+          vendorAccountShortcode: "VACCT-ST222",
+          vendorShortcode: "VEN-ST222",
+          vendorName: "Store Stalled",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 2,
+          total: 3,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: false,
+        },
+        {
+          vendorAccountShortcode: "VACCT-FD222",
+          vendorShortcode: "VEN-FD222",
+          vendorName: "Store Failed",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 1,
+          total: 2,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: true,
+        },
+        {
+          vendorAccountShortcode: "VACCT-WT222",
+          vendorShortcode: "VEN-WT222",
+          vendorName: "Store Waiting",
+          memberShortcode: memberCode,
+          memberName: "Member Fix",
+          done: 0,
+          total: 1,
+          openCount: 1,
+          countsShared: false,
+          totalAccounts: 4,
+          latestRepairFailed: false,
+        },
+      ],
+      itemizationOverlap: { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 },
+      itemizationTotals: { done: 8, total: 12, open: 4 },
+      productAccountRows: [],
+      productOverlap: { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 },
+      productTotals: { done: 20, total: 20, open: 0 },
+      mailAccountRows: [],
+      runsByHour: emptyRunsByHour,
+    };
+
+    const gateWithUpkeepFailure = makeCronGateStatus({
+      activeSlots: {},
+      activeSlotHolders: {},
+      jobs: [
+        {
+          jobKey: "daily-maintenance",
+          lastSlot: "2026-12-04",
+          lastStatus: "error",
+          lastStartedAtMs: NIGHT_INSTANT.getTime() - 60_000,
+          lastFinishedAtMs: NIGHT_INSTANT.getTime() - 30_000,
+          lastError: "Synthetic upkeep failure message",
+          updatedAtMs: NIGHT_INSTANT.getTime() - 30_000,
+        },
+      ],
+      gates: [],
+    });
+
+    const projected = projectBackgroundOverview(
+      backgroundOverviewSnapshotSchema.parse(baseSnapshot),
+      gateWithUpkeepFailure,
+      NIGHT_INSTANT,
+    );
+
+    // Fix 1: Live totals (8/12, 4 open) override stale quality scorecard (5/10, 5 open),
+    // while scorecard-only unassessed detail is retained.
+    const itemize = projected.goals.find((g) => g.id === "itemize_purchases")!;
+    expect(itemize.progress).toMatchObject({
+      kind: "fraction",
+      done: 8,
+      total: 12,
+    });
+    expect(itemize.progress.detail).toContain("4 still need items");
+    expect(itemize.progress.detail).toContain("2 unassessed");
+    expect(itemize.reason).toContain("4 of 12");
+    expect(itemize.sources[0]?.progress).toMatchObject({
+      kind: "fraction",
+      done: 8,
+      total: 12,
+    });
+
+    // Live product totals (20/20, 0 open) mark research_products done despite stale scorecard (10/20).
+    const research = projected.goals.find((g) => g.id === "research_products")!;
+    expect(research.progress).toMatchObject({
+      kind: "fraction",
+      done: 20,
+      total: 20,
+    });
+    expect(research.state).toBe("done");
+    expect(research.sources).toEqual([]);
+
+    // Fix 3: Itemize row statuses project running -> Repairing, stalled -> paused/Stalled,
+    // latestRepairFailed -> failed/Failed, else waiting.
+    const itemizeById = new Map<
+      string,
+      (typeof itemize.sources)[0]["accounts"][number]
+    >(itemize.sources[0]!.accounts.map((a) => [String(a.vendorAccountId), a]));
+    expect(itemizeById.get("VACCT-RN222")).toMatchObject({
+      state: "running",
+      stateLabel: "Repairing",
+    });
+    expect(itemizeById.get("VACCT-ST222")).toMatchObject({
+      state: "paused",
+      stateLabel: "Stalled",
+    });
+    expect(itemizeById.get("VACCT-FD222")).toMatchObject({
+      state: "failed",
+      stateLabel: "Failed",
+    });
+    expect(itemizeById.get("VACCT-WT222")).toMatchObject({
+      state: "waiting",
+      stateLabel: "1 left",
+    });
+
+    // Fix 7: Malformed mailbox coverage shows find_old_order_email as unavailable (unknown), not zero.
+    const oldMail = projected.goals.find(
+      (g) => g.id === "find_old_order_email",
+    )!;
+    expect(oldMail.state).toBe("unknown");
+    expect(oldMail.progress).toMatchObject({
+      kind: "freshness",
+      label: "Unavailable",
+    });
+
+    // Fix 9: System upkeep puts failure text once, in the goal blocker only.
+    const upkeep = projected.goals.find((g) => g.id === "system_upkeep")!;
+    expect(upkeep.state).toBe("failed");
+    expect(upkeep.blocker?.summary).toContain(
+      "Synthetic upkeep failure message",
+    );
+    expect(upkeep.reason).not.toContain("Synthetic upkeep failure message");
+    expect(upkeep.sources.every((s) => s.blocker === null)).toBe(true);
+
+    // Fix 1 (failed read -> unknown): explicit null live totals yield unknown even when quality scorecard exists.
+    const failedLiveRead = projectBackgroundOverview(
+      backgroundOverviewSnapshotSchema.parse({
+        ...baseSnapshot,
+        itemizationTotals: null,
+        productTotals: null,
+      }),
+      gateWithUpkeepFailure,
+      NIGHT_INSTANT,
+    );
+    expect(
+      failedLiveRead.goals.find((g) => g.id === "itemize_purchases")?.state,
+    ).toBe("unknown");
+    expect(
+      failedLiveRead.goals.find((g) => g.id === "research_products")?.state,
+    ).toBe("unknown");
   });
 });

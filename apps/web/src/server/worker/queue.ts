@@ -332,6 +332,7 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   // here would discard member edits and retries waiting for included usage.
   // A daytime poll; the account object re-arms it for the morning.
   "parcel_burst_sync",
+  "daily_goal_progress",
 ]);
 
 /** Routine work quiet hours hold back; a member's Run now still runs. */
@@ -394,6 +395,7 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   // One drain per batch: a drain rechecks for captured writes when it ends.
   if (job.kind === "derived_drain") return job.kind;
   if (job.kind === "cloud_image_jobs") return job.kind;
+  if (job.kind === "daily_goal_progress") return job.kind;
   // `purchase-discovery` is left to CronGate, which knows each message by its
   // ID: here a replay of a finished wake would stand in for a new one.
   if (

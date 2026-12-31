@@ -783,6 +783,7 @@ describe("Worker event composition", () => {
         },
       ],
       ["routine", { version: 4, kind: "derived_snapshot" }],
+      ["daily-progress", { version: 4, kind: "daily_goal_progress" }],
     ] as const) {
       const queued = message(id, body);
       await handleQueueInvocation(

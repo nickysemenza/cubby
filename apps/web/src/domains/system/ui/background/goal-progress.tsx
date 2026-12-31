@@ -208,15 +208,8 @@ export function GoalProgressCell({
   // kind === "count"
   return (
     <div data-progress-kind="count" className="flex min-w-0 flex-col gap-0.5">
-      <span className="inline-flex flex-wrap items-center gap-1">
-        <span className="font-mono text-xs font-medium text-foreground tabular-nums">
-          {progress.label}
-        </span>
-        {progress.shared && !compact && !/shared/iu.test(progress.label) ? (
-          <Badge variant="outline" size="xs">
-            Shared
-          </Badge>
-        ) : null}
+      <span className="font-mono text-xs font-medium text-foreground tabular-nums">
+        {progress.label}
       </span>
       {progress.detail ? (
         <span className="text-2xs leading-4 text-muted-foreground">

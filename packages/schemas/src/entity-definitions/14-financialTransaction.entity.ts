@@ -882,8 +882,14 @@ const { definition, readSchemas } = defineEntityModel(
       derived: {
         sourceTransactionRecordId: { via: "acceptedSourceRecords.record" },
         merchant: { type: "text" },
+        // Trimmed bank merchant name for exact matching; NULL when blank.
+        merchantExact: { type: "text" },
         // The primary cardholder, when no authorized user could have paid.
         cardholderId: { type: "text" },
+        // The member LedgerParty owning the transaction's FinancialAccount.
+        accountOwnerId: { type: "text" },
+        // Live purchase charge (not void/expected) with no live Purchase or booked Expense.
+        unmatchedPurchaseCharge: { type: "boolean" },
         effectiveDate: { type: "date" },
         // Allocated to a live Purchase (not the mirror column, which is NULL
         // for a transaction split across two purchases).

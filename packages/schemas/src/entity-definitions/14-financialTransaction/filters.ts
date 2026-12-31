@@ -1,6 +1,10 @@
 import { historicalDateRangePresets } from "../../date-range";
 import { defineEntityFilters } from "../definition.js";
-import { presenceOptions, relatedFilterTriplet } from "../filter-helpers";
+import {
+  booleanOptions,
+  presenceOptions,
+  relatedFilterTriplet,
+} from "../filter-helpers";
 
 export const financialTransactionFilters = defineEntityFilters({
   audit: true,
@@ -131,6 +135,37 @@ export const financialTransactionFilters = defineEntityFilters({
         "The one member who could have made the charge: the account's primary cardholder, when no authorized user's access covers its date. Ledger Party codes or @me; values OR together. The presence filter's none matches charges with no known cardholder.",
     },
     {
+      columnId: "accountOwnerId",
+      urlKey: "accountOwner",
+      kind: "idMulti",
+      label: "Account owner",
+      placeholder: "Filter by account owner...",
+      brandRef: { entity: "ledgerParty" },
+      currentMember: true,
+      deriveSchema: true,
+      derived: true,
+      nullable: {
+        field: "accountOwnerIdPresenceFilter",
+        label: "account owner",
+      },
+      schemaDescription:
+        "The member Ledger Party that owns the transaction's financial account. Ledger Party codes or @me; values OR together. The presence filter's none matches charges on accounts with no member owner.",
+    },
+    {
+      columnId: "unmatchedPurchaseCharge",
+      kind: "boolean",
+      label: "Unmatched purchase charge",
+      placeholder: "Filter unmatched purchase charges...",
+      deriveSchema: true,
+      derived: true,
+      options: booleanOptions(
+        "Unmatched purchase charge",
+        "Matched or non-purchase",
+      ),
+      schemaDescription:
+        "Live purchase charge (status neither void nor expected) with no live Purchase allocation and no live Expense booked via bookingTransactionCode.",
+    },
+    {
       columnId: "purchaseId",
       kind: "idMulti",
       placeholder: "Filter by purchase...",
@@ -177,6 +212,17 @@ export const financialTransactionFilters = defineEntityFilters({
       placeholder: "Filter by merchant...",
       deriveSchema: true,
       anyOf: ["merchant"],
+    },
+    {
+      columnId: "merchantExact",
+      kind: "multiselect",
+      label: "Exact merchant",
+      placeholder: "Filter by exact merchant...",
+      deriveSchema: true,
+      derived: true,
+      nullable: { field: "merchantExactPresenceFilter", label: "merchant" },
+      schemaDescription:
+        "Exact trimmed bank merchant text. Values OR together; the presence filter's none matches blank or unnamed merchants.",
     },
     {
       columnId: "transactionDate",
