@@ -279,9 +279,11 @@ test("reviews historical item classification and preserves explicit purpose", as
   await gotoAuthenticatedPage(
     page,
     `/finance/expenses/${explicitExpense}`,
-    page.getByRole("button", { name: "Review", exact: true }),
+    page.getByRole("button", { name: "Review spending category", exact: true }),
   );
-  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Review spending category", exact: true })
+    .click();
   await page
     .getByRole("button", { name: "Preview historical impact", exact: true })
     .click();
