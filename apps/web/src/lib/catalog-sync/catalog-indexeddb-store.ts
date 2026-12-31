@@ -72,10 +72,21 @@ function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
   });
 }
 
-function deleteDatabase(factory: IDBFactory, name: string): Promise<void> {
+/**
+ * Best-effort deletion of the IndexedDB catalog database for a given scope.
+ */
+export function deleteIndexedDbCatalogDatabase(
+  databaseName: string,
+  factory: IDBFactory | undefined = typeof indexedDB !== "undefined"
+    ? indexedDB
+    : undefined,
+): Promise<void> {
+  if (!factory || typeof factory.deleteDatabase !== "function") {
+    return Promise.resolve();
+  }
   return new Promise<void>((resolve) => {
     try {
-      const request = factory.deleteDatabase(name);
+      const request = factory.deleteDatabase(databaseName);
       const done = () => resolve();
       request.addEventListener("success", done, { once: true });
       request.addEventListener("error", done, { once: true });
@@ -178,7 +189,7 @@ export async function openIndexedDbCatalogStore(
         closed = true;
         db.close();
       }
-      await deleteDatabase(factory, databaseName);
+      await deleteIndexedDbCatalogDatabase(databaseName, factory);
     },
   };
 }

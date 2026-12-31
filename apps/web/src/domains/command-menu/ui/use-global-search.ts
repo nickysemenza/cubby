@@ -133,6 +133,10 @@ export function mergeCatalogAndServerGroups(params: {
     markGroupKeys(cleaned, seenKeys);
   }
 
+  if (limit <= 0) {
+    return [];
+  }
+
   if (mergedLocal.length + serverOnly.length <= limit) {
     return [...mergedLocal, ...serverOnly];
   }
@@ -143,12 +147,13 @@ export function mergeCatalogAndServerGroups(params: {
   const nonCatalogServerOnly = serverOnly.filter(
     (group) => !isCatalogSyncEntity(group.primary.entityKind),
   );
-  const catalogServerOnly = serverOnly.filter((group) =>
-    isCatalogSyncEntity(group.primary.entityKind),
+  const nonCatalogReserveCap = Math.min(
+    limit,
+    Math.max(1, Math.floor(limit / 3)),
   );
   const reservedNonCatalog = nonCatalogServerOnly.slice(
     0,
-    Math.min(nonCatalogServerOnly.length, Math.max(1, Math.floor(limit / 3))),
+    Math.min(nonCatalogServerOnly.length, nonCatalogReserveCap),
   );
   const localBudget = Math.max(0, limit - reservedNonCatalog.length);
   const keptLocal = mergedLocal.slice(0, localBudget);
@@ -156,10 +161,20 @@ export function mergeCatalogAndServerGroups(params: {
     0,
     limit - keptLocal.length - reservedNonCatalog.length,
   );
+  if (remainingSlots === 0) {
+    return [...keptLocal, ...reservedNonCatalog];
+  }
+
+  // Redistribute any unused slots up to `limit` across remaining unconsumed
+  // server groups (both non-catalog and server-only catalog hits) in rank order.
+  const reservedSet = new Set(reservedNonCatalog);
+  const unconsumedServerOnly = serverOnly.filter(
+    (group) => !reservedSet.has(group),
+  );
   return [
     ...keptLocal,
     ...reservedNonCatalog,
-    ...catalogServerOnly.slice(0, remainingSlots),
+    ...unconsumedServerOnly.slice(0, remainingSlots),
   ];
 }
 

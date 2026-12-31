@@ -5,7 +5,10 @@ import {
 
 import { sync } from "~/integrations/tanstack-query/generated/domains/sync.gen";
 
-import { openIndexedDbCatalogStore } from "./catalog-indexeddb-store";
+import {
+  deleteIndexedDbCatalogDatabase,
+  openIndexedDbCatalogStore,
+} from "./catalog-indexeddb-store";
 import { CatalogSyncEngine } from "./catalog-sync-engine";
 import {
   buildCatalogScopeDescriptor,
@@ -15,20 +18,28 @@ import {
 
 const OPFS_OPEN_TIMEOUT_MS = 10_000;
 const LAST_SCOPE_STORAGE_KEY = "cubby:catalog-sync:last-db";
+const OPFS_DATABASE_FILE_SUFFIXES = ["", "-journal", "-wal", "-shm"] as const;
 
-async function removeOpfsDatabaseFiles(databaseName: string): Promise<void> {
+export interface CatalogStorageCleanupEnv {
+  readonly storage?: Pick<StorageManager, "getDirectory"> | undefined;
+  readonly indexedDB?: IDBFactory | undefined;
+}
+
+export async function removeOpfsDatabaseFiles(
+  databaseName: string,
+  storage:
+    | Pick<StorageManager, "getDirectory">
+    | undefined = typeof navigator !== "undefined"
+    ? navigator.storage
+    : undefined,
+): Promise<void> {
   try {
-    const root = await navigator.storage?.getDirectory?.();
+    const root = await storage?.getDirectory?.();
     if (!root) return;
-    const candidates = [
-      databaseName,
-      `${databaseName}-journal`,
-      `${databaseName}-wal`,
-      `${databaseName}-shm`,
-    ];
-    for (const file of candidates) {
+    for (const suffix of OPFS_DATABASE_FILE_SUFFIXES) {
+      const file = `${databaseName}${suffix}`;
       try {
-        await root.removeEntry(file);
+        await root.removeEntry(file, { recursive: true });
       } catch {
         // SILENT: journal/WAL sidecars or already-deleted files may not exist.
       }
@@ -38,24 +49,25 @@ async function removeOpfsDatabaseFiles(databaseName: string): Promise<void> {
   }
 }
 
-async function removeIndexedDbDatabase(databaseName: string): Promise<void> {
-  if (typeof indexedDB === "undefined") return;
-  await new Promise<void>((resolve) => {
-    try {
-      const request = indexedDB.deleteDatabase(databaseName);
-      const done = () => resolve();
-      request.addEventListener("success", done, { once: true });
-      request.addEventListener("error", done, { once: true });
-      request.addEventListener("blocked", done, { once: true });
-    } catch {
-      // SILENT: restricted IndexedDB environments ignore delete requests.
-      resolve();
-    }
-  });
+/**
+ * Best-effort wipe of BOTH local persistence backends (OPFS SQLite files and
+ * IndexedDB database) for a deterministic scope `databaseName`, regardless of
+ * which backend happened to be active in this tab.
+ */
+export async function wipeCatalogPersistenceBackends(
+  databaseName: string,
+  env?: CatalogStorageCleanupEnv,
+): Promise<void> {
+  if (!databaseName) return;
+  await Promise.all([
+    removeOpfsDatabaseFiles(databaseName, env?.storage),
+    deleteIndexedDbCatalogDatabase(databaseName, env?.indexedDB),
+  ]);
 }
 
 function readPreviousDatabaseName(): string | null {
   try {
+    if (typeof window === "undefined") return null;
     return window.localStorage.getItem(LAST_SCOPE_STORAGE_KEY);
   } catch {
     // SILENT: restricted storage environments omit localStorage access.
@@ -65,6 +77,7 @@ function readPreviousDatabaseName(): string | null {
 
 function writePreviousDatabaseName(databaseName: string | null): void {
   try {
+    if (typeof window === "undefined") return;
     if (databaseName === null) {
       window.localStorage.removeItem(LAST_SCOPE_STORAGE_KEY);
     } else {
@@ -76,22 +89,52 @@ function writePreviousDatabaseName(databaseName: string | null): void {
 }
 
 /**
+ * Wipe BOTH OPFS and IndexedDB artifacts for every supplied database name plus
+ * any stale database recorded in `localStorage`, preserving `keepDatabaseName`
+ * when specified.
+ */
+export async function purgeCatalogDatabases(
+  databaseNames: readonly string[],
+  options?: {
+    keepDatabaseName?: string | null;
+    env?: CatalogStorageCleanupEnv;
+  },
+): Promise<void> {
+  const keepDatabaseName = options?.keepDatabaseName ?? null;
+  const targets = new Set<string>();
+  for (const name of databaseNames) {
+    if (name && name !== keepDatabaseName) {
+      targets.add(name);
+    }
+  }
+  const previous = readPreviousDatabaseName();
+  if (previous && previous !== keepDatabaseName) {
+    targets.add(previous);
+  }
+
+  if (targets.size > 0) {
+    await Promise.all(
+      [...targets].map((databaseName) =>
+        wipeCatalogPersistenceBackends(databaseName, options?.env),
+      ),
+    );
+  }
+
+  if (keepDatabaseName === null) {
+    writePreviousDatabaseName(null);
+  } else if (previous !== keepDatabaseName) {
+    writePreviousDatabaseName(keepDatabaseName);
+  }
+}
+
+/**
  * Clean up any previously stored catalog database left behind by another
  * member, origin, or schema version (e.g. if a previous tab closed mid-session).
  */
 export async function purgeStaleCatalogDatabase(
   keepDatabaseName: string | null,
 ): Promise<void> {
-  const previous = readPreviousDatabaseName();
-  if (!previous || previous === keepDatabaseName) {
-    if (keepDatabaseName === null) writePreviousDatabaseName(null);
-    return;
-  }
-  await Promise.all([
-    removeOpfsDatabaseFiles(previous),
-    removeIndexedDbDatabase(previous),
-  ]);
-  writePreviousDatabaseName(keepDatabaseName);
+  await purgeCatalogDatabases([], { keepDatabaseName });
 }
 
 function canUseOpfsSqlite(): boolean {
@@ -134,7 +177,18 @@ export async function createBrowserCatalogSyncEngine(options: {
   await purgeStaleCatalogDatabase(scope.databaseName);
   writePreviousDatabaseName(scope.databaseName);
 
+  if (options.signal?.aborted) {
+    throw new DOMException("Catalog sync aborted", "AbortError");
+  }
+
   const fetchDelta = options.fetchDelta ?? defaultCatalogDeltaFetcher;
+
+  const destroyAllScopeBackends = async () => {
+    await wipeCatalogPersistenceBackends(scope.databaseName);
+    if (readPreviousDatabaseName() === scope.databaseName) {
+      writePreviousDatabaseName(null);
+    }
+  };
 
   if (canUseOpfsSqlite()) {
     try {
@@ -143,6 +197,14 @@ export async function createBrowserCatalogSyncEngine(options: {
         timeoutMs: OPFS_OPEN_TIMEOUT_MS,
         signal: options.signal,
       });
+      if (options.signal?.aborted) {
+        try {
+          await database.close?.();
+        } catch {
+          // SILENT: closing aborted handle is best-effort.
+        }
+        throw new DOMException("Catalog sync aborted", "AbortError");
+      }
       const sqlitePersistence = createBrowserWASQLitePersistence({
         database,
         schemaMismatchPolicy: "sync-present-reset",
@@ -155,15 +217,22 @@ export async function createBrowserCatalogSyncEngine(options: {
         sqlitePersistence,
         closePersistence: () => database.close?.(),
         destroyPersistence: async () => {
-          await database.close?.();
-          await removeOpfsDatabaseFiles(scope.databaseName);
-          if (readPreviousDatabaseName() === scope.databaseName) {
-            writePreviousDatabaseName(null);
+          try {
+            await database.close?.();
+          } catch {
+            // SILENT: close failure must not prevent wiping storage backends.
           }
+          await destroyAllScopeBackends();
         },
         onChange: options.onChange,
       });
-    } catch {
+    } catch (error) {
+      if (
+        options.signal?.aborted ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        throw error;
+      }
       // SILENT: OPFS WA-SQLite unavailable (private browsing, unsupported VFS, or timeout); fall back to IndexedDB.
     }
   }
@@ -173,6 +242,10 @@ export async function createBrowserCatalogSyncEngine(options: {
       const indexedDbStore = await openIndexedDbCatalogStore(
         scope.databaseName,
       );
+      if (options.signal?.aborted) {
+        await indexedDbStore.close();
+        throw new DOMException("Catalog sync aborted", "AbortError");
+      }
       return new CatalogSyncEngine({
         scopeKey: scope.scopeKey,
         collectionId: scope.collectionId,
@@ -180,14 +253,22 @@ export async function createBrowserCatalogSyncEngine(options: {
         fetchDelta,
         indexedDbStore,
         destroyPersistence: async () => {
-          await indexedDbStore.destroy();
-          if (readPreviousDatabaseName() === scope.databaseName) {
-            writePreviousDatabaseName(null);
+          try {
+            await indexedDbStore.close();
+          } catch {
+            // SILENT: close failure must not prevent wiping storage backends.
           }
+          await destroyAllScopeBackends();
         },
         onChange: options.onChange,
       });
-    } catch {
+    } catch (error) {
+      if (
+        options.signal?.aborted ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        throw error;
+      }
       // SILENT: IndexedDB unavailable or blocked; fall back to in-memory collection.
     }
   }
@@ -197,11 +278,7 @@ export async function createBrowserCatalogSyncEngine(options: {
     collectionId: scope.collectionId,
     backend: "memory",
     fetchDelta,
-    destroyPersistence: async () => {
-      if (readPreviousDatabaseName() === scope.databaseName) {
-        writePreviousDatabaseName(null);
-      }
-    },
+    destroyPersistence: destroyAllScopeBackends,
     onChange: options.onChange,
   });
 }

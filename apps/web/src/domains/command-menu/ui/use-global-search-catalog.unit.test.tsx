@@ -216,6 +216,110 @@ describe("mergeCatalogAndServerGroups", () => {
     expect(merged?.[0]?.primary.title).toBe("Coffee Bean 0");
   });
 
+  it("fills remaining unused slots up to limit with unconsumed non-catalog server groups (1 local product + 12 server expenses -> 12 rows)", () => {
+    const productCode = testShortcode("product", "PRD-EX01");
+    const localGroups: SearchResultGroup[] = [
+      {
+        kind: "entity",
+        key: `product:${productCode}`,
+        primary: makeHit({
+          id: productCode,
+          entityKind: "product",
+          title: "Coffee Grinder",
+        }),
+        linkedProduct: null,
+      },
+    ];
+
+    const expenseCodes = Array.from({ length: 12 }, (_, i) =>
+      testShortcode("expense", `EXP-E${String(i).padStart(3, "0")}`),
+    );
+    const serverGroups: SearchResultGroup[] = expenseCodes.map((code, i) => ({
+      kind: "entity",
+      key: `expense:${code}`,
+      primary: makeHit({
+        id: code,
+        entityKind: "expense",
+        title: `Coffee Shop Expense ${i}`,
+      }),
+      linkedProduct: null,
+    }));
+
+    const merged = mergeCatalogAndServerGroups({
+      localGroups,
+      serverGroups,
+      limit: 12,
+    });
+
+    expect(merged).toHaveLength(12);
+    expect(merged?.map((g) => g.primary.id)).toEqual([
+      productCode,
+      ...expenseCodes.slice(0, 11),
+    ]);
+    // Verify no duplicate keys.
+    expect(new Set(merged?.map((g) => g.primary.id)).size).toBe(12);
+  });
+
+  it("redistributes unused slots across mixed unconsumed non-catalog and server-only catalog hits without duplicates", () => {
+    const localProdCode = testShortcode("product", "PRD-MX01");
+    const localGroups: SearchResultGroup[] = [
+      {
+        kind: "entity",
+        key: `product:${localProdCode}`,
+        primary: makeHit({
+          id: localProdCode,
+          entityKind: "product",
+          title: "Matcha Whisk",
+        }),
+        linkedProduct: null,
+      },
+    ];
+
+    const serverGroups: SearchResultGroup[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const expCode = testShortcode(
+        "expense",
+        `EXP-M${String(i).padStart(3, "0")}`,
+      );
+      const recCode = testShortcode(
+        "recipe",
+        `RCP-M${String(i).padStart(3, "0")}`,
+      );
+      serverGroups.push(
+        {
+          kind: "entity",
+          key: `expense:${expCode}`,
+          primary: makeHit({
+            id: expCode,
+            entityKind: "expense",
+            title: `Matcha Cafe ${i}`,
+          }),
+          linkedProduct: null,
+        },
+        {
+          kind: "entity",
+          key: `recipe:${recCode}`,
+          primary: makeHit({
+            id: recCode,
+            entityKind: "recipe",
+            title: `Matcha Recipe ${i}`,
+          }),
+          linkedProduct: null,
+        },
+      );
+    }
+
+    const merged = mergeCatalogAndServerGroups({
+      localGroups,
+      serverGroups,
+      limit: 12,
+    });
+
+    expect(merged).toHaveLength(12);
+    expect(merged?.[0]?.primary.id).toBe(localProdCode);
+    expect(new Set(merged?.map((g) => g.primary.id)).size).toBe(12);
+  });
+
   it("merges countsByKind without losing catalog or non-catalog counts", () => {
     const merged = mergeCatalogAndServerCounts({
       localCounts: { product: 5, recipe: 2 },

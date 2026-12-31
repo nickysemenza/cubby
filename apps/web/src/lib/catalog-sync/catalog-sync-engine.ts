@@ -30,6 +30,9 @@ const CURSOR_META_KEY = "cubby:catalog:cursor";
 const DEFAULT_PAGE_LIMIT = 500;
 const DEFAULT_MAX_CONSECUTIVE_RESETS = 2;
 const DEFAULT_MAX_PAGES_PER_PASS = 250;
+const DEFAULT_PENDING_COMMIT_RETRY_DELAYS_MS: readonly number[] = [
+  250, 500, 1000, 2000, 4000,
+];
 
 export class CatalogSyncResetLoopError extends Error {
   readonly consecutiveResets: number;
@@ -57,6 +60,12 @@ export interface CatalogSyncEngineOptions {
   readonly pageLimit?: number;
   readonly maxConsecutiveResets?: number;
   readonly maxPagesPerPass?: number;
+  /**
+   * Backoff delays (ms) used to re-poll when `sync.catalogDelta` finishes a
+   * pass (`hasMore === false`) with `hasPendingCommits === true`.
+   * Array length bounds the maximum retry attempts without progress.
+   */
+  readonly pendingCommitRetryDelaysMs?: readonly number[];
   /** Automatically pull on startup (default true; tests may set false for manual stepping). */
   readonly autoSync?: boolean;
   readonly onChange?: (snapshot: CatalogSyncSnapshot) => void;
@@ -89,6 +98,7 @@ export class CatalogSyncEngine {
   private readonly pageLimit: number;
   private readonly maxConsecutiveResets: number;
   private readonly maxPagesPerPass: number;
+  private readonly pendingCommitRetryDelaysMs: readonly number[];
   private readonly autoSync: boolean;
   private readonly onChange?: (snapshot: CatalogSyncSnapshot) => void;
 
@@ -108,6 +118,8 @@ export class CatalogSyncEngine {
   private disposed = false;
   private inFlight: Promise<void> | null = null;
   private dirty = false;
+  private pendingCommitRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingCommitRetryAttempt = 0;
   private initPromise: Promise<void>;
   private resolveInit!: () => void;
 
@@ -123,6 +135,9 @@ export class CatalogSyncEngine {
       options.maxConsecutiveResets ?? DEFAULT_MAX_CONSECUTIVE_RESETS;
     this.maxPagesPerPass =
       options.maxPagesPerPass ?? DEFAULT_MAX_PAGES_PER_PASS;
+    this.pendingCommitRetryDelaysMs =
+      options.pendingCommitRetryDelaysMs ??
+      DEFAULT_PENDING_COMMIT_RETRY_DELAYS_MS;
     this.autoSync = options.autoSync ?? true;
     this.onChange = options.onChange;
     this.cachedSnapshot = this.buildSnapshot();
@@ -194,6 +209,7 @@ export class CatalogSyncEngine {
    */
   triggerSync(): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    this.clearPendingCommitRetryTimer();
     if (this.inFlight) {
       this.dirty = true;
       return this.inFlight;
@@ -211,6 +227,7 @@ export class CatalogSyncEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.dirty = false;
+    this.resetPendingCommitRetry();
     this.abortController.abort(
       new DOMException("Catalog sync disposed", "AbortError"),
     );
@@ -387,25 +404,75 @@ export class CatalogSyncEngine {
     }
   }
 
+  private clearPendingCommitRetryTimer(): void {
+    if (this.pendingCommitRetryTimer !== null) {
+      clearTimeout(this.pendingCommitRetryTimer);
+      this.pendingCommitRetryTimer = null;
+    }
+  }
+
+  private resetPendingCommitRetry(): void {
+    this.clearPendingCommitRetryTimer();
+    this.pendingCommitRetryAttempt = 0;
+  }
+
+  private schedulePendingCommitRetry(): void {
+    if (this.disposed) return;
+    this.clearPendingCommitRetryTimer();
+    if (
+      this.pendingCommitRetryAttempt >= this.pendingCommitRetryDelaysMs.length
+    ) {
+      return;
+    }
+    const delayMs =
+      this.pendingCommitRetryDelaysMs[this.pendingCommitRetryAttempt]!;
+    this.pendingCommitRetryAttempt += 1;
+    this.pendingCommitRetryTimer = setTimeout(() => {
+      this.pendingCommitRetryTimer = null;
+      if (!this.disposed) {
+        void this.triggerSync();
+      }
+    }, delayMs);
+  }
+
   private async runSyncLoop(): Promise<void> {
     await this.initPromise;
     if (this.disposed || !this.syncParams) return;
 
+    let lastResult: { ok: boolean; hasPendingCommits: boolean } = {
+      ok: true,
+      hasPendingCommits: false,
+    };
+
     do {
       this.dirty = false;
+      this.clearPendingCommitRetryTimer();
       if (this.disposed) break;
-      const ok = await this.drainPages();
-      if (!ok) {
+      lastResult = await this.drainPages();
+      if (!lastResult.ok) {
         // Stop draining on error; next wake / visibility / online retries cleanly.
         this.dirty = false;
+        this.clearPendingCommitRetryTimer();
         break;
       }
     } while (this.dirty && !this.disposed);
+
+    if (this.disposed || !lastResult.ok) return;
+    if (lastResult.hasPendingCommits) {
+      this.schedulePendingCommitRetry();
+    } else {
+      this.resetPendingCommitRetry();
+    }
   }
 
-  private async drainPages(): Promise<boolean> {
+  private async drainPages(): Promise<{
+    ok: boolean;
+    hasPendingCommits: boolean;
+  }> {
     const params = this.syncParams;
-    if (!params || this.disposed) return false;
+    if (!params || this.disposed) {
+      return { ok: false, hasPendingCommits: false };
+    }
 
     if (this.phase === "idle") {
       this.phase = "hydrating";
@@ -414,6 +481,7 @@ export class CatalogSyncEngine {
 
     let consecutiveResets = 0;
     let pagesRead = 0;
+    let hasPendingCommits = false;
 
     try {
       while (!this.disposed && !this.abortController.signal.aborted) {
@@ -434,7 +502,7 @@ export class CatalogSyncEngine {
         );
 
         if (this.disposed || this.abortController.signal.aborted) {
-          return false;
+          return { ok: false, hasPendingCommits: false };
         }
 
         if (response.resetRequired) {
@@ -490,7 +558,7 @@ export class CatalogSyncEngine {
             cursorState: nextCursorState,
           });
           if (this.disposed || this.abortController.signal.aborted) {
-            return false;
+            return { ok: false, hasPendingCommits: false };
           }
         }
 
@@ -514,7 +582,7 @@ export class CatalogSyncEngine {
         }
 
         if (this.disposed || this.abortController.signal.aborted) {
-          return false;
+          return { ok: false, hasPendingCommits: false };
         }
 
         this.cursor = nextCursorState.cursor;
@@ -522,6 +590,10 @@ export class CatalogSyncEngine {
         this.bootstrapped = nextCursorState.bootstrapped;
         this.lastError = null;
         this.phase = response.hasMore ? "hydrating" : "ready";
+
+        if (response.items.length > 0) {
+          this.pendingCommitRetryAttempt = 0;
+        }
 
         if (!this.readyMarked) {
           this.readyMarked = true;
@@ -532,13 +604,17 @@ export class CatalogSyncEngine {
         this.emitChange();
 
         if (!response.hasMore) {
+          hasPendingCommits = response.hasPendingCommits;
+          if (!hasPendingCommits) {
+            this.resetPendingCommitRetry();
+          }
           break;
         }
       }
-      return true;
+      return { ok: true, hasPendingCommits };
     } catch (error) {
       if (this.disposed || isAbortLike(error)) {
-        return false;
+        return { ok: false, hasPendingCommits: false };
       }
       this.lastError = error;
       if (this.readyMarked) {
@@ -554,7 +630,7 @@ export class CatalogSyncEngine {
         this.phase = "error";
       }
       this.emitChange();
-      return false;
+      return { ok: false, hasPendingCommits: false };
     }
   }
 
@@ -562,6 +638,7 @@ export class CatalogSyncEngine {
     params: SyncParams,
     serverRevision: string,
   ): Promise<void> {
+    this.resetPendingCommitRetry();
     if (this.indexedDbStore) {
       await this.indexedDbStore.reset();
     }

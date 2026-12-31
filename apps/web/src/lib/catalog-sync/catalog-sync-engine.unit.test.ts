@@ -220,6 +220,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: true,
+        hasPendingCommits: false,
         nextCursor: "cur-page-1",
       },
       {
@@ -236,6 +237,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-page-2",
       },
       {
@@ -257,6 +259,7 @@ describe("CatalogSyncEngine", () => {
           },
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-page-3",
       },
     ];
@@ -326,6 +329,7 @@ describe("CatalogSyncEngine", () => {
         }),
       ],
       hasMore: false,
+      hasPendingCommits: false,
       nextCursor: "cur-5",
     }));
 
@@ -361,6 +365,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-6",
       };
     });
@@ -447,6 +452,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-idb-2",
       };
     });
@@ -501,6 +507,7 @@ describe("CatalogSyncEngine", () => {
             }),
           ],
           hasMore: false,
+          hasPendingCommits: false,
           nextCursor: "cur-stale",
         };
       }
@@ -511,6 +518,7 @@ describe("CatalogSyncEngine", () => {
           serverRevision: "50",
           items: [],
           hasMore: false,
+          hasPendingCommits: false,
           nextCursor: null,
         };
       }
@@ -527,6 +535,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-fresh",
       };
     });
@@ -573,6 +582,7 @@ describe("CatalogSyncEngine", () => {
           serverRevision: "0",
           items: [],
           hasMore: false,
+          hasPendingCommits: false,
           nextCursor: null,
         };
       },
@@ -614,6 +624,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-2",
       };
     });
@@ -652,6 +663,7 @@ describe("CatalogSyncEngine", () => {
           }),
         ],
         hasMore: false,
+        hasPendingCommits: false,
         nextCursor: "cur-1",
       });
 
@@ -699,5 +711,194 @@ describe("CatalogSyncEngine", () => {
     expect(memberAV2.databaseName).toMatch(
       /^cubby-catalog-v2-[a-f0-9]+\.sqlite$/u,
     );
+  });
+
+  it("retries with bounded backoff when hasPendingCommits is true and stops once false or exhausted", async () => {
+    vi.useFakeTimers();
+    const hiddenCode = testShortcode("product", "PRD-PEND1");
+    let callCount = 0;
+
+    const responses: CatalogDeltaOutput[] = [
+      // Initial pull sees hidden concurrent transaction -> triggers retry #1 (10ms).
+      {
+        resetRequired: false,
+        schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+        serverRevision: "10",
+        items: [],
+        hasMore: false,
+        hasPendingCommits: true,
+        nextCursor: "cur-10",
+      },
+      // Retry #1 still sees hidden tx -> triggers retry #2 (20ms).
+      {
+        resetRequired: false,
+        schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+        serverRevision: "10",
+        items: [],
+        hasMore: false,
+        hasPendingCommits: true,
+        nextCursor: "cur-10",
+      },
+      // Retry #2 reveals the committed item and clears hasPendingCommits.
+      {
+        resetRequired: false,
+        schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+        serverRevision: "11",
+        items: [
+          makeUpsert({
+            entityId: "uuid-pend-1",
+            id: hiddenCode,
+            title: "Delayed Commit Olive Oil",
+            revision: "11",
+          }),
+        ],
+        hasMore: false,
+        hasPendingCommits: false,
+        nextCursor: "cur-11",
+      },
+    ];
+
+    const fetchDelta: CatalogDeltaFetcher = vi.fn(async () => {
+      callCount += 1;
+      const next = responses.shift();
+      if (next) return next;
+      // Subsequent calls stay stuck at hasPendingCommits=true with no new items
+      // so we can prove retries are strictly bounded.
+      return {
+        resetRequired: false,
+        schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+        serverRevision: "11",
+        items: [],
+        hasMore: false,
+        hasPendingCommits: true,
+        nextCursor: "cur-11",
+      };
+    });
+
+    const engine = new CatalogSyncEngine({
+      scopeKey: "https://cubby.test\0member-1\0v1",
+      collectionId: "pending_commits_retry_test",
+      backend: "memory",
+      fetchDelta,
+      pendingCommitRetryDelaysMs: [10, 20, 40],
+      autoSync: false,
+    });
+
+    try {
+      await engine.triggerSync();
+      expect(callCount).toBe(1);
+      expect(engine.search("delayed commit").groups).toHaveLength(0);
+
+      // Before 10ms delay elapses, retry #1 has not fired yet.
+      await vi.advanceTimersByTimeAsync(9);
+      expect(callCount).toBe(1);
+
+      // At 10ms, retry #1 fires and schedules retry #2 at +20ms.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(callCount).toBe(2);
+
+      // At +19ms, retry #2 has not fired yet.
+      await vi.advanceTimersByTimeAsync(19);
+      expect(callCount).toBe(2);
+
+      // At +20ms, retry #2 fires, delivers item, and clears hasPendingCommits.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(callCount).toBe(3);
+      expect(engine.search("delayed commit").groups).toHaveLength(1);
+      expect(engine.getSnapshot().cursor).toBe("cur-11");
+
+      // No further retries fire once hasPendingCommits cleared.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(callCount).toBe(3);
+
+      // Next sync encounters persistent hasPendingCommits=true with no progress:
+      // retry counter was reset on false, so it runs exactly 3 bounded retries (10, 20, 40ms) then stops.
+      await engine.triggerSync();
+      expect(callCount).toBe(4);
+
+      await vi.advanceTimersByTimeAsync(10);
+      expect(callCount).toBe(5);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(callCount).toBe(6);
+
+      await vi.advanceTimersByTimeAsync(40);
+      expect(callCount).toBe(7);
+
+      // Retries are exhausted: advancing further triggers zero extra pulls.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(callCount).toBe(7);
+    } finally {
+      await engine.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels pending hasPendingCommits retry timers immediately on dispose and resets attempt budget when new items arrive", async () => {
+    vi.useFakeTimers();
+    let callCount = 0;
+
+    const fetchDelta: CatalogDeltaFetcher = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 2) {
+        // Retry #1 delivers an item while another tx is still pending:
+        // attempt budget resets to 0 (so the next retry uses delay[0] = 15ms again).
+        return {
+          resetRequired: false,
+          schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+          serverRevision: "2",
+          items: [
+            makeUpsert({
+              entityId: "uuid-progress-1",
+              id: testShortcode("product", "PRD-PRG1"),
+              title: "Progress Item",
+              revision: "2",
+            }),
+          ],
+          hasMore: false,
+          hasPendingCommits: true,
+          nextCursor: "cur-2",
+        };
+      }
+      return {
+        resetRequired: false,
+        schemaVersion: CATALOG_SYNC_SCHEMA_VERSION,
+        serverRevision: String(callCount),
+        items: [],
+        hasMore: false,
+        hasPendingCommits: true,
+        nextCursor: `cur-${callCount}`,
+      };
+    });
+
+    const engine = new CatalogSyncEngine({
+      scopeKey: "https://cubby.test\0member-1\0v1",
+      collectionId: "pending_commits_dispose_test",
+      backend: "memory",
+      fetchDelta,
+      pendingCommitRetryDelaysMs: [15, 50],
+      autoSync: false,
+    });
+
+    try {
+      await engine.triggerSync();
+      expect(callCount).toBe(1);
+
+      // Retry #1 fires at 15ms and delivers a new item, resetting backoff to 15ms.
+      await vi.advanceTimersByTimeAsync(15);
+      expect(callCount).toBe(2);
+
+      // Because attempt counter reset, next retry fires at 15ms (not 50ms).
+      await vi.advanceTimersByTimeAsync(15);
+      expect(callCount).toBe(3);
+
+      // Another retry is now scheduled for 50ms. Disposing cancels it cleanly.
+      await engine.dispose();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(callCount).toBe(3);
+    } finally {
+      await engine.dispose();
+      vi.useRealTimers();
+    }
   });
 });
