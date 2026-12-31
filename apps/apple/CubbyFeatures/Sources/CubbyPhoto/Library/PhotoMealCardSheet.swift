@@ -159,10 +159,9 @@ private struct PhotoMealCardSheet: View {
     private func photoTimeRange(_ picked: [PhotoMealDetail.Entry]) -> String {
         let dates = picked.compactMap(\.item.creationDate)
         guard let first = dates.first else { return "Time unavailable" }
-        let start = card.clockLabel(first)
-        guard let last = dates.last else { return start }
-        let end = card.clockLabel(last)
-        return end == start ? start : "\(start) to \(end)"
+        let start = card.clock(first)
+        guard let last = dates.last, card.clock(last) != start else { return card.clockLabel(first) }
+        return "\(start) to \(card.clockLabel(last))"
     }
 
     private func photoLocation(_ picked: [PhotoMealDetail.Entry]) -> String {
@@ -186,7 +185,7 @@ private struct PhotoMealCardSheet: View {
             ForEach(entries) { entry in
                 PhotoMealCardTile(
                     entry: entry,
-                    time: entry.item.creationDate.map { card.clockLabel($0) } ?? "Time unavailable",
+                    time: entry.item.creationDate.map { card.clock($0) } ?? "Time unavailable",
                     library: library, isChecked: chosen.contains(entry.id),
                     onToggle: {
                         if !chosen.insert(entry.id).inserted { chosen.remove(entry.id) }
@@ -264,7 +263,7 @@ private struct PhotoMealCardTile: View {
 
     private var reason: String {
         switch entry.reason {
-        case .picked: "Fits this meal"
+        case .picked(let meters): meters == nil ? "Right time, no location" : "Right time and place"
         case .elsewhere(let meters): "Taken \(distance(meters)) away"
         case .apart(let minutes): timeDifference(minutes)
         case .otherMeal(let title): "Fits \(title) better"
@@ -294,14 +293,13 @@ private struct PhotoMealCardTile: View {
 
     private var evidence: String? {
         switch entry.reason {
-        case .picked:
-            guard let food = entry.food, !PhotoFoodGuess.canStartMeal(food) else { return nil }
-        case .doubtful, .notFood:
+        case .picked, .doubtful, .notFood:
             break
         default:
             return nil
         }
-        let labels = entry.labels.prefix(2).map { $0.identifier.replacingOccurrences(of: "_", with: " ") }
+        let labels = entry.labels.lazy.map(\.identifier).filter { $0 != "food" }.prefix(2)
+            .map { $0.replacingOccurrences(of: "_", with: " ") }
             .joined(separator: ", ")
         if let food = entry.food {
             let score = food.formatted(.percent.precision(.fractionLength(0)).locale(locale))

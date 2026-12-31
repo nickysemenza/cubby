@@ -207,8 +207,13 @@ extension PhotoMealCard {
         }
     }
 
+    func clock(_ date: Date) -> String {
+        DatePresentation.format(date, as: .clock, timeZone: timeZone)
+    }
+
+    /// The time, naming its zone when the household's clock read differently.
     func clockLabel(_ date: Date) -> String {
-        let clock = DatePresentation.format(date, as: .clock, timeZone: timeZone)
+        let clock = clock(date)
         guard timeZone.secondsFromGMT(for: date) != HouseholdDay.timeZone.secondsFromGMT(for: date)
         else { return clock }
         return "\(clock) \(timeZone.abbreviation(for: date) ?? timeZone.identifier)"
