@@ -24,6 +24,8 @@ package enum PhotoGridBadge: Equatable, Sendable {
     case suggested(hint: String?)
     case uploading
     case possibleOnTarget
+    /// Not in Cubby, and on its month's shelf for a meal.
+    case fitsMeal
 
     package static func owners(for directOwnerShortcodes: [String]) -> [String] {
         Set(directOwnerShortcodes.filter { !$0.isEmpty }).sorted()
@@ -147,17 +149,20 @@ package struct PhotoGridCellState: Equatable, Sendable {
     package var possibleOwnerShortcodes: [String] = []
     /// Human-readable owner summary for a possible match ("Meal", "Task +1"), or `nil`.
     package var suggestionHint: String?
+    /// On its month's meal shelf.
+    package var fitsMeal = false
 
     /// The tile's corner state in context: `targetShortcode` is the attach-mode record, and
     /// `isUploading` comes from the picker's staging state.
     package func badge(
         targetShortcode: String? = nil, isUploading: Bool = false
     ) -> PhotoGridBadge {
-        PhotoGridBadge.resolve(
+        let badge = PhotoGridBadge.resolve(
             matchState: matchState, strongOwnerShortcodes: strongOwnerShortcodes,
             suggestionHint: suggestionHint, possibleOwnerShortcodes: possibleOwnerShortcodes,
             targetShortcode: targetShortcode,
             isUploading: isUploading)
+        return badge == .none && fitsMeal && targetShortcode == nil ? .fitsMeal : badge
     }
 
     /// Pending registration distinguishes "still checking" from a completed empty result. A

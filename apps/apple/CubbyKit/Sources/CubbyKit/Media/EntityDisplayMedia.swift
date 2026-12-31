@@ -64,6 +64,18 @@ extension EntityRow {
     public var displayMedia: EntityDisplayMedia {
         EntityDisplayMedia(from: raw)
     }
+
+    /// Photos taken of this record. Borrowed catalog, context and brand images (a recipe's cover
+    /// standing in for its meal) are left out: they show nothing anyone photographed.
+    public var photographs: [DisplayImageSummary] {
+        displayMedia.gallery.filter { image in
+            switch image.sourceClass {
+            case .own, .subjectEvidence: true
+            case .catalogReference, .context, .brandMark, .unrecognized: false
+            case nil: image.isOwn(forSubjectID: id)
+            }
+        }
+    }
 }
 
 extension DisplayImageSummary {

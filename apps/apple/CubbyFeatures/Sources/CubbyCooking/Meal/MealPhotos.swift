@@ -3,22 +3,11 @@ import CubbyKit
 import CubbyRecordWorkflows
 import SwiftUI
 
-/// The photos taken of a meal. A recipe's cover can stand in for a meal elsewhere, but here it would
-/// claim to show food nobody photographed, so catalog, context and brand images are left out.
+/// The photos taken of a meal, for its gallery.
 enum MealPhotos {
-    static func images(in row: EntityRow) -> [DisplayImageSummary] {
-        row.displayMedia.gallery.filter { image in
-            switch image.sourceClass {
-            case .own, .subjectEvidence: true
-            case .catalogReference, .context, .brandMark, .unrecognized: false
-            case nil: image.isOwn(forSubjectID: row.id)
-            }
-        }
-    }
-
     static func attachments(in row: EntityRow) -> [PhotoAttachment] {
         let media = row.displayMedia
-        return images(in: row).compactMap { image in
+        return row.photographs.compactMap { image in
             guard let url = image.resolvedURL(surface: .viewer, entityKind: .meal) else { return nil }
             return PhotoAttachment(
                 id: image.id.rawValue,

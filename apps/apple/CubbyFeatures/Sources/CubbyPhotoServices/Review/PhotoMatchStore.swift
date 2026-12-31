@@ -136,6 +136,8 @@ package final class PhotoMatchStore {
     /// it finishes each photo (the badge tint; developer overlays' timing/label). Absent
     /// means "not looked at yet by either path".
     @ObservationIgnored private var analysisByID: [String: PhotoAssetSnapshot] = [:]
+    /// Photos on a month's meal shelf.
+    @ObservationIgnored private var mealFitIDs: Set<String> = []
     @ObservationIgnored private var uncoalescedClassifiedCount = 0
     @ObservationIgnored private var lastClassifiedRevisionBump = Date.distantPast
 
@@ -294,6 +296,21 @@ package final class PhotoMatchStore {
         lastClassifiedRevisionBump = Date()
     }
 
+    /// The classifier's best labels for each of `ids` it has seen.
+    package func topLabels(for ids: some Sequence<String>) -> [String: [PhotoLabelScore]] {
+        var labels: [String: [PhotoLabelScore]] = [:]
+        for id in ids { labels[id] = analysisByID[id]?.topLabels }
+        return labels
+    }
+
+    /// Marks the photos on a month's meal shelf, and only those, in the grid.
+    package func markMealFits(_ ids: Set<String>) {
+        let changed = mealFitIDs.symmetricDifference(ids)
+        guard !changed.isEmpty else { return }
+        mealFitIDs = ids
+        publishCellStates(for: changed)
+    }
+
     /// A PhotoKit edit or removal invalidates in-flight and published match evidence.
     package func invalidateMatches(for ids: some Sequence<String>) {
         let ids = Array(ids)
@@ -327,7 +344,7 @@ package final class PhotoMatchStore {
         let stored = storedCandidates(for: id)
         let matchError = matchErrorsByID[id] ?? error
         let possibleOwners = possibleDirectOwnerShortcodes(for: id)
-        return PhotoGridCellState.derive(
+        var state = PhotoGridCellState.derive(
             storedCandidates: stored,
             strongDirectOwnerShortcodes: strongDirectOwnerShortcodes(for: id),
             possibleDirectOwnerShortcodes: possibleOwners,
@@ -341,6 +358,8 @@ package final class PhotoMatchStore {
             topLabel: snapshot?.topLabels.max(by: { $0.confidence < $1.confidence })?.identifier,
             possibleOwnerHint: PhotoMatchOwners.summary(PhotoGridBadge.owners(for: possibleOwners).map(owner))
         )
+        state.fitsMeal = mealFitIDs.contains(id)
+        return state
     }
 
     private func publishCellState(for id: String) {
@@ -401,6 +420,7 @@ package final class PhotoMatchStore {
         checkedIDs = []; checkingIDs = []; cancelledCheckIDs = []; matchErrorsByID = [:]
         cellStateBoxes = [:]
         analysisByID = [:]
+        mealFitIDs = []
         classifiedPublishTask?.cancel()
         classifiedPublishTask = nil
         uncoalescedClassifiedCount = 0; lastClassifiedRevisionBump = .distantPast

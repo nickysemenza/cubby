@@ -157,6 +157,7 @@ struct PhotoTile: View, Equatable {
             let match = owners.isEmpty ? "Possible Cubby match" : "Possible match on another record"
             return "\(description), \(match)"
         case .uploading: return "\(description), uploading"
+        case .fitsMeal: return "\(description), \(state.accessibilityStatus), on this month's meal shelf"
         default: return "\(description), \(state.accessibilityStatus)"
         }
     }
@@ -231,6 +232,8 @@ struct PhotoTileBadge: View {
                 Image(.attachment)
                 Image(.unknown)
             }
+        case .fitsMeal:
+            capsule(fill: CubbyTokens.proposalBorder) { Image(entitySymbol(for: .meal)) }
         }
     }
 

@@ -505,7 +505,7 @@ private struct PhotoAnalysisSettingsSection: View {
             Text("Photo analysis")
         } footer: {
             Text(
-                "On-device category classification runs quietly while Photos is open. This database is an on-device cache Cubby can rebuild at any time."
+                "On-device category classification runs quietly while Photos is open. Months you scroll to are checked whatever the window. This database is an on-device cache Cubby can rebuild at any time."
             )
         }
     }
