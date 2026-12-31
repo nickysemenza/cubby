@@ -1,4 +1,5 @@
 import type {
+  WAveragePrice,
   WFoodInput,
   WFoodState,
   WMeasuredPrice,
@@ -11,7 +12,10 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
-import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
+import type {
+  ProductAveragePrice,
+  ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import {
   type FoodSummary,
@@ -152,12 +156,23 @@ const toWMeasuredPrices = (
     price: mp.price,
   }));
 
+/** Map published average-price groups onto the WASM engine's input list. */
+const toWAveragePrices = (
+  averagePrices: readonly ProductAveragePrice[],
+): WAveragePrice[] =>
+  averagePrices.map((group) => ({
+    unit: group.unit,
+    price: group.price,
+    count: group.count,
+    estimated: group.estimated,
+  }));
+
 /**
- * The shared `{unit_mappings, food, measured_prices}` half of a WASM
- * product-mapping input — used by `toWProductInput` (recipe-costing's batch
+ * The shared `{unit_mappings, food, measured_prices, average_prices}` half of a
+ * WASM product-mapping input — used by `toWProductInput` (recipe-costing's batch
  * WASM call), `getAllUnitMappingsFromProduct`, `getProductDisplays`, and
  * `priceProductAmounts`, so every surface agrees on label precedence and
- * measured-price projection.
+ * measured/average-price projection.
  *
  * Only verified same-formulation USDA nutrients can fill gaps in a label.
  * Preserve their original source on the mapping and keep serving distinct from each.
@@ -168,8 +183,13 @@ export const productWasmInputs = (product: {
   food: FoodSummary | null;
   labelNutrition: ProductLabelNutrition | null;
   measuredPrices: readonly ProductMeasuredPrice[];
+  averagePrices?: readonly ProductAveragePrice[] | null;
 }): WProductInputLike => {
   const measured_prices = toWMeasuredPrices(product.measuredPrices);
+  const average_prices =
+    product.averagePrices != null
+      ? toWAveragePrices(product.averagePrices)
+      : undefined;
   const label = product.labelNutrition;
   const food = product.food ? toWFoodInput(product.food) : null;
   if (
@@ -182,7 +202,12 @@ export const productWasmInputs = (product: {
     );
   }
   if (!label)
-    return { unit_mappings: product.unitMappings, food, measured_prices };
+    return {
+      unit_mappings: product.unitMappings,
+      food,
+      measured_prices,
+      ...(average_prices !== undefined ? { average_prices } : {}),
+    };
   const evidence = productEvidence(label, product.food);
   const filled = new Set(evidence.supplements.map(getNutrientUnitString));
   return {
@@ -209,6 +234,7 @@ export const productWasmInputs = (product: {
         }
       : null,
     measured_prices,
+    ...(average_prices !== undefined ? { average_prices } : {}),
   };
 };
 
@@ -217,6 +243,7 @@ type WProductInputLike = {
   unit_mappings: WUnitMapping[];
   food: WFoodInput | null;
   measured_prices: WMeasuredPrice[];
+  average_prices?: WAveragePrice[];
 };
 
 /** Product fields required to cross into recipebridge mapping/display/pricing calls. */
@@ -235,6 +262,8 @@ export type ProductMappingInput = {
   labelNutrition: ProductLabelNutrition | null;
   price: number | null;
   measuredPrices: readonly ProductMeasuredPrice[];
+  /** Collapsed average-price groups for consumption/display pricing; omit for valuation or legacy evidence. */
+  averagePrices?: readonly ProductAveragePrice[] | null;
 };
 
 const toProductWasmInput = (product: ProductMappingInput): WProductInput => ({
@@ -306,6 +335,7 @@ export const getIngredientMappings = <
       labelNutrition: ProductLabelNutrition | null;
       price: number | null;
       measuredPrices: readonly ProductMeasuredPrice[];
+      averagePrices?: readonly ProductAveragePrice[] | null;
     }>;
   },
 >(

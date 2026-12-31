@@ -2,6 +2,7 @@ import {
   refreshNegativeAdjustmentShares,
   refreshOwnershipSnapshots,
   refreshPlannedLineTotals,
+  refreshProductAveragePriceSnapshots,
   refreshSearchedSpend,
   refreshShipmentActivity,
 } from "./db-migrate";
@@ -372,4 +373,58 @@ it("enqueues ownership sweeps after deploy for pre-v3 snapshots and becomes a no
     sql`SELECT compute FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership')`,
   );
   expect(after.rows).toEqual([]);
+});
+
+it("enqueues product.price and product.readFacts sweeps after deploy until averagePrices is published (including empty [])", async () => {
+  const db = getDb(ctx.db);
+  const product = await insertFieldsFixture(ctx.db, "product", {
+    name: "Average price sweep fixture item",
+  });
+  await drainStoredDerived(ctx.db);
+
+  // Simulate pre-deploy snapshots lacking `averagePrices` in both `priceDecision.evidence` and `readFacts.pricing`.
+  await db.execute(
+    sql`UPDATE "ProductReadSnapshot"
+        SET "priceDecision" = jsonb_set("priceDecision", '{evidence}', ("priceDecision"->'evidence') - 'averagePrices'),
+            "readFacts" = jsonb_set("readFacts", '{pricing}', ("readFacts"->'pricing') - 'averagePrices')
+        WHERE "entityId" = ${product.id}`,
+  );
+  await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+  const readSweeps = () =>
+    db.execute<{
+      compute: string;
+      op: string;
+      version: string;
+      dirtyAt: string;
+    }>(
+      sql`SELECT compute, op, version::text AS version, "dirtyAt"::text AS "dirtyAt"
+          FROM "DerivedDirtyTarget"
+          WHERE compute IN ('sweep:product.price', 'sweep:product.readFacts')
+          ORDER BY compute`,
+    );
+
+  await refreshProductAveragePriceSnapshots(db);
+  const queued = await readSweeps();
+  expect(queued.rows.map(({ compute, op }) => ({ compute, op }))).toEqual([
+    { compute: "sweep:product.price", op: "sweep" },
+    { compute: "sweep:product.readFacts", op: "sweep" },
+  ]);
+
+  // Repeated after-deploy calls before completion preserve pending sweeps.
+  await refreshProductAveragePriceSnapshots(db);
+  expect((await readSweeps()).rows).toEqual(queued.rows);
+
+  await sweepDerivedTargetPage(ctx.db, derivedComputes, "product.price", null);
+  await sweepDerivedTargetPage(
+    ctx.db,
+    derivedComputes,
+    "product.readFacts",
+    null,
+  );
+  await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
+
+  // Unpriced product now stores `averagePrices: []`, so a later deploy requests nothing.
+  await refreshProductAveragePriceSnapshots(db);
+  expect((await readSweeps()).rows).toEqual([]);
 });

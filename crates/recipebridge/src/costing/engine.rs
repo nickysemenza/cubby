@@ -1329,7 +1329,7 @@ impl<'a> Engine<'a> {
             .collect();
         let gram = if measured.is_empty() {
             // A written mass needs no product.
-            let unlinked = ProductGraphs::single(Vec::new(), Vec::new(), Vec::new());
+            let unlinked = ProductGraphs::single(Vec::new(), Vec::new(), Vec::new(), None);
             sum_parts(parts.iter().map(|amounts| {
                 unlinked
                     .resolve(amounts, qualifier, MeasureKind::Weight)

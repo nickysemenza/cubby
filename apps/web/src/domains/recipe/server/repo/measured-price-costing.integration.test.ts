@@ -233,7 +233,7 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
     });
 
     // (c) Both saved Price ($15/5 lb = $3/lb) and paid weighed receipt ($10/2 lb = $5/lb):
-    // paid beats saved even when saved is cheaper (2.5 lb * $5/lb = $12.50).
+    // consumption averages both prices: ($3/lb + $5/lb) / 2 = $4/lb * 2.5 lb = $10.00.
     await createWeighedExpense(prodB.id, {
       name: "Synthetic potato receipt",
       cost: 10,
@@ -242,7 +242,7 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
     });
     expect((await storedTotalsFor(recipeB.entityId))?.cost).toMatchObject({
       status: "complete",
-      lower: 12.5,
+      lower: 10,
       coverage: { covered: 1, total: 1 },
     });
   });

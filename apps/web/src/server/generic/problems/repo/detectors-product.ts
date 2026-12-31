@@ -347,7 +347,9 @@ export const findProductsWithUpcGaps = async (
         ...r,
         upc: stored === null || !isGtin(stored) ? null : displayGtin(stored),
         effectivePrice: productPricing?.effectivePrice ?? null,
-        hasMeasuredPrice: (productPricing?.measuredPrices?.length ?? 0) > 0,
+        hasMeasuredPrice:
+          (productPricing?.measuredPrices?.length ?? 0) > 0 ||
+          (productPricing?.averagePrices?.length ?? 0) > 0,
       };
     })
     .filter(
@@ -439,6 +441,7 @@ export const loadProductsForCoverage = async (
     })),
     price: pricing.get(row.id)?.effectivePrice ?? null,
     measuredPrices: pricing.get(row.id)?.measuredPrices ?? [],
+    averagePrices: pricing.get(row.id)?.averagePrices,
     primaryGtin: gtins.get(row.id) ?? null,
   }));
 };

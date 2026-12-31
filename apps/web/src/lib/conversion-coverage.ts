@@ -171,7 +171,11 @@ export function productConversionCoverage(
 ): ConversionCoverage {
   const mappings = effectiveMappings ?? getAllUnitMappingsFromProduct(product);
   const base = conversionCoverage(mappings, kinds);
-  if (!kinds.includes("money") || product.measuredPrices.length === 0) {
+  if (
+    !kinds.includes("money") ||
+    (product.measuredPrices.length === 0 &&
+      (product.averagePrices?.length ?? 0) === 0)
+  ) {
     return base;
   }
   const [perGram, perMl] = priceProductAmounts(product, [

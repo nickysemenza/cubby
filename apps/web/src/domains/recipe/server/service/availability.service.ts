@@ -560,6 +560,7 @@ const productInput = (
             ...p,
             price: p.pricing?.effectivePrice ?? null,
             measuredPrices: p.measuredPrices,
+            averagePrices: p.averagePrices,
           })
         : toWProductInput(p),
     on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
@@ -729,7 +730,11 @@ export const rewriteDerivedNeedsOntoSources = (
             : {
                 amount: toWAmount(c.amount),
                 products: derived.product.map((product) =>
-                  toWProductInput({ ...product, measuredPrices: [] }),
+                  toWProductInput({
+                    ...product,
+                    measuredPrices: [],
+                    averagePrices: undefined,
+                  }),
                 ),
                 ...(c.densityQualifier
                   ? { density_qualifier: c.densityQualifier }
@@ -757,7 +762,11 @@ export const rewriteDerivedNeedsOntoSources = (
             : {
                 amount: toWAmount(effAmount),
                 products: derived.product.map((product) =>
-                  toWProductInput({ ...product, measuredPrices: [] }),
+                  toWProductInput({
+                    ...product,
+                    measuredPrices: [],
+                    averagePrices: undefined,
+                  }),
                 ),
                 ...(c.densityQualifier
                   ? { density_qualifier: c.densityQualifier }

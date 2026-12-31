@@ -2,7 +2,10 @@ import {
   type ComputedFieldEnvelopeValue,
   fieldValueOf,
 } from "@cubby/schemas/field-envelope";
-import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
+import type {
+  ProductAveragePrice,
+  ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCalendarDay } from "~/lib/date-format";
@@ -12,6 +15,7 @@ const EMPTY_MEASURED_PRICES: readonly ProductMeasuredPrice[] = [];
 
 type PricingEnvelope = ComputedFieldEnvelopeValue<{
   readonly measuredPrices?: readonly ProductMeasuredPrice[] | null;
+  readonly averagePrices?: readonly ProductAveragePrice[] | null;
 }>;
 
 /**
@@ -25,6 +29,20 @@ export const measuredPricesOf = (
   const pricing = fields?.pricing;
   if (!pricing) return EMPTY_MEASURED_PRICES;
   return fieldValueOf(pricing)?.measuredPrices ?? EMPTY_MEASURED_PRICES;
+};
+
+/**
+ * Read `averagePrices` from a product's `fields.pricing` envelope, preserving
+ * `undefined` when absent (old publication — keep the legacy rule) vs `[]` when
+ * explicitly empty.
+ */
+export const averagePricesOf = (
+  fields: { readonly pricing?: PricingEnvelope | null } | null | undefined,
+): readonly ProductAveragePrice[] | undefined => {
+  const pricing = fields?.pricing;
+  if (!pricing) return undefined;
+  const groups = fieldValueOf(pricing)?.averagePrices;
+  return groups == null ? undefined : groups;
 };
 
 /**

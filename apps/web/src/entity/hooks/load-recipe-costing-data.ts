@@ -13,7 +13,7 @@ import {
   collectSubRecipeIds,
   type RecipeGraphRecipe,
 } from "~/lib/recipe-graph";
-import { measuredPricesOf } from "~/lib/unit-price-format";
+import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 
 type RecipeCostingData = {
   ingMap: Record<string, RecipeCostingIngredient>;
@@ -78,6 +78,7 @@ export async function loadRecipeCostingData(
       product: ing.product.map((product) => {
         const price = fieldValueOf(product.fields.price) ?? null;
         const measuredPrices = measuredPricesOf(product.fields);
+        const averagePrices = averagePricesOf(product.fields);
         return {
           id: product.id,
           name: product.name,
@@ -89,6 +90,7 @@ export async function loadRecipeCostingData(
           food: fieldValueOf(product.fields.food) ?? null,
           price,
           measuredPrices,
+          ...(averagePrices !== undefined ? { averagePrices } : {}),
         };
       }),
     })),

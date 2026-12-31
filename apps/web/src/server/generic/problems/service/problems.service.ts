@@ -87,6 +87,7 @@ const computeProductConversionCoverage = async (
       isFood(p) &&
       (p.price != null ||
         p.measuredPrices.length > 0 ||
+        (p.averagePrices?.length ?? 0) > 0 ||
         p.fdc_id != null ||
         p.primaryGtin != null ||
         p.unitMappings.length > 0),
@@ -405,7 +406,10 @@ const presentCoverageExactRows = async (
     if (key === "ingredientsWithPartialCoverage")
       return ingredientWithPartialCoverageSchema.parse({
         ...card,
-        hasPrice: product.price != null || product.measuredPrices.length > 0,
+        hasPrice:
+          product.price != null ||
+          product.measuredPrices.length > 0 ||
+          (product.averagePrices?.length ?? 0) > 0,
         hasUsdaLink: product.food != null || product.labelNutrition != null,
         usdaUnavailable: product.usdaUnavailable ?? false,
         ingredientId: parseShortcodeFor("ingredient", ingredient!),

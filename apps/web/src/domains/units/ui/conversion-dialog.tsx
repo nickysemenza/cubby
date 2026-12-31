@@ -158,7 +158,10 @@ function ConversionDialogContent({
           const [dollars] = priceProductAmounts(product, [currentAmount]);
           if (dollars != null) {
             results.money = ok({ value: dollars, unit: "dollar" });
-            if (product.measuredPrices.length > 0) {
+            if (
+              product.measuredPrices.length > 0 ||
+              (product.averagePrices?.length ?? 0) > 0
+            ) {
               delete resultPaths.money;
             }
           }

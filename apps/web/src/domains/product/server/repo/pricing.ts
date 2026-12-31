@@ -1,16 +1,24 @@
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import {
+  type ExpenseShortcode,
   type IngredientId,
+  type PriceShortcode,
+  type VendorId,
+  type VendorShortcode,
   expenseId,
   expenseShortcode,
   priceShortcode,
   purchaseId,
   type ProductId,
   productId,
+  vendorId,
+  vendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { productPaidPrice } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import {
+  productAveragePrice,
+  type ProductAveragePrice,
   productMeasuredPrice,
   type ProductMeasuredPrice,
   productPriceFacts,
@@ -129,6 +137,7 @@ export const resolveProductPricing = (
   } = EMPTY_AGGREGATE,
   recorded: RecordedPrice | null = null,
   measured: readonly ProductMeasuredPrice[] = [],
+  average?: readonly ProductAveragePrice[] | null,
 ): ProductPricing => {
   const derivedPrice = aggregate.service
     ? null
@@ -142,6 +151,11 @@ export const resolveProductPricing = (
   const measuredPrices = aggregate.service
     ? []
     : z.array(productMeasuredPrice).parse(measured);
+  const averagePrices = aggregate.service
+    ? []
+    : average == null
+      ? undefined
+      : z.array(productAveragePrice).parse(average);
   const effectivePrice = aggregate.service
     ? null
     : (derivedPrice ?? recordedPrice?.price ?? null);
@@ -174,6 +188,7 @@ export const resolveProductPricing = (
     partial:
       aggregate.knownExpenseCount > 0 && aggregate.unknownExpenseCount > 0,
     measuredPrices,
+    ...(averagePrices !== undefined ? { averagePrices } : {}),
   };
 };
 
@@ -560,17 +575,440 @@ export const loadMeasuredPrices = async (
   return result;
 };
 
+/**
+ * One price observation for a Product: a direct purchase (pack count or weighed),
+ * an ancestor kit share (consolidated across paths per Expense), or a saved Price.
+ * Shared by the published average-price groups and the Product Prices report slot.
+ */
+export type ProductPriceObservation = {
+  /** Paid purchase (direct or kit share) vs saved Price quote. */
+  basis: "paid" | "saved";
+  /** Specific origin for display and collapsing precedence. */
+  source: "expense" | "kit" | "price";
+  /** Target record shortcode: Expense shortcode for paid/kit, Price shortcode for saved. */
+  id: ExpenseShortcode | PriceShortcode;
+  /** Internal row UUID for deterministic tie-breaking. */
+  rowId: string;
+  /** Expense line name for paid/kit rows; null for saved Prices. */
+  name: string | null;
+  /** Seller identity and name, when known. */
+  sellerId: VendorId | null;
+  sellerShortcode: VendorShortcode | null;
+  seller: string | null;
+  /** Calendar day (`YYYY-MM-DD`), or null when an Expense has no date. */
+  date: string | null;
+  /** True only for estimated saved Prices. */
+  estimated: boolean;
+  /** Total dollars for `amount` (e.g. $5.40 for 0.12 lb, $44.99 for 1 lb). */
+  price: number;
+  /** Original stated quantity and unit. */
+  amount: { value: number; unit: string };
+  /** Comparable unit for collapsing and grouping (`"lb"` for all mass, else `amount.unit`). */
+  normalizedUnit: string;
+  /** Quantity expressed in `normalizedUnit`. */
+  normalizedQuantity: number;
+  /** Unrounded dollar rate per 1 `normalizedUnit` (`price / normalizedQuantity`). */
+  rate: number;
+};
+
+const OBSERVATION_SOURCE_RANK: Record<
+  ProductPriceObservation["source"],
+  number
+> = {
+  expense: 0,
+  kit: 1,
+  price: 2,
+};
+
+const RATE_AGREEMENT_TOLERANCE = 0.01;
+const ONE_CENT_TOLERANCE = 0.01 + 1e-9;
+
+/**
+ * True when two same-seller, same-day, same-unit observations represent the
+ * same price: their rates agree within 1%, or one's rate times the other's
+ * quantity lands within one cent of that line's total.
+ */
+function observationsMatchRate(
+  a: Pick<ProductPriceObservation, "rate" | "normalizedQuantity" | "price">,
+  b: Pick<ProductPriceObservation, "rate" | "normalizedQuantity" | "price">,
+): boolean {
+  const maxRate = Math.max(a.rate, b.rate);
+  if (maxRate === 0) return true;
+  if (Math.abs(a.rate - b.rate) / maxRate <= RATE_AGREEMENT_TOLERANCE + 1e-12) {
+    return true;
+  }
+  return (
+    Math.abs(a.rate * b.normalizedQuantity - b.price) <= ONE_CENT_TOLERANCE ||
+    Math.abs(b.rate * a.normalizedQuantity - a.price) <= ONE_CENT_TOLERANCE
+  );
+}
+
+/**
+ * Collapse observations with the same known seller, same day, and same
+ * comparable unit whose rates agree. A real price beats an estimate, and a
+ * direct paid line beats a kit share or saved Price. Returns rows newest first.
+ */
+export function collapsePriceObservations(
+  observations: readonly ProductPriceObservation[],
+): ProductPriceObservation[] {
+  const prioritized = [...observations].sort((a, b) => {
+    if (a.estimated !== b.estimated) return a.estimated ? 1 : -1;
+    const rankDiff =
+      OBSERVATION_SOURCE_RANK[a.source] - OBSERVATION_SOURCE_RANK[b.source];
+    if (rankDiff !== 0) return rankDiff;
+    return a.rowId.localeCompare(b.rowId);
+  });
+
+  const kept: ProductPriceObservation[] = [];
+  const buckets = new Map<string, ProductPriceObservation[]>();
+
+  for (const obs of prioritized) {
+    if (obs.sellerId === null || obs.date === null) {
+      kept.push(obs);
+      continue;
+    }
+    const key = `${obs.sellerId}\0${obs.date}\0${obs.normalizedUnit}`;
+    const bucket = buckets.get(key);
+    if (bucket?.some((prior) => observationsMatchRate(prior, obs))) {
+      continue;
+    }
+    kept.push(obs);
+    if (bucket) bucket.push(obs);
+    else buckets.set(key, [obs]);
+  }
+
+  return kept.sort((a, b) => {
+    if (a.date !== b.date) {
+      if (a.date === null) return 1;
+      if (b.date === null) return -1;
+      return b.date.localeCompare(a.date);
+    }
+    const rankDiff =
+      OBSERVATION_SOURCE_RANK[a.source] - OBSERVATION_SOURCE_RANK[b.source];
+    if (rankDiff !== 0) return rankDiff;
+    return b.rowId.localeCompare(a.rowId);
+  });
+}
+
+/** Summarize collapsed observations into bounded `(unit, estimated)` mean groups. */
+export function summarizeAveragePriceGroups(
+  observations: readonly ProductPriceObservation[],
+): ProductAveragePrice[] {
+  const groups = new Map<
+    string,
+    { unit: string; estimated: boolean; rateSum: number; count: number }
+  >();
+  for (const obs of observations) {
+    if (!Number.isFinite(obs.rate) || obs.rate < 0) continue;
+    const key = `${obs.normalizedUnit}\0${obs.estimated ? "1" : "0"}`;
+    const current = groups.get(key);
+    if (current) {
+      current.rateSum += obs.rate;
+      current.count += 1;
+    } else {
+      groups.set(key, {
+        unit: obs.normalizedUnit,
+        estimated: obs.estimated,
+        rateSum: obs.rate,
+        count: 1,
+      });
+    }
+  }
+  return [...groups.values()]
+    .map(({ unit, estimated, rateSum, count }) => ({
+      unit,
+      price: rateSum / count,
+      count,
+      estimated,
+    }))
+    .sort((a, b) => {
+      if (a.estimated !== b.estimated) return a.estimated ? 1 : -1;
+      return a.unit.localeCompare(b.unit);
+    });
+}
+
+const directObservationRow = z.object({
+  productId,
+  rowId: z.string(),
+  id: expenseShortcode,
+  name: z.string(),
+  price: z.number().positive(),
+  quantity: z.number().positive(),
+  unit: z.string().min(1).nullable(),
+  date: z.iso.date().nullable(),
+  sellerId: vendorId.nullable(),
+  sellerShortcode: vendorShortcode.nullable(),
+  seller: z.string().nullable(),
+});
+
+const kitObservationRow = z.object({
+  productId,
+  rowId: z.string(),
+  id: expenseShortcode,
+  name: z.string(),
+  price: z.number().positive(),
+  quantity: z.number().positive(),
+  date: z.iso.date().nullable(),
+  sellerId: vendorId.nullable(),
+  sellerShortcode: vendorShortcode.nullable(),
+  seller: z.string().nullable(),
+});
+
+const savedObservationRow = z.object({
+  productId,
+  rowId: z.string(),
+  id: priceShortcode,
+  price: z.number().nonnegative(),
+  amountValue: z.number().positive(),
+  amountUnit: z.string().min(1),
+  estimated: z.boolean(),
+  date: z.iso.date(),
+  sellerId: vendorId.nullable(),
+  sellerShortcode: vendorShortcode.nullable(),
+  seller: z.string().nullable(),
+});
+
+/**
+ * Load collapsed price observations per Product (newest first): direct pack-count
+ * and weighed Expenses, live saved Prices (mass normalized to `lb`), and ancestor
+ * kit shares consolidated per Expense across paths. Services always yield `[]`.
+ */
+export const loadProductPriceObservations = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+  options: { wholeCatalog?: boolean } = {},
+): Promise<Map<ProductId, ProductPriceObservation[]>> => {
+  const result = new Map<ProductId, ProductPriceObservation[]>(
+    ids.map((id) => [id, []]),
+  );
+  if (ids.length === 0) return result;
+
+  const client = unwrapDb(db);
+  const [directResult, savedResult, kitResult] = await Promise.all([
+    client.execute(
+      sql`
+      SELECT kpe."productId",
+             kpe.id AS "rowId",
+             kpe.shortcode AS id,
+             kpe.name,
+             (kpe."costMinor" / 100.0)::double precision AS price,
+             abs(kpe."productQuantity")::double precision AS quantity,
+             kpe."productQuantityUnit" AS unit,
+             coalesce(po.date, kpe.date)::text AS date,
+             v.id AS "sellerId",
+             v.shortcode AS "sellerShortcode",
+             v.name AS seller
+        FROM "Expense" kpe
+        LEFT JOIN "Purchase" po
+          ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
+        LEFT JOIN "Vendor" v
+          ON v.id = po."vendorId" AND ${notDeleted("v")}
+       WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
+         AND ${sql.raw(PRICING_OWN_PREDICATES)}
+         AND (
+           (${sql.raw(PRICING_PACK_COUNT)} IS NOT NULL AND abs(${sql.raw(PRICING_PACK_COUNT)}) > 0)
+           OR (kpe."productQuantityUnit" IS NOT NULL AND kpe."productQuantity" > 0)
+         )`,
+      "objects",
+    ),
+    client.execute(
+      sql`
+      SELECT spr."productId",
+             spr.id AS "rowId",
+             spr.shortcode AS id,
+             (spr."priceMinor"::numeric / 100)::double precision AS price,
+             spr."amountValue"::double precision AS "amountValue",
+             spr."amountUnit" AS "amountUnit",
+             spr."estimated",
+             spr."seenOn"::text AS date,
+             v.id AS "sellerId",
+             v.shortcode AS "sellerShortcode",
+             v.name AS seller
+        FROM "Price" spr
+        LEFT JOIN "Vendor" v
+          ON v.id = spr."vendorId" AND ${notDeleted("v")}
+       WHERE ${sql.raw(liveAliasSqlText("spr"))}
+         AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}
+         AND spr."amountValue" > 0
+         AND spr."priceMinor" >= 0
+         AND spr."productId" = ANY(${uuidArrayParam(ids)})`,
+      "objects",
+    ),
+    client.execute(
+      sql`
+      ${kitAncestorCteSql(
+        kitSeedForProductIds(ids, options.wholeCatalog ?? false),
+        { costShares: true },
+      )}
+      SELECT ka.target AS "productId",
+             kpe.id AS "rowId",
+             kpe.shortcode AS id,
+             kpe.name,
+             (sum((kpe."costMinor"::numeric / 100.0) * ka."costWeight"))::double precision AS price,
+             (sum(abs(${sql.raw(PRICING_PACK_COUNT)})::numeric * ka."unitWeight"))::double precision AS quantity,
+             coalesce(po.date, kpe.date)::text AS date,
+             v.id AS "sellerId",
+             v.shortcode AS "sellerShortcode",
+             v.name AS seller
+        FROM kit_anc ka
+        JOIN "Expense" kpe
+          ON kpe."productId" = ka."productId"
+         AND ${sql.raw(PRICING_OWN_PREDICATES)}
+         AND ${sql.raw(PRICING_PACK_COUNT)} IS NOT NULL
+         AND abs(${sql.raw(PRICING_PACK_COUNT)}) > 0
+        LEFT JOIN "Purchase" po
+          ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
+        LEFT JOIN "Vendor" v
+          ON v.id = po."vendorId" AND ${notDeleted("v")}
+       WHERE ka.depth > 0
+         AND NOT ${sql.raw(serviceProductSqlText("ka.target"))}
+       GROUP BY ka.target, kpe.id, kpe.shortcode, kpe.name,
+                coalesce(po.date, kpe.date), v.id, v.shortcode, v.name`,
+      "objects",
+    ),
+  ]);
+
+  const rawByProduct = new Map<ProductId, ProductPriceObservation[]>(
+    ids.map((id) => [id, []]),
+  );
+
+  for (const row of z.array(directObservationRow).parse(directResult)) {
+    const list = rawByProduct.get(row.productId);
+    if (!list) continue;
+    if (row.unit === null) {
+      const rate = row.price / row.quantity;
+      if (!Number.isFinite(rate) || rate < 0) continue;
+      list.push({
+        basis: "paid",
+        source: "expense",
+        id: row.id,
+        rowId: row.rowId,
+        name: row.name,
+        sellerId: row.sellerId,
+        sellerShortcode: row.sellerShortcode,
+        seller: row.seller,
+        date: row.date,
+        estimated: false,
+        price: row.price,
+        amount: { value: row.quantity, unit: "each" },
+        normalizedUnit: "each",
+        normalizedQuantity: row.quantity,
+        rate,
+      });
+    } else {
+      const massLb = wasm.mass_to_lb(row.quantity, row.unit);
+      if (massLb === undefined || !Number.isFinite(massLb) || massLb <= 0)
+        continue;
+      const rate = row.price / massLb;
+      if (!Number.isFinite(rate) || rate < 0) continue;
+      list.push({
+        basis: "paid",
+        source: "expense",
+        id: row.id,
+        rowId: row.rowId,
+        name: row.name,
+        sellerId: row.sellerId,
+        sellerShortcode: row.sellerShortcode,
+        seller: row.seller,
+        date: row.date,
+        estimated: false,
+        price: row.price,
+        amount: { value: row.quantity, unit: row.unit },
+        normalizedUnit: "lb",
+        normalizedQuantity: massLb,
+        rate,
+      });
+    }
+  }
+
+  for (const row of z.array(savedObservationRow).parse(savedResult)) {
+    const list = rawByProduct.get(row.productId);
+    if (!list) continue;
+    const unit = row.amountUnit.trim();
+    if (!unit) continue;
+    const massLb = wasm.mass_to_lb(row.amountValue, unit);
+    const isMass =
+      massLb !== undefined && Number.isFinite(massLb) && massLb > 0;
+    const normalizedUnit = isMass ? "lb" : unit;
+    const normalizedQuantity = isMass ? massLb : row.amountValue;
+    const rate = row.price / normalizedQuantity;
+    if (!Number.isFinite(rate) || rate < 0) continue;
+    list.push({
+      basis: "saved",
+      source: "price",
+      id: row.id,
+      rowId: row.rowId,
+      name: null,
+      sellerId: row.sellerId,
+      sellerShortcode: row.sellerShortcode,
+      seller: row.seller,
+      date: row.date,
+      estimated: row.estimated,
+      price: row.price,
+      amount: { value: row.amountValue, unit },
+      normalizedUnit,
+      normalizedQuantity,
+      rate,
+    });
+  }
+
+  for (const row of z.array(kitObservationRow).parse(kitResult)) {
+    const list = rawByProduct.get(row.productId);
+    if (!list) continue;
+    const rate = row.price / row.quantity;
+    if (!Number.isFinite(rate) || rate < 0) continue;
+    list.push({
+      basis: "paid",
+      source: "kit",
+      id: row.id,
+      rowId: row.rowId,
+      name: row.name,
+      sellerId: row.sellerId,
+      sellerShortcode: row.sellerShortcode,
+      seller: row.seller,
+      date: row.date,
+      estimated: false,
+      price: row.price,
+      amount: { value: row.quantity, unit: "each" },
+      normalizedUnit: "each",
+      normalizedQuantity: row.quantity,
+      rate,
+    });
+  }
+
+  for (const [id, list] of rawByProduct) {
+    result.set(id, collapsePriceObservations(list));
+  }
+  return result;
+};
+
+/** Bounded average-price groups per Product, built from {@link loadProductPriceObservations}. */
+export const loadAveragePrices = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+  options: { wholeCatalog?: boolean } = {},
+): Promise<Map<ProductId, ProductAveragePrice[]>> => {
+  const observations = await loadProductPriceObservations(db, ids, options);
+  return new Map(
+    [...observations].map(([id, list]) => [
+      id,
+      summarizeAveragePriceGroups(list),
+    ]),
+  );
+};
+
 /** Capture the same authoritative aggregate used to select the scalar price. */
 export const loadProductPriceFacts = async (
   db: Database | DrizzleTransaction,
   products: ReadonlyArray<{ id: ProductId }>,
 ): Promise<ReadonlyMap<ProductId, z.output<typeof productPriceFacts>>> => {
   const ids = products.map((row) => row.id);
-  const [aggregates, saved] = await Promise.all([
+  const [aggregates, saved, measured, average] = await Promise.all([
     loadPricingAggregates(db, ids, {}),
     loadSavedPrices(db, ids),
+    loadMeasuredPrices(db, ids),
+    loadAveragePrices(db, ids),
   ]);
-  const measured = await loadMeasuredPrices(db, ids);
   return new Map(
     products.map((row) => {
       const { derivedPrice, ...aggregate } = aggregates.get(row.id) ?? {
@@ -595,6 +1033,7 @@ export const loadProductPriceFacts = async (
             measuredPrices: aggregate.service
               ? []
               : (measured.get(row.id) ?? []),
+            averagePrices: aggregate.service ? [] : (average.get(row.id) ?? []),
           },
         }),
       ];
@@ -626,12 +1065,14 @@ export const loadProductPricing = async (
   const ids = products.map((product) => product.id);
   if (ids.length === 0) return new Map();
 
-  const [aggregateById, savedById, measuredById, charges] = await Promise.all([
-    loadPricingAggregates(db, ids, options),
-    loadSavedPrices(db, ids),
-    loadMeasuredPrices(db, ids),
-    unwrapDb(db).execute(
-      sql`
+  const [aggregateById, savedById, measuredById, averageById, charges] =
+    await Promise.all([
+      loadPricingAggregates(db, ids, options),
+      loadSavedPrices(db, ids),
+      loadMeasuredPrices(db, ids),
+      loadAveragePrices(db, ids, options),
+      unwrapDb(db).execute(
+        sql`
       SELECT p."id" AS "productId",
         (avg(e."costMinor") FILTER (WHERE e."costMinor" > 0) / 100)::double precision AS average,
         count(*) FILTER (WHERE e."costMinor" > 0)::int AS count,
@@ -644,9 +1085,9 @@ export const loadProductPricing = async (
         AND ${sql.raw(serviceProductSqlText('p."id"'))}
       GROUP BY p."id"
     `,
-      "objects",
-    ),
-  ]);
+        "objects",
+      ),
+    ]);
   const chargeRows = z
     .array(
       z.object({
@@ -664,6 +1105,7 @@ export const loadProductPricing = async (
         aggregateById.get(product.id),
         savedById.get(product.id),
         measuredById.get(product.id) ?? [],
+        averageById.get(product.id) ?? [],
       );
       const charge = chargeById.get(product.id);
       if (charge) {
@@ -705,6 +1147,7 @@ export const loadExactPaidPrices = async (
 export type EffectivePriceSnapshot = {
   value: number | null;
   measuredPrices: ProductMeasuredPrice[];
+  averagePrices: ProductAveragePrice[];
 };
 
 export const loadEffectiveProductPriceSnapshotsById = async (
@@ -725,6 +1168,7 @@ export const loadEffectiveProductPriceSnapshotsById = async (
         {
           value: fact?.value ?? null,
           measuredPrices: fact?.evidence.measuredPrices ?? [],
+          averagePrices: fact?.evidence.averagePrices ?? [],
         },
       ];
     }),
@@ -857,4 +1301,31 @@ export function storedProductMeasuredPrices(
   }
   const parsed = storedPriceEvidenceMeasured.safeParse(read.evidence);
   return parsed.success ? (parsed.data.measuredPrices ?? []) : [];
+}
+
+const storedPriceEvidenceAverage = z.object({
+  averagePrices: z.array(productAveragePrice).nullish(),
+});
+
+/**
+ * Average price groups stored in the `product.price` publication evidence.
+ * Returns `undefined` when absent (old unmigrated evidence — callers keep the
+ * legacy rule) and `[]` when explicitly empty (service or unpriced).
+ */
+export function storedProductAveragePrices(
+  stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
+  row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
+): ProductAveragePrice[] | undefined {
+  if (row.service) return [];
+  const read = stored.get(row.id)?.get("price");
+  if (
+    !read?.resultExists ||
+    !read.decision?.provenance ||
+    read.decision.provenance.kind === "own"
+  ) {
+    return undefined;
+  }
+  const parsed = storedPriceEvidenceAverage.safeParse(read.evidence);
+  if (!parsed.success || parsed.data.averagePrices == null) return undefined;
+  return parsed.data.averagePrices;
 }

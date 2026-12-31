@@ -5,6 +5,8 @@ import {
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import {
+  productAveragePrice,
+  type ProductAveragePrice,
   productCost,
   productMeasuredPrice,
   type ProductMeasuredPrice,
@@ -59,6 +61,43 @@ function readMeasuredPrices(
   return [];
 }
 
+const storedEvidenceAverage = z.object({
+  averagePrices: z.array(productAveragePrice).nullish(),
+});
+
+const rowPricingAverage = z.object({
+  pricing: z
+    .object({
+      averagePrices: z.array(productAveragePrice).nullish(),
+    })
+    .nullish(),
+});
+
+function readAveragePrices(
+  row: Record<string, unknown>,
+  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
+): ProductAveragePrice[] | undefined {
+  const priceRead = stored?.get("price");
+  if (priceRead?.resultExists && priceRead.evidence !== undefined) {
+    const parsed = storedEvidenceAverage.safeParse(priceRead.evidence);
+    if (parsed.success && parsed.data.averagePrices != null) {
+      return parsed.data.averagePrices;
+    }
+  }
+  const readFacts = stored?.get("readFacts");
+  if (readFacts?.resultExists) {
+    const parsed = productReadFacts.safeParse(readFacts.value);
+    if (parsed.success && parsed.data.pricing.averagePrices != null) {
+      return parsed.data.pricing.averagePrices;
+    }
+  }
+  const fromRow = rowPricingAverage.safeParse(row);
+  if (fromRow.success && fromRow.data.pricing?.averagePrices != null) {
+    return fromRow.data.pricing.averagePrices;
+  }
+  return undefined;
+}
+
 /** Cost and unit-price reads share the selected valuation, even when price is not returned. */
 export function projectProductFieldEnvelopes({
   entity,
@@ -97,6 +136,7 @@ export function projectProductFieldEnvelopes({
       "Product price projections require their selected valuation",
     );
   const measuredPrices = readMeasuredPrices(row, stored);
+  const averagePrices = readAveragePrices(row, stored);
   const selectedFields = currentReadFacts.parse(built.fields);
   if (cost)
     selectedFields.cost = projectProductCost(
@@ -127,6 +167,7 @@ export function projectProductFieldEnvelopes({
       product: row,
       price: selectedPrice,
       measuredPrices: service ? [] : measuredPrices,
+      averagePrices: service ? [] : averagePrices,
       service,
     });
     output = { ...built, unitPriceMappings: units.unitPriceMappings };

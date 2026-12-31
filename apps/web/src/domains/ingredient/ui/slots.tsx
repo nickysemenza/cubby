@@ -28,7 +28,7 @@ import {
   getAllUnitMappingsFromProduct,
   priceProductAmounts,
 } from "~/lib/unit-mapping-utils";
-import { measuredPricesOf } from "~/lib/unit-price-format";
+import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -68,6 +68,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     brandName: fieldValueOf(p.fields.brandName),
     price: fieldValueOf(p.fields.price),
     measuredPrices: measuredPricesOf(p.fields),
+    averagePrices: averagePricesOf(p.fields),
     food: fieldValueOf(p.fields.food),
     unitMappings: p.unitMappings,
     labelNutrition: p.labelNutrition,

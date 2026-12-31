@@ -1,14 +1,22 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { productPriceFacts } from "@cubby/schemas/product-fields";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { getProductDisplays } from "~/lib/unit-mapping-utils";
 import {
   formatMeasuredPriceExplanation,
   formatMeasuredPriceLabel,
 } from "~/lib/unit-price-format";
 
 import { MAX_KIT_PROJECTION_DEPTH } from "./kit-projection";
-import { resolveProductPriceField, resolveProductPricing } from "./pricing";
+import {
+  collapsePriceObservations,
+  type ProductPriceObservation,
+  resolveProductPriceField,
+  resolveProductPricing,
+  summarizeAveragePriceGroups,
+} from "./pricing";
 import { expectedQuantitySql } from "./quantity-ledger";
 
 describe("resolveProductPricing", () => {
@@ -397,5 +405,226 @@ describe("kit projection depth cap", () => {
     expect(expectedQuantitySql()).toContain(
       `ka.depth < ${MAX_KIT_PROJECTION_DEPTH}`,
     );
+  });
+});
+
+describe("collapsePriceObservations and summarizeAveragePriceGroups", () => {
+  const sellerA = parseEntityId(
+    "vendor",
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const sellerACode = testShortcode("vendor", "VEN-A111");
+
+  const makeObs = (
+    overrides: Partial<ProductPriceObservation> & {
+      rowId: string;
+      price: number;
+      normalizedUnit: string;
+      normalizedQuantity: number;
+    },
+  ): ProductPriceObservation => ({
+    basis: "paid",
+    source: "expense",
+    id: testShortcode("expense", "EXP-1111"),
+    name: "Synthetic line",
+    sellerId: null,
+    sellerShortcode: null,
+    seller: null,
+    date: "2026-04-10",
+    estimated: false,
+    amount: {
+      value: overrides.normalizedQuantity,
+      unit: overrides.normalizedUnit,
+    },
+    rate: overrides.price / overrides.normalizedQuantity,
+    ...overrides,
+  });
+
+  it("collapses same-seller same-day matching rates (2 prices -> $2.50/oz) and keeps them separate without a shared seller (3 prices -> $2.67/oz)", () => {
+    const pack = makeObs({
+      rowId: "0001",
+      price: 4,
+      normalizedUnit: "each",
+      normalizedQuantity: 1,
+      date: "2025-01-10",
+    });
+    const weighedSameSeller = makeObs({
+      rowId: "0002",
+      price: 6,
+      normalizedUnit: "lb",
+      normalizedQuantity: 0.125,
+      date: "2026-04-10",
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const savedSameSeller = makeObs({
+      rowId: "0003",
+      basis: "saved",
+      source: "price",
+      id: testShortcode("price", "PRC-1111"),
+      name: null,
+      price: 48,
+      normalizedUnit: "lb",
+      normalizedQuantity: 1,
+      date: "2026-04-10",
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+
+    const collapsed = collapsePriceObservations([
+      pack,
+      weighedSameSeller,
+      savedSameSeller,
+    ]);
+    expect(collapsed).toHaveLength(2);
+    expect(collapsed.map((row) => row.rowId)).toEqual(["0002", "0001"]);
+
+    const groups = summarizeAveragePriceGroups(collapsed);
+    expect(groups).toEqual([
+      { unit: "each", price: 4, count: 1, estimated: false },
+      { unit: "lb", price: 48, count: 1, estimated: false },
+    ]);
+    const [display2] = getProductDisplays([
+      {
+        id: testShortcode("product", "PRD-SPIC"),
+        unitMappings: [
+          { a: { value: 1, unit: "each" }, b: { value: 2, unit: "oz" } },
+        ],
+        food: null,
+        labelNutrition: null,
+        price: 4,
+        measuredPrices: [],
+        averagePrices: groups,
+      },
+    ]);
+    expect(display2?.unitPrice.natural?.unit).toBe("oz");
+    expect(display2?.unitPrice.natural?.price).toBeCloseTo(2.5, 4);
+
+    // Without a shared seller: all three observations count -> ($2 + $3 + $3) / 3 = $2.67/oz.
+    const uncollapsed = collapsePriceObservations([
+      pack,
+      {
+        ...weighedSameSeller,
+        sellerId: null,
+        sellerShortcode: null,
+        seller: null,
+      },
+      {
+        ...savedSameSeller,
+        sellerId: null,
+        sellerShortcode: null,
+        seller: null,
+      },
+    ]);
+    expect(uncollapsed).toHaveLength(3);
+    const groups3 = summarizeAveragePriceGroups(uncollapsed);
+    expect(groups3).toEqual([
+      { unit: "each", price: 4, count: 1, estimated: false },
+      { unit: "lb", price: 48, count: 2, estimated: false },
+    ]);
+    const [display3] = getProductDisplays([
+      {
+        id: testShortcode("product", "PRD-SPIC"),
+        unitMappings: [
+          { a: { value: 1, unit: "each" }, b: { value: 2, unit: "oz" } },
+        ],
+        food: null,
+        labelNutrition: null,
+        price: 4,
+        measuredPrices: [],
+        averagePrices: groups3,
+      },
+    ]);
+    expect(display3?.unitPrice.natural?.unit).toBe("oz");
+    expect(display3?.unitPrice.natural?.price).toBeCloseTo(8 / 3, 4);
+  });
+
+  it("does not collapse $4/1 lb and $4/2 lb on the same day and seller, collapses within 1 cent, and lets real beat estimate", () => {
+    const oneLb = makeObs({
+      rowId: "0001",
+      price: 4,
+      normalizedUnit: "lb",
+      normalizedQuantity: 1,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const twoLb = makeObs({
+      rowId: "0002",
+      price: 4,
+      normalizedUnit: "lb",
+      normalizedQuantity: 2,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const keptSeparate = collapsePriceObservations([oneLb, twoLb]);
+    expect(keptSeparate).toHaveLength(2);
+    expect(summarizeAveragePriceGroups(keptSeparate)).toEqual([
+      { unit: "lb", price: 3, count: 2, estimated: false },
+    ]);
+
+    // Small-quantity cent rounding: $0.45 for 0.01 lb ($45/lb) vs saved $44.49/lb (>1% rate diff, <=1c total diff).
+    const smallPaid = makeObs({
+      rowId: "0010",
+      price: 0.45,
+      normalizedUnit: "lb",
+      normalizedQuantity: 0.01,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const shelfTag = makeObs({
+      rowId: "0011",
+      basis: "saved",
+      source: "price",
+      id: testShortcode("price", "PRC-2222"),
+      name: null,
+      price: 44.49,
+      normalizedUnit: "lb",
+      normalizedQuantity: 1,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const smallCollapsed = collapsePriceObservations([shelfTag, smallPaid]);
+    expect(smallCollapsed).toHaveLength(1);
+    expect(smallCollapsed[0]?.rowId).toBe("0010");
+
+    // Real price wins over estimate when collapsing on same seller, day, and rate.
+    const estimate = makeObs({
+      rowId: "0000",
+      basis: "saved",
+      source: "price",
+      id: testShortcode("price", "PRC-3333"),
+      name: null,
+      price: 5,
+      normalizedUnit: "lb",
+      normalizedQuantity: 1,
+      estimated: true,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const real = makeObs({
+      rowId: "0099",
+      basis: "saved",
+      source: "price",
+      id: testShortcode("price", "PRC-4444"),
+      name: null,
+      price: 5,
+      normalizedUnit: "lb",
+      normalizedQuantity: 1,
+      estimated: false,
+      sellerId: sellerA,
+      sellerShortcode: sellerACode,
+      seller: "Synthetic Grocer",
+    });
+    const realWins = collapsePriceObservations([estimate, real]);
+    expect(realWins).toHaveLength(1);
+    expect(realWins[0]?.estimated).toBe(false);
+    expect(realWins[0]?.rowId).toBe("0099");
   });
 });

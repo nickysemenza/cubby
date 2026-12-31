@@ -119,6 +119,18 @@ pub struct WMeasuredPrice {
     pub price: f64,
 }
 
+/// One collapsed average-price group on a product: `price` is the mean
+/// unrounded dollar rate per 1 `unit` across `count` observations.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+pub struct WAveragePrice {
+    pub unit: String,
+    pub price: f64,
+    pub count: u32,
+    #[serde(default)]
+    pub estimated: bool,
+}
+
 /// A product as mapping synthesis sees it: stored mapping rows plus the data
 /// synthesized edges derive from. Those fields are required on purpose (mirrors
 /// the TS `getAllUnitMappingsFromProduct` contract): omitting one would silently
@@ -134,6 +146,12 @@ pub struct WProductInput {
     /// Measured prices in dollars for a stated amount, ordered best-first
     /// (paid before saved). Never enters a conversion graph or `unit_mappings`.
     pub measured_prices: Vec<WMeasuredPrice>,
+    /// Collapsed average-price groups for consumption and display pricing.
+    /// Absent (`None`) preserves legacy measured/stored/scalar resolution.
+    /// Never enters a conversion graph, `unit_mappings`, or checkout `package_price`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "WAveragePrice[] | null"))]
+    pub average_prices: Option<Vec<WAveragePrice>>,
     /// Stored DB rows — pass through verbatim, keeping their own metadata.
     pub unit_mappings: Vec<WUnitMapping>,
     #[serde(default)]
@@ -1018,8 +1036,8 @@ pub struct WProductDisplays(pub Vec<WProductDisplay>);
 pub struct WOptionalPrices(pub Vec<Option<f64>>);
 
 /// Price each amount for one product using the shared costing money resolver
-/// (first convertible measured price, else stored money conversion, compared
-/// against the per-each route).
+/// (convertible average-price groups when supplied, else first convertible
+/// measured price or stored money conversion compared against per-each).
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOptionalPrices {
     let graphs = ProductGraphs::new([&product]);
@@ -1775,6 +1793,7 @@ mod tests {
             formulation_id: None,
             price: Some(4.99),
             measured_prices: Vec::new(),
+            average_prices: None,
             unit_mappings: vec![WUnitMapping {
                 a: amount(1.0, "whole"),
                 b: amount(1.0, "large"),

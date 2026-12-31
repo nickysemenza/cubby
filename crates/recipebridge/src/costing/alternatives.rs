@@ -16,7 +16,8 @@ use ingredient::DensityQualifier;
 use ingredient::unit::{Measure, MeasureKind};
 
 use super::graphs::{
-    ProductGraphs, ResolvedConversion, product_price_edges, uniform_container_package_size,
+    ProductGraphs, ResolvedConversion, product_average_groups, product_price_edges,
+    uniform_container_package_size,
 };
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 
@@ -258,10 +259,16 @@ impl ProductAlternatives {
                     .collect();
                 let price_edges =
                     product_price_edges(&product.measured_prices, pairs.money.clone());
+                let average_groups = product_average_groups(product.average_prices.as_deref());
                 Alternative {
                     id: product.id.clone(),
                     formulation,
-                    graphs: ProductGraphs::single(edges, pairs.package.clone(), price_edges),
+                    graphs: ProductGraphs::single(
+                        edges,
+                        pairs.package.clone(),
+                        price_edges,
+                        average_groups,
+                    ),
                     price: product.price,
                     inferred_units: inferred.iter().map(|e| e.unit.clone()).collect(),
                     supplements: measured

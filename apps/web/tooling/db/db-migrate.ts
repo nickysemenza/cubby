@@ -1146,6 +1146,42 @@ export async function refreshOwnershipSnapshots(
   }
 }
 
+// Average product prices added `averagePrices` groups to `product.price`
+// evidence and `product.readFacts.pricing`. Request whole-table sweeps only
+// after the new Worker serves, preserving any already-pending sweep, and stop
+// once every live snapshot carries an `averagePrices` array (including `[]`).
+export async function refreshProductAveragePriceSnapshots(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  const targets = [
+    {
+      compute: "product.price",
+      missingPredicate: sql`COALESCE(jsonb_typeof(s."priceDecision"->'evidence'->'averagePrices'), '') <> 'array'`,
+    },
+    {
+      compute: "product.readFacts",
+      missingPredicate: sql`COALESCE(jsonb_typeof(s."readFacts"->'pricing'->'averagePrices'), '') <> 'array'`,
+    },
+  ] as const;
+  for (const target of targets) {
+    await db.execute(sql`
+      WITH locked AS (
+        SELECT pg_advisory_xact_lock(hashtext(${`cubby:derived-sweep:${target.compute}`}))
+      )
+      INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+      SELECT ${`sweep:${target.compute}`}, '00000000-0000-0000-0000-000000000000'::uuid,
+        ${derivedWriteOpSchema.enum.sweep}, clock_timestamp() - interval '15 minutes'
+      FROM locked
+      WHERE EXISTS (
+        SELECT 1 FROM "Product" p
+        LEFT JOIN "ProductReadSnapshot" s ON s."entityId" = p.id
+        WHERE p."deletedAt" IS NULL
+          AND ${target.missingPredicate}
+      )
+      ON CONFLICT (compute, "entityId") DO NOTHING`);
+  }
+}
+
 export async function closeMigrationPoolBounded(
   pool: Pick<ReturnType<typeof createPostgresPool>, "end">,
   options: {
@@ -1220,6 +1256,7 @@ async function main(): Promise<void> {
       await refreshPlannedLineTotals(db);
       await refreshSearchedSpend(db);
       await refreshOwnershipSnapshots(db);
+      await refreshProductAveragePriceSnapshots(db);
       await ensureSearchIndexes(db);
       return;
     }

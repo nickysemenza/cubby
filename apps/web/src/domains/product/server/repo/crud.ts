@@ -744,12 +744,15 @@ export const productScaffold = listScaffold<
               id: row.id,
               category: row.categorySummary,
             });
-            const measuredPrices = isServiceProductCategory(row.categorySummary)
+            const service = isServiceProductCategory(row.categorySummary);
+            const measuredPrices = service ? [] : (saved.measuredPrices ?? []);
+            const averagePrices = service
               ? []
-              : (saved.measuredPrices ?? []);
+              : (saved.averagePrices ?? undefined);
             const selected = {
               ...saved,
               measuredPrices,
+              ...(averagePrices !== undefined ? { averagePrices } : {}),
               effectivePrice,
               source: effectivePrice === null ? "none" : "derived",
             } satisfies typeof saved;
@@ -837,6 +840,7 @@ export const productScaffold = listScaffold<
             product: { ...seed, food },
             price: seed.pricing.effectivePrice,
             measuredPrices: seed.pricing.measuredPrices ?? [],
+            averagePrices: seed.pricing.averagePrices ?? undefined,
             service,
           })),
         );

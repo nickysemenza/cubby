@@ -349,6 +349,27 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
       coverage: { covered: 1, total: 1 },
     });
 
+    // Adding an older second saved Price changes only averagePrices (product.price stays $10)
+    // and still refreshes the dependent recipe cost: avg($10, $2) = $6 -> 250g/500g = $3.
+    const olderBagPrice = await createPriceRecord(bag.id, 2, {
+      seenOn: "2026-02-01",
+    });
+    expect(await storedRecipeCost()).toMatchObject({
+      status: "complete",
+      lower: 3,
+      coverage: { covered: 1, total: 1 },
+    });
+    await kernel({
+      action: "delete",
+      entity: "price",
+      ids: [olderBagPrice],
+    });
+    expect(await storedRecipeCost()).toMatchObject({
+      status: "complete",
+      lower: 5,
+      coverage: { covered: 1, total: 1 },
+    });
+
     // Adding a >5x outlier Price on a sibling product refreshes ingredient dataQuality.
     const siblingPrice = await createPriceRecord(sibling.id, 80, {
       seenOn: "2026-03-01",
