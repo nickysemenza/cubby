@@ -73,6 +73,69 @@ const goalBlockerSchema = z.object({
   untilLabel: textOrNull,
 });
 
+/** Typed counts behind one row of a goal's table, so clients never parse labels. */
+const backgroundGoalMeasuresSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("sort_mail"),
+    sorted: count,
+    waiting: count,
+    total: count,
+  }),
+  z.object({
+    kind: z.literal("import_mail"),
+    /** Emails an import will still pick up. */
+    waiting: count,
+    /** Emails an ended import read without finding an order. */
+    triedNoOrder: count,
+    failed: count,
+    lastImportAt: stamp,
+  }),
+  z.object({
+    kind: z.literal("itemize"),
+    itemized: count,
+    missing: count,
+    total: count,
+  }),
+  z.object({
+    kind: z.literal("charges"),
+    charges: count,
+    totalCents: count,
+    /** Merchant text exactly as the bank wrote it, to filter to these charges. */
+    merchant: z.string(),
+  }),
+  z.object({
+    kind: z.literal("research"),
+    researched: count,
+    left: count,
+    /** Null when failures are not recorded per account. */
+    failed: count.nullable(),
+    total: count,
+  }),
+]);
+export type BackgroundGoalMeasures = z.infer<
+  typeof backgroundGoalMeasuresSchema
+>;
+
+/** Why a table's rows do not add up to the goal's total. */
+const backgroundGoalOverlapSchema = z.object({
+  /** Distinct records counted in more than one row. */
+  inSeveralRows: count,
+  /** Distinct records that no row counts. */
+  inNoRow: count,
+});
+
+/** Saved daily progress for one goal; null until two days are recorded. */
+const backgroundGoalTrendSchema = z.object({
+  points: z.array(z.object({ day: z.iso.date(), done: count, total: count })),
+  /** The earlier day the change is measured from. */
+  sinceDay: z.iso.date(),
+  doneChange: z.int(),
+  openChange: z.int(),
+  /** Null unless the open count is falling steadily. */
+  estimatedFinishDay: z.iso.date().nullable(),
+});
+export type BackgroundGoalTrend = z.infer<typeof backgroundGoalTrendSchema>;
+
 const backgroundGoalAccountSchema = z.object({
   vendorAccountId: vendorAccountShortcode.nullable(),
   vendorId: vendorShortcode.nullable(),
@@ -85,6 +148,7 @@ const backgroundGoalAccountSchema = z.object({
   blocker: textOrNull,
   /** True when sibling brands share these records; never sum across rows. */
   countsShared: z.boolean().default(false),
+  measures: backgroundGoalMeasuresSchema.nullable().default(null),
 });
 export type BackgroundGoalAccount = z.infer<typeof backgroundGoalAccountSchema>;
 
@@ -102,6 +166,8 @@ const backgroundGoalSourceSchema = z.object({
   /** True total of matching accounts before bounding `accounts`. */
   accountsTotal: count,
   accountsTruncated: z.boolean(),
+  measures: backgroundGoalMeasuresSchema.nullable().default(null),
+  overlap: backgroundGoalOverlapSchema.nullable().default(null),
 });
 export type BackgroundGoalSource = z.infer<typeof backgroundGoalSourceSchema>;
 
@@ -125,6 +191,9 @@ const backgroundGoalEntrySchema = z.object({
   blocker: goalBlockerSchema.nullable(),
   nextAt: stamp,
   overlapNote: textOrNull.default(null),
+  /** When the oldest item still waiting was received, for goals that know it. */
+  oldestWaitingAt: stamp.default(null),
+  trend: backgroundGoalTrendSchema.nullable().default(null),
   sources: z.array(backgroundGoalSourceSchema),
 });
 export type BackgroundGoalEntry = z.infer<typeof backgroundGoalEntrySchema>;
@@ -231,10 +300,13 @@ const runsByHourBucketSchema = z.object({
 });
 export type RunsByHourBucket = z.infer<typeof runsByHourBucketSchema>;
 
+/** Enough for every account and merchant; the web page asks for all of them. */
+export const BACKGROUND_ACCOUNT_LIMIT_MAX = 500;
+
 export const backgroundOverviewInput = z
   .strictObject({
     forceRefresh: z.boolean().optional(),
-    accountLimit: z.int().min(1).max(50).optional(),
+    accountLimit: z.int().min(1).max(BACKGROUND_ACCOUNT_LIMIT_MAX).optional(),
   })
   .optional();
 

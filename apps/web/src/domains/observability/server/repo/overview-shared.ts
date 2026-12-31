@@ -524,6 +524,8 @@ export function makeGoal(
         | "blocker"
         | "nextAt"
         | "overlapNote"
+        | "oldestWaitingAt"
+        | "trend"
         | "sources"
       >
     >,
@@ -543,6 +545,8 @@ export function makeGoal(
     blocker: params.blocker ?? null,
     nextAt: params.nextAt ?? null,
     overlapNote: params.overlapNote ?? null,
+    oldestWaitingAt: params.oldestWaitingAt ?? null,
+    trend: params.trend ?? null,
     sources: params.sources ?? [],
   };
 }
@@ -572,6 +576,8 @@ export function makeGoalSource(params: {
   nextAt?: string | null;
   accounts?: BackgroundGoalAccount[];
   accountsTotal?: number;
+  measures?: BackgroundGoalSource["measures"];
+  overlap?: BackgroundGoalSource["overlap"];
 }): BackgroundGoalSource {
   const accounts = params.accounts ?? [];
   const accountsTotal = params.accountsTotal ?? accounts.length;
@@ -588,5 +594,7 @@ export function makeGoalSource(params: {
     accounts,
     accountsTotal,
     accountsTruncated: accountsTotal > accounts.length,
+    measures: params.measures ?? null,
+    overlap: params.overlap ?? null,
   };
 }

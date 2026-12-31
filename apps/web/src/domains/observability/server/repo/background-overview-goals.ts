@@ -106,7 +106,7 @@ function bucketAccount(
   fields: Pick<
     BackgroundGoalAccount,
     "progress" | "state" | "stateLabel" | "reason"
-  > & { blocker?: string | null },
+  > & { blocker?: string | null; measures?: BackgroundGoalAccount["measures"] },
 ): BackgroundGoalAccount {
   return {
     vendorAccountId: safeAccountCode(a.vendorAccountShortcode),
@@ -115,6 +115,7 @@ function bucketAccount(
     memberShortcode: safePartyCode(a.memberShortcode),
     blocker: fields.blocker ?? null,
     countsShared: a.countsShared,
+    measures: null,
     ...fields,
   };
 }
@@ -663,6 +664,7 @@ function buildMatchPaymentsGoal(
       reason: "Bank charge without a linked purchase.",
       blocker: null,
       countsShared: false,
+      measures: null,
     }));
   const state: GoalState =
     stats.unmatchedPurchaseCharges > 0 || held > 0 ? "waiting" : "done";
