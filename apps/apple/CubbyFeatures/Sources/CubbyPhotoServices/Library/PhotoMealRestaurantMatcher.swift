@@ -44,6 +44,8 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         let point: Point
         package var address: String? = nil
         var city: String? = nil
+        /// A grocery or food market, which fits a meal less often than a restaurant does.
+        var isMarket = false
 
         var createBody: JSONValue {
             var body: [String: JSONValue] = [
@@ -74,15 +76,28 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
         var pairs: [Pair] = []
         package var recipes: [String] = []
         package var isHome = false
+        /// What the meal is already called.
+        var mealName: String?
 
         package var venues: [Venue] { Self.unique(pairs.map(\.venue)) }
         package var charges: [Charge] { Self.unique(pairs.map(\.charge)) }
-        package var automaticVenue: Venue? { canAutoPick ? venues.first : nil }
-        package var automaticCharge: Charge? { canAutoPick ? charges.first : nil }
-        package var requiresChoice: Bool { !pairs.isEmpty && !canAutoPick }
+        package var automaticVenue: Venue? { best?.venue }
+        package var automaticCharge: Charge? { best?.charge }
+        package var requiresChoice: Bool { !pairs.isEmpty && best == nil }
 
-        private var canAutoPick: Bool {
-            venues.count == 1 && charges.count == 1 && charges.first?.ambiguousGroupKey == nil
+        /// The one pair to pick without asking. The meal's own name decides first, then a
+        /// restaurant beats a market visited around the same time. Every pair stays selectable.
+        private var best: Pair? {
+            let named = mealName.map { name in
+                pairs.filter { PhotoMealRestaurantMatcher.isNamed(name, after: $0.venue.name) }
+            }
+            let restaurants = pairs.filter { !$0.venue.isMarket }
+            let likely = [named ?? [], restaurants].first { !$0.isEmpty } ?? pairs
+            guard Self.unique(likely.map(\.venue)).count == 1,
+                Self.unique(likely.map(\.charge)).count == 1,
+                let pair = likely.first, pair.charge.ambiguousGroupKey == nil
+            else { return nil }
+            return pair
         }
 
         package func agrees(_ venue: Venue, with charge: Charge) -> Bool {
@@ -106,6 +121,7 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
 
     func suggest(
         day: String, slot: String?, points: [Point], context: Context, forNewMeal: Bool,
+        mealName: String? = nil,
         savedPlaceID: String? = nil, savedPlace: SavedPlace? = nil,
         savedChargeID: String? = nil, savedCharge: Charge? = nil
     ) async throws -> Suggestion {
@@ -173,7 +189,7 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
                 }
             }
         }
-        guard pairs.isEmpty else { return .init(pairs: pairs) }
+        guard pairs.isEmpty else { return .init(pairs: pairs, mealName: mealName) }
         guard forNewMeal, atHome else { return .init() }
         let recipes = context.recentRecipes.sorted {
             let left = slot != nil && $0.mealType?.rawValue == slot
@@ -211,6 +227,24 @@ nonisolated package struct PhotoMealRestaurantMatcher: Sendable {
             lhs == rhs || (lhs.count >= 4 && rhs.count >= 4 && (lhs.hasPrefix(rhs) || rhs.hasPrefix(lhs)))
         }
     }
+
+    /// Whether a meal called "Juniper" or "Dinner at Juniper" is named after `venueName`.
+    static func isNamed(_ mealName: String, after venueName: String) -> Bool {
+        let venue = normalized(venueName).split(separator: " ").drop { $0 == "the" }
+        let name = normalized(mealName).split(separator: " ")
+        let place = name.lastIndex(of: "at").map { name[($0 + 1)...] } ?? name[...]
+        let words = place.drop { $0 == "the" }
+        // `agrees` ignores words like "pizza" and "market", so the first word has to match too:
+        // "Pizza night" isn't named after a night market.
+        guard let first = words.first, first == venue.first, !mealWords.contains(first) else {
+            return false
+        }
+        return agrees(venueName, words.joined(separator: " "))
+    }
+
+    private static let mealWords: Set<Substring> = [
+        "breakfast", "brunch", "lunch", "dinner", "snack", "dessert", "meal",
+    ]
 
     private static func normalized(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
@@ -281,7 +315,7 @@ actor PhotoMealMapsSearch: PhotoMealPlaceSearching {
         pending[key] = work
         defer { pending[key] = nil }
         let venues = try await work.value
-        if cache.count >= 256 { cache.removeAll(keepingCapacity: true) }
+        if cache.count >= 4_096 { cache.removeAll(keepingCapacity: true) }
         cache[key] = venues
         return venues
     }
@@ -322,7 +356,8 @@ actor PhotoMealMapsSearch: PhotoMealPlaceSearching {
             let coordinate = place.location.coordinate
             return Venue(
                 name: name, point: .init(latitude: coordinate.latitude, longitude: coordinate.longitude),
-                address: place.address?.shortAddress, city: place.addressRepresentations?.cityName)
+                address: place.address?.shortAddress, city: place.addressRepresentations?.cityName,
+                isMarket: place.pointOfInterestCategory == .foodMarket)
         }
     }
 }

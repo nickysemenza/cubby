@@ -140,6 +140,72 @@ struct PhotoMealRestaurantMatcherTests {
         #expect(new.venue == onlyVenue && new.charge == nil)
     }
 
+    @Test func theMealsNameThenARestaurantOverAMarketSettlesTwoMatches() async throws {
+        var grocery = venue("Fern Hollow Market", lat: 10.0003)
+        grocery.isMarket = true
+        var groceryCharge = charge("STR-grocery")
+        groceryCharge["displayMerchant"] = "FERN HOLLOW"
+        groceryCharge["searchTerms"] = ["FERN HOLLOW"]
+        let both = try context([charge(), groceryCharge])
+        let restaurant = venue()
+
+        let suggestion = try await match(venues: [grocery, restaurant], context: both)
+        #expect(suggestion.automaticVenue == restaurant)
+        #expect(suggestion.automaticCharge?.sourceTransactionRecordId == "STR-fixture")
+        #expect(!suggestion.requiresChoice)
+        #expect(suggestion.venues.count == 2 && suggestion.charges.count == 2)
+
+        let onlyGrocery = try await match(venues: [grocery], context: both)
+        #expect(onlyGrocery.automaticVenue == grocery)
+
+        var twoRestaurants = try await match(
+            venues: [venue("Fern Hollow", lat: 10.0003), restaurant], context: both)
+        #expect(twoRestaurants.requiresChoice)
+        twoRestaurants.mealName = "Birthday dinner"
+        #expect(twoRestaurants.requiresChoice)
+        twoRestaurants.mealName = "Dinner at Fern Hollow"
+        #expect(twoRestaurants.automaticCharge?.sourceTransactionRecordId == "STR-grocery")
+    }
+
+    @Test func aMealIsNamedAfterAPlaceOnlyWhenTheFirstWordAgrees() {
+        #expect(Matcher.isNamed("Juniper", after: "The Juniper – Midtown"))
+        #expect(Matcher.isNamed("Lunch at the Juniper", after: "Juniper"))
+        #expect(!Matcher.isNamed("Pizza night", after: "Night Market"))
+        #expect(!Matcher.isNamed("Dinner", after: "Dinner Bell"))
+    }
+
+    @Test func aSuggestionStaysUntilANewAnswerReplacesIt() async throws {
+        let suggestion = try await match(venues: [venue()], context: try context([charge()]))
+        let photo = PhotoGridAssetItem(id: "photo-fixture", modificationStamp: 0, creationDate: nil)
+        let base = PhotoMealCard(destination: .new, day: day, slot: "dinner", photos: [photo])
+        let named = base.suggesting(suggestion)
+        let input = PhotoMealRestaurantResults.Input(card: base, points: [self.photo])
+        let month = Date(timeIntervalSince1970: 0)
+        var results = PhotoMealRestaurantResults()
+        results.record(named, for: input, in: month)
+        #expect(results.isCurrent(input, in: month))
+
+        results.markStale()
+        #expect(!results.isCurrent(input, in: month))
+        #expect(results.cards(in: month) == [named])
+        results.searchFailed(for: input, in: month, availableCharges: ["STR-fixture"])
+        #expect(results.cards(in: month) == [named])
+
+        var replaced = results
+        replaced.record(base, for: input, in: month)
+        #expect(replaced.cards(in: month) == [base])
+        var used = results
+        used.searchFailed(for: input, in: month, availableCharges: [])
+        #expect(used.cards(in: month).isEmpty)
+        var moved = results
+        moved.searchFailed(
+            for: .init(card: base, points: [.init(latitude: 11, longitude: 20)]), in: month,
+            availableCharges: ["STR-fixture"])
+        #expect(moved.cards(in: month).isEmpty)
+        results.keep([], in: month)
+        #expect(results.cards(in: month).isEmpty)
+    }
+
     @Test func dayAfterMatchesAndTravelUsesTheSittingDay() async throws {
         let capture = try #require(ISO8601DateFormatter().date(from: "2026-10-12T02:00:00Z"))
         let zone = try #require(TimeZone(identifier: "Asia/Tokyo"))
