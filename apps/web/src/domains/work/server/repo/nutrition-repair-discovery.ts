@@ -61,6 +61,7 @@ import {
   hasPackageWeight,
   type Repair,
 } from "./nutrition-repair";
+import { MAX_PRODUCTS_PER_PASS } from "./nutrition-repair-limits";
 import {
   BRANDED_REVIEW_PREFIX,
   discoverFoods,
@@ -116,8 +117,6 @@ export function singlePackageAmount(name: string): PackageAmount | null {
   return { value, unit };
 }
 
-const MAX_PRODUCTS_PER_PASS = 100;
-export const NUTRITION_NEXT_ITEM_RULE = `Scans up to ${MAX_PRODUCTS_PER_PASS} food products per pass; recipe nutrition updates as linked food products complete.`;
 const MAX_PRODUCTS_PER_BATCH = 20;
 const MAX_GROUPS_PER_PASS = 3;
 

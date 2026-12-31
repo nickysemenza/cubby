@@ -57,7 +57,7 @@ import {
   type RunPhraseRow,
 } from "~/domains/run/server/run-phrases";
 import { SHOP_NEXT_ITEM_RULE } from "~/domains/shop/server/repo/account-store";
-import { NUTRITION_NEXT_ITEM_RULE } from "~/domains/work/server/repo/nutrition-repair-discovery";
+import { NUTRITION_NEXT_ITEM_RULE } from "~/domains/work/server/repo/nutrition-repair-limits";
 import { formatInstant } from "~/lib/date-format";
 import { hourLabel, scheduleLabel } from "~/lib/household-schedule";
 import {
