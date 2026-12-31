@@ -1,3 +1,4 @@
+import CubbyKitCore
 import Foundation
 import Testing
 
@@ -88,6 +89,15 @@ struct PeriodSeriesTests {
         #expect(runs.map { $0.map(\.id) } == [["0", "1"], ["3"]])
         #expect(PeriodSeries.average(points([1, 0, nil, 5])) == 2)
         #expect(PeriodSeries.average(points([nil, 4])) == nil)
+    }
+
+    @Test func moneyThatCancelsComesToZero() {
+        let cancelling = points([0.1, 0.2, nil, -0.3])
+        #expect(PeriodSeries.total(cancelling) == 0)
+        #expect(PlotAdapter.format(PeriodSeries.total(cancelling) * 100, unit: .currencyCents) == "$0")
+        #expect(PeriodSeries.average(cancelling) == 0)
+        #expect(PeriodSeries.total(points([0.1, 0.2])) == 0.3)
+        #expect(PeriodSeries.total([]) == 0)
     }
 
     @Test func edgeLabelsPeakAndSettledAverage() {

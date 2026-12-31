@@ -127,11 +127,19 @@ package enum PeriodSeries {
             .max { ($0.value ?? -.infinity) < ($1.value ?? -.infinity) }
     }
 
-    /// The mean of the observed buckets; nil with fewer than two, where it says nothing.
+    /// The sum of money buckets, added in whole cents: charges and a refund that cancel come to
+    /// exactly 0, never a stray fraction of a cent.
+    package nonisolated static func total(_ points: [PeriodPoint]) -> Double {
+        let cents = points.compactMap(\.value).filter(\.isFinite)
+            .reduce(0) { $0 + Int(($1 * 100).rounded()) }
+        return Double(cents) / 100
+    }
+
+    /// The mean of the observed money buckets; nil with fewer than two, where it says nothing.
     package nonisolated static func average(_ points: [PeriodPoint]) -> Double? {
-        let values = points.compactMap(\.value).filter(\.isFinite)
-        guard values.count > 1 else { return nil }
-        return values.reduce(0, +) / Double(values.count)
+        let count = points.count { $0.value?.isFinite == true }
+        guard count > 1 else { return nil }
+        return total(points) / Double(count)
     }
 
     /// Mean of settled buckets, excluding a still-filling trailing bucket when at least two
