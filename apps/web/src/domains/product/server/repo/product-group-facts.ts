@@ -222,75 +222,24 @@ const STORAGE_CAPACITY =
   /\b(?:storage (?:bins?|box(?:es)?|containers?)|totes?)\b/iu;
 const isCapacity = (member: FactColumns) => STORAGE_CAPACITY.test(member.name);
 
-const normalizeUnitKey = (unit: string) =>
-  unit.trim().toLowerCase().replace(/\.$/u, "").replace(/\s+/gu, " ");
-
-const isMassUnitKey = (unit: string) =>
-  /^(?:m?g|mcg|kg|oz|lbs?|grams?|milligrams?|micrograms?|kilograms?|ounces?|pounds?)$/u.test(
-    unit,
-  );
-
-const isVolumeUnitKey = (unit: string) =>
-  /^(?:ml|l|ltr|fl\.?\s*oz|fluid ounces?|tsp|tbsp|cups?|pts?|qts?|gals?|millilit(?:er|re)s?|lit(?:er|re)s?|teaspoons?|tablespoons?|pints?|quarts?|gallons?)$/u.test(
-    unit,
-  );
-
-/** Whether stored mappings already connect `each` to mass or volume. */
-function eachConnectedDimensions(unitMappings: readonly WUnitMapping[]): {
-  mass: boolean;
-  volume: boolean;
-} {
-  if (unitMappings.length === 0) return { mass: false, volume: false };
-  const adj = new Map<string, string[]>();
-  const addEdge = (a: string, b: string) => {
-    const list = adj.get(a);
-    if (list) list.push(b);
-    else adj.set(a, [b]);
-  };
-  for (const mapping of unitMappings) {
-    if (
-      !Number.isFinite(mapping.a.value) ||
-      mapping.a.value <= 0 ||
-      !Number.isFinite(mapping.b.value) ||
-      mapping.b.value <= 0
-    )
-      continue;
-    const a = normalizeUnitKey(mapping.a.unit);
-    const b = normalizeUnitKey(mapping.b.unit);
-    if (!a || !b || a === b) continue;
-    addEdge(a, b);
-    addEdge(b, a);
-  }
-  const visited = new Set<string>(["each", "ea"]);
-  const queue = ["each", "ea"];
-  let mass = false;
-  let volume = false;
-  while (queue.length > 0) {
-    const current = queue.pop()!;
-    for (const next of adj.get(current) ?? []) {
-      if (isMassUnitKey(next)) mass = true;
-      if (isVolumeUnitKey(next)) volume = true;
-      if (!visited.has(next)) {
-        visited.add(next);
-        queue.push(next);
-      }
-    }
-  }
-  return { mass, volume };
-}
+const EACH_PROBE_PRICES: readonly ProductAveragePrice[] = [
+  { unit: "each", price: 1, count: 1, estimated: false },
+];
 
 /**
- * Quote every group's comparable unit prices in one engine crossing.
+ * Quote every group's comparable unit prices in one batched engine pass.
  *
  * Choosing the comparison basis stays separate from pricing: keep the
  * pack-count, ambiguity, capacity and filament rules; supply an unambiguous
- * stated size as a comparison-only conversion when stored mappings do not
- * already cover it; apply the count divisor exactly once. Services and
- * unpriced Products stay blank; genuine $0 and direct per-weight prices count.
+ * stated size as a comparison-only conversion only when the engine cannot
+ * already convert `1 each` to that dimension (without nutrition links); apply
+ * the count divisor exactly once. Services and unpriced Products stay blank;
+ * genuine $0 and direct per-weight prices count.
  */
 export function comparableUnitPricesBatch<Id extends string>(
   groups: readonly (readonly ComparablePriceMember<Id>[])[],
 ): Map<Id, UnitPrice>[] {
+  type BaseProduct = Omit<ProductQuoteInput, "unitMappings">;
   type CountSlot = {
     kind: "count";
     id: Id;
@@ -298,19 +247,30 @@ export function comparableUnitPricesBatch<Id extends string>(
     packCount: number;
     reqIndex: number;
   };
+  type ContinuousCandidate = {
+    kind: "continuous";
+    id: Id;
+    baseProduct: BaseProduct;
+    storedMappings: readonly WUnitMapping[];
+    capacity: boolean;
+    statedMass: number | null;
+    statedVolume: number | null;
+    probeIndex: number | null;
+  };
   type ContinuousSlot = {
     kind: "continuous";
     id: Id;
     massRef: { reqIndex: number; amountIndex: number };
     volumeRef: { reqIndex: number; amountIndex: number } | null;
   };
-  type GroupPlan = {
+  type GroupStage = {
     massUnit: "kg" | "oz";
-    slots: (CountSlot | ContinuousSlot)[];
+    items: (CountSlot | ContinuousCandidate)[];
   };
 
+  const probeRequests: { product: ProductQuoteInput; amounts: Amount[] }[] = [];
   const requests: { product: ProductQuoteInput; amounts: Amount[] }[] = [];
-  const plans: GroupPlan[] = [];
+  const stages: GroupStage[] = [];
 
   for (const members of groups) {
     const massUnit: "kg" | "oz" = members.some(
@@ -321,9 +281,9 @@ export function comparableUnitPricesBatch<Id extends string>(
     )
       ? "kg"
       : "oz";
-    const slots: (CountSlot | ContinuousSlot)[] = [];
+    const items: (CountSlot | ContinuousCandidate)[] = [];
     if (members.length < 2) {
-      plans.push({ massUnit, slots });
+      stages.push({ massUnit, items });
       continue;
     }
 
@@ -337,7 +297,7 @@ export function comparableUnitPricesBatch<Id extends string>(
       });
       const storedMappings = member.unitMappings ?? [];
       // Pass null for name and packageForm so quotes match the Product page header.
-      const baseProduct: Omit<ProductQuoteInput, "unitMappings"> = {
+      const baseProduct: BaseProduct = {
         id: member.shortcode,
         name: null,
         packageForm: null,
@@ -363,7 +323,7 @@ export function comparableUnitPricesBatch<Id extends string>(
             product: { ...baseProduct, unitMappings: [...storedMappings] },
             amounts: [{ value: 1, unit: "each" }],
           });
-          slots.push({
+          items.push({
             kind: "count",
             id: member.id,
             basisKey: `${only[0]}:${basisAmount}`,
@@ -384,12 +344,72 @@ export function comparableUnitPricesBatch<Id extends string>(
       };
       const statedMass = amount ? only("mass") : null;
       const statedVolume = amount && !capacity ? only("volume") : null;
-      const connected = eachConnectedDimensions(storedMappings);
-      // Bare "oz" emits both mass and volume; if stored mappings already
-      // disambiguated either dimension, do not invent the other one.
+      let probeIndex: number | null = null;
+      // Only ask the engine whether `1 each` already converts when the product
+      // both states a size and carries mappings, food portions, or label data.
+      if (
+        (statedMass !== null || statedVolume !== null) &&
+        (storedMappings.length > 0 ||
+          baseProduct.food !== null ||
+          baseProduct.labelNutrition !== null)
+      ) {
+        probeIndex = probeRequests.length;
+        const probeAmounts: Amount[] = [];
+        if (statedMass !== null) probeAmounts.push({ value: 1, unit: "g" });
+        if (statedVolume !== null) probeAmounts.push({ value: 1, unit: "ml" });
+        probeRequests.push({
+          product: {
+            ...baseProduct,
+            unitMappings: [...storedMappings],
+            averagePrices: EACH_PROBE_PRICES,
+          },
+          amounts: probeAmounts,
+        });
+      }
+
+      items.push({
+        kind: "continuous",
+        id: member.id,
+        baseProduct,
+        storedMappings,
+        capacity,
+        statedMass,
+        statedVolume,
+        probeIndex,
+      });
+    }
+
+    stages.push({ massUnit, items });
+  }
+
+  const probeQuotes =
+    probeRequests.length > 0 ? quoteProducts(probeRequests) : [];
+
+  const plans = stages.map(({ massUnit, items }) => {
+    const slots: (CountSlot | ContinuousSlot)[] = [];
+    for (const item of items) {
+      if (item.kind === "count") {
+        slots.push(item);
+        continue;
+      }
+      const {
+        id,
+        baseProduct,
+        storedMappings,
+        capacity,
+        statedMass,
+        statedVolume,
+        probeIndex,
+      } = item;
+      const probe = probeIndex !== null ? probeQuotes[probeIndex] : undefined;
+      const connectedMass = statedMass !== null && probe?.[0] != null;
+      const connectedVolume =
+        statedVolume !== null && probe?.[statedMass !== null ? 1 : 0] != null;
+      // Bare "oz" emits both mass and volume; if the engine already resolves
+      // `1 each` to either dimension, do not invent the other one.
       const ambiguousOunce = statedMass !== null && statedVolume !== null;
       const massExtra: WUnitMapping | null =
-        statedMass && !connected.mass && !(ambiguousOunce && connected.volume)
+        statedMass && !connectedMass && !(ambiguousOunce && connectedVolume)
           ? {
               a: { value: 1, unit: "each" },
               b: {
@@ -402,7 +422,7 @@ export function comparableUnitPricesBatch<Id extends string>(
             }
           : null;
       const volumeExtra: WUnitMapping | null =
-        statedVolume && !connected.volume && !(ambiguousOunce && connected.mass)
+        statedVolume && !connectedVolume && !(ambiguousOunce && connectedMass)
           ? {
               a: { value: 1, unit: "each" },
               b: {
@@ -433,7 +453,7 @@ export function comparableUnitPricesBatch<Id extends string>(
         });
         slots.push({
           kind: "continuous",
-          id: member.id,
+          id,
           massRef: { reqIndex: massReqIndex, amountIndex: 0 },
           volumeRef: { reqIndex: volumeReqIndex, amountIndex: 0 },
         });
@@ -456,15 +476,14 @@ export function comparableUnitPricesBatch<Id extends string>(
         });
         slots.push({
           kind: "continuous",
-          id: member.id,
+          id,
           massRef: { reqIndex, amountIndex: 0 },
           volumeRef: capacity ? null : { reqIndex, amountIndex: 1 },
         });
       }
     }
-
-    plans.push({ massUnit, slots });
-  }
+    return { massUnit, slots };
+  });
 
   const allQuotes = quoteProducts(requests);
   const quotedDollar = (
@@ -539,19 +558,6 @@ export function comparableUnitPricesBatch<Id extends string>(
       ]),
     );
   });
-}
-
-/**
- * One basis for the whole group, or no unit prices at all. A Product with both
- * an amount and a count does not say whether the amount is each or in total,
- * so it is priced by count only, against the same noun and stated amount.
- * Quantities come from the Product's whole text, not the fact alone: "1 oz"
- * out of "12 x 1 oz" does not price the pack as one ounce.
- */
-export function comparableUnitPrices<Id extends string>(
-  members: readonly ComparablePriceMember<Id>[],
-): Map<Id, UnitPrice> {
-  return comparableUnitPricesBatch([members])[0] ?? new Map();
 }
 
 const APPAREL_ORDER = new Map<string, number>([
