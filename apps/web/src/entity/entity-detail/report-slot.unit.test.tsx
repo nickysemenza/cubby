@@ -3,6 +3,7 @@ import type {
   ReportCommand,
 } from "@cubby/schemas/entity-report";
 import { shortcode } from "@cubby/schemas/identifiers";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   fireEvent,
   render,
@@ -19,18 +20,24 @@ import {
   vi,
 } from "vite-plus/test";
 
-import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import {
+  createEditorBrowserTestHarness as createBrowserTestHarness,
+  seedEditorTestMetadata,
+} from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { EntityActionClipboardProvider } from "~/entity/actions/entity-action-runtime";
 import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
 } from "~/entity/components/ref-link/reference-title";
+import { entityDetailFor } from "~/entity/entity-detail";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import {
   invalidateOperationTags,
   matchesDatabaseChanges,
 } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { getContext } from "~/integrations/tanstack-query/query-context";
 
 import { DetailActionProvider } from "./detail-action-bar";
 import { RecordsFigure, ReportFigure } from "./record-signals";
@@ -598,7 +605,535 @@ describe("EntityReportSlot records", () => {
       ]);
       expect(screen.queryByRole("table")).not.toBeInTheDocument();
       expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
-      expect(screen.getByText("Average of 12")).toBeInTheDocument();
+      const plainFooter = screen.getByText("Average of 12").parentElement;
+      expect(plainFooter).not.toHaveClass(
+        "pe-[calc(2.25rem+var(--brand-space-4))]",
+      );
+    });
+
+    it("renders relative dates, split not-averaged lines, muted rows, and saved-Price row menus on desktop and phone", async () => {
+      const ESTIMATE_ID = shortcode("PRC-4K7M");
+      const FOLDED_A_ID = shortcode("PRC-8N2R");
+      const FOLDED_B_ID = shortcode("PRC-9P3S");
+      const copied: string[][] = [];
+      const priceReport = (): EntityReportOut => ({
+        blocks: [
+          {
+            kind: "table",
+            columns: ["Seller", "Date", "Type", "Price", "For", "Unit price"],
+            rows: [
+              {
+                id: ESTIMATE_ID,
+                ref: { entity: "price", id: ESTIMATE_ID },
+                cells: [
+                  "No seller",
+                  "Jun 1, 2026",
+                  "Estimate",
+                  "$9.00",
+                  "1 each · 2 oz",
+                  "$4.50/oz · not averaged",
+                ],
+                presentation: {
+                  "0": { kind: "records", records: [] },
+                  "2": {
+                    kind: "records",
+                    records: [
+                      {
+                        label: "Estimate",
+                        ref: { entity: "price", id: ESTIMATE_ID },
+                      },
+                    ],
+                  },
+                  "3": { kind: "figure" },
+                  "5": { kind: "figure" },
+                },
+                compact: {
+                  value: "$4.50/oz",
+                  detail: [
+                    "Jun 1, 2026",
+                    "Estimate",
+                    "$9 for 1 each (2 oz)",
+                    "not averaged",
+                  ],
+                },
+                date: { column: 1, day: "2026-06-01" },
+                muted: true,
+                savedPrices: [
+                  {
+                    id: ESTIMATE_ID,
+                    label: "Estimate · $9 for 1 each",
+                    estimated: true,
+                  },
+                ],
+              },
+              {
+                id: FOLDED_A_ID,
+                ref: { entity: "price", id: FOLDED_A_ID },
+                cells: [
+                  "Synthetic Market",
+                  "Apr 10, 2026",
+                  "Seen, also estimated",
+                  "$40.00",
+                  "1 lb",
+                  "$2.50/oz",
+                ],
+                presentation: {
+                  "0": {
+                    kind: "records",
+                    records: [
+                      {
+                        label: "Synthetic Market",
+                        ref: { entity: "vendor", id: "VEN-4K7M" },
+                      },
+                    ],
+                  },
+                  "2": {
+                    kind: "records",
+                    records: [
+                      {
+                        label: "Seen",
+                        ref: { entity: "price", id: FOLDED_A_ID },
+                      },
+                      {
+                        label: "Estimate",
+                        ref: { entity: "price", id: FOLDED_B_ID },
+                      },
+                    ],
+                  },
+                  "3": { kind: "figure" },
+                  "5": { kind: "figure" },
+                },
+                compact: {
+                  value: "$2.50/oz",
+                  detail: [
+                    "Apr 10, 2026",
+                    "Seen, also estimated",
+                    "$40 for 1 lb",
+                  ],
+                },
+                date: { column: 1, day: "2026-04-10" },
+                savedPrices: [
+                  {
+                    id: FOLDED_A_ID,
+                    label: "Seen · $40 for 1 lb",
+                    estimated: false,
+                  },
+                  {
+                    id: FOLDED_B_ID,
+                    label: "Estimate · $2.50 for 1 oz",
+                    estimated: true,
+                  },
+                ],
+              },
+              {
+                id: "EXP-4K7M",
+                ref: { entity: "expense", id: "EXP-4K7M" },
+                cells: [
+                  "Synthetic Shop",
+                  "May 1, 2025",
+                  "Paid",
+                  "$4.00",
+                  "1 each · 2 oz",
+                  "$2/oz",
+                ],
+                presentation: {
+                  "0": {
+                    kind: "records",
+                    records: [
+                      {
+                        label: "Synthetic Shop",
+                        ref: { entity: "vendor", id: "VEN-8N2R" },
+                      },
+                    ],
+                  },
+                  "2": {
+                    kind: "records",
+                    records: [
+                      {
+                        label: "Paid",
+                        ref: { entity: "expense", id: "EXP-4K7M" },
+                      },
+                    ],
+                  },
+                  "3": { kind: "figure" },
+                  "5": { kind: "figure" },
+                },
+                compact: {
+                  value: "$2/oz",
+                  detail: ["May 1, 2025", "Paid", "$4 for 1 each (2 oz)"],
+                },
+                date: { column: 1, day: "2025-05-01" },
+              },
+            ],
+            footer: { label: "Average of 2", value: "$2.25/oz" },
+            holdsRows: true,
+          },
+        ],
+      });
+
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date("2026-12-31T18:00:00Z"));
+      try {
+        answer = priceReport;
+        const desktop = render(
+          <EntityActionClipboardProvider
+            port={{
+              copyShortcodes: async (codes) => {
+                copied.push([...codes]);
+                return true;
+              },
+              copyIdentifiers: async () => true,
+            }}
+          >
+            <EntityReportSlot {...props} />
+          </EntityActionClipboardProvider>,
+          { wrapper: harness.wrapper },
+        );
+
+        const estimateRow = await screen.findByRole("row", {
+          name: /No seller/u,
+        });
+        const foldedRow = screen.getByRole("row", {
+          name: /Synthetic Market/u,
+        });
+        const paidRow = screen.getByRole("row", { name: /Synthetic Shop/u });
+
+        // Muted row uses muted-foreground token (WCAG AA), relative date sits under date,
+        // and "not averaged" sits on its own line.
+        expect(estimateRow).toHaveClass("text-muted-foreground");
+        expect(estimateRow).toHaveTextContent("Jun 1, 2026");
+        expect(estimateRow).toHaveTextContent("7 mo ago");
+        expect(within(estimateRow).getByText("$4.50/oz")).toBeInTheDocument();
+        expect(
+          within(estimateRow).getByText("not averaged"),
+        ).toBeInTheDocument();
+        expect(foldedRow).not.toHaveClass("text-muted-foreground");
+
+        // Purchase-only row has no "…" button and right-click does not open a price menu.
+        expect(
+          within(paidRow).queryByRole("button", { name: "Price actions" }),
+        ).toBeNull();
+        const paidContextEvent = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+        });
+        paidRow.dispatchEvent(paidContextEvent);
+        expect(paidContextEvent.defaultPrevented).toBe(false);
+
+        // Single saved Price row menu via "…": Edit, Mark as a real price, Copy code, Delete, each with icon.
+        fireEvent.click(
+          within(estimateRow).getByRole("button", { name: "Price actions" }),
+        );
+        const menu = await screen.findByRole("menu");
+        const menuItems = within(menu).getAllByRole("menuitem");
+        expect(menuItems.map((item) => item.textContent)).toEqual([
+          "Edit",
+          "Mark as a real price",
+          "Copy code",
+          "Delete",
+        ]);
+        for (const item of menuItems) {
+          expect(item.querySelector("svg")).not.toBeNull();
+        }
+        fireEvent.click(
+          within(menu).getByRole("menuitem", { name: "Copy code" }),
+        );
+        expect(copied).toEqual([[ESTIMATE_ID]]);
+
+        // Desktop right-click on multi-savedPrice row groups actions under each label.
+        const multiContextEvent = new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 200,
+        });
+        foldedRow.dispatchEvent(multiContextEvent);
+        expect(multiContextEvent.defaultPrevented).toBe(true);
+        const multiMenu = await screen.findByRole("menu", {
+          name: "Price actions",
+        });
+        expect(
+          within(multiMenu).getByText("Seen · $40 for 1 lb"),
+        ).toBeInTheDocument();
+        expect(
+          within(multiMenu).getByText("Estimate · $2.50 for 1 oz"),
+        ).toBeInTheDocument();
+        expect(
+          within(multiMenu).getByRole("menuitem", { name: "Mark as estimate" }),
+        ).toBeInTheDocument();
+        expect(
+          within(multiMenu).getByRole("menuitem", {
+            name: "Mark as a real price",
+          }),
+        ).toBeInTheDocument();
+
+        desktop.unmount();
+
+        // Phone layout: relative date replaces matching compact detail, muted styling applies,
+        // and the ≥44px menu button sits outside the row's stretched link.
+        vi.stubGlobal(
+          "matchMedia",
+          vi.fn((query: string) => ({
+            matches: query.includes("max-width"),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          })),
+        );
+        render(<EntityReportSlot {...props} />, { wrapper: harness.wrapper });
+        const list = await screen.findByTestId("phone-rows");
+        const [phoneEstimate, phoneFolded, phonePaid] =
+          within(list).getAllByRole("listitem");
+        expect(phoneEstimate?.textContent).toContain("7 mo ago");
+        expect(phoneEstimate?.textContent).not.toContain("Jun 1, 2026");
+        expect(within(phoneEstimate!).getByText("$4.50/oz")).toHaveClass(
+          "text-muted-foreground",
+        );
+        const phoneMenuButton = within(phoneEstimate!).getByRole("button", {
+          name: "Price actions",
+        });
+        expect(phoneMenuButton.closest("a")).toBeNull();
+        expect(phoneMenuButton).toHaveClass("size-11");
+        expect(
+          within(phoneFolded!).getByRole("button", { name: "Price actions" }),
+        ).toHaveClass("size-11");
+        expect(
+          within(phonePaid!).queryByRole("button", { name: "Price actions" }),
+        ).toBeNull();
+        // Phone footer reserves the row-menu column when any row has a menu.
+        expect(screen.getByText("Average of 2").parentElement).toHaveClass(
+          "pe-[calc(2.25rem+var(--brand-space-4))]",
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("refreshes the prices list, footer, and product detail header together after toggle and delete via existing tag invalidation", async () => {
+      const PRICE_ID = shortcode("PRC-4K7M");
+      let estimated = false;
+      let deleted = false;
+      let detailReads = 0;
+      let reportReads = 0;
+
+      const productionClient = getContext().queryClient;
+      seedEditorTestMetadata(productionClient);
+
+      restoreDispatch();
+      restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+        calls.push({ operation, input });
+        if (operation === "entityReport.get") {
+          reportReads += 1;
+          return {
+            ok: true,
+            data: {
+              blocks: [
+                {
+                  kind: "table",
+                  columns: [
+                    "Seller",
+                    "Date",
+                    "Type",
+                    "Price",
+                    "For",
+                    "Unit price",
+                  ],
+                  rows: deleted
+                    ? []
+                    : [
+                        {
+                          id: PRICE_ID,
+                          ref: { entity: "price", id: PRICE_ID },
+                          cells: [
+                            "Synthetic Market",
+                            "Jun 1, 2026",
+                            estimated ? "Estimate" : "Seen",
+                            "$9.00",
+                            "1 each",
+                            "$9/ea",
+                          ],
+                          presentation: {
+                            "3": { kind: "figure" },
+                            "5": { kind: "figure" },
+                          },
+                          date: { column: 1, day: "2026-06-01" },
+                          savedPrices: [
+                            {
+                              id: PRICE_ID,
+                              label: `${estimated ? "Estimate" : "Seen"} · $9 for 1 each`,
+                              estimated,
+                            },
+                          ],
+                        },
+                      ],
+                  footer: deleted
+                    ? undefined
+                    : {
+                        label: "Average of 2",
+                        value: estimated ? "$4/ea" : "$6.50/ea",
+                      },
+                  holdsRows: true,
+                  empty: "None yet.",
+                },
+              ],
+            },
+          };
+        }
+        if (operation === "entity.detail") {
+          return { ok: true, data: null };
+        }
+        if (operation === "entity.mutate") {
+          const payload = input as {
+            action: string;
+            entity: string;
+            id?: string;
+            ids?: string[];
+            data?: { estimated?: boolean };
+          };
+          if (payload.action === "update" && payload.entity === "price") {
+            estimated = payload.data?.estimated ?? estimated;
+            return {
+              ok: true,
+              data: {
+                action: "update",
+                entity: "price",
+                item: {
+                  id: PRICE_ID,
+                  productId: "PRD-4K7M",
+                  vendorId: null,
+                  price: 9,
+                  amount: { value: 1, unit: "each" },
+                  seenOn: "2026-06-01",
+                  estimated,
+                  sourceUrl: null,
+                  note: null,
+                  displayName: "Synthetic Market · Jun 1, 2026",
+                  productName: "Synthetic test product",
+                  vendorName: "Synthetic Market",
+                  unitPrice: "$9/ea",
+                  createdAt: "2026-06-01T00:00:00.000Z",
+                  updatedAt: "2026-06-01T00:00:00.000Z",
+                },
+              },
+            };
+          }
+          if (payload.action === "delete" && payload.entity === "price") {
+            deleted = true;
+            return {
+              ok: true,
+              data: {
+                action: "delete",
+                entity: "price",
+                deletedReferences: [{ entity: "price", id: PRICE_ID }],
+                sideEffects: [],
+              },
+            };
+          }
+        }
+        if (operation === "entity.connections") {
+          return {
+            ok: true,
+            data: { summary: { total: 0, direct: 0 }, items: [] },
+          };
+        }
+        throw new Error(`Unexpected operation: ${operation}`);
+      });
+
+      function ProductHeaderUnitPrice() {
+        const detailOptions =
+          entityDetailFor("product").queryOptions("PRD-4K7M");
+        const detail = useQuery({
+          queryKey: detailOptions.queryKey,
+          meta: detailOptions.meta,
+          queryFn: async () => {
+            detailReads += 1;
+            return {
+              id: "PRD-4K7M",
+              unitPrice: deleted ? "—" : estimated ? "$4/ea" : "$6.50/ea",
+            };
+          },
+        });
+        return (
+          <output data-testid="header-unit-price">
+            {detail.data?.unitPrice ?? "loading"}
+          </output>
+        );
+      }
+
+      // Mount with productionClient directly inside router (outer wrapper provides router, inner replaces QueryClient).
+      const InnerWrapper = ({ children }: { children: React.ReactNode }) => (
+        <harness.wrapper>
+          <QueryClientProvider client={productionClient}>
+            {children}
+          </QueryClientProvider>
+        </harness.wrapper>
+      );
+
+      render(
+        <>
+          <ProductHeaderUnitPrice />
+          <EntityReportSlot {...props} />
+        </>,
+        { wrapper: InnerWrapper },
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("header-unit-price")).toHaveTextContent(
+          "$6.50/ea",
+        ),
+      );
+      expect(await screen.findByText("Average of 2")).toBeInTheDocument();
+      expect(reportReads).toBe(1);
+      expect(detailReads).toBe(1);
+
+      // 0. Clicking Edit opens the Price edit dialog for this saved Price.
+      fireEvent.click(screen.getByRole("button", { name: "Price actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+      const editDialog = await screen.findByRole("dialog");
+      expect(editDialog).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          calls.filter(({ operation }) => operation === "entity.detail"),
+        ).toEqual([
+          expect.objectContaining({
+            input: expect.objectContaining({
+              entity: "price",
+              shortcode: PRICE_ID,
+            }),
+          }),
+        ]),
+      );
+      fireEvent.keyDown(editDialog, { key: "Escape" });
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+
+      // 1. Toggle estimate -> both report and product detail refetch together.
+      fireEvent.click(screen.getByRole("button", { name: "Price actions" }));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Mark as estimate" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("header-unit-price")).toHaveTextContent(
+          "$4/ea",
+        ),
+      );
+      expect(screen.getByText("Estimate")).toBeInTheDocument();
+      expect(reportReads).toBe(2);
+      expect(detailReads).toBe(2);
+
+      // 2. Delete -> confirm in DeleteEntityDialog -> both report and product detail refetch together.
+      fireEvent.click(screen.getByRole("button", { name: "Price actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent("Estimate · $9 for 1 each");
+      fireEvent.click(within(dialog).getByRole("button", { name: /^Delete/u }));
+      await waitFor(() =>
+        expect(screen.getByTestId("header-unit-price")).toHaveTextContent("—"),
+      );
+      expect(await screen.findByText("None yet.")).toBeInTheDocument();
+      expect(reportReads).toBe(3);
+      expect(detailReads).toBe(3);
+      productionClient.clear();
     });
   });
 

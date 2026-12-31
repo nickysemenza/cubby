@@ -29,6 +29,29 @@ const unitPriceReadInput = rawProductList.pick({
 const measuredPricesSchema = z.array(productMeasuredPrice);
 const averagePricesSchema = z.array(productAveragePrice);
 
+type ProductAveragedPrices = ReturnType<
+  typeof getProductDisplays
+>[number]["averaged"];
+
+const SERVICE_UNIT_PRICE_DETAIL_LABEL =
+  "Not applicable—charges may cover different periods, usage, or seats. See Cost.";
+
+const formatUnitPriceDetailLabel = (
+  label: string | null,
+  averaged: ProductAveragedPrices,
+  service: boolean,
+): string | null => {
+  if (service) return SERVICE_UNIT_PRICE_DETAIL_LABEL;
+  if (label === null || averaged === null || averaged.count <= 1) return label;
+  const allEstimated =
+    averaged.groups.length > 0 &&
+    averaged.groups.every((group) => group.estimated);
+  const countText = allEstimated
+    ? `average of ${averaged.count} estimated prices`
+    : `average of ${averaged.count}`;
+  return `${label} · ${countText}`;
+};
+
 type ProductUnitPriceProjection = Pick<
   RawProductDetail,
   "unitPriceMappings"
@@ -92,9 +115,11 @@ export function projectProductUnitPriceBatch(
       values: {
         unitPrice,
         unitPriceLabel: label,
-        unitPriceDetailLabel: service
-          ? "Not applicable—charges may cover different periods, usage, or seats. See Cost."
-          : label,
+        unitPriceDetailLabel: formatUnitPriceDetailLabel(
+          label,
+          display.averaged,
+          service,
+        ),
       },
     };
   });
@@ -121,8 +146,10 @@ export const productUnitPriceDetailFields = (
   if (!display) throw new Error("Product display batch omitted its input");
   return {
     unitPriceMappings: display.unitPriceMappings,
-    unitPriceDetailLabel: service
-      ? "Not applicable—charges may cover different periods, usage, or seats. See Cost."
-      : unitPriceLabel(display.unitPrice),
+    unitPriceDetailLabel: formatUnitPriceDetailLabel(
+      unitPriceLabel(display.unitPrice),
+      display.averaged,
+      service,
+    ),
   };
 };

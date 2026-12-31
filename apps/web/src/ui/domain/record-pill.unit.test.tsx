@@ -186,6 +186,32 @@ describe("shared record layout components", () => {
     expect(context.className).toContain("wrap-anywhere");
   });
 
+  it("reserves label min-content width and wraps long column KeyNumbers values", () => {
+    const { container } = render(
+      <KeyNumbers
+        label="Product figures"
+        layout="column"
+        items={[
+          {
+            id: "field:unitPrice",
+            label: "Unit price",
+            value: "$2.50/oz · $0.088/g · average of 3 estimated prices",
+          },
+        ]}
+      />,
+    );
+
+    const row = container.querySelector('[data-key-number="field:unitPrice"]');
+    expect(row?.className).toContain(
+      "grid-cols-[minmax(min-content,1fr)_minmax(0,auto)]",
+    );
+    const value = screen.getByText(
+      "$2.50/oz · $0.088/g · average of 3 estimated prices",
+    );
+    expect(value.className).toContain("wrap-break-word");
+    expect(value.className).toContain("text-balance");
+  });
+
   it("constrains wrapped PageHeader actions and wraps long titles, breadcrumbs, and facts", () => {
     const { rerender } = render(
       <PageHeader

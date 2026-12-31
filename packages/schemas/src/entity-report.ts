@@ -11,7 +11,7 @@ import {
   type CollectionActionId,
 } from "./entity-definitions/collection-actions";
 import { SECTION_ACTION_IDS } from "./entity-section-actions";
-import { cookbookShortcode, runShortcode } from "./identifiers";
+import { cookbookShortcode, priceShortcode, runShortcode } from "./identifiers";
 import { recipeDecisions } from "./recipe-shared";
 import {
   workflowCommandRequest,
@@ -202,6 +202,25 @@ const reportTable = z.object({
        */
       compact: z
         .object({ value: z.string(), detail: z.array(z.string()) })
+        .optional(),
+      /**
+       * The day behind the text in `column`, so each client can say how long ago
+       * it was. A `compact.detail` entry with that same text is this day too.
+       */
+      date: z
+        .object({ column: z.number().int().nonnegative(), day: z.iso.date() })
+        .optional(),
+      /** A row its table's footer leaves out, drawn quieter. */
+      muted: z.boolean().optional(),
+      /** The saved Prices this row speaks for; each has its own row-menu actions. */
+      savedPrices: z
+        .array(
+          z.object({
+            id: priceShortcode,
+            label: z.string(),
+            estimated: z.boolean(),
+          }),
+        )
         .optional(),
     }),
   ),

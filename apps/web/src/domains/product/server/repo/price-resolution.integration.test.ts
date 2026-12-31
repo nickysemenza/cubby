@@ -1229,10 +1229,10 @@ describe("Product valuation price resolution on canonical reads", () => {
       noSellerRow.item,
     );
     expect(fieldValueOf(sameDetail.fields.unitPriceDetailLabel)).toBe(
-      "$2.50/oz · $0.088/g",
+      "$2.50/oz · $0.088/g · average of 2",
     );
     expect(fieldValueOf(noSellerDetail.fields.unitPriceDetailLabel)).toBe(
-      "$2.67/oz · $0.094/g",
+      "$2.67/oz · $0.094/g · average of 3",
     );
 
     // (2) Direct $10 purchase plus kit shares of $2 and $6 -> average $6.
@@ -1407,7 +1407,7 @@ describe("Product valuation price resolution on canonical reads", () => {
       ).item,
     );
     expect(fieldValueOf(bulkDetail.fields.unitPriceDetailLabel)).toBe(
-      "$0.188/oz · $0.00661/g",
+      "$0.188/oz · $0.00661/g · average of 2",
     );
 
     // (4) $2 and $6 quotes read $4 on both the Product and its Ingredient.
@@ -1483,7 +1483,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     // Valuation price stays the winning saved Price ($6), while unit price averages to $4/ea.
     expect(fieldValueOf(quotedProductDetail.fields.price)).toBe(6);
     expect(fieldValueOf(quotedProductDetail.fields.unitPriceDetailLabel)).toBe(
-      "$4/ea",
+      "$4/ea · average of 2",
     );
 
     const publicIngs = await publicFieldEnvelopeRows({
