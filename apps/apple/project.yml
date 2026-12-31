@@ -437,9 +437,8 @@ schemes:
     run:
       config: Debug
   # Used by `pnpm apple check host` / CI host tests: runs CubbyKit, CLI, and
-  # CubbyDesignSystem host tests through the shared app workspace so package
-  # resolution, SourcePackages, and the compilation cache are shared without
-  # compiling CubbyAppCore, CubbyRecords, CubbyPhoto, or Sentry.
+  # CubbyDesignSystem and demo household host tests through the shared app workspace,
+  # with shared package resolution, SourcePackages, and compilation cache.
   Cubby-Host-Tests:
     build:
       preActions:
@@ -456,6 +455,7 @@ schemes:
         - package: CubbyKit/CubbyKitTests
         - package: CubbyKit/CubbyCLITests
         - package: CubbyFeatures/CubbyDesignSystemTests
+        - package: CubbyFeatures/CubbyDemoHouseholdTests
   # Used by `pnpm apple check app` / CI simulator build-for-testing: compiles the iOS app,
   # extensions, and `Cubby-iOS-Tests` without re-compiling `CubbyKitTests` (which the host job
   # already compiles and runs on macOS). `Cubby-iOS` keeps both for Xcode ⌘U.

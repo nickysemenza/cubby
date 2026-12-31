@@ -43,6 +43,8 @@ Wait until `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`, 
 
 Sign in locally through `GET <origin>/__dev/login?next=/`, which authenticates the synthetic dev user (`dev@cubby.localhost`) and sets a real session cookie. Native clients and CLI requests can call `GET <origin>/__dev/login?native=true` to receive a signed `set-auth-token` header.
 
+For meals and photos that match across web, simulator and tests, seed the [demo household](../../../fixtures/demo-household/README.md).
+
 ### Live production web
 
 Production runs at `https://cubby.nickysemenza.com`. Nothing launches locally. Treat production checks as read-only unless the user explicitly authorized a write.

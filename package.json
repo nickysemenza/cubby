@@ -16,6 +16,7 @@
     "./tooling/simulator-server": "./apps/apple/tooling/lib/simulator-server.ts",
     "./agent-skills/*": "./.agents/skills/*",
     "./guide/*": "./docs/guide/*",
+    "./demo-household": "./fixtures/demo-household/schema.ts",
     "./recipe-fixtures/*": "./crates/cubby-html/fixtures/*"
   },
   "scripts": {
@@ -41,6 +42,7 @@
     "test:e2e:local": "pnpm --dir apps/web exec vpx tooling/e2e/local-e2e.ts",
     "test:e2e:sim": "pnpm --dir apps/web exec vpx tooling/native/sim-e2e.ts",
     "apple": "node apps/apple/tooling/apple.ts",
+    "demo:sim": "node apps/apple/tooling/demo-household-sim.ts",
     "wasm": "vp run modules",
     "deploy:prod": "pnpm --filter @cubby/web run deploy:prod",
     "prepare": "[ ! -e .git ] || vp config --no-agent",

@@ -129,7 +129,12 @@ const typecheckRootCache = {
 // Under file tracing, Postgres and Playwright shards read Worker sources,
 // root configs (PostCSS probes the root), and their own test inputs. Workflows
 // provision Node and Chromium, the lockfile pins Postgres, and crates build WASM.
-const testSource = ["*.{ts,json,jsonc,yaml,toml}", ".github/**", ...webBase];
+const testSource = [
+  "*.{ts,json,jsonc,yaml,toml}",
+  ".github/**",
+  "fixtures/demo-household/**",
+  ...webBase,
+];
 const integrationSource = [
   ...testSource,
   "!apps/web/tests/e2e/**/*.spec.ts",

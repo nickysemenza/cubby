@@ -3,16 +3,6 @@ import CubbyKitCore
 import Foundation
 import Vision
 
-public struct PhotoClassification: Codable, Hashable, Sendable {
-    public let identifier: String
-    public let confidence: Double
-
-    public init(identifier: String, confidence: Double) {
-        self.identifier = identifier
-        self.confidence = confidence
-    }
-}
-
 public struct PhotoRecognizedText: Codable, Hashable, Sendable {
     public let text: String
     public let confidence: Double

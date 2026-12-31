@@ -6,6 +6,7 @@ import { seedFixturePack } from "./fixture-pack";
 const LOCAL_FIXTURE_PACKS = [
   "core",
   "recipes",
+  "demo-household",
   "images",
   "purchase",
   "garden",

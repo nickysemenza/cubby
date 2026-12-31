@@ -139,6 +139,12 @@ public struct PhotoAnalysisStorageSummary: Sendable, Equatable {
 /// to convert rows would repeat the device freeze this database replaces.
 public actor PhotoAnalysisStore {
     private static let table = "photo_analysis"
+    #if DEBUG && targetEnvironment(simulator)
+        // The demo household tool pins only its own rows in a Debug simulator.
+        private static let mayReplaceClassification = "photo_analysis.classify_version != 2147483647"
+    #else
+        private static let mayReplaceClassification = "1"
+    #endif
     private let database: DatabaseQueue
     /// nil for an in-memory store; otherwise the `.sqlite` file backing `database`, for
     /// `storageSummary()` to report and locate sidecar files against.
@@ -269,6 +275,7 @@ public actor PhotoAnalysisStore {
                       categories = excluded.categories, top_labels = excluded.top_labels,
                       classify_version = excluded.classify_version, classify_ms = excluded.classify_ms,
                       classified_at = excluded.classified_at
+                    WHERE \(Self.mayReplaceClassification)
                     """)
             for write in writes {
                 try statement.execute(arguments: [
@@ -302,6 +309,7 @@ public actor PhotoAnalysisStore {
                       classify_version = excluded.classify_version, classified_at = excluded.classified_at,
                       full_analysis = excluded.full_analysis,
                       full_analysis_version = excluded.full_analysis_version
+                    WHERE \(Self.mayReplaceClassification)
                     """,
                 arguments: [
                     "id": localIdentifier,
@@ -708,6 +716,7 @@ public actor PhotoAnalysisStore {
         // A classification can arrive before the initial hash. Invalidate derived evidence
         // only when there is a previously hashed asset and its modification date changes.
         let changed = """
+            \(Self.mayReplaceClassification) AND
             photo_analysis.perceptual_hash IS NOT NULL AND
             photo_analysis.modification_date IS NOT excluded.modification_date
             """
