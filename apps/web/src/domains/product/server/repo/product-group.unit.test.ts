@@ -1,8 +1,14 @@
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import type { ProductAveragePrice } from "@cubby/schemas/product-fields";
+import { testShortcode } from "@cubby/schemas/testing";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
+import { getProductDisplays } from "~/lib/unit-mapping-utils";
+
 import {
-  comparableUnitPrices,
+  type ComparablePriceMember,
+  comparableUnitPricesBatch,
   parseSortableNumber,
   readProductGroupFacts,
   sharedMeasures,
@@ -114,23 +120,55 @@ describe("product group facts", () => {
     ).toEqual({ amount: { value: "1 kg", from: "name" } });
   });
 
+  const avg = (
+    price: number | null,
+    unit = "each",
+    options: { count?: number; estimated?: boolean } = {},
+  ): ProductAveragePrice[] =>
+    price === null
+      ? []
+      : [
+          {
+            unit,
+            price,
+            count: options.count ?? 1,
+            estimated: options.estimated ?? false,
+          },
+        ];
+
+  const comparable = (members: readonly ComparablePriceMember[]) =>
+    comparableUnitPricesBatch([members])[0] ?? new Map();
+
   const priced = (
     member: string,
-    price: number | null,
+    price: number | null | ProductAveragePrice[],
     stated: { amount?: string; count?: string },
     name = `Quillmoor Lamp Oil, ${stated.amount ?? stated.count}`,
+    extra: {
+      size?: string | null;
+      service?: boolean;
+      food?: FoodSummary | null;
+      unitMappings?: {
+        a: { value: number; unit: string };
+        b: { value: number; unit: string };
+      }[];
+    } = {},
   ) => {
-    const product = { ...plain, name };
+    const product = { ...plain, size: extra.size ?? null, name };
     return {
       ...product,
       id: member,
-      price,
+      shortcode: testShortcode("product", `cmp-${member}`),
+      averagePrices: Array.isArray(price) ? price : avg(price),
+      ...(extra.service !== undefined ? { service: extra.service } : {}),
+      ...(extra.food !== undefined ? { food: extra.food } : {}),
+      ...(extra.unitMappings ? { unitMappings: extra.unitMappings } : {}),
       facts: verifiedFacts(product, stated),
     };
   };
 
   it("prices units only on a basis at least two members state", () => {
-    const prices = comparableUnitPrices([
+    const prices = comparable([
       priced("a", 8, { amount: "16 oz" }),
       priced("b", 12, { amount: "2 lb" }),
       priced("c", 9, { count: "6 pack" }),
@@ -139,7 +177,7 @@ describe("product group facts", () => {
     expect(prices.get("b")?.price).toBeCloseTo(0.375, 5);
     expect(prices.has("c")).toBe(false);
     expect(
-      comparableUnitPrices([
+      comparable([
         priced("a", 8, { amount: "16 oz" }),
         priced("b", null, { amount: "1 l" }),
       ]).size,
@@ -152,11 +190,11 @@ describe("product group facts", () => {
       priced("ambiguous", 4, { amount: "8 oz" }),
       priced("mass", 8, { amount: "1 lb" }),
     ];
-    const prices = comparableUnitPrices(members);
+    const prices = comparable(members);
     expect(prices.get("ambiguous")).toMatchObject({ unit: "oz" });
     expect(prices.get("mass")).toMatchObject({ unit: "oz" });
     expect(prices.has("volume")).toBe(false);
-    expect(comparableUnitPrices([...members].reverse())).toEqual(prices);
+    expect(comparable([...members].reverse())).toEqual(prices);
   });
 
   it("converts a length with a Unicode fraction slash to millimeters", () => {
@@ -164,7 +202,7 @@ describe("product group facts", () => {
   });
 
   it("reads a fraction, and never a nutrition claim, as the amount", () => {
-    const prices = comparableUnitPrices([
+    const prices = comparable([
       priced("a", 2, { amount: "1/2 oz" }),
       priced(
         "b",
@@ -210,10 +248,11 @@ describe("product group facts", () => {
       const size = `${count} count`;
       const row = {
         id: String(count),
+        shortcode: testShortcode("product", `bat-${count}`),
         name: `Synthetic AA Battery ${count} pack`,
         size,
         color: null,
-        price: 12,
+        averagePrices: avg(12),
         facts: {
           amount: { value: size, from: "size" as const },
           size: { value: size, from: "size" as const },
@@ -228,11 +267,11 @@ describe("product group facts", () => {
       { count: { value: "4 count", from: "size" } },
       { count: { value: "12 count", from: "size" } },
     ]);
-    expect(comparableUnitPrices(batteries).get("4")).toMatchObject({
+    expect(comparable(batteries).get("4")).toMatchObject({
       price: 3,
       unit: "each",
     });
-    expect(comparableUnitPrices(batteries).get("12")).toMatchObject({
+    expect(comparable(batteries).get("12")).toMatchObject({
       price: 1,
       unit: "each",
     });
@@ -251,15 +290,16 @@ describe("product group facts", () => {
     ].map(([id, name]) => ({
       ...plain,
       id: id!,
+      shortcode: testShortcode("product", `outer-${id}`),
       name: name!,
-      price: 12,
+      averagePrices: avg(12),
       facts: recover(name!, { count: { from: "name", value: "Pack of 1" } }),
     }));
     expect(products.map(({ facts }) => facts.count?.value)).toEqual([
       "20 count",
       "30 count",
     ]);
-    expect(comparableUnitPrices(products)).toEqual(
+    expect(comparable(products)).toEqual(
       new Map([
         ["a", { price: 0.6, unit: "each", label: "$0.60/ea" }],
         ["b", { price: 0.4, unit: "each", label: "$0.40/ea" }],
@@ -273,7 +313,8 @@ describe("product group facts", () => {
         ...plain,
         name,
         id: String(i),
-        price: 12,
+        shortcode: testShortcode("product", `fam-${name}`),
+        averagePrices: avg(12),
         facts: recover(name),
       }));
     const totes = family(
@@ -282,17 +323,17 @@ describe("product group facts", () => {
     );
     expect(totes[0]?.facts.size?.value).toBe("12 gal");
     expect(totes[0]?.facts.amount).toBeUndefined();
-    expect(comparableUnitPrices(totes).size).toBe(0);
+    expect(comparable(totes).size).toBe(0);
     const filament = family(
       "Quillmoor PLA Filament 1 kg, 1.75 mm",
       "Quillmoor PLA Filament 500 g, 2.85 mm",
     );
     expect(filament[0]?.facts.size?.value).toBe("1.75 mm");
-    expect(comparableUnitPrices(filament).get("0")).toMatchObject({
+    expect(comparable(filament).get("0")).toMatchObject({
       price: 12,
       unit: "kg",
     });
-    expect(comparableUnitPrices(filament).get("1")).toMatchObject({
+    expect(comparable(filament).get("1")).toMatchObject({
       price: 24,
       unit: "kg",
     });
@@ -303,14 +344,15 @@ describe("product group facts", () => {
       ...plain,
       name,
       id: name,
-      price: 12,
+      shortcode: testShortcode("product", `box-${name}`),
+      averagePrices: avg(12),
       facts: recover(name),
     }));
     expect(rows.map(({ facts }) => facts.size?.value)).toEqual([
       "12 gal",
       "24 gal",
     ]);
-    expect(comparableUnitPrices(rows).size).toBe(0);
+    expect(comparable(rows).size).toBe(0);
   });
 
   it("keeps filament diameter when its generic Size spec repeats mass", () => {
@@ -328,12 +370,498 @@ describe("product group facts", () => {
   });
 
   it("does not price a pack as one of its pieces", () => {
-    const prices = comparableUnitPrices([
+    const prices = comparable([
       priced("a", 12, { amount: "1 oz" }, "Quillmoor Lamp Oil, 12 x 1 oz"),
       priced("b", 2, { amount: "1 oz" }),
       priced("c", 3, { amount: "2 oz" }),
     ]);
-    expect([...prices.keys()].sort()).toEqual(["b", "c"]);
+    expect([...prices.keys()].sort((x, y) => x.localeCompare(y))).toEqual([
+      "b",
+      "c",
+    ]);
+  });
+
+  it("averages $4 paid plus $6 saved as $5, admits per-lb with no stated size, and skips missing size", () => {
+    const bulkGroup = comparable([
+      priced(
+        "averaged",
+        [
+          { unit: "each", price: 4, count: 1, estimated: false },
+          { unit: "each", price: 6, count: 1, estimated: false },
+        ],
+        { amount: "1 oz" },
+        "Synthetic Spice 1 oz",
+      ),
+      priced("per-lb", avg(16, "lb"), {}, "Synthetic Spice Bulk"),
+      priced("missing-size", avg(9), {}, "Synthetic Spice Jar"),
+    ]);
+    expect(bulkGroup.get("averaged")?.price).toBeCloseTo(5, 5);
+    expect(bulkGroup.get("averaged")?.unit).toBe("oz");
+    expect(bulkGroup.get("per-lb")?.price).toBeCloseTo(1, 5);
+    expect(bulkGroup.get("per-lb")?.unit).toBe("oz");
+    expect(bulkGroup.has("missing-size")).toBe(false);
+  });
+
+  it("admits a genuine $0 price alongside positive prices", () => {
+    const zeroGroup = comparable([
+      priced("free", avg(0), { amount: "16 oz" }),
+      priced("paid", avg(8), { amount: "16 oz" }),
+    ]);
+    expect(zeroGroup.get("free")).toMatchObject({ price: 0, unit: "oz" });
+    expect(zeroGroup.get("paid")?.price).toBeCloseTo(0.5, 5);
+  });
+
+  it("matches the page header when a direct per-weight price exists alongside an unmapped each price", () => {
+    // Stated 2 oz, $4/each and $48/lb, no stored mappings:
+    // the Product page header averages only the convertible $48/lb ($3/oz), so the table must too.
+    const member = priced(
+      "mixed",
+      [
+        { unit: "each", price: 4, count: 1, estimated: false },
+        { unit: "lb", price: 48, count: 1, estimated: false },
+      ],
+      { amount: "2 oz" },
+    );
+    const [display] = getProductDisplays([
+      {
+        id: member.shortcode,
+        unitMappings: [],
+        food: null,
+        labelNutrition: null,
+        price: null,
+        measuredPrices: [],
+        averagePrices: member.averagePrices,
+      },
+    ]);
+    expect(display?.unitPrice.natural?.unit).toBe("oz");
+    expect(display?.unitPrice.natural?.price).toBeCloseTo(3, 4);
+
+    const prices = comparable([
+      member,
+      priced("other", avg(6), { amount: "2 oz" }),
+    ]);
+    expect(prices.get("mixed")?.unit).toBe("oz");
+    expect(prices.get("mixed")?.price).toBeCloseTo(
+      display!.unitPrice.natural!.price,
+      4,
+    );
+    expect(prices.get("other")?.price).toBeCloseTo(3, 4);
+  });
+
+  it("averages mixed unit groups on one Product when stored mappings connect them", () => {
+    // With stored 1 each = 2 oz: $4/each ($2/oz) + $48/lb ($3/oz) => $2.50/oz in both header and table.
+    const storedMappings = [
+      { a: { value: 1, unit: "each" }, b: { value: 2, unit: "oz" } },
+    ];
+    const member = priced(
+      "mixed",
+      [
+        { unit: "each", price: 4, count: 1, estimated: false },
+        { unit: "lb", price: 48, count: 1, estimated: false },
+      ],
+      { amount: "2 oz" },
+      "Quillmoor Spice 2 oz",
+      { unitMappings: storedMappings },
+    );
+    const [display] = getProductDisplays([
+      {
+        id: member.shortcode,
+        unitMappings: storedMappings,
+        food: null,
+        labelNutrition: null,
+        price: null,
+        measuredPrices: [],
+        averagePrices: member.averagePrices,
+      },
+    ]);
+    expect(display?.unitPrice.natural?.unit).toBe("oz");
+    expect(display?.unitPrice.natural?.price).toBeCloseTo(2.5, 4);
+
+    const mixed = comparable([
+      member,
+      priced("other", avg(6), { amount: "2 oz" }),
+    ]);
+    expect(mixed.get("mixed")?.price).toBeCloseTo(2.5, 4);
+    expect(mixed.get("other")?.price).toBeCloseTo(3, 4);
+  });
+
+  it("uses estimates only when no real price converts", () => {
+    const estimateOnly = comparable([
+      priced("est", avg(8, "each", { estimated: true }), { amount: "16 oz" }),
+      priced(
+        "real-beats-est",
+        [
+          { unit: "each", price: 16, count: 1, estimated: false },
+          { unit: "each", price: 4, count: 1, estimated: true },
+        ],
+        { amount: "16 oz" },
+      ),
+    ]);
+    expect(estimateOnly.get("est")?.price).toBeCloseTo(0.5, 5);
+    expect(estimateOnly.get("real-beats-est")?.price).toBeCloseTo(1, 5);
+  });
+
+  it("keeps service Products blank", () => {
+    const serviceGroup = comparable([
+      priced("s1", avg(10), { amount: "16 oz" }, "Synthetic Service 16 oz", {
+        service: true,
+      }),
+      priced("s2", avg(20), { amount: "32 oz" }, "Synthetic Service 32 oz", {
+        service: true,
+      }),
+    ]);
+    expect(serviceGroup.size).toBe(0);
+  });
+
+  it("applies the pack-count divisor once even with a stored count mapping", () => {
+    const fourPack = comparable([
+      priced("four", avg(12), { count: "4 pack" }, "Synthetic AA 4 pack", {
+        unitMappings: [
+          { a: { value: 1, unit: "each" }, b: { value: 4, unit: "count" } },
+        ],
+      }),
+      priced("eight", avg(16), { count: "8 pack" }, "Synthetic AA 8 pack"),
+    ]);
+    expect(fourPack.get("four")).toMatchObject({ price: 3, unit: "each" });
+    expect(fourPack.get("eight")).toMatchObject({ price: 2, unit: "each" });
+  });
+
+  it("quotes multiple groups in one batch call in input order", () => {
+    const [firstBatch, secondBatch] = comparableUnitPricesBatch([
+      [
+        priced("g1a", avg(12), { amount: "1 kg" }, "Quillmoor Filament 1 kg"),
+        priced("g1b", avg(10), { amount: "500 g" }, "Quillmoor Filament 500 g"),
+      ],
+      [
+        priced("g2a", avg(4), { amount: "8 fl oz" }),
+        priced("g2b", avg(12), { amount: "16 fl oz" }),
+      ],
+    ]);
+    expect(firstBatch?.get("g1a")).toMatchObject({ price: 12, unit: "kg" });
+    expect(firstBatch?.get("g1b")).toMatchObject({ price: 20, unit: "kg" });
+    expect(secondBatch?.get("g2a")?.price).toBeCloseTo(0.5, 5);
+    expect(secondBatch?.get("g2a")?.unit).toBe("fl oz");
+    expect(secondBatch?.get("g2b")?.price).toBeCloseTo(0.75, 5);
+  });
+
+  it("matches the page header when USDA supplies an each-portion that differs from the stated size", () => {
+    const food: FoodSummary = {
+      fdc_id: 999001,
+      legacyFoodInfo: null,
+      foodInfo: { data_type: "sr_legacy_food", description: "Synthetic Pear" },
+      nutritionInfo: { nutrientSummary: [], nutrientsPer100: {} },
+      portionInfoRaw: [{ amount: 1, modifier: "each", gram_weight: 110 }],
+      brandedFoodInfo: null,
+    };
+    const member = priced(
+      "usda",
+      avg(4),
+      { amount: "8 oz" },
+      "Synthetic Pear 8 oz",
+      {
+        food,
+      },
+    );
+    const [display] = getProductDisplays([
+      {
+        id: member.shortcode,
+        unitMappings: [],
+        food,
+        labelNutrition: null,
+        price: null,
+        measuredPrices: [],
+        averagePrices: member.averagePrices,
+      },
+    ]);
+    const header = display?.unitPrice.natural;
+    expect(header?.unit).toBe("oz");
+    const prices = comparable([
+      member,
+      priced("peer", avg(8), { amount: "16 oz" }, "Synthetic Pear 16 oz"),
+    ]);
+    expect(prices.get("usda")?.unit).toBe("oz");
+    expect(prices.get("usda")?.price).toBeCloseTo(header!.price, 4);
+  });
+
+  it("ignores manual calorie rows in the header and uses the stated size in tables", () => {
+    const calorieMappings = [
+      { a: { value: 1, unit: "each" }, b: { value: 200, unit: "kcal" } },
+      { a: { value: 100, unit: "g" }, b: { value: 100, unit: "kcal" } },
+    ];
+    const member = priced(
+      "kcal",
+      avg(8),
+      { amount: "16 oz" },
+      "Synthetic Bar 16 oz",
+      { unitMappings: calorieMappings },
+    );
+    const [display] = getProductDisplays([
+      {
+        id: member.shortcode,
+        unitMappings: calorieMappings,
+        food: null,
+        labelNutrition: null,
+        price: null,
+        measuredPrices: [],
+        averagePrices: member.averagePrices,
+      },
+    ]);
+    expect(display?.unitPrice.natural).toMatchObject({
+      unit: "each",
+      price: 8,
+    });
+    expect(display?.unitPrice.perGram).toBeNull();
+
+    const prices = comparable([
+      member,
+      priced("peer", avg(12), { amount: "16 oz" }, "Synthetic Bar Pack 16 oz"),
+    ]);
+    expect(prices.get("kcal")?.unit).toBe("oz");
+    expect(prices.get("kcal")?.price).toBeCloseTo(0.5, 5);
+  });
+
+  it("never lets a bare ounce with conflicting mass or a stored weight invent a volume price", () => {
+    const tea = priced(
+      "tea",
+      avg(8),
+      { amount: "1 lb" },
+      "Synthetic Tea 8 oz",
+      {
+        size: "1 lb",
+        unitMappings: [
+          { a: { value: 1, unit: "each" }, b: { value: 1, unit: "lb" } },
+        ],
+      },
+    );
+    const peer16 = priced(
+      "p16",
+      avg(16),
+      { amount: "16 fl oz" },
+      "Synthetic Tea 16 fl oz",
+    );
+    const peer32 = priced(
+      "p32",
+      avg(24),
+      { amount: "32 fl oz" },
+      "Synthetic Tea 32 fl oz",
+    );
+    expect(comparable([tea, peer16]).size).toBe(0);
+    const withTwoVolumePeers = comparable([tea, peer16, peer32]);
+    expect(withTwoVolumePeers.has("tea")).toBe(false);
+    expect(withTwoVolumePeers.get("p16")).toMatchObject({
+      price: 1,
+      unit: "fl oz",
+    });
+    expect(withTwoVolumePeers.get("p32")?.price).toBeCloseTo(0.75, 5);
+
+    // Even without a stored mapping, conflicting "8 oz" + size "1 lb" must not invent volume.
+    const unmappedConflict = priced(
+      "conflict",
+      avg(8),
+      { amount: "1 lb" },
+      "Synthetic Tea 8 oz",
+      { size: "1 lb" },
+    );
+    expect(comparable([unmappedConflict, peer16]).size).toBe(0);
+  });
+
+  it("lets a matching explicit measurement settle what a bare oz means", () => {
+    const volPeer = priced(
+      "vol-peer",
+      avg(16),
+      { amount: "16 fl oz" },
+      "Synthetic Peer 16 fl oz",
+    );
+    const volPeer2 = priced(
+      "vol-peer-2",
+      avg(24),
+      { amount: "32 fl oz" },
+      "Synthetic Peer 32 fl oz",
+    );
+
+    // 16 oz (1 lb) at $8 beside a volume peer gets no volume price.
+    const ozWithLb = priced(
+      "oz-lb",
+      avg(8),
+      { amount: "16 oz" },
+      "Synthetic Oats 16 oz (1 lb)",
+    );
+    expect(comparable([ozWithLb, volPeer]).size).toBe(0);
+    expect(comparable([ozWithLb, volPeer, volPeer2]).has("oz-lb")).toBe(false);
+
+    // 8 oz / 227 g at $8 beside a volume peer gets no volume price.
+    const ozWithGrams = priced(
+      "oz-g",
+      avg(8),
+      { amount: "8 oz" },
+      "Synthetic Oats 8 oz / 227 g",
+    );
+    expect(comparable([ozWithGrams, volPeer]).size).toBe(0);
+    expect(comparable([ozWithGrams, volPeer, volPeer2]).has("oz-g")).toBe(
+      false,
+    );
+
+    // 1 pint 16 oz and 2 pint 32 oz compare by volume (fl oz), not mass.
+    const onePint = priced(
+      "pt-1",
+      avg(8),
+      { amount: "1 pint" },
+      "Synthetic Broth 1 pint 16 oz",
+    );
+    const twoPints = priced(
+      "pt-2",
+      avg(8),
+      { amount: "2 pint" },
+      "Synthetic Broth 2 pint 32 oz",
+    );
+    const pintPrices = comparable([onePint, twoPints]);
+    expect(pintPrices.get("pt-1")).toMatchObject({ price: 0.5, unit: "fl oz" });
+    expect(pintPrices.get("pt-2")).toMatchObject({
+      price: 0.25,
+      unit: "fl oz",
+    });
+
+    // Independent explicit volume measurements still compare by volume.
+    const explicitDual = priced(
+      "dual-vol",
+      avg(6),
+      { amount: "12 fl oz" },
+      "Synthetic Drink 12 fl oz (355 ml)",
+    );
+    const dualPrices = comparable([explicitDual, volPeer]);
+    expect(dualPrices.get("dual-vol")).toMatchObject({
+      price: 0.5,
+      unit: "fl oz",
+    });
+    expect(dualPrices.get("vol-peer")).toMatchObject({
+      price: 1,
+      unit: "fl oz",
+    });
+
+    // Plain bare 8 oz still compares by mass beside mass and by volume beside volume.
+    const plainBare = priced(
+      "bare-8",
+      avg(4),
+      { amount: "8 oz" },
+      "Synthetic Syrup 8 oz",
+    );
+    const massPeer = priced(
+      "mass-peer",
+      avg(8),
+      { amount: "1 lb" },
+      "Synthetic Syrup 1 lb",
+    );
+    expect(comparable([plainBare, massPeer]).get("bare-8")).toMatchObject({
+      price: 0.5,
+      unit: "oz",
+    });
+    expect(comparable([plainBare, volPeer]).get("bare-8")).toMatchObject({
+      price: 0.5,
+      unit: "fl oz",
+    });
+  });
+
+  it("still prices an explicit fluid volume when a Product also has a stored weight", () => {
+    const explicitVol = priced(
+      "vol",
+      avg(8),
+      { amount: "16 fl oz" },
+      "Synthetic Broth 16 fl oz",
+      {
+        unitMappings: [
+          { a: { value: 1, unit: "each" }, b: { value: 1, unit: "lb" } },
+        ],
+      },
+    );
+    const peer = priced(
+      "peer",
+      avg(12),
+      { amount: "32 fl oz" },
+      "Synthetic Broth 32 fl oz",
+    );
+    const prices = comparable([explicitVol, peer]);
+    expect(prices.get("vol")).toMatchObject({ price: 0.5, unit: "fl oz" });
+    expect(prices.get("peer")?.price).toBeCloseTo(0.375, 5);
+  });
+
+  it("breaks equal-size basis ties deterministically (mass before volume before count, then basis key)", () => {
+    const massVsCount = [
+      priced("a", avg(16, "lb"), {}, "Synthetic Bean Bulk A"),
+      priced("b", avg(32, "lb"), {}, "Synthetic Bean Bulk B"),
+      priced("c", avg(12), { count: "4 pack" }, "Synthetic Bean 4 pack"),
+      priced("d", avg(16), { count: "8 pack" }, "Synthetic Bean 8 pack"),
+    ];
+    const forward = comparable(massVsCount);
+    const reversed = comparable([...massVsCount].reverse());
+    expect(forward).toEqual(reversed);
+    expect(forward.get("a")).toMatchObject({ price: 1, unit: "oz" });
+    expect(forward.get("b")).toMatchObject({ price: 2, unit: "oz" });
+    expect(forward.has("c")).toBe(false);
+    expect(forward.has("d")).toBe(false);
+
+    const volumeVsCount = [
+      priced("v1", avg(8), { amount: "16 fl oz" }, "Synthetic Juice 16 fl oz"),
+      priced("v2", avg(12), { amount: "32 fl oz" }, "Synthetic Juice 32 fl oz"),
+      priced("c1", avg(12), { count: "4 pack" }, "Synthetic Juice 4 pack"),
+      priced("c2", avg(16), { count: "8 pack" }, "Synthetic Juice 8 pack"),
+    ];
+    const volForward = comparable(volumeVsCount);
+    const volReversed = comparable([...volumeVsCount].reverse());
+    expect(volForward).toEqual(volReversed);
+    expect(volForward.get("v1")).toMatchObject({ price: 0.5, unit: "fl oz" });
+    expect(volForward.has("c1")).toBe(false);
+
+    const countVsCount = [
+      priced("p1", avg(12), { count: "4 pack" }, "Synthetic Pod 4 pack"),
+      priced("p2", avg(16), { count: "8 pack" }, "Synthetic Pod 8 pack"),
+      priced("b1", avg(10), { count: "5 bags" }, "Synthetic Pod 5 bags"),
+      priced("b2", avg(20), { count: "10 bags" }, "Synthetic Pod 10 bags"),
+    ];
+    const cntForward = comparable(countVsCount);
+    const cntReversed = comparable([...countVsCount].reverse());
+    expect(cntForward).toEqual(cntReversed);
+    // "count:bag:" sorts before "count:pack:".
+    expect(cntForward.get("b1")).toMatchObject({ price: 2, unit: "each" });
+    expect(cntForward.has("p1")).toBe(false);
+  });
+
+  it("lets a stored size override a disagreeing stated size", () => {
+    const storedMappings = [
+      { a: { value: 1, unit: "each" }, b: { value: 500, unit: "g" } },
+    ];
+    const member = priced(
+      "stored",
+      avg(10),
+      { amount: "16 oz" },
+      "Synthetic Flour 16 oz",
+      {
+        unitMappings: storedMappings,
+      },
+    );
+    const [display] = getProductDisplays([
+      {
+        id: member.shortcode,
+        unitMappings: storedMappings,
+        food: null,
+        labelNutrition: null,
+        price: null,
+        measuredPrices: [],
+        averagePrices: member.averagePrices,
+      },
+    ]);
+    const header = display?.unitPrice.natural;
+    expect(header?.unit).toBe("oz");
+    const prices = comparable([
+      member,
+      priced(
+        "peer",
+        avg(8),
+        { amount: "16 oz" },
+        "Synthetic Flour Small 16 oz",
+      ),
+    ]);
+    expect(prices.get("stored")?.unit).toBe("oz");
+    expect(prices.get("stored")?.price).toBeCloseTo(header!.price, 4);
   });
 });
 

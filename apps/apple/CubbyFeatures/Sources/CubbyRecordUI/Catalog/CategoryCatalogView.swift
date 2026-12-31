@@ -83,7 +83,7 @@ package struct CategoryCatalogView: View {
                 // A pull changes only the token, so the catalog stays up while it is read again.
                 if sameCategory { await refresh() } else { await reload() }
             }
-            .reloadsForEntityChanges(of: [.product, .productCategory]) {
+            .reloadsForEntityChanges(of: [.product, .productCategory, .price, .expense]) {
                 if loadedKey == loadKey { await refresh() }
             }
             .reloadsForImageChanges {

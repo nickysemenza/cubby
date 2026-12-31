@@ -78,13 +78,15 @@ import {
   type VerifiedCatalogPlacement,
 } from "./catalog-tables-plan";
 import {
-  comparableUnitPrices,
   parseSortableNumber,
   readProductGroupFacts,
   sortableScalarValue,
   sortProductGroupMembers,
 } from "./product-group-facts";
-import { loadProductGroupFamilies } from "./product-group-read";
+import {
+  loadGroupComparisonUnitPrices,
+  loadProductGroupFamilies,
+} from "./product-group-read";
 import { groupDisplayTitle } from "./product-group-title";
 import { groupWrite, inputsHashSql, wakeColorNames } from "./product-groups";
 import { loadProductPurchased } from "./product-purchased";
@@ -710,30 +712,32 @@ export async function readProductCatalog(
     };
 
   const ids = products.map((p) => p.id);
-  const [colors, covers, quantities, purchased, [families, lastPaid]] =
-    await Promise.all([
-      loadColorBook(db),
-      getProductCoverImageUrlsByProductIds(db, ids),
-      loadProductQuantitySummaries(db, ids),
-      loadProductPurchased(db, ids),
-      loadProductGroupFamilies(db, products).then(async (families) => {
-        const priceIds = new Set(ids);
-        for (const members of families.values())
-          for (const member of members) priceIds.add(member.id);
-        return [
-          families,
-          await loadLatestProductPaidPrices(db, [...priceIds]),
-        ] as const;
-      }),
-    ]);
+  const [
+    colors,
+    covers,
+    quantities,
+    purchased,
+    [familyGroups, lastPaid, unitPricesByFamily],
+  ] = await Promise.all([
+    loadColorBook(db),
+    getProductCoverImageUrlsByProductIds(db, ids),
+    loadProductQuantitySummaries(db, ids),
+    loadProductPurchased(db, ids),
+    loadProductGroupFamilies(db, products).then(async (families) => {
+      const groups = [...families.values()];
+      const priceIds = new Set(ids);
+      for (const members of groups)
+        for (const member of members) priceIds.add(member.id);
+      const [paid, unitPrices] = await Promise.all([
+        loadLatestProductPaidPrices(db, [...priceIds]),
+        loadGroupComparisonUnitPrices(db, groups),
+      ]);
+      return [groups, paid, unitPrices] as const;
+    }),
+  ]);
   const familyPrices = new Map(
-    [...families.values()].flatMap((members) => {
-      const unitPrices = comparableUnitPrices(
-        members.map((member) => ({
-          ...member,
-          price: lastPaid.get(member.shortcode)?.price ?? null,
-        })),
-      );
+    familyGroups.flatMap((members, groupIndex) => {
+      const unitPrices = unitPricesByFamily[groupIndex] ?? new Map();
       const prices = members.map(({ id, shortcode }) => ({
         id,
         lastPaid: lastPaid.get(shortcode),

@@ -264,6 +264,8 @@ const FITTINGS_CATALOG: ProductCatalogOut = {
           size: "3/4 in.",
           sizeSortValue: 0.75,
           lastPrice: null,
+          unitPrice: { price: 1.75, unit: "each", label: "$1.75/ea" },
+          unitPricePosition: "Low",
           photoUrl: null,
           specs: { length: { text: "3 in.", sortValue: 3 } },
         }),
@@ -848,14 +850,19 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
   );
   await captureShot("06-products-catalog-inspector-desktop");
 
-  // Close panel and check phone viewport: phone rows stay within viewport, and Show as table scrolls horizontally.
+  // Close panel and check phone viewport: phone rows stay within viewport,
+  // a row with no last-paid price falls back to its comparison unit price, and Show as table scrolls horizontally.
   await userEvent.keyboard("{Escape}");
-  await page.viewport(390, 844);
+  await page.viewport(375, 844);
   await waitFor(() =>
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
       document.documentElement.clientWidth,
     ),
   );
+  const catalogNipples = screen.getByRole("region", {
+    name: /Galvanized pipe nipples/i,
+  });
+  expect(within(catalogNipples).getByText("$1.75/ea")).toBeVisible();
   await captureShot("07-products-catalog-tables-phone");
   const showAsTable = await within(catalogFittings).findByRole("button", {
     name: "Show as table",

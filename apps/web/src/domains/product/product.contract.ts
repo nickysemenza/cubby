@@ -321,7 +321,7 @@ export const productContract = defineContract(
     group: query({
       native: { method: "productGroup" },
       exposure: "capability",
-      description: `The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Pass \`{ id }\` for one Product or \`{ ids }\` (up to ${PRODUCT_GROUP_MAX_IDS}) to load their groups as one set, returning \`{ results }\` in request order with an entry per id (\`members: []\` for ungrouped Products). Each member has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. To read every group across the catalog in one call instead of checking Products one by one, call product_enrichment_read.versions (note: versions leaves out ungrouped Products).`,
+      description: `The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Pass \`{ id }\` for one Product or \`{ ids }\` (up to ${PRODUCT_GROUP_MAX_IDS}) to load their groups as one set, returning \`{ results }\` in request order with an entry per id (\`members: []\` for ungrouped Products). Each member has its own photo, stated differences, on-hand units and last paid price; unitPrice is each Product's average unit price (matching its page header) converted to the group's comparison unit, present only when at least two members compare. Stock and prices are never combined across members. To read every group across the catalog in one call instead of checking Products one by one, call product_enrichment_read.versions (note: versions leaves out ungrouped Products).`,
       // Native clients read one Product's group at a time.
       operationWire: {
         input: z.object({ id: productShortcode }),
@@ -329,27 +329,39 @@ export const productContract = defineContract(
       },
       input: productGroupInput,
       output: z.union([productGroupOut, productGroupsOut]),
-      cache: { tags: [["product"], ["inventory"], ["expense"]] },
+      cache: { tags: [["product"], ["inventory"], ["expense"], ["price"]] },
     }),
     versions: query({
       exposure: "capability",
       description:
-        "Every group of a maker's same item in different versions across all Products in one call: title, brand, category and each version's photo, distinguishing label, facts it does not state (missing), on-hand units, last paid price and comparable unit price. Leaves out ungrouped Products. Prefer this over repeated product_enrichment_read.group calls when inspecting groups across the catalog; use group (with `id` or `ids`) when checking specific Products including ungrouped ones.",
+        "Every group of a maker's same item in different versions across all Products in one call: title, brand, category and each version's photo, distinguishing label, facts it does not state (missing), on-hand units, last paid price and comparable average unit price (matching each Product's page header). Leaves out ungrouped Products. Prefer this over repeated product_enrichment_read.group calls when inspecting groups across the catalog; use group (with `id` or `ids`) when checking specific Products including ungrouped ones.",
       input: z.undefined(),
       output: productVersionsOut,
       cache: {
-        tags: [["product"], ["productCategory"], ["inventory"], ["expense"]],
+        tags: [
+          ["product"],
+          ["productCategory"],
+          ["inventory"],
+          ["expense"],
+          ["price"],
+        ],
       },
     }),
     catalog: query({
       native: { method: "productCatalog" },
       exposure: "capability",
       description:
-        "McMaster-style catalog tables for one ProductCategory with verified specs, prices, quantities and product groups. Pass groupingScope (category or subtree) to read only configured table column metadata in that scope.",
+        "McMaster-style catalog tables for one ProductCategory with verified specs, last paid and comparable average unit prices, quantities and product groups. Pass groupingScope (category or subtree) to read only configured table column metadata in that scope.",
       input: productCatalogInputSchema,
       output: productCatalogOutSchema,
       cache: {
-        tags: [["product"], ["productCategory"], ["inventory"], ["expense"]],
+        tags: [
+          ["product"],
+          ["productCategory"],
+          ["inventory"],
+          ["expense"],
+          ["price"],
+        ],
       },
     }),
     catalogHome: query({

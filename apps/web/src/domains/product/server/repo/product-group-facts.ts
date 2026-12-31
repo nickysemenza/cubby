@@ -2,7 +2,12 @@
  * What a Product states about its own amount, count, size, color and flavor.
  * Pure: a value is kept only as words the Product itself carries.
  */
+import type { WUnitMapping } from "@cubby/recipebridge";
 import type { CatalogColumnKind } from "@cubby/schemas/catalog-table";
+import type { Amount } from "@cubby/schemas/codec";
+import type { ProductShortcode } from "@cubby/schemas/identifiers";
+import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import type { ProductAveragePrice } from "@cubby/schemas/product-fields";
 import {
   productGroupFactKey,
   type ProductGroupFactKey,
@@ -14,9 +19,14 @@ import {
   isApparelShoeSizeText,
   parseSizeSortKey,
 } from "@cubby/schemas/size";
+import type { FoodSummary } from "@cubby/schemas/usda-food";
 
 import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { declaredSize } from "~/domains/product/server/repo/separate-package";
+import {
+  quoteProducts,
+  type ProductQuoteInput,
+} from "~/lib/unit-mapping-utils";
 import { formatPerUnitPrice } from "~/lib/unit-price-format";
 
 export type FactColumns = {
@@ -190,10 +200,15 @@ export const statesVersions = (members: readonly ProductGroupFacts[]) =>
     ),
   ).size > 1;
 
-type PricedMember = FactColumns & {
-  id: string;
+export type ComparablePriceMember<Id extends string = string> = FactColumns & {
+  id: Id;
+  shortcode: ProductShortcode;
   facts: ProductGroupFacts;
-  price: number | null;
+  averagePrices: readonly ProductAveragePrice[];
+  unitMappings?: readonly WUnitMapping[];
+  food?: FoodSummary | null;
+  labelNutrition?: ProductLabelNutrition | null;
+  service?: boolean;
   categoryName?: string | null | undefined;
   catalogTableTitle?: string | null | undefined;
 };
@@ -208,102 +223,337 @@ const STORAGE_CAPACITY =
 const isCapacity = (member: FactColumns) => STORAGE_CAPACITY.test(member.name);
 
 /**
- * One basis for the whole group, or no unit prices at all. A Product with both
- * an amount and a count does not say whether the amount is each or in total,
- * so it is priced by count only, against the same noun and stated amount.
- * Quantities come from the Product's whole text, not the fact alone: "1 oz"
- * out of "12 x 1 oz" does not price the pack as one ounce.
+ * Quote every group's comparable unit prices in at most two batched engine calls.
+ *
+ * Pass 1 quotes every eligible member with its own average prices and stored
+ * mappings (plus food and label nutrition) only, so any quote the Product page
+ * header already resolves is final. Pass 2 adds an unambiguous stated size as
+ * a comparison-only conversion only for a continuous dimension that came back
+ * null in Pass 1 (and never lets a bare "oz" invent a volume when Pass 1 gave
+ * a mass price or a mass reading conflicts with it).
+ *
+ * Choosing the comparison basis stays separate from pricing: keep the
+ * pack-count, ambiguity, capacity and filament rules, and apply the count
+ * divisor exactly once. Services and unpriced Products stay blank; genuine $0
+ * and direct per-weight prices count.
  */
-export function comparableUnitPrices(
-  members: readonly PricedMember[],
-): Map<string, UnitPrice> {
-  type Quantity = { id: string; price: number; quantity: number };
-  const bases = new Map<
-    string,
-    { unit: UnitPrice["unit"]; rows: Quantity[] }
-  >();
-  const add = (
-    key: string,
-    unit: UnitPrice["unit"],
-    id: PricedMember["id"],
-    price: number,
-    quantity: number,
-  ) => {
-    const basis = bases.get(key) ?? { unit, rows: [] };
-    basis.rows.push({ id, price, quantity });
-    bases.set(key, basis);
-  };
-  const massUnit = members.some(
-    ({ name, categoryName, catalogTableTitle }) =>
-      FILAMENT.test(name) ||
-      FILAMENT_CLASS.test(categoryName ?? "") ||
-      FILAMENT_CLASS.test(catalogTableTitle ?? ""),
-  )
-    ? "kg"
-    : "oz";
-  for (const member of members) {
-    const price = member.price;
-    if (!price || price <= 0) continue;
-    const { amount, count } = member.facts;
-    const { quantities, weights, counts } = declaredSize({
-      name: member.name,
-      size: member.size,
-      aliases: null,
-    });
-    if (count) {
-      const declaredCounts = [...quantities].filter(([key]) => isCount(key));
-      const stated = declaredCounts.flatMap(([key, values]) =>
-        values
-          .filter((n) => n > 1 || counts.length === 0)
-          .map((n) => [key, n] as const),
-      );
-      const [only] = stated;
-      if (only && stated.length === 1 && counts.every((n) => n === only[1])) {
-        const basisAmount = amount ? statedValue(amount.value) : "";
-        add(`${only[0]}:${basisAmount}`, "each", member.id, price, only[1]);
+export function comparableUnitPricesBatch<Id extends string>(
+  groups: readonly (readonly ComparablePriceMember<Id>[])[],
+): Map<Id, UnitPrice>[] {
+  type QuoteRef = { reqIndex: number; amountIndex: number };
+  type BaseProduct = Omit<ProductQuoteInput, "unitMappings">;
+  type Candidate =
+    | {
+        kind: "count";
+        id: Id;
+        basisKey: string;
+        packCount: number;
+        ref: QuoteRef;
       }
-      continue;
-    }
-    // A pack whose count is not one of its facts leaves each-or-total open.
-    if (!amount || counts.length) continue;
-    const only = (dimension: string) => {
-      const values = weights.filter(([key]) => key === dimension);
-      return values.length === 1 ? values[0]![1] : null;
+    | {
+        kind: "continuous";
+        id: Id;
+        baseProduct: BaseProduct;
+        storedMappings: readonly WUnitMapping[];
+        massRef: QuoteRef;
+        volumeRef: QuoteRef | null;
+        statedMass: number | null;
+        statedVolume: number | null;
+        massFromBareOunce: boolean;
+        volumeFromBareOunce: boolean;
+        fallbackMassRef: QuoteRef | null;
+        fallbackVolumeRef: QuoteRef | null;
+      };
+
+  const createBatch = () => {
+    const requests: { product: ProductQuoteInput; amounts: Amount[] }[] = [];
+    const enqueue = (
+      product: ProductQuoteInput,
+      amounts: Amount[],
+    ): QuoteRef[] => {
+      const reqIndex = requests.length;
+      requests.push({ product, amounts });
+      return amounts.map((_, amountIndex) => ({ reqIndex, amountIndex }));
     };
-    const mass = only("mass");
-    const volume = only("volume");
-    if (mass)
-      add(
-        "mass",
-        massUnit,
-        member.id,
-        price,
-        mass / (massUnit === "kg" ? 1000 : GRAMS_PER_OUNCE),
-      );
-    if (volume && !isCapacity(member))
-      add("volume", "fl oz", member.id, price, volume / ML_PER_FLUID_OUNCE);
-  }
-  let best: { unit: UnitPrice["unit"]; rows: Quantity[] } | null = null;
-  for (const [key, basis] of bases) {
-    if (
-      basis.rows.length > (best?.rows.length ?? 1) ||
-      (key === "mass" &&
-        best?.unit === "fl oz" &&
-        basis.rows.length === best.rows.length)
+    return { requests, enqueue };
+  };
+
+  const pass1 = createBatch();
+  const groupPlans = groups.map((members) => {
+    const massUnit: "kg" | "oz" = members.some(
+      ({ name, categoryName, catalogTableTitle }) =>
+        FILAMENT.test(name) ||
+        FILAMENT_CLASS.test(categoryName ?? "") ||
+        FILAMENT_CLASS.test(catalogTableTitle ?? ""),
     )
-      best = basis;
+      ? "kg"
+      : "oz";
+    const candidates: Candidate[] = [];
+    if (members.length < 2) return { massUnit, candidates };
+
+    for (const member of members) {
+      if (member.service || member.averagePrices.length === 0) continue;
+      const { amount, count } = member.facts;
+      const { quantities, weights, explicit, counts } = declaredSize({
+        name: member.name,
+        size: member.size,
+        aliases: null,
+      });
+      const storedMappings = member.unitMappings ?? [];
+      // Pass null for name and packageForm so quotes match the Product page header.
+      const baseProduct: BaseProduct = {
+        id: member.shortcode,
+        name: null,
+        packageForm: null,
+        food: member.food ?? null,
+        labelNutrition: member.labelNutrition ?? null,
+        price: null,
+        measuredPrices: [],
+        averagePrices: member.averagePrices,
+      };
+      const storedProduct: ProductQuoteInput = {
+        ...baseProduct,
+        unitMappings: [...storedMappings],
+      };
+
+      if (count) {
+        const declaredCounts = [...quantities].filter(([key]) => isCount(key));
+        const stated = declaredCounts.flatMap(([key, values]) =>
+          values
+            .filter((n) => n > 1 || counts.length === 0)
+            .map((n) => [key, n] as const),
+        );
+        const [only] = stated;
+        if (only && stated.length === 1 && counts.every((n) => n === only[1])) {
+          const basisAmount = amount ? statedValue(amount.value) : "";
+          const [ref] = pass1.enqueue(storedProduct, [
+            { value: 1, unit: "each" },
+          ]);
+          candidates.push({
+            kind: "count",
+            id: member.id,
+            basisKey: `${only[0]}:${basisAmount}`,
+            packCount: only[1],
+            ref: ref!,
+          });
+        }
+        continue;
+      }
+
+      // A pack whose count is not one of its facts leaves each-or-total open.
+      if (counts.length) continue;
+
+      const capacity = isCapacity(member);
+      const massValues = weights
+        .filter(([key]) => key === "mass")
+        .map(([, value]) => value);
+      const volumeValues = weights
+        .filter(([key]) => key === "volume")
+        .map(([, value]) => value);
+      const explicitMasses = explicit.get("mass") ?? [];
+      const explicitVolumes = explicit.get("volume") ?? [];
+
+      // A bare "oz" reads as both a weight and a volume, unless the text also
+      // states one of them outright: "16 oz (1 lb)" is a weight, "1 pint 16 oz"
+      // a volume.
+      const massFromBareOunce = explicitMasses.length === 0;
+      const volumeFromBareOunce = explicitVolumes.length === 0;
+      const statedMass =
+        amount &&
+        massValues.length === 1 &&
+        !(massFromBareOunce && !volumeFromBareOunce)
+          ? massValues[0]!
+          : null;
+      const statedVolume =
+        !amount || capacity
+          ? null
+          : !volumeFromBareOunce
+            ? explicitVolumes.length === 1
+              ? explicitVolumes[0]!
+              : null
+            : massFromBareOunce && volumeValues.length === 1
+              ? volumeValues[0]!
+              : null;
+
+      const [massRef, volumeRef] = pass1.enqueue(
+        storedProduct,
+        capacity
+          ? [{ value: 1, unit: massUnit }]
+          : [
+              { value: 1, unit: massUnit },
+              { value: 1, unit: "fl oz" },
+            ],
+      );
+      candidates.push({
+        kind: "continuous",
+        id: member.id,
+        baseProduct,
+        storedMappings,
+        massRef: massRef!,
+        volumeRef: volumeRef ?? null,
+        statedMass,
+        statedVolume,
+        massFromBareOunce,
+        volumeFromBareOunce,
+        fallbackMassRef: null,
+        fallbackVolumeRef: null,
+      });
+    }
+
+    return { massUnit, candidates };
+  });
+
+  const quotedDollar = (
+    quotes: ReturnType<typeof quoteProducts>,
+    ref: QuoteRef | null,
+  ): number | null => {
+    if (!ref) return null;
+    const quote = quotes[ref.reqIndex]?.[ref.amountIndex];
+    if (!quote || quote.averaged == null) return null;
+    const value = quote.price.value;
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  };
+
+  // Pass 1: own prices and stored mappings only.
+  const pass1Quotes =
+    pass1.requests.length > 0 ? quoteProducts(pass1.requests) : [];
+
+  // Pass 2: stated size only for a continuous dimension that came back null.
+  const pass2 = createBatch();
+  for (const { massUnit, candidates } of groupPlans) {
+    for (const candidate of candidates) {
+      if (candidate.kind !== "continuous") continue;
+      const firstMass = quotedDollar(pass1Quotes, candidate.massRef);
+      const firstVolume = quotedDollar(pass1Quotes, candidate.volumeRef);
+
+      if (
+        firstMass === null &&
+        candidate.statedMass !== null &&
+        !(candidate.massFromBareOunce && firstVolume !== null)
+      ) {
+        const massExtra: WUnitMapping = {
+          a: { value: 1, unit: "each" },
+          b: {
+            value:
+              massUnit === "kg"
+                ? candidate.statedMass / 1000
+                : candidate.statedMass / GRAMS_PER_OUNCE,
+            unit: massUnit,
+          },
+        };
+        const [ref] = pass2.enqueue(
+          {
+            ...candidate.baseProduct,
+            unitMappings: [...candidate.storedMappings, massExtra],
+          },
+          [{ value: 1, unit: massUnit }],
+        );
+        candidate.fallbackMassRef = ref!;
+      }
+
+      if (
+        candidate.volumeRef !== null &&
+        firstVolume === null &&
+        candidate.statedVolume !== null &&
+        !(candidate.volumeFromBareOunce && firstMass !== null)
+      ) {
+        const volumeExtra: WUnitMapping = {
+          a: { value: 1, unit: "each" },
+          b: {
+            value: candidate.statedVolume / ML_PER_FLUID_OUNCE,
+            unit: "fl oz",
+          },
+        };
+        const [ref] = pass2.enqueue(
+          {
+            ...candidate.baseProduct,
+            unitMappings: [...candidate.storedMappings, volumeExtra],
+          },
+          [{ value: 1, unit: "fl oz" }],
+        );
+        candidate.fallbackVolumeRef = ref!;
+      }
+    }
   }
-  if (!best) return new Map();
-  const { unit, rows } = best;
-  return new Map(
-    rows.map(({ id, price, quantity }) => {
-      const each = price / quantity;
-      return [
+
+  const pass2Quotes =
+    pass2.requests.length > 0 ? quoteProducts(pass2.requests) : [];
+
+  const basisRank = (key: string) =>
+    key === "mass" ? 0 : key === "volume" ? 1 : 2;
+
+  return groupPlans.map(({ massUnit, candidates }) => {
+    type QuotedRow = { id: Id; price: number };
+    const bases = new Map<
+      string,
+      { unit: UnitPrice["unit"]; rows: QuotedRow[] }
+    >();
+    const add = (
+      key: string,
+      unit: UnitPrice["unit"],
+      id: Id,
+      price: number,
+    ) => {
+      const basis = bases.get(key) ?? { unit, rows: [] };
+      basis.rows.push({ id, price });
+      bases.set(key, basis);
+    };
+
+    for (const candidate of candidates) {
+      if (candidate.kind === "count") {
+        const packPrice = quotedDollar(pass1Quotes, candidate.ref);
+        if (packPrice !== null) {
+          add(
+            candidate.basisKey,
+            "each",
+            candidate.id,
+            packPrice / candidate.packCount,
+          );
+        }
+        continue;
+      }
+      const massPrice =
+        quotedDollar(pass1Quotes, candidate.massRef) ??
+        quotedDollar(pass2Quotes, candidate.fallbackMassRef);
+      if (massPrice !== null) {
+        add("mass", massUnit, candidate.id, massPrice);
+      }
+      if (candidate.volumeRef) {
+        const volumePrice =
+          quotedDollar(pass1Quotes, candidate.volumeRef) ??
+          quotedDollar(pass2Quotes, candidate.fallbackVolumeRef);
+        if (volumePrice !== null) {
+          add("volume", "fl oz", candidate.id, volumePrice);
+        }
+      }
+    }
+
+    let best: {
+      key: string;
+      unit: UnitPrice["unit"];
+      rows: QuotedRow[];
+    } | null = null;
+    for (const [key, basis] of bases) {
+      if (basis.rows.length < 2) continue;
+      if (
+        !best ||
+        basis.rows.length > best.rows.length ||
+        (basis.rows.length === best.rows.length &&
+          (basisRank(key) < basisRank(best.key) ||
+            (basisRank(key) === basisRank(best.key) && key < best.key)))
+      ) {
+        best = { key, ...basis };
+      }
+    }
+    if (!best) return new Map();
+    const { unit, rows } = best;
+    return new Map(
+      rows.map(({ id, price }) => [
         id,
-        { price: each, unit, label: formatPerUnitPrice({ price: each, unit }) },
-      ];
-    }),
-  );
+        { price, unit, label: formatPerUnitPrice({ price, unit }) },
+      ]),
+    );
+  });
 }
 
 const APPAREL_ORDER = new Map<string, number>([

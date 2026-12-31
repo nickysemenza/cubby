@@ -694,7 +694,8 @@ private struct CatalogTableSectionView: View {
             for: table, row: row, filters: filters, sort: sort, limit: 3)
         let hasExpandableDetails =
             !table.specColumns.isEmpty || table.showSizeColumn || row.color != nil || row.finish != nil
-            || row.lastPrice != nil || (row.onHandUnitsLabel.valueIfPresent ?? nil) != nil
+            || row.lastPrice != nil || row.unitPrice != nil
+            || (row.onHandUnitsLabel.valueIfPresent ?? nil) != nil
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
@@ -721,6 +722,10 @@ private struct CatalogTableSectionView: View {
                                     Text(ValueFormat.currency(price))
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(CubbyTokens.foreground)
+                                } else if let unitPrice = row.unitPrice {
+                                    Text(unitPrice.label)
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(CubbyTokens.foreground)
                                 }
                             } else {
                                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -732,6 +737,11 @@ private struct CatalogTableSectionView: View {
                                     Spacer(minLength: CubbyTokens.Space.xs)
                                     if let price = row.lastPrice {
                                         Text(ValueFormat.currency(price))
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(CubbyTokens.foreground)
+                                            .lineLimit(1)
+                                    } else if let unitPrice = row.unitPrice {
+                                        Text(unitPrice.label)
                                             .font(.subheadline.weight(.semibold).monospacedDigit())
                                             .foregroundStyle(CubbyTokens.foreground)
                                             .lineLimit(1)
@@ -943,6 +953,9 @@ private struct CatalogTableSectionView: View {
             }
             items.append(SpecDetailItem(id: "lastPrice", label: "Last price", value: priceText))
         }
+        if let unitPrice = row.unitPrice {
+            items.append(SpecDetailItem(id: "unitPrice", label: "Unit price", value: unitPrice.label))
+        }
         return items
     }
 
@@ -983,6 +996,10 @@ private struct CatalogTableSectionView: View {
         }
     }
 
+    private var showUnitPriceColumn: Bool {
+        table.rows.contains { $0.unitPrice != nil }
+    }
+
     private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
         base * columnScale
     }
@@ -1011,6 +1028,14 @@ private struct CatalogTableSectionView: View {
             }
             sortableHeaderCell(
                 "Last price", key: .lastPrice, width: scaledColumnWidth(96), alignment: .trailing)
+            if showUnitPriceColumn {
+                Text("Unit price")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .frame(width: scaledColumnWidth(112), alignment: .trailing)
+                    .frame(minHeight: 30)
+            }
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.xs)
@@ -1135,6 +1160,17 @@ private struct CatalogTableSectionView: View {
                         row.lastPrice.map { "Last price: \(ValueFormat.currency($0))" }
                             ?? "Last price: not known"
                     )
+                if showUnitPriceColumn {
+                    Text(row.unitPrice?.label ?? "")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .frame(width: scaledColumnWidth(112), alignment: .trailing)
+                        .accessibilityLabel(
+                            row.unitPrice.map { "Unit price: \($0.label)" }
+                                ?? "Unit price: not known"
+                        )
+                }
             }
             .padding(.horizontal, CubbyTokens.Space.md)
             .padding(.vertical, CubbyTokens.Space.sm)

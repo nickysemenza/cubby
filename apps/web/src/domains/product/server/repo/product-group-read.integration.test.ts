@@ -22,8 +22,10 @@ import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   catalogTable,
+  price,
   product,
   productCatalogEntry,
+  productCategory,
   vendor,
 } from "~/server/db/schema";
 import {
@@ -625,5 +627,474 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     await expect(readProductGroup(ctx.db, products[24]!.id)).rejects.toThrow(
       "Product not found",
     );
+  });
+
+  it("compares live averages across Sizes, Versions and Catalog right after writes without publication", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Harvest",
+    });
+    const catA = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Grains",
+    });
+    const catB = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Bulk Grains",
+    });
+    const [serviceParent] = await getDb(ctx.db)
+      .select({ id: productCategory.id })
+      .from(productCategory)
+      .where(eq(productCategory.feature, "services"))
+      .limit(1);
+    const serviceCat = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Care Plans",
+      parentId: serviceParent?.id ?? null,
+      feature: serviceParent ? null : "services",
+    });
+
+    const addGrouped = async (
+      groupKey: string,
+      input: {
+        name: string;
+        size?: string | null;
+        categoryId: typeof catA.id;
+        facts?: Record<string, { value: string; from: "name" | "size" }>;
+      },
+    ) => {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name: input.name,
+        size: input.size ?? null,
+        brandId: brand.id,
+        categoryId: input.categoryId,
+      });
+      await getDb(ctx.db)
+        .insert(productCatalogEntry)
+        .values({
+          productId: item.id,
+          groupKey,
+          facts: input.facts ?? {},
+          factsHash: "live-avg-fixture",
+        });
+      return item;
+    };
+
+    const grainKey = crypto.randomUUID();
+    // $4 paid + $6 saved => $5/oz average (while lastPaid stays $4).
+    const averaged = await addGrouped(grainKey, {
+      name: "Synthetic Harvest Oats 1 oz",
+      size: "1 oz",
+      categoryId: catA.id,
+      facts: { amount: { value: "1 oz", from: "size" } },
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic oats order",
+      productId: averaged.id,
+      cost: moneyToMinor(4),
+      productQuantity: 1,
+      date: "2026-11-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    const savedSix = await insertWithShortcode(ctx.db, "price", {
+      productId: averaged.id,
+      vendorId: brand.id,
+      price: moneyToMinor(6),
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: false,
+      seenOn: "2026-11-02",
+    });
+
+    // Priced only per lb with no stated size ($32/lb => $2/oz).
+    const perLb = await addGrouped(grainKey, {
+      name: "Synthetic Harvest Oats Bulk",
+      size: null,
+      categoryId: catB.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic bulk oats order",
+      productId: perLb.id,
+      cost: moneyToMinor(32),
+      productQuantity: 1,
+      productQuantityUnit: "lb",
+      date: "2026-11-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+
+    // Genuine $0 saved Price ($0/oz) in catA, no expense.
+    const freeSample = await addGrouped(grainKey, {
+      name: "Synthetic Harvest Oats Sample 1 oz",
+      size: "1 oz",
+      categoryId: catA.id,
+      facts: { amount: { value: "1 oz", from: "size" } },
+    });
+    await insertWithShortcode(ctx.db, "price", {
+      productId: freeSample.id,
+      vendorId: brand.id,
+      price: 0n,
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: false,
+      seenOn: "2026-11-03",
+    });
+
+    // Estimate-only ($8 for 1 oz => $8/oz) in catB, no expense.
+    const estimated = await addGrouped(grainKey, {
+      name: "Synthetic Harvest Oats Reserve 1 oz",
+      size: "1 oz",
+      categoryId: catB.id,
+      facts: { amount: { value: "1 oz", from: "size" } },
+    });
+    await insertWithShortcode(ctx.db, "price", {
+      productId: estimated.id,
+      vendorId: brand.id,
+      price: moneyToMinor(8),
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: true,
+      seenOn: "2026-11-04",
+    });
+
+    // Missing size (priced per each, no size) => stays null.
+    const missingSize = await addGrouped(grainKey, {
+      name: "Synthetic Harvest Oats Tin",
+      size: null,
+      categoryId: catA.id,
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic tin order",
+      productId: missingSize.id,
+      cost: moneyToMinor(9),
+      productQuantity: 1,
+      date: "2026-11-01",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+
+    // Service family => unitPrice always stays null across all three views.
+    const serviceKey = crypto.randomUUID();
+    const svc1 = await addGrouped(serviceKey, {
+      name: "Synthetic Harvest Care 16 oz",
+      size: "16 oz",
+      categoryId: serviceCat.id,
+      facts: { amount: { value: "16 oz", from: "size" } },
+    });
+    const svc2 = await addGrouped(serviceKey, {
+      name: "Synthetic Harvest Care 32 oz",
+      size: "32 oz",
+      categoryId: serviceCat.id,
+      facts: { amount: { value: "32 oz", from: "size" } },
+    });
+    for (const svc of [svc1, svc2]) {
+      await insertWithShortcode(ctx.db, "price", {
+        productId: svc.id,
+        vendorId: brand.id,
+        price: moneyToMinor(16),
+        amountValue: 1,
+        amountUnit: "each",
+        estimated: false,
+        seenOn: "2026-11-01",
+      });
+    }
+
+    // No derived publication ran — every read must reflect live writes immediately.
+    const group = await readProductGroup(ctx.db, averaged.id);
+    const byId = new Map(group.members.map((m) => [m.id, m]));
+    expect(byId.get(averaged.shortcode)?.lastPaid?.price).toBe(4);
+    expect(byId.get(averaged.shortcode)?.unitPrice?.price).toBeCloseTo(5, 5);
+    expect(byId.get(averaged.shortcode)?.unitPrice?.unit).toBe("oz");
+    expect(byId.get(perLb.shortcode)?.unitPrice?.price).toBeCloseTo(2, 5);
+    expect(byId.get(freeSample.shortcode)?.unitPrice).toMatchObject({
+      price: 0,
+      unit: "oz",
+    });
+    expect(byId.get(estimated.shortcode)?.unitPrice?.price).toBeCloseTo(8, 5);
+    expect(byId.get(missingSize.shortcode)?.unitPrice).toBeNull();
+
+    const expectedServiceIds = [svc1.shortcode, svc2.shortcode].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    const svcGroup = await readProductGroup(ctx.db, svc1.id);
+    expect(
+      svcGroup.members.map((m) => m.id).sort((a, b) => a.localeCompare(b)),
+    ).toEqual(expectedServiceIds);
+    expect(svcGroup.members.every((m) => m.unitPrice === null)).toBe(true);
+
+    // Versions and Catalog (across categories catA and catB) agree on averages & Low/High badges.
+    const versions = await readProductVersions(ctx.db);
+    const grainVersions = versions.groups
+      .flatMap((g) => g.versions)
+      .filter((v) =>
+        [
+          averaged.shortcode,
+          perLb.shortcode,
+          freeSample.shortcode,
+          estimated.shortcode,
+          missingSize.shortcode,
+        ].includes(v.id),
+      );
+    expect(
+      grainVersions.find((v) => v.id === averaged.shortcode)?.unitPrice?.price,
+    ).toBeCloseTo(5, 5);
+    const serviceVersions = versions.groups
+      .flatMap((g) => g.versions)
+      .filter((v) => v.id === svc1.shortcode || v.id === svc2.shortcode);
+    expect(
+      serviceVersions.map((v) => v.id).sort((a, b) => a.localeCompare(b)),
+    ).toEqual(expectedServiceIds);
+    expect(serviceVersions.every((v) => v.unitPrice === null)).toBe(true);
+
+    const [catalogA, catalogB, serviceCatalog] = await Promise.all([
+      readProductCatalog(ctx.db, catA.id),
+      readProductCatalog(ctx.db, catB.id),
+      readProductCatalog(ctx.db, serviceCat.id),
+    ]);
+    const serviceCatalogRows = serviceCatalog.tables
+      .flatMap((t) => t.rows)
+      .filter((r) => r.id === svc1.shortcode || r.id === svc2.shortcode);
+    expect(
+      serviceCatalogRows.map((r) => r.id).sort((a, b) => a.localeCompare(b)),
+    ).toEqual(expectedServiceIds);
+    expect(serviceCatalogRows.every((r) => r.unitPrice == null)).toBe(true);
+    const rowsA = catalogA.tables.flatMap((t) => t.rows);
+    const rowsB = catalogB.tables.flatMap((t) => t.rows);
+    expect(rowsA.find((r) => r.id === freeSample.shortcode)).toMatchObject({
+      lastPrice: null,
+      unitPrice: { price: 0, unit: "oz" },
+      unitPricePosition: "Low",
+    });
+    expect(rowsB.find((r) => r.id === estimated.shortcode)).toMatchObject({
+      lastPrice: null,
+      unitPrice: { price: 8, unit: "oz" },
+      unitPricePosition: "High",
+    });
+    expect(rowsA.find((r) => r.id === averaged.shortcode)).toMatchObject({
+      lastPrice: 4,
+      lastPricePosition: "Low",
+    });
+    expect(
+      rowsA.find((r) => r.id === averaged.shortcode)?.unitPrice?.price,
+    ).toBeCloseTo(5, 5);
+    expect(
+      rowsA.find((r) => r.id === averaged.shortcode)?.unitPricePosition,
+    ).toBeUndefined();
+
+    // Mutate the saved Price ($6 -> $10) without running publication; average jumps immediately from $5 to $7.
+    await getDb(ctx.db)
+      .update(price)
+      .set({ price: moneyToMinor(10) })
+      .where(eq(price.id, savedSix.id));
+    const refreshed = await readProductGroup(ctx.db, averaged.id);
+    expect(
+      refreshed.members.find((m) => m.id === averaged.shortcode)?.unitPrice
+        ?.price,
+    ).toBeCloseTo(7, 5);
+  });
+
+  it("picks the same comparison unit and prices in Versions, Sizes and Catalog even with a Net weight spec", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Millworks",
+    });
+    const category = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Dry Goods",
+    });
+    const tableId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(catalogTable)
+      .values({
+        id: tableId,
+        categoryId: category.id,
+        title: "Dry Goods",
+        columns: [{ key: "net_weight", label: "Net weight", kind: "mass" }],
+      });
+
+    const groupKey = crypto.randomUUID();
+    const addMember = async (
+      name: string,
+      priceDollars: number,
+      cells: Record<string, { value: string; from: "name" | "size" }> = {},
+    ) => {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name,
+        brandId: brand.id,
+        categoryId: category.id,
+      });
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
+        SELECT p.id, ${groupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
+        FROM "Product" p WHERE p.id = ${item.id}::uuid
+      `);
+      await insertWithShortcode(ctx.db, "price", {
+        productId: item.id,
+        vendorId: brand.id,
+        price: moneyToMinor(priceDollars),
+        amountValue: 1,
+        amountUnit: "each",
+        estimated: false,
+        seenOn: "2026-11-10",
+      });
+      return item;
+    };
+
+    const fourPack = await addMember(
+      "Synthetic Millworks Mix 4 pack 8 oz (227 g)",
+      12,
+      { net_weight: { value: "227 g", from: "name" } },
+    );
+    const sixPack = await addMember("Synthetic Millworks Mix 6 pack 8 oz", 18);
+    const eightPack = await addMember(
+      "Synthetic Millworks Mix 8 pack 8 oz",
+      16,
+    );
+    const oneLb = await addMember("Synthetic Millworks Mix 1 lb", 16);
+    const twoLb = await addMember("Synthetic Millworks Mix 2 lb", 24);
+
+    const [group, versions, catalog] = await Promise.all([
+      readProductGroup(ctx.db, fourPack.id),
+      readProductVersions(ctx.db),
+      readProductCatalog(ctx.db, category.id),
+    ]);
+
+    const versionRows = versions.groups
+      .flatMap((g) => g.versions)
+      .filter((v) =>
+        [
+          fourPack.shortcode,
+          sixPack.shortcode,
+          eightPack.shortcode,
+          oneLb.shortcode,
+          twoLb.shortcode,
+        ].includes(v.id),
+      );
+    const catalogRows = catalog.tables
+      .flatMap((t) => t.rows)
+      .filter((r) =>
+        [
+          fourPack.shortcode,
+          sixPack.shortcode,
+          eightPack.shortcode,
+          oneLb.shortcode,
+          twoLb.shortcode,
+        ].includes(r.id),
+      );
+
+    // Spec enrichment still applies to Versions display facts.
+    const fourPackVersion = versionRows.find(
+      (v) => v.id === fourPack.shortcode,
+    );
+    expect(fourPackVersion?.specs?.["Net weight"]).toBe("227 g");
+    expect(fourPackVersion?.facts?.amount?.value).toBe("227 g");
+
+    // All three readers pick the exact same unit ("each") and prices.
+    const summarize = (
+      rows: readonly {
+        id: string;
+        unitPrice?: { price: number; unit: string; label: string } | null;
+      }[],
+    ) =>
+      new Map(
+        rows.map((r) => [
+          r.id,
+          r.unitPrice
+            ? {
+                unit: r.unitPrice.unit,
+                price: Number(r.unitPrice.price.toFixed(4)),
+                label: r.unitPrice.label,
+              }
+            : null,
+        ]),
+      );
+
+    const expected = new Map([
+      [fourPack.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [sixPack.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [eightPack.shortcode, { unit: "each", price: 2, label: "$2/ea" }],
+      [oneLb.shortcode, null],
+      [twoLb.shortcode, null],
+    ]);
+
+    expect(summarize(group.members)).toEqual(expected);
+    expect(summarize(versionRows)).toEqual(expected);
+    expect(summarize(catalogRows)).toEqual(expected);
+
+    // Second family where the Net weight spec resolves an ambiguous title amount
+    // (two weights in title => non-spec pricingFacts leaves amount unset, while
+    // spec-enriched display facts set amount = "32 oz"). All three readers must
+    // still pick "each" identically.
+    const secondGroupKey = crypto.randomUUID();
+    const addSecond = async (
+      name: string,
+      priceDollars: number,
+      cells: Record<string, { value: string; from: "name" | "size" }> = {},
+    ) => {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name,
+        brandId: brand.id,
+        categoryId: category.id,
+      });
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
+        SELECT p.id, ${secondGroupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
+        FROM "Product" p WHERE p.id = ${item.id}::uuid
+      `);
+      await insertWithShortcode(ctx.db, "price", {
+        productId: item.id,
+        vendorId: brand.id,
+        price: moneyToMinor(priceDollars),
+        amountValue: 1,
+        amountUnit: "each",
+        estimated: false,
+        seenOn: "2026-11-10",
+      });
+      return item;
+    };
+
+    const specPack4 = await addSecond(
+      "Synthetic Millworks Pouch 4 pack, 8 oz per pouch, 32 oz",
+      12,
+      { net_weight: { value: "32 oz", from: "name" } },
+    );
+    const specPack6 = await addSecond("Synthetic Millworks Pouch 6 pack", 18);
+    const specPack8 = await addSecond("Synthetic Millworks Pouch 8 pack", 16);
+    const spec1Lb = await addSecond("Synthetic Millworks Pouch 1 lb", 16);
+    const spec2Lb = await addSecond("Synthetic Millworks Pouch 2 lb", 24);
+
+    const [group2, versions2, catalog2] = await Promise.all([
+      readProductGroup(ctx.db, specPack4.id),
+      readProductVersions(ctx.db),
+      readProductCatalog(ctx.db, category.id),
+    ]);
+    const secondIds = [
+      specPack4.shortcode,
+      specPack6.shortcode,
+      specPack8.shortcode,
+      spec1Lb.shortcode,
+      spec2Lb.shortcode,
+    ];
+    const versionRows2 = versions2.groups
+      .flatMap((g) => g.versions)
+      .filter((v) => secondIds.includes(v.id));
+    const catalogRows2 = catalog2.tables
+      .flatMap((t) => t.rows)
+      .filter((r) => secondIds.includes(r.id));
+
+    const specPack4Version = versionRows2.find(
+      (v) => v.id === specPack4.shortcode,
+    );
+    expect(specPack4Version?.specs?.["Net weight"]).toBe("32 oz");
+    expect(specPack4Version?.facts?.amount?.value).toBe("32 oz");
+
+    const expected2 = new Map([
+      [specPack4.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [specPack6.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [specPack8.shortcode, { unit: "each", price: 2, label: "$2/ea" }],
+      [spec1Lb.shortcode, null],
+      [spec2Lb.shortcode, null],
+    ]);
+    expect(summarize(group2.members)).toEqual(expected2);
+    expect(summarize(versionRows2)).toEqual(expected2);
+    expect(summarize(catalogRows2)).toEqual(expected2);
   });
 });

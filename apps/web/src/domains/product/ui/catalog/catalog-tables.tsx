@@ -102,7 +102,7 @@ function rowCountText(matching: number, total: number, filtered: boolean) {
   return `${formatCount(total)} ${noun}`;
 }
 
-/** A catalog entry at phone width: what it is, whose, how many, last price. */
+/** A catalog entry at phone width: what it is, whose, how many, last paid or unit price. */
 function catalogPhoneRow(
   entry: CatalogDisplayEntry,
   {
@@ -152,9 +152,14 @@ function catalogPhoneRow(
     title: <EntityRefLink entity="product" id={row.id} name={row.name} bare />,
     detail,
     trailing:
-      row.lastPrice === null ? undefined : (
+      row.lastPrice !== null ? (
         <LastPaidCell price={row.lastPrice} position={row.lastPricePosition} />
-      ),
+      ) : row.unitPrice ? (
+        <UnitPriceCell
+          label={row.unitPrice.label}
+          position={row.unitPricePosition}
+        />
+      ) : undefined,
   };
 }
 
