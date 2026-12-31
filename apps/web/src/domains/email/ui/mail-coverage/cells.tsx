@@ -4,10 +4,9 @@ import type {
   MailCoverageState,
 } from "@cubby/schemas/mail-coverage";
 import {
-  mailCoverageLabel,
   mailCoverageStatePresentation,
+  mailSearchActivity,
 } from "@cubby/schemas/mail-coverage";
-import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import type { ReactNode } from "react";
@@ -24,9 +23,11 @@ import { STAGE_PRESENTATION } from "~/ui/domain/state-badge";
 import { StatusText } from "~/ui/primitives/status-text";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-import { type MailCoverageMailbox, queueLabel } from "./types";
-
-const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
+import {
+  type MailCoverageMailbox,
+  type MailSearchRow,
+  queueLabel,
+} from "./types";
 
 /** Plain header label with a concise hover explanation when not self-evident. */
 export function ColumnHeader({
@@ -141,6 +142,21 @@ export function QueueCell({ row }: { row: MailCoverageRow }) {
   );
 }
 
+export function LastSearched({
+  row,
+  clock,
+}: {
+  row: Pick<MailSearchRow, "lastSearchedAt">;
+  /** `day` leaves how long ago to the tooltip, for a phone's one line. */
+  clock?: "day";
+}) {
+  return row.lastSearchedAt ? (
+    <DateDisplay timestamp={row.lastSearchedAt} clock={clock} />
+  ) : (
+    <StatusText tone="muted">Never</StatusText>
+  );
+}
+
 /**
  * Search progress, active/controlled import runs, or mailbox import-off state
  * on one scannable line. Replaces the separate Runs tab.
@@ -148,72 +164,36 @@ export function QueueCell({ row }: { row: MailCoverageRow }) {
 export function SearchStatusCell({
   row,
   mailbox,
+  showLastSearched = true,
 }: {
-  row: MailCoverageRow;
+  row: MailSearchRow;
   mailbox?: MailCoverageMailbox;
+  /** Off where the last search has its own column. */
+  showLastSearched?: boolean;
 }) {
-  if (mailbox && !mailbox.enabled) {
-    return <StatusText tone="warning">Import off</StatusText>;
-  }
-  const controlled = row.controlledRun;
-  if (controlled) {
-    const isActive =
-      controlled.queued ||
-      activeRunStatuses.has(controlled.status) ||
-      controlled.imports.running > 0 ||
-      controlled.imports.paused > 0;
-    const hasProblem =
-      controlled.imports.failed > 0 ||
-      controlled.imports.needsReview > 0 ||
-      controlled.status === "failed" ||
-      controlled.status === "dispatch_failed" ||
-      controlled.status === "paused_auth";
-    if (isActive || hasProblem) {
-      const label = hasProblem
-        ? controlled.imports.failed > 0 ||
-          controlled.status === "failed" ||
-          controlled.status === "dispatch_failed"
-          ? "Import stuck"
-          : "Needs review"
-        : controlled.queued
-          ? "Import queued"
-          : controlled.imports.running > 0
-            ? "Importing"
-            : mailCoverageLabel(controlled.status);
-      return (
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-          <StatusText tone={hasProblem ? "warning" : "positive"}>
-            {label}
-          </StatusText>
-          <EntityRefLink
-            entity="run"
-            id={controlled.id}
-            name={
-              controlled.phase
-                ? mailCoverageLabel(controlled.phase)
-                : mailCoverageLabel(controlled.status)
-            }
-          />
-        </span>
-      );
-    }
-  }
-  if (row.queue.state === "running") {
+  // A selected import runs with automatic import off, so its Run comes first.
+  const activity = mailSearchActivity(row);
+  if (activity) {
     return (
       <span
         className="inline-flex items-center gap-1.5 whitespace-nowrap"
-        title={row.queue.reason ?? undefined}
+        title={activity.reason ?? undefined}
       >
-        <StatusText tone="positive">Searching now</StatusText>
-        {row.queue.runId ? (
+        <StatusText tone={activity.problem ? "warning" : "positive"}>
+          {activity.label}
+        </StatusText>
+        {activity.run ? (
           <EntityRefLink
             entity="run"
-            id={row.queue.runId}
-            name={mailCoverageLabel(row.queue.state)}
+            id={activity.run.id}
+            name={activity.run.label}
           />
         ) : null}
       </span>
     );
+  }
+  if (mailbox && !mailbox.enabled) {
+    return <StatusText tone="warning">Import off</StatusText>;
   }
   if (!row.searchesTotal) return <StatusText tone="muted">—</StatusText>;
   const queue = queueLabel(row);
@@ -225,14 +205,14 @@ export function SearchStatusCell({
       <span className="font-mono tabular-nums">
         {formatCount(row.searchesCompleted)}/{formatCount(row.searchesTotal)}
       </span>
-      <span aria-hidden className="text-muted-foreground">
-        ·
-      </span>
-      {row.lastSearchedAt ? (
-        <DateDisplay timestamp={row.lastSearchedAt} />
-      ) : (
-        <StatusText tone="muted">Never</StatusText>
-      )}
+      {showLastSearched ? (
+        <>
+          <span aria-hidden className="text-muted-foreground">
+            ·
+          </span>
+          <LastSearched row={row} />
+        </>
+      ) : null}
       {queue ? (
         <StatusText tone={row.queue.state === "paused" ? "warning" : "muted"}>
           · {queue}
@@ -247,7 +227,7 @@ export function CoverageCountLink({
   stage,
   children,
 }: {
-  row: MailCoverageRow;
+  row: Pick<MailSearchRow, "vendorId" | "mailboxId" | "memberId">;
   stage: "known" | "classified" | "retained" | "linked";
   children: ReactNode;
 }) {
