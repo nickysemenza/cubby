@@ -353,7 +353,10 @@ function GroupTargets({
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       {samples.map(({ sample, records }) => (
-        <span key={sample.itemId} className="flex flex-wrap items-center gap-2">
+        <span
+          key={sample.itemId}
+          className="flex max-w-full min-w-0 flex-wrap items-center gap-2"
+        >
           {records.map((record) => (
             <Target key={`${record.entity}:${record.id}`} record={record} />
           ))}

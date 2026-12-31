@@ -42,11 +42,15 @@ const settle = (ms: number) =>
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
 
+// Mail Runs are named after the emails they read, so titles can be this long.
+const LONG_RUN_TITLE =
+  "13 emails: Your Example Grocer order has shipped, Your Sample Seeds order was delivered, Update on your Sample Hardware return, +10";
+
 function syntheticEntityLabel(entity: string, id: string): string {
   if (entity === "run") {
-    if (id === SYNTH_RUN_MAIN) return "Product lookup";
+    if (id === SYNTH_RUN_MAIN) return LONG_RUN_TITLE;
     if (id === SYNTH_RUN_PREV) return "Earlier lookup";
-    if (id === SYNTH_RUN_PARENT) return "Daily sweep";
+    if (id === SYNTH_RUN_PARENT) return LONG_RUN_TITLE;
     return "Shelf photo batch";
   }
   if (entity === "vendorAccount") {
@@ -392,6 +396,7 @@ describe("Background work browser preview", () => {
       expect(
         await screen.findByRole("button", { name: "Run now" }),
       ).toBeVisible();
+      await screen.findByText(LONG_RUN_TITLE);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       await shoot(`bg-${width}-light-queue`, { width, baseHeight });
 

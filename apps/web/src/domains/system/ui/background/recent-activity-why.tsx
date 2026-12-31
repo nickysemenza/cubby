@@ -105,7 +105,7 @@ function WhyPanelBody({
       ) : null}
 
       <RecordPillHost host="prose">
-        <dl className="grid gap-3 text-sm">
+        <dl className="grid grid-cols-1 gap-3 text-sm wrap-anywhere">
           <div>
             <dt className="text-xs text-muted-foreground">Working toward</dt>
             <dd className="mt-0.5 text-foreground">{event.goalLabel}</dd>
@@ -116,14 +116,14 @@ function WhyPanelBody({
             <dd className="mt-0.5 flex flex-wrap items-center gap-1.5 text-foreground">
               <span>{event.reason ?? "Reason not recorded."}</span>
               {event.predecessorRunId ? (
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  <span>Retry of</span>
+                <span className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                  <span className="shrink-0">Retry of</span>
                   <EntityRefLink entity="run" id={event.predecessorRunId} />
                 </span>
               ) : null}
               {event.parentRunId ? (
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  <span>From</span>
+                <span className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                  <span className="shrink-0">From</span>
                   <EntityRefLink entity="run" id={event.parentRunId} />
                 </span>
               ) : null}
