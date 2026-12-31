@@ -224,6 +224,14 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Answer open Needs you questions with one of their offered actions, or run one ready background work item now.",
   },
+  duplicates_read: {
+    description:
+      "Read the shared Likely duplicates list grouped by entity type with member shortcodes, display facts, wording evidence, upstream causes, and merge availability.",
+  },
+  duplicates: {
+    description:
+      "Keep one or many Likely duplicates rows separate in one call after re-verifying live evidence under lock.",
+  },
   activity: { description: "What changed recently, and what needs fixing." },
   ai: {
     description: "Agent-facing AI operations, usage, and suggestion work.",
