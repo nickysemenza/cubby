@@ -79,7 +79,7 @@ const recentRunRowSchema = z.object({
   waitingUntil: z.string().nullable(),
   durationMs: z.number().nullable(),
 });
-export const scheduledJobRunsSnapshotSchema = z.object({
+const scheduledJobRunsSnapshotSchema = z.object({
   runs: z.array(recentRunRowSchema),
 });
 type RecentJobRunRow = z.infer<typeof recentRunRowSchema>;
@@ -361,9 +361,7 @@ function jobHistory(
   };
 }
 
-export async function loadScheduledJobRuns(
-  db: Database,
-): Promise<RecentRunRow[]> {
+async function loadScheduledJobRuns(db: Database): Promise<RecentRunRow[]> {
   const recentRunsResult = await repositoryQueries(db)
     .execute<RecentRunRow>(sql`
     WITH ranked AS (
@@ -387,7 +385,7 @@ export async function loadScheduledJobRuns(
   return recentRunsResult.rows;
 }
 
-export function projectScheduledJobs(
+function projectScheduledJobs(
   recentRuns: readonly RecentRunRow[] | null,
   gate: CronGateStatus | null,
   now: Date,

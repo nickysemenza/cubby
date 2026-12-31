@@ -6,7 +6,6 @@ import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/need
 import {
   composeKernelHealth,
   kernelRunHealthSchema,
-  readKernelHealth,
   readKernelRunHealth,
 } from "~/domains/work/server/repo/kernel-diagnostics";
 import { readCronGate } from "~/domains/work/server/repo/read-cron-gate";
@@ -21,25 +20,6 @@ const workStatusDbSnapshotSchema = z.object({
 
 const workStatusSnapshotKey = (userId: UserId, directMember: boolean) =>
   `work-status:${userId}:${directMember ? "direct" : "shared"}`;
-
-export async function readWorkStatus(
-  db: Database,
-  now: Date,
-  memberPartyId: string | null = null,
-  directMember = false,
-): Promise<WorkStatus> {
-  const [health, needsYou] = await Promise.all([
-    readKernelHealth(db, now),
-    countOpenNeedsYouQuestions(db, memberPartyId, null, directMember).catch(
-      () => null,
-    ),
-  ]);
-  return {
-    ...health,
-    alertCount: needsYou?.alertCount ?? null,
-    needsYouCount: needsYou?.totalCount ?? null,
-  };
-}
 
 /**
  * Quiet-hours-safe sidebar status read. Computes live by day (refreshing the
