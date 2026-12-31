@@ -3999,7 +3999,218 @@ describe("machinery retention", () => {
     });
   });
 
-  it("rejects history review inside the mail write boundary if unrelated compaction commits after initial handle lookup", async () => {
+  it("preserves prior related, uncertain, null-stage, and resolution observations across full retention pages before unrelated compaction", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    const mailboxId = "syn-full-page-mailbox";
+    const oldAt = daysAgo(45);
+    const olderAt = daysAgo(50);
+
+    const [endedRun] = await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_discovery",
+        trigger: "manual",
+        status: "completed",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        startedAt: olderAt,
+        endedAt: oldAt,
+        createdAt: olderAt,
+      },
+    ]);
+
+    const makeUnrelatedMail = async (messageId: string) => {
+      const [row] = await insertEntityFixtures(ctx.db, email, "email", [
+        {
+          shortcode: generateShortcode("email"),
+          ledgerPartyId: party.id,
+          provider: "gmail",
+          mailboxId,
+          messageId,
+          threadId: `thread-${messageId}`,
+          sender: `Sender <${messageId}@news.example>`,
+          subject: `Subject for ${messageId}`,
+          receivedAt: olderAt,
+          checksum: await sha256Hex(messageId),
+          classification: "unrelated",
+          classificationStage: "model",
+          classificationVersion: "v2",
+          status: "completed",
+          createdAt: olderAt,
+          updatedAt: oldAt,
+        },
+      ]);
+      return row!;
+    };
+
+    const withSupersededRelated = await makeUnrelatedMail(
+      "full-page-superseded-related",
+    );
+    const withSupersededUncertain = await makeUnrelatedMail(
+      "full-page-superseded-uncertain",
+    );
+    const withSupersededNullStage = await makeUnrelatedMail(
+      "full-page-superseded-null-stage",
+    );
+    const withSupersededResolution = await makeUnrelatedMail(
+      "full-page-superseded-resolution",
+    );
+    const eligibleClean = await makeUnrelatedMail("full-page-eligible-clean");
+
+    const insertedObs = await db
+      .insert(emailClassificationObservation)
+      .values([
+        // Superseded related prediction behind newer automated unrelated applied prediction.
+        {
+          emailId: withSupersededRelated.id,
+          runId: endedRun!.id,
+          checksum: withSupersededRelated.checksum,
+          classification: "related",
+          stage: "rule",
+          classificationVersion: "v1",
+          application: "applied",
+          createdAt: olderAt,
+        },
+        {
+          emailId: withSupersededRelated.id,
+          runId: endedRun!.id,
+          checksum: withSupersededRelated.checksum,
+          classification: "unrelated",
+          stage: "model",
+          classificationVersion: "v2",
+          application: "applied",
+          createdAt: oldAt,
+        },
+        // Superseded uncertain prediction behind newer automated unrelated applied prediction.
+        {
+          emailId: withSupersededUncertain.id,
+          runId: endedRun!.id,
+          checksum: withSupersededUncertain.checksum,
+          classification: "uncertain",
+          stage: "decision",
+          classificationVersion: "v1",
+          application: "applied",
+          createdAt: olderAt,
+        },
+        {
+          emailId: withSupersededUncertain.id,
+          runId: endedRun!.id,
+          checksum: withSupersededUncertain.checksum,
+          classification: "unrelated",
+          stage: "model",
+          classificationVersion: "v2",
+          application: "applied",
+          createdAt: oldAt,
+        },
+        // Superseded unknown/null-stage applied prediction behind newer automated unrelated applied prediction.
+        {
+          emailId: withSupersededNullStage.id,
+          runId: endedRun!.id,
+          checksum: withSupersededNullStage.checksum,
+          classification: "unrelated",
+          stage: null,
+          classificationVersion: "v1",
+          application: "applied",
+          createdAt: olderAt,
+        },
+        {
+          emailId: withSupersededNullStage.id,
+          runId: endedRun!.id,
+          checksum: withSupersededNullStage.checksum,
+          classification: "unrelated",
+          stage: "model",
+          classificationVersion: "v2",
+          application: "applied",
+          createdAt: oldAt,
+        },
+        // Superseded resolution behind newer automated unrelated applied prediction.
+        {
+          emailId: withSupersededResolution.id,
+          runId: endedRun!.id,
+          checksum: withSupersededResolution.checksum,
+          classification: "unrelated",
+          stage: "resolution",
+          classificationVersion: "v1",
+          application: "applied",
+          createdAt: olderAt,
+        },
+        {
+          emailId: withSupersededResolution.id,
+          runId: endedRun!.id,
+          checksum: withSupersededResolution.checksum,
+          classification: "unrelated",
+          stage: "model",
+          classificationVersion: "v2",
+          application: "applied",
+          createdAt: oldAt,
+        },
+        // Clean automated unrelated email with two automated unrelated observations -> older prunes, email compacts.
+        {
+          emailId: eligibleClean.id,
+          runId: endedRun!.id,
+          checksum: eligibleClean.checksum,
+          classification: "unrelated",
+          stage: "rule",
+          classificationVersion: "v1",
+          application: "applied",
+          createdAt: olderAt,
+        },
+        {
+          emailId: eligibleClean.id,
+          runId: endedRun!.id,
+          checksum: eligibleClean.checksum,
+          classification: "unrelated",
+          stage: "model",
+          classificationVersion: "v2",
+          application: "applied",
+          createdAt: oldAt,
+        },
+      ])
+      .returning({ id: emailClassificationObservation.id });
+
+    const page = await runMachineryRetentionPage(ctx.db, {
+      now,
+      cursor: { phase: "emailClassificationObservations" },
+      budgetMs: 30_000,
+    });
+    expect(page.failures).toEqual([]);
+    expect(page.more).toBe(false);
+    expect(page.unrelatedEmailsCompacted).toBe(1);
+
+    const remainingEmailIds = new Set(
+      (await db.select({ id: email.id }).from(email)).map((r) => r.id),
+    );
+    expect(remainingEmailIds.has(eligibleClean.id)).toBe(false);
+    for (const kept of [
+      withSupersededRelated,
+      withSupersededUncertain,
+      withSupersededNullStage,
+      withSupersededResolution,
+    ]) {
+      expect(
+        remainingEmailIds.has(kept.id),
+        `Expected ${kept.messageId} kept`,
+      ).toBe(true);
+    }
+
+    const remainingObsIds = new Set(
+      (
+        await db
+          .select({ id: emailClassificationObservation.id })
+          .from(emailClassificationObservation)
+      ).map((r) => r.id),
+    );
+    // Disqualifying observations at indices 0, 2, 4, 6 MUST survive observation pruning.
+    for (const idx of [0, 2, 4, 6]) {
+      expect(remainingObsIds.has(insertedObs[idx]!.id)).toBe(true);
+    }
+  });
+
+  it("rejects history review inside the mail write boundary if unrelated compaction or observation pruning commits after initial handle lookup", async () => {
     const db = getDb(ctx.db);
     const party = await makeParty();
     await db
@@ -4007,9 +4218,30 @@ describe("machinery retention", () => {
       .set({ userId: ctx.actor.userId })
       .where(sql`${ledgerParty.id} = ${party.id}::uuid`);
     const oldAt = daysAgo(45);
-    const checksum = await sha256Hex("compact-race-email");
+    const olderAt = daysAgo(50);
 
-    const [mail] = await insertEntityFixtures(ctx.db, email, "email", [
+    const waitForBlockedAdvisoryLock = async () => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const { rows } = await db.execute<{ waiting: boolean }>(sql`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory'
+              AND NOT granted
+              AND pid <> pg_backend_pid()
+          ) AS waiting
+        `);
+        if (rows[0]?.waiting) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(
+        "Timed out waiting for concurrent review to block on the mail advisory lock",
+      );
+    };
+
+    // Case 1: concurrent unrelated compaction commits before review enters the mail lane.
+    const compactChecksum = await sha256Hex("compact-race-email");
+    const [compactMail] = await insertEntityFixtures(ctx.db, email, "email", [
       {
         shortcode: generateShortcode("email"),
         ledgerPartyId: party.id,
@@ -4020,7 +4252,7 @@ describe("machinery retention", () => {
         sender: "News <news@race.example>",
         subject: "Race test newsletter",
         receivedAt: oldAt,
-        checksum,
+        checksum: compactChecksum,
         classification: "unrelated",
         classificationStage: "model",
         classificationVersion: "v1",
@@ -4029,11 +4261,11 @@ describe("machinery retention", () => {
         updatedAt: oldAt,
       },
     ]);
-    const [obs] = await db
+    const [compactObs] = await db
       .insert(emailClassificationObservation)
       .values({
-        emailId: mail!.id,
-        checksum,
+        emailId: compactMail!.id,
+        checksum: compactChecksum,
         classification: "unrelated",
         stage: "model",
         classificationVersion: "v1",
@@ -4042,12 +4274,9 @@ describe("machinery retention", () => {
       })
       .returning({ id: emailClassificationObservation.id });
 
-    // Hold the mail write lane in an independent async context while
-    // reviewEmailEvidence resolves the handle and passes ownership/checksum
-    // checks pre-lock, then commit compaction before releasing the lane.
-    let signalGateAcquired!: () => void;
-    const gateAcquired = new Promise<void>((resolve) => {
-      signalGateAcquired = resolve;
+    let signalCompactGate!: () => void;
+    const compactGateAcquired = new Promise<void>((resolve) => {
+      signalCompactGate = resolve;
     });
     let allowCompactCommit!: () => void;
     const compactCanCommit = new Promise<void>((resolve) => {
@@ -4055,39 +4284,128 @@ describe("machinery retention", () => {
     });
 
     const compactPromise = withEmailEvidenceWrite(ctx.db, async (txDb) => {
-      signalGateAcquired();
+      signalCompactGate();
       await compactCanCommit;
       return compactOldUnrelatedEmails(txDb, { now });
     });
 
-    await gateAcquired;
+    await compactGateAcquired;
 
-    let settledWhileLocked = false;
-    const reviewOutcomePromise = reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+    let compactReviewSettledEarly = false;
+    const compactReviewPromise = reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
       kind: "email_relevance",
-      id: obs!.id,
-      checksum,
+      id: compactObs!.id,
+      checksum: compactChecksum,
       operationId: crypto.randomUUID(),
       verdict: "wrong",
       intent: "history",
     })
       .then(() => ({ ok: true as const }))
       .catch((error: unknown) => ({ error }));
-    void reviewOutcomePromise.finally(() => {
-      settledWhileLocked = true;
+    void compactReviewPromise.finally(() => {
+      compactReviewSettledEarly = true;
     });
 
-    // Let reviewEmailEvidence pass pre-lock lookup + ownership check and block on the mail gate.
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(settledWhileLocked).toBe(false);
+    await waitForBlockedAdvisoryLock();
+    expect(compactReviewSettledEarly).toBe(false);
 
     allowCompactCommit();
     expect(await compactPromise).toEqual({ affected: 1, more: false });
 
-    const outcome = await reviewOutcomePromise;
-    expect("error" in outcome ? String(outcome.error) : "").toContain(
-      "Email evidence not found",
-    );
+    const compactReviewOutcome = await compactReviewPromise;
+    expect(
+      "error" in compactReviewOutcome ? String(compactReviewOutcome.error) : "",
+    ).toContain("Email evidence not found");
+
+    // Case 2: concurrent observation pruning commits before review enters the mail lane.
+    const pruneChecksum = await sha256Hex("prune-race-email");
+    const [pruneMail] = await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-race-mailbox",
+        messageId: "prune-race-msg",
+        threadId: "thread-prune-race-msg",
+        sender: "Orders <orders@race.example>",
+        subject: "Race test order",
+        receivedAt: olderAt,
+        checksum: pruneChecksum,
+        classification: "related",
+        classificationStage: "model",
+        classificationVersion: "v2",
+        status: "pending",
+        createdAt: olderAt,
+        updatedAt: oldAt,
+      },
+    ]);
+    const [supersededObs] = await db
+      .insert(emailClassificationObservation)
+      .values([
+        {
+          emailId: pruneMail!.id,
+          checksum: pruneChecksum,
+          classification: "unrelated",
+          stage: "rule",
+          classificationVersion: "v1",
+          application: "applied",
+          createdAt: olderAt,
+        },
+        {
+          emailId: pruneMail!.id,
+          checksum: pruneChecksum,
+          classification: "related",
+          stage: "model",
+          classificationVersion: "v2",
+          application: "applied",
+          createdAt: oldAt,
+        },
+      ])
+      .returning({ id: emailClassificationObservation.id });
+
+    let signalPruneGate!: () => void;
+    const pruneGateAcquired = new Promise<void>((resolve) => {
+      signalPruneGate = resolve;
+    });
+    let allowPruneCommit!: () => void;
+    const pruneCanCommit = new Promise<void>((resolve) => {
+      allowPruneCommit = resolve;
+    });
+
+    const prunePromise = withEmailEvidenceWrite(ctx.db, async (txDb) => {
+      signalPruneGate();
+      await pruneCanCommit;
+      return pruneOldClassificationObservations(txDb, { now });
+    });
+
+    await pruneGateAcquired;
+
+    let pruneReviewSettledEarly = false;
+    const pruneReviewPromise = reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+      kind: "email_relevance",
+      id: supersededObs!.id,
+      checksum: pruneChecksum,
+      operationId: crypto.randomUUID(),
+      verdict: "wrong",
+      intent: "history",
+    })
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ error }));
+    void pruneReviewPromise.finally(() => {
+      pruneReviewSettledEarly = true;
+    });
+
+    await waitForBlockedAdvisoryLock();
+    expect(pruneReviewSettledEarly).toBe(false);
+
+    allowPruneCommit();
+    expect(await prunePromise).toEqual({ affected: 1, more: false });
+
+    const pruneReviewOutcome = await pruneReviewPromise;
+    expect(
+      "error" in pruneReviewOutcome ? String(pruneReviewOutcome.error) : "",
+    ).toContain("Email evidence not found");
+
     const reviewDecisions = await db.select({ id: decision.id }).from(decision);
     expect(reviewDecisions).toEqual([]);
   });

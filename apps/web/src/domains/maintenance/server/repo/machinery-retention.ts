@@ -904,6 +904,147 @@ export async function pruneEndedMailHandlingReceipts(
  * - carrier-feed release guards (`mail-tracking-recovery`) and active
  *   exception retry counters (`session-classification-read`).
  */
+function prunableClassificationObservationWhereSql(cutoff: Date) {
+  return sql`
+    o."createdAt" < ${utcTimestamp(cutoff)}
+    -- includes-deleted: a soft-deleted Run is no longer in flight.
+    AND (o."runId" IS NULL OR EXISTS (
+      SELECT 1 FROM "Run" r
+      WHERE r.id = o."runId"
+        AND (
+          r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+          OR r."deletedAt" IS NOT NULL
+        )
+    ))
+    AND (
+      (
+        EXISTS (
+          SELECT 1 FROM "EmailClassificationObservation" newer
+          WHERE newer."emailId" = o."emailId"
+            AND (newer."createdAt", newer.id) > (o."createdAt", o.id)
+        )
+        AND (
+          o.checksum IS DISTINCT FROM e.checksum
+          OR o.application = ${"observed"}
+          OR EXISTS (
+            SELECT 1 FROM "EmailClassificationObservation" newer_applied
+            WHERE newer_applied."emailId" = o."emailId"
+              AND newer_applied.application = ${"applied"}
+              AND newer_applied.checksum IS NOT DISTINCT FROM e.checksum
+              AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
+          )
+        )
+      )
+      OR e."deletedAt" IS NOT NULL
+      OR e.status IN (${emailStatus.enum.deleted}, ${emailStatus.enum.excluded})
+    )
+    -- Preserve compaction-disqualifying history on unrelated Emails (ADR 0011)
+    -- so observation pruning before unrelated compaction never strips prior
+    -- related/uncertain, resolution, unverified, conflicted, or applied/published
+    -- unknown-stage observations that keep the Email out of MailboxMessage compaction.
+    AND NOT (
+      e.classification IS NOT DISTINCT FROM ${mailboxClassification.enum.unrelated}
+      AND (
+        o.classification IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
+        OR o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.resolution}
+        OR o.application IS NOT DISTINCT FROM ${"unverified"}
+        OR (
+          o.stage IS NULL
+          AND (
+            o.application IS NOT DISTINCT FROM ${"applied"}
+            OR coalesce(o.publication, '{}'::jsonb) <> '{}'::jsonb
+          )
+        )
+        OR o.conflict IS NOT NULL
+      )
+    )
+    AND NOT (
+      o.application = ${"applied"}
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM "EmailClassificationObservation" newer_applied
+          WHERE newer_applied."emailId" = o."emailId"
+            AND newer_applied.application = ${"applied"}
+            AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
+        )
+        OR (
+          o.checksum IS NOT DISTINCT FROM e.checksum
+          AND NOT EXISTS (
+            SELECT 1 FROM "EmailClassificationObservation" newer_applied
+            WHERE newer_applied."emailId" = o."emailId"
+              AND newer_applied.application = ${"applied"}
+              AND newer_applied.checksum IS NOT DISTINCT FROM e.checksum
+              AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
+          )
+        )
+      )
+    )
+    AND NOT (
+      o.stage IS NOT NULL
+      AND o.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM "EmailClassificationObservation" newer_auto
+          WHERE newer_auto."emailId" = o."emailId"
+            AND newer_auto.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+            AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
+        )
+        OR (
+          o.checksum IS NOT DISTINCT FROM e.checksum
+          AND NOT EXISTS (
+            SELECT 1 FROM "EmailClassificationObservation" newer_auto
+            WHERE newer_auto."emailId" = o."emailId"
+              AND newer_auto.checksum IS NOT DISTINCT FROM e.checksum
+              AND newer_auto.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+              AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
+          )
+        )
+      )
+    )
+    AND NOT (
+      o.checksum IS NOT DISTINCT FROM e.checksum
+      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
+      AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
+      AND e.classification IS DISTINCT FROM ${"related"}
+      AND e."structuredSignals"->>'carrierFeed' IS NOT NULL
+    )
+    AND NOT (
+      o.checksum IS NOT DISTINCT FROM e.checksum
+      AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
+      AND (
+        starts_with(coalesce(e."classificationReason", ''), ${"Isolated classification exception: "})
+        OR e."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
+      )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE d.channel = ${"assignment"}
+        AND d.subject IN (
+          'email:' || o."emailId"::text,
+          'mailOriginal:' || coalesce(e."orderMailId"::text, '')
+        )
+        AND jsonb_typeof(d.value) = 'object'
+        AND (
+          d.value->>'subjectId' = o.id::text
+          OR d.value->>'observationId' = o.id::text
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
+        AND d.field = 'reimport-purchase'
+        AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
+        AND d.value->>'observationId' = o.id::text
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "MailHandlingReceipt" m
+      WHERE m."runId" = o."runId"
+        AND jsonb_typeof(m.receipt) = 'object'
+        AND m.receipt->>'observationId' = o.id::text
+    )
+  `;
+}
+
 export async function pruneOldClassificationObservations(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
@@ -913,140 +1054,55 @@ export async function pruneOldClassificationObservations(
   const cutoff = new Date(
     now.getTime() - CLASSIFICATION_OBSERVATION_RETENTION_DAYS * DAY_MS,
   );
-  const database = getDb(db);
-  const { rows: removedRows } = await database.execute<{
-    affected: number;
-  }>(sql`
-    WITH doomed AS (
-      SELECT o.id
-      FROM "EmailClassificationObservation" o
-      JOIN "Email" e ON e.id = o."emailId"
-      WHERE o."createdAt" < ${utcTimestamp(cutoff)}
-        -- includes-deleted: a soft-deleted Run is no longer in flight.
-        AND (o."runId" IS NULL OR EXISTS (
-          SELECT 1 FROM "Run" r
-          WHERE r.id = o."runId"
-            AND (
-              r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-              OR r."deletedAt" IS NOT NULL
-            )
-        ))
-        AND (
-          (
-            EXISTS (
-              SELECT 1 FROM "EmailClassificationObservation" newer
-              WHERE newer."emailId" = o."emailId"
-                AND (newer."createdAt", newer.id) > (o."createdAt", o.id)
-            )
-            AND (
-              o.checksum IS DISTINCT FROM e.checksum
-              OR o.application = ${"observed"}
-              OR EXISTS (
-                SELECT 1 FROM "EmailClassificationObservation" newer_applied
-                WHERE newer_applied."emailId" = o."emailId"
-                  AND newer_applied.application = ${"applied"}
-                  AND newer_applied.checksum IS NOT DISTINCT FROM e.checksum
-                  AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
-              )
-            )
-          )
-          OR e."deletedAt" IS NOT NULL
-          OR e.status IN (${emailStatus.enum.deleted}, ${emailStatus.enum.excluded})
-        )
-        AND NOT (
-          o.application = ${"applied"}
-          AND (
-            NOT EXISTS (
-              SELECT 1 FROM "EmailClassificationObservation" newer_applied
-              WHERE newer_applied."emailId" = o."emailId"
-                AND newer_applied.application = ${"applied"}
-                AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
-            )
-            OR (
-              o.checksum IS NOT DISTINCT FROM e.checksum
-              AND NOT EXISTS (
-                SELECT 1 FROM "EmailClassificationObservation" newer_applied
-                WHERE newer_applied."emailId" = o."emailId"
-                  AND newer_applied.application = ${"applied"}
-                  AND newer_applied.checksum IS NOT DISTINCT FROM e.checksum
-                  AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
-              )
-            )
-          )
-        )
-        AND NOT (
-          o.stage IS NOT NULL
-          AND o.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
-          AND (
-            NOT EXISTS (
-              SELECT 1 FROM "EmailClassificationObservation" newer_auto
-              WHERE newer_auto."emailId" = o."emailId"
-                AND newer_auto.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
-                AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
-            )
-            OR (
-              o.checksum IS NOT DISTINCT FROM e.checksum
-              AND NOT EXISTS (
-                SELECT 1 FROM "EmailClassificationObservation" newer_auto
-                WHERE newer_auto."emailId" = o."emailId"
-                  AND newer_auto.checksum IS NOT DISTINCT FROM e.checksum
-                  AND newer_auto.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
-                  AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
-              )
-            )
-          )
-        )
-        AND NOT (
-          o.checksum IS NOT DISTINCT FROM e.checksum
-          AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
-          AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
-          AND e.classification IS DISTINCT FROM ${"related"}
-          AND e."structuredSignals"->>'carrierFeed' IS NOT NULL
-        )
-        AND NOT (
-          o.checksum IS NOT DISTINCT FROM e.checksum
-          AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
-          AND (
-            starts_with(coalesce(e."classificationReason", ''), ${"Isolated classification exception: "})
-            OR e."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
-          )
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "Decision" d
-          WHERE d.channel = ${"assignment"}
-            AND d.subject IN (
-              'email:' || o."emailId"::text,
-              'mailOriginal:' || coalesce(e."orderMailId"::text, '')
-            )
-            AND jsonb_typeof(d.value) = 'object'
-            AND (
-              d.value->>'subjectId' = o.id::text
-              OR d.value->>'observationId' = o.id::text
-            )
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "Decision" d
-          WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-            AND d.field = 'reimport-purchase'
-            AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
-            AND d.value->>'observationId' = o.id::text
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "MailHandlingReceipt" m
-          WHERE m."runId" = o."runId"
-            AND jsonb_typeof(m.receipt) = 'object'
-            AND m.receipt->>'observationId' = o.id::text
-        )
-      LIMIT ${batchSize}
-      FOR UPDATE OF o SKIP LOCKED
-    ),
-    removed AS (
-      DELETE FROM "EmailClassificationObservation" o USING doomed d WHERE o.id = d.id RETURNING o.id
-    )
-    SELECT count(*)::int AS affected FROM removed
+
+  // Unlocked candidate scan avoids taking the mail write lane when nothing is eligible.
+  const { rows: candidates } = await getDb(db).execute<{ id: string }>(sql`
+    SELECT o.id::text AS id
+    FROM "EmailClassificationObservation" o
+    JOIN "Email" e ON e.id = o."emailId"
+    WHERE ${prunableClassificationObservationWhereSql(cutoff)}
+    LIMIT ${batchSize}
   `);
-  const affected = removedRows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+  if (candidates.length === 0) return { affected: 0, more: false };
+
+  const candidateIds = candidates.map((row) => row.id);
+  const executePrune = async (tx: DrizzleTransaction) => {
+    const { rows: removedRows } = await tx.execute<{ affected: number }>(sql`
+      WITH doomed AS (
+        SELECT o.id
+        FROM "EmailClassificationObservation" o
+        JOIN "Email" e ON e.id = o."emailId"
+        WHERE o.id = ANY(${uuidArrayParam(candidateIds)})
+          AND ${prunableClassificationObservationWhereSql(cutoff)}
+        FOR UPDATE OF o SKIP LOCKED
+      ),
+      removed AS (
+        DELETE FROM "EmailClassificationObservation" o USING doomed d WHERE o.id = d.id RETURNING o.id
+      )
+      SELECT count(*)::int AS affected FROM removed
+    `);
+    return removedRows[0]?.affected ?? 0;
+  };
+
+  // Serialize deletion on the mail write lane with `reviewEmailEvidence` and
+  // re-verify Decision/observation eligibility after acquiring the boundary.
+  const affected =
+    boundTransaction(db) || isTransaction(db)
+      ? await withTransaction(db, executePrune)
+      : await withEmailEvidenceWrite(
+          db,
+          (txDb) => {
+            const tx = boundTransaction(txDb);
+            if (!tx)
+              throw new Error("Email evidence scope has no open transaction");
+            return executePrune(tx);
+          },
+          "background",
+        );
+  return {
+    affected,
+    more: affected > 0 && candidates.length >= batchSize,
+  };
 }
 
 type CompactableEmailCandidate = {
