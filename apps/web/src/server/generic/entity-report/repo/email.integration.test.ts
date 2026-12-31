@@ -986,7 +986,7 @@ describe("Email review report", () => {
       ctx.actor,
     );
     const foreignImport = foreignBlocks.find(
-      (block) => block.kind === "records" && block.title === "Import",
+      (block) => block.kind === "records" && block.title === "Import status",
     );
     if (foreignImport?.kind !== "records")
       throw new Error("Foreign import block missing");
