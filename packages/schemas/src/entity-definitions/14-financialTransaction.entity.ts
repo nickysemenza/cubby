@@ -1152,6 +1152,7 @@ const { definition, readSchemas } = defineEntityModel(
       },
       delete: { mode: "soft", bulk: true },
       merge: true,
+      mergeUndo: true,
       dataQuality: {
         displayImage: false,
         inputs: [

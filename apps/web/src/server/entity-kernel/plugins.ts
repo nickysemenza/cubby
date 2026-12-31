@@ -1055,3 +1055,45 @@ export async function loadShipmentIdentityGuard() {
     await import("~/domains/shipment/server/repo/shipment-identity-writer");
   return { lockShipmentWrites, settleShipmentRows, writeShipmentIdentityRows };
 }
+
+export async function loadWriteRecorderInvariantHooks() {
+  const [
+    { reconcileEmailProjection },
+    { enqueueSpendingPredictions },
+    { markProductConversionCoverageInputStale },
+    { markProductsPlacementStaleAndWake },
+    { refreshPurchaseReadSnapshots },
+    { refreshSearchDocuments },
+    { assertInventoryShelfCareHasExplicitOwner, loadInventoryShelfCare },
+    { validatedInventoryTagGroups },
+    {
+      lockInventoryShelfProducts,
+      lockInventoryShelfReminders,
+      lockInventoryShelfStock,
+    },
+  ] = await Promise.all([
+    import("~/domains/email/server/repo/reconcile-email"),
+    import("~/domains/financial-transaction/server/repo/spending-predictions"),
+    import("~/domains/product/server/repo/conversion-coverage"),
+    import("~/domains/product/server/repo/product-groups"),
+    import("~/domains/purchase/server/repo/purchase-read-snapshot"),
+    import("~/server/generic/search/repo/search-document"),
+    import("~/domains/inventory/server/repo/inventory-shelf-care"),
+    import("~/domains/inventory/server/repo/inventory-shelf-care-plan"),
+    import("~/domains/inventory/server/repo/inventory-shelf-write-state"),
+  ]);
+  return {
+    reconcileEmailProjection,
+    enqueueSpendingPredictions,
+    markProductConversionCoverageInputStale,
+    markProductsPlacementStaleAndWake,
+    refreshPurchaseReadSnapshots,
+    refreshSearchDocuments,
+    assertInventoryShelfCareHasExplicitOwner,
+    loadInventoryShelfCare,
+    validatedInventoryTagGroups,
+    lockInventoryShelfProducts,
+    lockInventoryShelfReminders,
+    lockInventoryShelfStock,
+  };
+}

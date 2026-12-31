@@ -49,7 +49,7 @@ import {
 import { lockInventoryShelfReminders } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { sumStockQuantities } from "~/domains/inventory/server/repo/stock-quantity";
 import { assertWardrobeProductMergeAllowed } from "~/domains/inventory/server/repo/wardrobe-merge";
-import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
+import { convergeOpenPhotoProposalsForProducts } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
   resolveProductCategory,
@@ -107,6 +107,7 @@ import {
   task,
   wishlistItem,
 } from "~/server/db/schema";
+import { withWriteReceipt } from "~/server/db/write-recorder";
 import {
   impact,
   present,
@@ -1495,152 +1496,175 @@ export const mergeProducts = async (
 
   return await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
-    // Lock every row first so a concurrent merge or delete can't interleave and
-    // leave a unique index deciding the outcome.
-    await lockAndValidateForDelete(
+    const { value } = await withWriteReceipt(
       tx,
-      product,
-      [keepId, ...loserIds],
-      "Product",
-    );
-    await lockProductIdentifierParents(
-      tx,
-      [keepId, ...loserIds].map((entityId) => ({
-        entityId,
+      {
         entityKind: "product",
-      })),
-    );
-
-    await assertWardrobeProductMergeAllowed(tx, loserIds);
-    const txDb = databaseForTransaction(tx);
-    const keeperHeldFields = await loadKeeperHeldFields(txDb, keepId);
-    // Rebuild after the locks: preview is advisory, while this is the plan the
-    // executor is allowed to trust.
-    const plan = await buildProductMergePlan(
-      tx,
-      { keepId, loserIds },
-      { keeperHeldFields },
-    );
-    const { keeper, losers } = plan;
-    if (losers.length === 0) {
-      return emptySummary(keeper.shortcode, keepId);
-    }
-    if (options?.verifyUnderLock) {
-      await options.verifyUnderLock(txDb, { keeper, losers });
-    }
-
-    const now = new Date();
-    const summary: ProductMergeSummary = emptySummary(keeper.shortcode, keepId);
-    summary.deletedIds = losers.map((row) =>
-      parseShortcodeFor("product", row.shortcode),
-    );
-    summary.deletedEntityIds = losers.map((row) => row.id);
-
-    const categoryAdmission = await validateProductMergePlan(tx, plan);
-    if (categoryAdmission.categoryId !== plan.keeper.categoryId) {
-      plan.carried.categoryId = categoryAdmission.categoryId;
-      if (!plan.carriedFields.includes("categoryId")) {
-        plan.carriedFields.push("categoryId");
-      }
-    }
-
-    const discardedUnitMappings: string[] = [];
-    let demotedExternalIds: string[] = [];
-
-    const repointed = await applyMergePolicy(tx, {
-      entity: "product",
-      keepId,
-      loserIds,
-      liveOnly: true,
-      // Order is load-bearing for the partial unique indexes: slot-bearing
-      // rows fold before the plain repoints, and unit mappings before kits.
-      order: [
-        "EntityExternalId.entityId",
-        "InventoryEntry.productId",
-        "EntityAttachment.entityId",
-        "EntityLink[projectTool].to",
-        "EntityLink[purchaseProduct].to",
-        "EntityLink[productComponent].from",
-        "EntityLink[productComponent].to",
-        "ProductUnitMapping.productId",
-      ],
-
-      overrides: (
-        await DECLARED_EDGE_MERGE_HOOKS.product({
+        survivorId: keepId,
+        donorIds: loserIds,
+        actor,
+      },
+      async () => {
+        // Lock every row first so a concurrent merge or delete can't interleave and
+        // leave a unique index deciding the outcome.
+        await lockAndValidateForDelete(
           tx,
+          product,
+          [keepId, ...loserIds],
+          "Product",
+        );
+        await lockProductIdentifierParents(
+          tx,
+          [keepId, ...loserIds].map((entityId) => ({
+            entityId,
+            entityKind: "product",
+          })),
+        );
+
+        await assertWardrobeProductMergeAllowed(tx, loserIds);
+        const txDb = databaseForTransaction(tx);
+        const keeperHeldFields = await loadKeeperHeldFields(txDb, keepId);
+        // Rebuild after the locks: preview is advisory, while this is the plan the
+        // executor is allowed to trust.
+        const plan = await buildProductMergePlan(
+          tx,
+          { keepId, loserIds },
+          { keeperHeldFields },
+        );
+        const { keeper, losers } = plan;
+        if (losers.length === 0) {
+          return emptySummary(keeper.shortcode, keepId);
+        }
+        if (options?.verifyUnderLock) {
+          await options.verifyUnderLock(txDb, { keeper, losers });
+        }
+
+        const now = new Date();
+        const summary: ProductMergeSummary = emptySummary(
+          keeper.shortcode,
           keepId,
+        );
+        summary.deletedIds = losers.map((row) =>
+          parseShortcodeFor("product", row.shortcode),
+        );
+        summary.deletedEntityIds = losers.map((row) => row.id);
+
+        const categoryAdmission = await validateProductMergePlan(tx, plan);
+        if (categoryAdmission.categoryId !== plan.keeper.categoryId) {
+          plan.carried.categoryId = categoryAdmission.categoryId;
+          if (!plan.carriedFields.includes("categoryId")) {
+            plan.carriedFields.push("categoryId");
+          }
+        }
+
+        const discardedUnitMappings: string[] = [];
+        let demotedExternalIds: string[] = [];
+
+        const repointed = await applyMergePolicy(tx, {
+          entity: "product",
+          keepId,
+          loserIds,
+          liveOnly: true,
+          // Order is load-bearing for the partial unique indexes: slot-bearing
+          // rows fold before the plain repoints, and unit mappings before kits.
+          order: [
+            "EntityExternalId.entityId",
+            "InventoryEntry.productId",
+            "EntityAttachment.entityId",
+            "EntityLink[projectTool].to",
+            "EntityLink[purchaseProduct].to",
+            "EntityLink[productComponent].from",
+            "EntityLink[productComponent].to",
+            "ProductUnitMapping.productId",
+          ],
+
+          overrides: (
+            await DECLARED_EDGE_MERGE_HOOKS.product({
+              tx,
+              keepId,
+              plan,
+              summary,
+              actor,
+              now,
+              discardedUnitMappings,
+              setDemotedExternalIds: (values) => {
+                demotedExternalIds = values;
+              },
+            })
+          ).overrides,
+        });
+        summary.tasksMoved = repointed["Task.subjectProductId"] ?? 0;
+        summary.locationsMoved = repointed["Location.productId"] ?? 0;
+        summary.cookbooksMoved = repointed["Cookbook.productId"] ?? 0;
+        summary.devicesMoved = repointed["Device.productId"] ?? 0;
+
+        const folded = plan.aliases;
+        summary.aliasesAdded = plan.aliasesAdded;
+        const tags = plan.tags;
+
+        const carried = plan.carried;
+        summary.carriedFields = plan.carriedFields;
+
+        const held = holdFieldsValues("product", {
+          aliases: folded,
+          tags,
+          ...buildPartialUpdateValues(carried),
+        });
+        const survivorChanges = productMergeSurvivorChanges(
           plan,
+          loserIds,
           summary,
-          actor,
-          now,
+          demotedExternalIds,
           discardedUnitMappings,
-          setDemotedExternalIds: (values) => {
-            demotedExternalIds = values;
-          },
-        })
-      ).overrides,
-    });
-    summary.tasksMoved = repointed["Task.subjectProductId"] ?? 0;
-    summary.locationsMoved = repointed["Location.productId"] ?? 0;
-    summary.cookbooksMoved = repointed["Cookbook.productId"] ?? 0;
-    summary.devicesMoved = repointed["Device.productId"] ?? 0;
+        );
 
-    const folded = plan.aliases;
-    summary.aliasesAdded = plan.aliasesAdded;
-    const tags = plan.tags;
+        const { removed } = await finalizeMerge(tx, {
+          entity: "product",
+          table: product,
+          keepId,
+          loserIds,
+          removal: "soft",
+          actor,
+          survivorChanges,
+        });
+        summary.merged = removed;
+        // After the losers are gone: a filled-in size or attribute can make the
+        // survivor what a loser was, and one live Product holds each identity.
+        await tx.update(product).set(held.values).where(eq(product.id, keepId));
+        await held.settle(tx, actor, keepId, plan.keeper);
+        await validateLiveInheritedPolicies(tx, {
+          kind: "product",
+          ids: [keepId],
+        });
 
-    const carried = plan.carried;
-    summary.carriedFields = plan.carriedFields;
+        // Moved mappings, adopted food identity and kit composition all change the
+        // survivor's effective conversion graph. Absorbed rows are no longer live;
+        // the survivor must wait for the shared rebuild before it can match a
+        // persisted conversion filter.
+        await markProductConversionCoverageInputStale(tx, [keepId]);
+        // If a merged loser brought an Expense and the keeper held stock (or vice
+        // versa), link the surviving physical copy's acquisition Expense now.
+        await convergePhysicalCopyAcquisitionLinks(tx, [keepId], actor);
+        const hasLinkedIngredient = [keeper, ...losers].some(
+          (row) => row.ingredientId !== null,
+        );
+        await recordChange(tx, {
+          kind: "source",
+          categories: hasLinkedIngredient
+            ? ["product", "ingredient"]
+            : ["product"],
+        });
+        // Re-verify open photo proposals inside the merge transaction so any
+        // PhotoGroupProposal updates are captured in the write receipt.
+        await convergeOpenPhotoProposalsForProducts(txDb, {
+          productIds: [keepId],
+          batchSize: null,
+        });
 
-    const held = holdFieldsValues("product", {
-      aliases: folded,
-      tags,
-      ...buildPartialUpdateValues(carried),
-    });
-    const survivorChanges = productMergeSurvivorChanges(
-      plan,
-      loserIds,
-      summary,
-      demotedExternalIds,
-      discardedUnitMappings,
+        return summary;
+      },
     );
-
-    const { removed } = await finalizeMerge(tx, {
-      entity: "product",
-      table: product,
-      keepId,
-      loserIds,
-      removal: "soft",
-      actor,
-      survivorChanges,
-    });
-    summary.merged = removed;
-    // After the losers are gone: a filled-in size or attribute can make the
-    // survivor what a loser was, and one live Product holds each identity.
-    await tx.update(product).set(held.values).where(eq(product.id, keepId));
-    await held.settle(tx, actor, keepId, plan.keeper);
-    await validateLiveInheritedPolicies(tx, { kind: "product", ids: [keepId] });
-
-    // Moved mappings, adopted food identity and kit composition all change the
-    // survivor's effective conversion graph. Absorbed rows are no longer live;
-    // the survivor must wait for the shared rebuild before it can match a
-    // persisted conversion filter.
-    await markProductConversionCoverageInputStale(tx, [keepId]);
-    // If a merged loser brought an Expense and the keeper held stock (or vice
-    // versa), link the surviving physical copy's acquisition Expense now.
-    await convergePhysicalCopyAcquisitionLinks(tx, [keepId], actor);
-    const hasLinkedIngredient = [keeper, ...losers].some(
-      (row) => row.ingredientId !== null,
-    );
-    await recordChange(tx, {
-      kind: "source",
-      categories: hasLinkedIngredient ? ["product", "ingredient"] : ["product"],
-    });
-    // Open photo proposals pre-bound to a loser re-verify against the keeper
-    // once this (money-locked) transaction commits.
-    await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [keepId]);
-
-    return summary;
+    return value;
   });
 };
 

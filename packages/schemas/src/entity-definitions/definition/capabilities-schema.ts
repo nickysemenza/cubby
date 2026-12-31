@@ -412,6 +412,11 @@ export const buildCapabilitiesSchemas = (
         .optional()
         .default("generic"),
       /**
+       * Whether merges of this entity record a transaction-scoped write
+       * receipt and support generic `undoMerge`. Requires `merge`.
+       */
+      mergeUndo: flag(false),
+      /**
        * Who serves delete and merge. Derived as `kernel` for each declared
        * capability; declare it only when a workflow owns one (cookbook).
        */

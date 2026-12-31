@@ -50,6 +50,7 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { currentWriteReceiptId } from "~/server/db/write-recorder";
 
 const notCancelled = ne(
   purchase.lifecycleDisposition,
@@ -69,7 +70,12 @@ const foreignPurchases = (ids: readonly PurchaseId[]) =>
 const rateKey = (currency: string, date: string | null) =>
   `${currency}:${date ?? "latest"}`;
 
-const deferredFxSnapCollector = new AsyncLocalStorage<Set<PurchaseId>>();
+type FxSnapCollector = {
+  readonly purchaseIds: Set<PurchaseId>;
+  readonly receiptId: string | null;
+};
+
+const deferredFxSnapCollector = new AsyncLocalStorage<FxSnapCollector>();
 
 /**
  * Run `work` while collecting every `snapForeignPurchasesFxAfterCommit`
@@ -81,10 +87,43 @@ const deferredFxSnapCollector = new AsyncLocalStorage<Set<PurchaseId>>();
  */
 export async function collectForeignPurchaseFxSnaps<T>(
   work: () => Promise<T>,
+  receiptId: string | null = null,
 ): Promise<{ value: T; purchaseIds: PurchaseId[] }> {
-  const collected = new Set<PurchaseId>();
-  const value = await deferredFxSnapCollector.run(collected, work);
-  return { value, purchaseIds: [...collected] };
+  const collector: FxSnapCollector = {
+    purchaseIds: new Set<PurchaseId>(),
+    receiptId,
+  };
+  const value = await deferredFxSnapCollector.run(collector, work);
+  return { value, purchaseIds: [...collector.purchaseIds] };
+}
+
+/**
+ * Run `work` inside an already-open money-locked transaction and execute every
+ * collected foreign-Purchase FX snap inside that same transaction (before
+ * commit and before the active write receipt stops recording).
+ *
+ * Collectors are bound to their active `receiptId` so an enclosing non-receipt
+ * collector (such as a statement import drain) or outer receipt can never
+ * capture a fold's FX writes and execute them outside the fold's receipt.
+ */
+export async function withInTransactionForeignPurchaseFx<T>(
+  txDb: Database,
+  actor: ActorContext,
+  work: () => Promise<T>,
+): Promise<T> {
+  const activeReceiptId = currentWriteReceiptId(txDb);
+  const existing = deferredFxSnapCollector.getStore();
+  if (existing && existing.receiptId === activeReceiptId) {
+    return work();
+  }
+  const { value, purchaseIds } = await collectForeignPurchaseFxSnaps(
+    work,
+    activeReceiptId,
+  );
+  if (purchaseIds.length > 0) {
+    await snapForeignPurchasesFxInTransaction(txDb, purchaseIds, actor);
+  }
+  return value;
 }
 
 async function executeForeignPurchaseFxSnap(
@@ -389,7 +428,7 @@ export const snapForeignPurchasesFxAfterCommit = (
   if (!purchaseIds.length) return Promise.resolve();
   const collector = deferredFxSnapCollector.getStore();
   if (collector) {
-    for (const id of purchaseIds) collector.add(id);
+    for (const id of purchaseIds) collector.purchaseIds.add(id);
     return Promise.resolve();
   }
   return runAfterCommit(tx, {

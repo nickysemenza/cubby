@@ -449,6 +449,24 @@ export async function discardMergedCatalogEntries(
   await wakePlacement(db, keepId);
 }
 
+/** Mark catalog placements stale for every listed Product and wake placement. */
+export async function markProductsPlacementStaleAndWake(
+  db: RepositoryQueryInput,
+  productIds: readonly ProductId[],
+) {
+  if (productIds.length === 0) return;
+  await repositoryQueries(db).execute(sql`
+    UPDATE "ProductCatalogEntry"
+    SET "factsHash" = '',
+        "cellsHash" = '',
+        "updatedAt" = now()
+    WHERE "productId" = ANY(${uuidArrayParam([...productIds])})
+  `);
+  for (const id of productIds) {
+    await wakePlacement(db, id);
+  }
+}
+
 /** A member of the group sits in an earlier table of the same category, or in one at all. */
 const splitFromGroupSql = sql`EXISTS (
   SELECT 1 FROM "Product" mate

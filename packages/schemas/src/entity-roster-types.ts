@@ -32,6 +32,8 @@ export type EntityRosterData = Record<
     merge: boolean;
     /** `specialized`: web merges through its own flow, not the generic kernel dialog. */
     mergeFlow: "generic" | "specialized";
+    /** Whether merges of this entity record a write receipt and support generic undo. */
+    mergeUndo: boolean;
     graph: boolean;
     shortcodePrefix: string | null;
     browserRoutes: boolean;

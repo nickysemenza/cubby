@@ -101,6 +101,8 @@ const NON_ENTITY_FK_TARGETS = {
   BackgroundBatch: "operational bookkeeping, not a domain entity",
   AuditLog: "immutable row-change evidence retained by derived refresh work",
   Decision: "immutable decision log referenced by DecisionCurrentState",
+  WriteReceipt:
+    "merge undo receipt that owns its recorded row changes, not a domain entity",
   // Better-Auth / OAuth-provider tables (auth.schema.ts) — infrastructure for
   // sign-in and MCP OAuth 2.1, not app-domain entities. Referenced (directly
   // or transitively) by AuditLog.userId and the oauth_* tables' own edges.

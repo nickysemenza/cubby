@@ -57,6 +57,7 @@ import {
   emailPurchaseLink,
   ledgerParty,
   mailboxMessage,
+  needsYouQuestion,
   orderMail,
   purchase,
   run,
@@ -1143,6 +1144,86 @@ export async function reconcileEmail(
   });
 }
 
+/**
+ * Projection-only Email reconciliation: rebuilds `EmailPurchaseLink` and
+ * derived `Email` projection columns without touching classification, status,
+ * `MailboxMessage`, `NeedsYouQuestion`, or post-commit vendor-sender sync.
+ */
+export async function reconcileEmailProjection(
+  db: Database,
+  emailId: string,
+): Promise<ReconcileEmailResult> {
+  const id = parseEntityId("email", emailId);
+  return repositoryTransactionDatabase(db, async (txDb) => {
+    const q = repositoryQueries(txDb);
+    await advisoryXactLock(q, "email-reconcile", id);
+    return reconcileEmailLocked(txDb, q, id, { projectionOnly: true });
+  });
+}
+
+async function resolveEmailStatusAndPurchaserAsk(
+  db: Database,
+  q: ReturnType<typeof repositoryQueries>,
+  params: {
+    row: typeof email.$inferSelect;
+    nextClassification: typeof email.$inferSelect.classification;
+    linked: boolean;
+    latestBySlot: ReadonlyMap<string, CurrentDecisionRow>;
+    purchaseRows: ReadonlyArray<typeof purchase.$inferSelect>;
+    observations: Parameters<typeof emailOrderAmountMinor>[1];
+    options?: { askPurchaser?: boolean; projectionOnly?: boolean };
+  },
+): Promise<{
+  nextStatus: typeof email.$inferSelect.status;
+  askingPurchaser: boolean;
+}> {
+  const { row, nextClassification, linked } = params;
+  if (params.options?.projectionOnly) {
+    const openAsk = await q
+      .select({ id: needsYouQuestion.id })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.dedupeKey, `purchaser:email:${row.id}`),
+          eq(needsYouQuestion.status, "open"),
+        ),
+      )
+      .limit(1);
+    return { nextStatus: row.status, askingPurchaser: openAsk.length > 0 };
+  }
+
+  const nextStatus =
+    (row.status === emailStatus.enum.unsettled && linked) ||
+    (row.status === emailStatus.enum.pending &&
+      nextClassification === "unrelated" &&
+      !linked)
+      ? emailStatus.enum.completed
+      : row.status;
+
+  const hasPurchaserDecision =
+    params.latestBySlot.get("assignment:purchaser")?.kind === "set";
+  const emailSettled =
+    nextStatus === emailStatus.enum.completed ||
+    nextStatus === emailStatus.enum.excluded ||
+    nextStatus === emailStatus.enum.deleted ||
+    linked;
+
+  const needsYouPlan = await resolveEmailNeedsYouPlan(db, row, {
+    settled: emailSettled,
+    askPurchaser: Boolean(params.options?.askPurchaser),
+    hasPurchaserDecision,
+    orderAmountMinor: emailOrderAmountMinor(
+      params.purchaseRows.map((p) => p.statedTotal),
+      params.observations,
+    ),
+  });
+  await syncEmailNeedsYou(db, row, needsYouPlan);
+  return {
+    nextStatus,
+    askingPurchaser: needsYouPlan.kind === "ask_purchaser",
+  };
+}
+
 async function reconcileEmailLocked(
   db: Database,
   q: ReturnType<typeof repositoryQueries>,
@@ -1150,6 +1231,7 @@ async function reconcileEmailLocked(
   options?: {
     askPurchaser?: boolean;
     ambiguousPurchaseIds?: readonly string[];
+    projectionOnly?: boolean;
   },
 ): Promise<ReconcileEmailResult> {
   const [row] = await q
@@ -1176,15 +1258,21 @@ async function reconcileEmailLocked(
   }
 
   // 1. Resolve classification (member override wins over latest prediction).
-  const resolvedClass = resolveEmailClassification(
-    row,
-    latestBySlot,
-    predictions,
-  );
-  const nextClassification = resolvedClass.classification;
-  const nextStage = resolvedClass.stage;
-  const nextReason = resolvedClass.reason;
-  const nextVersion = resolvedClass.version;
+  const projectionOnly = Boolean(options?.projectionOnly);
+  const resolvedClass = projectionOnly
+    ? {
+        classification: row.classification,
+        stage: row.classificationStage,
+        reason: row.classificationReason,
+        version: row.classificationVersion,
+      }
+    : resolveEmailClassification(row, latestBySlot, predictions);
+  const {
+    classification: nextClassification,
+    stage: nextStage,
+    reason: nextReason,
+    version: nextVersion,
+  } = resolvedClass;
 
   // 2. Gather Purchase links from SourceOrderObservation, DecisionCurrentState link:*, and Shipments.
   const linkedPurchaseIds = new Set<string>();
@@ -1390,34 +1478,17 @@ async function reconcileEmailLocked(
   });
   const linked = links.some((l) => l.state === "linked");
 
-  // 3. Determine Email status and dismiss/open NeedsYouQuestion.
-  const nextStatus =
-    (row.status === emailStatus.enum.unsettled && linked) ||
-    (row.status === emailStatus.enum.pending &&
-      nextClassification === "unrelated" &&
-      !linked)
-      ? emailStatus.enum.completed
-      : row.status;
-
-  const hasPurchaserDecision =
-    latestBySlot.get("assignment:purchaser")?.kind === "set";
-
-  const emailSettled =
-    nextStatus === emailStatus.enum.completed ||
-    nextStatus === emailStatus.enum.excluded ||
-    nextStatus === emailStatus.enum.deleted ||
-    linked;
-
-  const needsYouPlan = await resolveEmailNeedsYouPlan(db, row, {
-    settled: emailSettled,
-    askPurchaser: Boolean(options?.askPurchaser),
-    hasPurchaserDecision,
-    orderAmountMinor: emailOrderAmountMinor(
-      purchaseRows.map((p) => p.statedTotal),
+  // 3. Determine Email status and dismiss/open NeedsYouQuestion (skipped when projectionOnly).
+  const { nextStatus, askingPurchaser } =
+    await resolveEmailStatusAndPurchaserAsk(db, q, {
+      row,
+      nextClassification,
+      linked,
+      latestBySlot,
+      purchaseRows,
       observations,
-    ),
-  });
-  await syncEmailNeedsYou(db, row, needsYouPlan);
+      options,
+    });
 
   // 4. Compute outcome and relational projection / funnel fields.
   const nextFunnelAccepted = links.some((l) => l.accepted);
@@ -1432,7 +1503,7 @@ async function reconcileEmailLocked(
     classification: nextClassification,
     accepted: nextFunnelAccepted,
     linked,
-    askingPurchaser: needsYouPlan.kind === "ask_purchaser",
+    askingPurchaser,
     openReview: await openSourceReview(
       db,
       row.ledgerPartyId,
@@ -1465,12 +1536,14 @@ async function reconcileEmailLocked(
     outcomeDetail,
   });
 
-  // Household-wide vendor_sender question reconciliation runs after the enclosing
-  // transaction commits (outside `cubby:money`) under a per-sender advisory lock.
-  await scheduleVendorSenderNeedsYouSyncForEmail(db, {
-    emailId: row.id,
-    sender: row.sender,
-  });
+  if (!projectionOnly) {
+    // Household-wide vendor_sender question reconciliation runs after the enclosing
+    // transaction commits (outside `cubby:money`) under a per-sender advisory lock.
+    await scheduleVendorSenderNeedsYouSyncForEmail(db, {
+      emailId: row.id,
+      sender: row.sender,
+    });
+  }
 
   return {
     kind: "reconciled",

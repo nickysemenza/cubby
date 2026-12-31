@@ -422,6 +422,8 @@ export type CompiledEntity = Readonly<{
   suggestionFamilies: readonly string[];
   /** `capabilities.mergeFlow`: whether web merges through the generic kernel dialog. */
   mergeFlow: "generic" | "specialized";
+  /** `capabilities.mergeUndo`: whether merges emit a write receipt and support generic undo. */
+  mergeUndo: boolean;
   descriptor: DeclarationObject;
   contract: Readonly<{
     create: SourceRef | null;

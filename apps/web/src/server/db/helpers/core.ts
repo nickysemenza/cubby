@@ -277,6 +277,27 @@ const runBeforeCommit = async (
 // without granting authority to the request pool or later transactions.
 const transactionParents = new WeakMap<object, Database>();
 
+/** Whether `db` has a managed `withTransaction` / savepoint before-commit queue. */
+export function hasBeforeCommitBoundary(db: object): boolean {
+  return beforeCommitQueues.has(db);
+}
+
+/**
+ * Enroll a one-shot effect in the enclosing `withTransaction` before-commit
+ * queue (promoting on savepoint release, discarded on rollback). Returns
+ * `false` when `db` is not bound to a `withTransaction` queue.
+ */
+export function tryEnrollBeforeCommitEffect(
+  db: Database | RepositoryQueryTransaction | object,
+  phase: BeforeCommitPhase,
+  effect: BeforeCommitEffect,
+): boolean {
+  const pending = beforeCommitQueues.get(db);
+  if (!pending) return false;
+  pending.push({ effect, phase });
+  return true;
+}
+
 /** Enroll facade-based work in the outer commit phase. */
 export const runBeforeCommitDatabase = (
   db: Database,

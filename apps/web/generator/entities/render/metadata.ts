@@ -1039,6 +1039,7 @@ export const renderEntityMetadataArtifacts = (
                 recordGlyph: entity.inspector.recordGlyph,
                 merge: entity.operationOwners.merge === "kernel",
                 mergeFlow: entity.mergeFlow,
+                mergeUndo: entity.mergeUndo,
                 graph: inEntityGraph(entity),
                 shortcodePrefix: entity.shortcode,
                 browserRoutes: entity.descriptor.browserRoutes !== false,
