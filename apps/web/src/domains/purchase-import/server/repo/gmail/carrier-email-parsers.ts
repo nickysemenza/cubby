@@ -3,9 +3,11 @@ import type { shipmentEventKind } from "@cubby/schemas/shipment-evidence";
 import type { z } from "zod";
 
 import {
+  affirmsRecipientPickup,
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   prefixedTrackingInText,
+  RECIPIENT_PICKUP,
   TRACKING_PARAMS,
   TRACKING_TOKEN,
   trackingIdentityNumber,
@@ -200,6 +202,7 @@ export function carrierWordingStatus(text: string): ShipmentEventKind | null {
     )
   )
     return "delayed";
+  if (affirmsRecipientPickup(line)) return "delivered";
   if (
     /\bdelivered\b/u.test(line) &&
     !/\b(?:will be|to be|be|being|expected|estimated|scheduled|arriving|out for|not|never|hasn't|haven't|wasn't|weren't|isn't|aren't)\s+(?:\w+\s+){0,2}delivered\b/u.test(
@@ -304,7 +307,10 @@ function dayAfter(
 
 export const EXPECTED_LABEL =
   /\b(?:expected|scheduled|estimated|new estimated|new)\s+delivery(?:\s+(?:date|day|by))?|\barriv(?:ing|es)(?:\s+(?:on|by))?/iu;
-export const DELIVERED_LABEL = /\bdelivered(?:\s+on)?/iu;
+export const DELIVERED_LABEL = new RegExp(
+  `(?:\\bdelivered|${RECIPIENT_PICKUP.source})(?:\\s+on)?`,
+  "iu",
+);
 
 /**
  * A forecast worded relative to the notice's own day ("scheduled for

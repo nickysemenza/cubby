@@ -13,6 +13,20 @@ import {
 
 type Carrier = EmailTrackingKeys[number]["carrier"];
 
+/** Names a pickup by the recipient, not the carrier's own pickup from the sender. */
+export const RECIPIENT_PICKUP =
+  /\b(?:picked up|collected) by (?:the |your )?(?:customer|recipient|addressee|consignee)\b/iu;
+
+const UNAFFIRMED_RECIPIENT_PICKUP =
+  /\b(?:not|never|be|being|until|unless|if|when|once|\w+n['’]t)\b[^.]{0,40}\b(?:picked up|collected) by\b/iu;
+
+/**
+ * The recipient collected the parcel from a counter or locker, which completes
+ * its delivery. "Available for pickup" and negated wording do not.
+ */
+export const affirmsRecipientPickup = (text: string) =>
+  RECIPIENT_PICKUP.test(text) && !UNAFFIRMED_RECIPIENT_PICKUP.test(text);
+
 export const normalizeTrackingNumber = normalizeShipmentTrackingNumber;
 
 const UPS_NUMBER = UPS_TRACKING_NUMBER_PATTERN;

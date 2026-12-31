@@ -181,6 +181,15 @@ describe("SMS shipment parser", () => {
     });
   });
 
+  it("reads a customer pickup as delivery", () => {
+    expect(
+      parseSmsShipment({
+        content: `UPS: Package ${TRACKING} was picked up by customer.`,
+        receivedAt,
+      }),
+    ).toMatchObject({ observations: [{ kind: "delivered" }] });
+  });
+
   it("returns null without a status or without any package handle", () => {
     expect(
       parseSmsShipment({ content: "Hello from Synthetic Co", receivedAt }),

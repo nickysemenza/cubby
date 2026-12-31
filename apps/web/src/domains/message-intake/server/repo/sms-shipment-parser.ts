@@ -5,11 +5,13 @@ import type {
 import { z } from "zod";
 
 import {
+  affirmsRecipientPickup,
   CARRIER_HOSTS,
   carrierFamilyName,
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   prefixedTrackingInText,
+  RECIPIENT_PICKUP,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   HOUSEHOLD_TIMEZONE,
@@ -137,7 +139,10 @@ function statusOf(text: string): Status | null {
     return { kind: "delivery_attempt", estimate: false };
   if (/\b(?:returned to sender|return to sender|being returned)\b/u.test(t))
     return { kind: "returned", estimate: false };
-  if (/\bdelivered\b/u.test(t) && !deniesDelivery(t))
+  if (
+    affirmsRecipientPickup(t) ||
+    (/\bdelivered\b/u.test(t) && !deniesDelivery(t))
+  )
     return { kind: "delivered", estimate: false };
   if (/\b(?:delayed|running late|is late|delay)\b/u.test(t))
     return { kind: "delayed", estimate: false };
@@ -152,6 +157,7 @@ function statusOf(text: string): Status | null {
   if (/\b(?:in transit|on (?:its|the) way|cleared customs)\b/u.test(t))
     return { kind: "in_transit", estimate: false };
   if (
+    !RECIPIENT_PICKUP.test(t) &&
     /\b(?:picked up|dropped off|received by|received your (?:package|parcel|shipment))\b/u.test(
       t,
     )

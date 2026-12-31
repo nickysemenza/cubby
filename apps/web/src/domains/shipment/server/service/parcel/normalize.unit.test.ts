@@ -145,6 +145,20 @@ describe("parcelEventKind", () => {
     expect(parcelEventKind("Delivered, Front Door/Porch")).toBe("delivered");
   });
 
+  it("reads the customer's own pickup as delivered and the carrier's as possession", () => {
+    expect(parcelEventKind("Package picked up by customer.")).toBe("delivered");
+    expect(parcelEventKind("Collected by the recipient")).toBe("delivered");
+    expect(parcelEventKind("Picked up")).toBe("carrier_possession");
+    expect(parcelEventKind("Picked up by carrier")).toBe("carrier_possession");
+    for (const wording of [
+      "Package available for pickup.",
+      "Ready to be picked up by customer",
+      "Package was not picked up by customer",
+      "Hasn't been picked up by the recipient",
+    ])
+      expect(parcelEventKind(wording)).toBeNull();
+  });
+
   it("never reads a contracted negation or a forecast as delivered", () => {
     for (const wording of [
       "The package hasn't been delivered",
