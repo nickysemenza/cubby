@@ -30,3 +30,17 @@ Recovery is a bucket listing, not a query:
 
 The fastest existence check for one key is `curl -I $R2_PUBLIC_URL/<key>` — 200
 means the object is still there.
+
+## Private archive bucket (`cubby-archive` / `ARCHIVE_BUCKET`)
+
+`cubby-archive` has no public URL and holds cold or offloaded database payloads:
+
+- `health/*` — immutable versioned gzipped NDJSON health segments tracked in
+  `HealthArchiveSegment` and deleted via `HealthArchiveDeletion`.
+- `agent-turns/*` — ephemeral `purchase.agent-turn` eviction-replay blobs
+  written by `runAgentTurn` via `archive-offload.ts`. Expired automatically by
+  the bucket lifecycle rule `"Expire agent-turn replay cache after 24h"`
+  (`prefix: "agent-turns/"`, `maxAge: 86400`), intentionally replacing immediate
+  SQL deletion on settled Runs so cleanup costs zero R2 Class A `list` calls.
+- `db-offload/*` — immutable content-addressed gzipped JSON blobs referenced by
+  `ArchiveBlobPointer` values in Postgres JSONB columns.

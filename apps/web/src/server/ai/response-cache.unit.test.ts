@@ -7,6 +7,7 @@ import {
   withWorkContext,
   WorkDeferredError,
 } from "~/server/errors/work-errors";
+import { createMemoryR2Bucket } from "~/server/generic/blob-storage/repo/memory-r2-bucket";
 
 import {
   AiResponseCacheBatch,
@@ -602,46 +603,6 @@ describe("AI response cache", () => {
   });
 
   describe("R2 offload for large payloads", () => {
-    type TestBucket = NonNullable<ReturnType<typeof cfEnv.getMediaBucket>>;
-    function createMemoryR2Bucket() {
-      const objects = new Map<string, Uint8Array>();
-      const bucket = fromPartial<TestBucket>({
-        put: vi.fn(async (key: string, value: Uint8Array | string) => {
-          const bytes =
-            typeof value === "string"
-              ? new TextEncoder().encode(value)
-              : new Uint8Array(value);
-          objects.set(key, bytes);
-          return fromPartial<
-            NonNullable<Awaited<ReturnType<TestBucket["put"]>>>
-          >({ key, size: bytes.byteLength });
-        }),
-        head: vi.fn(async (key: string) => {
-          const bytes = objects.get(key);
-          return bytes
-            ? fromPartial<NonNullable<Awaited<ReturnType<TestBucket["head"]>>>>(
-                { key, size: bytes.byteLength },
-              )
-            : null;
-        }),
-        get: vi.fn(async (key: string) => {
-          const bytes = objects.get(key);
-          if (!bytes) return null;
-          return fromPartial<
-            NonNullable<Awaited<ReturnType<TestBucket["get"]>>>
-          >({
-            key,
-            size: bytes.byteLength,
-            arrayBuffer: async () => bytes.slice().buffer,
-          });
-        }),
-        delete: vi.fn(async (key: string) => {
-          objects.delete(key);
-        }),
-      });
-      return { bucket, objects };
-    }
-
     function createMemoryDoNamespace() {
       const rows = new Map<
         string,
@@ -680,7 +641,7 @@ describe("AI response cache", () => {
     }
 
     it("fails cleanly without triggering paid regeneration when an R2 blob is unavailable or corrupted", async () => {
-      const { bucket, objects } = createMemoryR2Bucket();
+      const { bucket, store } = createMemoryR2Bucket();
       const { namespace, rows } = createMemoryDoNamespace();
       const nsMock = vi
         .spyOn(cfEnv, "getAiResponseCacheNamespace")
@@ -699,11 +660,13 @@ describe("AI response cache", () => {
         const pointer = parseR2CachePointer(rows.get(key)!.value!)!;
 
         // Tamper with blob bytes -> SHA-256 mismatch must fail cleanly without recomputing.
-        const originalBytes = objects.get(pointer.key)!;
-        objects.set(
-          pointer.key,
-          new TextEncoder().encode('{"choice":"tampered"}'),
-        );
+        const originalEntry = store.get(pointer.key)!;
+        store.set(pointer.key, {
+          ...originalEntry,
+          bytes: new Uint8Array(
+            new TextEncoder().encode('{"choice":"tampered"}'),
+          ),
+        });
         const computeOnCorrupt = vi.fn();
         await expect(
           withAiResponseCache({
@@ -716,7 +679,7 @@ describe("AI response cache", () => {
         expect(computeOnCorrupt).not.toHaveBeenCalled();
 
         // Missing R2 blob -> retrieval failure without recomputing.
-        objects.delete(pointer.key);
+        store.delete(pointer.key);
         const computeOnMissing = vi.fn();
         await expect(
           withAiResponseCache({
@@ -729,7 +692,7 @@ describe("AI response cache", () => {
         expect(computeOnMissing).not.toHaveBeenCalled();
 
         // Restoring original blob restores cache hits cleanly.
-        objects.set(pointer.key, originalBytes);
+        store.set(pointer.key, originalEntry);
         expect(
           await withAiResponseCache({
             enabled: true,
@@ -745,7 +708,7 @@ describe("AI response cache", () => {
     });
 
     it("deletes an uncommitted R2 blob when the claim expires before publish commits", async () => {
-      const { bucket, objects } = createMemoryR2Bucket();
+      const { bucket, store } = createMemoryR2Bucket();
       const { namespace, stub } = createMemoryDoNamespace();
       stub.publish.mockResolvedValueOnce(false);
       const nsMock = vi
@@ -764,7 +727,7 @@ describe("AI response cache", () => {
           }),
         ).rejects.toBeInstanceOf(WorkDeferredError);
         // Uncommitted blob was cleaned up because publish returned false.
-        expect(objects.size).toBe(0);
+        expect(store.size).toBe(0);
       } finally {
         nsMock.mockRestore();
         r2Mock.mockRestore();
