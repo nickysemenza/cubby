@@ -24,6 +24,11 @@ const INPUT_LABELS: readonly [keyof InputComputedAt, string][] = [
   ["quality", "Quality"],
   ["pulse", "Pulse"],
   ["mailSearches", "Mail searches"],
+  ["mailAccounts", "Mail imports"],
+  ["itemizationAccounts", "Itemization"],
+  ["productAccounts", "Product research"],
+  ["paymentMatch", "Payments"],
+  ["activeParcels", "Parcels"],
 ];
 
 function oldestInput(inputComputedAt: InputComputedAt) {
@@ -32,7 +37,8 @@ function oldestInput(inputComputedAt: InputComputedAt) {
   const unavailable: string[] = [];
   for (const [key, label] of INPUT_LABELS) {
     const iso = inputComputedAt[key];
-    if (!iso) {
+    if (iso === undefined) continue;
+    if (iso === null) {
       unavailable.push(label);
       continue;
     }

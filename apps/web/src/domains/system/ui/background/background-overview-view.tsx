@@ -5,12 +5,13 @@ import {
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { VendorAccountShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { quietHoursEnd } from "~/lib/household-date";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
@@ -30,6 +31,9 @@ import {
   SharedLimitsStrip,
 } from "./shared-limits-strip";
 import { StuckItemsSection } from "./stuck-items-section";
+
+/** Wait briefly for the server's afterResponse refresh before re-reading stale counts once. */
+export const STALE_REFETCH_DELAY_MS = 2_500;
 
 const overviewQueryOptions = () =>
   observability.backgroundOverview.queryOptions({
@@ -124,6 +128,35 @@ export function BackgroundOverviewView({
     },
     onError: (error: Error) => showErrorToast(error, "Refresh didn't finish"),
   });
+
+  const isNight = Boolean(
+    overview?.meta.nightMode || overview?.meta.quietHoursActive,
+  );
+  const isStale = Boolean(overview?.meta.stale);
+  const staleRefetchAttempted = useRef(false);
+  const { refetch, isFetching } = read;
+  const isRefreshing = refresh.isPending;
+
+  useEffect(() => {
+    if (!isStale) {
+      staleRefetchAttempted.current = false;
+      return;
+    }
+    if (
+      isNight ||
+      quietHoursEnd(new Date()) !== null ||
+      isFetching ||
+      isRefreshing ||
+      staleRefetchAttempted.current
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      staleRefetchAttempted.current = true;
+      void refetch();
+    }, STALE_REFETCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isStale, isNight, isFetching, isRefreshing, refetch]);
 
   const knownAccounts = useMemo(() => {
     if (!data) return [];

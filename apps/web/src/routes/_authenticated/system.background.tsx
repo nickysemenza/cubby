@@ -7,7 +7,7 @@ import {
   backgroundSearchSchema,
   resolveBackgroundView,
 } from "~/domains/system/ui/background/background-search";
-import { ensureEntityMetadata } from "~/entity/metadata";
+import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
@@ -25,34 +25,30 @@ const VIEW_ENTITIES = {
 
 export const Route = createFileRoute("/_authenticated/system/background")({
   validateSearch: backgroundSearchSchema,
-  beforeLoad: async ({ context, search }) => {
-    const entities = VIEW_ENTITIES[resolveBackgroundView(search)];
-    if (entities.length > 0) {
-      await Promise.all(
-        entities.map((entity) =>
-          ensureEntityMetadata(context.queryClient, entity),
-        ),
-      );
-    }
-  },
   loaderDeps: ({ search }) => ({ view: resolveBackgroundView(search) }),
   loader: ({ context, deps }) => {
+    // Return the shell immediately on SSR instead of blocking HTML on the
+    // full overview or leaving unawaited DB prefetches past the request scope.
+    if (import.meta.env.SSR) return undefined;
+    for (const entity of VIEW_ENTITIES[deps.view]) {
+      void context.queryClient.prefetchQuery(
+        entityMetadataQueryOptions(entity),
+      );
+    }
     if (deps.view === "overview") {
-      const overview = context.queryClient.prefetchQuery(
+      void context.queryClient.prefetchQuery(
         observability.backgroundOverview.queryOptions({
           accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
         }),
       );
-      if (import.meta.env.SSR) return overview;
     } else if (deps.view === "mail") {
       void context.queryClient.prefetchQuery(
         purchaseImport.mailCoverage.queryOptions({}),
       );
     } else if (deps.view === "reconciliation" || deps.view === "providers") {
-      const sources = context.queryClient.prefetchQuery(
+      void context.queryClient.prefetchQuery(
         observability.sourcesOverview.queryOptions({}),
       );
-      if (import.meta.env.SSR) return sources;
     } else if (deps.view === "jobs") {
       void context.queryClient.prefetchQuery(
         machinery.scheduledJobs.queryOptions({}),
