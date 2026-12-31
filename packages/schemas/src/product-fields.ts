@@ -42,6 +42,15 @@ export const productMeasuredPrice = z.object({
 });
 export type ProductMeasuredPrice = z.infer<typeof productMeasuredPrice>;
 
+/** One collapsed average-price group on a Product: mean unrounded rate per 1 unit. */
+export const productAveragePrice = z.object({
+  unit: z.string().min(1),
+  price: z.number().nonnegative(),
+  count: z.number().int().positive(),
+  estimated: z.boolean(),
+});
+export type ProductAveragePrice = z.infer<typeof productAveragePrice>;
+
 /** Descriptive Cost is separate from the derived numeric valuation price. */
 export const productCost = z.discriminatedUnion("kind", [
   z.object({
@@ -106,6 +115,8 @@ export const productPricingOut = z.object({
   partial: z.boolean(),
   /** Paid weighed rate (first), then best saved non-`each` Price per unit. Absent on old publications. */
   measuredPrices: z.array(productMeasuredPrice).nullish(),
+  /** Collapsed average-price groups for consumption and display pricing. Absent on old publications. */
+  averagePrices: z.array(productAveragePrice).nullish(),
 });
 
 /** Coverage evidence does not publish a second price or Cost result. */
@@ -115,6 +126,7 @@ export const productPricingEvidence = productPricingOut.pick({
   knownUnitCount: true,
   partial: true,
   measuredPrices: true,
+  averagePrices: true,
 });
 
 /** Private inputs captured with the scalar valuation-price publication. */
@@ -123,6 +135,7 @@ export const productPriceFacts = z.object({
   evidence: z.object({
     recordedPrice: productRecordedPrice.nullish(),
     measuredPrices: z.array(productMeasuredPrice).nullish(),
+    averagePrices: z.array(productAveragePrice).nullish(),
     service: z.boolean(),
     knownCost: z.number(),
     knownUnitCount: z.number(),

@@ -25,7 +25,7 @@ import {
   ingredientConversionCoverage,
 } from "~/lib/conversion-coverage";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
-import { measuredPricesOf } from "~/lib/unit-price-format";
+import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -152,6 +152,7 @@ export const ingredientListOverride = defineListOverride<
           ...product,
           price: fieldValueOf(product.fields.price),
           measuredPrices: measuredPricesOf(product.fields),
+          averagePrices: averagePricesOf(product.fields),
           food: foodByProductId[product.id] ?? null,
         }));
         return {
@@ -162,6 +163,7 @@ export const ingredientListOverride = defineListOverride<
             products,
             gradedKinds(ingredient.naKinds),
           ),
+          products,
         };
       },
       [foodByProductId],

@@ -456,6 +456,8 @@ export const nativeCoverage = {
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
       "product.recipe-appearances",
+      // A `table` block whose rows open their Expense or Price; Add seeds the Product.
+      "product.prices",
       "shipment.tracking",
       "productCategory.catalog",
       "productCategory.spending-classification",

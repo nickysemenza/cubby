@@ -55,10 +55,45 @@ public struct ReportPresentation: Hashable, Sendable {
             public let id: String
             public let cells: [String]
             public let ref: Ref?
+            /// What some cells are beyond their text, by column index.
+            public var cellKinds: [Int: CellKind] = [:]
+            /// The row where its columns do not fit; nil reads its cells in order.
+            public var compact: Compact? = nil
+
+            /// Every record the cells name besides the one the row opens, in column order.
+            public var otherRecords: [NamedRecord] {
+                cellKinds.sorted { $0.key < $1.key }.flatMap { _, kind in
+                    if case .records(let records) = kind { records } else { [] as [NamedRecord] }
+                }
+                .filter { $0.ref != ref }
+            }
+        }
+        public enum CellKind: Hashable, Sendable {
+            case figure
+            /// The records the cell's text names; none says the cell names no record.
+            case records([NamedRecord])
+        }
+        public struct NamedRecord: Hashable, Sendable {
+            public let label: String
+            public let ref: Ref
+        }
+        /// The first cell, `value` beside it, then `detail` on one quiet line.
+        public struct Compact: Hashable, Sendable {
+            public let value: String
+            public let detail: [String]
+        }
+        /// One closing row: a label under the first column, its value under the last.
+        public struct Footer: Hashable, Sendable {
+            public let label: String
+            public let value: String
         }
         public let title: String?
         public let columns: [String]
         public let rows: [Row]
+        public var footer: Footer? = nil
+        /// The table is its section's list: the heading counts its rows, an overview holds some
+        /// back, and a narrow screen draws each row's compact form. Other tables stay whole.
+        public var holdsRows = false
         public let empty: String?
         public let truncated: Bool
     }
@@ -315,6 +350,9 @@ public struct ReportPresentation: Hashable, Sendable {
         /// `report-limit.ts`. Both `RecordPageLoadStore` (for View all) and `RecordsBlockView`
         /// (for row slicing) call this so they never disagree.
         public func isCutTo(_ limit: Int?) -> Bool {
+            if case .table(let table) = self {
+                return table.holdsRows && OverviewRows.holds(limit, total: table.rows.count)
+            }
             guard case .records(let records) = self else { return false }
             return OverviewRows.holds(limit, total: records.rows.count)
                 && !records.filmstrip
@@ -341,6 +379,12 @@ public struct ReportPresentation: Hashable, Sendable {
             default: false
             }
         }
+    }
+
+    /// The rows a report's section counts in its heading, matching web's `reportListCount`.
+    public var listCount: Int? {
+        for case .table(let table) in blocks where table.holdsRows { return table.rows.count }
+        return nil
     }
 
     /// Returns a copy of this presentation with `blocks` replaced (preserving status/live/glance).
@@ -488,8 +532,18 @@ public struct ReportPresentation: Hashable, Sendable {
                     rows: table.rows.map { row in
                         Table.Row(
                             id: row.id, cells: row.cells,
-                            ref: row.ref.map { Ref(entity: $0.entity, id: $0.id) })
+                            ref: row.ref.map { Ref(entity: $0.entity, id: $0.id) },
+                            cellKinds: Dictionary(
+                                uniqueKeysWithValues: (row.presentation ?? [:]).compactMap { key, value in
+                                    guard let index = Int(key), let kind = cellKind(value) else { return nil }
+                                    return (index, kind)
+                                }),
+                            compact: row.compact.map {
+                                Table.Compact(value: $0.value, detail: $0.detail)
+                            })
                     },
+                    footer: table.footer.map { Table.Footer(label: $0.label, value: $0.value) },
+                    holdsRows: table.holdsRows ?? false,
                     empty: table.empty, truncated: table.truncated ?? false))
         case .schedule:
             // Schedule slots hand off before loading a report; retain unexpected wire blocks.
@@ -500,6 +554,20 @@ public struct ReportPresentation: Hashable, Sendable {
                 strong: note.strong ?? false)
         case .records(let records):
             return .records(Self.records(records))
+        }
+    }
+
+    /// Nil for a cell native draws as its text alone.
+    private static func cellKind(_ value: ReportBlockTableRowsItemPresentationValue) -> Table.CellKind? {
+        switch value {
+        case .figure: .figure
+        case .records(let cell):
+            .records(
+                cell.records.map {
+                    Table.NamedRecord(
+                        label: $0.label, ref: Ref(entity: $0.ref.entity, id: $0.ref.id))
+                })
+        case .status, .links, .unrecognized: nil
         }
     }
 

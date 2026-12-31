@@ -1,4 +1,9 @@
-import type { AmountKind, WAmount, WConversionStep } from "@cubby/recipebridge";
+import type {
+  AmountKind,
+  WAmount,
+  WAmountExplainedKind,
+  WConversionStep,
+} from "@cubby/recipebridge";
 import { type Amount, amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,6 +15,7 @@ import { z } from "zod";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
+import { isMoneyMapping, isMoneyUnit } from "~/lib/price-mapping-utils";
 import type { Result } from "~/lib/result-types";
 import {
   priceProductAmounts,
@@ -47,6 +53,8 @@ interface ConversionDialogProps {
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
   product?: ProductMappingInput;
+  /** Linked products (e.g. for an ingredient or recipe row); priced individually so prices never pool. */
+  products?: readonly ProductMappingInput[];
   /** Icon-only, no label — for dense table cells where the coverage icons lead. */
   compact?: boolean;
   /** Restrict the kinds shown (USDA passes USDA_KINDS to drop money). */
@@ -82,10 +90,78 @@ const formatConversionPath = (path: readonly WConversionStep[]): string => {
   ].join(" ");
 };
 
+/** One canonical unit to price per target. Other targets go through weight or volume. */
+const PRICED_UNITS: Partial<Record<AmountKind, string>> = {
+  weight: "g",
+  volume: "ml",
+  calories: "kcal",
+  time: "second",
+  length: "inch",
+};
+
+const cheapestPrice = (
+  products: readonly ProductMappingInput[],
+  amount: Amount,
+): number | null => {
+  const prices = products
+    .flatMap((product) => priceProductAmounts(product, [amount]))
+    .filter((price) => price !== null);
+  return prices.length > 0 ? Math.min(...prices) : null;
+};
+
+/**
+ * Convert one amount to each kind. Linked products supply every price, through
+ * the same resolver as Unit price and recipe costs, so money mappings only
+ * count when there are no products. Physical mappings pool across products.
+ */
+export const explainDialogAmount = (
+  mappings: UnitMapping[],
+  products: readonly ProductMappingInput[],
+  kinds: readonly AmountKind[],
+  amount: Amount,
+): WAmountExplainedKind[] => {
+  if (products.length === 0) {
+    return wasm.conv_amount_explain_kinds(mappings, [...kinds], amount);
+  }
+  const physical = mappings.filter((mapping) => !isMoneyMapping(mapping));
+
+  if (!isMoneyUnit(amount.unit)) {
+    const price = cheapestPrice(products, amount);
+    return wasm
+      .conv_amount_explain_kinds(physical, [...kinds], amount)
+      .map((entry) =>
+        entry.kind === "money" && price !== null
+          ? { kind: entry.kind, result: { value: price, unit: "dollar" } }
+          : entry,
+      );
+  }
+
+  const dollars = wasm.conv_amount_to_kind([], "money", amount);
+  const buy = (kind: AmountKind): WAmount | undefined => {
+    for (const unit of new Set([PRICED_UNITS[kind] ?? "g", "g", "ml"])) {
+      const price = cheapestPrice(products, { value: 1, unit });
+      if (price === null) continue;
+      // Any amount of a free product costs $0, so money has no single answer.
+      if (price <= 0) return undefined;
+      const [bought] = wasm.conv_amount_explain_kinds(physical, [kind], {
+        value: dollars.value / price,
+        unit,
+      });
+      if (bought?.result) return bought.result;
+    }
+    return undefined;
+  };
+  return kinds.map((kind) => ({
+    kind,
+    result: kind === "money" ? dollars : buy(kind),
+  }));
+};
+
 function ConversionDialogContent({
   mappings,
   coverage,
   product,
+  products,
   onClose,
   formId,
   kinds,
@@ -93,6 +169,7 @@ function ConversionDialogContent({
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
   product?: ProductMappingInput;
+  products?: readonly ProductMappingInput[];
   onClose: () => void;
   formId: string;
   kinds?: readonly BaseKind[];
@@ -123,6 +200,11 @@ function ConversionDialogContent({
     },
   });
 
+  const pricingProducts = React.useMemo(
+    () => products ?? (product ? [product] : []),
+    [products, product],
+  );
+
   // Function to perform conversions using useCallback for memoization
   const performConversions = React.useCallback(
     (currentAmount: Amount) => {
@@ -131,11 +213,11 @@ function ConversionDialogContent({
         Record<AmountKind, readonly WConversionStep[]>
       > = {};
 
-      // One MeasureGraph build for all target kinds (replaces 16 rebuilds).
       try {
-        const explained = wasm.conv_amount_explain_kinds(
+        const explained = explainDialogAmount(
           mappings,
-          [...effectiveKinds],
+          pricingProducts,
+          effectiveKinds,
           currentAmount,
         );
         for (const entry of explained) {
@@ -152,17 +234,6 @@ function ConversionDialogContent({
             resultPaths[kind] = entry.path;
           }
         }
-        // Measured prices live outside the MeasureGraph, so resolve money via
-        // `price_product_amounts` when inspecting a single product.
-        if (product && effectiveKinds.includes("money")) {
-          const [dollars] = priceProductAmounts(product, [currentAmount]);
-          if (dollars != null) {
-            results.money = ok({ value: dollars, unit: "dollar" });
-            if (product.measuredPrices.length > 0) {
-              delete resultPaths.money;
-            }
-          }
-        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         for (const kind of effectiveKinds) {
@@ -173,7 +244,7 @@ function ConversionDialogContent({
       setConversions(results);
       setPaths(resultPaths);
     },
-    [mappings, effectiveKinds, product],
+    [mappings, effectiveKinds, pricingProducts],
   );
 
   const watchedAmount = useWatch({ control: form.control, name: "amount" });
@@ -296,6 +367,7 @@ export function ConversionDialog({
   mappings,
   coverage,
   product,
+  products,
   compact = false,
   kinds,
 }: ConversionDialogProps) {
@@ -341,6 +413,7 @@ export function ConversionDialog({
           mappings={mappings}
           coverage={coverage}
           product={product}
+          products={products}
           formId={formId}
           onClose={() => setOpen(false)}
           kinds={kinds}

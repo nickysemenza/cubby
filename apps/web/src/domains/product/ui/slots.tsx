@@ -1,6 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
-import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
+import type {
+  ProductAveragePrice,
+  ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
 import { type FunctionComponent, useMemo } from "react";
 
 import { EvidenceNotes } from "~/domains/nutrition/ui/evidence-notes";
@@ -22,7 +25,7 @@ import {
   priceProductAmounts,
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
-import { measuredPricesOf } from "~/lib/unit-price-format";
+import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -34,12 +37,14 @@ function productMappingInput(
   food: ReturnType<typeof fieldValueOf<typeof product.fields.food>>,
   price: ReturnType<typeof fieldValueOf<typeof product.fields.price>>,
   measuredPrices: readonly ProductMeasuredPrice[],
+  averagePrices: readonly ProductAveragePrice[] | undefined,
 ): ProductMappingInput {
   return {
     ...product,
     food,
     price,
     measuredPrices,
+    ...(averagePrices !== undefined ? { averagePrices } : {}),
   };
 }
 
@@ -56,6 +61,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
   const effectiveProductFood = fieldValueOf(product.fields.food);
   const effectiveProductPrice = fieldValueOf(product.fields.price);
   const effectiveMeasuredPrices = measuredPricesOf(product.fields);
+  const effectiveAveragePrices = averagePricesOf(product.fields);
   const effectiveProductBrandName = fieldValueOf(product.fields.brandName);
 
   const mappingInput = useMemo(
@@ -65,12 +71,14 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         effectiveProductFood,
         effectiveProductPrice,
         effectiveMeasuredPrices,
+        effectiveAveragePrices,
       ),
     [
       product,
       effectiveProductFood,
       effectiveProductPrice,
       effectiveMeasuredPrices,
+      effectiveAveragePrices,
     ],
   );
   const mappings = useMemo(
@@ -160,6 +168,7 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
   const food = fieldValueOf(product.fields.food);
   const price = fieldValueOf(product.fields.price);
   const measuredPrices = measuredPricesOf(product.fields);
+  const averagePrices = averagePricesOf(product.fields);
   const { mappingInput, mappings, unitPrice, coverage, differences } =
     useMemo(() => {
       const mappingInput = productMappingInput(
@@ -167,6 +176,7 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
         food,
         price,
         measuredPrices,
+        averagePrices,
       );
       const [display] = getProductDisplays([mappingInput]);
       const mappings = display?.unitPriceMappings ?? [];
@@ -181,7 +191,7 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
           food,
         ),
       };
-    }, [product, food, price, measuredPrices]);
+    }, [product, food, price, measuredPrices, averagePrices]);
   const feature = fieldValueOf(product.fields.categoryFeature);
   const isNonFood = feature !== null && feature !== "food";
   if (isNonFood && mappings.length === 0)
@@ -213,6 +223,19 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
     </Stack>
   );
 };
+
+/** Every price behind the Unit price: purchases, kit shares and saved Prices. */
+export const ProductPrices: DetailSlotComponent<"product"> = ({
+  record: product,
+  place,
+}) => (
+  <EntityReportSlot
+    slot="product.prices"
+    id={product.id}
+    record={product}
+    limit={place.rows}
+  />
+);
 
 /**
  * Recipes the product's linked ingredient is used in, one row per usage, from the server's

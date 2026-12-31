@@ -5,6 +5,7 @@ import {
   type ConversionCoverage,
   gradedKinds,
 } from "~/lib/conversion-coverage";
+import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
 import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-ink/table/table-features";
 const UnitMappingDisplay = lazy(() =>
   import("./unit-mapping-display").then((m) => ({
@@ -18,7 +19,11 @@ type UnitMapping = Parameters<
 
 export type UnitMappingsCellValue =
   | UnitMapping[]
-  | { mappings: UnitMapping[]; coverage?: ConversionCoverage };
+  | {
+      mappings: UnitMapping[];
+      coverage?: ConversionCoverage;
+      products?: readonly ProductMappingInput[];
+    };
 
 export function createUnitMappingsColumn<
   // `ingredient.naKinds` is the coverage opt-out; optional so the ingredient
@@ -50,12 +55,14 @@ export function createUnitMappingsColumn<
       const entry = mappingsFor(entity.id);
       const mappings = Array.isArray(entry) ? entry : (entry?.mappings ?? []);
       const coverage = Array.isArray(entry) ? undefined : entry?.coverage;
+      const products = Array.isArray(entry) ? undefined : entry?.products;
       return (
         <div className="w-full">
           <Suspense fallback={null}>
             <UnitMappingDisplay
               mappings={mappings}
               coverage={coverage}
+              products={products}
               title=""
               compact={compact}
               showTier={compact}

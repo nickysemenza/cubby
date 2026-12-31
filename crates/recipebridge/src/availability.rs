@@ -4484,4 +4484,41 @@ mod tests {
             assert_eq!(out_bag.checkout_cost, Some(3.0));
         }
     }
+
+    #[test]
+    fn exact_200g_measured_price_matches_200g_package_at_checkout_while_estimated_cost_averages() {
+        use crate::food_mappings::WAveragePrice;
+
+        let prod = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-200g".into(),
+                price: None,
+                measured_prices: vec![WMeasuredPrice {
+                    amount: WAmount {
+                        value: 200.0,
+                        unit: "g".into(),
+                        upper_value: None,
+                    },
+                    price: 2.5,
+                }],
+                average_prices: Some(vec![WAveragePrice {
+                    unit: "lb".into(),
+                    // Average rate of $2.50/200g ($5.6699/lb) and $3.50/200g ($7.9379/lb) -> $3.00 per 200g.
+                    price: 3.0 * (453.59237 / 200.0),
+                    count: 2,
+                    estimated: false,
+                }]),
+                unit_mappings: vec![mapping(1.0, "each", 200.0, "g")],
+                ..Default::default()
+            },
+            on_hand: vec![],
+        };
+        let out = eval(group("item", false, vec![need(200.0, "g", 0)], vec![prod]));
+        // Checkout package price stays on measured_prices ($2.50 for exact 200 g package).
+        assert_eq!(package(&out).package_price, Some(2.5));
+        assert_eq!(out.checkout_cost, Some(2.5));
+        // Estimated consumption cost uses average_prices ($3.00 for 200 g).
+        let est = out.estimated_cost.expect("estimated cost present");
+        assert!((est - 3.0).abs() < 1e-3, "expected ~$3.00, got {est}");
+    }
 }

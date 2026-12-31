@@ -34,8 +34,9 @@ export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
   ...[[], [KIT_COMPONENTS]].map((suffix) => ({
     table: "Purchase",
     match: { id: "id" },
-    // The order's date picks which recorded price weighs each kit part.
-    columns: ["lifecycleDisposition", "date", "deletedAt"],
+    // The order's date picks which recorded price weighs each kit part,
+    // and its vendorId decides whether a receipt collapses with a saved Price.
+    columns: ["lifecycleDisposition", "date", "vendorId", "deletedAt"],
     path: [
       { table: "Expense", from: "purchaseId", to: "productId" },
       ...suffix,

@@ -22,6 +22,7 @@ import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-o
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
 import { AllocationBar } from "~/ui/data-ink/allocation-bar";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
@@ -33,6 +34,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { RecordDetail } from "~/ui/domain/record-list";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
@@ -49,6 +51,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { useReportSectionLoad } from "./detail-slots";
+import { HeldRows } from "./page/held-rows";
 import {
   PageLoadsProvider,
   type SharedReportEntry,
@@ -368,31 +371,146 @@ function TableCellValue({
     );
   if (presentation?.kind === "figure")
     return <span className="font-mono tabular-nums">{text}</span>;
+  if (presentation?.kind === "records")
+    return presentation.records.length === 0 ? (
+      <span className="text-muted-foreground">{text}</span>
+    ) : (
+      // A pill's own baseline is its mark's. The empty text gives the cell the
+      // baseline its neighbours' words sit on.
+      <Row
+        as="span"
+        align="center"
+        wrap
+        gap="xs"
+        className="before:-me-1 before:content-['\200b']"
+      >
+        {presentation.records.map(({ label, ref }) => (
+          <ReportRefLink key={ref.id} reference={ref} text={label} />
+        ))}
+      </Row>
+    );
   return <ShortcodeProse>{text}</ShortcodeProse>;
 }
 
 /** A column whose every filled cell is a figure (money, a count, a dash) aligns right. */
 const FIGURE = /^(?:[-−+]?[$€£]?[\d.,]+%?|—)$/;
-const figureColumns = (block: Extract<ReportBlock, { kind: "table" }>) =>
+const figureColumns = (block: TableBlock) =>
   block.columns.map(
     (_, index) =>
       block.rows.some((row) => row.cells[index]) &&
       block.rows.every(
-        (row) => !row.cells[index] || FIGURE.test(row.cells[index]),
+        (row) =>
+          !row.cells[index] ||
+          FIGURE.test(row.cells[index]) ||
+          // A list's own figures ("$2/oz") line up on the server's word.
+          (block.holdsRows &&
+            row.presentation?.[String(index)]?.kind === "figure"),
       ),
   );
 
-/** The server's cells under its column headings; a row with a `ref` opens that record. */
-function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
+/** A list table's row at phone width: its title opens the row's main record. */
+function tablePhoneRow(row: TableBlock["rows"][number]): PhoneRow {
+  const text = row.cells[0] ?? "";
+  const lead = row.presentation?.["0"];
+  const muted =
+    lead?.kind === "records" &&
+    lead.records.length === 0 &&
+    "text-muted-foreground";
+  const others = Object.entries(row.presentation ?? {}).flatMap(
+    ([index, cell]) =>
+      index !== "0" && cell.kind === "records"
+        ? cell.records.filter(({ ref }) => ref.id !== row.ref?.id)
+        : [],
+  );
+  return {
+    kind: "row",
+    id: row.id,
+    title: row.ref ? (
+      <ReportRefLink
+        reference={row.ref}
+        text={text}
+        bare
+        className={cn(
+          "*:break-words *:whitespace-normal after:absolute after:inset-0",
+          muted,
+        )}
+      />
+    ) : (
+      <span className={cn(muted)}>{text}</span>
+    ),
+    detail: (row.compact?.detail ?? row.cells.slice(1, -1)).map(
+      (node, index) => ({ id: `${index}`, node }),
+    ),
+    trailing: (
+      <span className="font-mono text-sm text-foreground">
+        {row.compact?.value ?? row.cells.at(-1)}
+      </span>
+    ),
+    // Above the title's stretched link.
+    below: others.length > 0 && (
+      <Row as="span" wrap gap="xs" className="relative z-10 w-fit pb-1">
+        {others.map(({ label, ref }) => (
+          <ReportRefLink key={ref.id} reference={ref} text={label} />
+        ))}
+      </Row>
+    ),
+  };
+}
+
+/**
+ * The server's cells under its column headings; a row with a `ref` opens that
+ * record. `limit` holds back later rows; the footer speaks for all of them. A
+ * table that is its section's list becomes two-line rows on a phone.
+ */
+function Table({
+  block,
+  limit = null,
+}: {
+  block: TableBlock;
+  limit?: number | null;
+}) {
+  const mobile = useIsMobile();
   if (block.rows.length === 0)
     return block.empty ? (
       <Description size="xs">{block.empty}</Description>
     ) : null;
+  const rows = block.rows.slice(0, limit ?? undefined);
+  const { footer } = block;
+  const held =
+    limit === null ? null : (
+      <HeldRows drawn={rows.length} total={block.rows.length} />
+    );
+  const truncated = block.truncated ? (
+    <Description size="xs">Showing the first rows only.</Description>
+  ) : null;
+  if (mobile && block.holdsRows)
+    return (
+      <Stack gap="xs">
+        <PhoneRows
+          label={block.title ?? block.columns[0] ?? "Rows"}
+          rows={rows.map(tablePhoneRow)}
+          held={held}
+        />
+        {footer ? (
+          <Row
+            justify="between"
+            className="border-t border-border pt-2 text-sm font-medium"
+          >
+            <span>{footer.label}</span>
+            <span className="font-mono whitespace-nowrap tabular-nums">
+              {footer.value}
+            </span>
+          </Row>
+        ) : null}
+        {truncated}
+      </Stack>
+    );
   const figures = figureColumns(block);
+  const last = block.columns.length - 1;
   return (
     <Stack gap="xs">
       <StaticTable<(typeof block.rows)[number]>
-        rows={block.rows}
+        rows={rows}
         rowKey={(row) => row.id}
         className={cn(
           block.columns.length >= 8
@@ -409,11 +527,15 @@ function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
             figures[index] && "w-24 text-right",
           ),
           cellClassName: cn(
-            "align-top break-words whitespace-normal",
+            "break-words whitespace-normal",
+            block.holdsRows ? "align-baseline" : "align-top",
             figures[index] && "text-right font-mono tabular-nums",
+            figures[index] && block.holdsRows && "whitespace-nowrap",
           ),
           cell: (row) =>
-            index === 0 && row.ref ? (
+            index === 0 &&
+            row.ref &&
+            row.presentation?.["0"]?.kind !== "records" ? (
               <ReportRefLink
                 reference={row.ref}
                 text={row.cells[index] ?? ""}
@@ -421,11 +543,18 @@ function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
             ) : (
               <TableCellValue row={row} index={index} />
             ),
+          ...(footer && {
+            footer:
+              index === 0 ? footer.label : index === last ? footer.value : null,
+            footerClassName: cn(
+              "whitespace-nowrap",
+              figures[index] && "text-right font-mono tabular-nums",
+            ),
+          }),
         }))}
       />
-      {block.truncated ? (
-        <Description size="xs">Showing the first rows only.</Description>
-      ) : null}
+      {held}
+      {truncated}
     </Stack>
   );
 }
@@ -519,7 +648,10 @@ export function ReportBlocks({
                 {!block.disclosureLabel && block.title && (
                   <Eyebrow className="mb-1">{block.title}</Eyebrow>
                 )}
-                <Table block={block} />
+                <Table
+                  block={block}
+                  limit={isCutTo(block, limit) ? limit : null}
+                />
               </section>
             );
             return block.disclosureLabel ? (

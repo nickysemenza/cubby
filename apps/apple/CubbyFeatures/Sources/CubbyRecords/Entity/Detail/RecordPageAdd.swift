@@ -28,6 +28,7 @@ enum RecordPageAdd: Equatable {
     private static let customSeeds: [String: String?] = [
         "productCategory.catalog": "categoryId",
         "ingredient.recipe-usages": nil,
+        "product.prices": "productId",
         "place.place-outings": "placeId",
         "outing.outing-sets-attendance": "outingId",
     ]

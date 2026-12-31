@@ -37,6 +37,7 @@ pub fn product_serving_grams(
         id: String::new(),
         price: None,
         measured_prices: Vec::new(),
+        average_prices: None,
         name: None,
         package_form: None,
         formulation_id: None,

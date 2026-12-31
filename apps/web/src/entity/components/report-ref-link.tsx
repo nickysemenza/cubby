@@ -16,14 +16,25 @@ export const routedEntity = (
 export function ReportRefLink({
   reference,
   text,
+  bare,
+  className,
 }: {
   reference: { entity: string; id: string };
   text: string;
+  /** Only the linked name, for a row whose title it is. */
+  bare?: boolean;
+  className?: string;
 }) {
   const entity = routedEntity(reference.entity);
   return entity === null ? (
     <span>{text}</span>
   ) : (
-    <EntityRefLink entity={entity} id={reference.id} name={text} />
+    <EntityRefLink
+      entity={entity}
+      id={reference.id}
+      name={text}
+      bare={bare}
+      className={className}
+    />
   );
 }

@@ -1382,7 +1382,8 @@ struct RecordPageSectionView: View {
                         viewAllButton
                     }
                 } content: {
-                    reportSlot(slot)
+                    // Only a report that is the section's list counts its rows; others stay whole.
+                    reportSlot(slot, rowLimit: section.count == nil ? nil : section.rows)
                 }
             } else if let key = RecordSectionKey(entity: descriptor.key, rawValue: section.id) {
                 RecordPageSectionFrame(

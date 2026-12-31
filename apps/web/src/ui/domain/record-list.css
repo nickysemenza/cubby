@@ -13,8 +13,10 @@
   }
 }
 
-/* PhoneRows: the photo stands beside both lines, which sit close together. */
+/* PhoneRows: the photo stands beside both lines, which sit close together. A
+   title link may stretch over its row, which holds it. */
 .ledger.phone-rows > .ledger-row {
+  position: relative;
   --record-row-height: 3.25rem;
   row-gap: 0;
 }

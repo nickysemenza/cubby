@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { ingredient as ingredientOperations } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
-import { measuredPricesOf } from "~/lib/unit-price-format";
+import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 
 // "250 g flour in cups" / "1.5 cups sugar to g" / "2 tbsp butter as oz"
 const CONVERSION_RE =
@@ -71,10 +71,13 @@ export function useConversionAnswer(search: string): ConversionAnswer | null {
         food: fieldValueOf(product.fields.food) ?? null,
         price: fieldValueOf(product.fields.price) ?? null,
         measuredPrices: measuredPricesOf(product.fields),
+        averagePrices: averagePricesOf(product.fields),
       }));
       const mappings = getIngredientMappings({ product: products });
       const hasMeasuredPrices = products.some(
-        (product) => product.measuredPrices.length > 0,
+        (product) =>
+          product.measuredPrices.length > 0 ||
+          (product.averagePrices?.length ?? 0) > 0,
       );
       if (mappings.length === 0 && !hasMeasuredPrices) return null;
 

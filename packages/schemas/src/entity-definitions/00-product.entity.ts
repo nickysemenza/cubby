@@ -1998,7 +1998,7 @@ Rules:
           explanation: {
             ruleId: "product.unit-price",
             description:
-              "Comparable unit price converts one natural unit through the product's conversion graph and effective item price. Services have no comparable unit price: charges may cover different periods, usage, or seats. Average charge is shown under Cost instead.",
+              "Comparable unit price averages this product's past purchases, kit shares, and saved Prices through its conversion graph, using estimates only when no real price converts. Services have no comparable unit price: charges may cover different periods, usage, or seats. Average charge is shown under Cost instead.",
             resolver: "productValuation",
             projections: {
               list: "unitPrice",
@@ -2011,8 +2011,8 @@ Rules:
                 label: "Product accounting category",
               },
               {
-                path: "price",
-                label: "Selected valuation price",
+                path: "pricing.averagePrices",
+                label: "Average price in each unit",
               },
               {
                 path: "unitPriceMappings",

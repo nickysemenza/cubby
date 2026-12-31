@@ -11,6 +11,7 @@ import {
 } from "@cubby/schemas/ingredient-raw-read";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
 import type {
+  ProductAveragePrice,
   ProductMeasuredPrice,
   ProductPackageForm,
 } from "@cubby/schemas/product-fields";
@@ -25,6 +26,7 @@ import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
 import { mapProductUnitMappings } from "~/domains/product/server/repo/mappers";
 import {
+  storedProductAveragePrices,
   storedProductMeasuredPrices,
   storedProductPrice,
 } from "~/domains/product/server/repo/pricing";
@@ -97,6 +99,7 @@ type CostingProductLean = {
   categoryName: string | null;
   price: number | null;
   measuredPrices: ProductMeasuredPrice[];
+  averagePrices?: ProductAveragePrice[];
   pricing: {
     effectivePrice: number | null;
   };
@@ -251,6 +254,12 @@ async function loadCostingProductsForIngredients(
           service: Boolean(row.service),
         })
       : [];
+    const averagePrices = pricing
+      ? storedProductAveragePrices(storedPrices, {
+          id: row.id,
+          service: Boolean(row.service),
+        })
+      : undefined;
     const entry: AvailabilityProductLean = {
       id: shortcode,
       name: row.name,
@@ -260,6 +269,7 @@ async function loadCostingProductsForIngredients(
         : null,
       price: effectivePrice,
       measuredPrices,
+      ...(averagePrices !== undefined ? { averagePrices } : {}),
       unitMappings: mapProductUnitMappings(
         shortcode,
         mappingsByProduct[row.id] ?? [],

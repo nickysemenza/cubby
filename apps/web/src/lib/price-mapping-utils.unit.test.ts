@@ -11,7 +11,10 @@ import {
   isMoneyMapping,
   partitionMoneyMappings,
 } from "./price-mapping-utils";
-import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
+import {
+  getAllUnitMappingsFromProduct,
+  getProductDisplays,
+} from "./unit-mapping-utils";
 
 describe("isMoneyMapping", () => {
   const CASES: {
@@ -428,5 +431,38 @@ describe("ingredientUnitPrices", () => {
     expect(quoted.natural?.unit).toBe("oz");
     expect(quoted.natural?.price).toBeCloseTo(0.4, 5);
     expect(quoted.perGram).toBeCloseTo(6.4 / 453.592, 6);
+  });
+
+  it("reads $4 on both Product and Ingredient for $2 and $6 quotes, and preserves old behavior when averagePrices is absent", () => {
+    const averagedProduct = {
+      id: testShortcode("product", "PRD-AVG26"),
+      unitMappings: [],
+      food: null,
+      labelNutrition: null,
+      price: 2,
+      measuredPrices: [],
+      averagePrices: [{ unit: "each", price: 4, count: 2, estimated: false }],
+    };
+    const [productDisplay] = getProductDisplays([averagedProduct]);
+    expect(productDisplay?.unitPrice.natural).toEqual({
+      unit: "each",
+      price: 4,
+    });
+    expect(ingredientUnitPrices([averagedProduct]).natural).toEqual({
+      unit: "each",
+      price: 4,
+    });
+
+    // Absent averagePrices (old stored evidence) keeps the scalar $2 result.
+    const { averagePrices: _omitted, ...legacyProduct } = averagedProduct;
+    const [legacyDisplay] = getProductDisplays([legacyProduct]);
+    expect(legacyDisplay?.unitPrice.natural).toEqual({
+      unit: "each",
+      price: 2,
+    });
+    expect(ingredientUnitPrices([legacyProduct]).natural).toEqual({
+      unit: "each",
+      price: 2,
+    });
   });
 });

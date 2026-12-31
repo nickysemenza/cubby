@@ -1,7 +1,10 @@
-import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
+import type {
+  ProductAveragePrice,
+  ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
 import { describe, expect, it } from "vite-plus/test";
 
-import { measuredPricesOf } from "./unit-price-format";
+import { averagePricesOf, measuredPricesOf } from "./unit-price-format";
 
 const sampleMeasured: ProductMeasuredPrice = {
   price: 6.99,
@@ -75,5 +78,45 @@ describe("measuredPricesOf", () => {
         },
       }),
     ).toEqual([sampleMeasured]);
+  });
+});
+
+describe("averagePricesOf", () => {
+  const sampleAverage: ProductAveragePrice = {
+    unit: "each",
+    price: 4,
+    count: 2,
+    estimated: false,
+  };
+
+  const envelopeWith = (value: {
+    averagePrices?: readonly ProductAveragePrice[] | null;
+  }) => ({
+    pricing: {
+      current: {
+        assignment: null,
+        controls: { kind: "readonly" as const, reason: "computed" as const },
+      },
+      result: {
+        kind: "live" as const,
+        decision: {
+          outcome: { kind: "value" as const, value },
+          provenance: null,
+        },
+      },
+    },
+  });
+
+  it("distinguishes absent averagePrices (undefined) from an explicit empty array ([])", () => {
+    expect(averagePricesOf(undefined)).toBeUndefined();
+    expect(averagePricesOf({})).toBeUndefined();
+    expect(averagePricesOf(envelopeWith({}))).toBeUndefined();
+    expect(
+      averagePricesOf(envelopeWith({ averagePrices: null })),
+    ).toBeUndefined();
+    expect(averagePricesOf(envelopeWith({ averagePrices: [] }))).toEqual([]);
+    expect(
+      averagePricesOf(envelopeWith({ averagePrices: [sampleAverage] })),
+    ).toEqual([sampleAverage]);
   });
 });

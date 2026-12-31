@@ -2506,3 +2506,343 @@ fn zero_measured_price_is_valid_and_non_finite_or_invalid_inputs_are_ignored() {
     assert_eq!(money_path.last().unwrap().from_unit, "g");
     assert_eq!(money_path.last().unwrap().to_unit, "cent");
 }
+
+#[test]
+fn average_prices_cover_weighting_estimates_ranges_steps_and_legacy_fallback() {
+    use recipebridge::WAveragePrice;
+
+    let avg = |unit: &str, price: f64, count: u32, estimated: bool| WAveragePrice {
+        unit: unit.to_string(),
+        price,
+        count,
+        estimated,
+    };
+
+    // (1) $4 for a 2 oz pack + $6 for 0.125 lb weighed ($48/lb) -> $2.50/oz across 2 observations;
+    //     explain steps start from the graph's normalized unit (`g`) and carry the averaged 500c/each rate.
+    let make_spice = || WProductInput {
+        id: "p-spice".to_string(),
+        price: Some(4.0),
+        measured_prices: vec![measured(1.0, "lb", 48.0)],
+        average_prices: Some(vec![avg("each", 4.0, 1, false), avg("lb", 48.0, 1, false)]),
+        unit_mappings: vec![mapping((1.0, "each"), (2.0, "oz"))],
+        ..Default::default()
+    };
+    let r = cost_with(
+        vec![row(
+            "item",
+            "synthetic spice",
+            Some((1.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(r.price, 2.5, 1e-4, "average of $2/oz and $3/oz");
+    let steps = r.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("averaged money explain path");
+    assert_eq!(steps.first().unwrap().from_unit, "g");
+    assert_eq!(steps.last().unwrap().from_unit, "each");
+    assert_eq!(steps.last().unwrap().to_unit, "cent");
+    assert_close(
+        steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "1 oz average step rate is 500 cents per 2 oz each",
+    );
+    let one_oz_g = 28.349523125;
+    let one_oz_cents: f64 = one_oz_g * steps.iter().map(|s| s.factor).product::<f64>();
+    assert_close(
+        one_oz_cents / 100.0,
+        r.price,
+        1e-4,
+        "explain steps from first step's from_unit multiply out to $2.50",
+    );
+
+    // Asking for 2 oz (one full pack) yields $5.00 and 500 cents per each.
+    let r_two_oz = cost_with(
+        vec![row(
+            "item",
+            "synthetic spice",
+            Some((2.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(r_two_oz.price, 5.0, 1e-4, "2 oz average is $5.00");
+    let two_oz_steps = r_two_oz.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("2 oz averaged money explain path");
+    assert_eq!(two_oz_steps.first().unwrap().from_unit, "g");
+    assert_eq!(two_oz_steps.last().unwrap().from_unit, "each");
+    assert_eq!(two_oz_steps.last().unwrap().to_unit, "cent");
+    assert_close(
+        two_oz_steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "2 oz average step rate is 500 cents per each",
+    );
+    let two_oz_cents: f64 =
+        (2.0 * one_oz_g) * two_oz_steps.iter().map(|s| s.factor).product::<f64>();
+    assert_close(
+        two_oz_cents / 100.0,
+        r_two_oz.price,
+        1e-4,
+        "2 oz explain steps from g multiply out to $5.00",
+    );
+
+    // A range whose lower bound is zero still averages its upper bound and updates the explain rate.
+    let r_zero_range = cost_with(
+        vec![WRecipeRow {
+            id: "r-zero-range".to_string(),
+            kind: WRowKind::Ingredient,
+            target_id: "item".to_string(),
+            name: "synthetic spice".to_string(),
+            amounts: vec![WAmount {
+                value: 0.0,
+                unit: "oz".to_string(),
+                upper_value: Some(2.0),
+            }],
+            ..Default::default()
+        }],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(
+        r_zero_range.price,
+        0.0,
+        1e-6,
+        "zero-lower range lower bound",
+    );
+    assert_close(
+        r_zero_range
+            .price_upper
+            .expect("zero-lower range upper bound"),
+        5.0,
+        1e-4,
+        "zero-lower range upper bound averaged to $5.00",
+    );
+    let zero_range_steps = r_zero_range.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("zero-lower range explain path");
+    assert_close(
+        zero_range_steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "zero-lower range explain rate is averaged 500 cents per each, not first group's 400",
+    );
+
+    // An exact 0 oz request also carries the averaged 500 cents per each rate (not 400).
+    let r_exact_zero = cost_with(
+        vec![row(
+            "item",
+            "synthetic spice",
+            Some((0.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![make_spice()])],
+        vec![],
+        true,
+    );
+    assert_close(r_exact_zero.price, 0.0, 1e-6, "exact 0 oz costs $0");
+    let exact_zero_steps = r_exact_zero.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("exact 0 oz explain path");
+    assert_close(
+        exact_zero_steps.last().unwrap().factor,
+        500.0,
+        1e-4,
+        "exact 0 oz explain rate is averaged 500 cents per each, not first group's 400",
+    );
+
+    // A $0 real group alongside a $6 real group averages to $3 and keeps a non-zero explain rate.
+    let free_and_paid = WProductInput {
+        id: "p-free-paid".to_string(),
+        average_prices: Some(vec![avg("each", 0.0, 1, false), avg("each", 6.0, 1, false)]),
+        ..Default::default()
+    };
+    let r_free_paid = cost_with(
+        vec![row(
+            "item",
+            "synthetic jar",
+            Some((1.0, "each")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![free_and_paid])],
+        vec![],
+        true,
+    );
+    assert_close(r_free_paid.price, 3.0, 1e-4, "average of $0 and $6 is $3");
+    let free_paid_steps = r_free_paid.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|p| p.money.as_ref())
+        .expect("free + paid explain path");
+    assert_close(
+        free_paid_steps.last().unwrap().factor,
+        300.0,
+        1e-4,
+        "explain rate reflects $3/each average",
+    );
+
+    // Count-weighted across 3 observations: 1x $2/oz + 2x $3/oz = $8/3 ~= $2.6667/oz.
+    let spice_three = WProductInput {
+        id: "p-spice-3".to_string(),
+        price: Some(4.0),
+        measured_prices: vec![measured(1.0, "lb", 48.0)],
+        average_prices: Some(vec![avg("each", 4.0, 1, false), avg("lb", 48.0, 2, false)]),
+        unit_mappings: vec![mapping((1.0, "each"), (2.0, "oz"))],
+        ..Default::default()
+    };
+    let r3 = cost(
+        vec![WRecipeRow {
+            id: "r-range".to_string(),
+            kind: WRowKind::Ingredient,
+            target_id: "item".to_string(),
+            name: "synthetic spice".to_string(),
+            amounts: vec![WAmount {
+                value: 1.0,
+                unit: "oz".to_string(),
+                upper_value: Some(3.0),
+            }],
+            ..Default::default()
+        }],
+        vec![multi_product("item", vec![spice_three])],
+        vec![],
+    );
+    assert_close(r3.price, 8.0 / 3.0, 1e-4, "lower bound averaged across 3");
+    assert_close(
+        r3.price_upper.expect("upper bound present"),
+        8.0,
+        1e-4,
+        "upper bound averaged across 3",
+    );
+
+    // (2) Estimate beside a convertible real price is ignored; estimate alone is used;
+    //     a real price that cannot convert does not suppress an estimate that can.
+    let real_and_est = WProductInput {
+        id: "p-real-est".to_string(),
+        average_prices: Some(vec![avg("lb", 4.0, 1, false), avg("lb", 10.0, 1, true)]),
+        ..Default::default()
+    };
+    let r_real = cost(
+        vec![row(
+            "item",
+            "synthetic grain",
+            Some((1.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![real_and_est])],
+        vec![],
+    );
+    assert_close(r_real.price, 4.0, 1e-4, "real price ignores estimate");
+
+    let est_only = WProductInput {
+        id: "p-est-only".to_string(),
+        average_prices: Some(vec![avg("lb", 10.0, 1, true)]),
+        ..Default::default()
+    };
+    let r_est = cost(
+        vec![row(
+            "item",
+            "synthetic grain",
+            Some((1.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![est_only])],
+        vec![],
+    );
+    assert_close(r_est.price, 10.0, 1e-4, "estimate alone is used");
+
+    let unconvertible_real_plus_est = WProductInput {
+        id: "p-unconv-real".to_string(),
+        average_prices: Some(vec![avg("bunch", 3.0, 1, false), avg("lb", 8.0, 1, true)]),
+        ..Default::default()
+    };
+    let r_fallback_est = cost(
+        vec![row(
+            "item",
+            "synthetic greens",
+            Some((1.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![unconvertible_real_plus_est])],
+        vec![],
+    );
+    assert_close(
+        r_fallback_est.price,
+        8.0,
+        1e-4,
+        "unconvertible real price does not suppress convertible estimate",
+    );
+
+    // (3) Absent groups (old stored evidence) keep the legacy rule (cheapest of measured and scalar).
+    let legacy = WProductInput {
+        id: "p-legacy".to_string(),
+        price: Some(4.0),
+        measured_prices: vec![measured(1.0, "lb", 48.0)],
+        average_prices: None,
+        unit_mappings: vec![mapping((1.0, "each"), (2.0, "oz"))],
+        ..Default::default()
+    };
+    let r_legacy = cost(
+        vec![row(
+            "item",
+            "synthetic spice",
+            Some((1.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![legacy])],
+        vec![],
+    );
+    assert_close(
+        r_legacy.price,
+        2.0,
+        1e-4,
+        "absent average_prices keeps legacy cheapest route",
+    );
+
+    // (4) Across sibling products of one ingredient, the cheapest product still wins.
+    let expensive_avg = WProductInput {
+        id: "p-exp".to_string(),
+        average_prices: Some(vec![avg("lb", 10.0, 2, false)]),
+        ..Default::default()
+    };
+    let cheaper_avg = WProductInput {
+        id: "p-cheap".to_string(),
+        average_prices: Some(vec![avg("lb", 4.0, 2, false)]),
+        ..Default::default()
+    };
+    let r_siblings = cost(
+        vec![row("item", "synthetic bean", Some((1.0, "lb")), None, None)],
+        vec![multi_product("item", vec![expensive_avg, cheaper_avg])],
+        vec![],
+    );
+    assert_close(
+        r_siblings.price,
+        4.0,
+        1e-4,
+        "cheapest sibling product still wins",
+    );
+}

@@ -245,6 +245,8 @@ package struct ReportBlocksView: View {
                     }
                 case .stats(let title, let figures): ReportStatsView(title: title, figures: figures)
                 case .chart(let chart): ReportChartView(chart: chart)
+                case .table(let table) where table.holdsRows && !table.rows.isEmpty:
+                    ReportListTableView(table: table, rowLimit: rowLimit, onShowAll: onShowAll)
                 case .table(let table): ReportTableView(table: table)
                 case .records(let records):
                     RecordsBlockView(
@@ -490,6 +492,191 @@ private struct ReportTableView: View {
                 .multilineTextAlignment(.trailing)
         } label: {
             Text(row.cells.first ?? "")
+        }
+    }
+}
+
+// MARK: - List table
+
+/// A table that is its section's list. Its columns line up under headings where one line of each
+/// fits; anywhere narrower, or at larger text, every row is two lines that keep every value.
+private struct ReportListTableView: View {
+    let table: ReportPresentation.Table
+    var rowLimit: Int?
+    var onShowAll: (() -> Void)?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(AppModel.self) private var appModel
+
+    /// Counts the rows an overview holds back; nil when every row is drawn.
+    private var held: HeldRows? {
+        ReportPresentation.Block.table(table).isCutTo(rowLimit)
+            ? HeldRows(limit: rowLimit, total: table.rows.count) : nil
+    }
+
+    private var rows: ArraySlice<ReportPresentation.Table.Row> {
+        table.rows.prefix(held?.shown ?? table.rows.count)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if let title = table.title { Text(title).cubbyEyebrow() }
+            if horizontalSizeClass == .compact {
+                compactRows
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    grid
+                    compactRows
+                }
+            }
+            if table.truncated {
+                Text("Showing the first rows only.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: Two-line rows
+
+    private var compactRows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                if row.id != rows.first?.id { Divider() }
+                if let route = routeTarget(row.ref) {
+                    NavigationLink(value: route) { compactRow(row) }
+                        // Several rows share one list cell: each link takes only its own tap.
+                        .buttonStyle(.plain)
+                        .navigationLinkIndicatorVisibility(.hidden)
+                        .contextMenu { menu(row) }
+                } else {
+                    compactRow(row)
+                }
+            }
+            heldRows
+            if let footer = table.footer {
+                Divider()
+                twoLines(title: footer.label, value: footer.value, detail: nil)
+            }
+        }
+    }
+
+    private func compactRow(_ row: ReportPresentation.Table.Row) -> some View {
+        twoLines(
+            title: row.cells.first ?? "", value: row.compact?.value ?? row.cells.last,
+            detail: row.compact?.detail.joined(separator: " · ") ?? middleCells(row))
+    }
+
+    /// The value moves under the title before either is cut off.
+    private func twoLines(title: String, value: String?, detail: String?) -> some View {
+        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false) {
+            EmptyView()
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(id: "value", label: table.columns.last ?? "", value: value, sub: nil)
+            ])
+        } supplement: {
+            // Beneath both, so the line has the row's whole width.
+            if let detail {
+                Text(detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func middleCells(_ row: ReportPresentation.Table.Row) -> String {
+        row.cells.dropFirst().dropLast().joined(separator: " · ")
+    }
+
+    /// Every record the row names besides the one it opens: its seller, and a price folded into it.
+    @ViewBuilder private func menu(_ row: ReportPresentation.Table.Row) -> some View {
+        ForEach(row.otherRecords, id: \.self) { record in
+            if let entity = EntityKey(rawValue: record.ref.entity) {
+                Button(
+                    "\(EntityCatalog[entity].singular): \(record.label)",
+                    systemImage: EntityCatalog[entity].icon.systemName
+                ) {
+                    appModel.navigator.openRecord(RecordSelection(key: entity, id: record.ref.id))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var heldRows: some View {
+        if let held {
+            HeldRowsFooter(
+                held: held, noun: table.title?.lowercased() ?? "rows",
+                identifier: "report.showAll", onShowAll: onShowAll)
+        }
+    }
+
+    // MARK: Columns
+
+    private var grid: some View {
+        Grid(
+            alignment: .leadingFirstTextBaseline, horizontalSpacing: CubbyTokens.Space.md,
+            verticalSpacing: CubbyTokens.Space.xs
+        ) {
+            GridRow {
+                ForEach(table.columns.indices, id: \.self) { index in
+                    Text(table.columns[index])
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .accessibilityAddTraits(.isHeader)
+                        // The first column takes the spare width, keeping figures at the edge.
+                        .frame(maxWidth: index == 0 ? .infinity : nil, alignment: .leading)
+                        .gridColumnAlignment(isFigure(index) ? .trailing : .leading)
+                }
+            }
+            ForEach(rows) { row in
+                Divider()
+                GridRow {
+                    ForEach(table.columns.indices, id: \.self) { index in
+                        // Whole, or the grid does not fit and the rows are drawn instead.
+                        cell(row, index).fixedSize()
+                    }
+                }
+                .frame(minHeight: CubbyTokens.hitTarget)
+            }
+            if held != nil {
+                heldRows.gridCellColumns(table.columns.count)
+            }
+            if let footer = table.footer {
+                Divider()
+                GridRow {
+                    Text(footer.label).gridCellColumns(max(1, table.columns.count - 1))
+                    Text(footer.value).monospacedDigit().fixedSize()
+                }
+                .fontWeight(.medium)
+                .frame(minHeight: CubbyTokens.hitTarget)
+            }
+        }
+        .font(.subheadline)
+        .lineLimit(1)
+    }
+
+    private func isFigure(_ index: Int) -> Bool {
+        table.rows.contains { $0.cellKinds[index] == .figure }
+    }
+
+    @ViewBuilder private func cell(_ row: ReportPresentation.Table.Row, _ index: Int) -> some View {
+        let text = row.cells.indices.contains(index) ? row.cells[index] : ""
+        switch row.cellKinds[index] {
+        case .records(let records) where records.isEmpty:
+            Text(text).foregroundStyle(CubbyTokens.graphiteSecondary)
+        case .records(let records):
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                ForEach(records, id: \.self) { record in
+                    if let entity = EntityKey(rawValue: record.ref.entity) {
+                        RecordReferenceLink(
+                            ref: RecordReference(entity: entity, id: record.ref.id, title: record.label),
+                            style: .field)
+                    } else {
+                        Text(record.label)
+                    }
+                }
+            }
+        case .figure: Text(text).monospacedDigit()
+        case nil: Text(text)
         }
     }
 }

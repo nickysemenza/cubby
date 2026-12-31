@@ -14,7 +14,10 @@ import {
   getCostingIngredientsByIDsLean,
   getIngredientsByIDs,
 } from "~/domains/ingredient/server/repo/ingredient-with-food";
+import { loadInventoryValuationFacts } from "~/domains/inventory/server/repo/valuation";
 import { recordPrice } from "~/domains/price/server/repo/price";
+import { ingredientUnitPrices } from "~/lib/price-mapping-utils";
+import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { expense, product as productTable, purchase } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -31,6 +34,7 @@ import {
   createProductIdentityFixture,
   listProductsFixture,
   makeExpenseInput,
+  makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -41,8 +45,10 @@ import {
   syncChangedEffectivePrices,
 } from "./price-sync";
 import {
+  loadAveragePrices,
   loadMeasuredPrices,
   loadProductPaidPrices,
+  loadProductPriceObservations,
   loadProductPriceSum,
 } from "./pricing";
 import { attachProductComponents } from "./product-components";
@@ -1106,5 +1112,696 @@ describe("Product valuation price resolution on canonical reads", () => {
       return syncChangedEffectivePrices(tx, before);
     });
     expect(unchanged).toEqual([]);
+  });
+
+  it("averages observations across direct purchases, kit shares, and saved Prices while keeping inventory valuation unchanged", async () => {
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Spice Market",
+    });
+
+    // (1) $4 for a 2 oz pack + $6 for 0.125 lb weighed + saved $48/lb on same seller & day -> 2 prices, $2.50/oz.
+    //     Without a shared seller -> 3 prices, $2.67/oz.
+    const sameSellerProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic ground cumin",
+        unitMappings: [
+          {
+            a: { value: 1, unit: "each" },
+            b: { value: 2, unit: "oz" },
+            source: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const noSellerProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic ground coriander",
+        unitMappings: [
+          {
+            a: { value: 1, unit: "each" },
+            b: { value: 2, unit: "oz" },
+            source: null,
+          },
+        ],
+      }),
+      ctx.actor,
+    );
+    const sellerPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: seller.output.id,
+      date: "2026-04-10",
+    });
+    for (const [prod, purchaseId, priceVendorId] of [
+      [sameSellerProduct, sellerPurchase.output.id, seller.output.id],
+      [noSellerProduct, undefined, null],
+    ] as const) {
+      await createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({
+          name: "Synthetic 2 oz jar",
+          date: "2025-05-01",
+          cost: 4,
+          productId: prod.id,
+          productQuantity: 1,
+        }),
+      );
+      await createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({
+          name: "Synthetic bulk refill",
+          date: "2026-04-10",
+          cost: 6,
+          purchaseId,
+          productId: prod.id,
+          productQuantity: 0.125,
+          productQuantityUnit: "lb",
+        }),
+      );
+      await recordPrice(
+        ctx.db,
+        {
+          productId: prod.id,
+          vendorId: priceVendorId,
+          price: 48,
+          amount: { value: 1, unit: "lb" },
+          seenOn: "2026-04-10",
+          estimated: false,
+          sourceUrl: null,
+          note: null,
+        },
+        ctx.actor,
+      );
+    }
+    await drainFixtureDerivedWrites(ctx.db);
+
+    const obsMap = await loadProductPriceObservations(ctx.db, [
+      sameSellerProduct.entityId,
+      noSellerProduct.entityId,
+    ]);
+    expect(obsMap.get(sameSellerProduct.entityId)).toHaveLength(2);
+    expect(obsMap.get(noSellerProduct.entityId)).toHaveLength(3);
+
+    const [sameRow, noSellerRow] = await Promise.all([
+      executeEntity(context, {
+        action: "get",
+        entity: "product",
+        id: sameSellerProduct.id,
+        missing: "error",
+      }),
+      executeEntity(context, {
+        action: "get",
+        entity: "product",
+        id: noSellerProduct.id,
+        missing: "error",
+      }),
+    ]);
+    const sameDetail = entityFieldEnvelopeSchemas.product.detail.parse(
+      sameRow.item,
+    );
+    const noSellerDetail = entityFieldEnvelopeSchemas.product.detail.parse(
+      noSellerRow.item,
+    );
+    expect(fieldValueOf(sameDetail.fields.unitPriceDetailLabel)).toBe(
+      "$2.50/oz · $0.088/g",
+    );
+    expect(fieldValueOf(noSellerDetail.fields.unitPriceDetailLabel)).toBe(
+      "$2.67/oz · $0.094/g",
+    );
+
+    // (2) Direct $10 purchase plus kit shares of $2 and $6 -> average $6.
+    const part = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic modular nozzle" }),
+      ctx.actor,
+    );
+    const peerA = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic kit peer A" }),
+      ctx.actor,
+    );
+    const peerB = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic kit peer B" }),
+      ctx.actor,
+    );
+    const kitLow = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic value kit" }),
+      ctx.actor,
+    );
+    const kitHigh = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic deluxe kit" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      kitLow.entityId,
+      [
+        { productId: part.entityId, quantity: 1 },
+        { productId: peerA.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      kitHigh.entityId,
+      [
+        { productId: part.entityId, quantity: 1 },
+        { productId: peerB.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic direct nozzle",
+        date: "2026-01-10",
+        cost: 10,
+        productId: part.id,
+        productQuantity: 1,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic value kit order",
+        date: "2026-02-10",
+        cost: 4, // 2 equal components -> $2 share
+        productId: kitLow.id,
+        productQuantity: 1,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic deluxe kit order",
+        date: "2026-03-10",
+        cost: 12, // 2 equal components -> $6 share
+        productId: kitHigh.id,
+        productQuantity: 1,
+      }),
+    );
+    const partAvg = (await loadAveragePrices(ctx.db, [part.entityId])).get(
+      part.entityId,
+    );
+    expect(partAvg).toEqual([
+      { unit: "each", price: 6, count: 3, estimated: false },
+    ]);
+
+    // (3) 1 lb for $2 plus 3 lb for $12: inventory still values 1 lb at $3.50,
+    //     while unit price averages $3/lb ($0.1875/oz).
+    const bulkItem = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic bulk lentils" }),
+      ctx.actor,
+    );
+    const createdShelf = z.object({ item: z.object({ id: z.string() }) }).parse(
+      await executeEntity(
+        context,
+        entityCommandSchema.parse({
+          action: "create",
+          entity: "location",
+          data: makeLocationInput({ name: "Synthetic pantry bin" }),
+        }),
+      ),
+    );
+    const shelfId = parseShortcodeFor("location", createdShelf.item.id);
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic 1 lb lentils",
+        date: "2026-03-01",
+        cost: 2,
+        productId: bulkItem.id,
+        productQuantity: 1,
+        productQuantityUnit: "lb",
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic 3 lb lentils",
+        date: "2026-03-15",
+        cost: 12,
+        productId: bulkItem.id,
+        productQuantity: 3,
+        productQuantityUnit: "lb",
+      }),
+    );
+    const createdInv = z.object({ item: z.object({ id: z.string() }) }).parse(
+      await executeEntity(
+        context,
+        entityCommandSchema.parse({
+          action: "create",
+          entity: "inventory",
+          data: {
+            productId: bulkItem.id,
+            locationId: shelfId,
+            amount: { value: 1, unit: "lb" },
+          },
+        }),
+      ),
+    );
+    const [invEntityId] = await bindShortcodeResolver("inventory").all(ctx.db, [
+      parseShortcodeFor("inventory", createdInv.item.id),
+    ]);
+    if (!invEntityId) throw new Error("Expected created inventory id");
+    await drainFixtureDerivedWrites(ctx.db);
+
+    const valFacts = await loadInventoryValuationFacts(ctx.db, [
+      {
+        id: invEntityId,
+        productId: bulkItem.entityId,
+        amountValue: 1,
+        amountUnit: "lb",
+      },
+    ]);
+    expect(valFacts.get(invEntityId)?.evidence.replacementValue).toBe(3.5);
+    const bulkAvg = (await loadAveragePrices(ctx.db, [bulkItem.entityId])).get(
+      bulkItem.entityId,
+    );
+    expect(bulkAvg).toEqual([
+      { unit: "lb", price: 3, count: 2, estimated: false },
+    ]);
+    const bulkDetail = entityFieldEnvelopeSchemas.product.detail.parse(
+      (
+        await executeEntity(context, {
+          action: "get",
+          entity: "product",
+          id: bulkItem.id,
+          missing: "error",
+        })
+      ).item,
+    );
+    expect(fieldValueOf(bulkDetail.fields.unitPriceDetailLabel)).toBe(
+      "$0.188/oz · $0.00661/g",
+    );
+
+    // (4) $2 and $6 quotes read $4 on both the Product and its Ingredient.
+    const createdQuotedIng = z
+      .object({ item: z.object({ id: z.string() }) })
+      .parse(
+        await executeEntity(
+          context,
+          entityCommandSchema.parse({
+            action: "create",
+            entity: "ingredient",
+            data: { name: "Synthetic quoted herb" },
+          }),
+        ),
+      );
+    const quotedIngCode = parseShortcodeFor(
+      "ingredient",
+      createdQuotedIng.item.id,
+    );
+    const [quotedIngEntityId] = await bindShortcodeResolver("ingredient").all(
+      ctx.db,
+      [quotedIngCode],
+    );
+    if (!quotedIngEntityId) throw new Error("Expected created ingredient id");
+    const quotedProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic quoted herb pack",
+        ingredientId: quotedIngCode,
+      }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: quotedProduct.id,
+        vendorId: null,
+        price: 2,
+        amount: { value: 1, unit: "each" },
+        seenOn: "2026-04-01",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: quotedProduct.id,
+        vendorId: null,
+        price: 6,
+        amount: { value: 1, unit: "each" },
+        seenOn: "2026-04-02",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await drainFixtureDerivedWrites(ctx.db);
+
+    const quotedProductDetail = entityFieldEnvelopeSchemas.product.detail.parse(
+      (
+        await executeEntity(context, {
+          action: "get",
+          entity: "product",
+          id: quotedProduct.id,
+          missing: "error",
+        })
+      ).item,
+    );
+    // Valuation price stays the winning saved Price ($6), while unit price averages to $4/ea.
+    expect(fieldValueOf(quotedProductDetail.fields.price)).toBe(6);
+    expect(fieldValueOf(quotedProductDetail.fields.unitPriceDetailLabel)).toBe(
+      "$4/ea",
+    );
+
+    const publicIngs = await publicFieldEnvelopeRows({
+      db: ctx.db,
+      entity: "ingredient",
+      schema: ingredientWithFoodLeanOut,
+      rows: await getIngredientsByIDs(ctx.db, context.usdaClient, [
+        quotedIngEntityId,
+      ]),
+    });
+    const ingProducts = (publicIngs[0]?.product ?? []).map((p) => ({
+      id: p.id,
+      unitMappings: p.unitMappings,
+      food: fieldValueOf(p.fields.food) ?? null,
+      labelNutrition: p.labelNutrition,
+      price: fieldValueOf(p.fields.price) ?? null,
+      measuredPrices: measuredPricesOf(p.fields),
+      averagePrices: averagePricesOf(p.fields),
+    }));
+    expect(ingredientUnitPrices(ingProducts).natural).toEqual({
+      unit: "each",
+      price: 4,
+    });
+  });
+
+  it("collapses equivalent unit spellings via engine parsing while preserving original amount units", async () => {
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Bulk Pantry",
+    });
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic cup-priced grain" }),
+      ctx.actor,
+    );
+
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: seller.output.id,
+        price: 2,
+        amount: { value: 1, unit: "cup" },
+        seenOn: "2026-04-10",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: seller.output.id,
+        price: 2,
+        amount: { value: 1, unit: "cups" },
+        seenOn: "2026-04-10",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: seller.output.id,
+        price: 6,
+        amount: { value: 1, unit: "cup" },
+        seenOn: "2026-04-12",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+
+    const observations =
+      (await loadProductPriceObservations(ctx.db, [product.entityId])).get(
+        product.entityId,
+      ) ?? [];
+    expect(observations).toHaveLength(2);
+    expect(observations.every((obs) => obs.normalizedUnit === "cup")).toBe(
+      true,
+    );
+
+    const groups = (await loadAveragePrices(ctx.db, [product.entityId])).get(
+      product.entityId,
+    );
+    expect(groups).toEqual([
+      { unit: "cup", price: 4, count: 2, estimated: false },
+    ]);
+
+    // Original spelling (`cups`) stays in `amount.unit` while `normalizedUnit` is canonical (`cup`).
+    const pluralOnly = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic plural-unit grain" }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: pluralOnly.id,
+        vendorId: seller.output.id,
+        price: 4,
+        amount: { value: 2, unit: "cups" },
+        seenOn: "2026-04-10",
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    const pluralObs =
+      (await loadProductPriceObservations(ctx.db, [pluralOnly.entityId])).get(
+        pluralOnly.entityId,
+      ) ?? [];
+    expect(pluralObs).toHaveLength(1);
+    expect(pluralObs[0]?.amount).toEqual({ value: 2, unit: "cups" });
+    expect(pluralObs[0]?.normalizedUnit).toBe("cup");
+  });
+
+  it("projects nested kits and consolidates converging kit paths into one observation per Expense", async () => {
+    // (1) Nested kit: outerKit -> innerKit -> nestedPart (1/2 * 1/2 = 1/4 share).
+    const nestedPart = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic nested tip" }),
+      ctx.actor,
+    );
+    const innerPeer = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic inner peer" }),
+      ctx.actor,
+    );
+    const outerPeer = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic outer peer" }),
+      ctx.actor,
+    );
+    const innerKit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic inner kit" }),
+      ctx.actor,
+    );
+    const outerKit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic outer kit" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      innerKit.entityId,
+      [
+        { productId: nestedPart.entityId, quantity: 1 },
+        { productId: innerPeer.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      outerKit.entityId,
+      [
+        { productId: innerKit.entityId, quantity: 1 },
+        { productId: outerPeer.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+
+    const outerExp = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic outer kit order",
+        date: "2026-04-01",
+        cost: 40, // 1/2 to innerKit ($20) -> 1/2 to nestedPart ($10 for 1 unit)
+        productId: outerKit.id,
+        productQuantity: 1,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic direct tip",
+        date: "2026-04-05",
+        cost: 6,
+        productId: nestedPart.id,
+        productQuantity: 1,
+      }),
+    );
+
+    const nestedObs =
+      (await loadProductPriceObservations(ctx.db, [nestedPart.entityId])).get(
+        nestedPart.entityId,
+      ) ?? [];
+    expect(nestedObs).toHaveLength(2);
+    const nestedKitObs = nestedObs.find((obs) => obs.source === "kit");
+    expect(nestedKitObs).toMatchObject({
+      basis: "paid",
+      source: "kit",
+      id: outerExp.output.id,
+      price: 10,
+      amount: { value: 1, unit: "each" },
+      normalizedUnit: "each",
+      normalizedQuantity: 1,
+      rate: 10,
+    });
+    expect(
+      (await loadAveragePrices(ctx.db, [nestedPart.entityId])).get(
+        nestedPart.entityId,
+      ),
+    ).toEqual([{ unit: "each", price: 8, count: 2, estimated: false }]);
+
+    // (2) Converging diamond kit paths: diamondOuter -> subA (1x part) + subB (2x part).
+    //     One $24 Expense on diamondOuter reaches diamondPart via subA ($6, qty 1) and
+    //     subB ($6, qty 2) and must consolidate into ONE observation ($12 for 3 units = $4/ea).
+    const diamondPart = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond bit" }),
+      ctx.actor,
+    );
+    const peerA = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond peer A" }),
+      ctx.actor,
+    );
+    const peerB = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond peer B" }),
+      ctx.actor,
+    );
+    const subA = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond sub A" }),
+      ctx.actor,
+    );
+    const subB = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond sub B" }),
+      ctx.actor,
+    );
+    const diamondOuter = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic diamond bundle" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      subA.entityId,
+      [
+        { productId: diamondPart.entityId, quantity: 1 },
+        { productId: peerA.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      subB.entityId,
+      [
+        { productId: diamondPart.entityId, quantity: 2 },
+        { productId: peerB.entityId, quantity: 2 },
+      ],
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      diamondOuter.entityId,
+      [
+        { productId: subA.entityId, quantity: 1 },
+        { productId: subB.entityId, quantity: 1 },
+      ],
+      ctx.actor,
+    );
+
+    const diamondExp = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic diamond bundle order",
+        date: "2026-04-02",
+        cost: 24,
+        productId: diamondOuter.id,
+        productQuantity: 1,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic direct diamond bit",
+        date: "2026-04-06",
+        cost: 8,
+        productId: diamondPart.id,
+        productQuantity: 1,
+      }),
+    );
+
+    const diamondObs =
+      (await loadProductPriceObservations(ctx.db, [diamondPart.entityId])).get(
+        diamondPart.entityId,
+      ) ?? [];
+    expect(diamondObs).toHaveLength(2);
+    const consolidatedKit = diamondObs.find((obs) => obs.source === "kit");
+    expect(consolidatedKit).toMatchObject({
+      basis: "paid",
+      source: "kit",
+      id: diamondExp.output.id,
+      price: 12,
+      amount: { value: 3, unit: "each" },
+      normalizedUnit: "each",
+      normalizedQuantity: 3,
+      rate: 4,
+    });
+    expect(
+      (await loadAveragePrices(ctx.db, [diamondPart.entityId])).get(
+        diamondPart.entityId,
+      ),
+    ).toEqual([{ unit: "each", price: 6, count: 2, estimated: false }]);
   });
 });

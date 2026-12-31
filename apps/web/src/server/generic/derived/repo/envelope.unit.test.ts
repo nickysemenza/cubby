@@ -951,4 +951,87 @@ describe("canonical field reads", () => {
       parseSpy.mockRestore();
     }
   });
+
+  it("uses averagePrices for unitPrice while preserving Cost, price, and legacy fallback when absent", () => {
+    const schema = withFieldEnvelopes(
+      z.object({
+        id: z.string(),
+        price: z.number().nullable(),
+        cost: z.unknown().nullable(),
+        unitPrice: z.unknown().nullable(),
+      }),
+      { price: null, cost: null, unitPrice: null },
+    );
+    const row = {
+      id: "PRD-2345",
+      price: 2,
+      cost: null,
+      unitMappings: [],
+      food: null,
+      labelNutrition: null,
+    };
+    const makeStored = (
+      evidence: StoredDerivedRead["evidence"],
+    ): StoredDerivedRead => ({
+      value: 2,
+      decision: {
+        outcome: { kind: "value", value: 2 },
+        provenance: { kind: "computed" },
+      },
+      evidence,
+      resultExists: true,
+      stale: false,
+      computedAt: "2026-04-12T00:00:00.000Z",
+    });
+
+    // Old evidence without averagePrices keeps scalar $2/each.
+    const legacy = publicFieldEnvelopeRow(schema, "product", row, {
+      raw: { price: 2 },
+      stored: new Map([["price", makeStored({ measuredPrices: [] })]]),
+    });
+    expect(legacy.fields.unitPrice.result).toMatchObject({
+      kind: "live",
+      decision: {
+        outcome: {
+          kind: "value",
+          value: { natural: { unit: "each", price: 2 }, perGram: null },
+        },
+      },
+    });
+
+    // New evidence with averagePrices uses $4/each for unitPrice while keeping price=$2 and cost=$2.
+    const averaged = publicFieldEnvelopeRow(schema, "product", row, {
+      raw: { price: 2 },
+      stored: new Map([
+        [
+          "price",
+          makeStored({
+            measuredPrices: [],
+            averagePrices: [
+              { unit: "each", price: 4, count: 2, estimated: false },
+            ],
+          }),
+        ],
+      ]),
+    });
+    expect(averaged.fields.price.result).toMatchObject({
+      kind: "cached",
+      decision: { outcome: { kind: "value", value: 2 } },
+    });
+    expect(averaged.fields.cost.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: { kind: "value", value: { kind: "item", amount: 2 } },
+      },
+    });
+    expect(averaged.fields.unitPrice.result).toMatchObject({
+      kind: "live",
+      decision: {
+        outcome: {
+          kind: "value",
+          value: { natural: { unit: "each", price: 4 }, perGram: null },
+        },
+      },
+    });
+  });
 });

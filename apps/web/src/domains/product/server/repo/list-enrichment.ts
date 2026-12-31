@@ -1,5 +1,7 @@
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import {
+  productAveragePrice,
+  type ProductAveragePrice,
   productMeasuredPrice,
   type ProductMeasuredPrice,
 } from "@cubby/schemas/product-fields";
@@ -25,6 +27,7 @@ const unitPriceReadInput = rawProductList.pick({
 });
 
 const measuredPricesSchema = z.array(productMeasuredPrice);
+const averagePricesSchema = z.array(productAveragePrice);
 
 type ProductUnitPriceProjection = Pick<
   RawProductDetail,
@@ -44,15 +47,17 @@ export function projectProductUnitPrices({
   product,
   price,
   measuredPrices,
+  averagePrices,
   service,
 }: {
   product: unknown;
   price: number | null;
   measuredPrices: readonly ProductMeasuredPrice[];
+  averagePrices?: readonly ProductAveragePrice[];
   service: boolean;
 }): ProductUnitPriceProjection {
   const [projection] = projectProductUnitPriceBatch([
-    { product, price, measuredPrices, service },
+    { product, price, measuredPrices, averagePrices, service },
   ]);
   if (!projection) throw new Error("Product display batch omitted its input");
   return projection;
@@ -61,11 +66,16 @@ export function projectProductUnitPrices({
 export function projectProductUnitPriceBatch(
   requests: readonly Parameters<typeof projectProductUnitPrices>[0][],
 ): ProductUnitPriceProjection[] {
-  const prepared = requests.map(({ product, price, measuredPrices }) => ({
-    ...unitPriceReadInput.parse(product),
-    price,
-    measuredPrices: measuredPricesSchema.parse(measuredPrices),
-  }));
+  const prepared = requests.map(
+    ({ product, price, measuredPrices, averagePrices }) => ({
+      ...unitPriceReadInput.parse(product),
+      price,
+      measuredPrices: measuredPricesSchema.parse(measuredPrices),
+      ...(averagePrices !== undefined
+        ? { averagePrices: averagePricesSchema.parse(averagePrices) }
+        : {}),
+    }),
+  );
   const displays = getProductDisplays(prepared);
   return requests.map(({ service }, index) => {
     const display = displays[index];
@@ -101,6 +111,11 @@ export const productUnitPriceDetailFields = (
       ...product,
       price: product.pricing.effectivePrice,
       measuredPrices: service ? [] : (product.pricing.measuredPrices ?? []),
+      ...(service
+        ? { averagePrices: [] }
+        : product.pricing.averagePrices != null
+          ? { averagePrices: product.pricing.averagePrices }
+          : {}),
     },
   ]);
   if (!display) throw new Error("Product display batch omitted its input");

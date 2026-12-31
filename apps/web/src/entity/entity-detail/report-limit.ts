@@ -9,9 +9,20 @@ import { overviewRows } from "./plan/plan-detail-page";
  * steps and a list behind its own disclosure stay whole.
  */
 export const isCutTo = (block: ReportBlock, limit: number | null): boolean =>
-  block.kind === "records" &&
-  overviewRows(limit, block.rows.length) !== null &&
-  block.presentation === undefined &&
-  block.disclosureLabel === undefined &&
-  block.form === undefined &&
-  !block.rows.some((row) => row.choice);
+  (block.kind === "table" &&
+    block.holdsRows === true &&
+    overviewRows(limit, block.rows.length) !== null) ||
+  (block.kind === "records" &&
+    overviewRows(limit, block.rows.length) !== null &&
+    block.presentation === undefined &&
+    block.disclosureLabel === undefined &&
+    block.form === undefined &&
+    !block.rows.some((row) => row.choice));
+
+/** The rows a report's section counts in its heading: its own list, when it is one. */
+export const reportListCount = (
+  blocks: readonly ReportBlock[],
+): number | undefined =>
+  blocks.flatMap((block) =>
+    block.kind === "table" && block.holdsRows ? [block.rows.length] : [],
+  )[0];

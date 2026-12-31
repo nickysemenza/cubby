@@ -119,21 +119,26 @@ async function loadSiblingPriceVerdicts(
     const productPricing = pricing.get(row.id);
     const price = productPricing?.effectivePrice ?? null;
     const measuredPrices = productPricing?.measuredPrices ?? [];
+    const averagePrices = productPricing?.averagePrices;
     const unitMappings = mappingsById[row.id] ?? [];
     return (price !== null && price > 0 && unitMappings.length > 0) ||
-      measuredPrices.length > 0
-      ? [{ row, price, measuredPrices, unitMappings }]
+      measuredPrices.length > 0 ||
+      (averagePrices?.length ?? 0) > 0
+      ? [{ row, price, measuredPrices, averagePrices, unitMappings }]
       : [];
   });
   const quotes = getProductDisplays(
-    priced.map(({ row, price, measuredPrices, unitMappings }) => ({
-      id: productShortcode.parse(row.shortcode),
-      unitMappings,
-      food: null,
-      labelNutrition: row.labelNutrition,
-      price,
-      measuredPrices,
-    })),
+    priced.map(
+      ({ row, price, measuredPrices, averagePrices, unitMappings }) => ({
+        id: productShortcode.parse(row.shortcode),
+        unitMappings,
+        food: null,
+        labelNutrition: row.labelNutrition,
+        price,
+        measuredPrices,
+        averagePrices,
+      }),
+    ),
   );
   const pricesByIngredient = new Map<string, SiblingUnitPrice[]>();
   priced.forEach(({ row }, index) => {

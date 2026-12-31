@@ -30,7 +30,7 @@ export const pricingProductIds = (
     ),
   );
 
-/** Capture both per-each and measured prices before a write so weighed changes count as moved. */
+/** Capture per-each, measured, and average prices before a write so any change counts as moved. */
 export const snapshotEffectivePrices = (
   tx: Database | DrizzleTransaction,
   ids: readonly ProductId[],
@@ -39,8 +39,8 @@ export const snapshotEffectivePrices = (
 
 /**
  * Re-derive effective prices after a write. Returns the products that moved
- * (either per-each value or measured prices), so the caller can recompute the
- * recipes that cost off them.
+ * (per-each value, measured prices, or average price groups), so the caller
+ * can recompute the recipes that cost off them.
  */
 export const syncChangedEffectivePrices = async (
   tx: DrizzleTransaction,

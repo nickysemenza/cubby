@@ -54,6 +54,7 @@ const declaredSlots = [
   "transactionImport.reconciliation-summary",
   "product.stock-summary",
   "product.kit-value",
+  "product.prices",
   "product.labels",
   "product.runs",
   "product.cookbooks",

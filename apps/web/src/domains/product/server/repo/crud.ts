@@ -260,6 +260,7 @@ import {
   productImageShortcodesOf,
 } from "./mappers";
 import {
+  loadAveragePrices,
   productReadPriceSql,
   productReadCostSql,
   resolveProductPricing,
@@ -727,14 +728,23 @@ export const productScaffold = listScaffold<
           }),
         );
       });
-      // Stock is read live so a member's own Expense or Inventory write shows
-      // at once; only price facts come from the hourly publication.
+      // Stock and the averages behind Unit price are read live so a member's own
+      // write shows at once; other price facts come from the hourly publication.
       const facts = bind.ids(({ db, ids }) =>
         loadProductStockFacts(db, productIds(ids)),
       );
+      const averages = bind.ids(async ({ db, ids, projection }) =>
+        // Cost, stock and food share these bindings without needing an average.
+        projection.some((key) => key.startsWith("unitPrice"))
+          ? loadAveragePrices(db, productIds(ids))
+          : undefined,
+      );
       const pricing = bind.batch(async (page) => {
-        const published = await stored.load(page.idPage);
-        const snapshots = await priceFacts.load(page.idPage);
+        const [published, snapshots, live] = await Promise.all([
+          stored.load(page.idPage),
+          priceFacts.load(page.idPage),
+          averages.load(page.idPage),
+        ]);
         return new Map(
           page.rows.map((row) => {
             const saved =
@@ -744,12 +754,15 @@ export const productScaffold = listScaffold<
               id: row.id,
               category: row.categorySummary,
             });
-            const measuredPrices = isServiceProductCategory(row.categorySummary)
+            const service = isServiceProductCategory(row.categorySummary);
+            const measuredPrices = service ? [] : (saved.measuredPrices ?? []);
+            const averagePrices = service
               ? []
-              : (saved.measuredPrices ?? []);
+              : (live?.get(row.id) ?? saved.averagePrices ?? undefined);
             const selected = {
               ...saved,
               measuredPrices,
+              ...(averagePrices !== undefined ? { averagePrices } : {}),
               effectivePrice,
               source: effectivePrice === null ? "none" : "derived",
             } satisfies typeof saved;
@@ -804,6 +817,7 @@ export const productScaffold = listScaffold<
         const identities = await externalIds.load(page.idPage);
         const mappings = await unitMappings.load(page.idPage);
         const prices = await pricing.load(page);
+        const live = await averages.load(page.idPage);
         const published = await stored.load(page.idPage);
         const prepared = page.rows.map((row) => {
           const id = parseShortcodeFor("product", row.shortcode);
@@ -833,12 +847,20 @@ export const productScaffold = listScaffold<
           };
         });
         const projections = projectProductUnitPriceBatch(
-          prepared.map(({ seed, food, service }) => ({
-            product: { ...seed, food },
-            price: seed.pricing.effectivePrice,
-            measuredPrices: seed.pricing.measuredPrices ?? [],
-            service,
-          })),
+          prepared.map(({ rowId, seed, food, service }) => {
+            const groups = live?.get(rowId);
+            // Live averages already hold every price, so a stored one they no
+            // longer support belongs to a record that is gone.
+            const priced =
+              !groups || groups.some((group) => group.unit === "each");
+            return {
+              product: { ...seed, food },
+              price: priced ? seed.pricing.effectivePrice : null,
+              measuredPrices: groups ? [] : (seed.pricing.measuredPrices ?? []),
+              averagePrices: seed.pricing.averagePrices ?? undefined,
+              service,
+            };
+          }),
         );
         return new Map(
           prepared.map(({ rowId, food }, index) => {
