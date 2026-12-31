@@ -13,6 +13,7 @@ import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtu
 import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
 import { RunChildrenSection } from "~/domains/run/ui/run-children";
 import type { SectionLoadReport } from "~/entity/entity-detail/detail-slots";
+import { overviewReadSize } from "~/entity/entity-detail/plan/plan-detail-page";
 import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
@@ -104,7 +105,10 @@ describe("RunChildrenSection paging and state reporting", () => {
 
     await screen.findByText("Child run 1");
     expect(screen.queryByText("Child run 11")).toBeNull();
-    expect(listCalls).toEqual([{ pageIndex: 0, pageSize: 10 }]);
+    expect(screen.getByText("Showing 10 of 30")).toBeTruthy();
+    expect(listCalls).toEqual([
+      { pageIndex: 0, pageSize: overviewReadSize(10) },
+    ]);
     await waitFor(() =>
       expect(reported.at(-1)).toMatchObject({
         state: "ready",

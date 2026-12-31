@@ -1,5 +1,7 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 
+import { overviewRows } from "./plan/plan-detail-page";
+
 /**
  * Whether a section's overview holds back some of a block's rows. The page
  * offers View all by it and the block draws by it, so the two never disagree.
@@ -7,9 +9,8 @@ import type { ReportBlock } from "@cubby/schemas/entity-report";
  * steps and a list behind its own disclosure stay whole.
  */
 export const isCutTo = (block: ReportBlock, limit: number | null): boolean =>
-  limit !== null &&
   block.kind === "records" &&
-  block.rows.length > limit &&
+  overviewRows(limit, block.rows.length) !== null &&
   block.presentation === undefined &&
   block.disclosureLabel === undefined &&
   block.form === undefined &&

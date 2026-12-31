@@ -23,10 +23,13 @@ export type PhoneRow =
 export function PhoneRows({
   rows,
   label,
+  held,
   onShowTable,
 }: {
   rows: readonly PhoneRow[];
   label: string;
+  /** Says how many rows this list leaves out, under the last one. */
+  held?: ReactNode;
   onShowTable?: () => void;
 }) {
   return (
@@ -35,16 +38,21 @@ export function PhoneRows({
       data-testid="phone-rows"
       className="phone-rows"
       footer={
-        onShowTable ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="-ms-2.25 w-fit px-2 text-link"
-            onClick={onShowTable}
-          >
-            Show as table
-          </Button>
+        held || onShowTable ? (
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3">
+            {held}
+            {onShowTable ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="-ms-2.25 w-fit px-2 text-link"
+                onClick={onShowTable}
+              >
+                Show as table
+              </Button>
+            ) : null}
+          </div>
         ) : null
       }
     >

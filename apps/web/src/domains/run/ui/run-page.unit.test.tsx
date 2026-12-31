@@ -30,6 +30,7 @@ import {
   type RunCommandFacts,
   runCommandRefusal,
 } from "~/domains/run/server/run-control-rules";
+import { overviewReadSize } from "~/entity/entity-detail/plan/plan-detail-page";
 import { entityMetadata } from "~/entity/metadata";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -284,7 +285,7 @@ describe("Child runs on the Run page", () => {
     expect(within(section).queryByText("Child 07")).toBeNull();
     expect(lists[0]).toMatchObject({
       filters: { parentRunId: [parent] },
-      pagination: { pageIndex: 0, pageSize: 6 },
+      pagination: { pageIndex: 0, pageSize: overviewReadSize(6) },
     });
 
     fireEvent.click(

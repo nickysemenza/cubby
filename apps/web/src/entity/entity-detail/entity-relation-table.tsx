@@ -19,6 +19,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  type ReactNode,
 } from "react";
 
 import { entityRowActionReadFields } from "~/entity/actions/entity-actions";
@@ -78,8 +79,10 @@ import { ListQueryProvider } from "../table/list-query-context";
 import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
 import { type SectionLoadReport, useReportSectionLoad } from "./detail-slots";
+import { HeldRows } from "./page/held-rows";
 import { usePageSectionReporter } from "./page/page-loads-context";
 import { PurchaseReceiptLines } from "./page/purchase-receipt";
+import { overviewReadSize, overviewRows } from "./plan/plan-detail-page";
 import { RelationScopeContext } from "./relation-scope";
 import {
   relationshipMovementSource,
@@ -516,7 +519,8 @@ function useFirstPageOptions({
   declaredOnly = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
-  const effectivePageSize = overviewLimit ?? plan.pageSize;
+  const effectivePageSize =
+    overviewLimit === null ? plan.pageSize : overviewReadSize(overviewLimit);
   const queryClient = useQueryClient();
   useEntityMetadata(plan.target);
   const projection = useMemo(
@@ -592,22 +596,18 @@ function useRelationSectionReport({
   list,
   directCount,
   widened,
-  overviewLimit,
   active,
 }: {
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   directCount: number | undefined;
   /** Descendants' rows are listed too: they overflow the section without joining its count. */
   widened: boolean;
-  overviewLimit: number | null;
   active: boolean;
 }) {
   const sectionReporter = usePageSectionReporter();
   const hasNextPage = list.workbench.infiniteScroll.hasNextPage;
   const listed = widened ? list.totalCount : directCount;
-  const listOverflow =
-    hasNextPage ||
-    (overviewLimit !== null && listed !== undefined && listed > overviewLimit);
+  const listOverflow = hasNextPage || list.heldRows !== null;
   const { isLoading, error, refreshControls } = list.workbench;
   const retry = () => void refreshControls.onRefresh();
   const load =
@@ -647,7 +647,8 @@ function LiveEntityRelationTable({
   fillViewport = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
-  const effectivePageSize = overviewLimit ?? plan.pageSize;
+  const effectivePageSize =
+    overviewLimit === null ? plan.pageSize : overviewReadSize(overviewLimit);
   const { target } = plan;
   const purchasedRelation =
     plan.source === "vendor" && plan.relation === "products";
@@ -818,6 +819,7 @@ function LiveEntityRelationTable({
     columns,
     initialColumnVisibility,
     columnPriority: PurchasedCell ? PURCHASED_COLUMN_PRIORITY : undefined,
+    overviewRowsOf: (total) => overviewRows(overviewLimit, total),
     tableStateOptions,
     hiddenFilterColumns,
     groupBy: groupBy ? [{ key: groupBy }] : undefined,
@@ -895,7 +897,6 @@ function LiveEntityRelationTable({
     list,
     directCount,
     widened: subtree,
-    overviewLimit,
     active: !filtered,
   });
   const reportTotal = sectionReporter?.reportTotal;
@@ -1019,11 +1020,13 @@ function RelationPhoneRows({
   plan,
   list,
   title,
+  held,
   onShowTable,
 }: {
   plan: EntityRelationTableProps["plan"];
   list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
+  held: ReactNode;
   onShowTable: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -1103,7 +1106,14 @@ function RelationPhoneRows({
         ),
       ])
     : loaded.map((row) => phoneRow(row));
-  return <PhoneRows label={title} rows={rows} onShowTable={onShowTable} />;
+  return (
+    <PhoneRows
+      label={title}
+      rows={rows}
+      held={held}
+      onShowTable={onShowTable}
+    />
+  );
 }
 
 function RelationWorkbench({
@@ -1143,6 +1153,7 @@ function RelationWorkbench({
   const asTable = tableLimit === overviewLimit;
   const showTable = () => setTableLimit(overviewLimit);
   const filtered = list.workbench.table.state.columnFilters.length > 0;
+  const held = list.heldRows ? <HeldRows {...list.heldRows} /> : null;
   // On Overview, keep the slice capped at overviewLimit; full views page through everything.
   const model =
     overviewLimit !== null
@@ -1163,14 +1174,17 @@ function RelationWorkbench({
     list.data.length > 0
   )
     return (
-      <PurchaseReceiptLines
-        rows={list.workbench.table
-          .getRowModel()
-          .rows.map(({ original }) => original)}
-        record={purchaseReceipt}
-        paging={model.infiniteScroll}
-        onShowTable={showTable}
-      />
+      <>
+        <PurchaseReceiptLines
+          rows={list.workbench.table
+            .getRowModel()
+            .rows.map(({ original }) => original)}
+          record={purchaseReceipt}
+          paging={model.infiniteScroll}
+          onShowTable={showTable}
+        />
+        {held}
+      </>
     );
   // A tab of its own and "Show as table" keep the sortable table.
   if (onPage && mobile && !fillViewport && !asTable && !purchaseReceipt)
@@ -1179,6 +1193,7 @@ function RelationWorkbench({
         plan={plan}
         list={list}
         title={title}
+        held={held}
         onShowTable={showTable}
       />
     );
@@ -1189,6 +1204,7 @@ function RelationWorkbench({
       toolbarMode={fillViewport ? "internal" : "none"}
       showColumnMenu={fillViewport}
       ariaLabel={title}
+      heldRows={held && { note: held, total: list.heldRows?.total }}
       fillViewport={fillViewport}
       contextualStatus={
         descendants ? (

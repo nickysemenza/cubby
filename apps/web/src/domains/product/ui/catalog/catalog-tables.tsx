@@ -24,6 +24,7 @@ import {
 } from "~/domains/product/ui/product-comparison-cells";
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { HeldRows } from "~/entity/entity-detail/page/held-rows";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCount, formatUnits } from "~/lib/number-format";
@@ -161,7 +162,6 @@ function CatalogTableBlock({
   onOpen,
   flat = false,
   limit,
-  onOpenAll,
 }: {
   readonly table: CatalogTableSectionOut;
   readonly photoSize: "small" | "large";
@@ -170,9 +170,8 @@ function CatalogTableBlock({
   readonly selectedRowId?: string | null;
   readonly onOpen?: (row: CatalogRowOut) => void;
   readonly flat?: boolean;
-  /** Rows to draw; the rest wait behind `onOpenAll`. */
+  /** Rows to draw; the rest wait in the section's full view. */
   readonly limit?: number;
-  readonly onOpenAll?: () => void;
 }) {
   const [filters, setFilters] = useState<CatalogFilterState>({});
   const [sort, setSort] = useState<CatalogSortState | null>(null);
@@ -201,8 +200,6 @@ function CatalogTableBlock({
     limit === undefined
       ? processed.entries
       : firstCatalogRows(processed.entries, limit);
-  const unseen =
-    limit === undefined ? 0 : Math.max(processed.matchingRowCount - limit, 0);
   const hasUnitPrice = table.rows.some((row) => row.unitPrice != null);
 
   const handleSort = (column: CatalogSortKey) => {
@@ -683,16 +680,8 @@ function CatalogTableBlock({
           />
         )}
       </CatalogSurface>
-      {unseen > 0 ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="-ms-2.25 w-fit px-2 text-link"
-          onClick={onOpenAll}
-        >
-          {formatCount(unseen)} more
-        </Button>
+      {limit !== undefined && processed.matchingRowCount > limit ? (
+        <HeldRows drawn={limit} total={processed.matchingRowCount} />
       ) : null}
     </Section>
   );
@@ -810,7 +799,6 @@ export function CatalogTables({
               onOpen={onOpen}
               flat={flat}
               limit={limit}
-              onOpenAll={preview?.onOpenAll}
             />
           );
         })

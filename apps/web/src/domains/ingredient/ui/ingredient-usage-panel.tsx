@@ -8,6 +8,8 @@ import {
   type CustomSectionPlace,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
+import { HeldRows } from "~/entity/entity-detail/page/held-rows";
+import { overviewRows } from "~/entity/entity-detail/plan/plan-detail-page";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -70,8 +72,16 @@ export function IngredientUsageList({
   if (isPending) return <LoadingLine label="Loading ingredients…" />;
   // The section says what failed and offers the retry.
   if (data === undefined) return null;
-  const rows = place.rows;
-  if (rows !== null) return <UsageTable rows={data.rows.slice(0, rows)} />;
+  if (place.rows !== null) {
+    const drawn = overviewRows(place.rows, data.rows.length);
+    if (drawn === null) return <UsageTable rows={data.rows} />;
+    return (
+      <Stack gap="xs">
+        <UsageTable rows={data.rows.slice(0, drawn)} />
+        <HeldRows drawn={drawn} total={data.rows.length} />
+      </Stack>
+    );
+  }
   return (
     <Stack gap="lg">
       <IngredientUsageChart rows={data.rows} />
