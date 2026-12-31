@@ -1847,23 +1847,22 @@ export async function offloadOldAuditLogBlobs(
       )`;
     });
 
-    try {
-      const { rows: updated } = await getDb(db).execute<{ id: string }>(sql`
-        UPDATE "AuditLog" a
-        SET changes = ${changesExpr}
-        WHERE a.id = ${row.id}::uuid
-          AND jsonb_typeof(a.changes) = 'object'
-          AND ${sql.join(fieldGuards, sql` AND `)}
-        RETURNING a.id::text AS id
-      `);
-      if (updated.length > 0) {
-        affected += updated.length;
-      } else {
-        await dropAttemptKeys(uploaded.map((u) => u.key));
-      }
-    } catch (error) {
+    // Never delete uploaded attempt keys when the Postgres UPDATE throws: a
+    // dropped connection or timeout after Postgres commits leaves those exact
+    // keys referenced by the committed row. Only delete after a confirmed
+    // zero-row UPDATE (above upload errors already cleaned up before UPDATE).
+    const { rows: updated } = await getDb(db).execute<{ id: string }>(sql`
+      UPDATE "AuditLog" a
+      SET changes = ${changesExpr}
+      WHERE a.id = ${row.id}::uuid
+        AND jsonb_typeof(a.changes) = 'object'
+        AND ${sql.join(fieldGuards, sql` AND `)}
+      RETURNING a.id::text AS id
+    `);
+    if (updated.length > 0) {
+      affected += updated.length;
+    } else {
       await dropAttemptKeys(uploaded.map((u) => u.key));
-      throw error;
     }
   }
 

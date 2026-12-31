@@ -5276,23 +5276,151 @@ describe("machinery retention", () => {
       return { id: auditRow!.id, entityId: rec.id };
     };
 
-    // Worker B commits first on row X.
+    // Case 1: True competing-writes race on the SAME AuditLog row.
+    // Both Worker A and Worker B select row X before either commits: we pause
+    // Worker A right after its first R2 put while Worker B selects, uploads,
+    // and commits row X. Worker A then finishes uploading, executes its
+    // conditional UPDATE (0 rows returned), and drops ONLY Worker A's own
+    // unique attempt keys — leaving Worker B's committed pointers intact and
+    // hydrating cleanly.
     const rowX = await makeOldUpdateRow("X");
-    const bResult = await offloadOldAuditLogBlobs(ctx.db, {
-      now,
-      bucket: mem.bucket,
-    });
-    expect(bResult.affected).toBe(1);
-    const workerBKeys = [...mem.store.keys()].sort();
-    expect(workerBKeys).toHaveLength(2);
-    expect(workerBKeys.every((k) => k.includes(`/${rowX.id}/`))).toBe(true);
-
-    // Row Y stays inline; Worker A will try to offload it and fail on field 2.
-    const rowY = await makeOldUpdateRow("Y");
-
     const originalPut = mem.bucket.put.bind(mem.bucket);
+    const workerAKeys: string[] = [];
+    const workerBKeys: string[] = [];
+    const workerBResults: Array<
+      Awaited<ReturnType<typeof offloadOldAuditLogBlobs>>
+    > = [];
+    let enteredWorkerB = false;
+    let inWorkerB = false;
+
+    const racePutSpy = vi
+      .spyOn(mem.bucket, "put")
+      .mockImplementation(
+        async (
+          key: Parameters<typeof mem.bucket.put>[0],
+          value: Parameters<typeof mem.bucket.put>[1],
+          options?: Parameters<typeof mem.bucket.put>[2],
+        ) => {
+          const result = await originalPut(key, value, options);
+          if (key.includes(`/${rowX.id}/`)) {
+            if (inWorkerB) {
+              workerBKeys.push(key);
+            } else {
+              workerAKeys.push(key);
+              if (!enteredWorkerB && workerAKeys.length === 1) {
+                // Interleave Worker B on the exact same row before Worker A
+                // updates Postgres.
+                enteredWorkerB = true;
+                inWorkerB = true;
+                try {
+                  workerBResults.push(
+                    await offloadOldAuditLogBlobs(ctx.db, {
+                      now,
+                      bucket: mem.bucket,
+                    }),
+                  );
+                } finally {
+                  inWorkerB = false;
+                }
+              }
+            }
+          }
+          return result;
+        },
+      );
+
+    let workerAResult: Awaited<ReturnType<typeof offloadOldAuditLogBlobs>>;
+    try {
+      workerAResult = await offloadOldAuditLogBlobs(ctx.db, {
+        now,
+        bucket: mem.bucket,
+      });
+    } finally {
+      racePutSpy.mockRestore();
+    }
+
+    expect(workerBResults).toHaveLength(1);
+    expect(workerBResults[0]?.affected).toBe(1);
+    expect(workerBKeys).toHaveLength(2);
+    // Worker A's conditional UPDATE matched 0 rows because Worker B won.
+    expect(workerAResult.affected).toBe(0);
+    expect(workerAKeys).toHaveLength(2);
+    // Every Worker A attempt key was cleaned up; every Worker B key survives.
+    for (const aKey of workerAKeys) {
+      expect(mem.store.has(aKey)).toBe(false);
+    }
+    for (const bKey of workerBKeys) {
+      expect(mem.store.has(bKey)).toBe(true);
+    }
+    // Exactly Worker B's 2 committed objects survive in R2 and hydrate cleanly.
+    expect(mem.store.size).toBe(2);
+    const hydratedRowX = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: rowX.entityId,
+        limit: 10,
+      },
+      { archiveBucket: mem.bucket },
+    );
+    expect(hydratedRowX.entries).toHaveLength(1);
+    expect(hydratedRowX.entries[0]?.changes).toEqual({
+      aliases: { from: ["r-X"], to: ["r-X", "s-X"] },
+      identityProof: { from: null, to: { strategy: "race-X" } },
+    });
+
+    // Case 2: Uncertain-commit UPDATE failure (e.g. lost connection after
+    // Postgres committed the UPDATE) MUST preserve uploaded attempt objects so
+    // committed pointers never lose their R2 backing blobs.
+    const rowZ = await makeOldUpdateRow("Z");
+    const keysBeforeZ = new Set(mem.store.keys());
+    const realDb = getDb(ctx.db);
+    const origExecute = realDb.execute.bind(realDb);
+    const executeSpy = vi
+      .spyOn(realDb, "execute")
+      .mockImplementation(async (query) => {
+        const res = await origExecute(query);
+        const rows = "rows" in res ? res.rows : [];
+        // Simulate connection drop AFTER Postgres committed the UPDATE
+        // (the UPDATE returns `{ id }` only, whereas the SELECT includes `changes`).
+        if (
+          rows.length === 1 &&
+          !("changes" in (rows[0] as Record<string, unknown>)) &&
+          (rows[0] as { id?: string }).id === rowZ.id
+        ) {
+          throw new Error("simulated connection reset after commit");
+        }
+        return res;
+      });
+    try {
+      await expect(
+        offloadOldAuditLogBlobs(ctx.db, { now, bucket: mem.bucket }),
+      ).rejects.toThrow(/simulated connection reset after commit/);
+    } finally {
+      executeSpy.mockRestore();
+    }
+    const keysForZ = [...mem.store.keys()].filter((k) => !keysBeforeZ.has(k));
+    expect(keysForZ).toHaveLength(2);
+    const hydratedRowZ = await getAuditLog(
+      ctx.db,
+      {
+        entityKind: "sourceTransactionRecord",
+        entityId: rowZ.entityId,
+        limit: 10,
+      },
+      { archiveBucket: mem.bucket },
+    );
+    expect(hydratedRowZ.entries).toHaveLength(1);
+    expect(hydratedRowZ.entries[0]?.changes).toEqual({
+      aliases: { from: ["r-Z"], to: ["r-Z", "s-Z"] },
+      identityProof: { from: null, to: { strategy: "race-Z" } },
+    });
+
+    // Case 3: Upload error on field 2 (before UPDATE is ever sent) drops
+    // Worker A's field-1 attempt key and leaves row Y inline.
+    const rowY = await makeOldUpdateRow("Y");
     let putCount = 0;
-    const workerAAttemptKeys: string[] = [];
+    const workerYAttemptKeys: string[] = [];
     const putSpy = vi
       .spyOn(mem.bucket, "put")
       .mockImplementation(
@@ -5303,7 +5431,7 @@ describe("machinery retention", () => {
         ) => {
           putCount++;
           if (key.includes(`/${rowY.id}/`)) {
-            workerAAttemptKeys.push(key);
+            workerYAttemptKeys.push(key);
             if (putCount === 2) {
               throw new Error("simulated R2 outage on field 2");
             }
@@ -5320,15 +5448,8 @@ describe("machinery retention", () => {
       putSpy.mockRestore();
     }
 
-    // Worker A uploaded exactly its field-1 attempt key before the throw.
-    expect(workerAAttemptKeys).toHaveLength(2);
-    const workerAField1Key = workerAAttemptKeys[0]!;
-    // That attempt key was dropped from R2 by the cleanup path.
-    expect(mem.store.has(workerAField1Key)).toBe(false);
-    // Worker B's two committed objects are 100% intact.
-    for (const bKey of workerBKeys) {
-      expect(mem.store.has(bKey)).toBe(true);
-    }
+    expect(workerYAttemptKeys).toHaveLength(2);
+    expect(mem.store.has(workerYAttemptKeys[0]!)).toBe(false);
     // Row Y is still inline (no partial pointer committed).
     const rowYAfter = (
       await db.execute<{ changes: Record<string, unknown> }>(sql`
