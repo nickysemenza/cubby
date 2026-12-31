@@ -214,6 +214,7 @@ const WIDTH_MODIFIER_MAP: Readonly<Record<string, string | null>> = {
   "4e": "4e",
   eeee: "4e",
   "x-wide": "4e",
+  "x wide": "4e",
   xwide: "4e",
   "extra wide": "4e",
   n: "narrow",
@@ -457,7 +458,7 @@ export function normalizeSizeValue(
 
   // System-prefixed numeric size (e.g. "US 9.5", "US W 8", "IT 38", "UK 8 Wide")
   const prefixed = apparelSize.match(
-    /^(us\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn|cm)\s*[:#-]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*(extra\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/,
+    /^(us\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn|cm)\s*[:#-]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*(extra\s+wide|x[-\s]?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/,
   );
   if (prefixed?.[1] && prefixed[2]) {
     const parsedSystem = normalizeSizeSystem(prefixed[1]);
@@ -491,7 +492,7 @@ export function normalizeSizeValue(
 
   // Plain numeric size with optional shoe width (e.g. "9", "9.5", "9M", "9 Wide", "42")
   const numeric = apparelSize.match(
-    /^(\d{1,3}(?:\.\d+)?)(?:\s*(extra\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/,
+    /^(\d{1,3}(?:\.\d+)?)(?:\s*(extra\s+wide|x[-\s]?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/,
   );
   if (numeric?.[1]) {
     const width = canonicalWidthModifier(numeric[2]);
@@ -509,15 +510,18 @@ export function normalizeSizeValue(
 }
 
 const EXTRACTED_WIDTH =
-  "(?:extra\\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e)";
+  "(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e)";
 const EXTRACTED_SCALE =
   "(?:us\\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn)";
+const SIZE_END_GUARD = "(?![\\w/-]|\\.\\d)";
+const NO_UNCONSUMED_MODIFIER =
+  "(?!\\s*(?:\\/|\\b(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee)\\b))";
 const LABELED_SIZE_RE = new RegExp(
-  `\\b(?:size|sz)\\s*[:#-]?\\s*(${EXTRACTED_SCALE}\\s*[:#-]?\\s*\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?(?:\\s*${EXTRACTED_WIDTH})?|\\d{2}\\s*[x×/]\\s*\\d{2}|\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?(?:\\s*${EXTRACTED_WIDTH})?|extra\\s+extra\\s+(?:small|large)|extra\\s+(?:small|large)|one\\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)(?![\\w./-])`,
+  `\\b(?:size|sz)\\s*[:#-]?\\s*(${EXTRACTED_SCALE}\\s*[:#-]?\\s*\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?(?:\\s*${EXTRACTED_WIDTH})?|\\d{2}\\s*[x×/]\\s*\\d{2}|\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?(?:\\s*${EXTRACTED_WIDTH})?|extra\\s+extra\\s+(?:small|large)|extra\\s+(?:small|large)|one\\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)${SIZE_END_GUARD}${NO_UNCONSUMED_MODIFIER}`,
   "i",
 );
 const SYSTEM_PREFIXED_SIZE_RE = new RegExp(
-  `\\b(${EXTRACTED_SCALE})\\s*[:#-]?\\s*(\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?)(?:\\s*(${EXTRACTED_WIDTH}))?(?![\\w./-])`,
+  `\\b(${EXTRACTED_SCALE})\\s*[:#-]?\\s*(\\d{1,2}(?:\\.\\d+)?(?:\\s*\\/\\s*\\d{1,2}(?:\\.\\d+)?)?)(?:\\s*(${EXTRACTED_WIDTH}))?${SIZE_END_GUARD}${NO_UNCONSUMED_MODIFIER}`,
   "i",
 );
 

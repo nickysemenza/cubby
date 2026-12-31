@@ -40,6 +40,7 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
         (gen_random_uuid(), 'product', 'PRD-S013'),
         (gen_random_uuid(), 'product', 'PRD-S014'),
         (gen_random_uuid(), 'product', 'PRD-S015'),
+        (gen_random_uuid(), 'product', 'PRD-S016'),
         (gen_random_uuid(), 'product', 'PRD-C001'),
         (gen_random_uuid(), 'product', 'PRD-C002');
       INSERT INTO "Vendor" (id, shortcode, name)
@@ -73,6 +74,7 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
         ('PRD-S013', 'Synthetic US Womens Suffix', $1::uuid, '8 US W', 'US W', NULL::timestamp),
         ('PRD-S014', 'Synthetic Unknown Scale Dup', $1::uuid, 'KR 250', 'KR', NULL::timestamp),
         ('PRD-S015', 'Synthetic Unknown Scale Bare', $1::uuid, '250', 'KR', NULL::timestamp),
+        ('PRD-S016', 'Synthetic Whitespace Wrapped', $1::uuid, E'\t38\n', E' IT\t', NULL::timestamp),
         ('PRD-C001', 'Synthetic Collide', $1::uuid, '38', 'IT', NULL::timestamp),
         ('PRD-C002', 'Synthetic Collide', $1::uuid, 'IT 38', NULL::text, NULL::timestamp)
       ) AS f(shortcode, name, brand_id, size, size_system, deleted_at)
@@ -152,6 +154,7 @@ it("folds Product.sizeSystem into Product.size, preserves unchanged rows, and ro
       ["PRD-S013", "8 US W", "US W", "8 US W"],
       ["PRD-S014", "KR 250", "KR", "KR 250"],
       ["PRD-S015", "250", "KR", "KR 250"],
+      ["PRD-S016", "\t38\n", " IT\t", "IT 38"],
       ["PRD-C001", "38", "IT", "IT 38"],
     ];
     for (const [code, rawSize, rawSystem, expected] of parityCases) {

@@ -4,7 +4,7 @@ DO $$
 DECLARE
   collision_count integer;
 BEGIN
-  WITH canonical AS (
+  WITH cleaned AS (
     SELECT
       id,
       name,
@@ -13,14 +13,25 @@ BEGIN
       "deletedAt",
       size,
       "sizeSystem",
+      nullif(regexp_replace(coalesce(size, ''), '^\s+|\s+$', '', 'g'), '') AS trimmed_size,
+      nullif(regexp_replace(coalesce("sizeSystem", ''), '^\s+|\s+$', '', 'g'), '') AS trimmed_sys
+    FROM "Product"
+  ),
+  canonical AS (
+    SELECT
+      id,
+      name,
+      "brandId",
+      attributes,
+      "deletedAt",
       CASE
-        WHEN "sizeSystem" IS NULL OR btrim("sizeSystem") = '' THEN size
-        WHEN lower(btrim("sizeSystem")) IN ('alpha', 'letter', 'numeric', 'waist') THEN nullif(btrim(coalesce(size, '')), '')
+        WHEN trimmed_sys IS NULL THEN size
+        WHEN lower(trimmed_sys) IN ('alpha', 'letter', 'numeric', 'waist') THEN trimmed_size
         ELSE (
           SELECT
             CASE
-              WHEN nullif(btrim(coalesce(size, '')), '') IS NULL THEN sys
-              WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
+              WHEN trimmed_size IS NULL THEN sys
+              WHEN regexp_replace(lower(trimmed_size), '\s+', ' ', 'g') ~ (
                 '^' || CASE lower(sys)
                   WHEN 'us' THEN '(?:us|usa)'
                   WHEN 'eu' THEN '(?:eu|eur)'
@@ -30,8 +41,8 @@ BEGIN
                   WHEN 'jp' THEN '(?:jp|jpn)'
                   ELSE regexp_replace(lower(sys), '([.^$*+?()[\]{}|\\])', '\\\1', 'g')
                 END || '(?:\s|$|[:#-])'
-              ) THEN btrim(size)
-              WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
+              ) THEN trimmed_size
+              WHEN regexp_replace(lower(trimmed_size), '\s+', ' ', 'g') ~ (
                 '\s+' || CASE lower(sys)
                   WHEN 'us' THEN '(?:us|usa)'
                   WHEN 'eu' THEN '(?:eu|eur)'
@@ -41,11 +52,11 @@ BEGIN
                   WHEN 'jp' THEN '(?:jp|jpn)'
                   ELSE regexp_replace(lower(sys), '([.^$*+?()[\]{}|\\])', '\\\1', 'g')
                 END || '$'
-              ) THEN btrim(size)
-              ELSE sys || ' ' || btrim(size)
+              ) THEN trimmed_size
+              ELSE sys || ' ' || trimmed_size
             END
           FROM (
-            SELECT CASE lower(regexp_replace(btrim("sizeSystem"), '\s+', ' ', 'g'))
+            SELECT CASE lower(regexp_replace(trimmed_sys, '\s+', ' ', 'g'))
               WHEN 'us' THEN 'US'
               WHEN 'usa' THEN 'US'
               WHEN 'us w' THEN 'US W'
@@ -67,12 +78,12 @@ BEGIN
               WHEN 'jp' THEN 'JP'
               WHEN 'jpn' THEN 'JP'
               WHEN 'cm' THEN 'CM'
-              ELSE regexp_replace(btrim("sizeSystem"), '\s+', ' ', 'g')
+              ELSE regexp_replace(trimmed_sys, '\s+', ' ', 'g')
             END AS sys
           ) norm
         )
       END AS next_size
-    FROM "Product"
+    FROM cleaned
   ),
   collisions AS (
     SELECT 1
@@ -88,16 +99,25 @@ BEGIN
   END IF;
 END $$;
 
-WITH folded AS (
+WITH cleaned AS (
+  SELECT
+    id,
+    nullif(regexp_replace(coalesce(size, ''), '^\s+|\s+$', '', 'g'), '') AS trimmed_size,
+    nullif(regexp_replace(coalesce("sizeSystem", ''), '^\s+|\s+$', '', 'g'), '') AS trimmed_sys
+  FROM "Product"
+  WHERE "sizeSystem" IS NOT NULL
+    AND regexp_replace("sizeSystem", '^\s+|\s+$', '', 'g') <> ''
+),
+folded AS (
   SELECT
     id,
     CASE
-      WHEN lower(btrim("sizeSystem")) IN ('alpha', 'letter', 'numeric', 'waist') THEN nullif(btrim(coalesce(size, '')), '')
+      WHEN lower(trimmed_sys) IN ('alpha', 'letter', 'numeric', 'waist') THEN trimmed_size
       ELSE (
         SELECT
           CASE
-            WHEN nullif(btrim(coalesce(size, '')), '') IS NULL THEN sys
-            WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
+            WHEN trimmed_size IS NULL THEN sys
+            WHEN regexp_replace(lower(trimmed_size), '\s+', ' ', 'g') ~ (
               '^' || CASE lower(sys)
                 WHEN 'us' THEN '(?:us|usa)'
                 WHEN 'eu' THEN '(?:eu|eur)'
@@ -107,8 +127,8 @@ WITH folded AS (
                 WHEN 'jp' THEN '(?:jp|jpn)'
                 ELSE regexp_replace(lower(sys), '([.^$*+?()[\]{}|\\])', '\\\1', 'g')
               END || '(?:\s|$|[:#-])'
-            ) THEN btrim(size)
-            WHEN regexp_replace(lower(btrim(size)), '\s+', ' ', 'g') ~ (
+            ) THEN trimmed_size
+            WHEN regexp_replace(lower(trimmed_size), '\s+', ' ', 'g') ~ (
               '\s+' || CASE lower(sys)
                 WHEN 'us' THEN '(?:us|usa)'
                 WHEN 'eu' THEN '(?:eu|eur)'
@@ -118,11 +138,11 @@ WITH folded AS (
                 WHEN 'jp' THEN '(?:jp|jpn)'
                 ELSE regexp_replace(lower(sys), '([.^$*+?()[\]{}|\\])', '\\\1', 'g')
               END || '$'
-            ) THEN btrim(size)
-            ELSE sys || ' ' || btrim(size)
+            ) THEN trimmed_size
+            ELSE sys || ' ' || trimmed_size
           END
         FROM (
-          SELECT CASE lower(regexp_replace(btrim("sizeSystem"), '\s+', ' ', 'g'))
+          SELECT CASE lower(regexp_replace(trimmed_sys, '\s+', ' ', 'g'))
             WHEN 'us' THEN 'US'
             WHEN 'usa' THEN 'US'
             WHEN 'us w' THEN 'US W'
@@ -144,13 +164,12 @@ WITH folded AS (
             WHEN 'jp' THEN 'JP'
             WHEN 'jpn' THEN 'JP'
             WHEN 'cm' THEN 'CM'
-            ELSE regexp_replace(btrim("sizeSystem"), '\s+', ' ', 'g')
+            ELSE regexp_replace(trimmed_sys, '\s+', ' ', 'g')
           END AS sys
         ) norm
       )
     END AS next_size
-  FROM "Product"
-  WHERE "sizeSystem" IS NOT NULL AND btrim("sizeSystem") <> ''
+  FROM cleaned
 )
 UPDATE "Product" p
 SET size = folded.next_size

@@ -72,7 +72,7 @@ const ALPHA_TOKEN =
 const NUMBER_TOKEN = "\\d{1,3}(?:\\.\\d+)?";
 
 const WIDTH_TOKEN =
-  "(?:extra\\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e)";
+  "(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e)";
 
 /** A size approval can compare: letter, number (with optional width), or waist by length. */
 function comparableSize(raw: string, system?: string | null) {
@@ -129,13 +129,13 @@ export function readPrintedSizes(
   const raw = [
     ...cleaned.matchAll(
       new RegExp(
-        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s+(?=[a-z]))?((?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*${WIDTH_TOKEN})?|${ALPHA_TOKEN})(?![\\w.]|['’]\\w)`,
+        `\\b(?:size|sz)\\s*[:#-]?\\s*(?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s+(?=[a-z]))?((?:(?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*)?${NUMBER_TOKEN}(?:\\s*[x×/]\\s*\\d{2})?(?:\\s*${WIDTH_TOKEN})?|${ALPHA_TOKEN})(?![\\w/-]|\\.\\d|['’]\\w)(?!\\s*\\b(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee)\\b)`,
         "gi",
       ),
     ),
     ...cleaned.matchAll(
       new RegExp(
-        `\\b((?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*[:#-]?\\s*${NUMBER_TOKEN}(?:\\s*${WIDTH_TOKEN})?)(?![\\w.])`,
+        `\\b((?:us\\s+[wm]|us|eu|it|fr|au|de|uk|jp)\\s*[:#-]?\\s*${NUMBER_TOKEN}(?:\\s*${WIDTH_TOKEN})?)(?![\\w/-]|\\.\\d)(?!\\s*\\b(?:extra\\s+wide|x[-\\s]?wide|wide|narrow|regular|2e|4e|eeee|ee)\\b)`,
         "gi",
       ),
     ),

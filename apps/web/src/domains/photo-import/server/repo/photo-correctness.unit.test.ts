@@ -445,6 +445,18 @@ it.each([
     "US W 8 Wide",
     "Size US W 8 conflicts with the label (US W 8 wide)",
   ],
+  [
+    "US W 8",
+    null,
+    "US W 8 Wide.",
+    "Size US W 8 conflicts with the label (US W 8 wide)",
+  ],
+  [
+    "US W 8",
+    null,
+    "US W 8 X-Wide",
+    "Size US W 8 conflicts with the label (US W 8 4e)",
+  ],
   ["US W 8 Wide", null, "US W 8 Wide", null],
   ["US 9 EE", null, "US 9 2E", null],
 ])(

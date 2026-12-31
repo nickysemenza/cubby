@@ -92,19 +92,23 @@ const clearableText = optionalVal(
     .nullable()
     .overwrite((value) => (value?.trim() ? value : null)),
 );
-const clearableSizeLabel = optionalVal(
-  z
-    .string()
-    .nullable()
-    .overwrite((value) => {
-      const trimmed = value?.trim();
-      return trimmed ? trimmed : null;
-    })
-    .refine(
-      (value) => value === null || value.length <= SIZE_LABEL_MAX,
-      `Size label must be at most ${SIZE_LABEL_MAX} characters`,
-    ),
-);
+const sizeLabelWrite = z
+  .string()
+  .nullable()
+  .overwrite((value) => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : null;
+  })
+  .refine(
+    (value) => value === null || value.length <= SIZE_LABEL_MAX,
+    `Size label must be at most ${SIZE_LABEL_MAX} characters`,
+  );
+const clearableSizeLabel = {
+  // Keep reads permissive so pre-existing long labels remain readable; enforce SIZE_LABEL_MAX on writes.
+  read: z.string().nullable(),
+  create: sizeLabelWrite.optional(),
+  update: sizeLabelWrite.optional(),
+};
 const kitComponentHop = {
   table: KIT_COMPONENT_LINK.table,
   from: KIT_COMPONENT_LINK.source,
