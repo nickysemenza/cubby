@@ -7,6 +7,8 @@ import type {
   MealId,
   MealRecipeId,
   RecipeId,
+  PlaceId,
+  SourceTransactionRecordId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { MealRecipeInput } from "@cubby/schemas/meal";
@@ -25,6 +27,10 @@ import { z } from "zod";
 
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import { mealSearch } from "~/domains/meal/server/repo/search-read-meal";
+import {
+  lockMealPlace,
+  resolveOrCreateRestaurantPlace,
+} from "~/domains/place/server/repo/place";
 import {
   getRecipesForCosting,
   getSubRecipeClosure,
@@ -54,6 +60,7 @@ import { effectiveMealRecipeCostSql } from "~/server/db/helpers/meal-recipe-tota
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
@@ -90,6 +97,12 @@ import {
   mealTotalsFields,
 } from "./helpers";
 import { mealTitleSql } from "./meal-title";
+import {
+  mealChargeAmount,
+  readMealChargeLinks,
+  requireMealCharge,
+  resolveMealChargeId,
+} from "./photo-shelf-context";
 
 async function validateRecipeProductChoices(
   tx: DrizzleTransaction,
@@ -170,7 +183,10 @@ export type MealMutationHooks = {
 type MealColumnPatch = Pick<
   MealUpdateInput["data"],
   "date" | "name" | "sortOrder" | "mealType" | "mealKind"
->;
+> & {
+  placeId?: PlaceId | null;
+  sourceTransactionRecordId?: SourceTransactionRecordId | null;
+};
 
 const mealRecipeCostStatus = z.enum(["partial", "unavailable"]);
 const partialMealRecipeCost = sqlEnumConstant(
@@ -244,7 +260,33 @@ export const mealScaffold = listScaffold("meal", meal, {
           ids.map((id) => parseEntityId("meal", id)),
         ),
       );
+      const chargeLinks = bind.batch(({ db, rows }) =>
+        readMealChargeLinks(db, [
+          ...new Set(
+            rows.flatMap((row) => row.sourceTransactionRecordId ?? []),
+          ),
+        ]),
+      );
       return [
+        chargeLinks.fields(
+          rawMealOutput.pick({
+            sourceTransactionRecordId: true,
+            chargeAmount: true,
+            chargeDate: true,
+          }),
+          (row, links) => {
+            const charge = row.sourceTransactionRecordId
+              ? links.get(row.sourceTransactionRecordId)
+              : undefined;
+            return {
+              sourceTransactionRecordId: charge
+                ? parseShortcodeFor("sourceTransactionRecord", charge.shortcode)
+                : null,
+              chargeAmount: charge ? mealChargeAmount(charge) : null,
+              chargeDate: charge?.statementDate ?? null,
+            };
+          },
+        ),
         planned.fields(
           rawMealList.pick({ recipes: true, recipeNames: true }),
           (row, loaded) => {
@@ -401,7 +443,38 @@ export const createMealWithEntityId = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const id = await withTransaction(db, async (tx) => {
+      // Place merges take the money lock before the hierarchy and Place rows.
+      if (
+        data.sourceTransactionRecordId ||
+        data.placeId ||
+        data.restaurantPlace
+      )
+        await acquireMoneyLock(tx);
+      const placeId = data.placeId
+        ? await lockMealPlace(
+            tx,
+            await resolveOrThrow(tx, "place", data.placeId),
+          )
+        : data.restaurantPlace
+          ? (
+              await resolveOrCreateRestaurantPlace(
+                tx,
+                data.restaurantPlace,
+                actor,
+              )
+            ).id
+          : null;
+      let sourceTransactionRecordId = null;
+      if (data.sourceTransactionRecordId) {
+        sourceTransactionRecordId = await requireMealCharge(
+          tx,
+          await resolveMealChargeId(tx, data.sourceTransactionRecordId),
+          data.date,
+        );
+      }
       const mealValues = {
+        placeId,
+        sourceTransactionRecordId,
         date: data.date,
         name: data.name ?? null,
         sortOrder: data.sortOrder ?? null,
@@ -487,17 +560,49 @@ export const updateMeal = defineMutationWriter({
     let detachedImageKeys: string[] = [];
     // Mutation + audit in one transaction so the change is never left unrecorded.
     await withTransaction(db, async (tx) => {
-      await hooks?.beforeUpdate?.(tx, id);
       const mealPatch: MealColumnPatch = {};
+      if (data.sourceTransactionRecordId !== undefined || data.placeId)
+        await acquireMoneyLock(tx);
+      if (data.placeId !== undefined) {
+        mealPatch.placeId = data.placeId
+          ? await lockMealPlace(
+              tx,
+              await resolveOrThrow(tx, "place", data.placeId),
+            )
+          : null;
+      }
+      await hooks?.beforeUpdate?.(tx, id);
       if (data.date !== undefined) mealPatch.date = data.date;
       if (data.name !== undefined) mealPatch.name = data.name;
       if (data.sortOrder !== undefined) mealPatch.sortOrder = data.sortOrder;
       if (data.mealType !== undefined) mealPatch.mealType = data.mealType;
       if (data.mealKind !== undefined) mealPatch.mealKind = data.mealKind;
       const [before] = await tx
-        .select({ mealType: meal.mealType, mealKind: meal.mealKind })
+        .select({
+          date: meal.date,
+          mealType: meal.mealType,
+          mealKind: meal.mealKind,
+          sourceTransactionRecordId: meal.sourceTransactionRecordId,
+          placeId: meal.placeId,
+        })
         .from(meal)
-        .where(eq(meal.id, id));
+        .where(and(eq(meal.id, id), notDeleted(meal)))
+        .for("update");
+      if (!before)
+        throw createAppError(
+          "MEAL_NOT_FOUND",
+          "The meal is no longer available.",
+        );
+      if (data.sourceTransactionRecordId !== undefined) {
+        mealPatch.sourceTransactionRecordId = data.sourceTransactionRecordId
+          ? await requireMealCharge(
+              tx,
+              await resolveMealChargeId(tx, data.sourceTransactionRecordId),
+              data.date ?? before.date,
+              before.sourceTransactionRecordId,
+            )
+          : null;
+      }
       const fields = holdFieldsValues("meal", mealPatch);
       const updated = await updateLiveAndReturn(tx, meal, fields.values, id);
       await fields.settle(tx, actor, updated, before ?? {});

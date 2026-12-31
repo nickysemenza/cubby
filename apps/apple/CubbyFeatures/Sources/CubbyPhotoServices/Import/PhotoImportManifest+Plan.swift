@@ -140,7 +140,9 @@ extension PhotoImportManifest {
 
     /// Starts one new meal for `photoIDs`, using a confirmed shelf card or their earliest photo.
     /// If none has a date, the member must enter one.
-    package func placeInNewMeal(_ photoIDs: Set<String>, from card: PhotoMealCard? = nil) -> Bool {
+    package func placeInNewMeal(
+        _ photoIDs: Set<String>, from card: PhotoMealCard? = nil, draftKey: String? = nil
+    ) -> Bool {
         let photos = items.filter { editable(photoIDs).contains($0.id) }
         let earliest = photos.compactMap { photo in photo.capturedAt.map { (photo.id, $0) } }
             .min { ($0.1, $0.0) < ($1.1, $1.0) }
@@ -153,7 +155,8 @@ extension PhotoImportManifest {
         let assignment = newMeal(
             option: option, day: card?.day ?? PlainDate(first, in: zone).rawValue, slot: slot,
             capturedAt: first,
-            key: UUID().uuidString, decision: .user)
+            key: draftKey ?? card?.draftKey ?? UUID().uuidString, decision: .user,
+            fields: card?.createFields() ?? [:], title: card?.title)
         let ids = Set(photos.map(\.id))
         rememberMove(photoIDs: ids)
         for id in ids { assignments[id] = assignment }
@@ -432,19 +435,21 @@ extension PhotoImportManifest {
 
     private func newMeal(
         option: PhotoDestinationOption, day: String, slot: String, capturedAt: Date?, key: String,
-        decision: PhotoRouteDecision
+        decision: PhotoRouteDecision, fields: [String: JSONValue] = [:], title: String? = nil
     ) -> PhotoDestinationAssignment {
         let label = MealSlotPresentation.byID[slot]?.label ?? option.descriptor.singular
         var body = PhotoCreateForm.createPrefill(option: option, source: nil, captureDate: capturedAt)
         body["date"] = .string(day)
         body["mealType"] = .string(slot)
+        body.merge(fields) { _, selected in selected }
+        let title = title ?? "New \(label.lowercased())"
         return PhotoDestinationAssignment(
             route: option.route, source: nil, sourceRow: nil, recordID: nil,
-            title: "New \(label.lowercased())", replaceConfirmed: false,
+            title: title, replaceConfirmed: false,
             evidence: "No meal recorded then",
             createDraft: PhotoCreateDraft(
                 id: newMealDraftID(option, key: key), route: option.route, source: nil, body: body,
-                title: "New \(label.lowercased())", captureDate: capturedAt),
+                title: title, captureDate: capturedAt),
             decision: decision)
     }
 }

@@ -85,6 +85,7 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
   },
   meal: {
     recipes: "writes MealRecipe rows",
+    restaurantPlace: "finds or creates the Place saved as placeId",
     pendingImageIds: "writes MealImage rows",
   },
   product: {

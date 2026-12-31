@@ -96,12 +96,20 @@ function recipeFacts(row: {
 export async function readMealRecipeRows(
   db: Database,
   params: { from: string; to: string; mealType?: MealType },
-): Promise<{ recipeId: RecipeShortcode; name: string; date: string }[]> {
+): Promise<
+  {
+    recipeId: RecipeShortcode;
+    name: string;
+    date: string;
+    mealType: MealType | null;
+  }[]
+> {
   const rows = await getDb(db)
     .select({
       recipeId: recipe.shortcode,
       name: recipe.name,
       date: meal.date,
+      mealType: meal.mealType,
     })
     .from(mealRecipe)
     .innerJoin(

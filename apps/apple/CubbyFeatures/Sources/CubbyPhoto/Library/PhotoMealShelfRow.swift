@@ -21,10 +21,12 @@ struct PhotoMealShelfRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Review all") { actions?.onReviewShelf(month) }
-                    .buttonStyle(.cubbyQuiet)
-                    .accessibilityHint("Opens Assign with these photos")
-                    .accessibilityIdentifier("photos.shelf.reviewAll")
+                if cards.contains(where: { !$0.isLinked }) {
+                    Button("Review all") { actions?.onReviewShelf(month) }
+                        .buttonStyle(.cubbyQuiet)
+                        .accessibilityHint("Opens Assign with these photos")
+                        .accessibilityIdentifier("photos.shelf.reviewAll")
+                }
             }
             .padding(.horizontal, CubbyTokens.Space.md)
             ScrollView(.horizontal) {
@@ -48,10 +50,12 @@ struct PhotoMealShelfRow: View {
 
     private func summary(_ cards: [PhotoMealCard]) -> String {
         let new = cards.count(where: \.isNew)
-        let recorded = cards.count - new
+        let linked = cards.count(where: \.isLinked)
+        let recorded = cards.count - new - linked
         return [
             recorded > 0 ? "\(recorded) meal\(recorded == 1 ? "" : "s") missing a photo" : nil,
             new > 0 ? (recorded > 0 ? "\(new) new" : "\(new) not in Cubby yet") : nil,
+            linked > 0 ? "\(linked) meal\(linked == 1 ? "" : "s") to review" : nil,
         ].compactMap(\.self).joined(separator: ", ")
     }
 }
@@ -71,6 +75,11 @@ private struct PhotoMealShelfCard: View {
                 actions?.onOpenCard(card)
             } label: {
                 HStack(spacing: PhotoPickerGrid.gutter) {
+                    if card.photos.isEmpty {
+                        CubbyTokens.well.overlay {
+                            Image(.image).foregroundStyle(CubbyTokens.foregroundSecondary)
+                        }
+                    }
                     ForEach(card.photos.prefix(2)) { photo in
                         PhotoMealThumbnail(
                             item: photo, library: library, isVisible: isRowVisible && isVisible
@@ -88,8 +97,8 @@ private struct PhotoMealShelfCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Review photos for \(card.title)")
-            .accessibilityValue(Text("\(card.photos.count) photos"))
+            .accessibilityLabel(card.isLinked ? "Review \(card.title)" : "Review photos for \(card.title)")
+            .accessibilityValue(card.isLinked ? Text("") : Text("\(card.photos.count) photos"))
             .accessibilityIdentifier("photos.shelf.open")
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(card.title)
@@ -101,9 +110,13 @@ private struct PhotoMealShelfCard: View {
                     .lineLimit(2, reservesSpace: true)
                     .minimumScaleFactor(0.8)
                 Button {
-                    actions?.onAddCard(card, card)
+                    if card.restaurant.requiresChoice || (card.isLinked && !card.canLink) {
+                        actions?.onOpenCard(card)
+                    } else {
+                        actions?.onAddCard(card, card)
+                    }
                 } label: {
-                    Text(isAdding ? "Adding…" : actionTitle)
+                    Text(isAdding ? "Adding…" : actionTitle).lineLimit(1)
                 }
                 .buttonStyle(.cubby(card.isNew ? .quiet : .primary, fullWidth: true))
                 .disabled(isAdding)
@@ -124,12 +137,15 @@ private struct PhotoMealShelfCard: View {
     }
 
     private var actionTitle: String {
+        if card.restaurant.requiresChoice { return "Review" }
+        if let title = card.linkActionTitle { return title }
         if card.isNew { return "Create meal" }
         return card.photos.count == 1 ? "Add photo" : "Add \(card.photos.count) photos"
     }
 
     private var taken: [String] {
-        let date = [card.isNew ? nil : card.slotLabel, card.dateLabel(as: .monthDay)]
+        // An unnamed new meal already says its slot in the title.
+        let date = [card.isNew && card.venue == nil ? nil : card.slotLabel, card.dateLabel(as: .monthDay)]
             .compactMap(\.self).joined(separator: ", ")
         let time = card.photos.first?.creationDate.map { card.clockLabel($0) }
         return [date, time].compactMap(\.self)

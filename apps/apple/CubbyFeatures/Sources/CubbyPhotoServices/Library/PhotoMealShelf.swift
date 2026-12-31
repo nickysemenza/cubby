@@ -6,6 +6,8 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
     package enum Destination: Equatable, Sendable {
         /// A recorded meal nobody has photographed.
         case recorded(mealID: String, title: String)
+        /// This meal already has photos, so only its restaurant and charge can change.
+        case linked(mealID: String, title: String, storedName: String?, placeID: String?, chargeID: String?)
         /// No meal is recorded then.
         case new
     }
@@ -14,18 +16,25 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
     package let day: String
     package let slot: String?
     /// Oldest first.
-    package let photos: [PhotoGridAssetItem]
+    package private(set) var photos: [PhotoGridAssetItem]
     /// Where the photos were taken, which `day` and `slot` are read in.
     package var timeZone: TimeZone = HouseholdDay.timeZone
 
+    package var restaurant = PhotoMealRestaurantMatcher.Suggestion()
+    package var venue: PhotoMealRestaurantMatcher.Venue?
+    package var charge: PhotoMealRestaurantMatcher.Charge?
+    package var recipeName: String?
+
     /// The same meal with the photos the member chose.
     package func choosing(_ photos: [PhotoGridAssetItem]) -> PhotoMealCard {
-        PhotoMealCard(destination: destination, day: day, slot: slot, photos: photos, timeZone: timeZone)
+        var card = self
+        card.photos = photos
+        return card
     }
 
     package var id: String {
         switch destination {
-        case .recorded(let mealID, _): mealID
+        case .recorded(let mealID, _), .linked(let mealID, _, _, _, _): mealID
         case .new: "new:\(photos.first?.id ?? day)"
         }
     }
@@ -34,12 +43,142 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
 
     package var slotLabel: String? { slot.flatMap { MealSlotPresentation.byID[$0]?.label } }
 
-    package var title: String {
+    package var isLinked: Bool {
+        if case .linked = destination { return true }
+        return false
+    }
+
+    package var draftKey: String { "shelf:\(day):\(slot ?? "any"):\(photos.first?.id ?? day)" }
+
+    private var baseTitle: String {
         switch destination {
         case .recorded(_, let title): title
+        case .linked(_, let title, let storedName, _, _):
+            storedName ?? restaurant.automaticVenue?.name
+                ?? (restaurant.venues.count == 1 ? restaurant.venues.first?.name : nil) ?? title
         case .new: "New \((slotLabel ?? "Meal").lowercased())"
         }
     }
+    package var title: String {
+        switch destination {
+        case .linked: baseTitle
+        // Linking keeps a name the member already gave the meal.
+        case .recorded: [baseTitle, venue?.name].compactMap(\.self).joined(separator: " · ")
+        case .new: venue?.name ?? homeTitle ?? baseTitle
+        }
+    }
+
+    package var homeTitle: String? {
+        restaurant.isHome ? "\(slotLabel ?? "Meal") at home" : nil
+    }
+
+    func suggesting(_ suggestion: PhotoMealRestaurantMatcher.Suggestion) -> Self {
+        var card = self
+        card.restaurant = suggestion
+        card.venue = suggestion.automaticVenue
+        card.charge = suggestion.automaticCharge
+        return card
+    }
+
+    /// One of the pair is picked and the other still needs a choice.
+    package var needsOtherPick: Bool {
+        guard case .recorded = destination else { return false }
+        return (venue == nil) != (charge == nil)
+    }
+
+    /// A recorded meal saves its restaurant and charge as a pair, so picking one brings its only
+    /// match along and clearing one clears both. A new meal can keep either.
+    package mutating func toggle(_ option: PhotoMealRestaurantMatcher.Venue) {
+        venue = option == venue ? nil : option
+        guard let venue else {
+            if !isNew { charge = nil }
+            return
+        }
+        if let charge, restaurant.agrees(venue, with: charge) { return }
+        let matches = restaurant.charges.filter { restaurant.agrees(venue, with: $0) }
+        charge = matches.count == 1 && matches[0].ambiguousGroupKey == nil ? matches[0] : nil
+    }
+
+    package mutating func toggle(_ option: PhotoMealRestaurantMatcher.Charge) {
+        charge = option == charge ? nil : option
+        guard let charge else {
+            if !isNew { venue = nil }
+            return
+        }
+        if let venue, restaurant.agrees(venue, with: charge) { return }
+        let matches = restaurant.venues.filter { restaurant.agrees($0, with: charge) }
+        venue = matches.count == 1 ? matches[0] : nil
+    }
+
+    /// What saving does to a meal that already has photos.
+    package var linkActionTitle: String? {
+        guard case .linked(_, _, let storedName, _, let chargeID) = destination else { return nil }
+        if storedName == nil { return "Name this meal" }
+        return chargeID == nil ? "Link charge" : "Link restaurant"
+    }
+
+    package var hasSavedCharge: Bool {
+        if case .linked(_, _, _, _, let chargeID) = destination { return chargeID != nil }
+        return false
+    }
+
+    package var canLink: Bool {
+        let saved: (place: String?, charge: String?)
+        if case .linked(_, _, _, let place, let charge) = destination {
+            saved = (place, charge)
+        } else {
+            saved = (nil, nil)
+        }
+        return (venue != nil || saved.place != nil) && (charge != nil || saved.charge != nil)
+    }
+
+    package func linkInput(
+        mealID: String, afterReading current: JSONValue? = nil, actionID: UUID = UUID()
+    ) -> MealLinkRestaurantInput? {
+        guard canLink else { return nil }
+        var placeID = venue.flatMap { restaurant.placeID(for: $0, charge: charge) }
+        var chargeID = charge?.sourceTransactionRecordId
+        var name = venue?.name
+        if case .linked(_, _, let storedName, let savedPlace, let savedCharge) = destination {
+            placeID = savedPlace ?? placeID
+            chargeID = savedCharge ?? chargeID
+            if storedName != nil { name = nil }
+        }
+        // An attach reads the destination again. A link already on that row takes precedence
+        // over evidence from the shelf, and a partial match can be reviewed on a later card.
+        if let currentPlace = current?.recordValue("placeId")?.stringValue, currentPlace != placeID {
+            return nil
+        }
+        if let currentCharge = current?.recordValue("sourceTransactionRecordId")?.stringValue,
+            currentCharge != chargeID
+        {
+            return nil
+        }
+        guard let chargeID,
+            let place = placeID.map({ MealLinkRestaurantInputPlace.existing(.init(placeId: $0)) })
+                ?? venue?.linkPlace
+        else { return nil }
+        return .init(
+            idempotencyKey: actionID.uuidString,
+            mealId: mealID, sourceTransactionRecordId: chargeID, place: place,
+            setName: name.map { .value($0) } ?? .absent)
+    }
+
+    func createFields() -> [String: JSONValue] {
+        var fields: [String: JSONValue] = [:]
+        if let name = venue?.name ?? recipeName ?? homeTitle { fields["name"] = .string(name) }
+        if let venue {
+            fields["mealKind"] = .string("eating_out")
+            if let placeID = restaurant.placeID(for: venue, charge: charge) {
+                fields["placeId"] = .string(placeID)
+            } else {
+                fields["restaurantPlace"] = venue.createBody
+            }
+        }
+        if let charge { fields["sourceTransactionRecordId"] = .string(charge.sourceTransactionRecordId) }
+        return fields
+    }
+
 }
 
 /// Which photos of one month fit a meal without a photo, or a meal nobody recorded.

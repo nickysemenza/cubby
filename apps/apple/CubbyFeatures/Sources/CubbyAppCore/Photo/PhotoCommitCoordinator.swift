@@ -10,6 +10,7 @@ import Observation
 package struct PhotoCommitConfirmation: Equatable, Sendable {
     package let photoIDs: Set<String>
     package let destination: EntityRef?
+    package let isComplete: Bool
 }
 
 /// The app-owned bridge between a photo surface and `PendingPhotoCommitQueue`. A sheet hands
@@ -53,11 +54,26 @@ package final class PhotoCommitCoordinator {
         package let imageID: ImageCode?
     }
 
+    package struct LinkUndo: Identifiable, Equatable {
+        package let id: String
+        package let deadline: Date
+    }
+
     package let queue: PendingPhotoCommitQueue
+    package private(set) var linkUndos: [LinkUndo] = []
+    package var linkFailure: Bool { failedLink != nil }
+    private var failedLink: MealLinkRestaurantInput?
     package private(set) var uploads: [Upload] = []
     package var failure: Failure?
     package var lastAttached: Attached?
     package private(set) var added: Added?
+
+    @ObservationIgnored private var links: [String: LinkWork] = [:]
+
+    private struct LinkWork {
+        let task: Task<Void, Never>
+        let onReturned: @MainActor () -> Void
+    }
 
     @ObservationIgnored private var handOffs: [String: HandOff] = [:]
     @ObservationIgnored private var staging: [UUID: (handOff: HandOff, task: Task<Void, Never>?)] = [:]
@@ -139,6 +155,59 @@ package final class PhotoCommitCoordinator {
         }
     }
 
+    /// Link-only cards share the photo toast and its delay. Their photos are already on the meal.
+    @discardableResult
+    package func linkMeal(
+        _ input: MealLinkRestaurantInput, afterUndo: Bool,
+        onReturned: @escaping @MainActor () -> Void = {}
+    ) -> Bool {
+        let id = input.mealId
+        guard let appModel, appModel.canContinuePhotoImports, links[id] == nil else { return false }
+        if failedLink?.mealId == id { failedLink = nil }
+        let session = appModel.sessionGeneration
+        let client = appModel.client
+        let delay = afterUndo ? queue.undoWindow : .zero
+        if afterUndo {
+            let seconds = Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18
+            linkUndos.append(.init(id: id, deadline: Date.now.addingTimeInterval(seconds)))
+        }
+        let task = PhotoMealLinkDelay.schedule(wait: { try await Task.sleep(for: delay) }) {
+            [weak self, weak appModel] in
+            guard let self else { return }
+            linkUndos.removeAll { $0.id == id }
+            defer { links[id] = nil }
+            guard let appModel, appModel.sessionGeneration == session, appModel.canContinuePhotoImports
+            else { return }
+            do {
+                _ = try await client.linkMealRestaurant(input)
+                guard !Task.isCancelled, appModel.sessionGeneration == session else { return }
+                appModel.recordEntityMutation(keys: [.meal, .place])
+            } catch {
+                // The card can be used again. Do not expose charge or location data in an error.
+                guard !Task.isCancelled, appModel.sessionGeneration == session else { return }
+                onReturned()
+                if afterUndo { failedLink = input }
+            }
+        }
+        links[id] = .init(task: task, onReturned: onReturned)
+        return true
+    }
+
+    package func retryLink() {
+        guard let failedLink else { return }
+        linkMeal(failedLink, afterUndo: true)
+    }
+
+    package func dismissLinkFailure() { failedLink = nil }
+
+    package func undoLink(_ id: String) {
+        guard linkUndos.contains(where: { $0.id == id }), let work = links.removeValue(forKey: id)
+        else { return }
+        linkUndos.removeAll { $0.id == id }
+        work.task.cancel()
+        work.onReturned()
+    }
+
     /// Cancels a job still inside its Undo window and gives its photos back.
     @discardableResult
     package func undo(jobID: String) -> Bool {
@@ -178,6 +247,10 @@ package final class PhotoCommitCoordinator {
         for handOff in handOffs.values {
             for local in handOff.pendingLocalIDs.values { appModel?.removePendingLocalPhoto(id: local) }
         }
+        for work in links.values { work.task.cancel() }
+        links = [:]
+        linkUndos = []
+        failedLink = nil
         staging = [:]
         uploads = []
         handOffs = [:]
@@ -290,7 +363,9 @@ package final class PhotoCommitCoordinator {
         }
         let destination = Self.resolvedDestination(of: job.work.payload, result: result)
         if !confirmed.isEmpty {
-            handOff?.onConfirmed?(PhotoCommitConfirmation(photoIDs: confirmed, destination: destination))
+            handOff?.onConfirmed?(
+                PhotoCommitConfirmation(
+                    photoIDs: confirmed, destination: destination, isComplete: complete))
         }
         guard let appModel else { return }
         if complete { announceAdded(job) }
@@ -347,6 +422,23 @@ package final class PhotoCommitCoordinator {
                     EntityCatalog[.image], id: imageID.rawValue,
                     patch: EntityPatch(values: ["useOriginal": .bool(false)]))
             }
+        }
+    }
+}
+
+/// The wait can be driven by a test. Cancellation is checked even when the wait has just elapsed.
+@MainActor
+enum PhotoMealLinkDelay {
+    static func schedule(
+        wait: @escaping @MainActor () async throws -> Void,
+        send: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        Task {
+            do {
+                try await wait()
+                try Task.checkCancellation()
+                await send()
+            } catch {}
         }
     }
 }

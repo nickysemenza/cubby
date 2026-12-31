@@ -102,6 +102,21 @@ test("demo household answers cover the surrounding photos for each meal", async 
       meal.id,
     );
   }
+  const visitRestaurants = story.visits
+    .map(({ restaurant }) => restaurant)
+    .sort();
+  expect(visitRestaurants).toEqual([...restaurants].sort());
+  for (const visit of story.visits) {
+    assert.ok(visit.day.startsWith("2026-01-"), visit.name);
+    assert.ok(!story.meals.some(({ name }) => name === visit.name), visit.name);
+    assert.ok(
+      story.charges.some(
+        ({ restaurant, description }) =>
+          restaurant === visit.restaurant && description === visit.description,
+      ),
+      visit.name,
+    );
+  }
   for (const charge of story.charges)
     expect(restaurants.has(charge.restaurant)).toBe(true);
 });

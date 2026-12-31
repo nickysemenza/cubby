@@ -401,6 +401,7 @@ package struct CubbyPhotoPicker: View {
             appModel.photoClassificationSweep?.setSceneActive(phase == .active)
         }
         guard phase == .active else { return }
+        if model.mode.isLibrary { model.shelf.refreshRestaurants() }
         // PhotoKit's change observer keeps the library current; only a Photos access change made
         // in Settings, or a library that never loaded, needs a refresh here.
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -433,8 +434,18 @@ package struct CubbyPhotoPicker: View {
 
     /// Saves one card's photos to its meal, with the usual Undo. Anything that needs a decision
     /// opens Assign instead.
-    private func add(_ card: PhotoMealCard, original: PhotoMealCard) async {
+    private func add(_ selected: PhotoMealCard, original: PhotoMealCard) async {
         let shelf = model.shelf
+        let card = selected.isLinked ? selected : shelf.checkingRestaurant(in: selected)
+        if card.isLinked {
+            guard let input = card.linkInput(mealID: card.id) else { return }
+            if appModel.photoCommits.linkMeal(
+                input, afterUndo: true, onReturned: { shelf.returnLink(card.id) })
+            {
+                shelf.handOffLink(card)
+            }
+            return
+        }
         // Changing the first selected photo changes a new card's ID. Lock and recheck the
         // original sitting even if every suggested photo was deselected.
         guard shelf.beginAdding(original) else { return }
@@ -447,6 +458,8 @@ package struct CubbyPhotoPicker: View {
             let ids = Set(manifest.items.map(\.id))
             guard !ids.isEmpty else { return }
             switch card.destination {
+            case .linked:
+                return
             case .recorded(let mealID, let title):
                 let target = EntityRef(entity: .meal, id: mealID)
                 guard
@@ -456,28 +469,45 @@ package struct CubbyPhotoPicker: View {
                     assignBatch = batch
                     return
                 }
-                appModel.photoCommits.attach(
+                let current = manifest.planGroups.first?.sourceRow?.raw
+                let link = card.linkInput(mealID: mealID, afterReading: current)
+                let commits = appModel.photoCommits
+                commits.attach(
                     manifest: manifest, target: target, title: title, makeCover: false,
-                    onReturned: { shelf.giveBack($0) })
+                    onReturned: { shelf.giveBack($0) },
+                    onConfirmed: { [weak commits] confirmation in
+                        guard confirmation.isComplete, let link else { return }
+                        commits?.linkMeal(link, afterUndo: false, onReturned: { shelf.refreshRestaurants() })
+                    })
             case .new:
                 guard try await shelf.isStillNew(original) else {
                     model.message = "A meal was recorded then. The shelf is updated."
                     shelf.refresh(rereadingMeals: true)
                     return
                 }
-                guard manifest.placeInNewMeal(ids, from: original) else {
+                guard manifest.placeInNewMeal(ids, from: card, draftKey: original.draftKey) else {
                     assignBatch = batch
                     return
                 }
+                let title =
+                    if card.venue != nil || card.homeTitle != nil {
+                        card.recipeName ?? card.title
+                    } else {
+                        "a \(card.title.lowercased())"
+                    }
                 appModel.photoCommits.handOff(
-                    manifest: manifest, photoIDs: ids, title: "a \(card.title.lowercased())",
+                    manifest: manifest, photoIDs: ids, title: title,
                     onReturned: { shelf.giveBack($0) })
             }
             shelf.handOff(ids)
         } catch {
             guard !error.isCancellation else { return }
-            model.message = error.userMessage
-            Diagnostics.report(error, context: "photos.shelf.add")
+            if card.venue != nil || card.charge != nil {
+                model.message = "Couldn’t save this meal."
+            } else {
+                model.message = error.userMessage
+                Diagnostics.report(error, context: "photos.shelf.add")
+            }
         }
     }
 
@@ -485,7 +515,7 @@ package struct CubbyPhotoPicker: View {
     /// that they are meals.
     private func reviewShelf(_ month: Date) {
         var ids: [String] = []
-        for card in model.shelf.cards[month] ?? [] {
+        for card in model.shelf.cards[month] ?? [] where !card.isLinked {
             guard ids.count + card.photos.count <= model.mode.limit else { continue }
             ids += card.photos.map(\.id)
         }
@@ -1036,7 +1066,7 @@ private struct PhotoGridFeed: View {
                 model.refreshCategory(analysisStore: analysisStore, library: library, matches: matches)
                 model.shelf.refresh()
             }
-            .reloadsForEntityChanges(of: [.meal]) { model.shelf.refresh(rereadingMeals: true) }
+            .reloadsForEntityChanges(of: [.meal, .place]) { model.shelf.refresh(rereadingMeals: true) }
             .onChange(of: model.grid.gridRevision, initial: true) { _, _ in
                 model.actions.setOrder(model.grid.snapshot)
             }

@@ -1,3 +1,6 @@
+import { statementDecisionInput } from "@cubby/schemas/statement-decision";
+import { linkMealRestaurant } from "~/domains/meal/server/repo/link-restaurant";
+import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
 import { readDemoHousehold } from "cubby/demo-household";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
@@ -9,7 +12,7 @@ import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -80,13 +83,15 @@ export async function seedLocalFixturePack(
         });
         recipes.set(recipe.id, record.id);
       }
+      const places = new Map<string, string>();
       for (const restaurant of story.restaurants) {
-        await create("place", {
+        const place = await create("place", {
           name: restaurant.name,
           kind: "restaurant",
           latitude: restaurant.latitude,
           longitude: restaurant.longitude,
         });
+        places.set(restaurant.id, place.id);
       }
       for (const meal of story.meals) {
         const recipe = meal.recipe && recipes.get(meal.recipe);
@@ -100,27 +105,48 @@ export async function seedLocalFixturePack(
             : [],
         });
       }
-      const chargeDays = story.charges.map(({ postedOn }) => postedOn).sort();
-      // Statement intake preserves the provider rows as independent charge evidence.
-      await recordSourceTransactionRecords(
+      const cardLabel = "Demo household card";
+      const providerAccountId = "demo-household-card";
+      const account = await create("financialAccount", {
+        name: cardLabel,
+        identity: { kind: "credit_card", network: "visa" },
+        sourceAliases: [
+          {
+            source: "synthetic-bank",
+            alias: cardLabel,
+            externalAccountId: providerAccountId,
+          },
+        ],
+      });
+      const charges = [
+        ...story.charges,
+        ...story.visits.map((visit) => ({
+          ...visit,
+          postedOn: visit.day,
+          currency: "USD",
+        })),
+      ];
+      const chargeDays = charges.map(({ postedOn }) => postedOn).sort();
+      const imported = await recordSourceTransactionRecords(
         context.db,
         recordSourceTransactionRecordsInput.parse({
           import: {
             source: "synthetic-bank",
             label: "Demo household card export",
-            fingerprint: "demo-household-card-export-v1",
+            fingerprint: "demo-household-card-export-v2",
             dateKind: "posted",
-            rowCountDeclared: story.charges.length,
+            rowCountDeclared: charges.length,
             coverage: {
-              account: "Demo household card",
+              account: providerAccountId,
               from: chargeDays[0],
               to: chargeDays.at(-1),
               visibility: "all",
             },
           },
-          rows: story.charges.map((charge, index) => ({
+          rows: charges.map((charge, index) => ({
             rowPosition: index + 1,
-            accountDescriptor: "Demo household card",
+            accountDescriptor: cardLabel,
+            providerAccountId,
             statementDate: charge.postedOn,
             providerAmount: -charge.amount,
             providerData: { currency: charge.currency },
@@ -134,6 +160,77 @@ export async function seedLocalFixturePack(
         }),
         context.actorContext,
       );
+      assert.ok(imported.batchId, "Demo statement has no import batch");
+      const database = resolveDatabaseRuntime(context.db).client;
+      for (const [index, visit] of story.visits.entries()) {
+        const restaurant = story.restaurants.find(
+          ({ id }) => id === visit.restaurant,
+        );
+        const placeId = places.get(visit.restaurant);
+        assert.ok(restaurant && placeId, `No place for ${visit.name}`);
+        const [charge] = await database
+          .select({ shortcode: schema.sourceTransactionRecord.shortcode })
+          .from(schema.sourceTransactionRecord)
+          .where(
+            and(
+              eq(schema.sourceTransactionRecord.batchId, imported.batchId),
+              eq(
+                schema.sourceTransactionRecord.rowPosition,
+                story.charges.length + index + 1,
+              ),
+            ),
+          );
+        assert.ok(charge, `No statement row for ${visit.name}`);
+
+        const vendor = await create("vendor", { name: restaurant.name });
+        const purchase = await create("purchase", {
+          vendorId: vendor.id,
+          date: visit.day,
+          displayLabel: visit.name,
+          statedTotal: visit.amount,
+          defaultTrade: "other",
+        });
+        await create("expense", {
+          purchaseId: purchase.id,
+          name: visit.name,
+          date: visit.day,
+          cost: visit.amount,
+          costType: "services",
+        });
+        const booked = await decideStatement(
+          context.db,
+          context.actorContext,
+          statementDecisionInput.parse({
+            observationId: charge.shortcode,
+            accountId: account.id,
+            application: {
+              action: "book",
+              kindOverride: "purchase",
+              booking: { purchaseId: purchase.id, vendorId: vendor.id },
+            },
+          }),
+        );
+        assert.equal(booked.status, "applied", booked.gaps.join(", "));
+
+        const meal = await create("meal", {
+          name: visit.name,
+          date: visit.day,
+          mealType: visit.slot,
+          mealKind: "eating_out",
+        });
+        await linkMealRestaurant(context.db, context.actorContext, {
+          idempotencyKey: `demo-visit-${visit.restaurant}`,
+          mealId: parseShortcodeFor("meal", meal.id),
+          place: {
+            kind: "existing",
+            placeId: parseShortcodeFor("place", placeId),
+          },
+          sourceTransactionRecordId: parseShortcodeFor(
+            "sourceTransactionRecord",
+            charge.shortcode,
+          ),
+        });
+      }
       return;
     }
     case "recipes": {

@@ -32,6 +32,27 @@ package final class PhotoMealShelfModel {
         let assessment: PhotoMealShelf.Assessment
     }
 
+    private struct RestaurantInput: Equatable {
+        let card: PhotoMealCard
+        let points: [LibraryAssetMetadata.Location]
+    }
+
+    private struct RestaurantResult {
+        let input: RestaurantInput
+        let card: PhotoMealCard?
+    }
+
+    @ObservationIgnored private let restaurantMatcher = PhotoMealRestaurantMatcher(
+        search: PhotoMealMapsSearch())
+    @ObservationIgnored private var restaurantTask: Task<Void, Never>?
+    @ObservationIgnored private var restaurantDirty = false
+    @ObservationIgnored private var attemptedContext: Set<Date> = []
+    @ObservationIgnored private var contexts: [Date: MealPhotoShelfContextOutput] = [:]
+    @ObservationIgnored private var restaurantResults: [Date: [RestaurantResult]] = [:]
+    @ObservationIgnored private var linkedHandOffs: [String: String] = [:]
+    @ObservationIgnored private var linkedPlaceDetails: [String: PhotoMealRestaurantMatcher.SavedPlace] = [:]
+    @ObservationIgnored private var linkedChargeDetails: [String: PhotoMealRestaurantMatcher.Charge] = [:]
+
     @ObservationIgnored private var computed: [Date: MonthResult] = [:]
     @ObservationIgnored private var shownAssessments: [Date: PhotoMealShelf.Assessment] = [:]
     @ObservationIgnored private let zoneResolver: PhotoTimeZoneResolver
@@ -64,8 +85,13 @@ package final class PhotoMealShelfModel {
     // MARK: Inputs
 
     package func show(_ months: [Date]) {
-        visible = months
+        if visible != months {
+            visible = months
+            restaurantTask?.cancel()
+            restaurantTask = nil
+        }
         refresh()
+        scheduleRestaurants()
     }
 
     package func setTop(_ top: Top?) {
@@ -76,7 +102,10 @@ package final class PhotoMealShelfModel {
 
     /// Photos, labels, match results or meals changed.
     package func refresh(rereadingMeals: Bool = false) {
-        if rereadingMeals { meals = [:] }
+        if rereadingMeals {
+            meals = [:]
+            refreshRestaurants()
+        }
         failedCells.removeAll()
         isStopped = false
         scheduleCompute()
@@ -103,12 +132,36 @@ package final class PhotoMealShelfModel {
         isStopped = true
         task?.cancel()
         task = nil
+        restaurantTask?.cancel()
+        restaurantTask = nil
+    }
+
+    package func refreshRestaurants() {
+        restaurantTask?.cancel()
+        restaurantTask = nil
+        attemptedContext.removeAll()
+        contexts.removeAll()
+        restaurantResults.removeAll()
+        linkedPlaceDetails.removeAll()
+        linkedChargeDetails.removeAll()
+        publish()
+        scheduleRestaurants()
     }
 
     // MARK: Adding
 
     package func beginAdding(_ card: PhotoMealCard) -> Bool { adding.insert(card.id).inserted }
     package func endAdding(_ card: PhotoMealCard) { adding.remove(card.id) }
+
+    package func handOffLink(_ card: PhotoMealCard) {
+        linkedHandOffs[card.id] = card.day
+        publish()
+    }
+
+    package func returnLink(_ id: String) {
+        linkedHandOffs[id] = nil
+        publish()
+    }
 
     package func handOff(_ photoIDs: some Sequence<String>) {
         handedOff.formUnion(photoIDs)
@@ -146,6 +199,25 @@ package final class PhotoMealShelfModel {
             $0.isNew && $0.day == card.day && $0.slot == card.slot
                 && $0.photos.contains { $0.id == selected.id }
         }
+    }
+
+    /// Photos freshly included during review can invalidate the restaurant evidence.
+    package func checkingRestaurant(in card: PhotoMealCard) -> PhotoMealCard {
+        guard card.venue != nil || card.charge != nil else { return card }
+        let points = card.photos.compactMap { point(for: $0.id) }
+        var checked = card
+        if let venue = card.venue, !PhotoMealRestaurantMatcher.supports(venue, points: points) {
+            checked.venue = nil
+            checked.charge = nil
+        } else if let charge = card.charge,
+            !card.restaurant.venues.contains(where: {
+                card.restaurant.agrees($0, with: charge)
+                    && PhotoMealRestaurantMatcher.supports($0, points: points)
+            })
+        {
+            checked.charge = nil
+        }
+        return checked
     }
 
     /// Every photo around `card`'s time and why it was picked or left out.
@@ -227,6 +299,180 @@ package final class PhotoMealShelfModel {
             computed[id] = .init(cards: Self.open(cards, without: handedOff), assessment: result)
             publish()
         }
+        scheduleRestaurants()
+    }
+
+    // MARK: Restaurant context (independent of the photo shelf)
+
+    private func scheduleRestaurants() {
+        guard !isStopped, client != nil, !visible.isEmpty else { return }
+        restaurantDirty = true
+        guard restaurantTask == nil else { return }
+        restaurantTask = Task { [weak self] in
+            while let self, restaurantDirty {
+                restaurantDirty = false
+                await enrichVisibleMonths()
+                guard !Task.isCancelled else { return }
+            }
+            self?.restaurantTask = nil
+        }
+    }
+
+    private func enrichVisibleMonths() async {
+        guard let client else { return }
+        for month in visible where month != .distantPast {
+            guard !Task.isCancelled else { return }
+            guard let window = Self.restaurantWindow(for: month) else { continue }
+            if !attemptedContext.contains(month) {
+                // No telemetry here: the response or error can contain private charge evidence.
+                let context = try? await client.mealPhotoShelfContext(window.request)
+                guard !Task.isCancelled else { return }
+                attemptedContext.insert(month)
+                contexts[month] = context
+                if let context {
+                    let missing = Set(context.linkedMealsNeedingInfo.map(\.mealId))
+                    linkedHandOffs = linkedHandOffs.filter { id, day in
+                        !window.days.contains(day) || missing.contains(id)
+                    }
+                }
+            }
+            guard let context = contexts[month], let base = computed[month]?.cards else { continue }
+            let inputs =
+                base.map {
+                    RestaurantInput(card: $0, points: $0.photos.compactMap { point(for: $0.id) })
+                } + linkedInputs(context, days: window.days, month: month)
+            let prior = Dictionary(
+                (restaurantResults[month] ?? []).map { ($0.input.card.id, $0) },
+                uniquingKeysWith: { first, _ in first })
+            var results: [RestaurantResult] = []
+            for input in inputs {
+                guard !Task.isCancelled else { return }
+                var card = input.card
+                if let cached = prior[card.id], cached.input == input {
+                    results.append(cached)
+                    continue
+                }
+                if card.isLinked, let point = input.points.first,
+                    let zone = await zoneResolver.zone(at: point)
+                {
+                    card.timeZone = zone
+                }
+                let savedPlace: String?
+                let savedCharge: String?
+                if case .linked(_, _, _, let place, let charge) = card.destination {
+                    (savedPlace, savedCharge) = (place, charge)
+                } else {
+                    (savedPlace, savedCharge) = (nil, nil)
+                }
+                let place =
+                    if !input.points.isEmpty, let savedPlace {
+                        await linkedPlace(savedPlace, client: client)
+                    } else { nil as PhotoMealRestaurantMatcher.SavedPlace? }
+                let charge =
+                    if !input.points.isEmpty, let savedCharge,
+                        !context.charges.contains(where: { $0.sourceTransactionRecordId == savedCharge })
+                    {
+                        await linkedCharge(savedCharge, client: client)
+                    } else { nil as PhotoMealRestaurantMatcher.Charge? }
+                let suggestion = try? await restaurantMatcher.suggest(
+                    day: card.day, slot: card.slot, points: input.points, context: context,
+                    forNewMeal: card.isNew, savedPlaceID: savedPlace, savedPlace: place,
+                    savedChargeID: savedCharge, savedCharge: charge)
+                // A failed Maps request leaves this card eligible for the next scheduled pass.
+                guard let suggestion else { continue }
+                let decoration =
+                    card.isLinked && suggestion.venues.isEmpty ? nil : card.suggesting(suggestion)
+                results.append(.init(input: input, card: decoration))
+            }
+            guard !Task.isCancelled else { return }
+            restaurantResults[month] = results
+            publish()
+        }
+    }
+
+    private static func restaurantWindow(for month: Date) -> (
+        request: MealPhotoShelfContextInput, days: Range<String>
+    )? {
+        let calendar = PhotoMealPlanner.calendar(in: .current)
+        guard let interval = calendar.dateInterval(of: .month, for: month),
+            let start = calendar.date(byAdding: .day, value: -1, to: interval.start)
+        else { return nil }
+        // A sitting's time zone can put the first/last grid photos one calendar day
+        // outside the displayed month. The endpoint also adds the next statement day.
+        return (
+            .init(from: PlainDate(start), to: PlainDate(interval.end)),
+            PlainDate(interval.start).rawValue..<PlainDate(interval.end).rawValue
+        )
+    }
+
+    private func linkedPlace(_ id: String, client: CubbyClient) async -> PhotoMealRestaurantMatcher
+        .SavedPlace?
+    {
+        if let detail = linkedPlaceDetails[id] { return detail }
+        guard let row = try? await client.row(EntityCatalog[.place], id: id), !Task.isCancelled,
+            let lat = row.raw.recordValue("latitude")?.doubleValue,
+            let lng = row.raw.recordValue("longitude")?.doubleValue
+        else { return nil }
+        let detail = PhotoMealRestaurantMatcher.SavedPlace(
+            id: id, name: row.title, point: .init(latitude: lat, longitude: lng))
+        linkedPlaceDetails[id] = detail
+        return detail
+    }
+
+    private func linkedCharge(_ id: String, client: CubbyClient) async -> PhotoMealRestaurantMatcher.Charge? {
+        if let detail = linkedChargeDetails[id] { return detail }
+        // The context can exclude charges already linked to a meal. Read only the saved charge.
+        guard let row = try? await client.row(EntityCatalog[.sourceTransactionRecord], id: id),
+            !Task.isCancelled,
+            let day = row.raw.recordValue("statementDate")?.stringValue,
+            let amount = row.raw.recordValue("amount")?.doubleValue, amount != 0,
+            let merchant = row.raw.recordValue("merchant")?.stringValue
+                ?? row.raw.recordValue("rawDescription")?.stringValue
+        else { return nil }
+        let detail = PhotoMealRestaurantMatcher.Charge(
+            sourceTransactionRecordId: id, statementDate: .init(rawValue: day), amount: abs(amount),
+            displayMerchant: merchant, searchTerms: [merchant], ambiguousGroupKey: nil)
+        linkedChargeDetails[id] = detail
+        return detail
+    }
+
+    private func linkedInputs(
+        _ context: MealPhotoShelfContextOutput, days: Range<String>, month: Date
+    ) -> [RestaurantInput] {
+        let membership = matches?.membershipSnapshot
+        let items = library?.months.first(where: { $0.id == month })?.items ?? []
+        let associated = items.compactMap { item in
+            membership?.candidates[item.id]?.first(where: { $0.confidence == .strong }).map { ($0.id, item) }
+        }
+        let photosByImage = Dictionary(grouping: associated, by: \.0)
+        return context.linkedMealsNeedingInfo.compactMap { meal in
+            guard days.contains(meal.date.rawValue) else { return nil }
+            let photos = meal.imageIds.compactMap { photosByImage[$0]?.first?.1 }.sorted {
+                ($0.creationDate ?? .distantPast, $0.id) < ($1.creationDate ?? .distantPast, $1.id)
+            }
+            var points = photos.compactMap { point(for: $0.id) }
+            if let saved = meal.captureLocation {
+                points.append(
+                    .init(
+                        latitude: saved.lat, longitude: saved.lng,
+                        horizontalAccuracy: saved.horizontalAccuracy))
+            }
+            let storedName = meal.storedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let card = PhotoMealCard(
+                destination: .linked(
+                    mealID: meal.mealId, title: meal.displayName,
+                    storedName: storedName == "" ? nil : storedName,
+                    placeID: meal.placeId, chargeID: meal.sourceTransactionRecordId),
+                day: meal.date.rawValue, slot: meal.mealType?.rawValue, photos: photos)
+            return RestaurantInput(card: card, points: points)
+        }
+    }
+
+    private func point(for photoID: String) -> LibraryAssetMetadata.Location? {
+        guard let location = library?.asset(for: photoID)?.location else { return nil }
+        return .init(
+            latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
+            horizontalAccuracy: location.horizontalAccuracy >= 0 ? location.horizontalAccuracy : nil)
     }
 
     private func reading(_ item: PhotoGridAssetItem) -> PhotoMealShelf.Reading {
@@ -258,16 +504,26 @@ package final class PhotoMealShelfModel {
     private func publish() {
         var next = cards
         for (month, result) in computed {
-            let appearsOrLeaves = (next[month] ?? []).isEmpty != result.cards.isEmpty
+            let enriched = restaurantResults[month]?.compactMap(\.card) ?? []
+            let byID = Dictionary(enriched.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let base = result.cards.map { card in
+                guard let decoration = byID[card.id], decoration.photos == card.photos,
+                    decoration.day == card.day, decoration.slot == card.slot
+                else { return card }
+                return decoration
+            }
+            let linked = enriched.filter { $0.isLinked && linkedHandOffs[$0.id] == nil }
+            let updated = base + linked
+            let appearsOrLeaves = (next[month] ?? []).isEmpty != updated.isEmpty
             let isAbove = top.map { month > $0.month || (month == $0.month && !$0.showsStart) } ?? false
             if appearsOrLeaves && isAbove { continue }
-            next[month] = result.cards
+            next[month] = updated
             shownAssessments[month] = result.assessment
         }
         if next != cards { cards = next }
         let shown = Set(next.lazy.filter { !$0.value.isEmpty }.map(\.key))
         if shown != months { months = shown }
-        matches?.markMealFits(Set(next.values.joined().flatMap(\.photos).map(\.id)))
+        matches?.markMealFits(Set(next.values.joined().filter { !$0.isLinked }.flatMap(\.photos).map(\.id)))
     }
 
     private static func open(_ cards: [PhotoMealCard], without handedOff: Set<String>) -> [PhotoMealCard] {

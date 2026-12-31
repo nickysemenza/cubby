@@ -67,6 +67,22 @@ const { definition, readSchemas } = defineEntityModel({
   key: "sourceTransactionRecord",
   edges: [
     fkEdge({
+      column: "Meal.sourceTransactionRecordId",
+      from: "meal",
+      to: "sourceTransactionRecord",
+      toEnd: {
+        role: "history",
+        label: "meals",
+        description: "Meals linked to this card charge.",
+      },
+      order: 7,
+      onDelete: {
+        code: "block-live-meals",
+        effect: "block",
+        description: "Unlink live meals before deleting this card charge.",
+      },
+    }),
+    fkEdge({
       column: "SourceTransactionRecord.eventId",
       from: "sourceTransactionRecord",
       to: "sourceTransactionRecord",

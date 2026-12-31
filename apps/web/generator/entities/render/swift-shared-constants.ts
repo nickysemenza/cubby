@@ -1,4 +1,9 @@
 import {
+  MEAL_HOME_FALLBACK_RADIUS_METERS,
+  MEAL_RESTAURANT_MATCH_RADIUS_METERS,
+  MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS,
+} from "@cubby/schemas/values/meal-restaurant";
+import {
   COACHING_MAX_CALORIE_CEILING_KCAL,
   COACHING_MAX_GAIN_RATE_PCT,
   COACHING_MAX_LOSS_RATE_PCT,
@@ -441,6 +446,9 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let staleRunGraceMinutes = ${STALE_RUN_GRACE_MINUTES}\n` +
         "    /// Days of direct Diary servings a food's history reads (`FOOD_HISTORY_DAYS`).\n" +
         `    public static let foodHistoryDays = ${FOOD_HISTORY_DAYS}\n` +
+        `    public static let mealRestaurantMatchRadiusMeters: Double = ${MEAL_RESTAURANT_MATCH_RADIUS_METERS}\n` +
+        `    public static let mealRestaurantMaxGpsAccuracyMeters: Double = ${MEAL_RESTAURANT_MAX_GPS_ACCURACY_METERS}\n` +
+        `    public static let mealHomeFallbackRadiusMeters: Double = ${MEAL_HOME_FALLBACK_RADIUS_METERS}\n\n` +
         "    /// Days a cooked batch stays offered as leftovers (`LEFTOVER_WINDOW_DAYS`).\n" +
         `    public static let leftoverWindowDays = ${LEFTOVER_WINDOW_DAYS}\n` +
         "    /// Recent days a new Health type uploads first (`HEALTH_RECENT_SYNC_DAYS`).\n" +

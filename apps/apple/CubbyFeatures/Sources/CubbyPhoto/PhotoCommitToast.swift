@@ -69,6 +69,8 @@ private struct PhotoCommitToast: View {
     private enum Content: Equatable {
         case uploading(PhotoCommitCoordinator.Upload)
         case undo(PendingPhotoCommitQueue.Job)
+        case linkUndo(PhotoCommitCoordinator.LinkUndo)
+        case linkFailure
         case failure(PhotoCommitCoordinator.Failure)
         case attention(PendingPhotoCommitQueue.Job)
         case saving(PendingPhotoCommitQueue.Job)
@@ -79,7 +81,9 @@ private struct PhotoCommitToast: View {
     /// An expiring Undo always wins: older failures and attention notices wait until its window
     /// closes, and a second hand-off adds its own bar, so no Undo is ever masked.
     private var contents: [Content] {
-        let undoable = coordinator.queue.undoableJobs.map(Content.undo)
+        let undoable =
+            coordinator.queue.undoableJobs.map(Content.undo)
+            + coordinator.linkUndos.reversed().map(Content.linkUndo)
         guard undoable.isEmpty else {
             return coordinator.uploads.reversed().map(Content.uploading) + undoable
         }
@@ -87,6 +91,7 @@ private struct PhotoCommitToast: View {
     }
 
     private var notice: Content? {
+        if coordinator.linkFailure { return .linkFailure }
         if let failure = coordinator.failure { return .failure(failure) }
         if let job = coordinator.queue.jobsNeedingAttention.last { return .attention(job) }
         if let upload = coordinator.uploads.last { return .uploading(upload) }
@@ -144,6 +149,24 @@ private struct PhotoCommitToast: View {
                 Button("Undo") { coordinator.undo(jobID: job.id) }
                     .fontWeight(.semibold)
                     .accessibilityIdentifier("photos.toast.undo")
+            case .linkUndo(let link):
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Saving meal details")
+                    Text(
+                        "Saves in \(Text(timerInterval: Date.now...max(.now, link.deadline), showsHours: false))"
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button("Undo") { coordinator.undoLink(link.id) }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("photos.toast.undoLink")
+            case .linkFailure:
+                Text("Couldn’t save meal details")
+                Spacer(minLength: 0)
+                Button("Retry") { coordinator.retryLink() }
+                Button("Dismiss") { coordinator.dismissLinkFailure() }
             case .saving(let job):
                 LoadingIndicator.spinner(label: "Saving", hiddenFromAccessibility: true)
                 Text("Adding to \(job.title)").lineLimit(1)

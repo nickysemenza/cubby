@@ -1,0 +1,253 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "49d3a193-b728-43c9-92ea-9a8a6e80f440",
+  "prevIds": [
+    "e09fa709-0718-4ff8-a520-04b0438dfc06"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Meal",
+        "placeId"
+      ],
+      "writes": [
+        "s|col|public.Meal.placeId",
+        "n|col|public.Meal.placeId",
+        "e|col|public.Meal.placeId"
+      ],
+      "reads": [
+        "n|tbl|public.Meal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Meal",
+        "sourceTransactionRecordId"
+      ],
+      "writes": [
+        "s|col|public.Meal.sourceTransactionRecordId",
+        "n|col|public.Meal.sourceTransactionRecordId",
+        "e|col|public.Meal.sourceTransactionRecordId"
+      ],
+      "reads": [
+        "n|tbl|public.Meal",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Meal",
+        "Meal_placeId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Meal_placeId_idx",
+        "n|idx|public.Meal_placeId_idx",
+        "e|idx|public.Meal_placeId_idx",
+        "n|rel|public.Meal_placeId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Meal",
+        "n|sch|public",
+        "n|col|public.Meal.placeId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Meal",
+        "Meal_sourceTransactionRecordId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Meal_sourceTransactionRecordId_idx",
+        "n|idx|public.Meal_sourceTransactionRecordId_idx",
+        "e|idx|public.Meal_sourceTransactionRecordId_idx",
+        "n|rel|public.Meal_sourceTransactionRecordId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Meal",
+        "n|sch|public",
+        "n|col|public.Meal.sourceTransactionRecordId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Meal"
+      ],
+      "writes": [
+        "s|fk|public.Meal.Meal_placeId_Place_id_fk",
+        "n|fk|public.Meal.Meal_placeId_Place_id_fk",
+        "e|fk|public.Meal.Meal_placeId_Place_id_fk",
+        "n|con|public.Meal.Meal_placeId_Place_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Meal",
+        "n|sch|public",
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.Meal.placeId",
+        "n|col|public.Place.id",
+        "e|uniqueness|public.Place.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Meal"
+      ],
+      "writes": [
+        "s|fk|public.Meal.Meal_sourceTransactionRecordId_SourceTransactionRecord_id_fk",
+        "n|fk|public.Meal.Meal_sourceTransactionRecordId_SourceTransactionRecord_id_fk",
+        "e|fk|public.Meal.Meal_sourceTransactionRecordId_SourceTransactionRecord_id_fk",
+        "n|con|public.Meal.Meal_sourceTransactionRecordId_SourceTransactionRecord_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Meal",
+        "n|sch|public",
+        "n|tbl|public.SourceTransactionRecord",
+        "n|sch|public",
+        "n|col|public.Meal.sourceTransactionRecordId",
+        "n|col|public.SourceTransactionRecord.id",
+        "e|uniqueness|public.SourceTransactionRecord.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Meal",
+        "name": "placeId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Meal",
+        "name": "sourceTransactionRecordId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Meal",
+        "name": "Meal_placeId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "placeId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"placeId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Meal",
+        "name": "Meal_sourceTransactionRecordId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sourceTransactionRecordId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"sourceTransactionRecordId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Meal",
+        "name": "Meal_placeId_Place_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "placeId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Place",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Meal",
+        "name": "Meal_sourceTransactionRecordId_SourceTransactionRecord_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "sourceTransactionRecordId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "SourceTransactionRecord",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    }
+  ]
+}
