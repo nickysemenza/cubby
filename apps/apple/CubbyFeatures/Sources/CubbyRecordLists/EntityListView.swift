@@ -904,7 +904,7 @@ package struct EntityListView: View {
                         Task { await model.moveGroupDimension(at: index, to: index + 1) }
                     }
                 }
-                Button("Remove", systemImage: CubbyIcon.excluded.systemName, role: .destructive) {
+                DestructiveButton("Remove", icon: .excluded) {
                     Task { await model.removeGroupDimension(at: index) }
                 }
             }

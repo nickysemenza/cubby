@@ -368,7 +368,7 @@
         }
 
         private var discardButton: some View {
-            Button("Mark as discarded", systemImage: CubbyIcon.delete.systemName, role: .destructive) {
+            DestructiveButton("Mark as discarded", icon: .delete) {
                 edit = InventoryShelfEditorRequest(item: item, section: .discard)
             }
         }

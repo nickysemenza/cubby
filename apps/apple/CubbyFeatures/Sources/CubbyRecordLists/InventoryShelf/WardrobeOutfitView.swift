@@ -318,10 +318,7 @@
                                 }
                             }
                         }
-                        Button(
-                            "Exclude from pairings", systemImage: CubbyIcon.excluded.systemName,
-                            role: .destructive
-                        ) {
+                        DestructiveButton("Exclude from pairings", icon: .excluded) {
                             excludedProductIDs.insert(piece.productId)
                             resetToLocal()
                         }

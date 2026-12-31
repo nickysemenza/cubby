@@ -184,6 +184,11 @@ private struct CubbyButtonSpecimen: View {
                     .disabled(true)
                 CubbyButton("Disabled secondary", role: .secondary) {}
                     .disabled(true)
+                Menu("Menu") {
+                    Button("Edit", systemImage: CubbyIcon.edit.systemName) { tapCount += 1 }
+                    Divider()
+                    DestructiveButton("Delete", icon: .delete) { tapCount += 1 }
+                }
             }
 
             CubbyButton(

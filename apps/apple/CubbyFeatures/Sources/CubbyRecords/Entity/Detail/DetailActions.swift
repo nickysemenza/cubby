@@ -152,18 +152,32 @@ struct PlacedActionMenuItem: View {
     let perform: (PlacedAction) -> Void
 
     var body: some View {
-        Button(role: action.isDestructive ? .destructive : nil) {
-            perform(action)
-        } label: {
-            Label {
-                Text(action.label)
-                if !action.enabled, let reason = action.reason { Text(reason) }
-            } icon: {
-                Image(action.symbol)
+        Group {
+            if action.isDestructive {
+                DestructiveButton {
+                    perform(action)
+                } label: {
+                    itemLabel
+                }
+            } else {
+                Button {
+                    perform(action)
+                } label: {
+                    itemLabel
+                }
             }
         }
         .disabled(!action.enabled)
         .accessibilityIdentifier("detail.\(entity.rawValue).more.\(action.id)")
+    }
+
+    private var itemLabel: some View {
+        Label {
+            Text(action.label)
+            if !action.enabled, let reason = action.reason { Text(reason) }
+        } icon: {
+            Image(action.symbol)
+        }
     }
 }
 

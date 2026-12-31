@@ -485,7 +485,7 @@ package struct PhotoViewer: View {
                 }
             }
             if photo.isBorrowed {
-                Button("Hide from this record", systemImage: CubbyIcon.hide.systemName, role: .destructive) {
+                DestructiveButton("Hide from this record", icon: .hide) {
                     Task {
                         await setImageHidden(
                             entity: subjectEntity, entityID: subjectID, imageID: ImageCode(imageID))
