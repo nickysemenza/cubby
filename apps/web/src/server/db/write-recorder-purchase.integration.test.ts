@@ -1187,6 +1187,7 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
   const matrixModes = [
     "none",
     "later_edit",
+    "unrelated_edit",
     "later_member_decision",
     "newly_attached_record",
     "freshness_update",
@@ -1240,6 +1241,19 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
       );
 
       if (mode === "later_edit") {
+        const edited = await getDb(ctx.db)
+          .update(expense)
+          .set({ notes: "Member edited the merge's adjustment line" })
+          .where(
+            and(
+              eq(expense.purchaseId, order.purchase.id),
+              eq(expense.lineKind, "other_adjustment"),
+            ),
+          )
+          .returning({ id: expense.id });
+        if (edited.length !== 1)
+          throw new Error("Expected one merge-created adjustment line");
+      } else if (mode === "unrelated_edit") {
         await getDb(ctx.db)
           .update(purchase)
           .set({ notes: "Member edited notes after merge" })
@@ -1290,7 +1304,10 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
         ctx.actor,
       );
 
-      const expectSuccess = mode === "none" || mode === "freshness_update";
+      const expectSuccess =
+        mode === "none" ||
+        mode === "freshness_update" ||
+        mode === "unrelated_edit";
       const result = await (async () => {
         if (!expectSuccess) {
           if (out.status !== "refused") {
@@ -1326,6 +1343,22 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
             ok: false,
             detail: `expected undone, got ${out.status}: ${out.reason}`,
           };
+        }
+        if (mode === "unrelated_edit") {
+          // The merge never changed notes, so undo keeps the later edit.
+          const [kept] = await getDb(ctx.db)
+            .select({ notes: purchase.notes })
+            .from(purchase)
+            .where(eq(purchase.id, order.purchase.id));
+          if (kept?.notes !== "Member edited notes after merge")
+            return { ok: false, detail: `later notes lost: ${kept?.notes}` };
+          await getDb(ctx.db)
+            .update(purchase)
+            .set({
+              notes: order.purchase.notes,
+              updatedAt: order.purchase.updatedAt,
+            })
+            .where(eq(purchase.id, order.purchase.id));
         }
         await refreshOracleReadSnapshots(ctx.db);
         const afterUndo = await snapshotAllPublicTables(ctx.db, {
