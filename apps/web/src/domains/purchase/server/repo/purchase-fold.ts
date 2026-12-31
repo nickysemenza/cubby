@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { type PurchaseId, parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import {
@@ -43,8 +43,11 @@ import {
   vendorAccount,
   emailPurchaseLink,
   expense,
+  financialTransactionAllocation,
+  importSourceOrder,
   product,
   purchase,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
@@ -209,6 +212,7 @@ const carryChargeMetadata = async (
   const selection = {
     vendorId: purchase.vendorId,
     vendorAccountId: purchase.vendorAccountId,
+    orderId: purchase.orderId,
     accountPartyId: vendorAccount.ledgerPartyId,
     purchaserOverrideId: purchase.purchaserOverrideId,
     defaultProjectId: purchase.defaultProjectId,
@@ -287,7 +291,10 @@ const carryChargeMetadata = async (
       "These Purchases belong to different vendor accounts.",
     );
   const mirrors = await tx
-    .select({ party: shopOrder.ledgerPartyId })
+    .select({
+      party: shopOrder.ledgerPartyId,
+      linkedPurchaseId: shopOrder.linkedPurchaseId,
+    })
     .from(shopOrder)
     .where(
       and(
@@ -324,12 +331,57 @@ const carryChargeMetadata = async (
     options.notes === undefined
       ? mergeNotes(survivor.notes, dead.notes)
       : options.notes;
+  const deadIsPaymentOnly =
+    dead.orderId === null &&
+    dead.statedTotal != null &&
+    !mirrors.some((row) => row.linkedPurchaseId === deadId)
+      ? await Promise.all([
+          tx
+            .select({ id: financialTransactionAllocation.id })
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                eq(financialTransactionAllocation.purchaseId, deadId),
+                notDeleted(financialTransactionAllocation),
+              ),
+            )
+            .limit(1),
+          tx
+            .select({ id: expense.id })
+            .from(expense)
+            .where(
+              and(
+                eq(expense.purchaseId, deadId),
+                notDeleted(expense),
+                ne(expense.lineBasis, "allocation"),
+              ),
+            )
+            .limit(1),
+          tx
+            .select({ id: sourceOrderObservation.id })
+            .from(sourceOrderObservation)
+            .where(eq(sourceOrderObservation.purchaseId, deadId))
+            .limit(1),
+          tx
+            .select({ id: importSourceOrder.id })
+            .from(importSourceOrder)
+            .where(eq(importSourceOrder.purchaseId, deadId))
+            .limit(1),
+        ]).then(
+          ([allocs, nonAllocExpenses, obsRows, legacyOrderRows]) =>
+            allocs.length > 0 &&
+            nonAllocExpenses.length === 0 &&
+            obsRows.length === 0 &&
+            legacyOrderRows.length === 0,
+        )
+      : false;
   // An FX fold keeps the settled charge's USD total over a foreign estimate.
   const fxHeader = (row: typeof survivor) => ({
     ...row,
     statedTotal: row.statedTotal == null ? null : moneyToMinor(row.statedTotal),
   });
   const settledFromDead =
+    !deadIsPaymentOnly &&
     fxFoldSettledSide(fxHeader(survivor), fxHeader(dead))?.shortcode ===
       dead.shortcode &&
     dead.statedTotal != null &&
@@ -369,9 +421,11 @@ const carryChargeMetadata = async (
       dead.itemizationExpectation,
     ),
 
-    statedTotal: settledFromDead
-      ? dead.statedTotal
-      : carryMissing(survivor.statedTotal, dead.statedTotal),
+    statedTotal: deadIsPaymentOnly
+      ? undefined
+      : settledFromDead
+        ? dead.statedTotal
+        : carryMissing(survivor.statedTotal, dead.statedTotal),
     displayLabel: carryMissing(survivor.displayLabel, dead.displayLabel),
     notes: notes !== survivor.notes ? notes : undefined,
     date: carryMissing(survivor.date, dead.date),
@@ -394,9 +448,11 @@ const carryChargeMetadata = async (
     carried,
     deadVendorId: dead.vendorId,
     survivorVendorId: survivor.vendorId,
-    discardedStatedTotal: settledFromDead
-      ? discardedStatedTotalOf(dead.statedTotal, survivor.statedTotal)
-      : discardedStatedTotalOf(survivor.statedTotal, dead.statedTotal),
+    discardedStatedTotal: deadIsPaymentOnly
+      ? undefined
+      : settledFromDead
+        ? discardedStatedTotalOf(dead.statedTotal, survivor.statedTotal)
+        : discardedStatedTotalOf(survivor.statedTotal, dead.statedTotal),
     survivorStatedTotal: settledFromDead
       ? dead.statedTotal
       : survivor.statedTotal,

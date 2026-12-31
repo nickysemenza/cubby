@@ -4,6 +4,7 @@
  */
 import type { AuditEntityKind } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type {
   InventoryId,
   ProductId,
@@ -189,9 +190,63 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
   },
 
   FinancialTransactionAllocation: {
-    afterRestore: async ({ tx, ids, summary, purchaseSnapshots }) => {
+    afterRestore: async ({
+      tx,
+      ids,
+      summary,
+      purchaseSnapshots,
+      receiptId,
+    }) => {
       for (const pid of summary.preUndoPurchaseIds) {
         purchaseSnapshots.add(pid as PurchaseId);
+      }
+      const revivedPurchaseIds = summary.entityLiveChanges
+        .filter(
+          (c) =>
+            c.kind === "purchase" && !c.wasLiveBeforeUndo && c.isLiveAfterUndo,
+        )
+        .map((c) => c.id);
+      if (revivedPurchaseIds.length > 0) {
+        const invalidRes = await tx.execute<{
+          txId: string | null;
+          txShortcode: string | null;
+          status: string | null;
+          deletedAt: Date | null;
+        }>(sql`
+          SELECT
+            ft.id::text AS "txId",
+            ft.shortcode AS "txShortcode",
+            ft.status,
+            ft."deletedAt"
+          FROM "FinancialTransactionAllocation" fta
+          JOIN "Purchase" p ON p.id = fta."purchaseId"
+          LEFT JOIN "FinancialTransaction" ft ON ft.id = fta."transactionId"
+          WHERE fta."purchaseId" = ANY(${uuidArrayParam(revivedPurchaseIds)})
+            AND ${notDeleted("fta")}
+            AND ${notDeleted("p")}
+            AND (ft.id IS NULL OR ft."deletedAt" IS NOT NULL OR ft.status = ${financialTransactionStatus.enum.void})
+          ORDER BY fta."purchaseId", fta."transactionId"
+        `);
+        if (invalidRes.rows.length > 0) {
+          throw new WriteReceiptUndoConflictError(
+            receiptId,
+            invalidRes.rows.map((r) => ({
+              tableName: "FinancialTransaction",
+              pkKey: JSON.stringify({ id: r.txId ?? "missing" }),
+              entityKind: r.txId ? "financialTransaction" : undefined,
+              entityId: r.txId ?? undefined,
+              entityShortcode: r.txShortcode ?? undefined,
+              label: r.txShortcode
+                ? `FinancialTransaction ${r.txShortcode}`
+                : "FinancialTransaction",
+              reason: "constraint_violation",
+              detail:
+                r.txId === null || r.deletedAt !== null
+                  ? "The bank transaction behind a restored purchase was deleted after this merge."
+                  : "The bank transaction behind a restored purchase was voided after this merge.",
+            })),
+          );
+        }
       }
       if (ids.length === 0) return;
       const res = await tx.execute<{ purchaseId: string }>(sql`

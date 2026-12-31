@@ -14792,22 +14792,6 @@ async function loadOrderCandidateGraph(
       : [];
 
   const purchaseIds = purchaseRows.map((p) => p.id);
-  const canonOrderKey = canonOrderId ? normalizeOrderKey(canonOrderId) : null;
-  const anchoredPurchaseIds = [
-    ...new Set([
-      ...(linkedPurchaseId ? [linkedPurchaseId] : []),
-      ...(observation.purchaseId ? [observation.purchaseId] : []),
-      ...(canonOrderKey
-        ? purchaseRows
-            .filter(
-              (p) =>
-                p.orderId !== null &&
-                normalizeOrderKey(p.orderId) === canonOrderKey,
-            )
-            .map((p) => p.id)
-        : []),
-    ]),
-  ];
   const [allExpenses, allAllocs, distinctPurchaseIds, boundObsRows] =
     await Promise.all([
       purchaseIds.length > 0 ? readExpensesOf(q, purchaseIds) : [],
@@ -14816,7 +14800,6 @@ async function loadOrderCandidateGraph(
         `orderObservation:${observation.id}`,
         eventKey,
         `purchaseEvent:${eventKey}`,
-        ...anchoredPurchaseIds.map((id) => `purchase:${id}`),
       ]),
       purchaseIds.length > 0
         ? q
@@ -15744,15 +15727,26 @@ export async function refundPairedGraphIds(
   tx: Database,
   expenses: readonly (typeof expense.$inferSelect)[],
   allocations: readonly (typeof financialTransactionAllocation.$inferSelect)[],
-): Promise<{ expenseIds: Set<string>; allocationIds: Set<string> }> {
-  const credits = expenses.filter(
-    (e) => e.bookingTransactionCode && e.cost !== null && e.cost < 0n,
+): Promise<{
+  expenseIds: Set<string>;
+  allocationIds: Set<string>;
+  unmatchedRefundCodes: Set<string>;
+}> {
+  const booked = expenses.filter(
+    (e) =>
+      e.deletedAt === null &&
+      e.bookingTransactionCode !== null &&
+      e.economicRole !== "reimbursement",
   );
   const creditAllocs = allocations.filter(
     (a) => a.deletedAt === null && a.amountMinor < 0n,
   );
-  if (!credits.length || !creditAllocs.length)
-    return { expenseIds: new Set(), allocationIds: new Set() };
+  if (!booked.length || !creditAllocs.length)
+    return {
+      expenseIds: new Set(),
+      allocationIds: new Set(),
+      unmatchedRefundCodes: new Set(),
+    };
   const transactions = await repositoryQueries(tx)
     .select({
       id: financialTransaction.id,
@@ -15770,7 +15764,7 @@ export async function refundPairedGraphIds(
       ),
     );
   return pairedRefundIds(
-    credits,
+    booked,
     creditAllocs,
     new Map(transactions.map((t) => [t.id, t])),
   );
@@ -15783,52 +15777,58 @@ function pairedRefundIds(
     string,
     Pick<typeof financialTransaction.$inferSelect, "shortcode" | "status">
   >,
-): { expenseIds: Set<string>; allocationIds: Set<string> } {
-  const creditAllocs = allocations.filter(
-    (a) => a.deletedAt === null && a.amountMinor < 0n,
-  );
-  const pairs = creditAllocs.flatMap((a) => {
+): {
+  expenseIds: Set<string>;
+  allocationIds: Set<string>;
+  unmatchedRefundCodes: Set<string>;
+} {
+  const allocByCode = new Map<string, { totalMinor: bigint; ids: string[] }>();
+  for (const a of allocations) {
+    if (a.deletedAt !== null || a.amountMinor >= 0n) continue;
     const linked = byId.get(a.transactionId);
-    return linked
-      ? [
-          {
-            transactionCode: linked.shortcode,
-            amountMinor: a.amountMinor,
-            live: linked.status !== "void",
-          },
-        ]
-      : [];
-  });
-  const pairedExpenses = expenses.filter((e) =>
-    isRefundPairedLine(
-      {
-        costMinor: e.cost,
-        bookingTransactionCode: e.bookingTransactionCode,
-      },
-      pairs,
-    ),
-  );
-  const pairedCodes = new Set(
-    pairedExpenses.flatMap((e) =>
-      e.bookingTransactionCode ? [e.bookingTransactionCode] : [],
-    ),
-  );
-  const allocationIds = new Set(
-    creditAllocs
-      .filter((a) => {
-        const linked = byId.get(a.transactionId);
-        return (
-          linked &&
-          linked.status !== "void" &&
-          pairedCodes.has(linked.shortcode)
-        );
-      })
-      .map((a) => a.id),
-  );
-  return {
-    expenseIds: new Set(pairedExpenses.map((e) => e.id)),
-    allocationIds,
-  };
+    if (!linked || linked.status === "void") continue;
+    const entry = allocByCode.get(linked.shortcode) ?? {
+      totalMinor: 0n,
+      ids: [],
+    };
+    entry.totalMinor += a.amountMinor;
+    entry.ids.push(a.id);
+    allocByCode.set(linked.shortcode, entry);
+  }
+
+  const expensesByCode = new Map<string, (typeof expense.$inferSelect)[]>();
+  for (const e of expenses) {
+    if (
+      e.deletedAt !== null ||
+      !e.bookingTransactionCode ||
+      e.economicRole === "reimbursement"
+    )
+      continue;
+    const list = expensesByCode.get(e.bookingTransactionCode) ?? [];
+    list.push(e);
+    expensesByCode.set(e.bookingTransactionCode, list);
+  }
+
+  const expenseIds = new Set<string>();
+  const allocationIds = new Set<string>();
+  const unmatchedRefundCodes = new Set<string>();
+  for (const [code, allocGroup] of allocByCode) {
+    const linkedExpenses = expensesByCode.get(code);
+    if (!linkedExpenses?.length) continue;
+    if (linkedExpenses.some((e) => e.cost === null || e.cost >= 0n)) {
+      unmatchedRefundCodes.add(code);
+      continue;
+    }
+    const expenseTotal = sumMinor(linkedExpenses.map((e) => e.cost!));
+    if (expenseTotal !== allocGroup.totalMinor) {
+      unmatchedRefundCodes.add(code);
+      continue;
+    }
+    for (const e of linkedExpenses) expenseIds.add(e.id);
+    for (const id of allocGroup.ids) allocationIds.add(id);
+  }
+
+  return { expenseIds, allocationIds, unmatchedRefundCodes };
 }
 
 async function hasUnlinkedOrderSpending(
@@ -20228,13 +20228,22 @@ async function reconcileRegularOrderObservationTarget(
     );
   }
   const { purchaserId, purchaserOverrideId, vendorAccountId } = observedTarget;
-  const match = await matchReceiptPayment(tx, observedTarget.match, {
+  const resolvedMatch = await matchReceiptPayment(tx, observedTarget.match, {
     effectiveVendorId,
     vendorRow,
     candidate,
     booking: initialBooking,
     purchaserId,
   });
+  const match =
+    resolvedMatch.kind === "merge_bank_into_itemized" &&
+    (
+      await loadDistinctPurchaseIds(tx, [
+        `purchase:${resolvedMatch.survivor.id}`,
+      ])
+    ).has(resolvedMatch.bankDuplicate.id)
+      ? ({ kind: "existing_order", purchase: resolvedMatch.survivor } as const)
+      : resolvedMatch;
   if (match.kind === "ambiguous") {
     if (match.reason === "unowned_sibling_order")
       return receiptTargetConflict(

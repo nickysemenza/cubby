@@ -506,6 +506,12 @@ export async function settleMergedPurchase(
       : Promise.resolve(false),
   ]);
 
+  if (refundGraph.unmatchedRefundCodes.size > 0)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `${keeper.shortcode} has credit expenses whose total does not match the linked refund allocation (${[...refundGraph.unmatchedRefundCodes].sort().join(", ")}); review the refund lines before merging.`,
+    );
+
   const retained = liveExpenses.filter(
     (e) =>
       !e.future &&

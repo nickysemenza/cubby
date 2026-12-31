@@ -18,7 +18,9 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
+import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { updateFinancialTransactions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { SETTLEMENT_ADJUSTMENT_FIELD } from "~/domains/purchase-money/server/policy/cross-store-merge";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
@@ -1573,5 +1575,387 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.primaryEntityId, bankDonor.purchase.id));
     expect(openNy).toEqual([]);
+  });
+
+  it.each(["updateFinancialTransactions", "updateBankTransactions"] as const)(
+    "11. undo refuses when the charge behind a merged bank placeholder was voided via %s",
+    async (voidPath) => {
+      const world = await seedWorld();
+      const order = await seedOrder(world, {
+        orderId: `SYN-VOID-${voidPath}`,
+        lines: [{ name: "Synthetic Voided Item", costMinor: 5000n }],
+      });
+      const bankDonor = await seedBankDonor(world, {
+        vendorId: world.orderStore.id,
+        merchant: world.orderStore.name,
+        amountMinor: 5000n,
+      });
+
+      await mergePurchases(
+        ctx.db,
+        {
+          keepId: codeOf(order.purchase),
+          mergeIds: [codeOf(bankDonor.purchase)],
+        },
+        ctx.actor,
+      );
+      const receiptId = await getUndoableReceiptId(
+        ctx.db,
+        order.purchase.shortcode,
+      );
+
+      if (voidPath === "updateFinancialTransactions") {
+        await updateFinancialTransactions(
+          ctx.db,
+          [
+            {
+              shortcode: parseShortcodeFor(
+                "financialTransaction",
+                bankDonor.tx.shortcode,
+              ),
+              data: { status: "void" },
+            },
+          ],
+          ctx.actor,
+        );
+      } else {
+        await updateBankTransactions(
+          ctx.db,
+          [{ id: bankDonor.tx.id, values: { status: "void" } }],
+          ctx.actor,
+        );
+      }
+
+      const beforeUndo = await snapshotAllPublicTables(ctx.db, {
+        includeReceipts: true,
+      });
+      const out = await runUndoMerge(
+        ctx.db,
+        { id: order.purchase.shortcode, receiptId },
+        ctx.actor,
+      );
+
+      expect(out.status).toBe("refused");
+      if (out.status === "refused") {
+        assertPublicConflictOutput(out);
+      }
+
+      const afterUndo = await snapshotAllPublicTables(ctx.db, {
+        includeReceipts: true,
+      });
+      expect(diffExactWholeDatabase(beforeUndo, afterUndo)).toEqual([]);
+
+      const liveExpenses = await getDb(ctx.db)
+        .select({ id: expense.id, cost: expense.cost })
+        .from(expense)
+        .where(
+          and(
+            notDeleted(expense),
+            sql`${expense.purchaseId} IN (${order.purchase.id}::uuid, ${bankDonor.purchase.id}::uuid)`,
+          ),
+        );
+      expect(liveExpenses).toHaveLength(1);
+    },
+  );
+
+  it("12. after undo, replaying a null-orderId observation (system actor) does not re-fold the distinct pair", async () => {
+    const world = await seedWorld();
+    const order = await seedOrder(world, {
+      orderId: null,
+      lines: [{ name: "Synthetic Orderless Item", costMinor: 5800n }],
+    });
+    const bankDonor = await seedBankDonor(world, {
+      vendorId: world.orderStore.id,
+      merchant: world.orderStore.name,
+      amountMinor: 5800n,
+    });
+
+    await foldPurchasePair(ctx.db, {
+      primary: {
+        id: order.purchase.id,
+        shortcode: order.purchase.shortcode,
+        orderId: null,
+      },
+      secondary: {
+        id: bankDonor.purchase.id,
+        shortcode: bankDonor.purchase.shortcode,
+        orderId: null,
+      },
+      actor: systemActor(),
+    });
+    const receiptId = await getUndoableReceiptId(
+      ctx.db,
+      order.purchase.shortcode,
+    );
+    const undone = await runUndoMerge(
+      ctx.db,
+      { id: order.purchase.shortcode, receiptId },
+      ctx.actor,
+    );
+    expect(undone).toMatchObject({ status: "undone" });
+
+    const [replayedObs] = await appendOrderEvidence(ctx.db, [
+      {
+        orderKey: sourceOrderKey({
+          vendorId: world.orderStore.id,
+          orderId: null,
+          orderLocator: "syn-null-order-replay",
+        }),
+        input: {
+          vendorId: world.orderStore.id,
+          vendorAccountId: null,
+          ledgerPartyId: world.party.id,
+          runId: null,
+          source: {
+            kind: "mail_message",
+            externalKey: "mail:syn-null-order-replay",
+            checksum: "a".repeat(64),
+          },
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: null,
+              orderedAt: ORDER_DATE,
+              merchant: world.orderStore.name,
+              currency: "USD",
+              printedGrandTotal: 58,
+              sourceEvent: "confirmation",
+              lines: [
+                {
+                  title: "Synthetic Orderless Item",
+                  amount: 58,
+                  costType: "materials",
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+            },
+          },
+        },
+      },
+    ]);
+
+    const reconciled = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: replayedObs!.id },
+      { actor: systemActor() },
+    );
+    expect(reconciled.kind).not.toBe("merged_duplicate");
+
+    const bothLive = await getDb(ctx.db)
+      .select({ id: purchase.id, deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(
+        sql`${purchase.id} IN (${order.purchase.id}::uuid, ${bankDonor.purchase.id}::uuid)`,
+      );
+    expect(bothLive).toHaveLength(2);
+    expect(bothLive.every((r) => r.deletedAt === null)).toBe(true);
+  });
+
+  it("13. a distinct ruling on an older sibling-store purchase outside the reuse window does not block the current $42 order", async () => {
+    const world = await seedWorld();
+    const primaryStore = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Sibling Primary",
+      website: "https://www.amazon.com",
+    });
+    const siblingStore = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Sibling Grocery",
+      website: "https://www.wholefoodsmarket.com",
+    });
+
+    const olderSibling = await seedOrder(world, {
+      vendorId: siblingStore.id,
+      orderId: "SYN-REUSE-42",
+      date: "2024-01-10",
+      lines: [{ name: "Synthetic Old Sibling Item", costMinor: 4200n }],
+    });
+    const currentOrder = await seedOrder(world, {
+      vendorId: primaryStore.id,
+      orderId: "SYN-REUSE-42",
+      date: ORDER_DATE,
+      lines: [{ name: "Synthetic Current Item", costMinor: 4200n }],
+    });
+    const bankDonor = await seedBankDonor(world, {
+      vendorId: primaryStore.id,
+      merchant: primaryStore.name,
+      date: ORDER_DATE,
+      amountMinor: 4200n,
+    });
+
+    const [subj, other] = [
+      `purchase:${olderSibling.purchase.id}`,
+      `purchase:${bankDonor.purchase.id}`,
+    ].sort();
+    await getDb(ctx.db).insert(decision).values({
+      channel: decisionChannel.enum.identity,
+      subject: subj!,
+      slot: other!,
+      field: null,
+      kind: decisionKind.enum.distinct,
+      value: null,
+      other: other!,
+      proposalHash: null,
+      actorKind: decisionActorKind.enum.member,
+      actorId: ctx.actor.userId,
+    });
+
+    const [obs] = await appendOrderEvidence(ctx.db, [
+      {
+        orderKey: sourceOrderKey({
+          vendorId: primaryStore.id,
+          orderId: "SYN-REUSE-42",
+        }),
+        input: {
+          vendorId: primaryStore.id,
+          vendorAccountId: null,
+          ledgerPartyId: world.party.id,
+          runId: null,
+          source: {
+            kind: "mail_message",
+            externalKey: "mail:syn-reuse-42",
+            checksum: "b".repeat(64),
+          },
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: "SYN-REUSE-42",
+              orderedAt: ORDER_DATE,
+              merchant: primaryStore.name,
+              currency: "USD",
+              printedGrandTotal: 42,
+              sourceEvent: "confirmation",
+              lines: [
+                {
+                  title: "Synthetic Current Item",
+                  amount: 42,
+                  costType: "materials",
+                  lineKind: "principal",
+                },
+              ],
+              payments: [],
+            },
+          },
+        },
+      },
+    ]);
+
+    const reconciled = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs!.id },
+      { actor: systemActor() },
+    );
+    expect(reconciled).toMatchObject({
+      kind: "merged_duplicate",
+      purchaseId: currentOrder.purchase.id,
+    });
+
+    const [foldedBank] = await getDb(ctx.db)
+      .select({ deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(eq(purchase.id, bankDonor.purchase.id));
+    expect(foldedBank?.deletedAt).not.toBeNull();
+  });
+
+  it("14. cross-store merge refuses when two credit lines share one refund allocation and exceed its amount", async () => {
+    const world = await seedWorld();
+    const order = await seedOrder(world, {
+      orderId: "SYN-REFUND-EXCESS-1",
+      lines: [{ name: "Synthetic Refunded Item", costMinor: 10_000n }],
+    });
+    const refundTx = await seedBankTransaction(ctx.db, {
+      accountId: world.cardAccount.id,
+      amount: -2000n,
+      kind: "refund",
+      status: "posted",
+      merchant: world.orderStore.name,
+      rawDescription: world.orderStore.name,
+      transactionDate: ORDER_DATE,
+      postedDate: ORDER_DATE,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "FinancialTransactionAllocation",
+      [
+        {
+          transactionId: refundTx.id,
+          purchaseId: order.purchase.id,
+          amountMinor: -2000n,
+          confirmsMerchant: true,
+        },
+      ],
+      ctx.actor,
+    );
+    for (const label of ["Synthetic Credit A", "Synthetic Credit B"]) {
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.purchase.id,
+        name: label,
+        cost: -2000n,
+        date: ORDER_DATE,
+        costType: "materials",
+        trade: "other",
+        lineKind: "other_adjustment",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+        future: false,
+        bookingTransactionCode: refundTx.shortcode,
+      });
+    }
+    const crossDonor = await seedBankDonor(world, {
+      vendorId: world.bankStore.id,
+      amountMinor: 10_000n,
+    });
+
+    await expect(
+      mergePurchases(
+        ctx.db,
+        {
+          keepId: codeOf(order.purchase),
+          mergeIds: [codeOf(crossDonor.purchase)],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/does not match the linked refund allocation/u);
+
+    const [donorRow] = await getDb(ctx.db)
+      .select({ deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(eq(purchase.id, crossDonor.purchase.id));
+    expect(donorRow?.deletedAt).toBeNull();
+  });
+
+  it("15. payment-only bank donors never fill an order's null statedTotal", async () => {
+    const world = await seedWorld();
+    const order = await seedOrder(world, {
+      orderId: "SYN-NULL-STATED-1",
+      statedTotalMinor: null,
+      lines: [{ name: "Synthetic Null-Total Item", costMinor: 5000n }],
+    });
+    const donorA = await seedBankDonor(world, {
+      vendorId: world.bankStore.id,
+      amountMinor: 3000n,
+    });
+    const donorB = await seedBankDonor(world, {
+      vendorId: world.bankStore.id,
+      amountMinor: 2000n,
+    });
+
+    await mergePurchases(
+      ctx.db,
+      {
+        keepId: codeOf(order.purchase),
+        mergeIds: [codeOf(donorA.purchase), codeOf(donorB.purchase)],
+      },
+      ctx.actor,
+    );
+
+    const [survivor] = await getDb(ctx.db)
+      .select({ statedTotal: purchase.statedTotal })
+      .from(purchase)
+      .where(eq(purchase.id, order.purchase.id));
+    expect(survivor?.statedTotal).toBeNull();
   });
 });
