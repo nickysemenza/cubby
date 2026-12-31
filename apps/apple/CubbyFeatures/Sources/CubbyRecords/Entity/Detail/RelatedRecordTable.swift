@@ -47,9 +47,9 @@ struct RelatedTableGeometry: Equatable {
     static let spacing = CubbyTokens.Space.md
     /// Narrower than this, a pinned name and one column leave nothing to scroll, so rows read better.
     static let minimumWidth: CGFloat = 360
-    /// A receipt pins its cost as well as its item, so it needs this much before a category shows
-    /// whole between them.
-    static let receiptMinimumWidth: CGFloat = 560
+    /// A receipt pins its cost as well as its item, so it needs room for a quantity and a whole
+    /// category between them at their narrowest.
+    static let receiptMinimumWidth: CGFloat = 500
 
     let widths: [CGFloat]
     let total: CGFloat
