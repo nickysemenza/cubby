@@ -891,8 +891,9 @@ describe("SourcesObservability", () => {
     expect(screen.getByText("No snapshot yet")).toBeVisible();
     expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
     const refresh = screen.getByRole("button", { name: "Refresh" });
-    expect(refresh).toBeEnabled();
-    expect(refresh).toHaveAccessibleDescription(/wake/i);
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAccessibleDescription(/resumes/i);
+    expect(screen.queryByText(/Refresh now/i)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Email intake" }),
     ).not.toBeInTheDocument();

@@ -9,6 +9,7 @@ import {
   type ErrorDiagnostics,
 } from "~/lib/error-diagnostics";
 import { isAbortError, isFetchNetworkTypeError } from "~/lib/error-utils";
+import { NIGHT_SNAPSHOT_READ_OPERATIONS } from "~/lib/night-snapshot-operations";
 import { OperationError } from "~/lib/operation-error";
 import {
   OPERATION_TRACE_HEADERS,
@@ -414,7 +415,7 @@ function queryBatcherFor(headers: HeadersInit) {
 }
 
 const UNBATCHED_QUERY_OPERATIONS = new Set<OperationId>([
-  "observability.householdPulse",
+  ...NIGHT_SNAPSHOT_READ_OPERATIONS,
   "search.grouped",
 ]);
 

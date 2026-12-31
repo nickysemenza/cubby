@@ -333,7 +333,7 @@ export function QualityPage({
               icon={NightModeIcon}
               description={
                 overview.meta.quietHoursActive
-                  ? `Quiet hours are active${until}. Refresh to compute a snapshot now.`
+                  ? `Quiet hours are active${until}. Live reads resume after quiet hours.`
                   : "Refresh to compute the first snapshot."
               }
             >

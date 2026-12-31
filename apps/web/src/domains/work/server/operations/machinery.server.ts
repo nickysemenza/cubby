@@ -9,8 +9,8 @@ import { memberPulse } from "~/domains/observability/server/operations/observabi
 import { answerRepairQuestion } from "~/domains/retailer-capture/server/operations/answer-repair-question";
 import { machineryContract } from "~/domains/work/machinery.contract";
 import { runBackgroundWorkNow } from "~/domains/work/server/repo/background-work-control";
-import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
-import { readScheduledJobs } from "~/domains/work/server/repo/scheduled-jobs";
+import { readBackgroundWorkSnapshot } from "~/domains/work/server/repo/background-work-read";
+import { readScheduledJobsSnapshot } from "~/domains/work/server/repo/scheduled-jobs";
 import { runScheduledJobNow } from "~/domains/work/server/service/run-scheduled-job-now";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -42,11 +42,11 @@ async function requireDirectParty(
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   healthDigest: async (ctx) => healthDigest.parse(await memberPulse(ctx)),
   scheduledJobs: (context) =>
-    workRead(context.db, (db) => readScheduledJobs(db)),
+    workRead(context.db, (db) => readScheduledJobsSnapshot(db)),
   backgroundWork: (context, input) =>
     workRead(context.db, async (db) => {
       try {
-        return await readBackgroundWork(db, context.actorContext, {
+        return await readBackgroundWorkSnapshot(db, context.actorContext, {
           ...input,
           summary: !input.groupKey && !input.itemId,
         });

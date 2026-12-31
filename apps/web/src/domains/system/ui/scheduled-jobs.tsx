@@ -279,13 +279,15 @@ function ScheduleSummary({
             ? now === undefined
               ? formatInstant(data.lastMailCheck, "clock")
               : formatCompactRelative(data.lastMailCheck, now)
-            : data.schedulerAvailable
+            : data.schedulerAvailable && data.runsAvailable
               ? "None"
               : "Unavailable",
           context: data.lastMailCheck
             ? `${formatInstant(data.lastMailCheck, "dateShortTime")} PT`
             : data.schedulerAvailable
-              ? "No recorded check"
+              ? data.runsAvailable
+                ? "No recorded check"
+                : "Run history unavailable overnight"
               : "Scheduler status unavailable",
         },
         {
@@ -304,13 +306,17 @@ function ScheduleSummary({
             <RecordPillHost host="prose">
               <EntityRefLink entity="run" id={data.maintenance.runId} />
             </RecordPillHost>
-          ) : (
+          ) : data.runsAvailable ? (
             "Not run"
+          ) : (
+            "Unavailable"
           ),
           context: data.maintenance ? (
             <MaintenanceStatus status={data.maintenance.status} />
-          ) : (
+          ) : data.runsAvailable ? (
             "No retained run"
+          ) : (
+            "Run history unavailable overnight"
           ),
         },
       ]}

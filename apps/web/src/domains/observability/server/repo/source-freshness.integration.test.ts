@@ -3,7 +3,7 @@ import { testUserId } from "@cubby/schemas/testing";
 import { recordUtilityInput } from "@cubby/schemas/utility";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
@@ -87,6 +87,9 @@ const monarchCoverage = (from: string, to: string) => ({
 });
 
 describe("source freshness and overdue reminders", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const ctx = withTestDb();
 
   it("enforces Monarch rules (incomplete chunk, old backfill, completed empty window, rhythm bounds)", async () => {
@@ -538,6 +541,9 @@ describe("source freshness and overdue reminders", () => {
   });
 
   it("shows Health only to its owner and keeps it out of the other member and shared snapshot", async () => {
+    // Noon PT: quiet hours read only the Durable Object copy, never this row.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-23T20:00:00.000Z"));
     const conn = getDb(ctx.db);
     const ownerParty = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Owner",

@@ -378,7 +378,7 @@ describe("/system/quality console", () => {
     expect(within(row).getByText("60")).toBeVisible();
   });
 
-  it("refreshes a cold night snapshot only on request", async () => {
+  it("keeps a cold night snapshot off Postgres without prompting to refresh", async () => {
     answer = {
       meta: {
         computedAt: null,
@@ -396,15 +396,9 @@ describe("/system/quality console", () => {
     ).toBeVisible();
     expect(screen.getByText("No snapshot yet")).toBeVisible();
     expect(screen.queryByText("Entity scorecard")).toBeNull();
+    expect(screen.queryByText(/Refresh to compute a snapshot now/i)).toBeNull();
     const refresh = screen.getByRole("button", { name: /Refresh/ });
-    expect(refresh).toBeEnabled();
-    answer = {
-      meta: { ...META, nightMode: true, quietHoursActive: true },
-      data: DATA,
-    };
-    fireEvent.click(refresh);
-    expect(await screen.findByText("Fresh read")).toBeVisible();
-    expect(screen.getByText("Entity scorecard")).toBeVisible();
+    expect(refresh).toBeDisabled();
   });
 
   it("skips supplemental lineage reads client-side during quiet hours even with stale daytime metadata", async () => {

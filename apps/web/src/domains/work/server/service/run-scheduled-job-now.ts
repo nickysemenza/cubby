@@ -2,7 +2,10 @@ import type { ActorContext } from "@cubby/schemas/context";
 
 import { launchMaintenanceRun } from "~/domains/maintenance/server/service/maintenance.service";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
-import { readScheduledJobs } from "~/domains/work/server/repo/scheduled-jobs";
+import {
+  readScheduledJobs,
+  refreshScheduledJobsSnapshot,
+} from "~/domains/work/server/repo/scheduled-jobs";
 import { liveScheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import type { Database } from "~/server/db/database";
 import {
@@ -43,5 +46,9 @@ export async function runScheduledJobNow(
     jobKey: descriptor.key,
     manual: true,
   });
-  return started ? { started: true, reason: "enqueued" } : { started: false };
+  if (started) {
+    await refreshScheduledJobsSnapshot(db).catch(() => undefined);
+    return { started: true, reason: "enqueued" };
+  }
+  return { started: false };
 }

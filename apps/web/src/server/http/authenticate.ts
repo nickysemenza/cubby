@@ -79,6 +79,8 @@ export type AuthPolicy = {
   readonly freshSession?: true;
   /** Only for a dedicated household pulse read, with its path checked against the body. */
   readonly householdPulse?: true;
+  /** Only for dedicated quiet-hours snapshot reads, with path checked against the body. */
+  readonly nightSnapshotRead?: true;
 };
 
 export const BROWSER_AUTH = {
@@ -485,6 +487,27 @@ async function verifyPulseSession(
   return result;
 }
 
+/** Quiet-hours auth for dedicated night-snapshot reads. An open page polls all
+ * night, so a session missing from the cache is verified once and remembered:
+ * one database wake per session, never one per poll. API keys verify as usual. */
+async function verifyNightSnapshotSession(
+  ports: AuthPorts,
+  request: Request,
+  credential: Credential,
+  policy: AuthPolicy,
+): Promise<Verified | null> {
+  const presented = presentedSessionToken(request.headers, {
+    ignoreSessionData: true,
+  });
+  if (presented?.credential === credential) {
+    const cached = await readDoorbellSession(
+      await sessionTokenHash(presented.token),
+    );
+    if (cached) return verifiedFromCachedSession(cached, policy.surface);
+  }
+  return verifyPulseSession(ports, request, credential, policy, false);
+}
+
 function verifiedFromCachedSession(
   session: {
     userId: string;
@@ -575,6 +598,9 @@ export function createAuthenticator(ports: AuthPorts) {
       requestUrl.pathname === "/api/operations/imageProcessing.pull";
     const quiet = quietHoursEnd(new Date()) !== null;
     const pulseNight = Boolean(policy.householdPulse && quiet);
+    const snapshotNight = Boolean(
+      (policy.householdPulse || policy.nightSnapshotRead) && quiet,
+    );
     const verified = await withTrace("auth.verify", async (span) => {
       span.setAttribute("cubby.auth.method", credential);
       const result = policy.householdPulse
@@ -585,14 +611,16 @@ export function createAuthenticator(ports: AuthPorts) {
             policy,
             pulseNight,
           )
-        : await verifyQuietOrCompanionSession(
-            ports,
-            request,
-            credential,
-            policy,
-            quiet,
-            isCompanionPull,
-          );
+        : policy.nightSnapshotRead && quiet
+          ? await verifyNightSnapshotSession(ports, request, credential, policy)
+          : await verifyQuietOrCompanionSession(
+              ports,
+              request,
+              credential,
+              policy,
+              quiet,
+              isCompanionPull,
+            );
       span.setAttribute("cubby.auth.authenticated", result !== null);
       return result;
     });
@@ -603,7 +631,7 @@ export function createAuthenticator(ports: AuthPorts) {
     const headers = new Headers(request.headers);
     headers.set("origin", requestUrl.origin);
     // Read-only snapshots have no device-attributed writes. Resolving an install can reach PostgreSQL.
-    if (pulseNight) headers.delete("x-cubby-device");
+    if (snapshotNight) headers.delete("x-cubby-device");
     const preferDoorbellDeviceCache =
       quiet || requestUrl.pathname === DOORBELL_PATH || isCompanionPull;
     const context = await withTrace("auth.context", () =>

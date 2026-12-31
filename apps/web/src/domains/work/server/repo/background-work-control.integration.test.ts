@@ -22,17 +22,22 @@ import { householdDateTime } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
+import { createDatabase } from "~/server/db/database-runtime";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run as runTable, runOperation } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { memberSessionAgent } from "~/server/lib/member-actor";
 import { executeOperation } from "~/server/operation-runtime/operation.server";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { createTestRequestContext } from "~/server/testing/request-context";
 import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
 
 import { runBackgroundWorkNow } from "./background-work-control";
-import { readBackgroundWork } from "./background-work-read";
+import {
+  readBackgroundWork,
+  readBackgroundWorkSnapshot,
+} from "./background-work-read";
 
 describe("cross-member Background Work control", () => {
   const ctx = withTestDb();
@@ -673,6 +678,132 @@ describe("cross-member Background Work control", () => {
         await runBackgroundWorkNow(ctx.db, outsider, mailItem!.id),
       ).toEqual({ started: false });
       expect(queueSend).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes the retained night Background Work snapshot after Run now promotes a quiet-held Run", async () => {
+    const { owner } = await setupHousehold();
+    const freshness = new DatabaseFreshnessFake();
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: { send: queueSend },
+        DB_FRESHNESS: freshness.namespace,
+      }),
+    );
+    const day = householdDateTime("2026-12-08", 22 * 60 + 50);
+    const night = householdDateTime("2026-12-08", 23 * 60 + 30);
+    const throwingDb = createDatabase(() => {
+      throw new Error("Night snapshot read must not touch Postgres");
+    });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const run = await insertRun(owner, {
+        purpose: "mail_import",
+        status: "running",
+        routine: true,
+      });
+
+      // Prime the retained copy during daytime.
+      vi.setSystemTime(day);
+      await readBackgroundWorkSnapshot(ctx.db, owner.actor, {}, day);
+
+      // During quiet hours, the retained copy projects the Run as waiting with Run now available.
+      vi.setSystemTime(night);
+      const before = await readBackgroundWorkSnapshot(
+        throwingDb,
+        owner.actor,
+        {},
+        night,
+      );
+      const beforeItem = before.items.find(
+        (entry) => entry.run?.id === run.shortcode,
+      );
+      expect(beforeItem).toMatchObject({
+        state: "waiting",
+        canRunNow: true,
+      });
+      expect(before.observedAt).toBe(day.toISOString());
+
+      // Promote with Run now (Postgres is awake for the mutation).
+      const promotedAt = new Date(night.getTime() + 60_000);
+      vi.setSystemTime(promotedAt);
+      expect(
+        await runBackgroundWorkNow(ctx.db, owner.actor, beforeItem!.id),
+      ).toEqual({ started: true });
+
+      // The very next night snapshot read (zero Postgres) sees the promoted Run as active.
+      const after = await readBackgroundWorkSnapshot(
+        throwingDb,
+        owner.actor,
+        {},
+        new Date(promotedAt.getTime() + 10_000),
+      );
+      const afterItem = after.items.find(
+        (entry) => entry.run?.id === run.shortcode,
+      );
+      expect(afterItem).toMatchObject({
+        state: "active",
+        workClass: "immediate",
+        canRunNow: false,
+      });
+      expect(after.observedAt).toBe(promotedAt.toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesces null party ownership to false for Runs with no linked LedgerParty", async () => {
+    const { owner } = await setupHousehold();
+    const freshness = new DatabaseFreshnessFake();
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: { send: queueSend },
+        DB_FRESHNESS: freshness.namespace,
+      }),
+    );
+    const day = householdDateTime("2026-12-08", 12 * 60);
+    // Household-controlled Run with ledgerPartyId: null owned by another user so
+    // `actorUserId IN (system, viewer) OR party.userId = viewer` would yield `false OR NULL`
+    // without SQL coalesce.
+    const unlinkedRun = await insertWithShortcode(ctx.db, "run", {
+      ledgerPartyId: null,
+      actorUserId: owner.userId,
+      actorName: "Synthetic owning member",
+      actorEmail: "owner@example.test",
+      actorLedgerPartyShortcode: null,
+      actorLedgerPartyName: null,
+      actorLedgerPartyKind: null,
+      trigger: "scheduled",
+      purpose: "shop_sync",
+      coordinatorModel: null,
+      status: "paused_auth",
+      failureCode: AGENT_AUTHORIZATION_REQUIRED,
+      routine: true,
+    });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(day);
+    try {
+      const siblingView = await readBackgroundWorkSnapshot(
+        ctx.db,
+        ctx.actor,
+        {},
+        day,
+      );
+      const item = siblingView.items.find(
+        (entry) => entry.run?.id === unlinkedRun.shortcode,
+      );
+      expect(item).toMatchObject({
+        kind: "run",
+        producer: "shop_sync",
+        state: "waiting",
+        // ownedByViewer coalesced to false -> non-owner sign-in text, never owner OAuth prompt.
+        reason: "Waiting for sign-in to be renewed",
+        canRunNow: false,
+      });
     } finally {
       vi.useRealTimers();
     }

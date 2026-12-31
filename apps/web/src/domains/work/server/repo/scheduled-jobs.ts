@@ -12,6 +12,7 @@ import {
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
 import { sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   householdDateTime,
@@ -38,7 +39,12 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {
   CronGateJobRecord,
   CronGateSweepProgress,
+  CronGateStatus,
 } from "~/server/machinery/cron-gate/rpc";
+import {
+  readLiveWithNightSnapshot,
+  writeNightSnapshot,
+} from "~/server/observability/snapshot-cache";
 
 import { readCronGate } from "./read-cron-gate";
 
@@ -60,19 +66,24 @@ const errorText = (raw: string | null | undefined) =>
 const msIso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
 
-type RecentRunRow = {
-  purpose: string;
-  shortcode: string;
-  status: string;
-  livePhase: string | null;
-  liveDetail: string | null;
-  startedAt: string | null;
-  endedAt: string | null;
-  failureCode: string | null;
-  dispatchError: string | null;
-  waitingUntil: string | null;
-  durationMs: number | null;
-};
+const recentRunRowSchema = z.object({
+  purpose: z.string(),
+  shortcode: z.string(),
+  status: z.string(),
+  livePhase: z.string().nullable(),
+  liveDetail: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  endedAt: z.string().nullable(),
+  failureCode: z.string().nullable(),
+  dispatchError: z.string().nullable(),
+  waitingUntil: z.string().nullable(),
+  durationMs: z.number().nullable(),
+});
+export const scheduledJobRunsSnapshotSchema = z.object({
+  runs: z.array(recentRunRowSchema),
+});
+type RecentJobRunRow = z.infer<typeof recentRunRowSchema>;
+type RecentRunRow = RecentJobRunRow;
 
 const JOB_RUN_PURPOSES: Partial<Record<string, string>> = {
   "mailbox-discovery": runPurpose.enum.mail_discovery,
@@ -105,7 +116,11 @@ const runProgress = (run: RecentRunRow): ScheduledJobProgress | null =>
       }
     : null;
 
-function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
+function summarizeJobRuns(
+  runs: readonly RecentRunRow[],
+  now: Date,
+  retained = false,
+) {
   const active = runs.filter(
     (run) => run.status !== "cancelled" && run.failureCode !== "user_cancelled",
   );
@@ -162,6 +177,14 @@ function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
     };
   }
   if (latest.status === "running") {
+    if (retained) {
+      return {
+        ...base,
+        outcome: "unobserved" as const,
+        consecutiveFailures: 0,
+        lastError: null,
+      };
+    }
     if (latest.failureCode === "rate_limited") {
       return {
         ...base,
@@ -338,37 +361,48 @@ function jobHistory(
   };
 }
 
-export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
-  const now = new Date();
+export async function loadScheduledJobRuns(
+  db: Database,
+): Promise<RecentRunRow[]> {
+  const recentRunsResult = await repositoryQueries(db)
+    .execute<RecentRunRow>(sql`
+    WITH ranked AS (
+      SELECT purpose, shortcode, status,
+        CASE WHEN status = ${runStatus.enum.running} THEN "liveProgress"->>'phase' END AS "livePhase",
+        CASE WHEN status = ${runStatus.enum.running} THEN coalesce("liveProgress"->>'detail', "liveProgress"->>'currentItem') END AS "liveDetail",
+        ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
+        "failureCode", "dispatchError", progress->>'waitingUntil' AS "waitingUntil",
+        CASE WHEN "endedAt" IS NOT NULL
+          THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs",
+        row_number() OVER (PARTITION BY purpose ORDER BY "createdAt" DESC, id DESC) AS rn
+      FROM "Run" run
+      WHERE purpose IN (${runPurpose.enum.maintenance}, ${runPurpose.enum.mail_discovery}, ${runPurpose.enum.shop_sync})
+        AND ${notDeleted("run")}
+        AND run."retiredAt" IS NULL
+    )
+    SELECT purpose, shortcode, status, "livePhase", "liveDetail", "startedAt", "endedAt", "failureCode", "dispatchError", "waitingUntil", "durationMs"
+    FROM ranked
+    WHERE rn <= 20
+    ORDER BY purpose, rn`);
+  return recentRunsResult.rows;
+}
+
+export function projectScheduledJobs(
+  recentRuns: readonly RecentRunRow[] | null,
+  gate: CronGateStatus | null,
+  now: Date,
+  options: { observedAt?: string; retained?: boolean } = {},
+): ScheduledJobs {
+  const runsAvailable = recentRuns !== null;
+  const retained = options.retained ?? false;
+  const observedAt = options.observedAt ?? now.toISOString();
   const day = householdLocalDate(now);
-  const [gate, recentRunsResult] = await Promise.all([
-    readCronGate(),
-    repositoryQueries(db).execute<RecentRunRow>(sql`
-      WITH ranked AS (
-        SELECT purpose, shortcode, status,
-          CASE WHEN status = ${runStatus.enum.running} THEN "liveProgress"->>'phase' END AS "livePhase",
-          CASE WHEN status = ${runStatus.enum.running} THEN coalesce("liveProgress"->>'detail', "liveProgress"->>'currentItem') END AS "liveDetail",
-          ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
-          "failureCode", "dispatchError", progress->>'waitingUntil' AS "waitingUntil",
-          CASE WHEN "endedAt" IS NOT NULL
-            THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs",
-          row_number() OVER (PARTITION BY purpose ORDER BY "createdAt" DESC, id DESC) AS rn
-        FROM "Run" run
-        WHERE purpose IN (${runPurpose.enum.maintenance}, ${runPurpose.enum.mail_discovery}, ${runPurpose.enum.shop_sync})
-          AND ${notDeleted("run")}
-          AND run."retiredAt" IS NULL
-      )
-      SELECT purpose, shortcode, status, "livePhase", "liveDetail", "startedAt", "endedAt", "failureCode", "dispatchError", "waitingUntil", "durationMs"
-      FROM ranked
-      WHERE rn <= 20
-      ORDER BY purpose, rn`),
-  ]);
 
   const cronJobs = new Map<string, CronGateJobRecord>(
     (gate?.jobs ?? []).map((job) => [job.jobKey, job]),
   );
   const runsByPurpose = new Map<string, RecentRunRow[]>();
-  for (const row of recentRunsResult.rows) {
+  for (const row of recentRuns ?? []) {
     const list = runsByPurpose.get(row.purpose) ?? [];
     list.push(row);
     runsByPurpose.set(row.purpose, list);
@@ -377,6 +411,10 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     runsByPurpose.get(runPurpose.enum.maintenance) ?? []
   ).slice(0, 10);
   const latestRun = maintenanceRuns[0];
+  const currentMaintenanceRun =
+    retained && latestRun?.status === "running"
+      ? maintenanceRuns.find((run) => run.status !== "running")
+      : latestRun;
   const mailDiscoveryRecord = cronJobs.get("mailbox-discovery");
   const lastMailCheck =
     msIso(
@@ -432,46 +470,98 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     return new Date(slot.getTime() + staggerMs(job)).toISOString();
   };
 
-  const projectJob = (job: ScheduledJobDescriptor): JobProjection => {
-    const record = cronJobs.get(job.key);
-    if (job.carrier === "run") {
-      if (!latestRun) {
-        return record
-          ? projectCronJob(record)
-          : { ...EMPTY, outcome: gate ? "never" : "unobserved" };
+  const projectUnavailableRunJob = (
+    record: CronGateJobRecord | undefined,
+  ): JobProjection => {
+    if (
+      record &&
+      (record.lastStatus === "running" || record.lastStatus === "error")
+    ) {
+      return projectCronJob(record);
+    }
+    return {
+      ...(record ? projectCronJob(record) : EMPTY),
+      outcome: "unobserved",
+    };
+  };
+
+  const projectMaintenanceJob = (
+    record: CronGateJobRecord | undefined,
+  ): JobProjection => {
+    if (!runsAvailable) return projectUnavailableRunJob(record);
+    if (!latestRun) {
+      return record
+        ? projectCronJob(record)
+        : { ...EMPTY, outcome: gate ? "never" : "unobserved" };
+    }
+    const durations = maintenanceRuns
+      .filter((run) => run.status === "completed" && run.durationMs !== null)
+      .map((run) => run.durationMs ?? 0)
+      .reverse();
+    const lastCompletedAt =
+      maintenanceRuns.find((run) => run.status === "completed")?.endedAt ??
+      null;
+    if (retained && latestRun.status === "running") {
+      // Only a gate observation from after this Run began can settle it.
+      // CronGate also returns placeholders that have no status.
+      if (
+        record?.lastStatus &&
+        latestRun.startedAt &&
+        record.updatedAtMs >= Date.parse(latestRun.startedAt)
+      ) {
+        const projectedRecord = projectCronJob(record);
+        return {
+          ...projectedRecord,
+          lastDoneAt: projectedRecord.lastDoneAt ?? lastCompletedAt,
+          lastDurationMs:
+            projectedRecord.lastDurationMs ?? durations.at(-1) ?? null,
+          durationHistoryMs:
+            durations.length > 0
+              ? durations
+              : projectedRecord.durationHistoryMs,
+        };
       }
-      const outcome = runOutcome(latestRun.status);
-      const durations = maintenanceRuns
-        .filter((run) => run.status === "completed" && run.durationMs !== null)
-        .map((run) => run.durationMs ?? 0)
-        .reverse();
-      const triggerFailed =
-        record?.lastStatus === "error" &&
-        (!latestRun.startedAt ||
-          record.updatedAtMs > Date.parse(latestRun.startedAt));
       return {
         ...EMPTY,
-        outcome: triggerFailed ? "failed" : outcome,
+        outcome: "unobserved",
         lastStartedAt: latestRun.startedAt,
-        lastDoneAt:
-          maintenanceRuns.find((run) => run.status === "completed")?.endedAt ??
-          null,
+        lastDoneAt: lastCompletedAt,
         lastDurationMs: durations.at(-1) ?? null,
         durationHistoryMs: durations,
-        waitCause:
-          !triggerFailed && outcome === "waiting" ? latestRun.status : null,
-        lastError: triggerFailed
-          ? errorText(record?.lastError)
-          : outcome === "failed"
-            ? errorText(latestRun.failureCode ?? latestRun.dispatchError)
-            : null,
       };
     }
+    const outcome = runOutcome(latestRun.status);
+    const triggerFailed =
+      record?.lastStatus === "error" &&
+      (!latestRun.startedAt ||
+        record.updatedAtMs > Date.parse(latestRun.startedAt));
+    return {
+      ...EMPTY,
+      outcome: triggerFailed ? "failed" : outcome,
+      lastStartedAt: latestRun.startedAt,
+      lastDoneAt: lastCompletedAt,
+      lastDurationMs: durations.at(-1) ?? null,
+      durationHistoryMs: durations,
+      waitCause:
+        !triggerFailed && outcome === "waiting" ? latestRun.status : null,
+      lastError: triggerFailed
+        ? errorText(record?.lastError)
+        : outcome === "failed"
+          ? errorText(latestRun.failureCode ?? latestRun.dispatchError)
+          : null,
+    };
+  };
+
+  const projectJob = (job: ScheduledJobDescriptor): JobProjection => {
+    const record = cronJobs.get(job.key);
+    if (job.carrier === "run") return projectMaintenanceJob(record);
     if (job.carrier !== "pass") return { ...EMPTY, outcome: "unobserved" };
 
     const runPurposeKey = JOB_RUN_PURPOSES[job.key];
+    if (runPurposeKey && !runsAvailable)
+      return projectUnavailableRunJob(record);
     const runSummary = runPurposeKey
-      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [], now)
+      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [], now, retained)
       : null;
     // Jobs CronGateDO does not track keep no row Cubby can read.
     if (!record && !runSummary) {
@@ -511,10 +601,13 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
         lastError: runSummary.lastError ?? projected.lastError,
       };
     }
-    if (projected.outcome === "never" && runSummary.outcome === "done") {
+    if (
+      projected.outcome === "never" &&
+      (runSummary.outcome === "done" || runSummary.outcome === "unobserved")
+    ) {
       return {
         ...projected,
-        outcome: "done",
+        outcome: runSummary.outcome,
         lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
         lastDoneAt: runSummary.latestDoneAt,
         lastDurationMs: runSummary.latestDurationMs,
@@ -545,7 +638,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     const pool = JOB_SWEEP_POOLS[job.key];
     const sweep = pool ? sweeps.get(pool) : undefined;
     if (sweep) return sweepProgress(sweep);
-    if (outcome !== "running") return null;
+    if (retained || outcome !== "running") return null;
     const latest = purpose ? runsByPurpose.get(purpose)?.[0] : undefined;
     return latest ? runProgress(latest) : null;
   };
@@ -592,8 +685,9 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   });
 
   return {
-    observedAt: now.toISOString(),
+    observedAt,
     schedulerAvailable: gate !== null,
+    runsAvailable,
     timeZone: HOUSEHOLD_TIMEZONE,
     quietHours: {
       startHour: QUIET_HOURS_START,
@@ -603,14 +697,68 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     },
     lastMailCheck,
     nextTickAt: nextTwoHourTick(now).toISOString(),
-    maintenance: latestRun
+    maintenance: currentMaintenanceRun
       ? {
-          runId: parseShortcodeFor("run", latestRun.shortcode),
-          status: latestRun.status,
-          startedAt: latestRun.startedAt,
-          completedAt: latestRun.endedAt,
+          runId: parseShortcodeFor("run", currentMaintenanceRun.shortcode),
+          status: currentMaintenanceRun.status,
+          startedAt: currentMaintenanceRun.startedAt,
+          completedAt: currentMaintenanceRun.endedAt,
         }
       : null,
     jobs,
   };
+}
+
+/** Live scheduled jobs read (used by mutations that revalidate live). */
+export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
+  const now = new Date();
+  const [gate, recentRuns] = await Promise.all([
+    readCronGate(),
+    loadScheduledJobRuns(db),
+  ]);
+  return projectScheduledJobs(recentRuns, gate, now);
+}
+
+/**
+ * Scheduled jobs read that computes live by day (refreshing the retained
+ * Durable Object copy when stale) and keeps Postgres asleep during quiet hours
+ * by serving the retained Run rows while projecting live CronGate state,
+ * schedules, quiet hours, and `canRunNow` from the current clock.
+ */
+export async function readScheduledJobsSnapshot(
+  db: Database,
+): Promise<ScheduledJobs> {
+  const now = new Date();
+  const [gate, runsSnap] = await Promise.all([
+    readCronGate(),
+    readLiveWithNightSnapshot(
+      "scheduled-jobs:runs",
+      scheduledJobRunsSnapshotSchema,
+      async () => ({ runs: await loadScheduledJobRuns(db) }),
+    ),
+  ]);
+  const observedAt = runsSnap.meta.fromCache
+    ? (runsSnap.meta.computedAt ?? now.toISOString())
+    : now.toISOString();
+  return projectScheduledJobs(runsSnap.data?.runs ?? null, gate, now, {
+    observedAt,
+    retained: runsSnap.meta.fromCache,
+  });
+}
+
+/**
+ * Recompute and persist the retained scheduled-jobs Run copy after a member
+ * promotes a job at night (when Postgres is already awake).
+ */
+export async function refreshScheduledJobsSnapshot(
+  db: Database,
+  now: Date = new Date(),
+): Promise<void> {
+  const runs = await loadScheduledJobRuns(db);
+  await writeNightSnapshot(
+    "scheduled-jobs:runs",
+    scheduledJobRunsSnapshotSchema,
+    { runs },
+    now,
+  );
 }

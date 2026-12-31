@@ -7,7 +7,11 @@ import { db as strongDb } from "~/server/db";
 import * as repositoryAccess from "~/server/db/repository-access.boundary";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
-import { readWithNightSnapshot } from "./snapshot-cache";
+import {
+  readLiveWithNightSnapshot,
+  readWithNightSnapshot,
+  writeNightSnapshot,
+} from "./snapshot-cache";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -244,41 +248,65 @@ it.each([
   { version: 1, payload: '{"count":"invalid"}' },
   { version: 2, payload: '{"count":20}' },
 ])(
-  "serves the valid older snapshot at night when the newer copy is unusable",
+  "serves the valid older Postgres snapshot during daytime when the newer DO copy is unusable, and skips Postgres at night",
   async ({ version, payload }) => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-04T12:10:00Z"));
     const owner = new DatabaseFreshnessFake();
     setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
-    const olderAt = new Date("2026-12-04T10:06:00Z");
+    const olderAt = new Date("2026-12-04T18:06:00Z");
     const store = createFakeSnapshotStore({
       version: 1,
       payload: { count: 10 },
       computedAt: olderAt,
       dirty: false,
     });
-    vi.spyOn(repositoryAccess, "repositoryQueries").mockReturnValue(
-      store.client,
-    );
+    const repoSpy = vi
+      .spyOn(repositoryAccess, "repositoryQueries")
+      .mockReturnValue(store.client);
     await owner.writeObservabilitySnapshot(
       "dashboard-counts",
       version,
       payload,
-      "2026-12-04T10:08:00Z",
+      "2026-12-04T18:08:00Z",
     );
     const compute = vi.fn(async () => ({ count: 99 }));
-    const result = await readWithNightSnapshot(
+
+    // Daytime: falls back to durable Postgres snapshot without recomputing.
+    vi.setSystemTime(new Date("2026-12-04T18:10:00Z"));
+    const daytime = await readWithNightSnapshot(
       "dashboard-counts",
       z.object({ count: z.int() }),
       compute,
       false,
-      false,
+      true,
       strongDb,
     );
-    expect(result).toMatchObject({
+    expect(daytime).toMatchObject({
       data: { count: 10 },
-      meta: { computedAt: olderAt.toISOString(), nightMode: true, stale: true },
+      meta: {
+        computedAt: olderAt.toISOString(),
+        nightMode: false,
+        fromCache: true,
+      },
     });
+    expect(compute).not.toHaveBeenCalled();
+
+    // Nighttime: skips Postgres completely, including on forced refresh.
+    repoSpy.mockClear();
+    vi.setSystemTime(new Date("2026-12-04T12:10:00Z"));
+    const nighttime = await readWithNightSnapshot(
+      "dashboard-counts",
+      z.object({ count: z.int() }),
+      compute,
+      true,
+      true,
+      strongDb,
+    );
+    expect(nighttime).toMatchObject({
+      data: null,
+      meta: { computedAt: null, nightMode: true, fromCache: true },
+    });
+    expect(repoSpy).not.toHaveBeenCalled();
     expect(compute).not.toHaveBeenCalled();
   },
 );
@@ -324,4 +352,70 @@ it("preserves DO dirty invalidations when Postgres and DO share the same compute
   expect(waitUntil).toHaveBeenCalledTimes(1);
   await waitUntil.mock.calls[0]?.[0];
   expect(compute).toHaveBeenCalledTimes(1);
+});
+
+it("computes live by day, throttles frequent DO writes, and serves the retained copy at night", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-04T18:00:00Z"));
+  const owner = new DatabaseFreshnessFake();
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+  const schema = z.object({ count: z.int() });
+  let n = 0;
+  const compute = vi.fn(async () => ({ count: ++n }));
+  const writeSpy = vi.spyOn(owner, "writeObservabilitySnapshot");
+  const read = () =>
+    readLiveWithNightSnapshot("work-status:test", schema, compute);
+
+  // First daytime call computes live and writes the retained copy.
+  const first = await read();
+  expect(first).toMatchObject({
+    data: { count: 1 },
+    meta: { fromCache: false, nightMode: false },
+  });
+  expect(writeSpy).toHaveBeenCalledTimes(1);
+
+  // A poll 15s later still computes live (never serves cached by day), but skips the redundant DO write.
+  vi.advanceTimersByTime(15_000);
+  const second = await read();
+  expect(second).toMatchObject({
+    data: { count: 2 },
+    meta: { fromCache: false, nightMode: false },
+  });
+  expect(compute).toHaveBeenCalledTimes(2);
+  expect(writeSpy).toHaveBeenCalledTimes(1);
+
+  // After the throttle window (60s), the next daytime poll refreshes the retained DO copy.
+  vi.advanceTimersByTime(50_000);
+  const third = await read();
+  expect(third).toMatchObject({
+    data: { count: 3 },
+    meta: { fromCache: false, nightMode: false },
+  });
+  expect(writeSpy).toHaveBeenCalledTimes(2);
+
+  // At night, serves the retained DO copy without calling compute and preserves its computedAt.
+  vi.setSystemTime(new Date("2026-12-05T07:30:00Z"));
+  const night = await read();
+  expect(night).toMatchObject({
+    data: { count: 3 },
+    meta: {
+      nightMode: true,
+      fromCache: true,
+      computedAt: third.meta.computedAt,
+    },
+  });
+  expect(compute).toHaveBeenCalledTimes(3);
+
+  // Post-commit writeNightSnapshot updates the retained copy at night so the next read sees it.
+  await writeNightSnapshot(
+    "work-status:test",
+    schema,
+    { count: 4 },
+    new Date("2026-12-05T07:31:00Z"),
+  );
+  const afterPromote = await read();
+  expect(afterPromote).toMatchObject({
+    data: { count: 4 },
+    meta: { computedAt: "2026-12-05T07:31:00.000Z", fromCache: true },
+  });
 });

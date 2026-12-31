@@ -464,6 +464,53 @@ it("authenticates a quiet-hours pulse from a verified session without reading th
   }
 });
 
+it("keeps daytime cookie cache and sliding refresh for nightSnapshotRead, and verifies an uncached session once per night", async () => {
+  const owner = new DatabaseFreshnessFake();
+  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const policy = { ...BROWSER_AUTH, nightSnapshotRead: true } as const;
+  const token = "widened-night.signature";
+  const req = new Request(
+    "https://cubby.example/api/operations/workQueue.status",
+    {
+      method: "POST",
+      headers: {
+        origin: "https://cubby.example",
+        cookie: `better-auth.session_token=${token}; better-auth.session_data=cached`,
+        "x-cubby-device": "synthetic-install",
+      },
+    },
+  );
+  try {
+    // Daytime (21:00 PT): standard Better Auth call without disableCookieCache / disableRefresh.
+    vi.setSystemTime(new Date("2026-12-05T05:00:00Z"));
+    expect(principal(await authenticate(req, policy)).context.auth.userId).toBe(
+      "user-fixture",
+    );
+    expect(ports.getSession).toHaveBeenCalledTimes(1);
+    expect(ports.getSession.mock.calls[0]?.[0].query).toBeUndefined();
+    expect(
+      ports.context.mock.calls.at(-1)?.[0].headers.get("x-cubby-device"),
+    ).toBe("synthetic-install");
+
+    // Quiet hours (23:00 PT): the first poll verifies against storage, and the
+    // rest of the night is served from the remembered session.
+    vi.setSystemTime(new Date("2026-12-05T07:00:00Z"));
+    for (let poll = 0; poll < 3; poll++) {
+      expect(
+        principal(await authenticate(req, policy)).context.auth.userId,
+      ).toBe("user-fixture");
+      expect(ports.getSession).toHaveBeenCalledTimes(2);
+    }
+    expect(
+      ports.context.mock.calls.at(-1)?.[0].headers.has("x-cubby-device"),
+    ).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    setCfEnv(undefined);
+  }
+});
+
 it("binds Capture tickets to the session and keeps other doorbell topics separate", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-18T12:00:00Z"));
