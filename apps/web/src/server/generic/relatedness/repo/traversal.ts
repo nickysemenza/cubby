@@ -59,7 +59,7 @@ export interface InheritedRelation {
   table: string;
 }
 
-export interface Traversal {
+interface Traversal {
   rootTable: string;
   rootAlias: string;
   /** Physical columns of `rootTable` referenced by the first hop, or `"all"`. */
@@ -213,7 +213,7 @@ const inheritedEdge = (
   return entity === undefined || field === null ? null : { entity, field };
 };
 
-export interface PlainIncomingEdge {
+interface PlainIncomingEdge {
   readonly sourceColumn: string;
   readonly scope?: { readonly column: string; readonly value: string };
 }

@@ -55,14 +55,14 @@ export function providerDisplayName(provider: string): string {
   return PROVIDER_LABELS[provider] ?? provider;
 }
 
-export interface TokenProfile {
+interface TokenProfile {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
 }
 
-export interface DecisionBaseline {
+interface DecisionBaseline {
   calls: number;
   operation?: string;
   avgInputTokens: number;
@@ -369,7 +369,7 @@ export interface LadderPivotGroup {
   readonly dailyErrors: readonly (number | null)[];
 }
 
-export interface LadderPivotModel {
+interface LadderPivotModel {
   readonly groups: readonly LadderPivotGroup[];
   readonly allLeaves: readonly LadderPivotLeafRow[];
   readonly grandTotals: UsageTotals;
