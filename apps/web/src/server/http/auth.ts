@@ -24,6 +24,7 @@ import { forgetDoorbellSessions } from "~/server/http/doorbell-session-cache";
 import { localGoogleProviderPlugin } from "~/server/http/e2e-google-provider";
 import { recordSessionLookupCause } from "~/server/http/http-session-cache";
 import { createWorkersCimdClientDiscovery } from "~/server/http/oauth/cimd-discovery";
+import { memoizeValueInRequest } from "~/server/http/request-memo";
 import {
   getAuthConfiguration,
   sameAuthConfiguration,
@@ -64,6 +65,10 @@ export function shouldSuppressBetterAuthLog(
 
 const oauthResourceOptions = {
   resources: [{ identifier: MCP_RESOURCE, name: "Cubby MCP" }],
+  // Concurrent cold requests may each construct a request-local Better Auth
+  // instance before `$context` settles; share the resource seed mark across the
+  // isolate so only one seed hits the database.
+  resourceSeedScope: "process",
   enforcePerClientResources: true,
   // Claude does not send Better Auth's DCR `resources` extension, so link
   // Cubby's sole protected resource to every newly registered client.
@@ -343,17 +348,49 @@ function createAuth(env: AuthConfiguration) {
   });
 }
 
+let activeConfiguration: AuthConfiguration | undefined;
+let activeGeneration = 0;
 let cached:
-  | { configuration: AuthConfiguration; auth: ReturnType<typeof createAuth> }
+  | {
+      generation: number;
+      configuration: AuthConfiguration;
+      auth: ReturnType<typeof createAuth>;
+    }
   | undefined;
 
 /** Cache configuration only; request/DB/execution state remains invocation-local.
  * A bindings-only deployment may reuse this isolate, so module initialization is
- * not a configuration lifetime boundary. In-flight callers retain their instance. */
+ * not a configuration lifetime boundary. Never share an unsettled Better Auth
+ * instance across requests: on Workers (`handle_cross_request_promise_resolution`),
+ * awaiting a pending `$context` promise created by an earlier request fails if
+ * that request ends before `$context` settles. Promote to the isolate cache only
+ * after `$context` fulfills for the current configuration generation. */
 export function getAuth() {
   const configuration = getAuthConfiguration();
-  if (!cached || !sameAuthConfiguration(cached.configuration, configuration)) {
-    cached = { configuration, auth: createAuth(configuration) };
+  if (
+    !activeConfiguration ||
+    !sameAuthConfiguration(activeConfiguration, configuration)
+  ) {
+    activeConfiguration = configuration;
+    activeGeneration++;
+    cached = undefined;
   }
-  return cached.auth;
+  if (cached && cached.generation === activeGeneration) {
+    return cached.auth;
+  }
+  const generation = activeGeneration;
+  return memoizeValueInRequest(`better-auth:${generation}`, () => {
+    const auth = createAuth(configuration);
+    void auth.$context.then(
+      () => {
+        if (generation === activeGeneration && !cached) {
+          cached = { generation, configuration, auth };
+        }
+      },
+      () => {
+        // SILENT: failed initialization stays uncached so the next request retries.
+      },
+    );
+    return auth;
+  });
 }

@@ -7,6 +7,7 @@ import {
 } from "~/domains/run/server/repo/agent-auth";
 import { withCfEnv } from "~/server/cf-env";
 import { getAuth } from "~/server/http/auth";
+import { withRequestMemo } from "~/server/http/request-memo";
 
 import {
   type AuthConfiguration,
@@ -137,5 +138,48 @@ it("accepts empty optional provider bindings from the default local profile", as
       expect(getAuth().options.socialProviders).toEqual({});
       expect(getAuth().options.emailAndPassword.enabled).toBe(true);
     },
+  );
+});
+
+it("keeps unsettled Better Auth instances request-local until $context fulfills, then promotes to isolate cache", async () => {
+  const coldSecret = "synthetic-cold-concurrent-secret-at-least-32-chars";
+  const env = bindings({ BETTER_AUTH_SECRET: coldSecret });
+
+  let firstAuthA: ReturnType<typeof getAuth> | undefined;
+  let firstAuthB: ReturnType<typeof getAuth> | undefined;
+  let secondAuth: ReturnType<typeof getAuth> | undefined;
+
+  await Promise.all([
+    withCfEnv(env, () =>
+      withRequestMemo(async () => {
+        firstAuthA = getAuth();
+        // Repeated calls within the same request reuse that request's instance.
+        firstAuthB = getAuth();
+        await firstAuthA.$context;
+      }),
+    ),
+    withCfEnv(env, () =>
+      withRequestMemo(async () => {
+        // Concurrent cold request before firstAuthA.$context settles gets its
+        // own instance rather than sharing Request 1's pending `$context` promise.
+        secondAuth = getAuth();
+        await secondAuth.$context;
+      }),
+    ),
+  ]);
+
+  expect(firstAuthA).toBeDefined();
+  expect(firstAuthB).toBe(firstAuthA);
+  expect(secondAuth).toBeDefined();
+  expect(secondAuth).not.toBe(firstAuthA);
+
+  // Once `$context` has fulfilled, subsequent requests reuse the promoted
+  // settled instance from the isolate cache.
+  await withCfEnv(env, () =>
+    withRequestMemo(async () => {
+      const thirdAuth = getAuth();
+      expect(thirdAuth === firstAuthA || thirdAuth === secondAuth).toBe(true);
+      await thirdAuth.$context;
+    }),
   );
 });
