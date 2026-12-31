@@ -66,7 +66,7 @@ afterEach(() => {
 });
 
 async function createMember() {
-  await insertFieldsFixture(ctx.db, "ledgerParty", {
+  return insertFieldsFixture(ctx.db, "ledgerParty", {
     name: "Synthetic discovery member",
     kind: "member",
     userId: ctx.actor.userId,
@@ -1184,4 +1184,57 @@ it("does not let a quiet-hours delivery park a Run its member promoted meanwhile
     expect(advanceHostedMailDiscoveryPage).toHaveBeenCalledTimes(2);
     expect((await read(id)).progress).not.toHaveProperty("deferredUntil");
   });
+});
+
+it("revives stranded running and queued discoveries before older completed handoffs", async () => {
+  const member = await createMember();
+  const now = new Date();
+  const completedAt = new Date(now.getTime() - 24 * 60 * 60_000);
+  await insertManyWithShortcode(
+    ctx.db,
+    "run",
+    Array.from({ length: 51 }, (_, index) => ({
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic member",
+      actorEmail: "synthetic-member@example.test",
+      ledgerPartyId: member.id,
+      actorLedgerPartyShortcode: member.shortcode,
+      purpose: "mail_discovery" as const,
+      status: "completed" as const,
+      trigger: "scheduled" as const,
+      endedAt: new Date(completedAt.getTime() + index * 1000),
+      updatedAt: new Date(completedAt.getTime() + index * 1000),
+      progress: mailboxDiscoveryProgress.parse({
+        attempt: 1,
+        phase: "completed",
+      }),
+    })),
+  );
+
+  const runningId = await mailRun({ status: "running" });
+  const queuedId = await mailRun({
+    status: "paused",
+    failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+  });
+  const staleAt = new Date(now.getTime() - 180_000);
+  await getDb(ctx.db)
+    .update(run)
+    .set({ updatedAt: staleAt })
+    .where(eq(run.id, runningId));
+  await getDb(ctx.db)
+    .update(run)
+    .set({ updatedAt: new Date(staleAt.getTime() - 60_000) })
+    .where(eq(run.id, queuedId));
+
+  const { env, send } = makeQueue();
+  expect(
+    await withCfEnv(env, () => reconcileOrphanedHostedRuns(ctx.db, now)),
+  ).toBe(50);
+
+  const revivedIds = stepSends(send).map(
+    ([message]) => (message as { runId: string }).runId,
+  );
+  expect(revivedIds[0]).toBe(runningId);
+  expect(revivedIds[1]).toBe(queuedId);
+  expect(revivedIds).toHaveLength(50);
 });
