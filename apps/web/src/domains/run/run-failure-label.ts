@@ -1,4 +1,4 @@
-import { humanizeKey } from "./ui/run-view-model";
+import { humanizeKey } from "./humanize-key";
 
 const FAILURE_CODE_LABEL: Record<string, string> = {
   agent_failed: "Agent stopped with an error",

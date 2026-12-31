@@ -10,7 +10,7 @@ import {
 } from "~/domains/run/shop-rate-limit-wait";
 import { formatInstant } from "~/lib/date-format";
 
-import { humanizeKey } from "./run-view-model";
+import { humanizeKey } from "../humanize-key";
 
 export type RunVerdict = RunHealth["verdict"];
 

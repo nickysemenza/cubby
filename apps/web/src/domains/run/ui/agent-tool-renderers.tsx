@@ -16,8 +16,8 @@ import { CheckIcon } from "~/ui/icons/check.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 
+import { humanizeKey } from "../humanize-key";
 import { displayToolAction } from "./agent-tool-names";
-import { humanizeKey } from "./run-view-model";
 
 const jsonValue = z.json();
 type JsonValue = z.infer<typeof jsonValue>;

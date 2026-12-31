@@ -8,10 +8,10 @@ import { formatCount } from "~/lib/number-format";
 import { ChartRange } from "~/ui/data-ink/chart-range";
 import { ProgressMeter } from "~/ui/primitives/progress-meter";
 
+import { humanizeKey } from "../humanize-key";
 import type { RunDetail } from "../run.contract";
 import { clockTime, isHoldCause, waitCauseLabel } from "./run-health-model";
 import {
-  humanizeKey,
   type RunOverview,
   STEP_PHASE_LABEL,
   type StepSegment,

@@ -22,8 +22,8 @@ import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 
+import { humanizeKey } from "../humanize-key";
 import {
-  humanizeKey,
   INPUT_MODE_LABEL,
   type RunStepView,
   STEP_PHASE_LABEL,
