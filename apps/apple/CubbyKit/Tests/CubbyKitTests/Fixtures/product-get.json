@@ -581,6 +581,27 @@
         }
       }
     },
+    "totalBought": {
+      "current": {
+        "assignment": null,
+        "controls": {
+          "kind": "readonly",
+          "reason": "computed"
+        }
+      },
+      "result": {
+        "kind": "live",
+        "decision": {
+          "outcome": {
+            "kind": "empty",
+            "reason": "unset"
+          },
+          "provenance": {
+            "kind": "computed"
+          }
+        }
+      }
+    },
     "dataQuality": {
       "current": {
         "assignment": null,

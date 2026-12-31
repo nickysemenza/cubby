@@ -1108,6 +1108,7 @@ export const productScaffold = listScaffold<
             primaryPlacement: true,
             stockStatus: true,
             stockStatusItems: true,
+            totalBought: true,
             ledgerExpectedQuantityLabel: true,
             quantityVarianceLabel: true,
           }),
@@ -1137,6 +1138,7 @@ export const productScaffold = listScaffold<
               primaryPlacement: snapshot.primaryPlacement,
               stockStatus: snapshot.stockStatus,
               stockStatusItems: snapshot.stockStatusItems,
+              totalBought: snapshot.totalBought,
               ledgerExpectedQuantityLabel: service
                 ? null
                 : expectedQuantityLabel(quantityLedger),

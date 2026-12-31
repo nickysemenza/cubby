@@ -2342,6 +2342,28 @@ Rules:
         },
         {
           output: false,
+          key: "totalBought",
+          kind: "text",
+          // Shown above the page's Expenses, so an untracked Product states it too.
+          display: { columnGroup: "Stock", listHidden: true, width: "sm" },
+          provenance: {
+            kind: "derived",
+            sources: [{ entity: "expense", relation: "expenses" }],
+          },
+          explanation: {
+            ruleId: "product.total-bought",
+            description:
+              "Quantities on live expenses, less returns and other exits. Packs and weight are added together only when every pack's own name states its size.",
+            resolver: "productQuantity",
+            readPath: "totalBought",
+            sourceDependencies: [
+              { path: "quantityLedger", label: "Expense quantity ledger" },
+            ],
+          },
+          validation: readOnly(z.string().nullish()),
+        },
+        {
+          output: false,
           key: "stockStatus",
           kind: "text",
           label: "Inventory status",
