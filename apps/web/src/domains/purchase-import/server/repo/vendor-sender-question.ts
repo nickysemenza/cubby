@@ -7,6 +7,7 @@ import {
 import type { MailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import {
   vendorEmailSender,
@@ -55,8 +56,16 @@ import {
   needsYouQuestionStatus,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
+import { reportServerError } from "~/server/errors/report-error";
+import { createLogger } from "~/server/observability/log";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 export const VENDOR_SENDER_CLUSTER_KEY = "vendor_sender";
+
+const vendorSenderQuestionLog = createLogger("vendor-sender-question");
 
 const VENDOR_SENDER_SEARCHES = [
   "vendor_order_email_senders",
@@ -551,7 +560,15 @@ async function loadVendorSenderEmailContextsBatch(
         kind: emailPurchaseLink.kind,
       })
       .from(emailPurchaseLink)
-      .where(inArray(emailPurchaseLink.emailId, emailIds)),
+      // Match `email-purchase-links.ts` owner-scoped semantics: a wrong-owner
+      // link (ownerEligible = false) must not suppress a valid vendor_sender
+      // question for a cross-member sibling.
+      .where(
+        and(
+          inArray(emailPurchaseLink.emailId, emailIds),
+          eq(emailPurchaseLink.ownerEligible, true),
+        ),
+      ),
     idsWithChecksum.length > 0
       ? q
           .select({
@@ -1081,13 +1098,18 @@ async function findEligibleWaitingEmailsForVendorSender(
  * Email that independently passes the full eligibility predicate for the same
  * candidate Vendor, or auto-dismiss it when none remain.
  */
-async function reconcilePrimaryVendorSenderQuestion(
+export async function reconcilePrimaryVendorSenderQuestion(
   db: Database,
   row: Pick<typeof email.$inferSelect, "id" | "sender">,
   cache: SenderEvaluationCache = new SenderEvaluationCache(),
 ): Promise<void> {
   const q = repositoryQueries(db);
   const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
+  // Lock the open `NeedsYouQuestion` rows `FOR UPDATE` so a concurrent
+  // `validateConfirmVendorSenderBeforeAnswer` (which may skip the per-sender
+  // advisory lock inside `cubby:money`) serializes on the row itself.
+  // `reconcilePrimaryVendorSenderQuestion` never acquires `sender-attribution`,
+  // `cubby:money`, or `Vendor FOR UPDATE`, so there is no deadlock cycle.
   const openForEmail = await q
     .select({
       id: needsYouQuestion.id,
@@ -1108,7 +1130,8 @@ async function reconcilePrimaryVendorSenderQuestion(
             )
           : eq(needsYouQuestion.primaryEntityId, row.id),
       ),
-    );
+    )
+    .for("update");
   if (openForEmail.length === 0) return;
 
   for (const existing of openForEmail) {
@@ -1518,7 +1541,7 @@ async function syncVendorSenderForFreshUnsettledEmail(
   return syncVendorSenderWithLoadedContext(db, freshRow, context, cache);
 }
 
-async function syncVendorSenderNeedsYouForEmailPostCommit(
+export async function syncVendorSenderNeedsYouForEmailPostCommit(
   committedDb: Database,
   input: {
     emailId: EmailId;
@@ -1633,6 +1656,16 @@ async function syncVendorSenderNeedsYouForEmailPostCommit(
  * after the enclosing transaction commits (outside `cubby:money`), serialized
  * per normalized sender address so concurrent settles re-read fresh committed
  * state without holding `cubby:money` or racing on replacement selection.
+ *
+ * Transient failures in the post-commit sync MUST NOT reject the already
+ * committed outer write (e.g. `reconcileEmail` / `mail.resolve`) — any error
+ * thrown here propagates out of `flushAfterCommit` after the transaction has
+ * committed and surfaces as a post-commit effect failure to the caller,
+ * which in `mail.resolve` would reject the write even though its data was
+ * durably written. We swallow + log + report the error and enqueue a
+ * dedicated durable retry (`vendor_sender_question_sync`) so a later queue
+ * delivery converges the question for this exact Email without relying on
+ * another `reconcileEmail` event firing first.
  */
 export async function scheduleVendorSenderNeedsYouSyncForEmail(
   db: Database,
@@ -1642,7 +1675,43 @@ export async function scheduleVendorSenderNeedsYouSyncForEmail(
   },
 ): Promise<void> {
   await repositoryAfterCommit(db, async (committedDb) => {
-    await syncVendorSenderNeedsYouForEmailPostCommit(committedDb, input);
+    try {
+      await syncVendorSenderNeedsYouForEmailPostCommit(committedDb, input);
+    } catch (error) {
+      vendorSenderQuestionLog.error("vendor_sender_post_commit_sync_failed", {
+        emailId: input.emailId,
+        sender: input.sender,
+        error: getErrorMessage(error),
+      });
+      reportServerError(error, {
+        operation: "vendor_sender_post_commit_sync",
+        stage: input.emailId,
+      });
+      // Durable retry: idempotent `vendor_sender_question_sync` message runs
+      // the same post-commit sync on a Cloudflare Queue delivery (with queue
+      // redelivery on failure). An enqueue failure must NEVER throw out of
+      // `repositoryAfterCommit`, so swallow + log that too.
+      try {
+        await enqueueBackgroundJob(
+          {
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "vendor_sender_question_sync",
+            emailId: input.emailId,
+            sender: input.sender,
+          },
+          { delaySeconds: 15 },
+        );
+      } catch (enqueueError) {
+        vendorSenderQuestionLog.error(
+          "vendor_sender_post_commit_sync_retry_enqueue_failed",
+          {
+            emailId: input.emailId,
+            sender: input.sender,
+            error: getErrorMessage(enqueueError),
+          },
+        );
+      }
+    }
   });
 }
 

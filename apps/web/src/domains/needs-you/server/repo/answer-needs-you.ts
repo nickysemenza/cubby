@@ -43,6 +43,7 @@ import {
 } from "~/domains/purchase-import/server/repo/sender-attribution";
 import {
   dismissOpenVendorSenderQuestionsForSender,
+  reconcilePrimaryVendorSenderQuestion,
   validateVendorSenderQuestionForConfirmation,
   type VendorSenderEligibilityFailureReason,
 } from "~/domains/purchase-import/server/repo/vendor-sender-question";
@@ -58,6 +59,7 @@ import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-h
 import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import { wakeSenderRecheck } from "~/domains/vendor/server/repo/vendor";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
 import {
@@ -65,10 +67,12 @@ import {
   isTransaction,
   parentTransactionDatabase,
   withTransaction,
+  withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
+  repositoryMoneyLockEntry,
   repositoryQueries,
   repositoryTransactionDatabase,
   type RepositoryQueryClient,
@@ -1139,6 +1143,16 @@ function vendorSenderConfirmationRefusalMessage(
   }
 }
 
+function rootDatabaseForIndependentCommit(tx: Database): Database | null {
+  let durable = tx;
+  while (isTransaction(getDb(durable))) {
+    const parent = parentTransactionDatabase(durable);
+    if (!parent) return null;
+    durable = parent;
+  }
+  return durable;
+}
+
 async function dismissStaleVendorSenderQuestion(
   tx: Database,
   questionId: string,
@@ -1167,18 +1181,48 @@ async function dismissStaleVendorSenderQuestion(
   // rolls back when `CONSTRAINT_VIOLATION` is thrown. Commit the stale
   // dismissal on an independent pooled connection from the rooted Database so
   // the stale question stays durably closed after rollback.
-  let durable = tx;
-  while (isTransaction(getDb(durable))) {
-    const parent = parentTransactionDatabase(durable);
-    if (!parent) {
-      await dismiss(repositoryQueries(tx));
-      return;
-    }
-    durable = parent;
+  const durable = rootDatabaseForIndependentCommit(tx);
+  if (!durable) {
+    await dismiss(repositoryQueries(tx));
+    return;
   }
   await resolveDatabaseRuntime(durable).withConnection(async (client) => {
     await dismiss(client);
   });
+}
+
+const STALE_PRIMARY_RECONCILABLE_REASONS: ReadonlySet<VendorSenderEligibilityFailureReason> =
+  new Set([
+    "email_missing",
+    "email_checksum_mismatch",
+    "email_not_missing_sender_hold",
+    "email_has_purchaser_hold",
+    "claim_has_proven_sender",
+    "sender_mismatch",
+  ]);
+
+async function reReadOpenVendorSenderQuestion(
+  tx: Database,
+  questionId: string,
+  options: { forUpdate?: boolean } = {},
+): Promise<NeedsYouQuestionRow | null> {
+  // Lock the row `FOR UPDATE` so even when this validator runs inside
+  // `cubby:money` (and skips `advisoryXactLock("vendor-sender-question")`),
+  // a concurrent `syncVendorSenderNeedsYouForEmailPostCommit` serializes on
+  // the row itself. `reconcilePrimaryVendorSenderQuestion` never acquires
+  // `sender-attribution`, `cubby:money`, or `Vendor FOR UPDATE`.
+  const base = repositoryQueries(tx)
+    .select()
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.id, questionId),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    )
+    .limit(1);
+  const rows = options.forUpdate ? await base.for("update") : await base;
+  return rows[0] ?? null;
 }
 
 async function validateConfirmVendorSenderBeforeAnswer(
@@ -1187,7 +1231,11 @@ async function validateConfirmVendorSenderBeforeAnswer(
   action: NeedsYouQuestionAction,
   insideOuterTransaction: boolean,
 ): Promise<
-  | { ok: true; payload: z.infer<typeof confirmVendorSenderPayloadSchema> }
+  | {
+      ok: true;
+      payload: z.infer<typeof confirmVendorSenderPayloadSchema>;
+      row: NeedsYouQuestionRow;
+    }
   | { ok: false; error: AppError }
 > {
   if (row.kind !== "vendor_sender") {
@@ -1212,16 +1260,127 @@ async function validateConfirmVendorSenderBeforeAnswer(
   // Established lock order: address advisory lock first, then Vendor rows
   // sorted by `Vendor.id` inside `setSenderAttribution`.
   await lockSenderAttributionAddress(tx, parsed.data.sender);
-  const eligibility = await validateVendorSenderQuestionForConfirmation(
-    tx,
-    row,
-    {
+
+  // Serialize against the post-commit `syncVendorSenderNeedsYouForEmailPostCommit`
+  // hook so a concurrent sibling re-point lands before confirmation validates —
+  // without this, a primary Email that just settled can look stale here (and
+  // we dismiss by id) before the hook re-points the question to an eligible
+  // sibling, after which the dedupe constraint prevents re-opening it.
+  //
+  // The hook never acquires `sender-attribution` or `cubby:money`, so adding
+  // this lock after `lockSenderAttributionAddress` creates no cycle. Skip the
+  // acquisition inside `cubby:money` — the project invariant (see
+  // `proposeVendorSenderQuestion`) is that `"vendor-sender-question"` is never
+  // acquired inside the money lock. The sibling reconciliation below still
+  // runs in that case, so a valid replacement is never dismissed.
+  const insideMoneyLock = Boolean(repositoryMoneyLockEntry(tx));
+  if (!insideMoneyLock) {
+    await advisoryXactLock(
+      repositoryQueries(tx),
+      "vendor-sender-question",
+      parsed.data.sender,
+    );
+  }
+  // Lock the open question row `FOR UPDATE` to serialize against a concurrent
+  // `syncVendorSenderNeedsYouForEmailPostCommit` (which also locks the row in
+  // `reconcilePrimaryVendorSenderQuestion`). SKIP it when an outer
+  // session-receipt transaction wraps this call, because `dismissStale()` must
+  // then commit on an independent pooled connection to survive outer rollback —
+  // the independent connection's UPDATE would deadlock on our own FOR UPDATE
+  // lock, and Postgres cannot detect a cycle that runs through application
+  // code awaiting a different connection. The advisory lock above already
+  // serializes in the common (non-money-lock) path; the only unprotected
+  // interleaving window left is machinery.decide + idempotency entering
+  // through `cubby:money`, which still falls back to the reconcile step below.
+  const forUpdate = !insideOuterTransaction;
+  const refreshed = await reReadOpenVendorSenderQuestion(tx, row.id, {
+    forUpdate,
+  });
+  if (!refreshed) {
+    return {
+      ok: false,
+      error: createAppError(
+        "JOB_NOT_FOUND",
+        "This question has already been answered or dismissed.",
+      ),
+    };
+  }
+  row = refreshed;
+
+  let eligibility = await validateVendorSenderQuestionForConfirmation(tx, row, {
+    sender: parsed.data.sender,
+    vendorShortcode: parsed.data.vendorId,
+    vendorEntityId: parsed.data.vendorEntityId,
+  });
+
+  // Primary-Email staleness is reconcilable: re-point to an eligible sibling
+  // instead of dismissing a question that still has a valid replacement.
+  //
+  // Inside an outer session-receipt transaction (e.g. idempotent
+  // `machinery.decide`), `tx` holds no row lock on `NeedsYouQuestion` yet
+  // (`forUpdate === false`). Running reconciliation on a short independent
+  // transaction from the rooted Database commits either the sibling re-point
+  // or the stale dismissal durably without deadlocking against `tx` or losing
+  // the dismissal if `tx` later rolls back on `CONSTRAINT_VIOLATION`.
+  if (
+    !eligibility.eligible &&
+    STALE_PRIMARY_RECONCILABLE_REASONS.has(eligibility.reason) &&
+    row.primaryEntity === "email" &&
+    row.primaryEntityId
+  ) {
+    const metadataSender =
+      typeof row.metadata?.senderAddress === "string"
+        ? row.metadata.senderAddress
+        : parsed.data.sender;
+    const primaryEmailRef = {
+      id: parseEntityId("email", row.primaryEntityId),
+      sender: metadataSender,
+    };
+    const independentRoot = insideOuterTransaction
+      ? rootDatabaseForIndependentCommit(tx)
+      : null;
+    if (independentRoot) {
+      await withTransactionDatabase(independentRoot, async (reconcileTx) => {
+        await advisoryXactLock(
+          repositoryQueries(reconcileTx),
+          "vendor-sender-question",
+          parsed.data.sender,
+        );
+        await reconcilePrimaryVendorSenderQuestion(
+          reconcileTx,
+          primaryEmailRef,
+        );
+      });
+    } else {
+      await reconcilePrimaryVendorSenderQuestion(tx, primaryEmailRef);
+    }
+    const refreshed = await reReadOpenVendorSenderQuestion(tx, row.id, {
+      forUpdate,
+    });
+    if (!refreshed) {
+      // Reconcile durably dismissed the question (no eligible siblings): either
+      // committed on `independentRoot` (survives outer rollback) or inside `tx`
+      // (commits cleanly when outside an outer session-receipt transaction).
+      return {
+        ok: false,
+        error: createAppError(
+          "CONSTRAINT_VIOLATION",
+          vendorSenderConfirmationRefusalMessage(eligibility.reason),
+        ),
+      };
+    }
+    row = refreshed;
+    eligibility = await validateVendorSenderQuestionForConfirmation(tx, row, {
       sender: parsed.data.sender,
       vendorShortcode: parsed.data.vendorId,
       vendorEntityId: parsed.data.vendorEntityId,
-    },
-  );
+    });
+  }
+
   if (!eligibility.eligible) {
+    // For non-reconcilable reasons (e.g. `candidate_mismatch_or_ambiguous`,
+    // sender-level blockers) or reconciled-but-still-ineligible rows, the
+    // question is genuinely stale.
     await dismissStale();
     return {
       ok: false,
@@ -1231,7 +1390,7 @@ async function validateConfirmVendorSenderBeforeAnswer(
       ),
     };
   }
-  return { ok: true, payload: parsed.data };
+  return { ok: true, payload: parsed.data, row };
 }
 
 async function applyConfirmVendorSenderAction(
@@ -1403,8 +1562,11 @@ async function answerConfirmVendorSenderAction(
     insideOuterTransaction,
   );
   if (!checked.ok) return { error: checked.error };
+  // The validator may have re-pointed the question to a sibling Email; use
+  // its refreshed row so downstream reads the current primary/metadata.
+  const liveRow = checked.row;
   const answered = await markNeedsYouAnswered(tx, {
-    id: row.id,
+    id: liveRow.id,
     actionId: action.id,
     userId: actor.userId,
   });
@@ -1417,11 +1579,11 @@ async function answerConfirmVendorSenderAction(
   const notice = await applyConfirmVendorSenderAction(
     tx,
     actor,
-    row,
+    liveRow,
     checked.payload,
   );
   return {
-    questionId: row.id,
+    questionId: liveRow.id,
     actionId: action.id,
     kind: action.kind,
     notice,

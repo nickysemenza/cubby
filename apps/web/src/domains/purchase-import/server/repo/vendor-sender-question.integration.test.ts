@@ -2660,4 +2660,419 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       .where(eq(needsYouQuestion.kind, "vendor_sender"));
     expect(afterAllConcurrent?.status).toBe("dismissed");
   });
+
+  it("re-points to an eligible sibling before confirming when the primary Email settled without the post-commit sync re-pointing yet, and durably dismisses when the outer transaction rolls back and no sibling exists", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+
+    // Case 1: Eligible sibling exists — confirmation must re-point to it instead of dismissing.
+    const siblingCtx = await seedMemberAndMailbox("box-race-sibling");
+    const sellerRace = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Race Shop",
+      orderEmailSenders: [],
+    });
+    const raceDisplay =
+      "Synthetic Race Shop <orders@notifications.synth-race.example>";
+    const raceSender = "orders@notifications.synth-race.example";
+
+    const raceA = await settleUnresolvedIdentityEmail({
+      partyId: siblingCtx.party.id,
+      mailboxId: siblingCtx.mailboxId,
+      messageId: "msg-race-a",
+      sender: raceDisplay,
+      subject: "Your Synthetic Race Shop order #1001",
+      checksum: "a0".repeat(32),
+      claimSenderVendor: null,
+    });
+    const raceB = await settleUnresolvedIdentityEmail({
+      partyId: siblingCtx.party.id,
+      mailboxId: siblingCtx.mailboxId,
+      messageId: "msg-race-b",
+      sender: raceDisplay,
+      subject: "Your Synthetic Race Shop order #1002",
+      checksum: "b0".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    const [raceQuestion] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerRace.entityId),
+        ),
+      );
+    expect(raceQuestion).toBeDefined();
+    // The latest seed's sync re-pointed the question to raceB.
+    expect(raceQuestion?.primaryEntityId).toBe(raceB.emailRow.id);
+
+    // Settle raceB directly in Postgres, simulating raceB's own outer transaction
+    // having committed BEFORE its post-commit hook runs — the question is stale
+    // at raceB and the hook has not yet re-pointed it to raceA.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, raceB.emailRow.id));
+
+    const confirmed = await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: raceQuestion!.id,
+        actionId: `confirm_vendor_sender:${sellerRace.entityId}`,
+      },
+      { memberPartyId: siblingCtx.party.id },
+    );
+    expect(confirmed).toMatchObject({
+      questionId: raceQuestion!.id,
+      kind: "confirm_vendor_sender",
+    });
+
+    const [afterRace] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, raceQuestion!.id));
+    expect(afterRace?.status).toBe("answered");
+    // Validator re-pointed to the eligible sibling raceA before confirming.
+    expect(afterRace?.primaryEntityId).toBe(raceA.emailRow.id);
+
+    const [raceVendor] = await getDb(ctx.db)
+      .select({ senders: vendorTable.orderEmailSenders })
+      .from(vendorTable)
+      .where(eq(vendorTable.id, sellerRace.entityId));
+    expect(raceVendor?.senders).toEqual([raceSender]);
+
+    // Case 1b: Same interleaving through idempotent `machinery.decide`
+    // (`insideOuterTransaction === true`): reconciles to eligible sibling
+    // via independent transaction without deadlocking or dismissing.
+    const sellerIdemp = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Idemp Race Shop",
+      orderEmailSenders: [],
+    });
+    const idempSender = "orders@notifications.synth-idemp-race.example";
+    const idempDisplay = `Synthetic Idemp Race Shop <${idempSender}>`;
+    const idempA = await settleUnresolvedIdentityEmail({
+      partyId: siblingCtx.party.id,
+      mailboxId: siblingCtx.mailboxId,
+      messageId: "msg-idemp-race-a",
+      sender: idempDisplay,
+      subject: "Your Synthetic Idemp Race Shop order #1001",
+      checksum: "e0".repeat(32),
+      claimSenderVendor: null,
+    });
+    const idempB = await settleUnresolvedIdentityEmail({
+      partyId: siblingCtx.party.id,
+      mailboxId: siblingCtx.mailboxId,
+      messageId: "msg-idemp-race-b",
+      sender: idempDisplay,
+      subject: "Your Synthetic Idemp Race Shop order #1002",
+      checksum: "f0".repeat(32),
+      claimSenderVendor: null,
+    });
+    const [idempQuestion] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerIdemp.entityId),
+        ),
+      );
+    expect(idempQuestion?.primaryEntityId).toBe(idempB.emailRow.id);
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, idempB.emailRow.id));
+
+    const idempHeaders = new Headers({
+      "idempotency-key": "race-sibling-vendor-sender-idemp-1",
+    });
+    const idempRequestContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+        headers: idempHeaders,
+      }),
+    );
+    const idempDecided = await machineryHandlers.operations.decide({
+      data: {
+        questionId: idempQuestion!.id,
+        actionId: `confirm_vendor_sender:${sellerIdemp.entityId}`,
+      },
+      request: {
+        principal: systemPrincipal(idempRequestContext),
+        signal: new AbortController().signal,
+        headers: idempHeaders,
+      },
+    });
+    expect(idempDecided.ok).toBe(true);
+    const [afterIdemp] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, idempQuestion!.id));
+    expect(afterIdemp?.status).toBe("answered");
+    expect(afterIdemp?.primaryEntityId).toBe(idempA.emailRow.id);
+
+    // Case 2: No eligible sibling + outer idempotent transaction rolls back after
+    // the refusal — the question's dismissal MUST be durably persisted on an
+    // independent pooled connection so it survives the rollback.
+    const soloUserId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db).insert(user).values({
+      id: soloUserId,
+      name: "Synthetic Race Solo Member",
+      email: "race-solo-member@example.test",
+    });
+    const soloParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Race Solo Member",
+      kind: "member",
+      userId: soloUserId,
+    });
+    const soloMailbox = "box-race-solo";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: soloMailbox,
+      providerId: "google",
+      userId: soloUserId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: soloMailbox, enabled: true });
+    const sellerSolo = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Solo Race Shop",
+      orderEmailSenders: [],
+    });
+    const soloSender = "orders@notifications.synth-solo-race.example";
+    const solo = await settleUnresolvedIdentityEmail({
+      partyId: soloParty.id,
+      userId: soloUserId,
+      mailboxId: soloMailbox,
+      messageId: "msg-race-solo",
+      sender: `Synthetic Solo Race Shop <${soloSender}>`,
+      subject: "Your Synthetic Solo Race Shop order #2001",
+      checksum: "c0".repeat(32),
+      claimSenderVendor: null,
+    });
+    const [soloQuestion] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerSolo.entityId),
+        ),
+      );
+    expect(soloQuestion).toBeDefined();
+
+    // Directly settle the only eligible Email — no sibling remains.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, solo.emailRow.id));
+
+    const headers = new Headers({
+      "idempotency-key": "race-solo-vendor-sender-idemp-1",
+    });
+    const requestContext = requireActor(
+      createTestRequestContext(ctx.db, {
+        auth: { userId: ctx.actor.userId },
+        headers,
+      }),
+    );
+    const decided = await machineryHandlers.operations.decide({
+      data: {
+        questionId: soloQuestion!.id,
+        actionId: `confirm_vendor_sender:${sellerSolo.entityId}`,
+      },
+      request: {
+        principal: systemPrincipal(requestContext),
+        signal: new AbortController().signal,
+        headers,
+      },
+    });
+    expect(decided.ok).toBe(false);
+    if (decided.ok) throw new Error("Expected stale refusal");
+    expect(decided.error.reason).toBe("CONSTRAINT_VIOLATION");
+
+    // Dismissal MUST survive the outer session-receipt transaction rollback.
+    const [afterSolo] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, soloQuestion!.id));
+    expect(afterSolo?.status).toBe("dismissed");
+
+    // Sender MUST NOT have been attached.
+    const [soloVendor] = await getDb(ctx.db)
+      .select({ senders: vendorTable.orderEmailSenders })
+      .from(vendorTable)
+      .where(eq(vendorTable.id, sellerSolo.entityId));
+    expect(soloVendor?.senders).toEqual([]);
+  });
+
+  it("enqueues a durable vendor_sender_question_sync retry when the post-commit sync throws, and the dispatched retry converges the question", async () => {
+    const q = getDb(ctx.db);
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    const enqueueSpy = vi
+      .spyOn(backgroundJobs, "enqueueBackgroundJob")
+      .mockResolvedValue(true);
+
+    const { party, mailboxId } = await seedMemberAndMailbox("box-retry");
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Retry Shop",
+      orderEmailSenders: [],
+    });
+    const senderAddr = "orders@notifications.synth-retry.example";
+    const retry = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-retry-1",
+      sender: `Synthetic Retry Shop <${senderAddr}>`,
+      subject: "Your Synthetic Retry Shop order #7001",
+      checksum: "d0".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    // Drop the question so the retry path exercises a fresh INSERT.
+    await q
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    enqueueSpy.mockClear();
+
+    // Install a trigger that fails any INSERT on NeedsYouQuestion — simulates
+    // a transient post-commit sync failure.
+    await q.execute(sql`
+      CREATE FUNCTION fail_synthetic_vsq_insert() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic transient failure'; END; $$;
+    `);
+    await q.execute(sql`
+      CREATE TRIGGER fail_synthetic_vsq_insert
+      BEFORE INSERT ON ${needsYouQuestion}
+      FOR EACH ROW EXECUTE FUNCTION fail_synthetic_vsq_insert();
+    `);
+
+    // (a) `reconcileEmail` MUST NOT throw out of `flushAfterCommit` even though
+    //     the post-commit sync throws.
+    try {
+      await reconcileEmail(ctx.db, retry.emailRow.id);
+    } finally {
+      await q.execute(
+        sql`DROP TRIGGER fail_synthetic_vsq_insert ON ${needsYouQuestion}`,
+      );
+      await q.execute(sql`DROP FUNCTION fail_synthetic_vsq_insert()`);
+    }
+
+    // No question yet — the retry has not been dispatched.
+    expect(
+      await q
+        .select()
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.kind, "vendor_sender")),
+    ).toHaveLength(0);
+
+    // (b) `vendor_sender_question_sync` message enqueued with emailId + sender.
+    const retryCall = enqueueSpy.mock.calls.find(
+      ([msg]) => msg.kind === "vendor_sender_question_sync",
+    );
+    expect(retryCall).toBeDefined();
+    expect(retryCall![0]).toMatchObject({
+      kind: "vendor_sender_question_sync",
+      emailId: retry.emailRow.id,
+      sender: retry.emailRow.sender,
+    });
+    expect(retryCall![1]).toMatchObject({ delaySeconds: 15 });
+
+    // (c) Dispatching the retry through `executeBackgroundJobV4` converges the
+    //     question — proves `vendor_sender_question_sync` is wired up and
+    //     idempotent.
+    enqueueSpy.mockRestore();
+    const { executeBackgroundJobV4 } =
+      await import("~/server/workflows/background-tasks/dispatch-v4");
+    await executeBackgroundJobV4(ctx.db, retryCall![0]);
+
+    const [converged] = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, seller.entityId),
+        ),
+      );
+    expect(converged?.status).toBe("open");
+    expect(converged?.primaryEntityId).toBe(retry.emailRow.id);
+  });
+
+  it("ignores cross-member wrong-owner EmailPurchaseLink rows when evaluating vendor_sender eligibility", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+
+    const { party, mailboxId } = await seedMemberAndMailbox("box-cross-owner");
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Cross Owner Shop",
+      orderEmailSenders: [],
+    });
+
+    const seed = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-cross-owner-1",
+      sender:
+        "Synthetic Cross Owner Shop <orders@notifications.synth-cross.example>",
+      subject: "Your Synthetic Cross Owner Shop order #8001",
+      checksum: "e0".repeat(32),
+      claimSenderVendor: null,
+    });
+
+    // Clear the open question so we re-run the batched producer from a clean
+    // state with the cross-owner link in place.
+    await getDb(ctx.db)
+      .delete(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+
+    // A wrong-owner purchase link (ownerEligible = false) must not suppress a
+    // valid vendor_sender question. Seed one for this email pointing at a
+    // sibling-member Purchase of the same candidate Vendor.
+    const otherMemberPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.entityId,
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: seed.emailRow.id,
+      purchaseId: otherMemberPurchase.id,
+      kind: "linked",
+      source: "member",
+      ownerEligible: false,
+    });
+
+    // Re-run the producer; the wrong-owner link MUST be ignored and the
+    // question MUST open on the email.
+    await reconcileEmail(ctx.db, seed.emailRow.id);
+
+    const [opened] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, seller.entityId),
+        ),
+      );
+    expect(opened?.status).toBe("open");
+    expect(opened?.primaryEntityId).toBe(seed.emailRow.id);
+
+    // Direct producer call must also see the question — confirms
+    // `loadVendorSenderEmailContextsBatch` filters the wrong-owner link out.
+    const [emailFresh] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.id, seed.emailRow.id));
+    const direct = await proposeVendorSenderQuestion(ctx.db, {
+      emailId: emailFresh!.id,
+    });
+    expect(direct?.id).toBe(opened!.id);
+    expect(direct?.status).toBe("open");
+  });
 });
