@@ -38,15 +38,20 @@ type PartyInfo = {
   name: string;
 };
 
+type PaymentAccount = {
+  accountShortcode: string;
+  accountName: string;
+};
+
 type PurchaseSettlementEvidence = {
   purchaseShortcode: string;
   purchaseTitle: string;
-  qualifyingPayments: Array<{
-    txShortcode: string;
-    accountShortcode: string;
-    accountName: string;
-    status: string;
-  }>;
+  qualifyingPayments: Array<
+    PaymentAccount & {
+      txShortcode: string;
+      status: string;
+    }
+  >;
   nonQualifyingCount: number;
 };
 
@@ -159,10 +164,60 @@ async function loadPurchaseSettlementEvidence(
   };
 }
 
+function findSolePaymentAccount(
+  evidence: PurchaseSettlementEvidence | null,
+): PaymentAccount | null {
+  const distinctAccounts = new Map<string, PaymentAccount>();
+  for (const payment of evidence?.qualifyingPayments ?? []) {
+    distinctAccounts.set(payment.accountShortcode, payment);
+  }
+  return distinctAccounts.size === 1
+    ? [...distinctAccounts.values()][0]!
+    : null;
+}
+
+function buildRecordedAttributionRow(
+  row: ExpenseAllocationRow,
+  parties: ReadonlyMap<string, PartyInfo>,
+  amount: string,
+  deletedPartyMessage: string,
+): ReportRecordRow {
+  if (row.partyDeleted) {
+    return {
+      entity: null,
+      id: null,
+      title: "Deleted party",
+      trailing: amount,
+      state: { kind: "warning", label: "Deleted party" },
+      lines: [{ text: deletedPartyMessage, tone: "warning" }],
+    };
+  }
+  if (!row.ledgerPartyId) {
+    return {
+      entity: null,
+      id: null,
+      title: "Unattributed (explicit)",
+      trailing: amount,
+      state: { kind: "skipped", label: "Explicit null" },
+      lines: [{ text: "A member left this unassigned.", tone: "muted" }],
+    };
+  }
+  const party = parties.get(row.ledgerPartyId);
+  return {
+    entity: party ? "ledgerParty" : null,
+    id: party?.shortcode ?? null,
+    title: party?.name ?? "Unknown person",
+    trailing: amount,
+    badges: [{ label: "Set by a member", tone: "positive" }],
+    lines: [{ text: "Set on this expense.", tone: "muted" }],
+  };
+}
+
 function buildFunderRows(input: {
   rows: readonly ExpenseAllocationRow[];
   parties: ReadonlyMap<string, PartyInfo>;
   evidence: PurchaseSettlementEvidence | null;
+  solePaymentAccount: PaymentAccount | null;
   hasPurchase: boolean;
   isUnpriced: boolean;
   explicitFunders: readonly { partyId: string | null; weight: number }[];
@@ -172,6 +227,7 @@ function buildFunderRows(input: {
     rows,
     parties,
     evidence,
+    solePaymentAccount,
     hasPurchase,
     isUnpriced,
     explicitFunders,
@@ -217,66 +273,17 @@ function buildFunderRows(input: {
   }
 
   const out: ReportRecordRow[] = [];
-  const distinctAccounts = new Map<
-    string,
-    { accountShortcode: string; accountName: string }
-  >();
-  for (const payment of evidence?.qualifyingPayments ?? []) {
-    distinctAccounts.set(payment.accountShortcode, {
-      accountShortcode: payment.accountShortcode,
-      accountName: payment.accountName,
-    });
-  }
-  const solePaymentAccount =
-    distinctAccounts.size === 1 ? [...distinctAccounts.values()][0]! : null;
-
   for (const row of rows) {
     const amount = formatMinor(row.cents);
     if (row.basis === "recorded") {
-      if (row.partyDeleted) {
-        out.push({
-          entity: null,
-          id: null,
-          title: "Deleted party",
-          trailing: amount,
-          state: { kind: "warning", label: "Deleted party" },
-          lines: [
-            {
-              text: "The person set as funder has been deleted.",
-              tone: "warning",
-            },
-          ],
-        });
-      } else if (!row.ledgerPartyId) {
-        out.push({
-          entity: null,
-          id: null,
-          title: "Unattributed (explicit)",
-          trailing: amount,
-          state: { kind: "skipped", label: "Explicit null" },
-          lines: [
-            {
-              text: "A member left this unassigned.",
-              tone: "muted",
-            },
-          ],
-        });
-      } else {
-        const party = parties.get(row.ledgerPartyId);
-        out.push({
-          entity: party ? "ledgerParty" : null,
-          id: party?.shortcode ?? null,
-          title: party?.name ?? "Unknown person",
-          trailing: amount,
-          badges: [{ label: "Set by a member", tone: "positive" }],
-          lines: [
-            {
-              text: "Set on this expense.",
-              tone: "muted",
-            },
-          ],
-        });
-      }
+      out.push(
+        buildRecordedAttributionRow(
+          row,
+          parties,
+          amount,
+          "The person set as funder has been deleted.",
+        ),
+      );
       continue;
     }
 
@@ -462,6 +469,7 @@ function buildBeneficiaryRows(input: {
   rows: readonly ExpenseAllocationRow[];
   parties: ReadonlyMap<string, PartyInfo>;
   evidence: PurchaseSettlementEvidence | null;
+  solePaymentAccount: PaymentAccount | null;
   isUnpriced: boolean;
   explicitBeneficiaries: readonly { partyId: string | null; weight: number }[];
   explicitParties: ReadonlyMap<string, PartyInfo>;
@@ -470,6 +478,7 @@ function buildBeneficiaryRows(input: {
     rows,
     parties,
     evidence,
+    solePaymentAccount,
     isUnpriced,
     explicitBeneficiaries,
     explicitParties,
@@ -508,66 +517,17 @@ function buildBeneficiaryRows(input: {
   }
 
   const out: ReportRecordRow[] = [];
-  const distinctAccounts = new Map<
-    string,
-    { accountShortcode: string; accountName: string }
-  >();
-  for (const payment of evidence?.qualifyingPayments ?? []) {
-    distinctAccounts.set(payment.accountShortcode, {
-      accountShortcode: payment.accountShortcode,
-      accountName: payment.accountName,
-    });
-  }
-  const solePaymentAccount =
-    distinctAccounts.size === 1 ? [...distinctAccounts.values()][0]! : null;
-
   for (const row of rows) {
     const amount = formatMinor(row.cents);
     if (row.basis === "recorded") {
-      if (row.partyDeleted) {
-        out.push({
-          entity: null,
-          id: null,
-          title: "Deleted party",
-          trailing: amount,
-          state: { kind: "warning", label: "Deleted party" },
-          lines: [
-            {
-              text: "The person this was set for has been deleted.",
-              tone: "warning",
-            },
-          ],
-        });
-      } else if (!row.ledgerPartyId) {
-        out.push({
-          entity: null,
-          id: null,
-          title: "Unattributed (explicit)",
-          trailing: amount,
-          state: { kind: "skipped", label: "Explicit null" },
-          lines: [
-            {
-              text: "A member left this unassigned.",
-              tone: "muted",
-            },
-          ],
-        });
-      } else {
-        const party = parties.get(row.ledgerPartyId);
-        out.push({
-          entity: party ? "ledgerParty" : null,
-          id: party?.shortcode ?? null,
-          title: party?.name ?? "Unknown person",
-          trailing: amount,
-          badges: [{ label: "Set by a member", tone: "positive" }],
-          lines: [
-            {
-              text: "Set on this expense.",
-              tone: "muted",
-            },
-          ],
-        });
-      }
+      out.push(
+        buildRecordedAttributionRow(
+          row,
+          parties,
+          amount,
+          "The person this was set for has been deleted.",
+        ),
+      );
       continue;
     }
 
@@ -745,6 +705,7 @@ export async function expenseAttributionSummary(
     (row) => row.role === "beneficiary",
   );
   const isUnpriced = record.cost === null;
+  const solePaymentAccount = findSolePaymentAccount(evidence);
 
   const blocks: ReportBlock[] = [
     {
@@ -755,6 +716,7 @@ export async function expenseAttributionSummary(
         rows: funderRows,
         parties: partiesById,
         evidence,
+        solePaymentAccount,
         hasPurchase: record.purchaseId !== null,
         isUnpriced,
         explicitFunders: record.funders,
@@ -771,6 +733,7 @@ export async function expenseAttributionSummary(
         rows: beneficiaryRows,
         parties: partiesById,
         evidence,
+        solePaymentAccount,
         isUnpriced,
         explicitBeneficiaries: record.beneficiaries,
         explicitParties: partiesByCode,

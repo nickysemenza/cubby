@@ -70,6 +70,7 @@ import {
   linkValues,
   liveLinks,
 } from "~/server/generic/entity-links/repo/entity-links";
+import { loadLiveLinkTargetIds } from "~/server/generic/entity-links/repo/live-link-target-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Acquisition-only consumers must not broaden when identity relations do. */
@@ -553,25 +554,6 @@ async function liveProductShortcodes(
   return rows.map((row) => row.shortcode);
 }
 
-async function livePurchaseProductIds(
-  dbc: DrizzleClient | DrizzleTransaction,
-  purchaseId: PurchaseId,
-  productIds: readonly ProductId[],
-): Promise<Set<string>> {
-  if (productIds.length === 0) return new Set();
-  const rows = await dbc
-    .select({ productId: entityLink.toEntityId })
-    .from(entityLink)
-    .where(
-      and(
-        eq(entityLink.fromEntityId, purchaseId),
-        inArray(entityLink.toEntityId, [...productIds]),
-        liveLinks("purchaseProduct"),
-      ),
-    );
-  return new Set(rows.map((row) => row.productId));
-}
-
 /**
  * Everything that decides whether a purchase→product link may be written.
  *
@@ -599,7 +581,7 @@ async function preflightAttachPurchaseProducts(
     .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
     .limit(1);
   const alreadyLive = checkExisting
-    ? await livePurchaseProductIds(dbc, purchaseId, requested)
+    ? await loadLiveLinkTargetIds(dbc, "purchaseProduct", purchaseId, requested)
     : undefined;
   return {
     ...emptyPreflight(),
@@ -621,7 +603,12 @@ async function preflightDetachPurchaseProducts(
 ): Promise<RelationPreflight> {
   const requested = uniq([...productIds]);
   const { codeById } = await loadRelationProducts(dbc, requested);
-  const alreadyLive = await livePurchaseProductIds(dbc, purchaseId, requested);
+  const alreadyLive = await loadLiveLinkTargetIds(
+    dbc,
+    "purchaseProduct",
+    purchaseId,
+    requested,
+  );
   return {
     ...emptyPreflight(),
     requested,

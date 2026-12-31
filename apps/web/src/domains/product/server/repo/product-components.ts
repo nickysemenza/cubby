@@ -83,6 +83,7 @@ import {
   linkValues,
   liveLinks,
 } from "~/server/generic/entity-links/repo/entity-links";
+import { loadLiveLinkTargetIds } from "~/server/generic/entity-links/repo/live-link-target-ids";
 import { listAll } from "~/server/generic/list/repo/list-all";
 
 export interface ProductComponentEntry {
@@ -441,31 +442,6 @@ async function liveComponentShortcodes(
   return rows.map((row) => row.shortcode);
 }
 
-/**
- * Which component ids the parent already lists, live.
- *
- * Sequential single query, so it runs on a transaction client or the pooled one
- * — see the transaction-boundary note in `repo/relation-preflight.ts`.
- */
-async function liveComponentIds(
-  dbc: DrizzleClient | DrizzleTransaction,
-  parentProductId: ProductId,
-  componentProductIds: readonly ProductId[],
-): Promise<Set<string>> {
-  if (componentProductIds.length === 0) return new Set();
-  const rows = await dbc
-    .select({ componentProductId: entityLink.toEntityId })
-    .from(entityLink)
-    .where(
-      and(
-        eq(entityLink.fromEntityId, parentProductId),
-        inArray(entityLink.toEntityId, [...componentProductIds]),
-        liveLinks("productComponent"),
-      ),
-    );
-  return new Set(rows.map((row) => row.componentProductId));
-}
-
 async function preflightAttachComponents(
   dbc: DrizzleClient | DrizzleTransaction,
   parentProductId: ProductId,
@@ -535,7 +511,12 @@ async function preflightDetachComponents(
     parentProductId,
     ...requested,
   ]);
-  const alreadyLive = await liveComponentIds(dbc, parentProductId, requested);
+  const alreadyLive = await loadLiveLinkTargetIds(
+    dbc,
+    "productComponent",
+    parentProductId,
+    requested,
+  );
   return {
     ...emptyPreflight(),
     requested,

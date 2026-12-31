@@ -21,6 +21,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { selectRecipePortions } from "~/domains/meal/server/repo/recipe-portion-query";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { loadStoredNutritionProducts } from "~/domains/product/server/repo/nutrition-facts";
 import { shiftPlainDate } from "~/lib/household-date";
@@ -40,7 +41,6 @@ import {
   entityAttachment,
   meal,
   mealFoodEntry,
-  mealRecipe,
   mealRecipePortion,
   needsYouQuestion,
   product,
@@ -143,24 +143,9 @@ async function candidateRows(
       ),
       sql`${intentColumn} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
     );
-  const recentRecipeUse = database
-    .select({ id: mealRecipePortion.id })
-    .from(mealRecipePortion)
-    .innerJoin(
-      mealRecipe,
-      and(
-        eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
-        notDeleted(mealRecipe),
-      ),
-    )
-    .innerJoin(
-      meal,
-      and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
-    )
-    .innerJoin(
-      recipe,
-      and(eq(recipe.id, mealRecipe.recipeId), notDeleted(recipe)),
-    )
+  const recentRecipeUse = selectRecipePortions(database, {
+    id: mealRecipePortion.id,
+  })
     .innerJoin(
       recipeSection,
       and(eq(recipeSection.recipeId, recipe.id), notDeleted(recipeSection)),

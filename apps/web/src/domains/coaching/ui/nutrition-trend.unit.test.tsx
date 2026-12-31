@@ -23,6 +23,7 @@ import { coaching } from "~/integrations/tanstack-query/generated/domains/coachi
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import { selectSparseDateTicks } from "~/ui/data-ink/date-ticks";
 import * as echart from "~/ui/data-ink/echarts";
 
 import {
@@ -33,7 +34,6 @@ import {
   LOGGED_INTAKE_SERIES_ID,
   SCALE_WEIGHT_SERIES_ID,
   WEIGHT_TREND_SERIES_ID,
-  selectSparseDateTicks,
   splitTrendSeries,
 } from "./coaching-charts";
 import { NutritionTrend } from "./nutrition-trend";
