@@ -6,6 +6,7 @@ import { defineEntity, defineEntityModel } from "./definition";
 import { readField, recordBaseFields } from "./field-policy";
 import { presenceOptions } from "./filter-helpers";
 import { attachedImageInputs } from "./image-description-inputs";
+import { NORMALIZED_ORDER_ID_SQL } from "../purchase-order-identity";
 import { fkEdge } from "./edges";
 
 import {
@@ -481,6 +482,17 @@ const { definition, readSchemas } = defineEntityModel({
         name: "ShopOrder_member_order_key",
         unique: true,
         on: ["ledgerPartyId", "shopOrderId"],
+        where: "{deletedAt} IS NULL",
+      },
+      // An email waiting on an order looks it up by either printed number.
+      {
+        name: "ShopOrder_display_name_order_hash_idx",
+        on: [{ sql: `md5(${NORMALIZED_ORDER_ID_SQL.join("{displayName}")})` }],
+        where: "{deletedAt} IS NULL",
+      },
+      {
+        name: "ShopOrder_shop_order_id_order_hash_idx",
+        on: [{ sql: `md5(${NORMALIZED_ORDER_ID_SQL.join("{shopOrderId}")})` }],
         where: "{deletedAt} IS NULL",
       },
     ],

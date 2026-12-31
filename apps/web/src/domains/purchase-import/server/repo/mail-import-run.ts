@@ -721,6 +721,8 @@ const recheckHolderEligibleSql = (options: {
   sourceChanged: boolean;
   newEvidenceAt?: Date | SQL;
   waitOutcome: boolean;
+  /** The same check resolved beforehand, for reads over many Emails. */
+  unattempted?: SQL;
 }) =>
   and(
     untouchedAutomaticUnresolved(
@@ -730,7 +732,7 @@ const recheckHolderEligibleSql = (options: {
       options.waitOutcome,
     ),
     options.sourceChanged ? undefined : heldUnsettledSql(),
-    unattemptedSenderMapping(options.revision),
+    options.unattempted ?? unattemptedSenderMapping(options.revision),
   );
 
 /**
@@ -2364,7 +2366,7 @@ const waitedSourceSettledSql = sql`SELECT at, evidence, "vendorId" FROM (
     WHERE allocation."purchaseId" = p.id AND ${notDeleted("allocation")}
     ORDER BY allocation."createdAt" DESC, allocation.id DESC LIMIT 1) newest_allocation ON true
   WHERE ${waitingOn("kind")} = ${"purchase"}
-    AND ${notDeleted("p")} AND p.id::text = ${waitingOn("purchaseId")}
+    AND ${notDeleted("p")} AND p.id = NULLIF(${waitingOn("purchaseId")}, '')::uuid
   UNION ALL
   SELECT greatest(p."createdAt", newest_accepted."createdAt"),
     'purchase:' || p.id::text || ':' || coalesce(newest_accepted.id::text, ''), ${waitingOn("vendorId")}
@@ -2856,7 +2858,10 @@ const purchaserAnswerRecheckWhereSql = () =>
   );
 
 /** Stage 3 predicate: an agent-routed gap recorded under an older importer skill revision. */
-const capabilityRecheckWhereSql = (importerRevision: string) =>
+const capabilityRecheckWhereSql = (
+  importerRevision: string,
+  unattempted: SQL = unattemptedSenderMapping(sql`${importerRevision}`),
+) =>
   and(
     heldUnsettledSql(),
     eq(emailTable.classification, "related"),
@@ -2867,7 +2872,7 @@ const capabilityRecheckWhereSql = (importerRevision: string) =>
     notDeleted(emailTable),
     retainedEmailImportContentCondition(),
     recheckedGapSql,
-    unattemptedSenderMapping(sql`${importerRevision}`),
+    unattempted,
   );
 
 /**
@@ -2978,6 +2983,8 @@ function matchPurchaseEvidenceRechecks<
 /** Shared context for `mailEmailImportBucketSql`, loaded by `loadMailImportBucketContext`. */
 export type MailImportBucketContext = {
   importerRevision: string;
+  /** Emails a Run already tried at `importerRevision`. */
+  importerAttemptedEmailIds: readonly string[];
   enabledMailboxKeys: readonly string[];
   verifiedSenderEmailIds: readonly string[];
   verifiedStandingPurchaserEmailIds: readonly string[];
@@ -3042,15 +3049,20 @@ export function mailEmailImportBucketSql(
     options.verifiedStandingPurchaserEmailIds.length > 0
       ? sql`${emailTable.id} = ANY(${uuidArrayParam(options.verifiedStandingPurchaserEmailIds)})`
       : sql`false`;
+  const importerUnattempted =
+    options.importerAttemptedEmailIds.length > 0
+      ? sql`NOT (${emailTable.id} = ANY(${uuidArrayParam(options.importerAttemptedEmailIds)}))`
+      : sql`true`;
   const capabilityRecheckExists = sql`EXISTS (
     SELECT 1
     FROM LATERAL (${newestUnresolvedOutcome}) newest
-    WHERE ${capabilityRecheckWhereSql(options.importerRevision)}
+    WHERE ${capabilityRecheckWhereSql(options.importerRevision, importerUnattempted)}
       AND coalesce(${run.input}->>'evidenceRevision', '') <> ${options.importerRevision}
       AND ${recheckHolderEligibleSql({
         revision: sql`${options.importerRevision}`,
         sourceChanged: false,
         waitOutcome: false,
+        unattempted: importerUnattempted,
       })}
   )`;
   const verifiedSenderRecheck =
@@ -3133,6 +3145,32 @@ export function buildMailImportBucketSendersSql(
       ${mailboxFilter}
       ${partyFilter}
   `;
+}
+
+/**
+ * The Emails `unattemptedSenderMapping` refuses at one revision, read from its
+ * Runs once. Most rechecks share the importer revision, so testing each Email
+ * against every one of those Runs took 20 seconds at household scale.
+ */
+// includes-deleted: disposed Run inputs still prove that this source was attempted.
+async function attemptedEmailIdsAtRevision(
+  db: Database,
+  revision: string,
+  ledgerPartyId?: LedgerPartyId,
+): Promise<string[]> {
+  const { rows } = await getDb(db).execute<{ id: string }>(sql`
+    WITH attempted_sources AS MATERIALIZED (
+      SELECT DISTINCT attempted."ledgerPartyId", source->>'orderMailId' AS "orderMailId", source->>'checksum' AS checksum
+      FROM "Run" attempted, jsonb_array_elements(coalesce(attempted.input->'sources', '[]'::jsonb)) source
+      WHERE attempted.input->>'evidenceRevision' = ${revision}
+        ${ledgerPartyId ? sql`AND attempted."ledgerPartyId" = ${ledgerPartyId}::uuid` : sql``}
+    )
+    SELECT e.id
+    FROM attempted_sources source
+    JOIN "Email" e ON e."orderMailId"::text = source."orderMailId"
+      AND e."ledgerPartyId" = source."ledgerPartyId"
+      AND e.checksum = source.checksum`);
+  return rows.map((row) => row.id);
 }
 
 /** Connected member mailboxes whose mail import switch is currently enabled. */
@@ -3628,13 +3666,15 @@ export async function loadMailImportBucketContext(
   unlinkedStates: readonly string[],
   options?: { ledgerPartyId?: LedgerPartyId },
 ): Promise<MailImportBucketContext> {
-  const [importerRevision, enabledMailboxKeys] = await Promise.all([
-    capabilityRevision(),
+  const importerRevision = await capabilityRevision();
+  const [enabledMailboxKeys, importerAttemptedEmailIds] = await Promise.all([
     enabledMemberMailboxKeys(db, options?.ledgerPartyId),
+    attemptedEmailIdsAtRevision(db, importerRevision, options?.ledgerPartyId),
   ]);
   if (enabledMailboxKeys.length === 0) {
     return {
       importerRevision,
+      importerAttemptedEmailIds,
       enabledMailboxKeys,
       verifiedSenderEmailIds: [],
       verifiedStandingPurchaserEmailIds: [],
@@ -3663,6 +3703,7 @@ export async function loadMailImportBucketContext(
   if (candidateSenders.length === 0) {
     return {
       importerRevision,
+      importerAttemptedEmailIds,
       enabledMailboxKeys,
       verifiedSenderEmailIds: [],
       verifiedStandingPurchaserEmailIds,
@@ -3720,6 +3761,7 @@ export async function loadMailImportBucketContext(
   );
   return {
     importerRevision,
+    importerAttemptedEmailIds,
     enabledMailboxKeys,
     verifiedSenderEmailIds: senderEmailIds.filter((id) => {
       const sender = purchaseMatchedSenders.get(id);

@@ -16,7 +16,7 @@ import {
 import { testUserId } from "@cubby/schemas/testing";
 import { WORK_GOAL_LABEL } from "@cubby/schemas/values/work-goals";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, sql } from "drizzle-orm";
+import { eq, getTableColumns, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -151,6 +151,8 @@ type PlanNode = {
   "Index Name"?: string;
   "Parent Relationship"?: string;
   "Subplan Name"?: string;
+  "Actual Rows"?: number;
+  "Actual Loops"?: number;
   Plans?: PlanNode[];
 };
 
@@ -4232,7 +4234,8 @@ describe("background overview and vendor account overview", () => {
       trigger: runTrigger.enum.discovery,
       cause: runCause.enum.source_discovered,
       status: runStatus.enum.completed,
-      skillRevision: MAIL_IMPORT_SKILL_REVISION,
+      // An older importer read these, so each is a capability recheck.
+      skillRevision: "purchase-import@bench-old",
       actorUserId: member.userId,
       actorName: "Member Bench",
       actorEmail: "bnch1@example.test",
@@ -4305,11 +4308,74 @@ describe("background overview and vendor account overview", () => {
       JOIN ent e ON e.id = s.id
       LEFT JOIN om_rows om ON om."rawChecksum" = lpad(s.g::text, 64, '0')
     `);
+    // Household shape: every tried Email runs the whole recheck chain, and many
+    // Runs already share the current importer revision.
+    await q.execute(sql`UPDATE "Vendor" SET "orderEmailSenders" = '{}'`);
+    await q.execute(sql`
+      INSERT INTO "RunOperation" ("runId", "operationId", kind, "inputFingerprint", state, "completedAt", result)
+      SELECT e."runId", 'bench-' || e.id::text, 'target_outcome', e.checksum, ${"completed"}::text, ${endedRun.endedAt!.toISOString()}::timestamp,
+        jsonb_build_object(
+          'target', jsonb_build_object('entityKind', ${"email"}::text, 'entityId', e.id, 'state', ${"unresolved"}::text, 'targetFingerprint', e.checksum),
+          'mailOutcome', jsonb_build_object('id', e.id, 'checksum', e.checksum, 'judgment', jsonb_build_object('kind', ${"unresolved"}::text, 'category', ${"missing_evidence"}::text,
+            'waitingOn', jsonb_build_object('kind', ${"order"}::text, 'orderId', 'WAIT-' || e.id::text))))
+      FROM "Email" e WHERE e."runId" = ${endedRun.id}::uuid AND e."orderMailId" IS NOT NULL
+    `);
+    await q.execute(sql`
+      WITH seeded AS (
+        SELECT g, gen_random_uuid() AS id, 'SHO-BN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 1000) g
+      ),
+      ent AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${"shopOrder"}, shortcode FROM seeded RETURNING id
+      )
+      INSERT INTO "ShopOrder" (id, shortcode, "ledgerPartyId", "shopOrderId", source, "displayName", "rawPayload")
+      SELECT s.id, s.shortcode, ${member.partyId}::uuid, 'bench-' || s.g, ${"shopify"}, 'Order #B' || s.g, '{}'::jsonb
+      FROM seeded s JOIN ent ON ent.id = s.id
+    `);
+    const runColumns = Object.values(getTableColumns(runTable))
+      .filter(
+        (column) =>
+          !column.generated &&
+          !["id", "shortcode", "input", "replayKey"].includes(column.name),
+      )
+      .map((column) => column.name);
+    const [attemptedEmail] = await q
+      .select({
+        id: emailTable.id,
+        orderMailId: emailTable.orderMailId,
+        checksum: emailTable.checksum,
+      })
+      .from(emailTable)
+      .where(eq(emailTable.checksum, "4800".padStart(64, "0")));
+    const importerRevision = (
+      await loadMailImportBucketContext(ctx.db, [emailLinkState.enum.none])
+    ).importerRevision;
+    await q.execute(sql`
+      WITH seeded AS (
+        SELECT g, gen_random_uuid() AS id, 'RUN-BN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 1000) g
+      ),
+      ent AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${"run"}, shortcode FROM seeded RETURNING id
+      )
+      INSERT INTO "Run" (id, shortcode, input, ${sql.raw(runColumns.map((c) => `"${c}"`).join(", "))})
+      SELECT s.id, s.shortcode,
+        jsonb_build_object('kind', 'mail_research', 'evidenceRevision', ${importerRevision}::text, 'sources',
+          jsonb_build_array(jsonb_build_object(
+            'orderMailId', CASE WHEN s.g = 1 THEN ${attemptedEmail!.orderMailId}::uuid ELSE gen_random_uuid() END,
+            'checksum', CASE WHEN s.g = 1 THEN ${attemptedEmail!.checksum}::text ELSE md5(s.g::text) END))),
+        ${sql.raw(runColumns.map((c) => `r."${c}"`).join(", "))}
+      FROM seeded s JOIN ent ON ent.id = s.id JOIN "Run" r ON r.id = ${endedRun.id}::uuid
+    `);
+    await q.execute(sql`ANALYZE "RunOperation"`);
     await q.execute(sql`ANALYZE "Email"`);
     await q.execute(sql`ANALYZE "OrderMail"`);
     await q.execute(sql`ANALYZE "Run"`);
     await q.execute(sql`ANALYZE "Vendor"`);
     await q.execute(sql`ANALYZE "VendorAccount"`);
+    await q.execute(sql`ANALYZE "ShopOrder"`);
 
     const unlinkedStates = [
       emailLinkState.enum.none,
@@ -4327,6 +4393,31 @@ describe("background overview and vendor account overview", () => {
     const frac = await readImportOrderEmailFraction(ctx.db);
 
     expect(frac).toEqual({ done: 2200, total: 2500 });
+    expect(bucketCtx.importerAttemptedEmailIds).toEqual([attemptedEmail!.id]);
+    // Testing each Email against every Run at that revision read 1,000 Runs per
+    // Email here, and passed the 20 s statement limit in production.
+    const runsReadByRevision = (node: PlanNode): number =>
+      (node["Index Name"] === "Run_party_evidenceRevision_idx"
+        ? (node["Actual Rows"] ?? 0) * (node["Actual Loops"] ?? 0)
+        : 0) +
+      (node.Plans ?? []).reduce(
+        (total, child) => total + runsReadByRevision(child),
+        0,
+      );
+    expect(
+      runsReadByRevision(accountsPlan.rows[0]!["QUERY PLAN"][0]!.Plan),
+    ).toBeLessThan(1000);
+    // Normalizing every ShopOrder for each waiting Email costs milliseconds each.
+    const indexesUsed = (node: PlanNode): string[] => [
+      ...(node["Index Name"] ? [node["Index Name"]] : []),
+      ...(node.Plans ?? []).flatMap(indexesUsed),
+    ];
+    expect(indexesUsed(accountsPlan.rows[0]!["QUERY PLAN"][0]!.Plan)).toEqual(
+      expect.arrayContaining([
+        "ShopOrder_display_name_order_hash_idx",
+        "ShopOrder_shop_order_id_order_hash_idx",
+      ]),
+    );
     expect(
       accountsPlan.rows[0]!["QUERY PLAN"][0]!["Execution Time"],
     ).toBeLessThan(1000);
