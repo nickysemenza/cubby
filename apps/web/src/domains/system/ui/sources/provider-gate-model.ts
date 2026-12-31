@@ -1,9 +1,4 @@
-import type {
-  ProviderGateState,
-  ProviderGateStatus,
-} from "@cubby/schemas/provider-gate";
-
-import { formatCountdown } from "~/domains/run/ui/run-health-model";
+import type { ProviderGateStatus } from "@cubby/schemas/provider-gate";
 
 /** The member-facing name of each gate status. */
 export const GATE_STATUS_LABEL = {
@@ -14,25 +9,25 @@ export const GATE_STATUS_LABEL = {
   disconnected: "Disconnected",
 } as const satisfies Record<ProviderGateStatus, string>;
 
-/** A gate that is holding work back: closed for a reason Cubby will lift. */
-export const isBlockedGate = (gate: ProviderGateState) =>
-  gate.status !== "open" && gate.status !== "disconnected";
-
-/** Parse an optional ISO timestamp and return epoch ms only when strictly ahead of `nowMs`. */
-export function futureTimestampMs(
-  iso: string | null | undefined,
-  nowMs: number,
-): number | null {
-  if (!iso) return null;
-  const until = Date.parse(iso);
-  return Number.isFinite(until) && until > nowMs ? until : null;
-}
-
-/** `+4 min 12 s` while the gate is closed ahead of now; null otherwise. */
-export function gateCountdown(
-  gate: ProviderGateState,
-  nowMs: number,
-): string | null {
-  const until = futureTimestampMs(gate.blockedUntil, nowMs);
-  return until === null ? null : formatCountdown(until, nowMs);
+/**
+ * Provider rate limits and funding waits must be respected while active.
+ * Only an expired rate-limit gate that failed to lift on its own is eligible
+ * to be manually cleared.
+ */
+export function canClearProviderBlock({
+  status,
+  failureClass,
+  blockedUntil,
+  nowMs,
+}: {
+  status?: ProviderGateStatus;
+  failureClass?: string | null;
+  blockedUntil?: string | null;
+  nowMs: number;
+}): boolean {
+  if ((status ?? failureClass) !== "rate_limited" || !blockedUntil)
+    return false;
+  if (failureClass === "funding_wait") return false;
+  const expiresAt = Date.parse(blockedUntil);
+  return Number.isFinite(expiresAt) && expiresAt <= nowMs;
 }

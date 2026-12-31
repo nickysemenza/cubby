@@ -1168,7 +1168,7 @@ struct TodayContent: View {
 
     private var problemsLink: some View {
         OpenOnWebButton(
-            target: .route(path: "/system/pipelines")
+            target: .route(path: "/system/background")
         ) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 Label("Open stuck work on web", icon: .openInBrowser)

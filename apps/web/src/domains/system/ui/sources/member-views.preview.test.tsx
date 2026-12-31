@@ -13,7 +13,11 @@ import {
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
-import { SourcesPage } from "~/domains/system/ui/pages/sources-page";
+import {
+  backgroundSearchSchema,
+  providerDetailSchema,
+} from "~/domains/system/ui/background/background-search";
+import { BackgroundWorkRoutePage } from "~/domains/system/ui/pages/background-work-page";
 import {
   EntityDisplayImagesProvider,
   entityDisplayImageKey,
@@ -24,12 +28,10 @@ import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { historySourceSchema, sourcesSearchSchema } from "./sources-search";
-
 type Data = NonNullable<SourcesOverview["data"]>;
 
 const SHOT_DIR = import.meta.env.VITE_SOURCES_SHOT_DIR as string | undefined;
-const PATH = "/_authenticated/system/sources";
+const PATH = "/_authenticated/system/background";
 const ALEX = parseShortcodeFor("ledgerParty", "LPY-4K7M");
 const SAM = parseShortcodeFor("ledgerParty", "LPY-8N3P");
 const NOW = Date.now();
@@ -61,6 +63,14 @@ const series = (length: number, scale: number) =>
         Math.sin(index / 2.3) * scale + scale * (index % 5 ? 0.9 : 0),
       ),
     ),
+  }));
+
+const limitDays = (refused: number | null, held: number | null) =>
+  times(7, (index) => ({
+    day: day(6 - index),
+    receipts: 4,
+    upstream429Count: index === 5 ? refused : refused && 0,
+    localDeferralCount: held,
   }));
 
 const months = (years: number) => {
@@ -148,6 +158,12 @@ function fullData(): Data {
       { source: "messages", ledgerPartyId: null, days: series(9, 1) },
     ],
     coverageCalendar: months(9),
+    receiptHistory: {
+      shop: limitDays(3, 1),
+      parcel: limitDays(0, 1),
+      "google-calendar": limitDays(0, null),
+      messages: limitDays(null, null),
+    },
     shopTimeline: {
       connectedMembers: 2,
       activeRetryAt: null,
@@ -358,12 +374,12 @@ async function open(
           <div className="min-h-screen bg-canvas text-foreground">
             {/* The app root's provider, which the test harness leaves out. */}
             <EntityDisplayImagesProvider refs={NO_REFS} collectMountedRefs>
-              <SourcesPage />
+              <BackgroundWorkRoutePage />
             </EntityDisplayImagesProvider>
           </div>
         </ColorSchemeOverrideProvider>
       ),
-      validateSearch: (value) => sourcesSearchSchema.parse(value),
+      validateSearch: (value) => backgroundSearchSchema.parse(value),
     },
   });
   const overview: SourcesOverview = {
@@ -445,7 +461,9 @@ const LOGO = {
   url: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="teal"/></svg>')}`,
 };
 const NO_REFS: readonly EntityRef[] = [];
-const SOURCES = historySourceSchema.options;
+const SOURCES = providerDetailSchema.options.filter(
+  (provider) => provider !== "calendar_feed",
+);
 /** The most either view may take at 1440px wide. */
 const TALLEST = 1_500;
 
@@ -508,13 +526,13 @@ describe("Sources member views", () => {
   it("opens History on the source in the link and draws a panel per owner", async () => {
     await page.viewport(1440, 900);
     // Calendar has Alex's own series and one nobody owns; Sam has none.
-    await open({ view: "history", source: "google_calendar" });
+    await open({ view: "providers", provider: "google_calendar" });
     expect(await tableNamed("Recent Google Calendar syncs")).toBeVisible();
     expect(screen.queryByRole("table", { name: /Shop/u })).toBeNull();
     expect(screen.getAllByRole("figure")).toHaveLength(2);
 
     await open(
-      { view: "history", historySource: "google_calendar" },
+      { view: "providers", provider: "google_calendar" },
       { members: "both" },
     );
     expect(await screen.findAllByRole("figure")).toHaveLength(3);
@@ -524,21 +542,39 @@ describe("Sources member views", () => {
       ),
     ).toBeVisible();
 
-    const sources = screen.getByRole("group", { name: "History source" });
+    const sources = screen.getByRole("group", { name: "Provider detail" });
     await act(async () =>
       within(sources).getByRole("button", { name: "Parcel" }).click(),
     );
     expect(await tableNamed("Recent Parcel syncs")).toBeVisible();
     expect(harness?.router.state.location.search).toMatchObject({
-      historySource: "parcel",
+      provider: "parcel",
     });
+  }, 30_000);
+
+  it("charts the requests providers refused or Cubby held back", async () => {
+    await page.viewport(1440, 900);
+    await open({ view: "providers", provider: "shop" });
+    const limits = (
+      await screen.findByRole("heading", { name: /Provider limits by day/u })
+    ).closest("section")!;
+    expect(limits.textContent).toContain(
+      "3 refused by the provider · 14 held back by Cubby in 7 days",
+    );
+    await act(async () =>
+      within(limits).getByRole("button", { expanded: false }).click(),
+    );
+    expect(
+      await within(limits).findByLabelText("Limited requests by day, UTC"),
+    ).toBeVisible();
+    await shoot("providers-limits-1440-light");
   }, 30_000);
 
   it("omits the chart and tags household months for an old snapshot", async () => {
     await page.viewport(1440, 900);
     const { sourceDaysByMember: _, ...data } = fullData();
     await open(
-      { view: "history" },
+      { view: "providers", provider: "shop" },
       {
         data: {
           ...data,
@@ -567,9 +603,9 @@ describe("Sources member views", () => {
     async (theme, members) => {
       for (const search of [
         { view: "reconciliation" },
-        ...SOURCES.map((historySource) => ({
-          view: "history",
-          historySource,
+        ...SOURCES.map((provider) => ({
+          view: "providers",
+          provider,
         })),
       ]) {
         await page.viewport(1440, 900);

@@ -91,7 +91,10 @@ describe("ShopConnection", () => {
     ).toBeNull();
     expect(
       screen.getByRole("link", { name: "Shop source & sync detail" }),
-    ).toHaveAttribute("href", "/system/sources?source=shop");
+    ).toHaveAttribute(
+      "href",
+      "/system/background?view=providers&provider=shop",
+    );
   });
 
   it.each([

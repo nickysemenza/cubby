@@ -395,7 +395,7 @@ function ReconciliationDialog({
   );
 }
 
-/** What Cubby has read of this record's mail, on the Sources page. */
+/** What Cubby has read of this record's mail, on the Background work page. */
 function MailCoverageLink({
   search,
 }: {
@@ -403,8 +403,8 @@ function MailCoverageLink({
 }) {
   return (
     <Link
-      to="/system/sources"
-      search={search}
+      to="/system/background"
+      search={{ view: "mail", ...search }}
       className={buttonVariants({ variant: "ghost", size: "sm" })}
     >
       Mail coverage

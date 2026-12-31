@@ -15,8 +15,8 @@ import {
 } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
-import { SourcesPage } from "~/domains/system/ui/pages/sources-page";
-import { sourcesSearchSchema } from "~/domains/system/ui/sources/sources-search";
+import { backgroundSearchSchema } from "~/domains/system/ui/background/background-search";
+import { BackgroundWorkRoutePage } from "~/domains/system/ui/pages/background-work-page";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { authClient } from "~/lib/auth-client";
 import type { OperationWireValue } from "~/lib/operation-result";
@@ -34,7 +34,7 @@ import {
 } from "./mail-coverage.fixtures";
 
 const SHOT_DIR = import.meta.env.VITE_MAIL_SHOT_DIR as string | undefined;
-const PATH = "/_authenticated/system/sources";
+const PATH = "/_authenticated/system/background";
 
 async function setTheme(theme: "light" | "dark") {
   document.documentElement.dataset.theme = theme;
@@ -98,8 +98,8 @@ describe("Sources Mail view browser preview", () => {
       initialPath: options.initialPath ?? `${PATH}?view=mail`,
       route: {
         path: PATH,
-        component: SourcesPage,
-        validateSearch: (search) => sourcesSearchSchema.parse(search),
+        component: BackgroundWorkRoutePage,
+        validateSearch: (search) => backgroundSearchSchema.parse(search),
       },
     });
     restoreDispatch = overrideOperationDispatch(async (operation, input) => {

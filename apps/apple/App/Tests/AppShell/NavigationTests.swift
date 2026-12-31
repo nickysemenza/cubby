@@ -167,7 +167,7 @@ struct NavigationTests {
         #expect(AppSection.tabs == [.today, .activity, .calendar, .browse, .explore])
         #expect(SidebarManifest.destination(.inventory).nativeDestination == .entity(.inventory))
         #expect(SidebarManifest.destination(.sources).nativeDestination == nil)
-        #expect(SidebarManifest.destination(.sources).webTarget == .route(path: "/system/sources"))
+        #expect(SidebarManifest.destination(.sources).webTarget == .route(path: "/system/background"))
         #expect(SidebarManifest.destination(.explore).matchesSearch("Plot"))
         #expect(SidebarManifest.destination(.health).matchesSearch("Sleep"))
         #expect(SidebarManifest.destination(.garden).matchesSearch("Garden plan"))
@@ -503,7 +503,7 @@ struct NavigationTests {
             (SidebarManifest.DestinationID.suggestedCategories, "/categories/suggested"),
             (.transactionImports, "/transaction-imports"),
             (.financeTriage, "/finance/triage"),
-            (.sources, "/system/sources"),
+            (.sources, "/system/background"),
         ] {
             let destination = SidebarManifest.destination(id)
             #expect(destination.nativeDestination == nil)

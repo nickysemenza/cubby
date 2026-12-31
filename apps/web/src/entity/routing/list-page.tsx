@@ -112,6 +112,12 @@ function useListBodyGutter(entity: BrowserRoutedEntity): "none" | "standard" {
     : "standard";
 }
 
+/** A declared list link may carry a query (`/path?view=mail`), which `to` alone would escape. */
+function linkTarget(path: string) {
+  const [to = path, query] = path.split("?");
+  return { to, search: Object.fromEntries(new URLSearchParams(query)) };
+}
+
 /**
  * The generated index routes' page: title, header links, view switcher and
  * body gutter derive from the entity's manifest; the body is the generic
@@ -157,7 +163,7 @@ function DeclaredListActions({
         <Button
           key={link.path}
           variant="outline"
-          render={<Link to={link.path} />}
+          render={<Link {...linkTarget(link.path)} />}
           nativeButton={false}
         >
           {link.label}

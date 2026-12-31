@@ -1,12 +1,8 @@
-import type { BackgroundWork } from "@cubby/schemas/background-work";
-import { AGENT_AUTHORIZATION_WAIT } from "@cubby/schemas/import-run-agent";
 import type {
   NeedsYouDomain,
   NeedsYouQuestionWire,
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { capitalize, sentenceCase } from "@cubby/schemas/values/text-case";
-import type { WorkStatus } from "@cubby/schemas/work-status";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -14,13 +10,6 @@ import { type RefObject, useRef, useState } from "react";
 import { z } from "zod";
 
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
-import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
-import {
-  recoveryDestinationForGroup,
-  sourceDisplayLabel,
-  sourceIdForDiagnosticKind,
-} from "~/domains/system/ui/sources/source-recovery-model";
-import { StuckWork } from "~/domains/system/ui/stuck-work";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
@@ -41,7 +30,6 @@ import {
 } from "~/entity/machinery/needs-you-triage";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
-import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -49,19 +37,13 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
-import { StageGlyph } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import {
-  Disclosure,
-  DisclosureBody,
-  DisclosureRoot,
-  DisclosureTrigger,
-} from "~/ui/surfaces/disclosure";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 
 import { MemberPi } from "./member-pi";
@@ -76,11 +58,6 @@ import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
 import { RecentShipmentChecks, WorkChecks } from "./work-checks";
 
-const STATUS_INPUT = {};
-const statusQueryOptions = () => ({
-  ...workQueue.status.queryOptions(STATUS_INPUT),
-  refetchInterval: false as const,
-});
 /** Load the first screen independently of the rest of the inbox. */
 const GROUPS_PER_PAGE = 50;
 function inboxOptions(band: NeedsYouBand, domain?: NeedsYouDomain) {
@@ -108,277 +85,8 @@ const DOMAIN_FILTER_OPTIONS = [
   { value: "finance", label: "Finance" },
 ] as const;
 
-/** Re-read live work only while something is running. */
-const RUNNING_REFRESH_MS = 15_000;
 /** Below `lg` the inbox leads with one question and offers a jump list. */
 const STACKED_QUERY = "(max-width: 1023px)";
-
-type WorkGroup = BackgroundWork["groups"][number];
-type StuckGroup = WorkStatus["stuckGroups"][number];
-
-const STATE_LABELS: Record<WorkGroup["state"], string> = {
-  active: "running",
-  eligible: "ready",
-  waiting: "waiting",
-};
-
-const STUCK_LABELS: Record<StuckGroup["type"], string> = {
-  scope: "Record updates",
-  ask: "AI questions",
-  pass: "Background checks",
-  integrity: "Data integrity",
-};
-
-function useBackgroundWork() {
-  return useQuery({
-    ...machinery.backgroundWork.queryOptions({}),
-    refetchInterval: (query) =>
-      query.state.data?.groups.some((group) => group.state === "active")
-        ? RUNNING_REFRESH_MS
-        : false,
-    refetchIntervalInBackground: false,
-  });
-}
-
-function summarizeBackgroundRead(background: BackgroundWork | undefined) {
-  const groups = background?.groups ?? [];
-  const known = Boolean(
-    background &&
-    background.sources?.runsAvailable !== false &&
-    background.partialReason !== "time_budget" &&
-    background.partialReason !== "statement_budget",
-  );
-  const partial =
-    known &&
-    (background?.sources?.passesAvailable === false ||
-      background?.sources?.runsTruncated ||
-      background?.partialReason !== undefined);
-  let running = 0;
-  let queued = 0;
-  for (const group of groups) {
-    if (group.state === "active") running += group.count;
-    else queued += group.count;
-  }
-  return { groups, running, queued, known, partial };
-}
-
-/** Independent background and Stuck counts, with details grouped by source. */
-function BackgroundStatus() {
-  const hydrated = useHydrated();
-  const work = useBackgroundWork();
-  const status = useQuery(statusQueryOptions());
-  const background = hydrated ? work.data : undefined;
-  const health = hydrated ? status.data : undefined;
-  const {
-    groups,
-    running,
-    queued,
-    known: queueKnown,
-    partial: queuePartial,
-  } = summarizeBackgroundRead(background);
-  const stuckGroups = health?.stuckGroups ?? [];
-  const healthPartial =
-    health &&
-    (!health.sources.runsAvailable || !health.sources.providersAvailable);
-  const hasDetails = groups.length > 0 || stuckGroups.length > 0;
-  return (
-    <section
-      aria-label="Background work"
-      data-testid="work-background-status"
-      className="min-w-0 rounded-sheet border border-border bg-sheet px-3 py-2"
-    >
-      <DisclosureRoot state={{}}>
-        {/* Not a live region: these counts move on every poll, and a reader
-          should hear them when they look, not each time Cubby works. */}
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <StageGlyph stage={running > 0 ? "working" : "ended"} />
-          <h2 className="mr-1 text-sm font-semibold text-foreground-strong">
-            Background work
-          </h2>
-          {queueKnown ? (
-            <span className="inline-flex flex-wrap gap-x-2 tabular-nums">
-              <span className={cn(running > 0 && "text-foreground")}>
-                {background?.sources?.runsTruncated ? "At least " : ""}
-                {formatCount(running)} running
-              </span>
-              <span>
-                {queuePartial ? "At least " : ""}
-                {formatCount(queued)} queued or waiting
-              </span>
-            </span>
-          ) : !hydrated || work.isPending ? (
-            <Skeleton
-              aria-label="Loading running and queued counts"
-              className="h-4 w-32"
-            />
-          ) : (
-            <span>Running and queued counts unavailable</span>
-          )}
-          {health && (health.stuckCount > 0 || !healthPartial) ? (
-            <Link
-              to={
-                stuckGroups.some(
-                  (group) =>
-                    group.type !== "integrity" &&
-                    sourceIdForDiagnosticKind(group.kind) !== null,
-                )
-                  ? "/system/sources"
-                  : "/system/pipelines"
-              }
-              className={cn(
-                "hover:underline",
-                health.stuckCount > 0 && "text-warning-ink",
-              )}
-            >
-              {healthPartial ? "At least " : ""}
-              {formatCount(health.stuckCount)} stuck across Runs and providers
-            </Link>
-          ) : !hydrated || status.isPending ? (
-            <Skeleton aria-label="Loading stuck count" className="h-4 w-20" />
-          ) : (
-            <span>Stuck count unavailable</span>
-          )}
-          {groups.some(({ reason }) => reason === AGENT_AUTHORIZATION_WAIT) ? (
-            <span className="inline-flex gap-x-1.5">
-              {AGENT_AUTHORIZATION_WAIT}
-              <AuthorizeAgentLink />
-            </span>
-          ) : null}
-          {hasDetails && (
-            <DisclosureTrigger className="ml-auto font-medium text-link">
-              Details
-            </DisclosureTrigger>
-          )}
-        </div>
-        {hydrated && work.isError ? (
-          <QueryError query={work} title="background work" />
-        ) : null}
-        {work.isError && background ? (
-          <p className="text-xs text-muted-foreground">
-            Background work observed{" "}
-            {formatInstant(background.observedAt, "timestampExact")}
-          </p>
-        ) : null}
-        {background && !work.isError && (queuePartial || !queueKnown) ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {queuePartial
-              ? "Background work counts are partial"
-              : "Background work read incomplete"}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={work.isFetching}
-              onClick={() => void work.refetch()}
-            >
-              Retry background work
-            </Button>
-          </div>
-        ) : null}
-        {hydrated && status.isError ? (
-          <QueryError query={status} title="stuck count" />
-        ) : null}
-        {status.isError && health ? (
-          <p className="text-xs text-muted-foreground">
-            Stuck work observed {formatInstant(health.readAt, "timestampExact")}
-          </p>
-        ) : null}
-        {healthPartial && !status.isError ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {health.stuckCount > 0 ? "Stuck count is partial" : null}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={status.isFetching}
-              onClick={() => void status.refetch()}
-            >
-              Retry stuck count
-            </Button>
-          </div>
-        ) : null}
-        {hasDetails ? (
-          <BackgroundDetails groups={groups} stuckGroups={stuckGroups} />
-        ) : null}
-      </DisclosureRoot>
-    </section>
-  );
-}
-
-function BackgroundDetails({
-  groups,
-  stuckGroups,
-}: {
-  groups: readonly WorkGroup[];
-  stuckGroups: readonly StuckGroup[];
-}) {
-  return (
-    <DisclosureBody className="mt-2 border-t border-hairline-soft text-sm">
-      <ul className="@container min-w-0 divide-y divide-hairline-soft pb-1">
-        {groups.map((group) => (
-          <BackgroundGroupRow key={group.id} group={group} />
-        ))}
-        {stuckGroups.map((group) => {
-          const destination = recoveryDestinationForGroup(group);
-          const groupLabel = destination.sourceId
-            ? `${sourceDisplayLabel(destination.sourceId)} · ${STUCK_LABELS[group.type]}`
-            : STUCK_LABELS[group.type];
-          return (
-            <li
-              key={`${group.type}:${group.kind}:${group.reason}`}
-              className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 @xl:grid-cols-[minmax(9rem,16rem)_7rem_1fr]"
-            >
-              <Link
-                to={destination.to}
-                search={destination.search as never}
-                className="font-medium text-link hover:underline"
-              >
-                {groupLabel}
-              </Link>
-              <span className="font-mono text-xs text-warning-ink tabular-nums">
-                {formatCount(group.count)}{" "}
-                {group.reason === "provider_blocked" ? "blocked" : "stuck"}
-              </span>
-              <span className="col-span-full min-w-0 text-xs text-muted-foreground @xl:col-auto">
-                {/* Stuck reasons are stored keys (`retry_exhausted`). */}
-                {sentenceCase(group.reason)}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <Link
-          to="/system/sources"
-          className="text-xs text-link hover:underline"
-        >
-          Open Sources
-        </Link>
-        <Link
-          to="/system/pipelines"
-          className="text-xs text-link hover:underline"
-        >
-          Open Pipelines
-        </Link>
-      </div>
-    </DisclosureBody>
-  );
-}
-
-function BackgroundGroupRow({ group }: { group: WorkGroup }) {
-  return (
-    <li className="grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-x-3 py-1.5 @xl:grid-cols-[minmax(9rem,16rem)_7rem_1fr]">
-      <span className="font-medium text-foreground">{group.label}</span>
-      <span className="font-mono text-xs text-muted-foreground tabular-nums">
-        {formatCount(group.count)} {STATE_LABELS[group.state]}
-      </span>
-      <span className="col-span-full min-w-0 text-xs text-muted-foreground @xl:col-auto">
-        {capitalize(group.reason)}
-        {group.state === "waiting" && group.nextEligibleAt
-          ? ` · eligible from ${formatInstant(group.nextEligibleAt, "clock")}`
-          : ""}
-      </span>
-    </li>
-  );
-}
 
 const EMPTY_BAND: Record<NeedsYouBand, string> = {
   all: "No questions on this page.",
@@ -1018,8 +726,6 @@ export function WorkPage({
   domain: controlledDomain,
   setDomain: controlledSetDomain,
   onStarted,
-  focus,
-  onFocusChange,
   tab,
   setTab,
 }: {
@@ -1029,12 +735,9 @@ export function WorkPage({
   domain?: NeedsYouDomain;
   setDomain?: (next: NeedsYouDomain | undefined) => void;
   onStarted: (run: string) => void;
-  focus?: string;
-  onFocusChange?: (next: string | null) => void;
   tab: WorkTab;
   setTab: (next: WorkTab) => void;
 }) {
-  const now = useDisplayNow();
   const [localDomain, setLocalDomain] = useState<NeedsYouDomain | undefined>(
     controlledDomain,
   );
@@ -1047,17 +750,25 @@ export function WorkPage({
           Jobs moved: each record now shows its own background work.
         </p>
       ) : null}
-      <Picker
-        mode="segmented"
-        label="Work queue"
-        compact
-        options={workTabs}
-        value={tab}
-        onValueChange={(value) => {
-          const next = workTabs.find((option) => option.value === value);
-          if (next) setTab(next.value);
-        }}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Picker
+          mode="segmented"
+          label="Work queue"
+          compact
+          options={workTabs}
+          value={tab}
+          onValueChange={(value) => {
+            const next = workTabs.find((option) => option.value === value);
+            if (next) setTab(next.value);
+          }}
+        />
+        <Link
+          to="/system/background"
+          className="text-xs text-link hover:underline"
+        >
+          Background work
+        </Link>
+      </div>
       {tab === "decide" &&
         (piRun || piRecord ? (
           <>
@@ -1082,7 +793,6 @@ export function WorkPage({
           />
         ))}
       {tab === "decide" && !piRecord && !piRun && <WorkChecks />}
-      <BackgroundStatus />
       {tab === "laptop" && (
         <>
           <BrowserCompanionStatus
@@ -1095,12 +805,7 @@ export function WorkPage({
           </Disclosure>
         </>
       )}
-      {tab === "engineering" && (
-        <>
-          <RetailerSessions lane="engineering" />
-          <StuckWork now={now} focus={focus} onFocusChange={onFocusChange} />
-        </>
-      )}
+      {tab === "engineering" && <RetailerSessions lane="engineering" />}
     </div>
   );
 }

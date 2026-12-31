@@ -1,53 +1,30 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { mailCoverageView } from "@cubby/schemas/mail-coverage";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { z } from "zod";
 
-import { SourcesPage } from "#web/route-page/system/ui/pages/sources-page";
-import {
-  resolveSourcesView,
-  sourcesSearchSchema,
-} from "~/domains/system/ui/sources/sources-search";
-import { ensureEntityMetadata } from "~/entity/metadata";
-import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
-import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
-import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
-import { pageTitle } from "~/lib/page-title";
+import { redirectSearchFromSources } from "~/domains/system/ui/background/background-search";
 
-const VIEW_ENTITIES = {
-  overview: ["vendor", "run", "shopOrder", "ledgerParty"] as const,
-  mail: ["email", "vendor", "vendorAccount", "purchase", "run"] as const,
-  reconciliation: ["purchase", "vendor", "email", "shopOrder"] as const,
-  history: [] as const,
-};
+const legacySourcesSearch = z.object({
+  view: z
+    .enum(["overview", "mail", "reconciliation", "history"])
+    .optional()
+    .catch(undefined),
+  source: z.string().max(100).optional().catch(undefined),
+  vendor: z.string().optional(),
+  mailbox: z.string().optional(),
+  account: z.string().optional(),
+  mailView: mailCoverageView.optional().catch(undefined),
+  historySource: z.string().max(100).optional().catch(undefined),
+});
 
 export const Route = createFileRoute("/_authenticated/system/sources")({
-  validateSearch: sourcesSearchSchema,
-  beforeLoad: async ({ context, search }) => {
-    const entities = VIEW_ENTITIES[resolveSourcesView(search)];
-    if (entities.length > 0) {
-      await Promise.all(
-        entities.map((entity) =>
-          ensureEntityMetadata(context.queryClient, entity),
-        ),
-      );
-    }
+  validateSearch: legacySourcesSearch,
+  beforeLoad: ({ search }) => {
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
+    throw redirect({
+      to: "/system/background",
+      search: redirectSearchFromSources(search),
+      replace: true,
+    });
   },
-  loaderDeps: ({ search }) => ({ view: resolveSourcesView(search) }),
-  loader: ({ context, deps }) => {
-    const overview = context.queryClient.prefetchQuery(
-      observability.sourcesOverview.queryOptions({}),
-    );
-    if (deps.view === "overview") {
-      void context.queryClient.prefetchQuery(
-        workQueue.diagnostics.queryOptions({}),
-      );
-    }
-    if (deps.view === "mail") {
-      void context.queryClient.prefetchQuery(
-        purchaseImport.mailCoverage.queryOptions({}),
-      );
-    }
-    // Keep the request database alive for the retained snapshot read on SSR.
-    if (import.meta.env.SSR) return overview;
-  },
-  head: () => ({ meta: [{ title: pageTitle("Sources") }] }),
-  component: SourcesPage,
 });

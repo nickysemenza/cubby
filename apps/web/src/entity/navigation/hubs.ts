@@ -325,10 +325,11 @@ export const HUBS: readonly Hub[] = [
     label: "System tools",
     tabs: [
       {
-        to: "/system/pipelines",
-        label: "Pipelines",
-        name: "Pipelines",
+        to: "/system/background",
+        label: "Background work",
+        name: "Background work",
         icon: PipelinesIcon,
+        aliases: ["Pipelines", "Sources", "Scheduled jobs", "Queue"],
       },
       entityList("run", "/system/runs", "Runs"),
       {

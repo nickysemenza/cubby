@@ -1,23 +1,13 @@
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
-import {
-  instantFigure,
-  SourceSyncCard,
-  SyncDayStrip,
-  type SyncJob,
-  type SyncJobState,
-} from "~/domains/account/ui/source-sync-card";
 import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { entityListHref } from "~/entity/entity-list-href";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
-import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { scheduleWords } from "~/lib/household-schedule";
-import { formatCount } from "~/lib/number-format";
 import { scheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -49,42 +39,8 @@ function NeedsYouLink() {
 }
 
 const CHECKS = scheduleWords(scheduledJobDescriptor("mailbox-discovery"));
-/** Days of searches the History crawl's pace adds up. */
-const SEARCH_PACE_DAYS = 7;
-/** Discovery reads the mailbox several times a day, so a day without a read is late. */
-const CHECK_LATE_AFTER_HOURS = 24;
-/** A crawl left on with searches to run has stalled once two days pass without one. */
-const CRAWL_STALLED_AFTER_MS = 48 * 3_600_000;
 
-function backfillState(input: {
-  crawling: boolean;
-  mailboxOn: boolean;
-  remaining: number;
-  searching: boolean;
-  lastSearchAt: string | null;
-  now: number | undefined;
-}): SyncJobState {
-  const { crawling, mailboxOn, remaining, searching, lastSearchAt, now } =
-    input;
-  if (remaining <= 0) return { label: "Caught up", stage: "done" };
-  if (!crawling)
-    return { label: "Off", stage: "ended", reason: "History crawl is off" };
-  if (!mailboxOn)
-    return { label: "Paused", stage: "ended", reason: "Mail checks off" };
-  return {
-    label: "On",
-    stage: "waiting",
-    reason: searching ? "Part-way through a search" : undefined,
-    // A long search finishes nothing for days, so only an idle crawl stalls.
-    stalled:
-      !searching &&
-      now !== undefined &&
-      lastSearchAt !== null &&
-      now - Date.parse(lastSearchAt) > CRAWL_STALLED_AFTER_MS,
-  };
-}
-
-/** Discovery spends within the household AI funding budgets. */
+/** Mailbox switches and manual triggers; ongoing progress lives on Background work. */
 export function MailImportSettings({
   target,
   showHistoryCrawl = true,
@@ -117,7 +73,6 @@ function MailImportSettingsBody({
   showFooterLinks: boolean;
 }) {
   const queryClient = useQueryClient();
-  const displayNow = useDisplayNow();
   const isOther = Boolean(target && !target.isSelf);
   const memberParam = isOther && target ? { member: target.shortcode } : {};
   const statusOptions = purchaseImport.mailImport.queryOptions(memberParam);
@@ -192,90 +147,11 @@ function MailImportSettingsBody({
 
       {mailboxes.map((mailbox) => {
         const id = `mail-import-${mailbox.mailboxId}`;
-        const importState: SyncJobState = !mailbox.enabled
-          ? { label: "Paused", stage: "ended", reason: "Mail checks off" }
-          : displayNow !== undefined &&
-              mailbox.lastCheckedAt !== null &&
-              displayNow - Date.parse(mailbox.lastCheckedAt) >
-                CHECK_LATE_AFTER_HOURS * 3_600_000
-            ? {
-                label: "Quiet",
-                stage: "waiting",
-                reason: `Mailbox not read for over ${CHECK_LATE_AFTER_HOURS} h`,
-              }
-            : // History searches move the same timestamp, so it cannot prove new mail is healthy.
-              { label: "On", stage: "waiting" };
-        const { vendors, charges, senders, inProgress } = mailbox.searches;
+        const { vendors, charges, senders } = mailbox.searches;
         const finished =
           vendors.completed + charges.completed + senders.completed;
         const total = vendors.total + charges.total + senders.total;
         const remainingSearches = total - finished;
-        const jobs: SyncJob[] = [
-          {
-            name: "Daily import",
-            state: importState,
-            moved: instantFigure(
-              mailbox.lastCheckedAt,
-              displayNow,
-              "last mailbox read",
-            ),
-            pace: mailbox.enabled
-              ? { value: CHECKS.pace, detail: CHECKS.hours }
-              : undefined,
-          },
-          {
-            name: "History backfill",
-            state: backfillState({
-              crawling: status.data?.historicalEnabled ?? false,
-              mailboxOn: mailbox.enabled,
-              remaining: remainingSearches,
-              searching: inProgress !== null,
-              lastSearchAt: mailbox.lastSearchAt,
-              now: displayNow,
-            }),
-            moved: instantFigure(
-              mailbox.lastSearchAt,
-              displayNow,
-              mailbox.lastSearchAt ? "last search" : undefined,
-            ),
-            progress: {
-              value: `${formatCount(finished)} / ${formatCount(total)} searches`,
-              detail: [
-                ["vendors", vendors] as const,
-                ["charges", charges] as const,
-                ...(senders.total > 0 ? [["senders", senders] as const] : []),
-              ]
-                .map(
-                  ([label, search]) =>
-                    `${formatCount(search.completed)} / ${formatCount(search.total)} ${label}`,
-                )
-                .join(" · "),
-            },
-            pace: {
-              value: countLabel(
-                mailbox.searchDays
-                  .slice(-SEARCH_PACE_DAYS)
-                  .reduce((sum, day) => sum + day.count, 0),
-                "search",
-                { formatted: true },
-              ),
-              detail: `in the last ${SEARCH_PACE_DAYS} days`,
-            },
-            about: inProgress ? (
-              <>
-                Current query{" "}
-                <span className="font-mono break-all">{inProgress.query}</span>
-              </>
-            ) : undefined,
-            history: (
-              <SyncDayStrip
-                caption="Searches a day"
-                days={mailbox.searchDays}
-                unit="searches"
-              />
-            ),
-          },
-        ];
 
         return (
           <Stack key={mailbox.mailboxId} gap="sm">
@@ -332,46 +208,41 @@ function MailImportSettingsBody({
               </label>
             </div>
 
-            <SourceSyncCard
-              name={mailbox.label}
-              jobs={jobs}
-              sourcesLinkLabel="Mail coverage & vendors"
-              sourcesView="mail"
-              actions={
-                <>
-                  <Button
-                    size="sm"
-                    disabled={syncNow.isPending}
-                    onClick={() =>
-                      syncNow.mutate({
-                        mailboxId: mailbox.mailboxId,
-                        ...memberParam,
-                      })
-                    }
-                  >
-                    {syncNow.isPending ? "Syncing…" : "Sync now"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={
-                      advanceBackfill.isPending || remainingSearches <= 0
-                    }
-                    onClick={() =>
-                      advanceBackfill.mutate({
-                        mailboxId: mailbox.mailboxId,
-                        maxQueries: 1,
-                        ...memberParam,
-                      })
-                    }
-                  >
-                    {advanceBackfill.isPending
-                      ? "Advancing…"
-                      : "Advance backfill"}
-                  </Button>
-                </>
-              }
-            />
+            <Row align="center" gap="sm" wrap>
+              <Button
+                size="sm"
+                disabled={syncNow.isPending}
+                onClick={() =>
+                  syncNow.mutate({
+                    mailboxId: mailbox.mailboxId,
+                    ...memberParam,
+                  })
+                }
+              >
+                {syncNow.isPending ? "Syncing…" : "Sync now"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={advanceBackfill.isPending || remainingSearches <= 0}
+                onClick={() =>
+                  advanceBackfill.mutate({
+                    mailboxId: mailbox.mailboxId,
+                    maxQueries: 1,
+                    ...memberParam,
+                  })
+                }
+              >
+                {advanceBackfill.isPending ? "Advancing…" : "Advance backfill"}
+              </Button>
+              <Link
+                to="/system/background"
+                search={{ view: "mail" }}
+                className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                Mail coverage &amp; vendors
+              </Link>
+            </Row>
           </Stack>
         );
       })}
@@ -407,7 +278,7 @@ function MailImportSettingsBody({
         <Row align="center" gap="md" wrap>
           <NeedsYouLink />
           <Link
-            to="/system/pipelines"
+            to="/system/background"
             search={{ view: "queue" }}
             className="text-xs underline underline-offset-2"
           >
@@ -466,7 +337,7 @@ export function HouseholdHistoryCrawlSettings() {
       <Row align="center" gap="md" wrap>
         <NeedsYouLink />
         <Link
-          to="/system/pipelines"
+          to="/system/background"
           search={{ view: "queue" }}
           className="text-xs underline underline-offset-2"
         >

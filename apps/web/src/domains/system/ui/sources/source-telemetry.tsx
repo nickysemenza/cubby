@@ -97,7 +97,6 @@ export function SourceTelemetry({ history }: { history: History }) {
         <PeriodChart
           title="Limited requests"
           ariaLabel="Limited requests by day, UTC"
-          sharedCursor
           chartClassName="h-44"
           periods={periods}
           partialIndexes={[last]}

@@ -193,35 +193,13 @@ describe("Work health", () => {
     expect(await screen.findByText(/1 priority alert/)).toBeInTheDocument();
     expect(screen.queryByText("3")).toBeNull();
   });
-  it("keeps background counts visible when the stuck count fails", async () => {
-    const { operations } = renderWork({
-      status: new Error("Stuck count timed out"),
-    });
-    expect(await screen.findByText("Stuck count unavailable")).toBeVisible();
-    expect(screen.getByText("0 running")).toBeVisible();
-    expect(screen.getByText("0 queued or waiting")).toBeVisible();
-    expect(await screen.findByText("Nothing is stuck.")).toBeVisible();
-    expect(operations).not.toContain("machinery.needsYou");
-  });
 
-  it("keeps a known stuck count and reports partial Stuck diagnostics", async () => {
-    renderWork({
-      work: new Error("Background work unavailable"),
-      providerAvailable: false,
-    });
-    expect(
-      await screen.findByText("Running and queued counts unavailable"),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("link", { name: "2 stuck across Runs and providers" }),
-    ).toBeVisible();
-    expect(
-      await screen.findByText("Unavailable checks · provider gates"),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Refresh health checks" }),
-    ).toBeVisible();
-    expect(screen.queryByText("Nothing is stuck.")).toBeNull();
+  it("links Work to Background work without duplicating StuckWork or BackgroundStatus", async () => {
+    const { operations } = renderWork({});
+    const link = await screen.findByRole("link", { name: "Background work" });
+    expect(link).toHaveAttribute("href", "/system/background");
+    expect(screen.queryByTestId("work-background-status")).toBeNull();
+    expect(operations).not.toContain("machinery.needsYou");
   });
 
   it("retains Extraction review observations when its own refresh fails", async () => {
@@ -239,47 +217,6 @@ describe("Work health", () => {
     expect(
       panel.getByText("No order captures need extraction review."),
     ).toBeVisible();
-    expect(await screen.findByText("Nothing is stuck.")).toBeVisible();
-  });
-
-  it("links source-backed stuck groups from Work BackgroundStatus directly into Sources recovery", async () => {
-    renderWork({
-      status: {
-        ...health,
-        stuckCount: 3,
-        stuckGroups: [
-          {
-            type: "pass",
-            kind: "mail_import",
-            reason: "run_failed",
-            count: 2,
-          },
-          {
-            type: "integrity",
-            kind: "duplicateSettledMoney",
-            reason: "integrity_violation",
-            count: 1,
-          },
-        ],
-      },
-    });
-    const stuckSummary = await screen.findByRole("link", {
-      name: "3 stuck across Runs and providers",
-    });
-    expect(stuckSummary).toHaveAttribute("href", "/system/sources");
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(
-      await screen.findByRole("link", { name: /Gmail · Background checks/i }),
-    ).toHaveAttribute(
-      "href",
-      "/system/sources?source=gmail&focus=pass%3Amail_import%3Arun_failed",
-    );
-    expect(
-      screen.getByRole("link", { name: "Data integrity" }),
-    ).toHaveAttribute(
-      "href",
-      "/system/pipelines?focus=integrity%3AduplicateSettledMoney%3Aintegrity_violation",
-    );
   });
 });
 

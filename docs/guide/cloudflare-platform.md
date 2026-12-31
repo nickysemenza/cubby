@@ -12,7 +12,7 @@ Local and test Workers have no Secrets Store and use plain `BETTER_AUTH_SECRET` 
 
 ## Cubby system map
 
-Open **System → Pipelines → Map** (`/system/pipelines?view=map`) to explore
+Open **Background work → Map** (`/system/background?view=map`) to explore
 the connections. Select a component to follow its neighbors. Activity shows
 completed mail work over one hour and recorded AI calls over 24 hours.
 The arrows show possible paths, including when no activity was recorded.

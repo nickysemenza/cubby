@@ -88,7 +88,7 @@ export function UserAvatarMenu({
             <SettingsIcon />
             <span>Settings</span>
           </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/system/pipelines" />}>
+          <DropdownMenuItem render={<Link to="/system/background" />}>
             <SystemIcon />
             <span>System tools</span>
           </DropdownMenuItem>

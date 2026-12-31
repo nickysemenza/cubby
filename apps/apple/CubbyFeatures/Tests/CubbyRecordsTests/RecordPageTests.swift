@@ -1288,10 +1288,10 @@ struct RecordPageTests {
         // Vendor and VendorAccount expose the Mail coverage web handoff target.
         #expect(
             VendorMailCoverageHandoff.target(for: .vendor, rowID: "VND-1001")
-                == .route(path: "/system/sources", query: ["vendor": "VND-1001"]))
+                == .route(path: "/system/background", query: ["view": "mail", "vendor": "VND-1001"]))
         #expect(
             VendorMailCoverageHandoff.target(for: .vendorAccount, rowID: "VAC-1001")
-                == .route(path: "/system/sources", query: ["account": "VAC-1001"]))
+                == .route(path: "/system/background", query: ["view": "mail", "account": "VAC-1001"]))
         #expect(VendorMailCoverageHandoff.target(for: .purchase, rowID: "PUR-1001") == nil)
 
         // Money custom sections match native-coverage classifications.

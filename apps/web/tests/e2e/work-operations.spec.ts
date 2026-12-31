@@ -55,10 +55,17 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   ).toBeVisible();
   await expect(page.getByTestId("work-health")).toHaveCount(0);
   await expect(page.getByRole("tab")).toHaveCount(0);
-  await gotoAuthenticatedPage(page, "/system/pipelines");
-  await expect(page.getByTestId("work-health")).toContainText(
-    /stuck|Catching up/i,
-  );
+  await gotoAuthenticatedPage(page, "/system/background");
+  const goalsTable = page.getByRole("table", { name: "Background work goals" });
+  const quietHoursEmpty = page.getByText(/No quiet-hours copy was retained/i);
+  await expect(goalsTable.or(quietHoursEmpty)).toBeVisible();
+  if (await goalsTable.isVisible()) {
+    await expect(
+      page.getByRole("region", { name: "Shared limits" }),
+    ).toBeVisible();
+  } else {
+    await expect(page.getByRole("button", { name: /Refresh/i })).toHaveCount(0);
+  }
 
   await page.goto("/JOB-SYNTH12345");
   await expect(page).toHaveURL(/\/work\?from=jobs/);
@@ -96,16 +103,24 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(apply).toBeDisabled();
 });
 
-test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, and Quality Lineage across desktop and mobile", async ({
+test("navigate Background work, accessible SystemMap list, Infra Database, and Quality Lineage across desktop and mobile", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
-  await gotoAuthenticatedPage(page, "/system/pipelines");
-  await expect(
-    page.getByRole("heading", { name: "Impact ledger", level: 2 }),
-  ).toBeVisible();
+  await gotoAuthenticatedPage(page, "/system/background");
+  const goalsTable = page.getByRole("table", { name: "Background work goals" });
+  const quietHoursEmpty = page.getByText(/No quiet-hours copy was retained/i);
+  await expect(goalsTable.or(quietHoursEmpty)).toBeVisible();
+  if (await goalsTable.isVisible()) {
+    await expect(
+      page.getByRole("heading", { name: "Stuck items", level: 2 }),
+    ).toBeVisible();
+  } else {
+    await expect(page.getByRole("button", { name: /Refresh/i })).toHaveCount(0);
+  }
 
   await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
+  await expect(page).toHaveURL(/\/system\/background\?.*view=map/);
   await page.getByRole("button", { name: "Component list" }).click();
   await page.getByRole("button", { name: /Neon Postgres/i }).click();
   await expect(
@@ -131,62 +146,16 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
   ).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const api = entityApi(page.request);
-  const mobileIng = await api.create(
-    "ingredient",
-    buildEntity("ingredient", {
-      name: `Synthetic mobile ledger ${Date.now()}`,
-    }),
+  await gotoAuthenticatedPage(page, "/system/background");
+  await expect(goalsTable.or(quietHoursEmpty)).toBeVisible();
+  const mobilePageOverflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth >
+      document.documentElement.clientWidth,
   );
-  expect(mobileIng.status(), await mobileIng.text()).toBe(200);
-  await gotoAuthenticatedPage(page, "/system/pipelines");
-  const ledgerRow = page
-    .getByRole("button", { name: /Derived projections/i })
-    .first();
-  await expect(ledgerRow).toBeVisible();
-  await ledgerRow.click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  const sheetLayout = await page.evaluate(() => {
-    const dialog = document.querySelector("[role='dialog']");
-    const scrollBody = dialog?.querySelector<HTMLElement>(
-      "[data-side-panel] > .overflow-y-auto",
-    );
-    if (!dialog || !scrollBody) {
-      return {
-        horizontalOverflow: true,
-        hasScrollBody: false,
-        fitsWithinDialog: false,
-        canScrollTallContent: false,
-      };
-    }
-    const spacer = document.createElement("div");
-    spacer.style.height = "1600px";
-    scrollBody.append(spacer);
-    const dialogRect = dialog.getBoundingClientRect();
-    const scrollRect = scrollBody.getBoundingClientRect();
-    scrollBody.scrollTop = 200;
-    const scrolled = scrollBody.scrollTop > 0;
-    const fits =
-      scrollRect.height > 0 && scrollRect.height <= dialogRect.height + 1;
-    spacer.remove();
-    return {
-      horizontalOverflow:
-        document.documentElement.scrollWidth >
-        document.documentElement.clientWidth,
-      hasScrollBody: true,
-      fitsWithinDialog: fits,
-      canScrollTallContent: scrolled,
-    };
-  });
-  expect(sheetLayout).toEqual({
-    horizontalOverflow: false,
-    hasScrollBody: true,
-    fitsWithinDialog: true,
-    canScrollTallContent: true,
-  });
-  await page.getByRole("button", { name: "Close panel" }).click();
+  expect(mobilePageOverflow).toBe(false);
 
-  await gotoAuthenticatedPage(page, "/system/pipelines?view=map");
+  await gotoAuthenticatedPage(page, "/system/background?view=map");
   await page.getByRole("button", { name: "Component list" }).click();
   await page.getByRole("button", { name: /Neon Postgres/i }).click();
   await expect(

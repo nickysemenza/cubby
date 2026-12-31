@@ -29,7 +29,7 @@ describe("hub tab rows", () => {
       "Suggested categories",
       "Transaction imports",
       "Finance triage",
-      "Sources",
+      "Background work",
     ]);
     expect(tabsOf("plan")).toEqual([
       "Calendar",
@@ -59,7 +59,7 @@ describe("hub tab rows", () => {
     expect(hubTabForPath("/shipments/insights")?.hub.id).toBe("shipments");
     expect(hubTabForPath("/tasks")?.hub.id).toBe("plan");
     expect(hubTabForPath("/categories/suggested")?.hub.id).toBe("work");
-    expect(hubTabForPath("/system/sources/")?.hub.id).toBe("work");
+    expect(hubTabForPath("/system/background/")?.hub.id).toBe("work");
   });
 
   it("tells Tasks from Maintenance by search and ignores record pages", () => {

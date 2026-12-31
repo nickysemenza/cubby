@@ -28,17 +28,21 @@ function phraseTarget(phrase: string, data: PulseData) {
       (source) => source.status === "quiet" && source.detail === phrase,
     )
   )
-    return { to: "/system/sources", warn: true } as const;
+    return {
+      to: "/system/background",
+      search: { view: "providers" },
+      warn: true,
+    } as const;
   if (/blocked providers?$|^Provider status unavailable$/u.test(phrase))
-    return { to: "/system/pipelines", warn: true } as const;
+    return { to: "/system/background", warn: true } as const;
   if (/paused work items?$/u.test(phrase))
     return {
-      to: "/system/pipelines",
+      to: "/system/background",
       search: { view: "queue" },
       warn: false,
     } as const;
   if (/scheduled retr(?:y|ies)$/u.test(phrase))
-    return { to: "/system/pipelines", warn: false } as const;
+    return { to: "/system/background", warn: false } as const;
   if (/open questions?$|^Question count unavailable$/iu.test(phrase))
     return { to: "/work", warn: false } as const;
   return null;
@@ -82,7 +86,7 @@ export function WorkStatusLine() {
           `Quiet hours · Cubby catches up at ${pulseWakeTime(pulse.data.meta)}`
         ) : pulse.isError ? (
           <>
-            <Link to="/system" className={phraseLink}>
+            <Link to="/system/background" className={phraseLink}>
               Household status unavailable
             </Link>
             <Button

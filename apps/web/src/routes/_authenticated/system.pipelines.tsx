@@ -1,29 +1,20 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { z } from "zod";
 
-import { RouteErrorComponent, RoutePending } from "#web/route-chrome";
-import { PipelinesRoutePage } from "#web/route-page/system/ui/pages/pipelines-route-page";
-import { workQueueSearch } from "~/domains/work-queue/ui/work-queue-search";
-import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
-import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
-import { pageTitle } from "~/lib/page-title";
+import { redirectSearchFromPipelines } from "~/domains/system/ui/background/background-search";
+
+const legacyPipelinesSearch = z.object({
+  view: z.enum(["overview", "queue", "map"]).optional().catch(undefined),
+});
 
 export const Route = createFileRoute("/_authenticated/system/pipelines")({
-  validateSearch: workQueueSearch,
-  loaderDeps: ({ search }) => ({ view: search.view }),
-  loader: ({ context, deps }) => {
-    if (!deps.view || deps.view === "overview") {
-      void context.queryClient.prefetchQuery(workQueue.status.queryOptions({}));
-      void context.queryClient.prefetchQuery(
-        workQueue.diagnostics.queryOptions({}),
-      );
-      void context.queryClient.prefetchQuery(
-        machinery.scheduledJobs.queryOptions({}),
-      );
-    }
-    return { renderedAt: Date.now() };
+  validateSearch: legacyPipelinesSearch,
+  beforeLoad: ({ search }) => {
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
+    throw redirect({
+      to: "/system/background",
+      search: redirectSearchFromPipelines(search),
+      replace: true,
+    });
   },
-  component: PipelinesRoutePage,
-  pendingComponent: RoutePending,
-  errorComponent: RouteErrorComponent,
-  head: () => ({ meta: [{ title: pageTitle("Pipelines") }] }),
 });

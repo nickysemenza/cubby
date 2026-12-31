@@ -2,14 +2,14 @@
 
 **Work** opens on **Decide** (`/work`). **Laptop** (`/work?tab=laptop`)
 groups unresolved orders by verified retailer account. **Engineering**
-(`/work?tab=engineering`) shows extraction failures and stuck work.
+(`/work?tab=engineering`) shows extraction failures.
 **Changes** (`/work/handled`) remains available.
 `workQueue.status` gives Work its Priority badge (`alertCount`, as on Apple)
 and System its stuck badge (`stuckCount`) and full question count (`needsYouCount`).
 Today on web and Apple shows the first five groups from the same
 Needs you digest. A group opens its records, evidence and current answer
-actions in place. Stuck work shows one calm line on Needs you and its
-diagnostics, retry and give-up actions in System → Pipelines.
+actions in place. Stuck work, schedules, shared limits, recent activity and
+goal progress live in **Background work** (`/system/background`).
 See [open work](#open-work) for routing.
 
 Work loads **Priority** first and groups optional questions below it. The
@@ -24,13 +24,13 @@ copies a read-only request with the question ID. The receiving client must
 sign in and read the current question with its own access. Copying the
 request grants no permissions.
 
-| Surface                                  | Purpose                                                                                           |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Decide (`/work`)                         | Member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.                     |
-| Changes (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                   |
-| System → Pipelines (`/system/pipelines`) | Schedules, stuck work and activity by component. Use `view=overview`, `view=queue` or `view=map`. |
-| System → Runs (`/system/runs`)           | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                        |
-| Settings → Maintenance                   | Upkeep and one-off repairs.                                                                       |
+| Surface                                | Purpose                                                                                                                                                          |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Decide (`/work`)                       | Member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.                                                                                    |
+| Changes (`/work/handled`)              | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                                                                                  |
+| Background work (`/system/background`) | Shared limits, goal ledger, recent activity with "why" panel, stuck items, and drill-downs (`view=queue`, `mail`, `reconciliation`, `providers`, `jobs`, `map`). |
+| System → Runs (`/system/runs`)         | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                                                                                       |
+| Settings → Maintenance                 | Upkeep and one-off repairs.                                                                                                                                      |
 
 Work shows the next eligible time or the prerequisite it needs.
 
