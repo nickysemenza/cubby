@@ -28,7 +28,7 @@ export function HandledRoutePage() {
 const workRoute = getRouteApi("/_authenticated/work/");
 
 export function WorkRoutePage() {
-  const { from, cluster, question, tab, domain, piRecord, piRun, focus } =
+  const { from, cluster, question, tab, domain, piRecord, piRun } =
     workRoute.useSearch();
   const navigate = workRoute.useNavigate();
   return (
@@ -83,16 +83,6 @@ export function WorkRoutePage() {
             void navigate({ search: { piRun: runShortcode.parse(run) } })
           }
           fromRetiredJobs={from === "jobs"}
-          focus={focus}
-          onFocusChange={(next) =>
-            void navigate({
-              replace: true,
-              search: (previous) => ({
-                ...previous,
-                focus: next ?? undefined,
-              }),
-            })
-          }
           tab={tab ?? "decide"}
           setTab={(next) =>
             void navigate({

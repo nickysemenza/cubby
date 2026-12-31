@@ -1,11 +1,13 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { RecordStage } from "@cubby/schemas/field-provenance";
+import { AGENT_AUTHORIZATION_WAIT } from "@cubby/schemas/import-run-agent";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
+import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatInstant } from "~/lib/date-format";
@@ -387,7 +389,7 @@ function GroupTargets({
   );
 }
 
-/** Pipelines → Queue: open background work by state and its waits. */
+/** Background work → Queue: open work by state, its waits, and Run now. */
 export function BackgroundWorkPage() {
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
@@ -440,7 +442,14 @@ export function BackgroundWorkPage() {
       id: "reason",
       header: "Reason",
       cellClassName: `${CELL} max-md:col-span-2`,
-      cell: (group) => group.reason,
+      cell: (group) => (
+        <span className="inline-flex flex-wrap items-center gap-x-2">
+          {group.reason}
+          {group.reason === AGENT_AUTHORIZATION_WAIT ? (
+            <AuthorizeAgentLink />
+          ) : null}
+        </span>
+      ),
     },
     {
       id: "next",
@@ -512,7 +521,7 @@ export function BackgroundWorkPage() {
       ) : null}
       {data ? (
         <>
-          <Section headingAs="h2" title="Background work">
+          <Section headingAs="h2" title="Queue">
             <p>
               Automatic work starts between 7 AM and 11 PM Pacific. Started work
               can finish at any hour.
@@ -527,8 +536,8 @@ export function BackgroundWorkPage() {
             </p>
             <p className="text-muted-foreground">
               Failed Runs and provider blocks appear in{" "}
-              <Link to="/system/pipelines" search={{}} className="underline">
-                Stuck work
+              <Link to="/system/background" className="underline">
+                Stuck items
               </Link>
               .
             </p>
@@ -624,11 +633,10 @@ export function BackgroundWorkPage() {
               <p className="text-muted-foreground">
                 Times are Pacific.{" "}
                 <Link
-                  to="/system/pipelines"
-                  search={{}}
+                  to="/system/background"
                   className="text-link hover:underline"
                 >
-                  Open stuck work
+                  Open stuck items
                 </Link>
               </p>
             </>

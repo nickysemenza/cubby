@@ -12,8 +12,10 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useMemo } from "react";
 
-import type { SourceId } from "~/domains/system/ui/sources/source-recovery-model";
-import type { SourcesView } from "~/domains/system/ui/sources/sources-search";
+import type {
+  BackgroundView,
+  ProviderDetailId,
+} from "~/domains/system/ui/background/background-search";
 import {
   formatCalendarDay,
   formatCompactRelative,
@@ -336,13 +338,14 @@ export function SourceSyncCard({
   jobs: readonly SyncJob[];
   actions?: ReactNode;
   sourcesLinkLabel: string;
-  sourcesView?: SourcesView;
-  sourcesSource?: SourceId;
+  sourcesView?: BackgroundView;
+  sourcesSource?: ProviderDetailId;
 }) {
-  const search = {
-    ...(sourcesView ? { view: sourcesView } : {}),
-    ...(sourcesSource ? { source: sourcesSource } : {}),
-  };
+  const search = sourcesView
+    ? { view: sourcesView }
+    : sourcesSource
+      ? { view: "providers" as const, provider: sourcesSource }
+      : {};
   return (
     <section
       aria-label={`${name} sync`}
@@ -373,7 +376,7 @@ export function SourceSyncCard({
       >
         {actions}
         <Link
-          to="/system/sources"
+          to="/system/background"
           search={search}
           className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
         >

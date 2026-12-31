@@ -663,7 +663,7 @@ function MailCoverageWorkspace({
         <Description size="xs">
           Showing linked record context.{" "}
           <Link
-            to="/system/sources"
+            to="/system/background"
             search={{ view: "mail" }}
             className="text-link underline underline-offset-2"
           >

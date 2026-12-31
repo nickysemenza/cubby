@@ -19,6 +19,7 @@ import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
 import { QueryError } from "~/ui/primitives/error-display";
 
+import { humanizeKey } from "../humanize-key";
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
 import { useRunAnchorPrefix } from "./run-anchor";
@@ -29,7 +30,7 @@ import {
   ReasonBreakdown,
   RunStepTimeline,
 } from "./run-step-timeline";
-import { humanizeKey, runOverview, type RunStepView } from "./run-view-model";
+import { runOverview, type RunStepView } from "./run-view-model";
 
 const DECISIONS_SUFFIX = "decisions";
 

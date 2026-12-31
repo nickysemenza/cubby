@@ -2,7 +2,7 @@
 
 Cubby does not fetch utility readings or bills on a schedule. Ask a Claude or
 Codex session to sync them; live status, cadence and overdue state appear on
-`/system/sources`.
+`/system/background?view=providers`.
 
 Each sync starts from the newest record already in Cubby. Daily readings use a
 45-day overlap to reload recent days because sources revise them; loading the

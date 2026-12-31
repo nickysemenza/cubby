@@ -258,9 +258,9 @@ enum VendorMailCoverageHandoff {
     static func target(for key: EntityKey, rowID: String) -> WebHandoff.Target? {
         switch key {
         case .vendor:
-            .route(path: "/system/sources", query: ["vendor": rowID])
+            .route(path: "/system/background", query: ["view": "mail", "vendor": rowID])
         case .vendorAccount:
-            .route(path: "/system/sources", query: ["account": rowID])
+            .route(path: "/system/background", query: ["view": "mail", "account": rowID])
         default:
             nil
         }

@@ -161,6 +161,9 @@ describe("ParcelConnection", () => {
     ).toBeNull();
     expect(
       screen.getByRole("link", { name: "Parcel source & sync detail" }),
-    ).toHaveAttribute("href", "/system/sources?source=parcel");
+    ).toHaveAttribute(
+      "href",
+      "/system/background?view=providers&provider=parcel",
+    );
   });
 });

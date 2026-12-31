@@ -457,7 +457,9 @@ const { definition, readSchemas } = defineEntityModel({
       // always names a member, so there is no unknown to include.
       initialFilter: [{ id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] }],
       views: ["table"],
-      links: [{ label: "Order coverage", path: "/system/sources" }],
+      links: [
+        { label: "Order coverage", path: "/system/background?view=mail" },
+      ],
       savedViews: [
         {
           id: "pipeline-worklist",

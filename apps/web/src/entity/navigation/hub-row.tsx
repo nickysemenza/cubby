@@ -107,7 +107,7 @@ function tabsFor(hub: Hub): RouteTab[] {
     adornment:
       tab.to === "/work" ? (
         <WorkTabStatus />
-      ) : tab.to === "/system/pipelines" ? (
+      ) : tab.to === "/system/background" ? (
         <StuckTabStatus />
       ) : undefined,
   }));

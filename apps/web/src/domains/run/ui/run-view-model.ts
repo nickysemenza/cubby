@@ -25,6 +25,7 @@ import type {
   RunDetailStep,
   RunDetailStepsOut,
 } from "~/contracts/run-detail.contract";
+import { humanizeKey } from "~/domains/run/humanize-key";
 import { formatInstant } from "~/lib/date-format";
 import { declaredRunSteps } from "~/lib/run-plan";
 
@@ -133,16 +134,6 @@ export type RunStepView = {
   endedAt: string | null;
   durationMs: number | null;
   results: SuggestionFamily | null;
-};
-
-/** `no_candidate`, `image.process` and `publishFailed` read as words. */
-export const humanizeKey = (key: string) => {
-  const words = key
-    .replaceAll(/([a-z])([A-Z])/g, "$1 $2")
-    .replaceAll(/[_.-]+/g, " ")
-    .trim()
-    .toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
 const clock = (iso: string) => formatInstant(iso, "clock");

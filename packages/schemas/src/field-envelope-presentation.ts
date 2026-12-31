@@ -242,10 +242,6 @@ export function machineryEtaLabel(formattedEta: string | null): string {
   return formattedEta === null ? "ETA unknown" : `expected by ${formattedEta}`;
 }
 
-/** An unknown outcome and where to answer a priced retry. */
-export const MACHINERY_UNKNOWN_CALL_NOTE =
-  "The request was sent and its outcome is unknown. Authorize a priced retry in Work Overview.";
-
 /** A merged record's notice: "PUR-2345 was merged into this record." */
 export function absorbedRecordNotice(absorbed: string): string {
   return `${absorbed} was merged into this record.`;

@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 
+import { failureCodeTitle } from "~/domains/run/run-failure-label";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { GATE_STATUS_LABEL } from "~/domains/system/ui/sources/provider-gate-model";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -73,7 +74,6 @@ import { RunEvaluations } from "./run-evaluations";
 import { formatCountdown, verdictReason } from "./run-health-model";
 import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { RunTargetsTable } from "./run-targets";
-import { humanizeKey } from "./run-view-model";
 
 const TRACE_FILTER_OPTIONS: ReadonlyArray<{
   value: TraceFilter;
@@ -85,24 +85,6 @@ const TRACE_FILTER_OPTIONS: ReadonlyArray<{
   { value: "writes", label: "Writes" },
   { value: "errors", label: "Errors" },
 ];
-
-const FAILURE_CODE_LABEL: Record<string, string> = {
-  agent_failed: "Agent stopped with an error",
-  agent_aborted: "Agent was interrupted",
-  dispatch_failed: "Could not start the agent",
-  dispatch_aborted: "Dispatch was aborted",
-  execution_limit: "AI funding limit reached",
-  job_failed: "Background work failed",
-  user_cancelled: "Stopped by member",
-  run_cancelled: "Run cancelled",
-  stale_run_reaped: "Stopped after timing out",
-  auth_required: "Account needs re-authorization",
-};
-
-function failureCodeTitle(code: string | null): string {
-  if (!code) return "Run failed";
-  return FAILURE_CODE_LABEL[code] ?? humanizeKey(code);
-}
 
 function LiveStatusStrip({
   run,

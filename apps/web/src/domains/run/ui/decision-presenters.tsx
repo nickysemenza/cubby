@@ -22,7 +22,8 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { SidePanelSection } from "~/ui/surfaces/side-panel";
 
-import { DECISION_STATUS_LABEL, humanizeKey } from "./run-view-model";
+import { humanizeKey } from "../humanize-key";
+import { DECISION_STATUS_LABEL } from "./run-view-model";
 import type { StatusTone } from "./work-status";
 
 /** One ledger facet: a status, or a family's finer reading of one. */

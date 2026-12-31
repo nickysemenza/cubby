@@ -62,7 +62,7 @@ describe("roots and their sections", () => {
     ["/garden/plantings/PLT-1234", "records"],
     ["/shipments/insights", "explore"],
     ["/finance/points", "explore"],
-    ["/system/pipelines", undefined],
+    ["/system/background", "work"],
     ["/settings/account", undefined],
     ["/transaction-imports-other", undefined],
   ])("%s belongs to %s", (path, root) => {
@@ -71,7 +71,7 @@ describe("roots and their sections", () => {
 
   it.each([
     ["/inventory/insights", "Inventory"],
-    ["/system/sources", "Sources"],
+    ["/system/background", "Background work"],
     ["/work", "Work"],
     ["/work/handled", "Changes"],
     ["/calendar", "Calendar"],

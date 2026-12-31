@@ -59,6 +59,7 @@ import {
 import { SHOP_NEXT_ITEM_RULE } from "~/domains/shop/server/repo/account-store";
 import { NUTRITION_NEXT_ITEM_RULE } from "~/domains/work/server/repo/nutrition-repair-limits";
 import { formatInstant } from "~/lib/date-format";
+import { householdLocalDate } from "~/lib/household-date";
 import { hourLabel, scheduleLabel } from "~/lib/household-schedule";
 import {
   scheduledJobDescriptor,
@@ -148,7 +149,7 @@ export const GOAL_META: Record<
   system_upkeep: {
     target:
       "Routine maintenance, retention, derived rebuilds, and orphan recovery.",
-    nextItemRule: "Runs on staggered daytime schedules via CronGateDO.",
+    nextItemRule: "Each maintenance job runs at its own daytime slot.",
     schedule: jobSchedule("daily-maintenance"),
   },
 };
@@ -203,9 +204,19 @@ export const formatDayShort = (iso: string | null): string | null => {
   const d = iso ? new Date(iso) : null;
   return d && !Number.isNaN(d.getTime()) ? formatInstant(d, "dateShort") : null;
 };
-export const formatClockShort = (iso: string | null): string | null => {
+/** A clock time, with its date when it falls on another household day. */
+export const formatClockShort = (
+  iso: string | null,
+  now: Date,
+): string | null => {
   const d = iso ? new Date(iso) : null;
-  return d && !Number.isNaN(d.getTime()) ? formatInstant(d, "clock") : null;
+  if (!d || Number.isNaN(d.getTime())) return null;
+  return formatInstant(
+    d,
+    householdLocalDate(d) === householdLocalDate(now)
+      ? "clock"
+      : "monthDayTime",
+  );
 };
 
 export const quietHoursSummary = (active: boolean, untilAt: string | null) => {
@@ -237,12 +248,16 @@ export const quietHoursBlocker = (active: boolean, untilAt: string | null) =>
       )
     : null;
 
-export const rateLimitBlocker = (summary: string, untilAt: string | null) =>
+export const rateLimitBlocker = (
+  summary: string,
+  untilAt: string | null,
+  now: Date,
+) =>
   makeBlocker(
     summary,
     "provider",
     untilAt,
-    untilAt ? `Retry ${formatClockShort(untilAt)}` : null,
+    untilAt ? `Retry ${formatClockShort(untilAt, now)}` : null,
   );
 
 /** Direct-owner guard for Chrome-derived details, matching `repo/run.ts:428-454`. */

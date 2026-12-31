@@ -1,3 +1,9 @@
+import {
+  countProgress,
+  cursorProgress,
+  fractionProgress,
+  freshnessProgress,
+} from "@cubby/schemas/background-overview";
 import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,10 +15,12 @@ import {
   type MemberView,
   MemberViewToggle,
 } from "~/domains/ledger-party/ui/member-scope";
+import {
+  GoalProgressCell,
+  GoalStateBadge,
+} from "~/domains/system/ui/background/goal-progress";
 import { FreshnessStrip } from "~/domains/system/ui/freshness-strip";
-import { ImpactLedger } from "~/domains/system/ui/impact-ledger";
 import { CodeLink, Count, Pct } from "~/domains/system/ui/quality/shared";
-import { RecoveryFailureList } from "~/domains/system/ui/recovery-detail";
 import { GoogleCalendarSyncPanel } from "~/domains/system/ui/sources/google-calendar-sync";
 import {
   AttachmentSearch,
@@ -26,7 +34,6 @@ import {
 import { ParcelSyncPanel } from "~/domains/system/ui/sources/parcel-sync";
 import { ShopSyncTimeline } from "~/domains/system/ui/sources/shop-sync";
 import { SourceDaysChart } from "~/domains/system/ui/sources/source-days-chart";
-import type { WorkDiagnosticsData } from "~/domains/system/ui/sources/source-recovery-model";
 import {
   type ReferenceTitle,
   referenceTitleQueryOptions,
@@ -107,76 +114,6 @@ function QualityValuesSpecimen() {
   );
 }
 
-const DIAGNOSTICS: WorkDiagnosticsData = {
-  observedAt: "2026-12-17T19:00:00.000Z",
-  sources: {
-    runsAvailable: true,
-    providersAvailable: true,
-    unavailableIntegrityChecks: ["sample_orphan_check"],
-  },
-  retainedWriteFailures: [],
-  lastFinishedAt: "2026-12-17T18:00:00.000Z",
-  groups: [
-    {
-      type: "pass",
-      kind: "provider:shop",
-      reason: "provider_blocked",
-      count: 1,
-    },
-    { type: "pass", kind: "parcel_sync", reason: "attempt_limit", count: 2 },
-    {
-      type: "integrity",
-      kind: "sample_integrity",
-      reason: "integrity_violation",
-      count: 4,
-      countAtLeast: true,
-    },
-  ],
-  writeGate: {
-    observedAt: "2026-12-17T19:00:00.000Z",
-    waiting: 0,
-    longestCurrentWaitMs: null,
-    holderTransactionAgeMs: null,
-    retainedRefusalCount: 0,
-    refusalCount: 0,
-  },
-  failures: [
-    {
-      target: { type: "pass", kind: "provider:shop", key: "sample" },
-      kind: "provider:shop",
-      reason: "provider_blocked",
-      record: null,
-      label: "Shop",
-      unknown: false,
-      error: "Rate limited until 2026-12-17T20:00:00Z",
-      failureClass: "rate_limited",
-      at: "2026-12-17T17:00:00.000Z",
-    },
-    {
-      target: { type: "pass", kind: "parcel_sync", key: "sample-a" },
-      kind: "parcel_sync",
-      reason: "attempt_limit",
-      record: { entity: "task", id: "TSK-4M7Q" },
-      label: "Sample follow-up",
-      unknown: true,
-      error: "The sample provider did not answer.",
-      failureClass: null,
-      at: "2026-12-16T12:00:00.000Z",
-    },
-    {
-      target: { type: "pass", kind: "parcel_sync", key: "sample-b" },
-      kind: "parcel_sync",
-      reason: "attempt_limit",
-      record: null,
-      label: "Sample sync",
-      unknown: false,
-      error: "The sample provider did not answer.",
-      failureClass: null,
-      at: "2026-12-16T13:00:00.000Z",
-    },
-  ],
-};
-
 /** Relative times read against the real clock, so these start near it. */
 const hoursFromNow = (hours: number) =>
   new Date(Date.now() + hours * 3_600_000).toISOString();
@@ -209,24 +146,40 @@ function FreshnessRecoverySpecimen() {
           onRefresh={() => {}}
         />
       </Demo>
-      <Demo label="RecoveryFailureList (grouped by error, sample cap)" stack>
-        <RecoveryFailureList
-          failures={DIAGNOSTICS.failures}
-          totalCount={12}
-          countAtLeast
-          now={Date.parse(DIAGNOSTICS.observedAt)}
-          onRetried={() => {}}
-        />
+      <Demo label="GoalProgressCell (fraction, cursor, freshness, count)" stack>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <GoalProgressCell
+            progress={fractionProgress(32, 50, "items")}
+            state="running"
+          />
+          <GoalProgressCell
+            progress={cursorProgress(
+              "2025-04-10T12:00:00.000Z",
+              "2025-04-10",
+              "Back to Apr 10, 2025",
+              "Total unknown",
+            )}
+            state="paused"
+          />
+          <GoalProgressCell
+            progress={freshnessProgress(
+              "2026-12-17T18:00:00.000Z",
+              "Checked 10:00 AM",
+            )}
+            state="waiting"
+          />
+          <GoalProgressCell
+            progress={countProgress(7, "open items", { shared: true })}
+            state="waiting"
+          />
+        </div>
       </Demo>
-      <Demo label="ImpactLedger (select a row to inspect)" stack>
-        <ImpactLedger
-          data={DIAGNOSTICS}
-          now={Date.parse(DIAGNOSTICS.observedAt)}
-          isError={false}
-          error={null}
-          isFetching={false}
-          onRefetch={() => {}}
-        />
+      <Demo label="GoalStateBadge (including unknown)" className="gap-2">
+        <GoalStateBadge state="running" label="Running" />
+        <GoalStateBadge state="paused" label="Rate limited" />
+        <GoalStateBadge state="failed" label="Failed" />
+        <GoalStateBadge state="done" label="Caught up" />
+        <GoalStateBadge state="unknown" label="Unknown" />
       </Demo>
     </div>
   );

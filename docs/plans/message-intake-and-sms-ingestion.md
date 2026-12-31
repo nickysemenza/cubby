@@ -144,7 +144,7 @@ flowchart LR
 ### Wave 3 — Web Observability (`/system/sources` & `/system/fetches`)
 
 1. Wire `messageIntakeTimeline` in [`apps/web/src/domains/observability/server/repo/sources.ts`](../../apps/web/src/domains/observability/server/repo/sources.ts).
-2. Add `MessageIntakePanel` (counts, recent receipts with `<EntityRefLink />` pills, 1-click Retry, and collapsible **"Test a message"** dry-run/live sandbox) in `apps/web/src/domains/system/ui/sources/message-intake.tsx` and mount in [`sources-observability.tsx`](../../apps/web/src/domains/system/ui/sources/sources-observability.tsx).
+2. Add `MessageIntakePanel` (counts, recent receipts with `<EntityRefLink />` pills, 1-click Retry, and collapsible **"Test a message"** dry-run/live sandbox) in `apps/web/src/domains/system/ui/sources/message-intake.tsx` and mount in [`providers-detail-view.tsx`](../../apps/web/src/domains/system/ui/background/providers-detail-view.tsx).
 3. `/system/fetches` automatically picks up `"receipt_page"` via `webFetchCaller.options`.
 
 ### Wave 4 — Apple App (`IngestMessageIntent`, On-Device Filter & Offline Retry)

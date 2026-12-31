@@ -204,13 +204,13 @@ describe("Today household refresh", () => {
     render(<Today />, { wrapper: h.wrapper });
     expect(
       await screen.findByRole("link", { name: "Bank feed quiet 9 days" }),
-    ).toHaveAttribute("href", "/system/sources");
+    ).toHaveAttribute("href", "/system/background?view=providers");
     expect(
       screen.getByRole("link", { name: "Provider status unavailable" }),
-    ).toHaveAttribute("href", "/system/pipelines");
+    ).toHaveAttribute("href", "/system/background");
     expect(
       screen.getByRole("link", { name: "2 paused work items" }),
-    ).toHaveAttribute("href", "/system/pipelines?view=queue");
+    ).toHaveAttribute("href", "/system/background?view=queue");
     expect(
       screen.getByRole("link", { name: "1 open question" }),
     ).toHaveAttribute("href", "/work");
@@ -337,7 +337,7 @@ describe("Today household refresh", () => {
     render(<Today />, { wrapper: h.wrapper });
     expect(
       await screen.findByRole("link", { name: "Household status unavailable" }),
-    ).toHaveAttribute("href", "/system");
+    ).toHaveAttribute("href", "/system/background");
     expect(
       screen.getByRole("heading", { name: "Cubby handled" }),
     ).toBeVisible();

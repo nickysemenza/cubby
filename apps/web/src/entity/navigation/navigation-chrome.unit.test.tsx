@@ -55,7 +55,7 @@ const pagesOf = (root: string) => {
 describe("desktop sidebar", () => {
   it("keeps main links under every root and adds the rest to the open one", () => {
     mountSidebar(true, "/calendar");
-    expect(pagesOf("Work")).toEqual(["Sources", "Transaction imports"]);
+    expect(pagesOf("Work")).toEqual(["Background work", "Transaction imports"]);
     expect(pagesOf("Plan")).toEqual([
       "Calendar",
       "Tasks",
@@ -75,7 +75,7 @@ describe("desktop sidebar", () => {
   it("marks one row where two share a path or a prefix", () => {
     mountSidebar(true, "/work/handled");
     expect(pagesOf("Work")).toEqual([
-      "Sources",
+      "Background work",
       "Transaction imports",
       "Research",
       "Changes",

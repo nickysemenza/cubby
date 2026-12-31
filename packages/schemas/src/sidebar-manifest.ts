@@ -559,10 +559,11 @@ export const SIDEBAR_SECTIONS = [
     destinations: [
       {
         id: "sources",
-        label: "Sources",
-        route: "/system/sources",
+        label: "Background work",
+        route: "/system/background",
         icon: "sources",
         root: "work",
+        aliases: ["Sources", "Pipelines", "Scheduled jobs", "Queue"],
       },
       {
         id: "system",

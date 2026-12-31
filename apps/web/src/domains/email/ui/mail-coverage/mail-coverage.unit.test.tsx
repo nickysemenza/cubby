@@ -18,9 +18,9 @@ import {
 } from "vite-plus/test";
 
 import {
-  resolveSourcesView,
-  sourcesSearchSchema,
-} from "~/domains/system/ui/sources/sources-search";
+  backgroundSearchSchema,
+  resolveBackgroundView,
+} from "~/domains/system/ui/background/background-search";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { authClient } from "~/lib/auth-client";
 import type { OperationWireValue } from "~/lib/operation-result";
@@ -40,7 +40,7 @@ import {
 } from "./mail-coverage.fixtures";
 import { resolveActiveMailView } from "./types";
 
-describe("sourcesSearchSchema mailView parsing", () => {
+describe("backgroundSearchSchema mailView parsing", () => {
   it("accepts all current mailCoverageView values and safely catches legacy values", () => {
     for (const value of [
       "charges",
@@ -50,20 +50,20 @@ describe("sourcesSearchSchema mailView parsing", () => {
       "cant_search",
       "all",
     ] as const) {
-      const parsed = sourcesSearchSchema.parse({ mailView: value });
+      const parsed = backgroundSearchSchema.parse({ mailView: value });
       expect(parsed.mailView).toBe(value);
-      expect(resolveSourcesView(parsed)).toBe("mail");
+      expect(resolveBackgroundView(parsed)).toBe("mail");
     }
 
     // Old saved URL with retired `runs` value must not crash.
-    const legacy = sourcesSearchSchema.parse({
+    const legacy = backgroundSearchSchema.parse({
       view: "mail",
       mailView: "runs",
     });
     expect(legacy.view).toBe("mail");
     expect(legacy.mailView).toBeUndefined();
 
-    const unknown = sourcesSearchSchema.parse({ mailView: "stale_tab" });
+    const unknown = backgroundSearchSchema.parse({ mailView: "stale_tab" });
     expect(unknown.mailView).toBeUndefined();
   });
 });
