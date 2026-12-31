@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import { testUserId } from "@cubby/schemas/testing";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -337,5 +338,117 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     expect(locked.writeGate.waiting).toBe(0);
     expect(locked.writeGate.holderTransactionAgeMs).not.toBeNull();
     expect(locked.writeGate.holderTransactionAgeMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("includes genuinely stale running Runs in Stuck diagnostics while excluding Runs with future scheduled waits", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Stalled Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const dayTime = new Date("2026-12-17T20:00:00.000Z"); // 12:00 PT (past morning grace)
+    const staleAt = new Date(dayTime.getTime() - 90 * 60_000);
+    const futureWait = new Date(
+      dayTime.getTime() + 2 * 60 * 60_000,
+    ).toISOString();
+
+    const makeRunning = async (
+      purpose: "mail_import" | "shop_sync" | "mail_discovery" | "sweep",
+      progress: Record<string, unknown> = {},
+      mailboxId?: string,
+    ) => {
+      const created = await insertWithShortcode(ctx.db, "run", {
+        status: "running",
+        purpose,
+        ...(purpose === "mail_import"
+          ? { coordinatorModel: coordinatorModelFor("mail_import") }
+          : {}),
+        ...(mailboxId
+          ? {
+              input: mailboxDiscoveryInput.parse({
+                mailboxId,
+                scopedQueries: [],
+              }),
+            }
+          : {}),
+        trigger: "manual",
+        routine: false,
+        ledgerPartyId: member.id,
+        actorUserId: ctx.actor.userId,
+        actorEmail: "synthetic-stalled@example.test",
+        actorName: "Synthetic Stalled Member",
+        actorLedgerPartyShortcode: member.shortcode,
+        actorLedgerPartyName: member.name,
+        actorLedgerPartyKind: "member",
+      });
+      await db.execute(sql`
+        UPDATE "Run"
+        SET "updatedAt" = ${staleAt.toISOString()}::timestamp,
+            "heartbeatAt" = ${staleAt.toISOString()}::timestamp,
+            progress = ${JSON.stringify(progress)}::jsonb
+        WHERE id = ${created.id}::uuid
+      `);
+      return created;
+    };
+
+    const stalledRun = await makeRunning("mail_import");
+    const waitingUntilRun = await makeRunning("shop_sync", {
+      attempt: 1,
+      waitingUntil: futureWait,
+    });
+    const dbRetryRun = await makeRunning(
+      "mail_discovery",
+      {
+        attempt: 1,
+        databaseRetry: { failures: 1, until: futureWait },
+      },
+      "synth-retry@example.test",
+    );
+    const fundingWaitRun = await makeRunning(
+      "mail_discovery",
+      {
+        attempt: 1,
+        fundingWaitUntil: futureWait,
+      },
+      "synth-funding@example.test",
+    );
+
+    const diag = await readKernelDiagnostics(ctx.db, ctx.actor, dayTime);
+    const health = await readKernelHealth(ctx.db, dayTime);
+
+    const stalledFailure = diag.failures.find(
+      (failure) => failure.record?.id === stalledRun.shortcode,
+    );
+    expect(stalledFailure).toMatchObject({
+      kind: "mail_import",
+      reason: "unknown_outcome",
+      failureClass: "stalled_running",
+      unknown: true,
+    });
+    expect(
+      diag.groups.find(
+        (group) =>
+          group.kind === "mail_import" && group.reason === "unknown_outcome",
+      ),
+    ).toMatchObject({ count: 1 });
+    expect(
+      health.stuckGroups.find((group) => group.kind === "mail_import"),
+    ).toMatchObject({ count: 1 });
+
+    // Runs with future scheduled waits MUST NOT appear as Stuck.
+    for (const waiting of [waitingUntilRun, dbRetryRun, fundingWaitRun]) {
+      expect(
+        diag.failures.find(
+          (failure) => failure.record?.id === waiting.shortcode,
+        ),
+      ).toBeUndefined();
+    }
+    expect(
+      diag.groups.find((group) => group.kind === "shop_sync"),
+    ).toBeUndefined();
+    expect(
+      diag.groups.find((group) => group.kind === "mail_discovery"),
+    ).toBeUndefined();
   });
 });

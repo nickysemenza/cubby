@@ -129,8 +129,12 @@ and a `mailboxId`. Every search excludes Spam and Trash.
 
 Use **Import mail history** on a Vendor or owned Vendor Account for an explicit
 scoped import, including when the household switch is off. MCP
-`purchase_import.controlled_mail_import` accepts the mailbox and `vendorId` or
-`vendorAccountId`. It uses matching retained evidence before looking for missing
+`purchase_import.controlled_mail_import` accepts the mailbox and `vendorId`,
+`vendorIds` for several Vendors, or `vendorAccountId`. Requests queue in order
+behind the mailbox's current search, and automatic imports keep running. With
+several Vendors, a search they share runs once and each import handles one
+Vendor. Mail whose sender does not name exactly one of them is saved but not
+imported by that request. It uses matching retained evidence before looking for missing
 originals. Broad-acquired undecided Email appears as **History saved for scoped
 import** while off. A scoped import or matching new-mail thread can reopen it
 without a standing assignment or a change to existing verdicts.
@@ -189,8 +193,8 @@ domain, or no attributed order sender) and its row opens the fix. Unattributed
 senders and Charges with no Vendor show what Cubby cannot yet place. Counts can
 overlap across Vendors, and a completed search describes the scope scanned, not
 proof that every purchase was found. Open a row to import one Vendor's mail for
-a date range; that pauses other automatic imports for the mailbox until you
-resume them.
+a date range; it waits for the mailbox's current search, and automatic imports
+keep running.
 
 Pi imports what is unambiguous and leaves the rest in the Work queue. Each
 unresolved Email becomes its own Work item, routed to an agent, to you, or to

@@ -216,7 +216,7 @@ type AgentTransportPolicy = Pick<
 interface AgentFetchOptions extends AgentTransportPolicy {
   modelTurn?: (
     input: z.JSONType,
-    send: () => Promise<Response>,
+    send: (signal?: AbortSignal) => Promise<Response>,
     signal: AbortSignal,
   ) => Promise<Response>;
   funding?: InferenceFunding;
@@ -417,8 +417,15 @@ export function cubbyAgentProviders(
                   funding: funding ?? null,
                   body: await wire.clone().text(),
                 },
-                async () =>
-                  withTurnTransport(await routedFetch(wire), finalTransport),
+                async (turnSignal) => {
+                  const signal = turnSignal
+                    ? AbortSignal.any([wire.signal, turnSignal])
+                    : wire.signal;
+                  return withTurnTransport(
+                    await routedFetch(wire.clone(), { signal }),
+                    finalTransport,
+                  );
+                },
                 wire.signal,
               )
             : await routedFetch(request, init);

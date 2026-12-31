@@ -286,20 +286,7 @@ function MailboxHealthCard({
     },
   });
 
-  const resumeImport = useActionMutation({
-    mutationFn: () =>
-      purchaseImport.resumeControlledMailImport.mutationOptions(),
-    success: isOther
-      ? `Restored ${mailbox.memberName}’s automatic Mail import`
-      : "Previous Mail import setting restored",
-    error: "Couldn't resume automatic Mail import",
-    onSuccess: (data) => {
-      queryClient.setQueryData(mailImportOptions.queryKey, data);
-    },
-  });
-
-  const isOff = !mailbox.enabled && mailbox.resumeEnabled === null;
-  const isPaused = !mailbox.enabled && mailbox.resumeEnabled !== null;
+  const isOff = !mailbox.enabled;
   const searchesCompleted = discovery?.searchesCompleted ?? 0;
   const searchesTotal = discovery?.searchesTotal ?? 0;
   const searchDays = discovery?.searchDays ?? EMPTY_SEARCH_DAYS;
@@ -338,8 +325,6 @@ function MailboxHealthCard({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {isOff ? (
             <StatusText tone="warning">Import off</StatusText>
-          ) : isPaused ? (
-            <StatusText tone="warning">Import paused</StatusText>
           ) : (
             <span className="text-muted-foreground">
               {discovery?.lastPolledAt ? (
@@ -448,26 +433,6 @@ function MailboxHealthCard({
               </span>{" "}
               history searches done
             </span>
-            {isPaused && mailbox.canControl ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={resumeImport.isPending}
-                onClick={() =>
-                  resumeImport.mutate({
-                    mailboxId: mailbox.mailboxId,
-                    ...memberParam,
-                  })
-                }
-              >
-                {resumeImport.isPending
-                  ? "Resuming…"
-                  : isOther
-                    ? `Resume ${ownerFirstName}’s import`
-                    : "Resume automatic import"}
-              </Button>
-            ) : null}
           </div>
         </div>
       )}

@@ -11,6 +11,7 @@ export const needsYouKindSchema = z.enum([
   "ambiguous_purchaser",
   "triage_decision",
   "world_anomaly",
+  "vendor_sender",
 ]);
 
 /**
@@ -37,6 +38,7 @@ export const needsYouActionKindSchema = z.enum([
   "acknowledge_alert",
   "upload_evidence",
   "repair_choice",
+  "confirm_vendor_sender",
   "dismiss",
 ]);
 
@@ -175,21 +177,34 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
     secondaryRef: z.null(),
     actions: z.array(needsYouActionWireSchema).min(1),
   }),
+  z.strictObject({
+    ...questionBase,
+    kind: z.literal("vendor_sender"),
+    secondaryRef: needsYouEntityRefSchema,
+    senderAddress: z.string().min(1),
+    actions: z.array(needsYouActionWireSchema).min(1),
+  }),
 ]);
 export type NeedsYouQuestionWire = z.infer<typeof needsYouQuestionWireSchema>;
 
 /**
- * Whether one answer may apply across selected questions. A merge and a repair
- * choice name their own records, so they stay per card, and a duplicate or
- * conflict takes only an answer that means the same on every card.
+ * Whether one answer may apply across selected questions. A merge, a repair
+ * choice, and a sender-to-vendor confirmation name their own records, so they
+ * always stay per card, and a duplicate or conflict takes only an answer that
+ * means the same on every card.
  */
 export function isNeedsYouBulkAnswer(
   question: NeedsYouQuestionWire["kind"],
   action: NeedsYouActionWire["kind"],
 ): boolean {
+  if (question === "vendor_sender") return false;
   if (question === "duplicate_or_conflict")
     return action === "keep_distinct" || action === "dismiss";
-  return action !== "merge_same" && action !== "repair_choice";
+  return (
+    action !== "merge_same" &&
+    action !== "repair_choice" &&
+    action !== "confirm_vendor_sender"
+  );
 }
 
 const needsYouSummaryGroupSchema = z.strictObject({

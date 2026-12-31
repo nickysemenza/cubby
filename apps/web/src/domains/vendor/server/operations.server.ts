@@ -39,8 +39,8 @@ async function fetchVendorLogoWorkflow(
 
 export const vendorHandlers = implementOperationDomain(vendorContract, {
   setSender: async (context, input) => {
-    await withTransactionDatabase(context.db, async (db) => {
-      await setSenderAttribution(db, input, context.actorContext);
+    const receipt = await withTransactionDatabase(context.db, async (db) => {
+      const saved = await setSenderAttribution(db, input, context.actorContext);
       await publishBackgroundTasks(db, [
         {
           kind: "maintenance.purchase-discovery",
@@ -48,8 +48,14 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
           requestedAt: new Date().toISOString(),
         },
       ]);
+      return saved;
     });
-    return { sender: input.sender, vendorId: input.vendorId };
+    return {
+      sender: input.sender,
+      vendorId: input.vendorId,
+      operationId: receipt.operationId,
+      auditEntryKeys: receipt.entries.map((entry) => entry.auditEntryKey),
+    };
   },
   keepSeparate: async (context, input) => {
     await decideVendorIdentity(context.db, input.vendors, context.actorContext);

@@ -89,9 +89,10 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // takes this exact handle. The records it produced are shortcode entityRefs.
   "imports.receiptId",
   "observability_read.data.messageIntakeTimeline.recent[].receiptId",
-  // Import findings and accepted source orders use opaque review handles.
+  // Import findings, sender attribution undo operations, and accepted source orders use opaque handles.
   "purchase_import.id",
   "purchase_import.findingId",
+  "purchase_import.operationId",
   "run.run.reportedWork[].proposedFix.retainedPreparation.sourceOrderId",
   "run.run.reportedWork[].proposedFix.otherPreparations[].sourceOrderId",
   // Shipment evidence child rows have no shortcodes. These handles preserve

@@ -43,9 +43,12 @@ import {
   runStepRetryRefusal,
   type RunCommandFacts,
 } from "../run-control-rules";
-import { workflowRunControlledBy } from "./control-scope";
+import {
+  agentRunControlledBy,
+  runAgentStoppableBy,
+  workflowRunControlledBy,
+} from "./control-scope";
 import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
-import { runPurposePolicy } from "./purpose-policy-rules";
 import { runWaitSql } from "./run-health";
 import { runStalledSql } from "./run-rollup";
 import {
@@ -175,7 +178,11 @@ async function retryableFailedStepsByRun(
   return result;
 }
 
-const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
+const readRunRows = (
+  client: Client,
+  ids: readonly RunId[],
+  viewer: ActorContext,
+) =>
   client
     .select({
       id: runTable.id,
@@ -242,7 +249,7 @@ export async function loadRunCommandStates(
   if (!ids.length) return new Map();
   const client = "select" in db ? db : unwrapDb(db);
   const [rows, [party]] = await Promise.all([
-    readRunRows(client, ids, viewer.userId),
+    readRunRows(client, ids, viewer),
     client
       .select({ id: ledgerParty.id })
       .from(ledgerParty)
@@ -276,7 +283,8 @@ export async function loadRunCommandStates(
       const targets = photosOf.get(row.id) ?? mail.get(row.id) ?? NO_TARGETS;
       const failedSteps = failedStepsByRun.get(row.id) ?? [];
       const purpose = runPurpose.parse(row.purpose);
-      const ownParty = !!party && row.ledgerPartyId === party.id;
+      const run = { ...row, purpose };
+      const asker = party && { actor: viewer, partyId: party.id };
       const waitCause = row.wait?.cause ?? null;
       const waitUntil = row.wait?.until ?? null;
       const facts: RunCommandFacts = {
@@ -307,13 +315,11 @@ export async function loadRunCommandStates(
           member: !!party,
           controls: isExecutedRunPurpose(purpose)
             ? row.controlled
-            : runPurposePolicy(purpose).control === "household" || ownParty,
-          // A photo Run records belongings for either member, so its agent
-          // session may work on the other member's party (`delegatedRunHolds`).
-          ownsAgent:
+            : !!asker && agentRunControlledBy(run, asker),
+          stopsAgent:
             row.agentSessionId !== null &&
-            row.actorUserId === viewer.userId &&
-            (ownParty || purpose === "photo_inventory"),
+            !!asker &&
+            runAgentStoppableBy(run, asker),
           pi: isPi ? (viewer.runId === row.id ? "own" : "other") : null,
         },
       };

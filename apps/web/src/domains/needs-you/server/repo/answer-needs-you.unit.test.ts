@@ -150,6 +150,23 @@ describe("resolveClusterAction", () => {
     expect(resolveClusterAction(`same:${FT1}`, row)).toBeNull();
     expect(resolveClusterAction("upload_evidence", row)).toBeNull();
   });
+
+  it("never bulk-answers vendor_sender questions or confirm_vendor_sender actions", () => {
+    const confirm = action("confirm_vendor_sender:v1", "confirm_vendor_sender");
+    const dismiss = action("dismiss_vendor_sender:v1", "dismiss");
+    const vendorSenderRow = {
+      kind: "vendor_sender" as const,
+      actions: [confirm, dismiss],
+    };
+    expect(resolveClusterAction(confirm.id, vendorSenderRow)).toBeNull();
+    expect(resolveClusterAction(dismiss.id, vendorSenderRow)).toBeNull();
+    expect(
+      resolveClusterAction(confirm.id, {
+        kind: "triage_decision" as const,
+        actions: [confirm],
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("decideCluster input", () => {

@@ -26,6 +26,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { purchaseMissesItems } from "~/domains/purchase/server/repo/work-sources";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   expense,
@@ -965,6 +966,36 @@ describe("order source retraction and revision", () => {
     const original = await w.state();
     expect((await w.mail("revised", revision))?.outcome).toBe("conflict");
     expect(await w.state()).toEqual(original);
+  });
+
+  it("lets the other member undo an import its owner may still undo", async () => {
+    const w = await world(null);
+    const item = await w.mail("confirm", confirmation);
+    const purchaseId = parseShortcodeFor("purchase", item!.purchaseId);
+    const otherId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db).insert(user).values({
+      id: otherId,
+      name: "Synthetic other member",
+      email: "other@example.test",
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+      userId: otherId,
+    });
+    const actor = { ...ctx.actor, userId: otherId };
+    const preview = await previewImportUndo(
+      ctx.db,
+      actor,
+      other.id,
+      purchaseId,
+    );
+    expect(preview).toEqual(
+      await previewImportUndo(ctx.db, ctx.actor, w.party.id, purchaseId),
+    );
+    await undoImport(ctx.db, actor, other.id, { ...preview!, purchaseId });
+    const [undone] = (await w.state()).purchases;
+    expect(undone?.deletedAt).toBeInstanceOf(Date);
   });
 
   it.each(["payment", "member edit", "email link", "another source"] as const)(

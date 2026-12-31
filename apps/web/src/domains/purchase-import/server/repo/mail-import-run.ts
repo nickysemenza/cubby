@@ -21,6 +21,7 @@ import {
   parseEntityId,
   runEntityId,
   type RunId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   coordinatorModelFor,
@@ -79,8 +80,10 @@ import {
   type RetainedMailRow,
 } from "~/domains/mail/server/repo/retained-mail";
 import {
-  findControlledMailImport,
   CONTROLLED_MAIL_SOURCE_STATUSES,
+  controlledVendorIds,
+  provenControlledVendor,
+  readControlledSellers,
 } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import { retainedEmailImportContentCondition } from "~/domains/purchase-import/server/repo/email-content";
 import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
@@ -160,7 +163,6 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
-import { WorkDeferredError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
@@ -995,29 +997,8 @@ async function partitionOwnership(
     }
     if (sourceChanged && (!owner || owner.retiredAt)) continue;
     if (holder.class !== "unowned") {
-      const held = holder.owner;
-      const transferable =
-        controlledParentRunId &&
-        held.purpose === "mail_import" &&
-        held.trigger === "discovery" &&
-        held.status === "running" &&
-        held.parentRunId !== controlledParentRunId &&
-        !held.coordinatorStartedAt &&
-        message?.status === "researching";
-      if (transferable) {
-        // A dispatch accepted before the mailbox pause may not have written
-        // coordinatorStartedAt yet. Its live execution must finish before transfer.
-        const working = await tx.execute<{ held: boolean }>(
-          sql`SELECT ("heartbeatAt" IS NOT NULL AND "heartbeatAt" > now() - interval '3 minutes') AS held FROM "Run" WHERE id = ${held.id}::uuid`,
-        );
-        if (working.rows[0]?.held)
-          throw new WorkDeferredError(
-            "Waiting for the queued Mail import's dispatch to finish before transferring its selected sources",
-            new Date(Date.now() + 15_000),
-            "provider_capacity",
-          );
-        transfers.set(held.id, [...(transfers.get(held.id) ?? []), source]);
-      } else owners.set(held.id, held);
+      // A Run already holding this Email keeps it, whoever asked for it next.
+      owners.set(holder.owner.id, holder.owner);
     } else if (!(bounded && message && importAttemptsExhausted(message)))
       fresh.push(source);
   }
@@ -1185,7 +1166,6 @@ async function canAdmitAutomaticMailImport(
   if (!input.mailboxId) return false;
   if (!(await mailImportEnabled(db, input.mailboxId, lock))) return false;
   const database = "rollback" in db ? databaseForTransaction(db) : db;
-  if (await findControlledMailImport(database, input.mailboxId)) return false;
   if (!input.memberRequested && !(await hasMailImportRunCapacity(database)))
     return false;
   return true;
@@ -1555,7 +1535,6 @@ export async function admitMailImport(
               // Admission reads the parent's policy, never its query roster.
               input: sql<unknown>`${run.input} - 'scopedQueries'`,
               vendorId: run.vendorId,
-              vendorAccountId: run.vendorAccountId,
             })
             .from(run)
             .where(eq(run.id, input.parentRunId))
@@ -1613,25 +1592,20 @@ export async function admitMailImport(
           : null;
       const sourceParty = repair?.original.ledgerPartyId ?? partyId;
       const selected = await lockMailSources(tx, input, sourceParty);
-      if (
-        controlled &&
-        (!parent?.vendorId ||
-          selected.some(
-            (source) => source.mailboxId !== discoveryParent.mailboxId,
-          ))
-      )
-        throw new Error(
-          "A controlled import admits only its selected Vendor's mailbox sources.",
-        );
+      const controlledVendorOf =
+        parent && discoveryParent?.controlled
+          ? await controlledVendorPartition(
+              databaseForTransaction(tx),
+              controlledVendorIds(parent, discoveryParent.controlled),
+              selected,
+              discoveryParent.mailboxId,
+            )
+          : undefined;
       let sources = await admissionSources(
         tx,
         partyId,
         selected,
-        {
-          controlled: Boolean(controlled),
-          firstAutomatic,
-          vendorId: parent?.vendorId,
-        },
+        { controlledVendorOf, firstAutomatic },
         preloadedById,
       );
       if (
@@ -1693,6 +1667,7 @@ export async function admitMailImport(
       const start = async (
         freshSources: RetainedMailRow[],
         transferredSources: ReadonlyMap<RunId, RetainedMailRow[]> = new Map(),
+        controlledVendorId: VendorId | null = null,
       ) => {
         const admittedSources = [
           ...freshSources,
@@ -1755,10 +1730,9 @@ export async function admitMailImport(
           actorLedgerPartyName: snapshot.ledgerPartyName,
           actorLedgerPartyKind: snapshot.ledgerPartyKind,
           parentRunId: input.parentRunId ?? null,
-          vendorId: controlled ? (parent?.vendorId ?? null) : null,
-          vendorAccountId: controlled
-            ? (parent?.vendorAccountId ?? null)
-            : null,
+          // One Vendor per child: its link and search limits depend on it. The
+          // account slot stays free; siblings of one request would collide.
+          vendorId: controlledVendorId,
           cause: memberSelected ? "member_request" : "source_discovered",
           coordinatorModel: input.receiptRepair
             ? (parent?.coordinatorModel ??
@@ -1793,7 +1767,7 @@ export async function admitMailImport(
           });
           await insertOperation(tx, {
             runId: transferFrom,
-            operationId: `${senderRevision ? "sender-transfer" : "controlled-transfer"}:${id}`,
+            operationId: `sender-transfer:${id}`,
             kind: MAIL_SOURCE_TRANSFER_OPERATION,
             inputFingerprint: await sha256Hex(JSON.stringify(receipt)),
             state: "completed",
@@ -1872,6 +1846,15 @@ export async function admitMailImport(
       if (wait?.group) {
         if (fresh.length || transfers.size)
           admitted.push(...(await start(fresh, transfers)));
+      } else if (controlledVendorOf) {
+        const byVendor = new Map<VendorId, RetainedMailRow[]>();
+        for (const source of fresh) {
+          const vendorId = controlledVendorOf(source);
+          if (vendorId)
+            byVendor.set(vendorId, [...(byVendor.get(vendorId) ?? []), source]);
+        }
+        for (const [vendorId, owned] of byVendor)
+          admitted.push(...(await start(owned, new Map(), vendorId)));
       } else {
         if (fresh.length) admitted.push(...(await start(fresh)));
         for (const [fromRunId, transferred] of transfers)
@@ -2420,8 +2403,27 @@ async function liveHeldOrderKeys(
   }));
 }
 
+/** Reads which selected Vendor, if any, each controlled source is proven to belong to. */
+async function controlledVendorPartition(
+  db: Database,
+  vendorIds: readonly VendorId[],
+  selected: readonly RetainedMailRow[],
+  mailboxId: string,
+): Promise<(source: RetainedMailRow) => VendorId | null> {
+  if (
+    !vendorIds.length ||
+    selected.some((source) => source.mailboxId !== mailboxId)
+  )
+    throw new Error(
+      "A controlled import admits only its selected Vendors' mailbox sources.",
+    );
+  const sellers = await readControlledSellers(db, vendorIds);
+  return (source) => provenControlledVendor(vendorIds, sellers, source);
+}
+
 /**
- * A controlled import admits only its Vendor's sources; a first automatic
+ * A controlled import admits only sources proven to belong to one of its
+ * Vendors, and leaves the rest retained for review; a first automatic
  * admission leaves out sources whose order a live Mail import holds.
  */
 function admissionSources(
@@ -2429,16 +2431,14 @@ function admissionSources(
   partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
   selected: RetainedMailRow[],
   scope: {
-    controlled: boolean;
+    controlledVendorOf?: (source: RetainedMailRow) => VendorId | null;
     firstAutomatic: boolean;
-    vendorId?: string | null;
   },
   preloadedById?: ReadonlyMap<string, RetainedMail>,
 ) {
-  if (scope.controlled)
-    return selected.filter(
-      (source) => !source.vendorId || source.vendorId === scope.vendorId,
-    );
+  const { controlledVendorOf } = scope;
+  if (controlledVendorOf)
+    return selected.filter((source) => controlledVendorOf(source) !== null);
   return scope.firstAutomatic
     ? withoutHeldOrders(tx, partyId, selected, preloadedById)
     : selected;

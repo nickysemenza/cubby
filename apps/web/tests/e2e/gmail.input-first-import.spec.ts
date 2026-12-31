@@ -322,7 +322,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   });
   await cell.click();
   await expect(
-    page.getByRole("button", { name: "Import next", exact: true }),
+    page.getByRole("button", { name: "Import", exact: true }),
   ).toBeEnabled();
   await expect(page.getByLabel("From", { exact: true })).toHaveValue("");
   await expect(page.getByLabel("Through", { exact: true })).toHaveValue(

@@ -135,6 +135,8 @@ export type CronGateTickResult =
       dueJobs: CronGateJobKey[];
       /** Purchase discovery owes work whose message was lost; wake it. */
       lostDiscovery?: boolean;
+      /** True on the first daytime tick in each household hour (gates hourly funding/pricing work). */
+      hourlyDue?: boolean;
     };
 
 /** Where a singleton sweep chain stands, recorded as each page acquires its slot. */

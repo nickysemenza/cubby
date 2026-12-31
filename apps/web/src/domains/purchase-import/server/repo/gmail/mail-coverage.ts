@@ -28,6 +28,7 @@ import {
   mailboxCoverage,
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
   orderedMailSearches,
   type ScopedPositionIndex,
 } from "@cubby/schemas/mailbox-research";
@@ -43,12 +44,18 @@ import {
   inArray,
   isNotNull,
   isNull,
+  or,
   sql,
   type SQL,
 } from "drizzle-orm";
 import type { z } from "zod";
 
-import { completedControlledSearches } from "~/domains/purchase-import/server/repo/controlled-mail-import";
+import {
+  completedControlledSearches,
+  controlledRunSelectsVendorSql,
+  controlledVendorIds,
+} from "~/domains/purchase-import/server/repo/controlled-mail-import";
+import { LEGACY_CONTROLLED_MAIL_WAIT } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { currentMailSourceSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
@@ -791,14 +798,12 @@ function summarizeQueue({
   running,
   position,
   active,
-  pause,
   enabled,
 }: {
   controlledRun: MailCoverageRow["controlledRun"];
   running: boolean;
   position: number | null;
   active: { id: MailCoverageRow["queue"]["runId"]; status: string } | undefined;
-  pause: boolean;
   enabled: boolean;
 }): MailCoverageRow["queue"] {
   const controlledActive =
@@ -819,8 +824,7 @@ function summarizeQueue({
         : controlledActive && controlledRun.queued
           ? "queued"
           : controlledPaused ||
-              (position !== null &&
-                (pause || (active && active.status !== "running")))
+              (position !== null && active && active.status !== "running")
             ? "paused"
             : position !== null
               ? "queued"
@@ -833,17 +837,15 @@ function summarizeQueue({
         : null,
     reason: controlledPaused
       ? "Selected work is paused; open its Run for recovery."
-      : pause && !controlledActive
-        ? "Other imports are paused until you resume this mailbox; automatic searches may still classify mail."
-        : !enabled && !controlledActive
-          ? "Automatic import is off; discovery can still search and classify mail."
-          : active && active.status !== "running"
-            ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
-            : controlledActive && controlledRun.queued
-              ? "Waiting for active work to finish."
-              : position !== null
-                ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
-                : null,
+      : !enabled && !controlledActive
+        ? "Automatic import is off; discovery can still search and classify mail."
+        : active && active.status !== "running"
+          ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
+          : controlledActive && controlledRun.queued
+            ? "Waiting for active work to finish."
+            : position !== null
+              ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
+              : null,
   };
 }
 
@@ -1126,8 +1128,8 @@ async function loadMailCoverage(
             and(
               eq(run.purpose, runPurpose.enum.mail_discovery),
               input.vendorId && scopedVendors.length === 1
-                ? eq(run.vendorId, scopedVendors[0]!.id)
-                : isNotNull(run.vendorId),
+                ? controlledRunSelectsVendorSql([scopedVendors[0]!.id])
+                : or(isNotNull(run.vendorId), eq(run.trigger, "manual")),
               sql`${run.input}->'controlled' IS NOT NULL`,
               input.mailboxId
                 ? sql`${run.input}->>'mailboxId' = ${input.mailboxId}`
@@ -1159,6 +1161,7 @@ async function loadMailCoverage(
       : await getDb(db)
           .select({
             parentId: run.parentRunId,
+            vendorId: run.vendorId,
             status: run.status,
             total: count(),
           })
@@ -1170,7 +1173,7 @@ async function loadMailCoverage(
               notDeleted(run),
             ),
           )
-          .groupBy(run.parentRunId, run.status);
+          .groupBy(run.parentRunId, run.vendorId, run.status);
   const discoveryRuns = await getDb(db)
     .select({
       id: run.shortcode,
@@ -1534,12 +1537,19 @@ function activeDiscoveryRun(
   runs: LoadedMailCoverage["discoveryRuns"],
   mailboxId: string,
 ) {
-  return runs.find(
-    (row) =>
-      row.mailboxId === mailboxId &&
-      row.failureCode !== "controlled_mail_queued",
+  const mailbox = runs.filter((row) => row.mailboxId === mailboxId);
+  // Queued requests start after the Run that holds the mailbox.
+  return (
+    mailbox.find((row) => row.status === "running") ??
+    mailbox.find((row) => row.failureCode !== LEGACY_CONTROLLED_MAIL_WAIT)
   );
 }
+
+/** A queued discovery starts by itself; a paused one needs a member. */
+const waitsForMailbox = (row: { status: string; failureCode: string | null }) =>
+  row.status === runStatus.enum.paused &&
+  (row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT ||
+    row.failureCode === LEGACY_CONTROLLED_MAIL_WAIT);
 
 function projectDiscoverySection(params: {
   today: string;
@@ -1776,14 +1786,14 @@ function buildControlRuns(
 ) {
   const controlRuns = new Map<string, MailCoverageRow["controlledRun"]>();
   const completedSearches = completedControlledSearches(controls);
-  const importsByParent = new Map<
+  const importsByVendor = new Map<
     string,
     NonNullable<MailCoverageRow["controlledRun"]>["imports"]
   >();
   for (const child of importRuns) {
     if (!child.parentId) continue;
-    const imports =
-      importsByParent.get(child.parentId) ?? emptyControlImportCounts();
+    const key = `${child.parentId}/${child.vendorId}`;
+    const imports = importsByVendor.get(key) ?? emptyControlImportCounts();
     switch (child.status) {
       case "running":
         imports.running += child.total;
@@ -1806,29 +1816,33 @@ function buildControlRuns(
       case "cancelled":
         break;
     }
-    importsByParent.set(child.parentId, imports);
+    importsByVendor.set(key, imports);
   }
   for (const control of controls) {
-    if (!control.vendorId || !control.ledgerPartyId) continue;
-    const id = coverageRowKey(
-      control.vendorId,
-      control.ledgerPartyId,
-      control.mailboxId,
-    );
-    if (controlRuns.has(id)) continue;
+    if (!control.ledgerPartyId) continue;
     const scope = mailboxDiscoveryInput.shape.controlled.safeParse(
       control.controlled ?? undefined,
-    );
-    controlRuns.set(id, {
-      id: runShortcode.parse(control.shortcode),
-      status: control.status,
-      queued: control.failureCode === "controlled_mail_queued",
-      phase: control.phase,
-      from: scope.data?.from ?? null,
-      to: scope.data?.to ?? null,
-      imports:
-        importsByParent.get(control.internalId) ?? emptyControlImportCounts(),
-    });
+    ).data;
+    if (!scope) continue;
+    for (const vendorId of controlledVendorIds(control, scope)) {
+      const id = coverageRowKey(
+        vendorId,
+        control.ledgerPartyId,
+        control.mailboxId,
+      );
+      if (controlRuns.has(id)) continue;
+      controlRuns.set(id, {
+        id: runShortcode.parse(control.shortcode),
+        status: control.status,
+        queued: waitsForMailbox(control),
+        phase: control.phase,
+        from: scope.from ?? null,
+        to: scope.to ?? null,
+        imports:
+          importsByVendor.get(`${control.internalId}/${vendorId}`) ??
+          emptyControlImportCounts(),
+      });
+    }
   }
   return { controlRuns, completedSearches };
 }
@@ -1861,10 +1875,6 @@ function buildMailboxesSection(
           ? `${member.name} · Gmail ${ordinal}`
           : `${member.name} · Gmail`,
       enabled: settings.enabledMailboxes.includes(member.mailboxId),
-      resumeEnabled:
-        settings.controlledPauses.find(
-          (pause) => pause.mailboxId === member.mailboxId,
-        )?.enabledBefore ?? null,
       isSelf,
       canControl: isSelf || canControlOtherMembers,
     };
@@ -1972,9 +1982,6 @@ function buildCoverageRowShells(params: {
     }
     // A pending cursor is not proof that the worker is processing this query now.
     const activeQueryKey = active?.activeQueryKey;
-    const pause = settings.controlledPauses.some(
-      (entry) => entry.mailboxId === member.mailboxId,
-    );
     const enabled = settings.enabledMailboxes.includes(member.mailboxId);
     // Charges belong to the member; one mailbox row carries them so totals add up.
     const firstMailbox = isFirstMailbox(member);
@@ -2036,7 +2043,6 @@ function buildCoverageRowShells(params: {
         running,
         position,
         active,
-        pause,
         enabled,
       });
       const charges = firstMailbox

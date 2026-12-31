@@ -349,7 +349,7 @@ describe("MailCoveragePage", () => {
       "Only Sam Example can search or run imports on this mailbox.",
     );
     expect(
-      within(controlled).queryByRole("button", { name: /Import next/ }),
+      within(controlled).queryByRole("button", { name: /^Import/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -408,8 +408,12 @@ describe("MailCoveragePage", () => {
     expect(controlled).toHaveTextContent("Sam Example’s mailbox");
     expect(
       within(controlled).getByRole("button", {
-        name: "Import next from Sam’s mailbox",
+        name: "Import from Sam’s mailbox",
       }),
     ).toBeInTheDocument();
+    expect(controlled).toHaveTextContent("Automatic imports keep running.");
+    expect(
+      within(controlled).queryByRole("button", { name: /Resume/ }),
+    ).not.toBeInTheDocument();
   });
 });

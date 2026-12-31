@@ -3,6 +3,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { householdDateTime } from "~/lib/household-date";
 import { getDb } from "~/server/db/helpers/core";
 import * as entityWrites from "~/server/db/money-lock";
 import {
@@ -12,6 +13,10 @@ import {
   productCategory,
   run,
 } from "~/server/db/schema";
+import {
+  WorkDeferredError,
+  WorkRetainedOriginalPendingError,
+} from "~/server/errors/work-errors";
 import {
   createImageFixture,
   insertEntityAttachments,
@@ -107,5 +112,96 @@ describe("Field fill publication", () => {
       expect.objectContaining({ result: "written" }),
     ]);
     expect(await read()).toEqual([{ garmentType: "Dress" }]);
+  });
+
+  it("requeues wrapped WorkDeferredError (epoch-0 floor, ADR 0030 quiet hours), preserves parked probes, and rethrows when enqueue returns false", async () => {
+    const item = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic coffee grinder",
+    });
+    const job = {
+      entity: "product",
+      recordId: item.id,
+      fields: ["categoryId"],
+    };
+    const noonPt = householdDateTime("2026-12-08", 12 * 60);
+    vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
+    vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+    try {
+      // Wrapped WorkRetainedOriginalPendingError (new Date(0)) clamps delay to >= 15s.
+      const enqueue = vi.fn(async () => true);
+      const outcome = await runFieldFillJob(ctx.db, job, {
+        enqueue,
+        produce: async () => {
+          throw new Error("wrapped original wait", {
+            cause: new WorkRetainedOriginalPendingError(),
+          });
+        },
+      });
+      expect(outcome).toMatchObject([{ result: "skipped", inputHash: null }]);
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+        { version: 4, kind: "field_fill", ...job },
+        { delaySeconds: 15 },
+      );
+
+      // Parked rendition probe skips without requeuing.
+      const probeEnqueue = vi.fn(async () => true);
+      const probeOutcome = await runFieldFillJob(ctx.db, job, {
+        enqueue: probeEnqueue,
+        produce: async () => {
+          throw new WorkDeferredError(
+            "Rendition pending",
+            new Date(0),
+            "provider_capacity",
+            "rendition",
+          );
+        },
+      });
+      expect(probeOutcome).toMatchObject([
+        { result: "skipped", reason: "Rendition pending" },
+      ]);
+      expect(probeEnqueue).not.toHaveBeenCalled();
+
+      // Enqueue returning false MUST rethrow so CF Queue retries.
+      const rateLimit = new WorkDeferredError(
+        "429 upstream",
+        new Date(noonPt.getTime() + 45_000),
+        "rate_limit",
+      );
+      await expect(
+        runFieldFillJob(ctx.db, job, {
+          enqueue: async () => false,
+          produce: async () => {
+            throw rateLimit;
+          },
+        }),
+      ).rejects.toBe(rateLimit);
+
+      // ADR 0030: rate_limit during quiet hours (01:00 PT) defers until 07:00 PT.
+      const oneAmPt = householdDateTime("2026-12-08", 1 * 60);
+      const sevenAmPt = householdDateTime("2026-12-08", 7 * 60);
+      vi.setSystemTime(oneAmPt);
+      const nightEnqueue = vi.fn(async () => true);
+      await runFieldFillJob(ctx.db, job, {
+        enqueue: nightEnqueue,
+        produce: async () => {
+          throw new WorkDeferredError(
+            "429 overnight",
+            new Date(oneAmPt.getTime() + 30_000),
+            "rate_limit",
+          );
+        },
+      });
+      expect(nightEnqueue).toHaveBeenCalledExactlyOnceWith(
+        { version: 4, kind: "field_fill", ...job },
+        {
+          delaySeconds: Math.ceil(
+            (sevenAmPt.getTime() - oneAmPt.getTime()) / 1_000,
+          ),
+        },
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -65,6 +65,9 @@ it("allows another import after reopening a completed request", async () => {
     const start = () => dialog().findByRole("button", { name: "Start import" });
     fireEvent.click(opener());
     await screen.findByText("Example Inbox");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Automatic imports keep running.",
+    );
     fireEvent.click(await start());
     await dialog().findByText("Untitled run");
     fireEvent.click(dialog().getByRole("button", { name: "Close" }));

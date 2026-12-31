@@ -1,8 +1,10 @@
+import { hostedRunExecutionProgress } from "@cubby/schemas/mailbox-research";
 import { isMemberStartedRun } from "@cubby/schemas/run-fields";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
@@ -29,12 +31,26 @@ export async function readRun(
   return row;
 }
 
+/**
+ * Replaces a Run's checkpoint but keeps its hosted execution metadata, read
+ * from the row being written: a member may promote the Run while its step works.
+ */
+export const replaceRunCheckpointSql = (
+  checkpoint: Record<string, unknown>,
+): SQL => sql`${JSON.stringify(checkpoint)}::jsonb || coalesce((
+  SELECT jsonb_object_agg(kept.key, kept.value)
+  FROM jsonb_each(${run.progress}) kept
+  WHERE kept.key = ANY(${textArrayParam(Object.keys(hostedRunExecutionProgress.shape))})
+), '{}'::jsonb)`;
+
 /** Writes a checkpoint only for its current Job generation and live token. */
 export async function writeRunningAttemptProgress(
   db: Database,
   runId: RunRow["id"],
   attempt: number,
   set: RunUpdate,
+  /** Rechecked under the Run lock, beside the claim. */
+  where?: SQL,
 ) {
   const execution = currentRunExecution();
   if (
@@ -56,7 +72,7 @@ export async function writeRunningAttemptProgress(
     const [written] = await getDb(tx)
       .update(run)
       .set(set)
-      .where(and(eq(run.id, runId), eq(run.status, "running")))
+      .where(and(eq(run.id, runId), eq(run.status, "running"), where))
       .returning({
         id: run.id,
         shortcode: run.shortcode,

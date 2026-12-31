@@ -206,8 +206,17 @@ function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
   };
 }
 
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const STALE_RUNNING_MS = 2 * HOUR_MS;
+
+/** The next 15-minute daytime cron tick: quiet hours return early. */
+function nextFifteenMinuteTick(now: Date): Date {
+  const quarter = new Date(
+    (Math.floor(now.getTime() / FIFTEEN_MINUTES_MS) + 1) * FIFTEEN_MINUTES_MS,
+  );
+  return quietHoursEnd(quarter) ?? quarter;
+}
 
 /** The next hourly cron tick the worker acts on: quiet hours return early. */
 function nextHourlyTick(now: Date): Date {
@@ -401,6 +410,8 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   };
   const nextRunAt = (job: ScheduledJobDescriptor): string | null => {
     if (job.cadence === "event_driven") return null;
+    if (job.cadence === "every_fifteen_minutes")
+      return nextFifteenMinuteTick(now).toISOString();
     if (job.cadence === "every_two_hours")
       return nextTwoHourTick(now).toISOString();
     if (job.cadence === "twice_daily") return nextMailCheck(now).toISOString();

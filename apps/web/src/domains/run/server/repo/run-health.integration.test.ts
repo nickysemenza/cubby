@@ -135,3 +135,45 @@ it("includes routine step history while the current run is active", async () => 
     { key: "synthetic", sampleCount: 1, p50DurationMs: 4_000 },
   ]);
 });
+
+it("does not call a Run with a recorded deferral stuck before its deadline", async () => {
+  const client = getDb(ctx.db);
+  const id = await ensureRun(ctx.db, ctx.actor, {
+    purpose: "sweep",
+    trigger: "manual",
+    status: "running",
+  });
+  const now = new Date();
+  const stalled = async (at: Date) => ({
+    filter:
+      (
+        await client
+          .select({ id: run.id })
+          .from(run)
+          .where(and(eq(run.id, id), runStalledSql({ now: at })))
+      ).length > 0,
+    rollup: (await readRunRollups(ctx.db, [id], at))[0]?.stalled,
+  });
+  const deferredUntil = new Date(now.getTime() + 3 * 60 * 60_000);
+  const stale = {
+    heartbeatAt: new Date(now.getTime() - 60 * 60_000),
+    startedAt: new Date(now.getTime() - 60 * 60_000),
+  };
+  await client
+    .update(run)
+    .set({ ...stale, progress: { attempt: 1 } })
+    .where(eq(run.id, id));
+  expect(await stalled(now)).toEqual({ filter: true, rollup: true });
+  await client
+    .update(run)
+    .set({
+      ...stale,
+      progress: { attempt: 1, deferredUntil: deferredUntil.toISOString() },
+    })
+    .where(eq(run.id, id));
+  expect(await stalled(now)).toEqual({ filter: false, rollup: false });
+  expect(await stalled(new Date(deferredUntil.getTime() + 1))).toEqual({
+    filter: true,
+    rollup: true,
+  });
+});

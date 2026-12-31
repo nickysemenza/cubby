@@ -34,6 +34,17 @@ export type ScheduledJobDescriptor = Pick<
  */
 export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
   {
+    key: "orphan-run-reconcile",
+    label: "Orphan Run recovery",
+    description:
+      "Re-enqueues stranded running hosted Runs, lost mail discovery wakes, and unfinished discovery handoffs every 15 daytime minutes.",
+    cadence: "every_fifteen_minutes",
+    carrier: "pass",
+    quietHoursGated: true,
+    passName: "runs.orphan-reconcile",
+    staggerMinutes: 0,
+  },
+  {
     key: "mailbox-discovery",
     label: "Gmail discovery",
     description:
@@ -207,6 +218,9 @@ export const LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE: {
     { cadence: Cadence }
   >["key"][];
 } = {
+  every_fifteen_minutes: LIVE_SCHEDULED_JOB_DESCRIPTORS.filter(
+    (job) => job.cadence === "every_fifteen_minutes",
+  ).map((job) => job.key),
   every_two_hours: LIVE_SCHEDULED_JOB_DESCRIPTORS.filter(
     (job) => job.cadence === "every_two_hours",
   ).map((job) => job.key),
@@ -220,6 +234,10 @@ export const LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE: {
     (job) => job.cadence === "weekly_upkeep",
   ).map((job) => job.key),
 };
+
+/** Live scheduled job keys admitted every 15 daytime minutes. */
+export const EVERY_FIFTEEN_MINUTES_JOB_KEYS =
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.every_fifteen_minutes;
 
 /**
  * Event-driven Durable Object infrastructure documented alongside scheduled

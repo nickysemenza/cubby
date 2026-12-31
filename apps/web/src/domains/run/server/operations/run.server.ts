@@ -674,6 +674,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         input.runId,
         party ? { userId: context.auth.userId, ledgerPartyId: party.id } : null,
         { cursor: input.emailCursor, limit: input.emailLimit },
+        context.actorContext,
       );
     const run = await loadRunDetail(context.db, input.runId);
     const runId = await resolveOrThrow(context.db, "run", input.runId);

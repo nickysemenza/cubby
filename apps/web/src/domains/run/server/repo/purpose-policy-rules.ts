@@ -16,8 +16,10 @@ type RunPurposePolicy = {
   /** What a Run of this purpose may write; approval never widens it. */
   readonly capabilities: ReadonlySet<RunCapability>;
   /**
-   * Who may pause, cancel, retry or restart it: only the member it belongs
-   * to, or any household member (a shared photo Run).
+   * Who may pause, cancel, retry or restart it (ADR 0044). `household`: any
+   * direct member; the Run keeps executing as the member it started for.
+   * `owner`: only the member it belongs to, because it works inside something
+   * only they hold: their signed-in Chrome or their own session.
    */
   readonly control: "owner" | "household";
   /**
@@ -31,7 +33,7 @@ type RunPurposePolicy = {
 
 const authorizesNothing: RunPurposePolicy = {
   capabilities: new Set(),
-  control: "owner",
+  control: "household",
   mailSources: null,
   successorKeepsParent: false,
 };
@@ -39,7 +41,7 @@ const authorizesNothing: RunPurposePolicy = {
 const RUN_PURPOSE_POLICY = {
   mail_import: {
     capabilities: new Set(["prepare", "commit_purchase_import"]),
-    control: "owner",
+    control: "household",
     mailSources: "admitted",
     successorKeepsParent: true,
   },
@@ -49,6 +51,7 @@ const RUN_PURPOSE_POLICY = {
     mailSources: null,
     successorKeepsParent: false,
   },
+  // Resuming or repeating a repair drives its member's signed-in Chrome.
   purchase_repair: {
     capabilities: new Set(PURCHASE_REPAIR_WRITES),
     control: "owner",
@@ -58,7 +61,7 @@ const RUN_PURPOSE_POLICY = {
   // A member's own import (a receipt, an order Email, a vendor export).
   file_import: {
     capabilities: new Set(["prepare", "commit_purchase_import"]),
-    control: "owner",
+    control: "household",
     mailSources: "owner",
     successorKeepsParent: false,
   },
@@ -70,9 +73,11 @@ const RUN_PURPOSE_POLICY = {
   account_sync: authorizesNothing,
   purchase_validation: authorizesNothing,
   agent_work: authorizesNothing,
-  member_session: authorizesNothing,
-  // Capture owns deterministic Product visits and does not use Pi authority.
-  product_enrichment: authorizesNothing,
+  // One member's session holds these records and its private Pi conversation.
+  member_session: { ...authorizesNothing, control: "owner" },
+  // Capture owns deterministic Product visits in its member's Chrome and does
+  // not use Pi authority.
+  product_enrichment: { ...authorizesNothing, control: "owner" },
   // Runs that only group AI work never authorize purchase-agent writes.
   ai_refresh: authorizesNothing,
   ai_suggest: authorizesNothing,

@@ -9,15 +9,31 @@ import { mapRecord } from "./values/record";
 const mailboxId = z.string().min(1);
 
 /** Stored switch: automatic Mail import runs only for listed mailboxes. */
-export const mailImportSettings = z.strictObject({
-  enabledMailboxes: z.array(mailboxId),
-  historyEnabledAt: z.iso.datetime().nullable().default(null),
-  /** A member-selected import parks queued automatic work until explicit resume. */
-  controlledPauses: z
-    .array(z.strictObject({ mailboxId, enabledBefore: z.boolean() }))
-    .default([]),
-  householdReceiptLookupConnections: z.array(z.string()).default([]),
-});
+export const mailImportSettings = z
+  .strictObject({
+    enabledMailboxes: z.array(mailboxId),
+    historyEnabledAt: z.iso.datetime().nullable().default(null),
+    householdReceiptLookupConnections: z.array(z.string()).default([]),
+    /**
+     * Retired. A Worker from before the migration can still park a mailbox
+     * here during a deploy. Reading restores the switch it turned off, and the
+     * next write drops the key.
+     */
+    controlledPauses: z
+      .array(z.strictObject({ mailboxId, enabledBefore: z.boolean() }))
+      .optional(),
+  })
+  .transform(({ controlledPauses = [], enabledMailboxes, ...settings }) => {
+    const parked = controlledPauses.flatMap((pause) =>
+      pause.enabledBefore ? [pause.mailboxId] : [],
+    );
+    return {
+      ...settings,
+      enabledMailboxes: parked.length
+        ? [...new Set([...enabledMailboxes, ...parked])].sort()
+        : enabledMailboxes,
+    };
+  });
 export type MailImportSettings = z.infer<typeof mailImportSettings>;
 
 /** A funding source's spend in the current window; no source has a window budget. */

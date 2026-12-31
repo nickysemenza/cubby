@@ -610,7 +610,7 @@ describe("Telemetry tab on the Run page", () => {
 describe("Run state and recovery on the page", () => {
   const id = runShortcode.parse(testShortcode("run", "recovery-run"));
   const member = {
-    access: { member: true, controls: true, ownsAgent: true, pi: null },
+    access: { member: true, controls: true, stopsAgent: true, pi: null },
     hosted: true,
     waiting: false,
     failedSteps: 0,

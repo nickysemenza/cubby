@@ -4,7 +4,9 @@ import { shortcodeEntitySchema } from "@cubby/schemas/needs-you";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
+import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
@@ -15,7 +17,10 @@ import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { withWorkContext } from "~/server/errors/work-errors";
+import {
+  WorkDeferredError,
+  withWorkContext,
+} from "~/server/errors/work-errors";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import {
   acquireCronGateSlot,
@@ -29,6 +34,7 @@ import {
   renewCronGateSweep,
   settleCronGateSweep,
 } from "~/server/machinery/cron-gate/client";
+import { deferredWorkDelaySeconds } from "~/server/machinery/cron-gate/policy";
 import type {
   CronGateJobKey,
   SweepClaimInput,
@@ -362,6 +368,10 @@ const discoverPurchases = lazyJob(
   () => import("~/server/workflows/catch-up"),
   "discoverPurchases",
 );
+const reconcileOrphanedHostedRuns = lazyJob(
+  () => import("~/server/workflows/catch-up"),
+  "reconcileOrphanedHostedRuns",
+);
 const executeRunStepJob = lazyJob(
   () => import("~/server/workflows/runs/run-step-executor"),
   "executeRunStepJob",
@@ -626,6 +636,21 @@ function cursorsEqual(left: PageJson | null, right: PageJson | null): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function findWorkDeferred(error: unknown): WorkDeferredError | undefined {
+  return findErrorCause(
+    error,
+    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+  );
+}
+
+function deferredJobDelaySeconds(deferred: WorkDeferredError): number {
+  const nowMs = Date.now();
+  return deferredWorkDelaySeconds(deferred, {
+    nowMs,
+    probeFallbackAtMs: nextMailCheck(new Date(nowMs)).getTime(),
+  });
+}
+
 /** Loop pages until the walk ends, a page waits, or this message's budget is spent. */
 async function runSweepPages(
   cursor: PageJson | null,
@@ -654,7 +679,28 @@ async function runSweepPages(
     const pageCursor = currentCursor;
     const res = await timedPage(
       options.passName,
-      () => runPage(pageCursor, claim),
+      async (): Promise<DirectPageResult> => {
+        try {
+          return await runPage(pageCursor, claim);
+        } catch (error) {
+          if (error instanceof SweepOwnershipLostError) throw error;
+          const deferred = findWorkDeferred(error);
+          if (!deferred) throw error;
+          const delaySeconds = deferredJobDelaySeconds(deferred);
+          log.info("sweep page deferred", {
+            pass: options.passName,
+            reason: deferred.probe
+              ? `deferred_${deferred.probe}`
+              : deferred.reason,
+            delaySeconds,
+          });
+          return {
+            cursor: pageCursor,
+            done: false,
+            availableAt: new Date(Date.now() + delaySeconds * 1_000),
+          };
+        }
+      },
       (page) => (page.availableAt ? "waiting" : "ok"),
     );
     if (res.itemError)
@@ -694,7 +740,9 @@ async function runSweepPages(
  * a single slot lease until work finishes, a page waits/errors, quiet hours
  * begins (for routine sweeps), or the per-message wall-time/page budget is
  * reached, then releases the slot in `finally` unless handing off to a
- * continuation message.
+ * continuation message. Only a cursor names a continuation: one still at the
+ * first page looks like a fresh kickoff, so its slot is released before it is
+ * sent and it claims the slot again when it arrives.
  */
 async function runSingletonSweepPage(
   db: Database,
@@ -742,7 +790,7 @@ async function runSingletonSweepPage(
       progress: { fresh: cursor === null, ...cursorProgress(cursor) },
     },
   );
-  let handoffToContinuation = false;
+  let slotHeld = true;
   try {
     const { last, next } = await runSweepPages(
       cursor,
@@ -752,7 +800,15 @@ async function runSingletonSweepPage(
     );
     if (next) {
       const { cursor: nextCursor, delaySeconds } = next;
-      if (delaySeconds > 0) {
+      if (nextCursor === null) {
+        await releaseCronGateSlot(
+          stub,
+          pool,
+          SWEEP_SLOT_HOLDER_ID,
+          SWEEP_SLOT_LEASE_TOKEN,
+        );
+        slotHeld = false;
+      } else if (delaySeconds > 0) {
         await acquireCronGateSlot(
           stub,
           pool,
@@ -765,18 +821,20 @@ async function runSingletonSweepPage(
           },
         );
       }
-      handoffToContinuation = await enqueueBackgroundJob(
+      const sent = await enqueueBackgroundJob(
         options.next(nextCursor),
         delaySeconds > 0 ? { delaySeconds } : undefined,
       );
-      if (!handoffToContinuation)
+      // The continuation holds the slot from here.
+      if (sent) slotHeld = false;
+      else
         throw new Error(
           `Could not enqueue the ${options.passName} continuation.`,
         );
     }
     return last;
   } finally {
-    if (!handoffToContinuation) {
+    if (slotHeld) {
       await releaseCronGateSlot(
         stub,
         pool,
@@ -1153,6 +1211,9 @@ async function runScheduledJob(
   const stub = getCronGateStub();
   try {
     switch (jobKey) {
+      case "orphan-run-reconcile":
+        await reconcileOrphanedHostedRuns(db);
+        break;
       case "mailbox-discovery": {
         // The Gmail provider module reaches the email repository; load it
         // with the job that uses it.
@@ -1373,6 +1434,28 @@ async function runScheduledJob(
     });
     return undefined;
   } catch (error) {
+    const deferred =
+      jobKey === "purchase-discovery" ? undefined : findWorkDeferred(error);
+    if (deferred) {
+      const delaySeconds = deferredJobDelaySeconds(deferred);
+      const sent = await enqueueBackgroundJob(
+        {
+          version: 4,
+          kind: "scheduled_job",
+          jobKey,
+          ...(cursor !== null ? { cursor } : {}),
+          ...(manual ? { manual: true } : {}),
+        },
+        { delaySeconds },
+      );
+      if (!sent) throw error;
+      log.info("scheduled job deferred", {
+        jobKey,
+        reason: deferred.probe ? `deferred_${deferred.probe}` : deferred.reason,
+        delaySeconds,
+      });
+      return undefined;
+    }
     await recordCronJobOutcome(stub, jobKey, {
       startedAtMs,
       finishedAtMs: Date.now(),
@@ -1396,7 +1479,23 @@ export async function executeBackgroundJobV4(
 ): Promise<BackgroundJobDeferral | undefined> {
   return withWorkContext(async () => {
     if (message.kind !== "scheduled_job") {
-      await runBackgroundJobV4(db, message, attempts);
+      try {
+        await runBackgroundJobV4(db, message, attempts);
+      } catch (error) {
+        const deferred =
+          message.kind === "run_step" ? undefined : findWorkDeferred(error);
+        if (!deferred) throw error;
+        const delaySeconds = deferredJobDelaySeconds(deferred);
+        const sent = await enqueueBackgroundJob(message, { delaySeconds });
+        if (!sent) throw error;
+        log.info("background job deferred", {
+          kind: message.kind,
+          reason: deferred.probe
+            ? `deferred_${deferred.probe}`
+            : deferred.reason,
+          delaySeconds,
+        });
+      }
       return undefined;
     }
     return timedPage(`scheduled.${message.jobKey}`, () =>
@@ -1568,6 +1667,30 @@ async function dispatchFieldFill(
       fieldFillKept: counts.kept,
       fieldFillSkipped: counts.skipped,
     });
+  }
+}
+
+async function runLocationInventoryJob(
+  db: Database,
+  locationId: string | undefined,
+): Promise<void> {
+  if (!locationId) return;
+  const vision = await import("~/server/ai/enrichment/location-vision");
+  try {
+    await vision.detectInventoryItems(
+      db,
+      parseEntityId("location", locationId),
+      aiRunOwner(null),
+    );
+  } catch (error) {
+    if (error instanceof vision.LocationHasNoImagesToAnalyzeError) return;
+    if (!findWorkDeferred(error)) {
+      log.warn("location_inventory failed", {
+        locationId,
+        error: getErrorMessage(error),
+      });
+    }
+    throw error;
   }
 }
 
@@ -1767,26 +1890,9 @@ async function runBackgroundJobV4(
     case "product_group":
       await runProductGroupJob(db, parseEntityId("product", message.productId));
       return;
-    case "location_inventory": {
-      if (!message.locationId) return;
-      const vision = await import("~/server/ai/enrichment/location-vision");
-      try {
-        await vision.detectInventoryItems(
-          db,
-          parseEntityId("location", message.locationId),
-          aiRunOwner(null),
-        );
-      } catch (error) {
-        if (!(error instanceof vision.LocationHasNoImagesToAnalyzeError)) {
-          log.warn("location_inventory failed", {
-            locationId: message.locationId,
-            error: getErrorMessage(error),
-          });
-          throw error;
-        }
-      }
+    case "location_inventory":
+      await runLocationInventoryJob(db, message.locationId);
       return;
-    }
     case "device_ring":
       await ringDueDeviceWork(db);
       return;
