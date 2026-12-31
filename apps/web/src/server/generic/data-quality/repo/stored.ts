@@ -790,6 +790,17 @@ export async function publishQualitySnapshots(
       observedAt,
     }),
   );
+  // Hold FOR KEY SHARE on target entity rows before publishing so concurrent
+  // compaction or deletion (which holds FOR UPDATE until commit) cannot race
+  // with snapshot insertion and resurrect a deleted QualitySnapshot.
+  if (covered.length > 0) {
+    await unwrapDb(db).execute(sql`
+      SELECT 1 FROM ${table}
+      WHERE ${table.id} = ANY(${uuidArrayParam(covered)})
+      ORDER BY ${table.id} ASC
+      FOR KEY SHARE
+    `);
+  }
   const result = await unwrapDb(db).execute(
     sql`
     WITH input AS MATERIALIZED (

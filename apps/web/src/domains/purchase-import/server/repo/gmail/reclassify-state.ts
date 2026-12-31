@@ -8,10 +8,17 @@ import {
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { advisoryXactLocks } from "~/server/db/advisory-lock";
+import {
+  boundTransaction,
+  getDb,
+  isTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, ledgerParty, run } from "~/server/db/schema";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
@@ -164,47 +171,77 @@ export async function startReclassifyRun(
 ) {
   const [first] = emails;
   if (!first) throw new Error("Reclassify needs at least one Email.");
-  const runId = await ensureRun(
-    db,
-    { ...actor, runId: null },
-    {
-      clientKey,
-      purpose: mode === "relevance" ? "mail_reclassify" : "background",
-      // Search and member reruns explicitly launch after preparation. Only
-      // the retained daily roster relies on ensureRun for its initial wake.
-      execution: retained === true,
-      trigger: retained ? "scheduled" : "manual",
-      status: "running",
-      progress:
-        mode === "relevance"
-          ? {
-              kind: "mail_reclassification",
-              version: 1,
-              complete: false,
-              results: [],
-              attempt: 0,
-            }
-          : undefined,
-      input: mailReclassifyRunInput.parse({
-        kind: "mail_reclassify",
-        mode,
-        fallback,
-        retained,
-        mailboxId: first.mailboxId,
-        emails: emails.map((email) => ({
-          emailId: email.id,
-          checksum: email.checksum,
-          ...((fallback || retained) && { messageId: email.messageId }),
-          ...(email.answerOnly && { answerOnly: true }),
-        })),
-      }),
-    },
-  );
-  const [created] = await getDb(db)
-    .select({ ledgerPartyId: run.ledgerPartyId, shortcode: run.shortcode })
-    .from(run)
-    .where(eq(run.id, runId))
-    .limit(1);
+  const targetIds = [...new Set(emails.map((email) => email.id))].sort();
+  const admitRun = async (txDb: Database) => {
+    const tx = getDb(txDb);
+    // Serialize reclassification admission against unrelated-Email compaction:
+    // take email-reconcile locks and re-verify target Emails are still live
+    // before inserting the Run with `input.emails` in the same transaction.
+    await advisoryXactLocks(tx, "email-reconcile", targetIds);
+    const liveTargets = await tx
+      .select({ id: emailTable.id })
+      .from(emailTable)
+      .where(and(inArray(emailTable.id, targetIds), notDeleted(emailTable)))
+      .orderBy(emailTable.id)
+      .for("key share");
+    if (liveTargets.length !== targetIds.length) {
+      throw new Error(
+        "One or more selected Emails were removed before reclassification started; refresh and retry.",
+      );
+    }
+    const runId = await ensureRun(
+      txDb,
+      { ...actor, runId: null },
+      {
+        clientKey,
+        purpose: mode === "relevance" ? "mail_reclassify" : "background",
+        // Search and member reruns explicitly launch after preparation. Only
+        // the retained daily roster relies on ensureRun for its initial wake.
+        execution: retained === true,
+        trigger: retained ? "scheduled" : "manual",
+        status: "running",
+        progress:
+          mode === "relevance"
+            ? {
+                kind: "mail_reclassification",
+                version: 1,
+                complete: false,
+                results: [],
+                attempt: 0,
+              }
+            : undefined,
+        input: mailReclassifyRunInput.parse({
+          kind: "mail_reclassify",
+          mode,
+          fallback,
+          retained,
+          mailboxId: first.mailboxId,
+          emails: emails.map((email) => ({
+            emailId: email.id,
+            checksum: email.checksum,
+            ...((fallback || retained) && { messageId: email.messageId }),
+            ...(email.answerOnly && { answerOnly: true }),
+          })),
+        }),
+      },
+    );
+    const [created] = await tx
+      .select({ ledgerPartyId: run.ledgerPartyId, shortcode: run.shortcode })
+      .from(run)
+      .where(eq(run.id, runId))
+      .limit(1);
+    return { runId, created };
+  };
+
+  const { runId, created } =
+    boundTransaction(db) || isTransaction(db)
+      ? await withTransactionDatabase(db, admitRun)
+      : await withEmailEvidenceWrite(
+          db,
+          (txDb) => admitRun(txDb),
+          retained ? "background" : "member",
+        );
+
   if (created?.ledgerPartyId !== first.ledgerPartyId) {
     const message =
       "Reclassify Run owner differs from the Email owner; reclassify each member's Emails separately.";

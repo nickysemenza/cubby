@@ -52,6 +52,7 @@ import {
   emailPublicationChanged,
 } from "./admitted-source";
 import { productionOrderMailAttachmentStorage } from "./attachment-storage";
+import { lockMailboxMessagesInCanonicalOrder } from "./mailbox-message";
 import {
   recordEmailClassificationObservation,
   recordEmailRetrievalFailure,
@@ -461,6 +462,15 @@ export async function publishPreparedEmailRelevanceCorrection(
     preparedContent,
     uploads,
   } = details;
+  // Canonical lock order: MailboxMessage FIRST, then Email SECOND.
+  await lockMailboxMessagesInCanonicalOrder(tx, [
+    {
+      ledgerPartyId: email.ledgerPartyId,
+      provider: "gmail",
+      mailboxId: email.mailboxId,
+      messageId: email.messageId,
+    },
+  ]);
   const { email: current, connectedAccountId: currentAccountId } =
     await correctionOwner(db, input, actor, "update");
   assertCorrectionIdentityUnchanged(

@@ -1292,8 +1292,19 @@ export async function compactOldUnrelatedEmails(
     // Level 2: lock existing MailboxMessage rows FIRST in canonical key order.
     await lockMailboxMessagesInCanonicalOrder(tx, candidates);
 
-    // Level 3: lock candidate Email rows SECOND in deterministic id order and
-    // re-verify ALL eligibility predicates after acquiring all locks.
+    // Level 3: lock candidate Email rows SECOND in deterministic id order,
+    // THEN run a fresh post-lock eligibility query so READ COMMITTED sees all
+    // concurrent Run, Decision, EmailPurchaseLink, and observation commits.
+    const { rows: lockedRows } = await tx.execute<{ id: string }>(sql`
+      SELECT "Email".id::text AS id
+      FROM "Email"
+      WHERE "Email".id = ANY(${uuidArrayParam(candidateIds)})
+      ORDER BY "Email".id ASC
+      FOR UPDATE OF "Email"
+    `);
+    const lockedIds = lockedRows.map((row) => row.id);
+    if (lockedIds.length === 0) return 0;
+
     const { rows: targets } = await tx.execute<CompactableEmailRow>(sql`
       SELECT
         "Email".id::text AS id,
@@ -1310,10 +1321,9 @@ export async function compactOldUnrelatedEmails(
         "Email".checksum,
         "Email"."createdAt"
       FROM "Email"
-      WHERE "Email".id = ANY(${uuidArrayParam(candidateIds)})
+      WHERE "Email".id = ANY(${uuidArrayParam(lockedIds)})
         AND ${compactableUnrelatedEmailWhereSql(cutoff, observationCutoff)}
       ORDER BY "Email".id ASC
-      FOR UPDATE OF "Email"
     `);
     if (targets.length === 0) return 0;
 

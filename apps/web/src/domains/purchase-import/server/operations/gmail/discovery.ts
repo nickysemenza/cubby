@@ -53,6 +53,7 @@ import {
   retainedControlledMailIds,
   CONTROLLED_MAIL_SOURCE_STATUSES,
 } from "~/domains/purchase-import/server/repo/controlled-mail-import";
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import {
   historicalMailDiscoverySql,
   lockMailDiscoveryAdmission,
@@ -86,8 +87,14 @@ import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/servi
 import type { UnparsedError } from "~/lib/error-utils";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  getDb,
+  isTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   email as emailTable,
@@ -158,11 +165,34 @@ export async function recordDeletedHistoryEvent(
     messageId: string;
   },
 ) {
-  return withTransactionDatabase(db, async (tx) => {
+  const runDeletion = async (txDb: Database) => {
     const now = new Date();
-    // Canonical lock order: MailboxMessage FIRST, then Email SECOND.
+    const tx = getDb(txDb);
+    // Level 1: acquire email-reconcile advisory lock before row locks when an
+    // Email id is already known (canonical lock order: mail lane -> email-reconcile
+    // -> MailboxMessage -> Email).
+    const [knownEmail] = await tx
+      .select({ id: emailTable.id })
+      .from(emailTable)
+      .where(
+        and(
+          eq(
+            emailTable.ledgerPartyId,
+            parseEntityId("ledgerParty", input.ledgerPartyId),
+          ),
+          eq(emailTable.provider, "gmail"),
+          eq(emailTable.mailboxId, input.mailboxId),
+          eq(emailTable.messageId, input.messageId),
+        ),
+      )
+      .limit(1);
+    if (knownEmail) {
+      await advisoryXactLock(tx, "email-reconcile", knownEmail.id);
+    }
+
+    // Level 2: lock MailboxMessage FIRST in canonical key order.
     const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(
-      getDb(tx) as Parameters<typeof lockMailboxMessagesInCanonicalOrder>[0],
+      tx as Parameters<typeof lockMailboxMessagesInCanonicalOrder>[0],
       [
         {
           ledgerPartyId: input.ledgerPartyId,
@@ -172,7 +202,15 @@ export async function recordDeletedHistoryEvent(
         },
       ],
     );
-    const [existing] = await getDb(tx)
+    if (
+      existingIdentity?.emailId &&
+      existingIdentity.emailId !== knownEmail?.id
+    ) {
+      await advisoryXactLock(tx, "email-reconcile", existingIdentity.emailId);
+    }
+
+    // Level 3: lock Email SECOND in deterministic id order.
+    const [existing] = await tx
       .select()
       .from(emailTable)
       .where(
@@ -191,7 +229,7 @@ export async function recordDeletedHistoryEvent(
       .limit(1);
     if (!existing) {
       if (!existingIdentity) return false;
-      await getDb(tx)
+      await tx
         .update(mailboxMessage)
         .set({
           providerRemovedAt: sql`COALESCE(${mailboxMessage.providerRemovedAt}, ${now})`,
@@ -204,7 +242,7 @@ export async function recordDeletedHistoryEvent(
       existing.classificationVersion ===
       HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
     if (existingIdentity) {
-      await getDb(tx)
+      await tx
         .update(mailboxMessage)
         .set({
           providerRemovedAt: sql`COALESCE(${mailboxMessage.providerRemovedAt}, ${now})`,
@@ -213,18 +251,24 @@ export async function recordDeletedHistoryEvent(
         .where(eq(mailboxMessage.id, existingIdentity.id));
     }
     if (!frozen && existing.status !== "deleted") {
-      await getDb(tx)
+      await tx
         .update(emailTable)
         .set({ status: "deleted" })
         .where(eq(emailTable.id, existing.id));
     }
-    await recordDiscoveryEmailReceipt(tx, {
+    await recordDiscoveryEmailReceipt(txDb, {
       ...input,
       expected: existing,
       outcome: frozen ? "frozen" : "removed",
     });
     return true;
-  });
+  };
+
+  // Level 0: acquire the mail write lane unless already inside a transaction.
+  if (boundTransaction(db) || isTransaction(db)) {
+    return withTransactionDatabase(db, runDeletion);
+  }
+  return withEmailEvidenceWrite(db, (txDb) => runDeletion(txDb), "background");
 }
 
 type DiscoveryMode = "new_mail" | "targeted";
