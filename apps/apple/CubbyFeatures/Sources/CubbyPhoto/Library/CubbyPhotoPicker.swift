@@ -26,6 +26,7 @@ package struct CubbyPhotoPicker: View {
     @State private var ownsLibrarySession = false
     @State private var analysisReady = false
     @State private var width: CGFloat = 0
+    @State private var mealCard: PhotoMealCard?
     @State private var preview: PhotoPreviewTarget?
     @State private var inspecting: PhotoPreviewTarget?
     @State private var assignBatch: PhotoSelectionBatch?
@@ -423,7 +424,8 @@ package struct CubbyPhotoPicker: View {
             Task { await library.loadAnalysisBadges(visible: months, matches: matches) }
         }
         actions.onTop = { [shelf = model.shelf] top in shelf.setTop(top) }
-        actions.onAddCard = { card in Task { await add(card) } }
+        actions.onOpenCard = { card in mealCard = card }
+        actions.onAddCard = { chosen, original in Task { await add(chosen, original: original) } }
         actions.onReviewShelf = { month in reviewShelf(month) }
     }
 
@@ -431,10 +433,12 @@ package struct CubbyPhotoPicker: View {
 
     /// Saves one card's photos to its meal, with the usual Undo. Anything that needs a decision
     /// opens Assign instead.
-    private func add(_ card: PhotoMealCard) async {
+    private func add(_ card: PhotoMealCard, original: PhotoMealCard) async {
         let shelf = model.shelf
-        guard shelf.beginAdding(card) else { return }
-        defer { shelf.endAdding(card) }
+        // Changing the first selected photo changes a new card's ID. Lock and recheck the
+        // original sitting even if every suggested photo was deselected.
+        guard shelf.beginAdding(original) else { return }
+        defer { shelf.endAdding(original) }
         model.message = nil
         do {
             let batch = PhotoSelectionBatch(
@@ -456,7 +460,7 @@ package struct CubbyPhotoPicker: View {
                     manifest: manifest, target: target, title: title, makeCover: false,
                     onReturned: { shelf.giveBack($0) })
             case .new:
-                guard try await shelf.isStillNew(card) else {
+                guard try await shelf.isStillNew(original) else {
                     model.message = "A meal was recorded then. The shelf is updated."
                     shelf.refresh(rereadingMeals: true)
                     return
@@ -635,7 +639,8 @@ package struct CubbyPhotoPicker: View {
 
     private var presentations: PhotoPickerPresentations {
         PhotoPickerPresentations(
-            model: model, preview: $preview, inspecting: $inspecting, assignBatch: $assignBatch,
+            model: model, mealCard: $mealCard, preview: $preview, inspecting: $inspecting,
+            assignBatch: $assignBatch,
             pendingRun: $pendingRun, runBatch: $runBatch, showsCamera: $showsCamera,
             showsCameraDenied: $showsCameraDenied, showsFiles: $showsFiles,
             onCamera: receiveCamera, onFiles: receiveFiles, onOpenRecord: openRecord)
@@ -705,6 +710,7 @@ private struct PhotoAttachReview {
 private struct PhotoPickerPresentations: ViewModifier {
     @Environment(AppModel.self) private var appModel
     let model: PhotoPickerModel
+    @Binding var mealCard: PhotoMealCard?
     @Binding var preview: PhotoPreviewTarget?
     @Binding var inspecting: PhotoPreviewTarget?
     @Binding var assignBatch: PhotoSelectionBatch?
@@ -718,6 +724,7 @@ private struct PhotoPickerPresentations: ViewModifier {
     let onOpenRecord: (String) -> Void
     /// Photos only this view still holds, waiting for the open sheet to close.
     @State private var returned: [PhotoSelectionItem] = []
+    @State private var confirmedMeal: (chosen: PhotoMealCard, original: PhotoMealCard)?
 
     /// Photos that came back uncommitted. The grid can select its own again; a camera shot or an
     /// imported file lives nowhere else, so its sheet reopens, after whatever is open now.
@@ -739,8 +746,16 @@ private struct PhotoPickerPresentations: ViewModifier {
     }
 
     private var isPresenting: Bool {
-        preview != nil || inspecting != nil || assignBatch != nil || pendingRun != nil || runBatch != nil
+        mealCard != nil || preview != nil || inspecting != nil || assignBatch != nil
+            || pendingRun != nil || runBatch != nil
             || showsCamera || showsCameraDenied || showsFiles
+    }
+
+    private func finishMealReview() {
+        if let confirmedMeal {
+            self.confirmedMeal = nil
+            model.actions.onAddCard(confirmedMeal.chosen, confirmedMeal.original)
+        }
     }
 
     func body(content: Content) -> some View {
@@ -751,15 +766,19 @@ private struct PhotoPickerPresentations: ViewModifier {
                     start: target.id, ids: model.actions.orderedIDs, model: model, onOpenRecord: onOpenRecord)
             }
             .sheet(item: $inspecting) { target in
-                NavigationStack {
-                    PhotoPreviewInspection(id: target.id)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Done") { inspecting = nil }
-                            }
-                        }
-                }
-                .nativeSheet(.preview)
+                PhotoPickerInspectionSheet(id: target.id)
+            }
+            .sheet(item: $mealCard, onDismiss: finishMealReview) { card in
+                PhotoMealCardPresentation(
+                    card: card, model: model, library: appModel.photoLibrary,
+                    onOpenRecord: { shortcode in
+                        mealCard = nil
+                        onOpenRecord(shortcode)
+                    },
+                    onConfirm: { chosen in
+                        confirmedMeal = (chosen, card)
+                        mealCard = nil
+                    })
             }
             .sheet(
                 item: $assignBatch,

@@ -247,7 +247,8 @@ final class PhotoGridActions {
     var onInspect: (String) -> Void = { _ in }
     var onVisibleMonths: ([Date]) -> Void = { _ in }
     var onTop: (PhotoMealShelfModel.Top?) -> Void = { _ in }
-    var onAddCard: (PhotoMealCard) -> Void = { _ in }
+    var onOpenCard: (PhotoMealCard) -> Void = { _ in }
+    var onAddCard: (_ chosen: PhotoMealCard, _ original: PhotoMealCard) -> Void = { _, _ in }
     var onReviewShelf: (Date) -> Void = { _ in }
     weak var library: PhotoLibraryStore?
     weak var matches: PhotoMatchStore?
