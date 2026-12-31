@@ -892,4 +892,209 @@ describe("product.group multi-id read and Vendor key lookup", () => {
         ?.price,
     ).toBeCloseTo(7, 5);
   });
+
+  it("picks the same comparison unit and prices in Versions, Sizes and Catalog even with a Net weight spec", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Millworks",
+    });
+    const category = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Dry Goods",
+    });
+    const tableId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(catalogTable)
+      .values({
+        id: tableId,
+        categoryId: category.id,
+        title: "Dry Goods",
+        columns: [{ key: "net_weight", label: "Net weight", kind: "mass" }],
+      });
+
+    const groupKey = crypto.randomUUID();
+    const addMember = async (
+      name: string,
+      priceDollars: number,
+      cells: Record<string, { value: string; from: "name" | "size" }> = {},
+    ) => {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name,
+        brandId: brand.id,
+        categoryId: category.id,
+      });
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
+        SELECT p.id, ${groupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
+        FROM "Product" p WHERE p.id = ${item.id}::uuid
+      `);
+      await insertWithShortcode(ctx.db, "price", {
+        productId: item.id,
+        vendorId: brand.id,
+        price: moneyToMinor(priceDollars),
+        amountValue: 1,
+        amountUnit: "each",
+        estimated: false,
+        seenOn: "2026-11-10",
+      });
+      return item;
+    };
+
+    const fourPack = await addMember(
+      "Synthetic Millworks Mix 4 pack 8 oz (227 g)",
+      12,
+      { net_weight: { value: "227 g", from: "name" } },
+    );
+    const sixPack = await addMember("Synthetic Millworks Mix 6 pack 8 oz", 18);
+    const eightPack = await addMember(
+      "Synthetic Millworks Mix 8 pack 8 oz",
+      16,
+    );
+    const oneLb = await addMember("Synthetic Millworks Mix 1 lb", 16);
+    const twoLb = await addMember("Synthetic Millworks Mix 2 lb", 24);
+
+    const [group, versions, catalog] = await Promise.all([
+      readProductGroup(ctx.db, fourPack.id),
+      readProductVersions(ctx.db),
+      readProductCatalog(ctx.db, category.id),
+    ]);
+
+    const versionRows = versions.groups
+      .flatMap((g) => g.versions)
+      .filter((v) =>
+        [
+          fourPack.shortcode,
+          sixPack.shortcode,
+          eightPack.shortcode,
+          oneLb.shortcode,
+          twoLb.shortcode,
+        ].includes(v.id),
+      );
+    const catalogRows = catalog.tables
+      .flatMap((t) => t.rows)
+      .filter((r) =>
+        [
+          fourPack.shortcode,
+          sixPack.shortcode,
+          eightPack.shortcode,
+          oneLb.shortcode,
+          twoLb.shortcode,
+        ].includes(r.id),
+      );
+
+    // Spec enrichment still applies to Versions display facts.
+    const fourPackVersion = versionRows.find(
+      (v) => v.id === fourPack.shortcode,
+    );
+    expect(fourPackVersion?.specs?.["Net weight"]).toBe("227 g");
+    expect(fourPackVersion?.facts?.amount?.value).toBe("227 g");
+
+    // All three readers pick the exact same unit ("each") and prices.
+    const summarize = (
+      rows: readonly {
+        id: string;
+        unitPrice?: { price: number; unit: string; label: string } | null;
+      }[],
+    ) =>
+      new Map(
+        rows.map((r) => [
+          r.id,
+          r.unitPrice
+            ? {
+                unit: r.unitPrice.unit,
+                price: Number(r.unitPrice.price.toFixed(4)),
+                label: r.unitPrice.label,
+              }
+            : null,
+        ]),
+      );
+
+    const expected = new Map([
+      [fourPack.shortcode, null],
+      [sixPack.shortcode, null],
+      [eightPack.shortcode, null],
+      [oneLb.shortcode, { unit: "oz", price: 1, label: "$1/oz" }],
+      [twoLb.shortcode, { unit: "oz", price: 0.75, label: "$0.75/oz" }],
+    ]);
+
+    expect(summarize(group.members)).toEqual(expected);
+    expect(summarize(versionRows)).toEqual(expected);
+    expect(summarize(catalogRows)).toEqual(expected);
+
+    // Second family where the Net weight spec resolves an ambiguous title amount
+    // (two weights in title => non-spec pricingFacts leaves amount unset, while
+    // spec-enriched display facts set amount = "32 oz"). All three readers must
+    // still pick "each" identically.
+    const secondGroupKey = crypto.randomUUID();
+    const addSecond = async (
+      name: string,
+      priceDollars: number,
+      cells: Record<string, { value: string; from: "name" | "size" }> = {},
+    ) => {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name,
+        brandId: brand.id,
+        categoryId: category.id,
+      });
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
+        SELECT p.id, ${secondGroupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
+        FROM "Product" p WHERE p.id = ${item.id}::uuid
+      `);
+      await insertWithShortcode(ctx.db, "price", {
+        productId: item.id,
+        vendorId: brand.id,
+        price: moneyToMinor(priceDollars),
+        amountValue: 1,
+        amountUnit: "each",
+        estimated: false,
+        seenOn: "2026-11-10",
+      });
+      return item;
+    };
+
+    const specPack4 = await addSecond(
+      "Synthetic Millworks Pouch 4 pack, 8 oz per pouch, 32 oz",
+      12,
+      { net_weight: { value: "32 oz", from: "name" } },
+    );
+    const specPack6 = await addSecond("Synthetic Millworks Pouch 6 pack", 18);
+    const specPack8 = await addSecond("Synthetic Millworks Pouch 8 pack", 16);
+    const spec1Lb = await addSecond("Synthetic Millworks Pouch 1 lb", 16);
+    const spec2Lb = await addSecond("Synthetic Millworks Pouch 2 lb", 24);
+
+    const [group2, versions2, catalog2] = await Promise.all([
+      readProductGroup(ctx.db, specPack4.id),
+      readProductVersions(ctx.db),
+      readProductCatalog(ctx.db, category.id),
+    ]);
+    const secondIds = [
+      specPack4.shortcode,
+      specPack6.shortcode,
+      specPack8.shortcode,
+      spec1Lb.shortcode,
+      spec2Lb.shortcode,
+    ];
+    const versionRows2 = versions2.groups
+      .flatMap((g) => g.versions)
+      .filter((v) => secondIds.includes(v.id));
+    const catalogRows2 = catalog2.tables
+      .flatMap((t) => t.rows)
+      .filter((r) => secondIds.includes(r.id));
+
+    const specPack4Version = versionRows2.find(
+      (v) => v.id === specPack4.shortcode,
+    );
+    expect(specPack4Version?.specs?.["Net weight"]).toBe("32 oz");
+    expect(specPack4Version?.facts?.amount?.value).toBe("32 oz");
+
+    const expected2 = new Map([
+      [specPack4.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [specPack6.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [specPack8.shortcode, { unit: "each", price: 2, label: "$2/ea" }],
+      [spec1Lb.shortcode, null],
+      [spec2Lb.shortcode, null],
+    ]);
+    expect(summarize(group2.members)).toEqual(expected2);
+    expect(summarize(versionRows2)).toEqual(expected2);
+    expect(summarize(catalogRows2)).toEqual(expected2);
+  });
 });

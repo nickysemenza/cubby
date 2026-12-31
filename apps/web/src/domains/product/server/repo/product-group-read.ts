@@ -82,10 +82,16 @@ const factRow = z.object({
 });
 const memberRow = factRow.extend(productShade.shape);
 type MemberRow = z.infer<typeof memberRow>;
+type PricedMemberRow = MemberRow & { pricingFacts: MemberRow["facts"] };
+
+/** Comparison pricing facts shared by Versions, Sizes and Catalog (never spec-enriched). */
+const pricingFactsFor = (
+  row: Pick<MemberRow, "name" | "size" | "color" | "facts">,
+) => readProductGroupFacts(row);
 
 /**
  * Load live average prices, stored mappings and published food in one batch,
- * then quote every group's comparable unit prices in a single engine call.
+ * then quote every group's comparable unit prices in at most two batched engine calls.
  */
 export async function loadGroupComparisonUnitPrices<
   T extends Pick<
@@ -95,12 +101,11 @@ export async function loadGroupComparisonUnitPrices<
     | "name"
     | "size"
     | "color"
-    | "facts"
     | "labelNutrition"
     | "service"
     | "categoryName"
     | "catalogTableTitle"
-  >,
+  > & { pricingFacts: MemberRow["facts"] },
 >(
   db: Database,
   groups: readonly (readonly T[])[],
@@ -135,6 +140,7 @@ export async function loadGroupComparisonUnitPrices<
     groups.map((members) =>
       members.map((member) => ({
         ...member,
+        facts: member.pricingFacts,
         averagePrices: averages.get(member.id) ?? [],
         unitMappings: mappings[member.id] ?? [],
         food: foodById.get(member.id) ?? null,
@@ -149,7 +155,7 @@ export async function loadGroupComparisonUnitPrices<
  */
 async function loadMemberDetails(
   db: Database,
-  groups: readonly (readonly (MemberRow & { specColor?: string })[])[],
+  groups: readonly (readonly (PricedMemberRow & { specColor?: string })[])[],
 ) {
   const ids = [
     ...new Set(groups.flatMap((members) => members.map((member) => member.id))),
@@ -211,7 +217,7 @@ export async function loadProductGroupFamilies(
     }
   }
 
-  if (groupKeysSet.size === 0) return new Map<string, MemberRow[]>();
+  if (groupKeysSet.size === 0) return new Map<string, PricedMemberRow[]>();
 
   const { rows: rawPeerRows } = await repositoryQueries(db).execute<
     Record<string, unknown>
@@ -228,14 +234,15 @@ export async function loadProductGroupFamilies(
     WHERE peer."groupKey" = ANY(${uuidArrayParam([...groupKeysSet])})
     ORDER BY p.name, p.id`);
 
-  const membersByBucket = new Map<string, MemberRow[]>();
+  const membersByBucket = new Map<string, PricedMemberRow[]>();
   for (const { brandId, groupKey, ...row } of z
     .array(peerGroupRow)
     .parse(rawPeerRows)) {
     const bucket = productGroupSlot(brandId, groupKey);
     if (!bucket || !wantedBuckets.has(bucket)) continue;
     const list = membersByBucket.get(bucket);
-    const member: MemberRow = { ...row, facts: readProductGroupFacts(row) };
+    const facts = pricingFactsFor(row);
+    const member: PricedMemberRow = { ...row, facts, pricingFacts: facts };
     if (list) list.push(member);
     else membersByBucket.set(bucket, [member]);
   }
@@ -295,7 +302,7 @@ export async function readProductGroups(
 
   const membersByBucket = await loadProductGroupFamilies(db, ownById.values());
 
-  const sortedBuckets: [string, MemberRow[]][] = [];
+  const sortedBuckets: [string, PricedMemberRow[]][] = [];
   for (const [bucket, bucketMembers] of membersByBucket) {
     if (bucketMembers.length < 2) continue;
     sortedBuckets.push([bucket, sortProductGroupMembers(bucketMembers)]);
@@ -410,7 +417,10 @@ export async function readProductVersions(
     LEFT JOIN "CatalogTable" tbl ON tbl.id = entry."tableId" AND tbl."categoryId" = cat.id
     WHERE ${notDeleted("p")}
     ORDER BY p.name, p.id`);
-  const byGroup = new Map<string, (VersionRow & { specColor?: string })[]>();
+  const byGroup = new Map<
+    string,
+    (VersionRow & { pricingFacts: MemberRow["facts"]; specColor?: string })[]
+  >();
   const specsByShortcode = new Map<
     VersionRow["shortcode"],
     Record<string, string>
@@ -432,6 +442,7 @@ export async function readProductVersions(
     const member = {
       ...row,
       facts: readProductGroupFacts(row, specs),
+      pricingFacts: pricingFactsFor(row),
       ...(specColor && { specColor }),
     };
     const list = byGroup.get(key);

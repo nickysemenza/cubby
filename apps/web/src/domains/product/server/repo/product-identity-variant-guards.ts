@@ -201,6 +201,7 @@ class QuantityCollector {
   readonly values = new Map<QuantityDimension, number[]>();
   /** Continuous readings from an explicit unit, excluding bare "oz". */
   readonly explicit = new Map<"mass" | "volume", number[]>();
+  private readonly bareOunces: number[] = [];
 
   private addTo<D extends QuantityDimension>(
     target: Map<D, number[]>,
@@ -226,12 +227,42 @@ class QuantityCollector {
     const unit = resolveContinuousUnit(rawUnit);
     if (!unit) return;
     const quantity = parseQuantityAmount(amount);
+    if (!Number.isFinite(quantity) || quantity <= 0) return;
+    if (unit.ambiguousOunce) {
+      this.bareOunces.push(quantity);
+      return;
+    }
     const scaled = quantity * unit.factor;
     this.add(unit.dimension, scaled);
-    if (unit.ambiguousOunce) {
-      this.add("volume", quantity * ML_PER_FLUID_OUNCE);
-    } else {
-      this.addTo(this.explicit, unit.dimension, scaled);
+    this.addTo(this.explicit, unit.dimension, scaled);
+  }
+
+  /**
+   * Resolve bare "oz" readings after all texts are scanned: if an explicit
+   * measurement in one dimension matches the bare ounce's value in that
+   * dimension, the bare ounce belongs to that dimension and emits no reading
+   * in the other.
+   */
+  finalize() {
+    const explicitMasses = this.explicit.get("mass") ?? [];
+    const explicitVolumes = this.explicit.get("volume") ?? [];
+    for (const ounces of this.bareOunces) {
+      const massGrams = ounces * GRAMS_PER_OUNCE;
+      const volumeMl = ounces * ML_PER_FLUID_OUNCE;
+      const matchesMass = explicitMasses.some((value) =>
+        quantitiesMatch("mass", value, massGrams),
+      );
+      const matchesVolume = explicitVolumes.some((value) =>
+        quantitiesMatch("volume", value, volumeMl),
+      );
+      if (matchesMass && !matchesVolume) {
+        this.add("mass", massGrams);
+      } else if (matchesVolume && !matchesMass) {
+        this.add("volume", volumeMl);
+      } else {
+        this.add("mass", massGrams);
+        this.add("volume", volumeMl);
+      }
     }
   }
 }
@@ -297,6 +328,7 @@ export function extractNetQuantitiesWithSources(
   for (const raw of texts) {
     if (raw?.trim()) consumeNetQuantities(raw, collector);
   }
+  collector.finalize();
   return { quantities: collector.values, explicit: collector.explicit };
 }
 

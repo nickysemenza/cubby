@@ -835,4 +835,105 @@ struct CatalogAndGroupsRenderingTests {
             }
         }
     }
+
+    @Test func rendersWideCatalogTableWithUnitPriceColumn() throws {
+        let json = """
+            {
+              "id": "t-grains-unit-price",
+              "title": "Synthetic Pantry Grains",
+              "showSizeColumn": true,
+              "showColorColumn": false,
+              "showFinishColumn": false,
+              "colorFilter": [],
+              "sizeFilter": [],
+              "specColumns": [
+                { "key": "origin", "label": "Origin", "kind": "text", "align": "start" }
+              ],
+              "filterColumns": [],
+              "rows": [
+                {
+                  "id": "PRD-2U01",
+                  "name": "Synthetic Harvest Oats 16 oz",
+                  "brand": "Quillmoor",
+                  "color": null,
+                  "finish": null,
+                  "size": "16 oz",
+                  "sizeSortValue": 16,
+                  "lastPrice": 6.0,
+                  "lastPriceDate": "2026-11-01",
+                  "unitPrice": { "price": 0.4375, "unit": "oz", "label": "$0.44/oz" },
+                  "onHandUnits": 1, "onHandUnitsLabel": "1 each",
+                  "photoUrl": null,
+                  "specs": {
+                    "origin": { "text": "Oregon", "sortValue": null, "filterOption": "Oregon" }
+                  },
+                  "group": { "id": "grp-oats", "title": "Synthetic Harvest Oats" }
+                },
+                {
+                  "id": "PRD-2U02",
+                  "name": "Synthetic Harvest Oats 32 oz",
+                  "brand": "Quillmoor",
+                  "color": null,
+                  "finish": null,
+                  "size": "32 oz",
+                  "sizeSortValue": 32,
+                  "lastPrice": 10.0,
+                  "lastPriceDate": "2026-11-02",
+                  "unitPrice": { "price": 0.3125, "unit": "oz", "label": "$0.31/oz" },
+                  "onHandUnits": 2, "onHandUnitsLabel": "2 each",
+                  "photoUrl": null,
+                  "specs": {
+                    "origin": { "text": "Oregon", "sortValue": null, "filterOption": "Oregon" }
+                  },
+                  "group": { "id": "grp-oats", "title": "Synthetic Harvest Oats" }
+                },
+                {
+                  "id": "PRD-2U03",
+                  "name": "Synthetic Harvest Oats Reserve 8 oz",
+                  "brand": "Quillmoor",
+                  "color": null,
+                  "finish": null,
+                  "size": "8 oz",
+                  "sizeSortValue": 8,
+                  "lastPrice": null,
+                  "lastPriceDate": null,
+                  "unitPrice": { "price": 0.75, "unit": "oz", "label": "$0.75/oz" },
+                  "onHandUnits": 0, "onHandUnitsLabel": null,
+                  "photoUrl": null,
+                  "specs": {
+                    "origin": { "text": "Vermont", "sortValue": null, "filterOption": "Vermont" }
+                  },
+                  "group": { "id": "grp-oats", "title": "Synthetic Harvest Oats" }
+                },
+                {
+                  "id": "PRD-2U04",
+                  "name": "Synthetic Millstone Barley 2 lb",
+                  "brand": "Bramble",
+                  "color": null,
+                  "finish": null,
+                  "size": "2 lb",
+                  "sizeSortValue": 32,
+                  "lastPrice": 8.5,
+                  "lastPriceDate": "2026-10-15",
+                  "onHandUnits": 1, "onHandUnitsLabel": "1 each",
+                  "photoUrl": null,
+                  "specs": {
+                    "origin": { "text": "Montana", "sortValue": null, "filterOption": "Montana" }
+                  },
+                  "group": null
+                }
+              ]
+            }
+            """
+        let table = try JSONDecoder().decode(ProductCatalogOutTablesItem.self, from: Data(json.utf8))
+
+        for scheme in [ColorScheme.light, .dark] {
+            let suffix = scheme == .dark ? "dark" : "light"
+            _ = try Self.render(
+                name: "apple-catalog-wide-\(suffix)", width: 1040, scheme: scheme
+            ) {
+                CatalogTablesView(tables: [table], forceLayout: .table) { _ in }
+            }
+        }
+    }
 }

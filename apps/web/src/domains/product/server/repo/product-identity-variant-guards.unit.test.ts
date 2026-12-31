@@ -62,6 +62,30 @@ describe("net quantity guard", () => {
     expect(extractNetQuantities(["Vitamin B12 Gummies"]).size).toBe(0);
     expect(extractNetQuantities(["Denim Pant W32 L30"]).size).toBe(0);
   });
+
+  it("lets a matching explicit measurement settle what a bare oz means", () => {
+    const lbMatch = extractNetQuantities(["Synthetic Flour 16 oz (1 lb)"]);
+    expect(lbMatch.has("mass")).toBe(true);
+    expect(lbMatch.has("volume")).toBe(false);
+
+    const gramMatch = extractNetQuantities(["Synthetic Oats 8 oz / 227 g"]);
+    expect(gramMatch.has("mass")).toBe(true);
+    expect(gramMatch.has("volume")).toBe(false);
+
+    const pintMatch = extractNetQuantities(["Synthetic Broth 1 pint 16 oz"]);
+    expect(pintMatch.has("volume")).toBe(true);
+    expect(pintMatch.has("mass")).toBe(false);
+
+    const explicitVol = extractNetQuantities([
+      "Synthetic Drink 12 fl oz (355 ml)",
+    ]);
+    expect(explicitVol.has("volume")).toBe(true);
+    expect(explicitVol.has("mass")).toBe(false);
+
+    const plainBare = extractNetQuantities(["Synthetic Syrup 8 oz"]);
+    expect(plainBare.has("mass")).toBe(true);
+    expect(plainBare.has("volume")).toBe(true);
+  });
 });
 
 describe("flavor / variant qualifier guard", () => {

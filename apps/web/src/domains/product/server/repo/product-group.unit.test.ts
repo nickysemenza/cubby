@@ -665,6 +665,102 @@ describe("product group facts", () => {
     expect(comparable([unmappedConflict, peer16]).size).toBe(0);
   });
 
+  it("lets a matching explicit measurement settle what a bare oz means", () => {
+    const volPeer = priced(
+      "vol-peer",
+      avg(16),
+      { amount: "16 fl oz" },
+      "Synthetic Peer 16 fl oz",
+    );
+    const volPeer2 = priced(
+      "vol-peer-2",
+      avg(24),
+      { amount: "32 fl oz" },
+      "Synthetic Peer 32 fl oz",
+    );
+
+    // 16 oz (1 lb) at $8 beside a volume peer gets no volume price.
+    const ozWithLb = priced(
+      "oz-lb",
+      avg(8),
+      { amount: "16 oz" },
+      "Synthetic Oats 16 oz (1 lb)",
+    );
+    expect(comparable([ozWithLb, volPeer]).size).toBe(0);
+    expect(comparable([ozWithLb, volPeer, volPeer2]).has("oz-lb")).toBe(false);
+
+    // 8 oz / 227 g at $8 beside a volume peer gets no volume price.
+    const ozWithGrams = priced(
+      "oz-g",
+      avg(8),
+      { amount: "8 oz" },
+      "Synthetic Oats 8 oz / 227 g",
+    );
+    expect(comparable([ozWithGrams, volPeer]).size).toBe(0);
+    expect(comparable([ozWithGrams, volPeer, volPeer2]).has("oz-g")).toBe(
+      false,
+    );
+
+    // 1 pint 16 oz and 2 pint 32 oz compare by volume (fl oz), not mass.
+    const onePint = priced(
+      "pt-1",
+      avg(8),
+      { amount: "1 pint" },
+      "Synthetic Broth 1 pint 16 oz",
+    );
+    const twoPints = priced(
+      "pt-2",
+      avg(8),
+      { amount: "2 pint" },
+      "Synthetic Broth 2 pint 32 oz",
+    );
+    const pintPrices = comparable([onePint, twoPints]);
+    expect(pintPrices.get("pt-1")).toMatchObject({ price: 0.5, unit: "fl oz" });
+    expect(pintPrices.get("pt-2")).toMatchObject({
+      price: 0.25,
+      unit: "fl oz",
+    });
+
+    // Independent explicit volume measurements still compare by volume.
+    const explicitDual = priced(
+      "dual-vol",
+      avg(6),
+      { amount: "12 fl oz" },
+      "Synthetic Drink 12 fl oz (355 ml)",
+    );
+    const dualPrices = comparable([explicitDual, volPeer]);
+    expect(dualPrices.get("dual-vol")).toMatchObject({
+      price: 0.5,
+      unit: "fl oz",
+    });
+    expect(dualPrices.get("vol-peer")).toMatchObject({
+      price: 1,
+      unit: "fl oz",
+    });
+
+    // Plain bare 8 oz still compares by mass beside mass and by volume beside volume.
+    const plainBare = priced(
+      "bare-8",
+      avg(4),
+      { amount: "8 oz" },
+      "Synthetic Syrup 8 oz",
+    );
+    const massPeer = priced(
+      "mass-peer",
+      avg(8),
+      { amount: "1 lb" },
+      "Synthetic Syrup 1 lb",
+    );
+    expect(comparable([plainBare, massPeer]).get("bare-8")).toMatchObject({
+      price: 0.5,
+      unit: "oz",
+    });
+    expect(comparable([plainBare, volPeer]).get("bare-8")).toMatchObject({
+      price: 0.5,
+      unit: "fl oz",
+    });
+  });
+
   it("still prices an explicit fluid volume when a Product also has a stored weight", () => {
     const explicitVol = priced(
       "vol",
