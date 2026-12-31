@@ -22,7 +22,7 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import {
   BackgroundOverviewView,
-  STALE_REFETCH_DELAY_MS,
+  STALE_REFETCH_DELAYS_MS,
 } from "./background-overview-view";
 import {
   buildSyntheticBackgroundOverview,
@@ -705,20 +705,20 @@ describe("BackgroundOverviewView", () => {
 
     // Before the delay, no refetch has fired.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAY_MS - 100);
+      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[0] - 100);
     });
     expect(calls).toBe(1);
 
-    // After the delay, exactly one refetch runs. Because it still returns stale,
-    // advancing further must NOT loop.
+    // Counts that stay stale get one later re-read, then no more.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(calls).toBe(2);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAY_MS * 5);
-    });
-    expect(calls).toBe(2);
+    for (let i = 0; i < 3; i += 1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[1] + 100);
+      });
+    expect(calls).toBe(1 + STALE_REFETCH_DELAYS_MS.length);
     firstRender.unmount();
 
     // When the single refetch returns fresh counts, the UI picks them up automatically.
@@ -732,7 +732,7 @@ describe("BackgroundOverviewView", () => {
     expect(screen.getByTestId("background-freshness-bar")).toBeVisible();
     expect(calls).toBe(1);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAY_MS + 100);
+      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[0] + 100);
     });
     expect(calls).toBe(2);
     expect(
@@ -781,7 +781,7 @@ describe("BackgroundOverviewView", () => {
     });
     expect(screen.getByTestId("background-freshness-bar")).toBeVisible();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAY_MS * 5);
+      await vi.advanceTimersByTimeAsync(STALE_REFETCH_DELAYS_MS[1] * 2);
     });
     expect(calls).toBe(1);
   });

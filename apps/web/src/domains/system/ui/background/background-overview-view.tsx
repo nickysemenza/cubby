@@ -32,8 +32,8 @@ import {
 } from "./shared-limits-strip";
 import { StuckItemsSection } from "./stuck-items-section";
 
-/** Wait briefly for the server's afterResponse refresh before re-reading stale counts once. */
-export const STALE_REFETCH_DELAY_MS = 2_500;
+/** Waits for the server's background refresh before each re-read of stale counts. */
+export const STALE_REFETCH_DELAYS_MS = [2_500, 10_000] as const;
 
 const overviewQueryOptions = () =>
   observability.backgroundOverview.queryOptions({
@@ -133,28 +133,29 @@ export function BackgroundOverviewView({
     overview?.meta.nightMode || overview?.meta.quietHoursActive,
   );
   const isStale = Boolean(overview?.meta.stale);
-  const staleRefetchAttempted = useRef(false);
+  const staleRefetches = useRef(0);
   const { refetch, isFetching } = read;
   const isRefreshing = refresh.isPending;
 
   useEffect(() => {
     if (!isStale) {
-      staleRefetchAttempted.current = false;
+      staleRefetches.current = 0;
       return;
     }
+    const delay = STALE_REFETCH_DELAYS_MS[staleRefetches.current];
     if (
+      delay === undefined ||
       isNight ||
       quietHoursEnd(new Date()) !== null ||
       isFetching ||
-      isRefreshing ||
-      staleRefetchAttempted.current
+      isRefreshing
     ) {
       return;
     }
     const timer = setTimeout(() => {
-      staleRefetchAttempted.current = true;
+      staleRefetches.current += 1;
       void refetch();
-    }, STALE_REFETCH_DELAY_MS);
+    }, delay);
     return () => clearTimeout(timer);
   }, [isStale, isNight, isFetching, isRefreshing, refetch]);
 
