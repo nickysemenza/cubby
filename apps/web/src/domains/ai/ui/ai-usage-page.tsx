@@ -45,6 +45,11 @@ import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { QuerySection } from "~/ui/primitives/query-section";
+import {
+  DisclosureBody,
+  DisclosureRoot,
+  DisclosureTrigger,
+} from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -124,9 +129,11 @@ export function UsageEntityLink({
 
 function UsageSection({
   title,
+  aside,
   children,
 }: {
   title: string;
+  aside?: ReactNode;
   children: ReactNode;
 }) {
   const headingId = useId();
@@ -135,12 +142,15 @@ function UsageSection({
       aria-labelledby={headingId}
       className="border border-border bg-card p-4"
     >
-      <h2
-        id={headingId}
-        className="mb-2 text-xs font-semibold text-muted-foreground"
-      >
-        {title}
-      </h2>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h2
+          id={headingId}
+          className="text-xs font-semibold text-muted-foreground"
+        >
+          {title}
+        </h2>
+        {aside}
+      </div>
       {children}
     </section>
   );
@@ -647,20 +657,6 @@ export function AiUsagePage() {
             if (value) setDays(Number(value));
           }}
         />
-        <Row gap="sm" align="center" wrap>
-          <span aria-hidden className="text-sm text-muted-foreground">
-            Recent calls
-          </span>
-          <Picker
-            mode="segmented"
-            label="Recent calls"
-            options={RECENT_LIMIT_OPTIONS}
-            value={String(recentLimit)}
-            onValueChange={(value) => {
-              if (value) setRecentLimit(Number(value));
-            }}
-          />
-        </Row>
       </Row>
 
       {/* A new window mounts a fresh boundary, so the previous window's
@@ -681,7 +677,26 @@ export function AiUsagePage() {
         />
       </QuerySection>
 
-      <UsageSection title="Recent calls">
+      <UsageSection
+        title="Recent calls"
+        aside={
+          <Row gap="xs" align="center">
+            <span aria-hidden className="text-xs text-muted-foreground">
+              Limit
+            </span>
+            <Picker
+              mode="segmented"
+              compact
+              label="Recent calls"
+              options={RECENT_LIMIT_OPTIONS}
+              value={String(recentLimit)}
+              onValueChange={(value) => {
+                if (value) setRecentLimit(Number(value));
+              }}
+            />
+          </Row>
+        }
+      >
         {filterOptionsQuery.error ? (
           <ErrorDisplay
             error={filterOptionsQuery.error}
@@ -721,6 +736,8 @@ function UsageSummary({
   selection: UsageChartSelection | null;
   onSelect: (selection: UsageChartSelection | null) => void;
 }) {
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const isBreakdownOpen = breakdownOpen || selection !== null;
   const overviewQuery = useSuspenseQuery({
     ...ai.ladderOverview.queryOptions({ days }),
     refetchOnMount: true,
@@ -765,30 +782,51 @@ function UsageSummary({
         )}
       </UsageSection>
 
-      <UsageSection title="Usage by feature / model / day">
-        {selection ? (
-          <Row gap="sm" align="center">
-            <Badge variant="secondary">
-              {usageChartDimensions[selection.dimension]}: {selection.value}
-            </Badge>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => onSelect(null)}
-            >
-              Clear
-            </Button>
-          </Row>
-        ) : null}
-        <SummaryTable
-          rows={selectedSummaryRows}
-          error={overviewQuery.error}
-          onRetry={async () => {
-            await overviewQuery.refetch();
+      <section
+        aria-label="Usage by feature, model, and day"
+        className="border border-border bg-card p-4"
+      >
+        <DisclosureRoot
+          state={{
+            open: isBreakdownOpen,
+            onOpenChange: (next) => {
+              setBreakdownOpen(next);
+              if (!next && selection) onSelect(null);
+            },
           }}
-        />
-      </UsageSection>
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DisclosureTrigger className="text-xs font-semibold text-muted-foreground">
+              Usage by feature / model / day (
+              {formatCount(selectedSummaryRows?.length ?? 0)} rows)
+            </DisclosureTrigger>
+            {selection ? (
+              <Row gap="sm" align="center">
+                <Badge variant="secondary">
+                  {usageChartDimensions[selection.dimension]}: {selection.value}
+                </Badge>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onSelect(null)}
+                >
+                  Clear
+                </Button>
+              </Row>
+            ) : null}
+          </div>
+          <DisclosureBody className="pt-3">
+            <SummaryTable
+              rows={selectedSummaryRows}
+              error={overviewQuery.error}
+              onRetry={async () => {
+                await overviewQuery.refetch();
+              }}
+            />
+          </DisclosureBody>
+        </DisclosureRoot>
+      </section>
     </>
   );
 }

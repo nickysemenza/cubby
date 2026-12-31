@@ -213,6 +213,7 @@ export const AI_MODELS = {
     dimensions: 512,
     maxInputTokens: 8192,
     neuronsPerMillionInputTokens: 154,
+    listCost: { input: 0.001694, output: 0 },
   },
   "@cf/baai/bge-reranker-base": {
     role: "reranker",
@@ -221,6 +222,7 @@ export const AI_MODELS = {
     gatewayProvider: "workers-ai",
     maxInputTokens: 512,
     neuronsPerMillionInputTokens: 283,
+    listCost: { input: 0.003113, output: 0 },
   },
   "text-embedding-3-small": {
     role: "retired",

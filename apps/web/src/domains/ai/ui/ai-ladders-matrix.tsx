@@ -51,6 +51,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import {
   buildLadderPivot,
+  formatCompactRate,
   formatCoveredCostCell,
   savingsBreakdownText,
   type LadderPivotGroup,
@@ -116,13 +117,15 @@ function formatRatePair(leaf: LadderPivotLeafRow): ReactNode {
   if (rate.inputPerMillion === null && rate.outputPerMillion === null) {
     return <span className="text-muted-foreground">unpriced</span>;
   }
-  const inText =
+  const inCompact = formatCompactRate(rate.inputPerMillion);
+  const outCompact = formatCompactRate(rate.outputPerMillion);
+  const inExact =
     rate.inputPerMillion === null
       ? "unpriced"
       : rate.inputPerMillion === 0
         ? "$0"
         : formatAiCost(rate.inputPerMillion);
-  const outText =
+  const outExact =
     rate.outputPerMillion === null
       ? "unpriced"
       : rate.outputPerMillion === 0
@@ -131,9 +134,9 @@ function formatRatePair(leaf: LadderPivotLeafRow): ReactNode {
   return (
     <span
       className="font-mono text-2xs whitespace-nowrap tabular-nums"
-      title={`${rate.model}: ${inText} in / ${outText} out per 1M tokens`}
+      title={`${rate.model}: ${inExact} in / ${outExact} out per 1M tokens`}
     >
-      {inText} / {outText}
+      {inCompact} / {outCompact}
     </span>
   );
 }
@@ -222,7 +225,7 @@ function SparkCell({
   const hasAny = values.some((v) => v !== null && v > 0);
   if (!hasAny || periods.length === 0) {
     return (
-      <span className="block w-24 text-center font-mono text-2xs text-muted-foreground">
+      <span className="block w-20 text-center font-mono text-2xs text-muted-foreground">
         —
       </span>
     );
@@ -233,7 +236,7 @@ function SparkCell({
         values={values}
         periods={periods}
         label={label}
-        width={96}
+        width={80}
         height={22}
         area
         formatValue={(v) => formatAiCost(v)}
@@ -245,7 +248,7 @@ function SparkCell({
       values={values}
       periods={periods}
       label={label}
-      width={96}
+      width={80}
       height={22}
       color={measure === "errors" ? "var(--destructive)" : undefined}
       formatValue={(v) => formatCount(v)}
@@ -324,13 +327,18 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
     });
   };
 
-  const allExpanded = pivot.groups.every((group) => !collapsed.has(group.id));
+  const activeGroups = pivot.groups.filter((group) => !group.isHistorical);
+  const allActiveExpanded = activeGroups.every(
+    (group) => !collapsed.has(group.id),
+  );
   const toggleAllGroups = () => {
-    if (allExpanded) {
-      setCollapsed(new Set(pivot.groups.map((group) => group.id)));
+    const next = new Set(collapsed);
+    if (allActiveExpanded) {
+      for (const group of activeGroups) next.add(group.id);
     } else {
-      setCollapsed(new Set());
+      for (const group of activeGroups) next.delete(group.id);
     }
+    setCollapsed(next);
   };
 
   const seriesFor = (item: {
@@ -356,6 +364,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
       ? ` (${overview.rawRetentionDays}d raw)`
       : "";
   const savingsDetail = savingsBreakdownText(grandTotals);
+  const savingsDetailExact = savingsBreakdownText(grandTotals, true);
 
   const renderRungStatus = (leaf: LadderPivotLeafRow) => {
     const status = leaf.liveStatus;
@@ -509,6 +518,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
       id: "ladder",
       header: "Ladder / Rung",
       rowHeader: true,
+      cellClassName: "max-w-64",
       footer: (
         <span className="font-semibold text-foreground">Grand total</span>
       ),
@@ -521,16 +531,28 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
               type="button"
               aria-expanded={isOpen}
               onClick={() => toggleGroup(row.group.id)}
-              className="flex w-full items-center gap-1.5 text-left font-medium text-foreground"
+              className="flex w-full min-w-0 items-start gap-1.5 text-left"
             >
               <Chevron
                 aria-hidden="true"
-                className="size-3.5 shrink-0 text-muted-foreground"
+                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
               />
-              <span className="truncate">{row.group.label}</span>
-              <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                ({row.group.children.length})
-              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-medium text-foreground">
+                  <span className="truncate">{row.group.label}</span>
+                  <span className="shrink-0 font-mono text-2xs font-normal text-muted-foreground">
+                    ({row.group.children.length})
+                  </span>
+                </div>
+                {row.group.description ? (
+                  <div
+                    className="truncate text-2xs font-normal text-muted-foreground"
+                    title={row.group.description}
+                  >
+                    {row.group.description}
+                  </div>
+                ) : null}
+              </div>
             </button>
           );
         }
@@ -563,8 +585,12 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
                   {leaf.label}
                 </span>
                 {leaf.includedCap ? (
-                  <Badge variant="outline" size="sm">
-                    Included cap
+                  <Badge
+                    variant="outline"
+                    size="sm"
+                    title="Free-only callers (such as field suggestions) stop at this rung and never fall through to paid BYOK."
+                  >
+                    Free-only stop
                   </Badge>
                 ) : null}
               </div>
@@ -591,11 +617,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
       ),
       cell: (row) => {
         if (row.kind === "group") {
-          return row.group.description ? (
-            <span className="block max-w-52 truncate text-2xs text-muted-foreground">
-              {row.group.description}
-            </span>
-          ) : null;
+          return null;
         }
         return renderRungStatus(row.leaf);
       },
@@ -819,6 +841,7 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
       panel={
         selectedLeaf ? (
           <AiRungInspector
+            key={selectedLeaf.id}
             leaf={selectedLeaf}
             overview={overview}
             retrying={retry.isPending}
@@ -899,9 +922,13 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
                 grandTotals.comparedCalls > 0
                   ? formatKpiCurrency(grandTotals.savings)
                   : "—",
-              context:
-                savingsDetail ||
-                `${formatCount(grandTotals.comparedCalls)} of ${formatCount(grandTotals.calls)} calls compared`,
+              context: savingsDetail ? (
+                <span title={`Exact: ${savingsDetailExact}`}>
+                  {savingsDetail}
+                </span>
+              ) : (
+                `${formatCount(grandTotals.comparedCalls)} of ${formatCount(grandTotals.calls)} calls compared`
+              ),
             },
             {
               id: "error-rate",
@@ -971,13 +998,16 @@ export function AiLaddersMatrix({ overview }: { overview: AiLadderOverview }) {
             variant="ghost"
             onClick={toggleAllGroups}
           >
-            {allExpanded ? "Collapse all" : "Expand all"}
+            {allActiveExpanded ? "Collapse all" : "Expand all"}
           </Button>
         </Row>
 
         <SeriesCursorProvider periods={overview.buckets}>
           <StaticTable
             rows={displayRows}
+            headClassName="px-2"
+            cellClassName="px-2"
+            footerClassName="px-2"
             rowKey={(row) =>
               row.kind === "group"
                 ? `group:${row.group.id}`

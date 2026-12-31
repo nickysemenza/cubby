@@ -28,6 +28,25 @@ const log = createLogger("search-rerank");
 // the window without loading a tokenizer on interactive search paths.
 const MAX_QUERY_CHARS = 320;
 const MAX_CONTEXT_CHARS = 500;
+const MAX_PAIR_TOKENS = 512;
+
+/**
+ * Conservative prompt token estimate for Workers AI `bge-reranker-base`, whose
+ * response omits `usage.prompt_tokens`. Each `(query, context)` pair is scored
+ * jointly up to the model's 512-token context window.
+ */
+export function estimateRerankInputTokens(
+  query: string,
+  contexts: readonly { text: string }[],
+): number {
+  let total = 0;
+  for (const context of contexts) {
+    const chars = query.length + context.text.length;
+    if (chars <= 0) continue;
+    total += Math.min(MAX_PAIR_TOKENS, Math.ceil(chars / 4));
+  }
+  return total;
+}
 
 const rerankEntrySchema = z.object({
   id: z.number().int().nonnegative(),
@@ -131,7 +150,10 @@ export async function rerankContexts(
       operation,
     };
 
-    const recordUsage = async (status: "succeeded" | "failed") => {
+    const recordUsage = async (
+      status: "succeeded" | "failed",
+      inputTokens?: number,
+    ) => {
       const db = opts?.db;
       if (!db) return;
       const durationMs = Math.round(performance.now() - startedAt);
@@ -143,6 +165,7 @@ export async function rerankContexts(
             {
               transport,
               durationMs,
+              ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(status === "failed" ? { status } : {}),
               cacheStatus: "none",
               gatewayLogId: gateway?.gatewayLogId,
@@ -186,7 +209,10 @@ export async function rerankContexts(
         await response.json(),
         clippedContexts.length,
       );
-      await recordUsage("succeeded");
+      await recordUsage(
+        "succeeded",
+        estimateRerankInputTokens(trimmedQuery, clippedContexts),
+      );
       return hits;
     } catch (error) {
       log.warn("search rerank failed; falling back to ANN order", {
