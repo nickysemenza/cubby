@@ -76,6 +76,10 @@ import {
   listGroupingMenuKey,
 } from "~/entity/metadata";
 import { listEntities } from "~/entity/model/list-contracts";
+import {
+  activeSavedViewFor,
+  viewsForEntity,
+} from "~/entity/model/view-manifest";
 import { useProblemContinuation } from "~/entity/problems/problem-continuation";
 import { useBatchCommands } from "~/entity/table/batch-command";
 import type { RowLinkResolver } from "~/entity/table/column-helpers";
@@ -816,7 +820,30 @@ export function useEntityList<
   );
 
   const worklistColumns = worklistColumnPresentation(worklist);
-  const revealed = worklistColumns.transientColumnVisibility;
+  const activeSavedView = useMemo(
+    () =>
+      activeSavedViewFor(
+        viewsForEntity(queryClient, entity),
+        tableState.columnFilters,
+        tableState.sorting,
+      ),
+    [entity, queryClient, tableState.columnFilters, tableState.sorting],
+  );
+  const viewColumns = useMemo(() => {
+    if (worklistColumns.transientColumnVisibility) return worklistColumns;
+    const savedVisibility = activeSavedView?.layout?.columnVisibility;
+    if (!savedVisibility || Object.keys(savedVisibility).length === 0) {
+      return worklistColumns;
+    }
+    return {
+      transientColumnVisibility: savedVisibility,
+      revealColumns: {
+        key: `saved-view:${activeSavedView.id}`,
+        visibility: savedVisibility,
+      },
+    };
+  }, [activeSavedView, worklistColumns]);
+  const revealed = viewColumns.transientColumnVisibility;
   const fitColumns = useMemo(() => {
     if (!adaptiveColumns || !revealed) return adaptiveColumns;
     return {
@@ -830,7 +857,7 @@ export function useEntityList<
   const visibility = useEntityListColumnVisibility({
     entity,
     initialColumnVisibility,
-    ...worklistColumns,
+    ...viewColumns,
   });
   const listVisibility = useMemo(
     () => listReadVisibility(visibility.columnVisibility),

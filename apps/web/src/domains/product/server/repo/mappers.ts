@@ -22,7 +22,6 @@ import {
   type ProductColorFact,
   productColorFamily,
   productSwatchHex,
-  standardProductSwatch,
 } from "@cubby/schemas/product-color";
 import {
   rawProductPickerItem,
@@ -247,38 +246,6 @@ export const dbProductToPickerItemAPI = (
   });
 };
 
-function fallbackInventoryColorFact(
-  productData: Pick<
-    typeof product.$inferSelect,
-    "color" | "colorFamily" | "secondaryColorFamily" | "colorSwatchHex"
-  >,
-): ProductColorFact | null {
-  const name = productData.color?.trim() ? productData.color.trim() : null;
-  const primary = productColorFamily.safeParse(productData.colorFamily).data;
-  const secondary = productColorFamily.safeParse(
-    productData.secondaryColorFamily,
-  ).data;
-  const families = [primary, secondary].filter(
-    (family): family is NonNullable<typeof family> => family != null,
-  );
-  const ownHex = productSwatchHex.safeParse(productData.colorSwatchHex).data;
-  if (!name && families.length === 0 && !ownHex) return null;
-  const hexes: string[] = [];
-  if (ownHex) hexes.push(ownHex);
-  else if (primary) hexes.push(standardProductSwatch(primary));
-  if (secondary && secondary !== primary && hexes.length < 2) {
-    hexes.push(standardProductSwatch(secondary));
-  }
-  return {
-    name,
-    families,
-    pattern:
-      hexes.length >= 2 ? "split" : hexes.length === 1 ? "solid" : "unknown",
-    hexes,
-    from: ownHex ? "product" : primary ? "family" : null,
-  };
-}
-
 export const mapDbProductToInventoryEmbed = (
   productData: typeof product.$inferSelect & {
     brandName: string | null;
@@ -302,10 +269,7 @@ export const mapDbProductToInventoryEmbed = (
     productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
   colorSwatchHex:
     productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
-  colorFact:
-    productData.colorFact !== undefined
-      ? productData.colorFact
-      : fallbackInventoryColorFact(productData),
+  colorFact: productData.colorFact ?? null,
   garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
   notes: productData.notes,
   expectedQuantity: productData.expectedQuantity,
@@ -343,10 +307,7 @@ export const mapDbProductToInventoryList = (
     productColorFamily.safeParse(productData.secondaryColorFamily).data ?? null,
   colorSwatchHex:
     productSwatchHex.safeParse(productData.colorSwatchHex).data ?? null,
-  colorFact:
-    productData.colorFact !== undefined
-      ? productData.colorFact
-      : fallbackInventoryColorFact(productData),
+  colorFact: productData.colorFact ?? null,
   garmentType: garmentType.safeParse(productData.garmentType).data ?? null,
   price: productData.effectivePrice,
   usdaUnavailable: productData.usdaUnavailable,

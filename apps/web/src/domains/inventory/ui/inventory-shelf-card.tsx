@@ -36,7 +36,10 @@ const DEFAULT_GENERAL_CARD_FIELDS = [
   "owner",
 ] as const;
 
-function formatInventoryPrice(amount: number): string {
+function formatInventoryPrice(amount: number, fixedCents = false): string {
+  if (fixedCents) {
+    return formatCurrency(amount, 2, { fixedCents: true });
+  }
   const whole = Math.abs(amount - Math.round(amount)) < 0.005;
   return formatCurrency(amount, whole ? 0 : 2, { fixedCents: !whole });
 }
@@ -51,16 +54,18 @@ export function InventoryPriceDisplay({
   productPrice,
   showUnpriced = false,
   compact = false,
+  fixedCents = false,
 }: {
   valuation: number | null;
   productPrice: number | null;
   showUnpriced?: boolean;
   compact?: boolean;
+  fixedCents?: boolean;
 }) {
   if (valuation !== null) {
     return (
       <span className="font-mono font-semibold text-foreground-strong tabular-nums">
-        {formatInventoryPrice(valuation)}
+        {formatInventoryPrice(valuation, fixedCents)}
       </span>
     );
   }
@@ -70,18 +75,18 @@ export function InventoryPriceDisplay({
         className="inline-flex items-baseline gap-1 font-mono font-medium text-muted-foreground tabular-nums"
         title="Saved product price (no recorded purchase valuation)"
       >
-        <span className="font-sans text-2xs font-medium tracking-[0.02em] text-muted-foreground/80">
+        <span className="font-sans text-2xs font-medium tracking-[0.02em] text-muted-foreground">
           List
         </span>
         <span className={compact ? "text-xs" : "text-sm"}>
-          {formatInventoryPrice(productPrice)}
+          {formatInventoryPrice(productPrice, fixedCents)}
         </span>
       </span>
     );
   }
   if (!showUnpriced) return null;
   return (
-    <span className="font-sans text-2xs font-normal text-muted-foreground/75">
+    <span className="font-sans text-2xs font-normal text-muted-foreground">
       Unpriced
     </span>
   );
@@ -122,89 +127,80 @@ function formatCompactQuantity(amount: {
   value: number;
   unit: string;
 }): string {
-  if (amount.unit === "each") {
-    return `×${formatUnits(amount.value)}`;
-  }
   return `${formatUnits(amount.value)} ${amount.unit}`;
 }
 
-/**
- * Spec-card presentation for Inventory shelf views (Wardrobe, Books, Records,
- * My stuff, Needs a home, and All): reads the active saved view's
- * `inventoryPresentation.cardFields`, promotes price to the leading figure
- * slot, elides single-unit `1 each` and filter-redundant owners, and renders
- * size + color on a dedicated spec strip.
- */
-export function buildInventoryShelfCard(
-  row: InventoryListItem,
-  context: ShelfCardContext,
-): ShelfCardOverride {
-  const categoryFeature = fieldValueOf(row.product.fields.categoryFeature);
-  const isApparel = categoryFeature === "apparel";
-  const declaredFields =
-    context.activeView?.inventoryPresentation?.cardFields ??
-    (isApparel ? DEFAULT_APPAREL_CARD_FIELDS : DEFAULT_GENERAL_CARD_FIELDS);
-  const fieldSet = new Set<string>(declaredFields);
-
-  const valuation = fieldValueOf(row.fields.valuation) ?? null;
-  const productPrice = fieldValueOf(row.product.fields.price) ?? null;
-  const amount = fieldValueOf(row.fields.amount);
-  const showNonSingleAmount =
-    fieldSet.has("quantity") &&
-    amount != null &&
-    !isSingleUnitEachAmount(amount);
-
-  const size = row.product.size?.trim() ? row.product.size.trim() : null;
-  const colorFact = inventoryColorFactFor(row.product);
-  const brandName = fieldValueOf(row.product.fields.brandName);
-  const effectiveOwnership = fieldValueOf(row.fields.effectiveOwnership);
-  const owner = effectiveOwnership?.effectiveOwner ?? null;
-  const showOwner =
-    fieldSet.has("owner") &&
-    !isFilteredToSingleOwner(context.columnFilters) &&
-    owner != null;
-
-  const figure = fieldSet.has("valuation") ? (
-    <InventoryPriceDisplay
-      valuation={valuation}
-      productPrice={productPrice}
-      showUnpriced={!context.compact}
-      compact={context.compact}
-    />
-  ) : showNonSingleAmount && amount ? (
-    formatCompactQuantity(amount)
-  ) : undefined;
+function buildSpecStrip(params: {
+  compact: boolean;
+  fieldSet: ReadonlySet<string>;
+  size: string | null;
+  colorFact: ProductColorFact | null;
+  showNonSingleAmount: boolean;
+  amount: { value: number; unit: string } | null | undefined;
+}): ReactNode | undefined {
+  if (params.compact) return undefined;
 
   const specItems: ReactNode[] = [];
-  if (fieldSet.has("size") && size) {
-    specItems.push(<SizeLabel key="size" value={size} size="sm" />);
+  if (params.fieldSet.has("size") && params.size) {
+    specItems.push(<SizeLabel key="size" value={params.size} size="sm" />);
   }
-  if (fieldSet.has("color") && colorFact) {
+  if (params.fieldSet.has("color") && params.colorFact) {
     specItems.push(
       <span
         key="color"
         className="inline-flex min-w-0 items-center truncate text-xs text-muted-foreground"
       >
-        <ColorLabel color={colorFact} size="sm" />
+        <ColorLabel color={params.colorFact} size="sm" />
       </span>,
     );
   }
-  if (showNonSingleAmount && amount && fieldSet.has("valuation")) {
+  if (
+    params.showNonSingleAmount &&
+    params.amount &&
+    params.fieldSet.has("valuation")
+  ) {
     specItems.push(
       <span
         key="qty"
         className="inline-flex shrink-0 items-center rounded-chip bg-well px-1.5 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums"
       >
-        {formatCompactQuantity(amount)}
+        {formatCompactQuantity(params.amount)}
       </span>,
     );
   }
 
-  const specStrip =
-    specItems.length > 0 && !context.compact ? <>{specItems}</> : undefined;
+  return specItems.length > 0 ? <>{specItems}</> : undefined;
+}
 
+function buildShelfFacts(params: {
+  row: InventoryListItem;
+  compact: boolean;
+  fieldSet: ReadonlySet<string>;
+  brandName: string | null | undefined;
+  showNonSingleAmount: boolean;
+  amount: { value: number; unit: string } | null | undefined;
+  owner: { id: string; name: string } | null;
+  showOwner: boolean;
+}): ShelfCardFactItem[] {
+  const { row, compact, fieldSet, brandName } = params;
   const facts: ShelfCardFactItem[] = [];
   const leadParts: ReactNode[] = [];
+
+  if (
+    compact &&
+    params.showNonSingleAmount &&
+    params.amount &&
+    fieldSet.has("valuation")
+  ) {
+    leadParts.push(
+      <span
+        key="qty"
+        className="shrink-0 font-mono text-2xs font-medium text-foreground tabular-nums"
+      >
+        {formatCompactQuantity(params.amount)}
+      </span>,
+    );
+  }
   if (fieldSet.has("location") && row.location) {
     leadParts.push(
       <EntityRefLink key="location" entity="location" data={row.location} />,
@@ -237,7 +233,7 @@ export function buildInventoryShelfCard(
   }
 
   if (
-    !context.compact &&
+    !compact &&
     fieldSet.has("category") &&
     fieldSet.has("maker") &&
     brandName &&
@@ -250,17 +246,103 @@ export function buildInventoryShelfCard(
     });
   }
 
-  if (!context.compact && showOwner && owner) {
+  if (!compact && params.showOwner && params.owner) {
     facts.push({
       key: "owner",
       label: "Owner",
       node: (
-        <EntityRefLink entity="ledgerParty" id={owner.id} name={owner.name} />
+        <EntityRefLink
+          entity="ledgerParty"
+          id={params.owner.id}
+          name={params.owner.name}
+        />
       ),
     });
   }
 
-  const qualityRaw = fieldValueOf(row.fields.dataQuality);
+  return facts;
+}
+
+/**
+ * Spec-card presentation for Inventory shelf views (Wardrobe, Books, Records,
+ * My stuff, Needs a home, and All): reads the active saved view's
+ * `inventoryPresentation.cardFields`, promotes price to the leading figure
+ * slot, elides single-unit `1 each` and filter-redundant owners, and renders
+ * size + color on a dedicated spec strip.
+ */
+export function buildInventoryShelfCard(
+  row: InventoryListItem,
+  context: ShelfCardContext,
+): ShelfCardOverride {
+  const categoryFeature = row.product.fields.categoryFeature
+    ? fieldValueOf(row.product.fields.categoryFeature)
+    : null;
+  const isApparel = categoryFeature === "apparel";
+  const declaredFields =
+    context.activeView?.inventoryPresentation?.cardFields ??
+    (isApparel ? DEFAULT_APPAREL_CARD_FIELDS : DEFAULT_GENERAL_CARD_FIELDS);
+  const fieldSet = new Set<string>(declaredFields);
+
+  const valuation = row.fields.valuation
+    ? (fieldValueOf(row.fields.valuation) ?? null)
+    : null;
+  const productPrice = row.product.fields.price
+    ? (fieldValueOf(row.product.fields.price) ?? null)
+    : null;
+  const amount = row.fields.amount ? fieldValueOf(row.fields.amount) : null;
+  const showNonSingleAmount =
+    fieldSet.has("quantity") &&
+    amount != null &&
+    !isSingleUnitEachAmount(amount);
+
+  const size = row.product.size?.trim() ? row.product.size.trim() : null;
+  const colorFact = inventoryColorFactFor(row.product);
+  const brandName = row.product.fields.brandName
+    ? fieldValueOf(row.product.fields.brandName)
+    : null;
+  const effectiveOwnership = row.fields.effectiveOwnership
+    ? fieldValueOf(row.fields.effectiveOwnership)
+    : null;
+  const owner = effectiveOwnership?.effectiveOwner ?? null;
+  const showOwner =
+    fieldSet.has("owner") &&
+    !isFilteredToSingleOwner(context.columnFilters) &&
+    owner != null;
+
+  const figure = fieldSet.has("valuation") ? (
+    <InventoryPriceDisplay
+      valuation={valuation}
+      productPrice={productPrice}
+      showUnpriced={!context.compact}
+      compact={context.compact}
+    />
+  ) : showNonSingleAmount && amount ? (
+    formatCompactQuantity(amount)
+  ) : undefined;
+
+  const specStrip = buildSpecStrip({
+    compact: context.compact,
+    fieldSet,
+    size,
+    colorFact,
+    showNonSingleAmount,
+    amount,
+  });
+
+  const facts = buildShelfFacts({
+    row,
+    compact: context.compact,
+    fieldSet,
+    brandName,
+    showNonSingleAmount,
+    amount,
+    owner,
+    showOwner,
+  });
+
+  const qualityRaw = row.fields.dataQuality
+    ? fieldValueOf(row.fields.dataQuality)
+    : null;
   const metaBadge =
     qualityRaw && qualityRaw.gaps.length > 0 ? (
       <DataQualityValue

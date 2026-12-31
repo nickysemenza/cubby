@@ -17,7 +17,8 @@ struct InventoryReminderRefreshTests {
                   "colorFamily": null, "secondaryColorFamily": null, "color": { "name": null, "families": [], "pattern": "unknown", "hexes": [], "from": null }, "cover": null,
                   "location": { "id": "LOC-SAMPLE", "name": "Example shelf" }, "owner": null,
                   "sharedImpact": { "otherOwners": [], "otherOwnerQuantity": 0 },
-                  "quantity": 1, "unit": "each", "tagPresets": [], "hiddenTagPresets": [],
+                  "quantity": 1, "unit": "each", "valuation": null, "productPrice": null,
+                  "tagPresets": [], "hiddenTagPresets": [],
                   "productTags": [], "artists": [],
                   "care": { "groups": [{"tags":["Repair"],"quantity":1}], "notes": null, "reminders": [] }
                 }

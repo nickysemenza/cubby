@@ -228,6 +228,7 @@ export const inventoryListOverride = defineListOverride<
                     <InventoryPriceDisplay
                       valuation={valuation}
                       productPrice={productPrice}
+                      fixedCents
                     />
                   </div>
                 );

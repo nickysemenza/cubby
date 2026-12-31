@@ -220,6 +220,36 @@ describe("inventory-shelf-card", () => {
       </div>,
     );
     expect(screen.getByTestId("figure")).toHaveTextContent("List$48");
-    expect(screen.getByTestId("spec")).toHaveTextContent("×3");
+    expect(screen.getByTestId("spec")).toHaveTextContent("3 each");
+  });
+
+  it("keeps multi-unit quantities in compact mode and tolerates omitted field envelopes", () => {
+    const sparseRow = makeRow({
+      valuation: null,
+      productPrice: 90,
+      amount: { value: 2, unit: "each" },
+    });
+    sparseRow.location = null as never;
+    const sparseFields = sparseRow.fields as Record<string, unknown>;
+    delete sparseFields.effectiveOwnership;
+    delete sparseFields.valuation;
+    delete sparseFields.dataQuality;
+
+    const card = buildInventoryShelfCard(sparseRow, {
+      activeView: wardrobeView,
+      columnFilters: [],
+      compact: true,
+    });
+
+    expect(card.title).toBe("Chelsea boots — Tan");
+    expect(card.facts?.[0]).toBeDefined();
+    render(
+      <div>
+        <div data-testid="figure">{card.figure}</div>
+        <div data-testid="lead">{card.facts?.[0]?.node}</div>
+      </div>,
+    );
+    expect(screen.getByTestId("figure")).toHaveTextContent("List$90");
+    expect(screen.getByTestId("lead")).toHaveTextContent("2 each");
   });
 });

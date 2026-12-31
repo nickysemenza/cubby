@@ -224,6 +224,17 @@ export function ShelfCard({
             )}
           </div>
         </RecordPillHost>
+        {onInspect && (
+          <Link
+            to={to}
+            params={params}
+            aria-label={`Open detail page for ${title}`}
+            title={`Open ${title}`}
+            className="relative z-20 flex size-9 shrink-0 items-center justify-center rounded-control border border-border/80 bg-card/90 text-muted-foreground transition-[opacity,color,transform] duration-150 group-hover/shelf-card:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring active:scale-95 md:size-6 md:opacity-0 pointer-coarse:opacity-100"
+          >
+            <OpenIcon className="size-3.5" />
+          </Link>
+        )}
       </Panel>
     );
   }
@@ -320,7 +331,7 @@ export function ShelfCard({
               )}
             </div>
             {specStrip ? (
-              <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-tight text-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-tight text-foreground [&_a]:relative [&_a]:z-10">
                 {specStrip}
               </div>
             ) : null}
@@ -385,15 +396,30 @@ export function ShelfCard({
 function ShelfSkeleton({
   compact = false,
   contactSheet = false,
+  layout = "grid",
 }: {
   compact?: boolean;
   contactSheet?: boolean;
+  layout?: "grid" | "rows";
 }) {
   return (
-    <div className={shelfGridClass(compact, contactSheet)}>
-      {Array.from({ length: 12 }, (_, i) =>
+    <div className={shelfGridClass(compact, contactSheet, layout)}>
+      {Array.from({ length: layout === "rows" ? 8 : 12 }, (_, i) =>
         contactSheet ? (
           <Skeleton key={i} className="size-8 rounded-none" />
+        ) : layout === "rows" ? (
+          <Panel
+            key={i}
+            tone="default"
+            flush
+            className="flex items-center gap-3 rounded-sheet px-3 py-2.5"
+          >
+            <Skeleton className="size-12 shrink-0 rounded-well" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-3 w-1/3" />
+            </div>
+          </Panel>
         ) : (
           <Panel
             key={i}
@@ -480,7 +506,13 @@ export function ShelfGrid<T>({
   if (error && items.length === 0) return failure;
 
   if (isLoading && items.length === 0)
-    return <ShelfSkeleton compact={compact} contactSheet={contactSheet} />;
+    return (
+      <ShelfSkeleton
+        compact={compact}
+        contactSheet={contactSheet}
+        layout={layout}
+      />
+    );
 
   if (items.length === 0) return <>{emptyState}</>;
 

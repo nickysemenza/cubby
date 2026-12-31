@@ -81,13 +81,21 @@
 
         private var recognition: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .lineLimit(layout == .grid ? 2 : nil)
-                    Spacer(minLength: 0)
-                    priceBadge
+                if hasPrice {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                            titleText
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: CubbyTokens.Space.xs)
+                            priceBadge
+                        }
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            titleText
+                            priceBadge
+                        }
+                    }
+                } else {
+                    titleText
                 }
                 if !details.isEmpty {
                     Text(details)
@@ -104,6 +112,17 @@
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
+        }
+
+        private var titleText: some View {
+            Text(item.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.foreground)
+                .lineLimit(layout == .grid ? 2 : nil)
+        }
+
+        private var hasPrice: Bool {
+            fields.contains("valuation") && (item.valuation != nil || item.productPrice != nil)
         }
 
         @ViewBuilder
