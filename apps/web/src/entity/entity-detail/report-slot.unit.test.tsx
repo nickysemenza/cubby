@@ -1090,6 +1090,18 @@ describe("EntityReportSlot records", () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
       const editDialog = await screen.findByRole("dialog");
       expect(editDialog).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          calls.filter(({ operation }) => operation === "entity.detail"),
+        ).toEqual([
+          expect.objectContaining({
+            input: expect.objectContaining({
+              entity: "price",
+              shortcode: PRICE_ID,
+            }),
+          }),
+        ]),
+      );
       fireEvent.keyDown(editDialog, { key: "Escape" });
       await waitFor(() =>
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),

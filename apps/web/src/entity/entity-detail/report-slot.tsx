@@ -24,15 +24,12 @@ import {
 import { toast } from "sonner";
 
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
-import { DeleteEntityDialog } from "~/entity/actions/delete-entity-action";
+import { useDeleteEntityAction } from "~/entity/actions/delete-entity-action";
 import { EntityActionClipboardContext } from "~/entity/actions/entity-action-runtime";
 import { ReportRefLink } from "~/entity/components/report-ref-link";
 import { detailEditRequest } from "~/entity/editing/editor-requests";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
-import {
-  useEntityActionCommands,
-  useEntityCommands,
-} from "~/entity/editing/use-entity-commands";
+import { useEntityActionCommands } from "~/entity/editing/use-entity-commands";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -469,14 +466,12 @@ function TableCellValue({
 function useReportTableSavedPriceActions() {
   const queryClient = useQueryClient();
   const clipboard = useContext(EntityActionClipboardContext);
-  const priceCommands = useEntityCommands("price");
   const priceActions = useEntityActionCommands("price");
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SavedPriceTarget | null>(
-    null,
-  );
-  const [deleteFailures, setDeleteFailures] = useState<readonly string[]>([]);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const deletePrice = useDeleteEntityAction("price", undefined, {
+    navigateOnSuccess: false,
+  });
+  const [toggling, setToggling] = useState(false);
 
   const editRequest = useMemo(
     () =>
@@ -488,7 +483,7 @@ function useReportTableSavedPriceActions() {
 
   const handleToggleEstimated = async (target: SavedPriceTarget) => {
     const nextEstimated = !target.estimated;
-    setTogglingId(target.id);
+    setToggling(true);
     try {
       await priceActions.updateAction(
         { id: target.id, data: { estimated: nextEstimated } },
@@ -500,51 +495,47 @@ function useReportTableSavedPriceActions() {
     } catch (error) {
       showErrorToast(error, "Failed to update price");
     } finally {
-      setTogglingId((current) => (current === target.id ? null : current));
+      setToggling(false);
     }
   };
 
   const renderTargetItems = (
     target: SavedPriceTarget,
     separateDelete: boolean,
-  ) => {
-    const isBusy = togglingId === target.id || priceCommands.isPending;
-    return (
-      <>
-        <VerbMenuItem
-          verb="edit"
-          onSelect={(event) => {
-            event.stopPropagation();
-            setEditTargetId(target.id);
-          }}
-        />
-        <VerbMenuItem
-          verb={target.estimated ? "markAsRealPrice" : "markAsEstimate"}
-          disabled={isBusy}
-          onSelect={(event) => {
-            event.stopPropagation();
-            void handleToggleEstimated(target);
-          }}
-        />
-        <VerbMenuItem
-          verb="copyCode"
-          onSelect={(event) => {
-            event.stopPropagation();
-            void clipboard.copyShortcodes([target.id]);
-          }}
-        />
-        {separateDelete ? <DropdownMenuSeparator /> : null}
-        <VerbMenuItem
-          verb="delete"
-          onSelect={(event) => {
-            event.stopPropagation();
-            setDeleteFailures([]);
-            setDeleteTarget(target);
-          }}
-        />
-      </>
-    );
-  };
+  ) => (
+    <>
+      <VerbMenuItem
+        verb="edit"
+        onSelect={(event) => {
+          event.stopPropagation();
+          setEditTargetId(target.id);
+        }}
+      />
+      <VerbMenuItem
+        verb={target.estimated ? "markAsRealPrice" : "markAsEstimate"}
+        disabled={toggling}
+        onSelect={(event) => {
+          event.stopPropagation();
+          void handleToggleEstimated(target);
+        }}
+      />
+      <VerbMenuItem
+        verb="copyCode"
+        onSelect={(event) => {
+          event.stopPropagation();
+          void clipboard.copyShortcodes([target.id]);
+        }}
+      />
+      {separateDelete ? <DropdownMenuSeparator /> : null}
+      <VerbMenuItem
+        verb="delete"
+        onSelect={(event) => {
+          event.stopPropagation();
+          void deletePrice.run?.([{ id: target.id, name: target.label }]);
+        }}
+      />
+    </>
+  );
 
   const menuItems = (targets: readonly SavedPriceTarget[]) => {
     if (targets.length === 1) {
@@ -572,36 +563,7 @@ function useReportTableSavedPriceActions() {
           request={editRequest}
         />
       ) : null}
-      {deleteTarget ? (
-        <DeleteEntityDialog
-          entityLabel="Price"
-          items={[{ id: deleteTarget.id, name: deleteTarget.label }]}
-          failures={deleteFailures}
-          isPending={priceCommands.isPending}
-          onOpenChange={(open) => {
-            if (open) return;
-            setDeleteTarget(null);
-            setDeleteFailures([]);
-          }}
-          onSubmit={async () => {
-            const toastId = toast.loading("Deleting Price…");
-            const execution = await priceCommands
-              .remove([deleteTarget.id])
-              .finally(() => toast.dismiss(toastId));
-            if (!execution.ok) {
-              setDeleteFailures(
-                execution.issues.length > 0
-                  ? execution.issues.map((issue) => issue.message)
-                  : ["Failed to delete Price"],
-              );
-              return;
-            }
-            toast.success("Price deleted");
-            setDeleteTarget(null);
-            setDeleteFailures([]);
-          }}
-        />
-      ) : null}
+      {deletePrice.dialog}
     </>
   );
 
@@ -753,9 +715,7 @@ function Table({
   const truncated = block.truncated ? (
     <Description size="xs">Showing the first rows only.</Description>
   ) : null;
-  const hasSavedPrices = block.rows.some(
-    (row) => (row.savedPrices?.length ?? 0) > 0,
-  );
+  const hasSavedPrices = rows.some((row) => (row.savedPrices?.length ?? 0) > 0);
   if (mobile && block.holdsRows)
     return (
       <Stack gap="xs">

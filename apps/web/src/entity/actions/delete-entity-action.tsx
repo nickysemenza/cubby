@@ -104,7 +104,7 @@ export function DeleteEntityDialog({
  * The dialog owns confirmation and refusal reporting; the command port owns
  * lifecycle guards, cache invalidation, and background-work side effects.
  */
-function useDeleteEntityAction(
+export function useDeleteEntityAction(
   entity: Entity,
   commandOverride?: DeleteEntityActionCommands,
   options?: {
