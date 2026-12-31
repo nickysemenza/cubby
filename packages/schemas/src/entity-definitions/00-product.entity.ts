@@ -2210,6 +2210,7 @@ Rules:
           kind: "number",
           display: {
             columnGroup: "Purchasing",
+            columnLabel: "Total spent",
             columnBar: true,
             listOrder: 5,
             preview: true,

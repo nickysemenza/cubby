@@ -1217,6 +1217,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Booking",
           detail: false,
           listOrder: 6,
+          columnLabel: "Receipt",
           labelPath: "reconciliationLabel",
           renderer: { list: "reconciliation-status" },
           valueOptions: [
@@ -1282,7 +1283,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Settlement",
           detail: false,
           listOrder: 7,
-          columnLabel: "Financial",
+          columnLabel: "Payment",
           labelPath: "financialReconciliationLabel",
           renderer: { list: "financial-settlement" },
           valueOptions: [
