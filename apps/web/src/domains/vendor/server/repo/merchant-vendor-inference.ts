@@ -16,6 +16,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { sql, type SQL } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
+import { statementMerchantKeySql } from "~/server/db/helpers/merchant-key";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
@@ -73,7 +74,7 @@ type MerchantKeyScope =
  * SQL grouping matches `statementMerchantKey` lookups in TypeScript.
  */
 function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
-  const merchantKeySql = sql`btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g'))`;
+  const merchantKeySql = statementMerchantKeySql(sql`ft.merchant`);
   const settlementKinds = sql.join(
     purchaseSettlementKinds.map((kind) => sql`${kind}`),
     sql`, `,

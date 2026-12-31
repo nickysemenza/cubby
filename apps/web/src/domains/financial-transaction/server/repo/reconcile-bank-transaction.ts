@@ -126,6 +126,7 @@ import {
 } from "~/server/ai/policy/triage-features";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";
+import { statementMerchantKeySql } from "~/server/db/helpers/merchant-key";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
@@ -524,9 +525,10 @@ async function loadMerchantHistory(
     keys.map((key) => sql`${key}`),
     sql`, `,
   );
+  const merchantKeySql = statementMerchantKeySql(sql`ft.merchant`);
   // UNION ALL, not OR: the partial index covers only rows outside a transfer.
   const arm = (transfer: SQL) => sql`
-    SELECT btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) AS "merchantKey",
+    SELECT ${merchantKeySql} AS "merchantKey",
       ft.kind,
       CASE WHEN ft."amountMinor" > 0 THEN 1 WHEN ft."amountMinor" < 0 THEN -1 ELSE 0 END AS direction
     FROM "FinancialTransaction" ft
@@ -535,7 +537,7 @@ async function loadMerchantHistory(
       AND ${transfer}
       AND ft.status <> ${voidTransaction}
       AND ft."proofTier" IN (${sqlEnumConstant(financialTransactionProofTier, "member_pinned")}, ${sqlEnumConstant(financialTransactionProofTier, "proven")})
-      AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) IN (${keyList})`;
+      AND ${merchantKeySql} IN (${keyList})`;
   const { rows } = await repositoryQueries(tx).execute<{
     merchantKey: string;
     kind: FinancialTransactionKind;

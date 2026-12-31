@@ -4,6 +4,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { suggestedMerchantVendorCandidatesSql } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import { sourceTransactionSettlementsForRecords } from "~/server/db/computed/source-transaction-settlement-sql";
+import { statementMerchantKeySql } from "~/server/db/helpers/merchant-key";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
 /**
@@ -29,7 +30,7 @@ const sourceDisplaySettlementsSql =
         `)}
       )`;
 
-const recordMerchantKey = sql`btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))`;
+const recordMerchantKey = statementMerchantKeySql(sql`record.merchant`);
 
 /** One history scan for all source-record merchants requested by this image batch. */
 const sourceMerchantImagesSql = (): SQL => {

@@ -23,6 +23,7 @@ import {
   type OrderProofDependency,
 } from "~/domains/purchase-money/server/policy/payment-match";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
+import { statementMerchantKeySql } from "~/server/db/helpers/merchant-key";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { canonicalUuids } from "~/server/db/helpers/query";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
@@ -151,8 +152,8 @@ export async function orderProofDependencies(
         'merchantVendors', (SELECT coalesce(jsonb_agg(v.id), '[]'::jsonb) FROM "Vendor" v
           WHERE ${notDeleted("v")} AND btrim(coalesce(t.merchant, '')) <> ''
             AND EXISTS (SELECT 1 FROM unnest(array_prepend(v.name, v.aliases)) alias
-              WHERE lower(regexp_replace(btrim(alias), '\\s+', ' ', 'g'))
-                = lower(regexp_replace(btrim(t.merchant), '\\s+', ' ', 'g')))),
+              WHERE ${statementMerchantKeySql(sql`alias`)}
+                = ${statementMerchantKeySql(sql`t.merchant`)})),
         'allocatedElsewhere', EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" allocation
           WHERE allocation."transactionId" = t.id AND ${notDeleted("allocation")}
             AND (allocation."purchaseId" <> target.id OR allocation."amountMinor" <> t."amountMinor")),

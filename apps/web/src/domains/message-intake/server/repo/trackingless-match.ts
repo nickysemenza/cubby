@@ -2,6 +2,7 @@ import {
   shipmentEventKind,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { and, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
@@ -17,6 +18,7 @@ import {
 } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { statementMerchantKeySql } from "~/server/db/helpers/merchant-key";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { purchase, shipment, vendor } from "~/server/db/schema";
@@ -36,7 +38,7 @@ type TrackinglessNotice = {
 };
 
 const printedName = (name: string | null) =>
-  name?.trim().replace(/\s+/gu, " ").toLowerCase() || null;
+  (name ? statementMerchantKey(name) : "") || null;
 
 /**
  * True when a seller's name or alias is the name a carrier printed: equal,
@@ -48,7 +50,7 @@ function sellerNamed(name: PgColumn, aliases: PgColumn, printed: string): SQL {
   const truncated = printed.length >= PRINTED_NAME_LIMIT;
   return sql`EXISTS (
     SELECT 1 FROM unnest(array_append(${aliases}, ${name})) AS n(v)
-    CROSS JOIN LATERAL (SELECT lower(regexp_replace(btrim(n.v), '\\s+', ' ', 'g')) AS k) s
+    CROSS JOIN LATERAL (SELECT ${statementMerchantKeySql(sql`n.v`)} AS k) s
     WHERE length(s.k) >= 3 AND (
       s.k = ${printed}
       OR starts_with(${printed}, s.k || ' ')
