@@ -41,26 +41,31 @@ async function transformBytes(
   return new Uint8Array(body);
 }
 
+export async function encodeGzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  return transformBytes(bytes, new CompressionStream("gzip"));
+}
+
+export async function decodeGzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  const isGzip =
+    bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  return isGzip
+    ? transformBytes(bytes, new DecompressionStream("gzip"))
+    : bytes;
+}
+
 export async function encodeGzipJson<T>(
   schema: z.ZodType<T>,
   value: T,
 ): Promise<Uint8Array> {
   const parsed = schema.parse(value);
-  return transformBytes(
-    encoder.encode(JSON.stringify(parsed)),
-    new CompressionStream("gzip"),
-  );
+  return encodeGzipBytes(encoder.encode(JSON.stringify(parsed)));
 }
 
 export async function decodeGzipJson<T>(
   schema: z.ZodType<T>,
   bytes: Uint8Array,
 ): Promise<T> {
-  const isGzip =
-    bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-  const plain = isGzip
-    ? await transformBytes(bytes, new DecompressionStream("gzip"))
-    : bytes;
+  const plain = await decodeGzipBytes(bytes);
   return schema.parse(JSON.parse(decoder.decode(plain)));
 }
 

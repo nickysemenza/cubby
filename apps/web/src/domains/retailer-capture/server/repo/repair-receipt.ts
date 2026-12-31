@@ -3,7 +3,11 @@ import type {
   PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
 import { emailImportOutcome } from "@cubby/schemas/email-fields";
-import { type RunId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  type RunId,
+  parseShortcodeFor,
+  sha256HexSchema,
+} from "@cubby/schemas/identifiers";
 import {
   emailStatus,
   mailboxClassification,
@@ -263,8 +267,6 @@ export async function observedReceiptSources(
   return matches;
 }
 
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
-
 export type RepairReceiptPdfTarget = {
   orderMailId: string;
   attachmentRef: string;
@@ -304,7 +306,11 @@ export async function retainedOrderMailPdfs(
     .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id));
   return rows.flatMap((row) => {
     const objectKey = row.pendingObjectKey || row.imageKey;
-    if (!objectKey || !isMailPdf(row) || !SHA256_HEX.test(row.checksum))
+    if (
+      !objectKey ||
+      !isMailPdf(row) ||
+      !sha256HexSchema.safeParse(row.checksum).success
+    )
       return [];
     return [
       {

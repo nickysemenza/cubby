@@ -1,9 +1,3 @@
-import type {
-  R2Bucket,
-  R2Object,
-  R2ObjectBody,
-  R2PutOptions,
-} from "@cloudflare/workers-types";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -19,11 +13,13 @@ import * as modelAnswer from "~/server/ai/repo/model-answer";
 import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { createDatabase } from "~/server/db/database-runtime";
+import * as requestScope from "~/server/db/request-scope";
 import { withErrorReporting } from "~/server/errors/report-error";
 import {
   WorkDeferredError,
   WorkRetainedOriginalPendingError,
 } from "~/server/errors/work-errors";
+import { createMemoryR2Bucket } from "~/server/generic/blob-storage/repo/memory-r2-bucket";
 import { withIsolateActivity } from "~/server/observability/isolate-activity";
 
 import {
@@ -673,67 +669,12 @@ it("still times out when the upstream reader's cancel never settles", async () =
 });
 
 describe("R2-backed replay cache", () => {
-  type StoredEntry = {
-    bytes: Uint8Array;
-    options?: R2PutOptions;
-  };
-
-  function createMemoryR2Bucket() {
-    const objects = new Map<string, StoredEntry>();
-    const put = vi.fn(
-      async (
-        key: string,
-        value:
-          | ReadableStream
-          | ArrayBuffer
-          | ArrayBufferView
-          | string
-          | Blob
-          | null,
-        options?: R2PutOptions,
-      ) => {
-        let bytes: Uint8Array;
-        if (value === null) {
-          bytes = new Uint8Array(0);
-        } else if (typeof value === "string") {
-          bytes = new TextEncoder().encode(value);
-        } else if (value instanceof ArrayBuffer) {
-          bytes = new Uint8Array(value.slice(0));
-        } else if (ArrayBuffer.isView(value)) {
-          bytes = new Uint8Array(
-            value.buffer.slice(
-              value.byteOffset,
-              value.byteOffset + value.byteLength,
-            ),
-          );
-        } else if (value instanceof Blob) {
-          bytes = new Uint8Array(await value.arrayBuffer());
-        } else {
-          bytes = new Uint8Array(await new Response(value).arrayBuffer());
-        }
-        objects.set(key, { bytes, options });
-        return fromPartial<R2Object>({ key, size: bytes.byteLength });
-      },
-    );
-    const get = vi.fn(async (key: string) => {
-      const entry = objects.get(key);
-      if (!entry) return null;
-      return fromPartial<R2ObjectBody>({
-        key,
-        size: entry.bytes.byteLength,
-        arrayBuffer: async () => entry.bytes.slice().buffer,
-      });
-    });
-    const bucket = fromPartial<R2Bucket>({ put, get });
-    return { bucket, objects, put, get };
-  }
-
   afterEach(() => {
     setCfEnv(undefined);
     vi.restoreAllMocks();
   });
 
-  it("validates runId UUID and 64-hex inputHash to block key traversal", () => {
+  it("validates runId UUID (strict RFC 4122) and 64-hex inputHash to block key traversal", () => {
     const runId = crypto.randomUUID();
     const validHash = "a".repeat(64);
     expect(agentTurnCacheKey(runId, validHash)).toBe(
@@ -746,6 +687,9 @@ describe("R2-backed replay cache", () => {
     expect(() => agentTurnCacheKey(`${runId}/extra`, validHash)).toThrow(
       /Invalid runId/i,
     );
+    expect(() =>
+      agentTurnCacheKey("11111111-1111-0111-0111-111111111111", validHash),
+    ).toThrow(/Invalid runId/i);
     expect(() => agentTurnCacheKey(runId, "../escape")).toThrow(
       /Invalid inputHash/i,
     );
@@ -757,11 +701,14 @@ describe("R2-backed replay cache", () => {
     );
   });
 
-  it("caches gzipped turn output in R2 on miss and replays with zero send calls or DB queries", async () => {
+  it("caches gzipped turn output in R2 on miss, releases DB pool on R2 I/O, and replays with zero send calls or DB queries", async () => {
     const runId = crypto.randomUUID();
     const generation = "gen-r2-hit";
     const request = { body: "synthetic prompt payload" };
-    const { bucket, objects, put, get } = createMemoryR2Bucket();
+    const { bucket, store } = createMemoryR2Bucket();
+    const putSpy = vi.spyOn(bucket, "put");
+    const getSpy = vi.spyOn(bucket, "get");
+    const releaseSpy = vi.spyOn(requestScope, "withInvocationDbReleased");
     const readNewestSpy = vi
       .spyOn(modelAnswer, "readNewestAnswer")
       .mockResolvedValue(undefined);
@@ -799,6 +746,8 @@ describe("R2-backed replay cache", () => {
     expect(readNewestSpy).toHaveBeenCalledTimes(1);
     expect(insertSpy).not.toHaveBeenCalled();
     expect(directAnswerSpy).not.toHaveBeenCalled();
+    // Released DB pool for: R2 get + model send + R2 put.
+    expect(releaseSpy).toHaveBeenCalledTimes(3);
 
     const expectedHash = await agentTurnInputHash({
       runId,
@@ -806,28 +755,34 @@ describe("R2-backed replay cache", () => {
       request,
     });
     const expectedKey = agentTurnCacheKey(runId, expectedHash);
-    const stored = objects.get(expectedKey);
+    const stored = store.get(expectedKey);
     expect(stored).toBeDefined();
     // Gzip magic bytes 0x1f 0x8b
     expect(stored?.bytes[0]).toBe(0x1f);
     expect(stored?.bytes[1]).toBe(0x8b);
-    expect(put).toHaveBeenCalledWith(expectedKey, expect.any(Uint8Array), {
-      httpMetadata: {
-        contentType: "application/json",
-        contentEncoding: "gzip",
-      },
-      customMetadata: {
-        feature: PURCHASE_AGENT_TURN_FEATURE,
-        runId,
-        generation,
-      },
-    });
+    expect(putSpy).toHaveBeenCalledWith(
+      expectedKey,
+      expect.any(Uint8Array),
+      expect.objectContaining({
+        httpMetadata: {
+          contentType: "application/json",
+          contentEncoding: "gzip",
+        },
+        customMetadata: expect.objectContaining({
+          feature: PURCHASE_AGENT_TURN_FEATURE,
+          runId,
+          generation,
+        }),
+        onlyIf: { etagDoesNotMatch: "*" },
+      }),
+    );
 
-    // Second call: R2 hit with zero send() calls and zero Postgres queries.
+    // Second call: R2 hit with zero send() calls, zero Postgres queries, and DB pool released.
     const throwingDb = createDatabase(() => {
       throw new Error("R2 hit must not touch Postgres");
     });
     readNewestSpy.mockClear();
+    releaseSpy.mockClear();
     const second = await runAgentTurn(
       throwingDb,
       { runId, generation, request },
@@ -840,16 +795,117 @@ describe("R2-backed replay cache", () => {
     expect(second.headers.get("x-provider")).toBe("synthetic");
     expect(await second.text()).toBe("synthetic model answer");
     expect(send).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
     expect(readNewestSpy).not.toHaveBeenCalled();
     expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it("enforces first-writer-wins when concurrent producers race on the same cache miss", async () => {
+    const runId = crypto.randomUUID();
+    const generation = "gen-race";
+    const request = { body: "concurrent prompt" };
+    const { bucket, store } = createMemoryR2Bucket();
+    vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(undefined);
+
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    let firstEntered!: () => void;
+    const firstEnteredPromise = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    let secondEntered!: () => void;
+    const secondEnteredPromise = new Promise<void>((resolve) => {
+      secondEntered = resolve;
+    });
+
+    const firstTurn = runAgentTurn(
+      {} as Database,
+      { runId, generation, request },
+      async () => {
+        firstEntered();
+        await secondEnteredPromise;
+        return new Response("winner answer", {
+          status: 200,
+          headers: { "x-producer": "first" },
+        });
+      },
+      async () => {},
+      { bucket },
+    );
+
+    const secondTurn = runAgentTurn(
+      {} as Database,
+      { runId, generation, request },
+      async () => {
+        await firstEnteredPromise;
+        secondEntered();
+        await secondGate;
+        return new Response("slower answer", {
+          status: 200,
+          headers: { "x-producer": "second" },
+        });
+      },
+      async () => {},
+      { bucket },
+    );
+
+    const firstRes = await firstTurn;
+    expect(await firstRes.text()).toBe("winner answer");
+    expect(firstRes.headers.get("x-producer")).toBe("first");
+
+    releaseSecond();
+    const secondRes = await secondTurn;
+    // Slower producer returns the winning stored answer and does NOT overwrite it.
+    expect(await secondRes.text()).toBe("winner answer");
+    expect(secondRes.headers.get("x-producer")).toBe("first");
+    expect(store.size).toBe(1);
+  });
+
+  it("does not overwrite an existing valid R2 answer after a transient get failure", async () => {
+    const runId = crypto.randomUUID();
+    const generation = "gen-transient-get";
+    const request = { body: "prompt" };
+    const { bucket } = createMemoryR2Bucket();
+    vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // Populate the winning answer first.
+    const seeded = await runAgentTurn(
+      {} as Database,
+      { runId, generation, request },
+      async () => new Response("original winner", { status: 200 }),
+      async () => {},
+      { bucket },
+    );
+    expect(await seeded.text()).toBe("original winner");
+
+    // Next call suffers a transient R2 get error, produces a new answer, loses conditional put,
+    // and returns the preserved original winner.
+    const origGet = bucket.get.bind(bucket);
+    const getSpy = vi
+      .spyOn(bucket, "get")
+      .mockRejectedValueOnce(new Error("transient R2 get 503"))
+      .mockImplementation(origGet);
+
+    const recovered = await runAgentTurn(
+      {} as Database,
+      { runId, generation, request },
+      async () => new Response("duplicate answer", { status: 200 }),
+      async () => {},
+      { bucket },
+    );
+    expect(await recovered.text()).toBe("original winner");
+    expect(getSpy).toHaveBeenCalledTimes(2);
   });
 
   it("falls back to legacy Neon Answer row when R2 misses", async () => {
     const runId = crypto.randomUUID();
     const generation = "gen-legacy";
     const request = { body: "legacy request" };
-    const { bucket, objects } = createMemoryR2Bucket();
+    const { bucket, store } = createMemoryR2Bucket();
     const expectedHash = await agentTurnInputHash({
       runId,
       generation,
@@ -882,7 +938,7 @@ describe("R2-backed replay cache", () => {
 
     expect(readNewestSpy).toHaveBeenCalledWith(expect.anything(), expectedHash);
     expect(send).not.toHaveBeenCalled();
-    expect(objects.size).toBe(0);
+    expect(store.size).toBe(0);
     expect(response.status).toBe(200);
     expect(response.headers.get("x-source")).toBe("legacy-neon");
     expect(await response.text()).toBe("legacy neon answer");
@@ -890,7 +946,8 @@ describe("R2-backed replay cache", () => {
 
   it("never writes non-ok, WorkDeferredError, or fenced failures to R2", async () => {
     const runId = crypto.randomUUID();
-    const { bucket, objects, put } = createMemoryR2Bucket();
+    const { bucket, store } = createMemoryR2Bucket();
+    const putSpy = vi.spyOn(bucket, "put");
     vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(undefined);
 
     // 1. Non-ok HTTP refusal (ModelTurnResponseError)
@@ -907,8 +964,8 @@ describe("R2-backed replay cache", () => {
     );
     expect(refused.status).toBe(429);
     expect(refused.headers.get("x-refusal")).toBe("kept");
-    expect(put).not.toHaveBeenCalled();
-    expect(objects.size).toBe(0);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
 
     // 2. Declared WorkDeferredError (rate_limit)
     const until = new Date(Date.now() + 30_000);
@@ -930,8 +987,8 @@ describe("R2-backed replay cache", () => {
       (error: unknown) =>
         error instanceof WorkDeferredError && error.reason === "rate_limit",
     );
-    expect(put).not.toHaveBeenCalled();
-    expect(objects.size).toBe(0);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
 
     // 3. Funding window refusal converts to 403 without writing R2
     const fundingRefused = await runAgentTurn(
@@ -948,8 +1005,8 @@ describe("R2-backed replay cache", () => {
       { bucket },
     );
     expect(fundingRefused.status).toBe(403);
-    expect(put).not.toHaveBeenCalled();
-    expect(objects.size).toBe(0);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
 
     // 4. Lost dispatch fence fails without calling send or writing R2
     const sendAfterFence = vi.fn(async () => new Response("never"));
@@ -965,16 +1022,16 @@ describe("R2-backed replay cache", () => {
       ),
     ).rejects.toThrow("claim lapsed");
     expect(sendAfterFence).not.toHaveBeenCalled();
-    expect(put).not.toHaveBeenCalled();
-    expect(objects.size).toBe(0);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
   });
 
   it("returns the already-paid model response cleanly when R2 put throws transiently", async () => {
     const runId = crypto.randomUUID();
     const generation = "gen-put-fail";
-    const { bucket, put } = createMemoryR2Bucket();
+    const { bucket } = createMemoryR2Bucket();
     const putError = new Error("R2 transient 503");
-    put.mockRejectedValueOnce(putError);
+    const putSpy = vi.spyOn(bucket, "put").mockRejectedValueOnce(putError);
     vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(undefined);
     const capture = vi.fn(() => "evt-r2-put");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1004,7 +1061,7 @@ describe("R2-backed replay cache", () => {
     expect(response.headers.get("x-paid")).toBe("yes");
     expect(await response.text()).toBe("paid synthetic answer");
     expect(send).toHaveBeenCalledTimes(1);
-    expect(put).toHaveBeenCalledTimes(1);
+    expect(putSpy).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith(
       putError,
       expect.objectContaining({
@@ -1027,20 +1084,58 @@ describe("R2-backed replay cache", () => {
       "schema-invalid JSON",
       new TextEncoder().encode(JSON.stringify({ status: "bad", body: 123 })),
     ],
+    [
+      "out-of-range status 999",
+      new TextEncoder().encode(
+        JSON.stringify({ status: 999, headers: {}, body: "bad" }),
+      ),
+    ],
+    [
+      "null-body status 204 with body",
+      new TextEncoder().encode(
+        JSON.stringify({ status: 204, headers: {}, body: "illegal" }),
+      ),
+    ],
+    [
+      "cached 500 error response",
+      new TextEncoder().encode(
+        JSON.stringify({ status: 500, headers: {}, body: "boom" }),
+      ),
+    ],
+    [
+      "empty 200 response",
+      new TextEncoder().encode(
+        JSON.stringify({ status: 200, headers: {}, body: "   " }),
+      ),
+    ],
+    [
+      "invalid header name",
+      new TextEncoder().encode(
+        JSON.stringify({
+          status: 200,
+          headers: { "bad header": "value" },
+          body: "ok",
+        }),
+      ),
+    ],
   ])(
-    "treats corrupt R2 payload (%s) as a cache miss and overwrites with fresh response",
+    "treats corrupt or unusable R2 payload (%s) as a cache miss and repairs it atomically",
     async (_label, corruptBytes) => {
       const runId = crypto.randomUUID();
       const generation = "gen-corrupt";
       const request = { body: "prompt" };
-      const { bucket, objects } = createMemoryR2Bucket();
+      const { bucket, store } = createMemoryR2Bucket();
       const expectedHash = await agentTurnInputHash({
         runId,
         generation,
         request,
       });
       const expectedKey = agentTurnCacheKey(runId, expectedHash);
-      objects.set(expectedKey, { bytes: corruptBytes });
+      store.set(expectedKey, {
+        bytes: new Uint8Array(corruptBytes),
+        etag: "corrupt-etag-1",
+        uploaded: new Date(),
+      });
 
       vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(undefined);
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -1,4 +1,5 @@
 /** Content-addressed media fingerprints for `Answer.inputHash` without R2 writes. */
+import { sha256HexSchema } from "@cubby/schemas/identifier-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { z } from "zod";
@@ -10,7 +11,7 @@ import type { AiChatRequest } from "./policy/feature-identity";
 
 export const storedDecisionImage = z.object({
   key: z.string().startsWith("ai-input/"),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  sha256: sha256HexSchema,
   content_type: z.enum(["image/png", "image/jpeg", "image/webp"]),
 });
 const MAX_BYTES = 20 * 1024 * 1024;

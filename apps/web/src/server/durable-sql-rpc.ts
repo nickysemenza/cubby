@@ -1,3 +1,4 @@
+import { sha256HexSchema } from "@cubby/schemas/identifier-fields";
 import { z } from "zod";
 
 export const durableSqlBinding = z.enum([
@@ -17,7 +18,7 @@ export const durableSqlBinding = z.enum([
 export const durableSqlTarget = z.union([
   z.strictObject({
     binding: durableSqlBinding,
-    id: z.string().regex(/^[0-9a-f]{64}$/u),
+    id: sha256HexSchema,
   }),
   z.strictObject({
     binding: durableSqlBinding,

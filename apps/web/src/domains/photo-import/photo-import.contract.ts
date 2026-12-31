@@ -1,4 +1,5 @@
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
+import { sha256HexSchema } from "@cubby/schemas/identifier-fields";
 import { vendorShortcode } from "@cubby/schemas/identifiers";
 import {
   imageShortcode,
@@ -61,8 +62,6 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
-const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
-
 /**
  * One request carries one page and its durable boundary proposal. The full
  * transcript remains available independently of the coordinator input.
@@ -80,7 +79,7 @@ const stagedPhotoSchema = z.object({
     .max(50 * 1024 * 1024),
   width: z.int().positive(),
   height: z.int().positive(),
-  sha256: sha256Schema,
+  sha256: sha256HexSchema,
   perceptualHash: perceptualHashSchema.optional(),
   sourceFingerprint: z
     .object({ hash: perceptualHashSchema, aspectRatio: z.number().positive() })
@@ -207,7 +206,7 @@ export const buildLocalPhotoAnalysisSchema = () =>
   z.object({
     analysisVersion: z.int().positive(),
     analyzedAt: z.iso.datetime(),
-    sha256: sha256Schema,
+    sha256: sha256HexSchema,
     capturedAt: z.iso.datetime().nullable(),
     contentType: z.string(),
     width: z.int().positive(),
