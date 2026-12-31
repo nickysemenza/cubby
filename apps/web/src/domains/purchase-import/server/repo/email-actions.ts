@@ -5,13 +5,20 @@ import {
   type EmailImportInput,
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
-import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+  parseShortcodeFor,
+  runEntityId,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
+import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { assertDirectMember } from "~/domains/ledger-party/server/repo/target-member";
 import { hasRetainedEmailImportContent } from "~/domains/purchase-import/server/repo/email-content";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   ledgerParty,
@@ -51,11 +58,13 @@ export async function answerEmailPurchase(
 }
 
 /**
- * A member's explicit authorization to import selected Emails. Every Email
- * must be the member's own, unchanged since review, not unrelated, and hold
- * retained content; one refusal launches nothing. The selection reaches one
- * shared launcher, so overlapping source sets return every owning Run the
- * member started; an Email an automatic Run holds is refused by that Run's name.
+ * A member's explicit authorization to import selected Emails, their own or
+ * another household member's (ADR 0044). Every Email must belong to a member
+ * with a login, be unchanged since review, not unrelated, and hold retained
+ * content; one refusal launches nothing. Each owner's Emails reach the shared
+ * launcher once, as that owner: the Run reads their mailbox. Overlapping source
+ * sets return every owning Run a member started; an Email an automatic Run
+ * holds is refused by that Run's name.
  */
 export async function startEmailImport(
   db: Database,
@@ -64,8 +73,12 @@ export async function startEmailImport(
   ports: ImportPorts = {},
 ) {
   const input = emailImportInput.parse(rawInput);
-  if (actor.runId)
-    throw new Error("Only a member can explicitly authorize an Email import.");
+  assertDirectMember(actor);
+  if (!(await currentMemberLedgerParty(db, actor)))
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "Importing an Email requires a household member.",
+    );
   const ids = input.items.map((item) => item.id);
   if (new Set(ids).size !== ids.length)
     throw createAppError(
@@ -77,13 +90,15 @@ export async function startEmailImport(
       email: emailTable,
       hasRetainedText: orderMail.hasRetainedText,
       rawChecksum: orderMail.rawChecksum,
+      ownerUserId: ledgerParty.userId,
     })
     .from(emailTable)
     .innerJoin(
       ledgerParty,
       and(
         eq(ledgerParty.id, emailTable.ledgerPartyId),
-        eq(ledgerParty.userId, actor.userId),
+        eq(ledgerParty.kind, "member"),
+        isNotNull(ledgerParty.userId),
         notDeleted(ledgerParty),
       ),
     )
@@ -97,15 +112,20 @@ export async function startEmailImport(
         notDeleted(emailTable),
       ),
     );
-  const sources = [];
+  const sources: {
+    ledgerPartyId: LedgerPartyId;
+    ownerUserId: string;
+    orderMailId: string;
+    checksum: string;
+  }[] = [];
   for (const item of input.items) {
     const row = selected.find(
       (candidate) => candidate.email.shortcode === item.id,
     );
-    if (!row)
+    if (!row?.ownerUserId)
       throw createAppError(
         "EMAIL_NOT_FOUND",
-        `${item.id} was not found for this member.`,
+        `${item.id} was not found for a household member.`,
       );
     const email = row.email;
     if (
@@ -138,23 +158,35 @@ export async function startEmailImport(
       );
     sources.push({
       ledgerPartyId: email.ledgerPartyId,
+      ownerUserId: row.ownerUserId,
       orderMailId: email.orderMailId,
       checksum: item.expectedChecksum,
     });
   }
-  // Ownership already pins the selection to the actor's one member party.
-  const [head] = sources;
-  if (!head)
+  if (!sources.length)
     throw createAppError("MAIL_REQUEST_REFUSED", "Select at least one Email.");
   const launch = ports.launch ?? startMailImport;
-  const admitted = await launch(db, {
-    ledgerPartyId: head.ledgerPartyId,
-    userId: actor.userId,
-    messageIds: sources.map((source) => source.orderMailId),
-    expectedChecksums: sources.map(({ orderMailId, checksum }) => ({
-      orderMailId,
-      checksum,
-    })),
+  // One transaction: a refusal for one owner's Emails starts no other owner's Run.
+  const admitted = await withTransactionDatabase(db, async (tx) => {
+    const started: Awaited<ReturnType<typeof startMailImport>> = [];
+    for (const owned of Object.values(
+      groupBy(sources, (source) => source.ledgerPartyId),
+    )) {
+      const [head] = owned;
+      if (!head) continue;
+      started.push(
+        ...(await launch(tx, {
+          ledgerPartyId: head.ledgerPartyId,
+          userId: head.ownerUserId,
+          messageIds: owned.map((source) => source.orderMailId),
+          expectedChecksums: owned.map(({ orderMailId, checksum }) => ({
+            orderMailId,
+            checksum,
+          })),
+        })),
+      );
+    }
+    return started;
   });
   const runs = admitted.length
     ? await getDb(db)

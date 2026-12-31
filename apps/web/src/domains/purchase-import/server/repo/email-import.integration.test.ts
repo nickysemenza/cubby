@@ -4,13 +4,16 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 /**
  * Selected-Email import failure modes: a shipment with no order id or vendor
  * must still launch; overlapping source sets must return every owning Run; a
- * stale checksum, another member's Email or a duplicate must launch
- * nothing; a selection is one shared launch; a member's import finds its
+ * stale checksum, an Email outside the household's logins or a duplicate must
+ * launch nothing; another member's Email runs as its owner, never the caller;
+ * a refusal for one owner undoes the other owner's Run; a selection is one
+ * shared launch; a member's import finds its
  * attempts spent, or an automatic one gets new attempts.
  */
 import { withTestDb } from "tooling/test/test-setup";
@@ -22,7 +25,13 @@ import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { account, email as emailTable, ledgerParty } from "~/server/db/schema";
+import {
+  account,
+  email as emailTable,
+  ledgerParty,
+  run as runTable,
+  user,
+} from "~/server/db/schema";
 
 import { syntheticRetainedMail } from "../service/gmail/retained-mail.fixtures";
 import { startEmailImport } from "./email-actions";
@@ -32,7 +41,10 @@ import { setMailImport } from "./mail-import-settings";
 
 describe("selected Email import", () => {
   const ctx = withTestDb();
-  const seed = async (owned = true, party?: { id: string }) => {
+  const seed = async (
+    owned = true,
+    party?: { id: string; shortcode: string },
+  ) => {
     const owner =
       party ??
       (await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -72,6 +84,25 @@ describe("selected Email import", () => {
         expectedChecksum: checksum,
       },
     };
+  };
+  const siblingUserId = testUserId("synthetic-import-sibling");
+  const seedSibling = async () => {
+    await getDb(ctx.db).insert(user).values({
+      id: siblingUserId,
+      name: "Synthetic sibling",
+      email: "import-sibling@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    return seed(
+      true,
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic sibling",
+        kind: "member",
+        userId: siblingUserId,
+      }),
+    );
   };
   const launcher = async (rawLedgerPartyId: string) => {
     const ledgerPartyId = parseEntityId("ledgerParty", rawLedgerPartyId);
@@ -128,16 +159,137 @@ describe("selected Email import", () => {
     ).toEqual({ runIds: [first.row.shortcode, second.row.shortcode] });
   });
 
-  it("refuses a stale checksum, another member's Email or a duplicate before any launch", async () => {
+  it("imports another member's Email as its owner", async () => {
+    await seed();
+    const sibling = await seedSibling();
+    const { runIds } = await startEmailImport(
+      ctx.db,
+      { items: [sibling.item] },
+      ctx.actor,
+    );
+    const [started] = await getDb(ctx.db)
+      .select()
+      .from(runTable)
+      .where(eq(runTable.shortcode, runIds[0]!));
+    expect(runIds).toHaveLength(1);
+    expect(started).toMatchObject({
+      ledgerPartyId: sibling.party.id,
+      actorUserId: siblingUserId,
+      cause: "member_request",
+    });
+  });
+
+  it("launches a mixed selection once per owner, in selection order", async () => {
+    const own = await seed();
+    const sibling = await seedSibling();
+    const second = await seed(true, own.party);
+    const { launch } = await launcher(own.party.id);
+    await startEmailImport(
+      ctx.db,
+      { items: [sibling.item, own.item, second.item] },
+      ctx.actor,
+      { launch },
+    );
+    expect(launch.mock.calls.map(([, input]) => input)).toEqual([
+      {
+        ledgerPartyId: sibling.party.id,
+        userId: siblingUserId,
+        messageIds: [sibling.mail.id],
+        expectedChecksums: [
+          { orderMailId: sibling.mail.id, checksum: sibling.mail.rawChecksum },
+        ],
+      },
+      {
+        ledgerPartyId: own.party.id,
+        userId: ctx.actor.userId,
+        messageIds: [own.mail.id, second.mail.id],
+        expectedChecksums: [own, second].map(({ mail }) => ({
+          orderMailId: mail.id,
+          checksum: mail.rawChecksum,
+        })),
+      },
+    ]);
+  });
+
+  it("starts no Run for one owner when another owner's Email is held", async () => {
+    const own = await seed();
+    const sibling = await seedSibling();
+    const holder = await insertWithShortcode(ctx.db, "run", {
+      purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      ledgerPartyId: parseEntityId("ledgerParty", sibling.party.id),
+      actorLedgerPartyShortcode: sibling.party.shortcode,
+      actorUserId: siblingUserId,
+      actorName: "Synthetic sibling",
+      actorEmail: "import-sibling@example.test",
+      status: "running",
+      trigger: "discovery",
+      cause: "source_discovered",
+    });
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId: holder.id, status: "researching" })
+      .where(eq(emailTable.orderMailId, sibling.mail.id));
+    await expect(
+      startEmailImport(ctx.db, { items: [own.item, sibling.item] }, ctx.actor),
+    ).rejects.toThrow(/already holds/u);
+    expect(
+      await getDb(ctx.db).select({ id: runTable.id }).from(runTable),
+    ).toEqual([{ id: holder.id }]);
+  });
+
+  it("refuses a caller that is not a household member acting directly", async () => {
+    const sibling = await seedSibling();
+    const port = await launcher(sibling.party.id);
+    const as = (actor: Partial<typeof ctx.actor>) =>
+      startEmailImport(
+        ctx.db,
+        { items: [sibling.item] },
+        { ...ctx.actor, ...actor },
+        port,
+      );
+    // The caller's login has no member party yet.
+    await expect(as({})).rejects.toThrow(/requires a household member/u);
+    await seed();
+    for (const actor of [
+      { runId: port.row.id },
+      { agentId: "pi:synthetic" },
+      { agentId: "member-pi:synthetic" },
+      { channel: "system" as const },
+      { oauthClientId: "synthetic", agentId: "member-session:other" },
+    ])
+      await expect(as(actor)).rejects.toThrow(/directly|member's own session/u);
+    expect(port.launch).not.toHaveBeenCalled();
+    await as({});
+    expect(port.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a stale checksum, a party without a login, an excluded or unrelated Email or a duplicate before any launch", async () => {
     const own = await seed();
     const foreign = await seed(false);
+    const sibling = await seedSibling();
     const port = await launcher(own.party.id);
     const run = (items: (typeof own.item)[]) =>
       startEmailImport(ctx.db, { items }, ctx.actor, port);
     await expect(
       run([{ ...own.item, expectedChecksum: "0".repeat(64) }]),
     ).rejects.toThrow(/changed/u);
-    await expect(run([foreign.item])).rejects.toThrow(/member/u);
+    await expect(run([own.item, foreign.item])).rejects.toThrow(/not found/u);
+    await expect(
+      run([own.item, { ...sibling.item, expectedChecksum: "0".repeat(64) }]),
+    ).rejects.toThrow(/changed/u);
+    for (const state of [
+      { status: "excluded" as const },
+      { status: "pending" as const, classification: "unrelated" as const },
+    ]) {
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set(state)
+        .where(eq(emailTable.orderMailId, sibling.mail.id));
+      await expect(run([own.item, sibling.item])).rejects.toThrow(
+        /relevance resolution/u,
+      );
+    }
     await expect(run([own.item, own.item])).rejects.toThrow(/more than once/u);
     expect(port.launch).not.toHaveBeenCalled();
   });

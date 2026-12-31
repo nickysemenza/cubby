@@ -1,5 +1,6 @@
 import { entityReportOut } from "@cubby/schemas/entity-report";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
@@ -10,10 +11,12 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { emailScaffold } from "~/domains/email/server/repo/email";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
+import { emailOperatorReport } from "~/domains/email/server/repo/report-email-operator";
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { queueSearchClassification } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
+import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   retainAcceptedSourceFixture,
   startAgentRunFixture,
@@ -533,6 +536,159 @@ describe("Email review report", () => {
       ),
     ).toBe(true);
   });
+  // Failures: another member cannot start an import the server allows; an import
+  // the launcher would refuse is offered; the owner's content or review leaks.
+  it("offers another member only the import of an eligible Email, never its content or review", async () => {
+    const ownerUserId = testUserId("synthetic-report-owner");
+    await getDb(ctx.db).insert(user).values({
+      id: ownerUserId,
+      name: "Synthetic report owner",
+      email: "report-owner@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic report owner",
+      kind: "member",
+      userId: ownerUserId,
+    });
+    const checksum = "b".repeat(64);
+    const original = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: owner.id,
+      mailboxId: "synthetic-household",
+      messageId: "household",
+      rawChecksum: checksum,
+      sender: "platform@example.test",
+      subject: "Shipment update",
+      receivedAt: new Date(),
+      content: {
+        bodyText: "PRIVATE-BODY",
+        bodyHtml: null,
+        snippet: "PRIVATE-SNIPPET",
+      },
+    });
+    const [email] = await getDb(ctx.db)
+      .update(emailTable)
+      .set({
+        classification: "related",
+        classificationReason: "PRIVATE-REASON",
+        status: "pending",
+      })
+      .where(eq(emailTable.orderMailId, original.id))
+      .returning();
+    if (!email) throw new Error("Synthetic Email missing");
+    const reports = async (actor = ctx.actor) => {
+      const views = [
+        await emailReviewReport(ctx.db, email.shortcode, null, actor),
+        (
+          await emailOperatorReport(
+            ctx.db,
+            email.shortcode,
+            async () => null,
+            actor,
+          )
+        ).blocks,
+      ];
+      return views.map((blocks) => {
+        expect(() => entityReportOut.parse({ blocks })).not.toThrow();
+        const text = JSON.stringify(blocks);
+        expect(text).not.toContain("PRIVATE-");
+        return {
+          text,
+          commands: blocks.flatMap((block) =>
+            block.kind === "records"
+              ? [
+                  ...(block.commands ?? []),
+                  ...block.rows.flatMap((row) => row.commands ?? []),
+                ]
+              : [],
+          ),
+        };
+      });
+    };
+    const labels = async (actor = ctx.actor) =>
+      (await reports(actor)).map(({ commands }) =>
+        commands.map((command) => command.label),
+      );
+    const update = (values: Partial<typeof emailTable.$inferInsert>) =>
+      getDb(ctx.db)
+        .update(emailTable)
+        .set(values)
+        .where(eq(emailTable.id, email.id));
+
+    // A login without a member party is not a household member.
+    expect(await labels()).toEqual([[], []]);
+    expect((await reports())[0]!.text).toContain("Relevance review and import");
+
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic report viewer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const offered = await reports();
+    for (const { commands } of offered)
+      expect(commands).toEqual([
+        expect.objectContaining({
+          label: "Import this Email",
+          request: {
+            kind: "operation",
+            operation: "purchaseImport.emailImport",
+            body: {
+              items: [{ id: email.shortcode, expectedChecksum: checksum }],
+            },
+          },
+        }),
+      ]);
+    expect(offered[0]!.text).toContain(
+      "Its content and Relevance review belong to Synthetic report owner",
+    );
+    expect(await labels({ ...ctx.actor, agentId: "pi:synthetic" })).toEqual([
+      [],
+      [],
+    ]);
+
+    for (const blocked of [
+      { classification: "uncertain" as const },
+      { status: "excluded" as const },
+    ]) {
+      await update(blocked);
+      expect(await labels()).toEqual([[], []]);
+      await update({ classification: "related", status: "pending" });
+    }
+    const retained = (values: Partial<typeof orderMail.$inferInsert>) =>
+      getDb(ctx.db)
+        .update(orderMail)
+        .set(values)
+        .where(eq(orderMail.id, original.id));
+    await retained({ rawChecksum: "c".repeat(64) });
+    expect(await labels()).toEqual([[], []]);
+    await retained({ rawChecksum: checksum });
+
+    const holder = await insertWithShortcode(ctx.db, "run", {
+      purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      ledgerPartyId: owner.id,
+      actorLedgerPartyShortcode: owner.shortcode,
+      actorUserId: ownerUserId,
+      actorName: "Synthetic report owner",
+      actorEmail: "report-owner@example.test",
+      status: "running",
+      trigger: "manual",
+    });
+    await update({ runId: holder.id, status: "researching" });
+    expect(await labels()).toEqual([[], []]);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed", endedAt: new Date() })
+      .where(eq(run.id, holder.id));
+    await update({ status: "unsettled" });
+    expect(await labels()).toEqual([["Reprocess email"], ["Reprocess email"]]);
+
+    await retained({ hasRetainedText: false, hasRetainedBody: false });
+    expect(await labels()).toEqual([[], []]);
+  });
+
   // Failure: a recent estimate window must not hide older actual costs or admit a foreign/checksum-mismatched Run.
   it("shows older actual frozen-source Run usage beyond fifty newer imports, including failed calls and unknown billing", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
