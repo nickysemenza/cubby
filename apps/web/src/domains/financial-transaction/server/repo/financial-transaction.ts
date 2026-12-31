@@ -135,6 +135,11 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
 
 import { moneyPatchSql, rethrowMoneyRefusal } from "./money-patches";
 import { refreshPaidPurchases } from "./spending-predictions";
+import {
+  financialTransactionAccountOwnerSetSql,
+  financialTransactionAccountOwnerSql,
+  unmatchedPurchaseChargeSql,
+} from "./unmatched-purchase-charge-sql";
 
 const accountName = sql<string | null>`(
   SELECT fa.name FROM "FinancialAccount" fa
@@ -197,10 +202,18 @@ export const financialTransactionScaffold = listScaffold(
     derived: {
       // An unnamed merchant leads a descending list.
       merchant: { sql: sql`${financialTransaction.merchant}`, nulls: "high" },
+      merchantExact: sql`NULLIF(btrim(${financialTransaction.merchant}), '')`,
       effectiveDate,
       cardholderId: recordPartyField(
         "financialTransaction",
         sql`${financialTransaction.id}`,
+      ),
+      accountOwnerId: {
+        value: financialTransactionAccountOwnerSql("FinancialTransaction"),
+        set: financialTransactionAccountOwnerSetSql,
+      },
+      unmatchedPurchaseCharge: unmatchedPurchaseChargeSql(
+        "FinancialTransaction",
       ),
       itemization: sql`${financialTransactionItemizationSql('"FinancialTransaction"."id"')}`,
       // Live: an integrity defect must surface without waiting for a quality refresh.

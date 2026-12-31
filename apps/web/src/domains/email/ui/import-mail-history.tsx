@@ -1,6 +1,6 @@
 import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -12,10 +12,23 @@ import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-type Scope = Pick<ControlledMailImportInput, "vendorId" | "vendorAccountId">;
+export type ImportMailHistoryScope = Pick<
+  ControlledMailImportInput,
+  "vendorId" | "vendorAccountId"
+>;
 
-function ImportMailHistory({ scope }: { scope: Scope }) {
-  const [open, setOpen] = useState(false);
+/** Controlled mail history import dialog (no trigger); confirmation stays identical to the account page. */
+export function ImportMailHistoryDialog({
+  scope,
+  open,
+  onOpenChange,
+  trigger,
+}: {
+  scope: ImportMailHistoryScope;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger?: ReactNode;
+}) {
   const [selectedMailbox, setSelectedMailbox] = useState("");
   const mail = useQuery({
     ...purchaseImport.mailImport.queryOptions({}),
@@ -26,9 +39,14 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
     success: "Mail history import requested",
     error: "Couldn't import mail history",
   });
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    if (!open && prevOpenRef.current) start.reset();
+    prevOpenRef.current = open;
+  }, [open, start]);
   const changeOpen = (nextOpen: boolean) => {
     if (!nextOpen) start.reset();
-    setOpen(nextOpen);
+    onOpenChange(nextOpen);
   };
   const mailboxes = mail.data?.mailboxes ?? [];
   const mailboxId =
@@ -40,11 +58,7 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
       onOpenChange={changeOpen}
       title="Import mail history"
       description={`Searches this ${scope.vendorAccountId ? "account’s Vendor" : "Vendor’s history"} in the selected mailbox, after any search already running there. Automatic imports keep running. Paid AI uses the household budget.`}
-      trigger={
-        <Button variant="outline" size="sm" onClick={() => changeOpen(true)}>
-          Import mail history
-        </Button>
-      }
+      trigger={trigger}
       primary={
         start.data
           ? undefined
@@ -82,6 +96,22 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
       ) : null}
       {start.data ? <EntityRefLink entity="run" id={start.data.run} /> : null}
     </Overlay>
+  );
+}
+
+function ImportMailHistory({ scope }: { scope: ImportMailHistoryScope }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <ImportMailHistoryDialog
+      scope={scope}
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+          Import mail history
+        </Button>
+      }
+    />
   );
 }
 
