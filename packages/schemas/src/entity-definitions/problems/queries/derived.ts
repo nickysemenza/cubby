@@ -14,29 +14,6 @@ import {
  */
 export const derivedProblemQueries = [
   defineProblem({
-    key: "duplicateProductIdentities",
-    problemClass: PROBLEM_CLASS.duplicateProductIdentities,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Each result is a brand and model group, not one product.",
-    },
-    freshness: { kind: "live" },
-    title: "Duplicate product identities",
-    description:
-      "Live, non-miscellaneous Products with a known brand and a nonblank model that share both values.",
-    emptyMessage: "No Products in this check share a brand and model.",
-    source: {
-      kind: "derived",
-      diagnostic: "duplicate-product-identities",
-      grain: "group",
-      operations: [
-        { label: "Group by brand and model" },
-        { label: "Keep groups of 2+ products" },
-      ],
-    },
-  }),
-  defineProblem({
     key: "orphanedProducts",
     quality: { rowChecks: [{ entity: "product", check: "product_orphaned" }] },
     problemClass: PROBLEM_CLASS.orphanedProducts,

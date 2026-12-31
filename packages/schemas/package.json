@@ -340,7 +340,6 @@
     "./purchase-raw-read": "./src/purchase-raw-read.ts",
     "./related-view-registry": "./src/related-view-registry.ts",
     "./work-queue-policy": "./src/work-queue-policy.ts",
-    "./problem-identities": "./src/problem-identities.ts",
     "./connected-view-definitions": "./src/connected-view-definitions.ts",
     "./entity-metadata-types": "./src/entity-metadata-types.ts",
     "./entity-roster-types": "./src/entity-roster-types.ts",

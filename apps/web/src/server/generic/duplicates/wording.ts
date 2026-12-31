@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity-core";
+import { displayGtin } from "@cubby/schemas/external-id";
 import { minorToMoney } from "@cubby/schemas/values/money";
 
 import { formatCurrency } from "~/lib/number-format";
@@ -148,6 +149,34 @@ type DuplicateEvidenceFactsByCode = {
   readonly bank_same_day_cross_snapshot_amount: {
     readonly amountMinor: bigint;
   };
+  readonly product_brand_conflict: {
+    readonly leftBrand: string | null;
+    readonly rightBrand: string | null;
+  };
+  readonly product_same_group: { readonly groupKey: string };
+  readonly product_variant_conflict: { readonly conflicts: readonly string[] };
+  readonly product_category_conflict: { readonly entity: "product" };
+  readonly product_unstated_variant: { readonly entity: "product" };
+  readonly product_shared_gtin: { readonly gtin: string };
+  readonly product_shared_exact_identifier: {
+    readonly kind: string;
+    readonly source: string | null;
+    readonly externalId: string;
+  };
+  readonly product_same_brand_model_variant: {
+    readonly brandName: string | null;
+    readonly model: string;
+    readonly color: string;
+    readonly size: string;
+  };
+  readonly product_same_brand_model: {
+    readonly brandName: string | null;
+    readonly model: string;
+  };
+  readonly product_same_brand_exact_name: {
+    readonly brandName: string | null;
+  };
+  readonly product_same_normalized_name: { readonly normalizedName: string };
 };
 
 type DuplicateEvidenceCode = keyof DuplicateEvidenceFactsByCode;
@@ -278,6 +307,33 @@ const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
     `Same account, merchant, and amount (${formatUsdMinor(amountMinor)}), ${formatDaysApart(daysApart)}`,
   bank_same_day_cross_snapshot_amount: ({ amountMinor }) =>
     `Same account and amount (${formatUsdMinor(amountMinor)}) on the same day from two bank sources, with different descriptions`,
+  product_brand_conflict: () => "Different brands",
+  product_same_group: () => "Grouped as different versions of the same item",
+  product_variant_conflict: ({ conflicts }) =>
+    conflicts.length > 0
+      ? `Different ${conflicts.join(", ")}`
+      : "Different size or variant",
+  product_category_conflict: () => "Different categories",
+  product_unstated_variant: () =>
+    "One names a specific variant the other does not",
+  product_shared_gtin: ({ gtin }) => `Same barcode, ${displayGtin(gtin)}`,
+  product_shared_exact_identifier: ({ kind, externalId }) => {
+    const label =
+      kind === "asin"
+        ? "Amazon ASIN"
+        : kind === "manufacturer_part"
+          ? "part number"
+          : kind === "retailer_sku"
+            ? "SKU"
+            : "identifier";
+    return `Same ${label}, ${externalId}`;
+  },
+  product_same_brand_model_variant: ({ model, color, size }) =>
+    `Same brand, model ${model}, color ${color}, and size ${size}`,
+  product_same_brand_model: ({ model }) => `Same brand and model, ${model}`,
+  product_same_brand_exact_name: ({ brandName }) =>
+    brandName ? `Same brand (${brandName}) and name` : "Same brand and name",
+  product_same_normalized_name: () => "Same name",
 };
 
 /** Format one structured evidence item using the central wording catalog. */

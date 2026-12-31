@@ -43,7 +43,6 @@ type ProblemGrain =
   | "proposal";
 
 export type DiagnosticKey =
-  | "duplicate-product-identities"
   | "orphaned-products"
   | "unconnected-entities"
   | "tools-used-outside-ownership"

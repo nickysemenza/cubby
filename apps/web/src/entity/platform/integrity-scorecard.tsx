@@ -191,12 +191,6 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
         "Multiple vendor records representing one business with split spend.",
       remediation: { kind: "route", to: "/work", label: "Review in Work" },
     },
-    duplicateProductIdentities: {
-      group: "hygiene",
-      title: "Duplicate product identities",
-      description: "Live products sharing the same brand and model.",
-      remediation: { kind: "route", to: "/work", label: "Review in Work" },
-    },
     duplicateIssuerOrderIds: {
       group: "hygiene",
       title: "Duplicate issuer order IDs",
@@ -304,7 +298,6 @@ const DISPLAY_ORDER: readonly ProblemKey[] = [
   "toolsUsedOutsideOwnership",
   "productsWithIslandedMappings",
   "duplicateVendors",
-  "duplicateProductIdentities",
   "duplicateIssuerOrderIds",
   "orphanedProducts",
   "unconnectedEntities",
