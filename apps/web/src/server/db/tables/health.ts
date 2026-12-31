@@ -287,34 +287,6 @@ export type HealthReadingTombstoneRow =
   typeof healthReadingTombstone.$inferSelect;
 
 /**
- * Deprecated legacy per-UUID locator table retained temporarily for zero-downtime
- * rollout (0 rows in production; unused by new code).
- */
-export const healthReadingLocator = pgTable(
-  "HealthReadingLocator",
-  {
-    streamId: integer("streamId")
-      .notNull()
-      .references(() => healthStream.id, { onDelete: "cascade" }),
-    uuid: uuid("uuid").notNull(),
-    segmentId: uuid("segmentId").references(() => healthArchiveSegment.id, {
-      onDelete: "set null",
-    }),
-    start: timestamp("start"),
-    end: timestamp("end"),
-    deleted: boolean("deleted").notNull().default(false),
-  },
-  (t) => [
-    primaryKey({ columns: [t.streamId, t.uuid] }),
-    index("HealthReadingLocator_stream_live_start_idx")
-      .on(t.streamId, t.start)
-      .where(sql`${t.deleted} = false AND ${t.start} IS NOT NULL`),
-  ],
-);
-
-export type HealthReadingLocatorRow = typeof healthReadingLocator.$inferSelect;
-
-/**
  * Durable outbox of R2 health archive object keys queued for deletion during
  * consent erasure. Rows are inserted in the same transaction that removes the
  * health DB state and deleted only after `bucket.delete` succeeds.

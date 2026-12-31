@@ -32,7 +32,6 @@ import {
   healthDay,
   healthOrigin,
   healthReading,
-  healthReadingLocator,
   healthReadingPart,
   healthReadingTombstone,
   healthStream,
@@ -624,7 +623,6 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     expect(mem.keys()).toEqual([]);
     expect(await client.select().from(healthArchiveSegment)).toEqual([]);
     expect(await client.select().from(healthReadingTombstone)).toEqual([]);
-    expect(await client.select().from(healthReadingLocator)).toEqual([]);
     expect(await client.select().from(healthReading)).toEqual([]);
     expect(await client.select().from(healthStream)).toEqual([]);
     expect(await client.select().from(healthDay)).toEqual([]);
@@ -1056,7 +1054,6 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     ).rejects.toThrow("failed verification");
     expect(await client.select().from(healthArchiveSegment)).toEqual([]);
     expect(await client.select().from(healthReadingTombstone)).toEqual([]);
-    expect(await client.select().from(healthReadingLocator)).toEqual([]);
     expect(mem.keys()).toEqual([]);
 
     // 2. Archive cleanly, prune hot rows, and prove verifyAndRestoreHealthSegment
@@ -1099,7 +1096,6 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       });
       await new Promise((resolve) => setTimeout(resolve, 40));
       // Erase the stream while holding the exclusive member lock.
-      await txClient.delete(healthReadingLocator);
       await txClient.delete(healthArchiveSegment);
       await txClient.delete(healthReading);
       await txClient.delete(healthOrigin);

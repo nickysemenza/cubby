@@ -72,7 +72,6 @@ import {
   healthDay,
   healthOrigin as origin,
   healthReading as reading,
-  healthReadingLocator,
   healthReadingPart as part,
   healthReadingTombstone,
   healthStream as stream,
@@ -464,9 +463,6 @@ export async function disconnectHealth(
     await client
       .delete(healthReadingTombstone)
       .where(inArray(healthReadingTombstone.streamId, streams));
-    await client
-      .delete(healthReadingLocator)
-      .where(inArray(healthReadingLocator.streamId, streams));
     await client
       .delete(healthArchiveSegment)
       .where(inArray(healthArchiveSegment.streamId, streams));

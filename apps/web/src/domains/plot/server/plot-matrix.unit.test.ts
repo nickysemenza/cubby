@@ -218,8 +218,7 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
         // 3b. Health archive segments / tombstones (unit matrix uses hot readings only)
         if (
           sqlText.includes('from "HealthArchiveSegment"') ||
-          sqlText.includes('from "HealthReadingTombstone"') ||
-          sqlText.includes('from "HealthReadingLocator"')
+          sqlText.includes('from "HealthReadingTombstone"')
         ) {
           return { rows: [], rowCount: 0 };
         }
