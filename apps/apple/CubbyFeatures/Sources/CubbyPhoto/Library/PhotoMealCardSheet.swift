@@ -44,13 +44,21 @@ private struct PhotoMealCardSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var detail: PhotoMealDetail?
     @State private var chosen: Set<String> = []
+    @State private var venue: PhotoMealRestaurantMatcher.Venue?
+    @State private var charge: PhotoMealRestaurantMatcher.Charge?
+    @State private var recipeName: String?
+    @State private var ready = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     header
-                    if let detail {
+                    if !card.restaurant.venues.isEmpty { restaurantFacts }
+                    if !card.restaurant.recipes.isEmpty { recipeChoices }
+                    if card.isLinked {
+                        if !card.photos.isEmpty { linkedPhotos }
+                    } else if let detail {
                         facts(for: detail.picked)
                         grid(detail.picked)
                         if !detail.leftOut.isEmpty {
@@ -79,20 +87,144 @@ private struct PhotoMealCardSheet: View {
                     Button("Close") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(card.isNew ? "Create meal" : "Add \(chosen.count)") {
-                        onConfirm(card.choosing(chosenPhotos))
-                    }
-                    .disabled(chosen.isEmpty || (card.isNew && chosenPhotos.first?.creationDate == nil))
-                    .accessibilityIdentifier("photos.shelf.confirm")
+                    Button(confirmTitle) { onConfirm(reviewedCard) }
+                        .disabled(!canConfirm)
+                        .accessibilityIdentifier("photos.shelf.confirm")
                 }
             }
         }
         .task {
-            guard detail == nil else { return }
+            guard !ready else { return }
+            venue = card.venue
+            charge = card.charge
+            recipeName = card.recipeName
+            ready = true
+            guard !card.isLinked else { return }
             let result = await loadDetail()
             guard !Task.isCancelled else { return }
             chosen = Set(result.picked.map(\.id))
             detail = result
+        }
+    }
+
+    private var reviewedCard: PhotoMealCard {
+        var result = card.isLinked ? card : card.choosing(chosenPhotos)
+        result.venue = venue
+        result.charge = charge
+        result.recipeName = recipeName
+        return result
+    }
+
+    private var confirmTitle: String {
+        if card.isLinked { return "Save details" }
+        return card.isNew ? "Create meal" : "Add \(chosen.count)"
+    }
+
+    private var canConfirm: Bool {
+        if card.isLinked { return ready && reviewedCard.canLink }
+        return !chosen.isEmpty && (!card.isNew || chosenPhotos.first?.creationDate != nil)
+    }
+
+    private var restaurantFacts: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("Restaurant").font(.cubbyTitle)
+                Text("The photos were taken nearby.").font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                ForEach(card.restaurant.venues, id: \.self) { option in
+                    choice(option.name, detail: option.address, selected: option == venue) {
+                        venue = option == venue ? nil : option
+                        if let venue, let charge, !card.restaurant.agrees(venue, with: charge) {
+                            self.charge = nil
+                        }
+                    }
+                }
+            }
+            Separator(inset: CubbyTokens.Space.sm)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("Card charge").font(.cubbyTitle)
+                Text(card.hasSavedCharge ? "Already linked." : "The merchant name and date fit this meal.")
+                    .font(.cubbyLabel)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                ForEach(card.restaurant.charges, id: \.sourceTransactionRecordId) { option in
+                    let day =
+                        DatePresentation.format(day: option.statementDate.rawValue, as: .monthDay)
+                        ?? option.statementDate.rawValue
+                    let amount = ValueFormat.currency(option.amount)
+                    if card.hasSavedCharge {
+                        Text("\(amount) · \(day)").font(.cubbyBody)
+                    } else {
+                        chargeChoice(option, label: "\(amount) · \(day)")
+                    }
+                }
+            }
+        }
+        .padding(CubbyTokens.Space.sm)
+        .background(CubbyTokens.surface, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
+        .overlay {
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet)
+                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+        }
+    }
+
+    private func chargeChoice(_ option: PhotoMealRestaurantMatcher.Charge, label: String) -> some View {
+        choice(
+            label,
+            detail: [option.displayMerchant, option.accountLabel].compactMap { $0 }.joined(separator: " · "),
+            selected: option == charge
+        ) {
+            charge = option == charge ? nil : option
+            if let venue, let charge, !card.restaurant.agrees(venue, with: charge) { self.venue = nil }
+        }
+    }
+
+    private var recipeChoices: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text("Recent recipes").font(.cubbyTitle)
+            ForEach(card.restaurant.recipes, id: \.self) { name in
+                choice(name, detail: nil, selected: recipeName == name) {
+                    recipeName = recipeName == name ? nil : name
+                }
+            }
+        }
+    }
+
+    private func choice(_ label: String, detail: String?, selected: Bool, action: @escaping () -> Void)
+        -> some View
+    {
+        Button(action: action) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text(label).font(.cubbyBody)
+                    if let detail {
+                        Text(detail).font(.cubbyLabel).foregroundStyle(CubbyTokens.foregroundSecondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(selected ? CubbyIcon.success : .incomplete)
+                    .foregroundStyle(selected ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private var linkedPhotos: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 106))]) {
+            ForEach(card.photos) { photo in
+                Button {
+                    onViewPhoto(photo.id)
+                } label: {
+                    PhotoMealThumbnail(item: photo, library: library, isVisible: true)
+                        .aspectRatio(1, contentMode: .fit)
+                        .clipShape(.rect(cornerRadius: CubbyTokens.Radius.well))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View photo")
+            }
         }
     }
 
