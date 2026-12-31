@@ -99,11 +99,17 @@ private struct RecordPeekSpecimen: View {
         )
 
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            RecordPeekContent(ref: ref, row: row, failed: false)
+            RecordPeekContent(ref: ref, state: .loaded(row))
             Divider()
-            RecordPeekContent(ref: ref, row: nil, failed: false)
+            RecordPeekContent(ref: ref, state: .loading)
             Divider()
-            RecordPeekContent(ref: ref, row: nil, failed: true)
+            RecordPeekContent(ref: ref, state: .deleted)
+            Divider()
+            RecordPeekContent(
+                ref: ref,
+                state: .failed(KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase)),
+                onRetry: {}
+            )
         }
     }
 }
