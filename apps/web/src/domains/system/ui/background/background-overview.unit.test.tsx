@@ -1,4 +1,7 @@
-import type { BackgroundOverview } from "@cubby/schemas/background-overview";
+import {
+  BACKGROUND_ACCOUNT_LIMIT_MAX,
+  type BackgroundOverview,
+} from "@cubby/schemas/background-overview";
 import {
   fireEvent,
   render,
@@ -20,9 +23,13 @@ import {
   PINNED_NOW_MS,
   SYNTH_ACCOUNT_OWNER,
   SYNTH_ACCOUNT_RESTRICTED,
+  SYNTH_PARTY_A,
+  SYNTH_PARTY_B,
   SYNTH_RUN_MAIN,
   SYNTH_RUN_PARENT,
   SYNTH_RUN_PREV,
+  SYNTH_RUN_STALLED,
+  SYNTH_VENDOR_A,
 } from "./background-overview.fixtures";
 import {
   redirectSearchFromPipelines,
@@ -42,9 +49,11 @@ afterEach(() => {
 
 function renderOverview(overview: BackgroundOverview) {
   vi.useFakeTimers({ now: PINNED_NOW_MS, toFake: ["Date"] });
+  const overviewCalls: unknown[] = [];
   harness = createBrowserTestHarness();
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "observability.backgroundOverview") {
+      overviewCalls.push(input);
       return { ok: true, data: overview as unknown as OperationWireValue };
     }
     if (operation === "observability.vendorAccountOverview") {
@@ -55,8 +64,12 @@ function renderOverview(overview: BackgroundOverview) {
           : buildSyntheticOwnerAccountOverview();
       return { ok: true, data: data as unknown as OperationWireValue };
     }
+    if (operation === "entityMedia.displayImages") {
+      return { ok: true, data: {} as unknown as OperationWireValue };
+    }
     if (operation === "entity.list") {
       const req = input as {
+        entity?: string;
         fields?: string[];
         filters?: { ids?: string[] };
         pagination?: { pageIndex: number; pageSize: number };
@@ -82,70 +95,330 @@ function renderOverview(overview: BackgroundOverview) {
     }
     throw new Error(`Unexpected operation ${operation}`);
   });
-  return render(<BackgroundOverviewView />, { wrapper: harness.wrapper });
+  const utils = render(<BackgroundOverviewView />, {
+    wrapper: harness.wrapper,
+  });
+  return { ...utils, overviewCalls };
+}
+
+function goalRow(goalId: string): HTMLElement {
+  const el = document.querySelector(`[data-goal-id="${goalId}"]`);
+  if (!el) throw new Error(`Goal row ${goalId} not found`);
+  return el as HTMLElement;
+}
+
+function firstColumnTexts(table: HTMLElement): string[] {
+  return Array.from(table.querySelectorAll("tbody tr")).map((row) => {
+    const cell = row.querySelector("td");
+    const pillName = cell?.querySelector("[data-record-pill-name]");
+    return (pillName?.textContent ?? cell?.textContent ?? "").trim();
+  });
 }
 
 describe("BackgroundOverviewView", () => {
-  it("renders all four progress kinds distinctly without faking percentages and keeps overlap notes visible", async () => {
-    renderOverview(buildSyntheticBackgroundOverview());
+  it("requests accountLimit BACKGROUND_ACCOUNT_LIMIT_MAX and renders all four progress kinds with trend and oldestWaitingAt", async () => {
+    const { overviewCalls } = renderOverview(
+      buildSyntheticBackgroundOverview(),
+    );
 
-    const table = await screen.findByRole("table", {
-      name: "Background work goals",
+    await screen.findByTestId("goal-ledger");
+    expect(overviewCalls).toContainEqual({
+      accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
     });
 
-    // Fraction progress has a real progressbar and percentage.
-    const importRow = table
-      .querySelector('[data-goal-id="import_order_email"]')!
-      .closest("tr")!;
-    expect(within(importRow).getByRole("progressbar")).toBeInTheDocument();
-    expect(importRow.textContent).toContain("84%");
+    // Fraction progress has a real progressbar, percentage, trend with ETA, and oldestWaitingAt.
+    const importGoal = goalRow("import_order_email");
+    expect(within(importGoal).getByRole("progressbar")).toBeInTheDocument();
+    expect(importGoal.textContent).toContain("84%");
+    expect(importGoal.textContent).toContain(
+      "+142 since Nov 8 · about Nov 28 at this pace",
+    );
+    expect(importGoal.textContent).toContain(
+      "Oldest waiting email received Nov 10, 2026",
+    );
 
-    // Cursor progress shows the date label with NO progressbar and NO percentage.
-    const shopRow = table
-      .querySelector('[data-goal-id="shop_order_history"]')!
-      .closest("tr")!;
-    expect(within(shopRow).queryByRole("progressbar")).toBeNull();
-    expect(shopRow.textContent).toContain("Back to Mar 14, 2025");
-    expect(shopRow.textContent).not.toMatch(/\d+%/u);
+    // Trend without estimatedFinishDay omits the pace suffix.
+    const sortGoal = goalRow("sort_retained_mail");
+    expect(sortGoal.textContent).toContain("+64 since Nov 8");
+    expect(sortGoal.textContent).not.toContain("at this pace");
+
+    // Null trend shows no trend line.
+    const photosGoal = goalRow("photos_and_search");
+    expect(photosGoal.textContent).not.toContain("since ");
+
+    // Cursor progress shows date label with NO progressbar and NO percentage.
+    const shopGoal = goalRow("shop_order_history");
+    expect(within(shopGoal).queryByRole("progressbar")).toBeNull();
+    expect(shopGoal.textContent).toContain("Back to Mar 14, 2025");
+    expect(shopGoal.textContent).not.toMatch(/\d+%/u);
 
     // Freshness progress shows time only with NO progressbar and NO percentage.
-    const mailRow = table
-      .querySelector('[data-goal-id="read_new_mail"]')!
-      .closest("tr")!;
-    expect(within(mailRow).queryByRole("progressbar")).toBeNull();
-    expect(mailRow.textContent).toContain("Checked 12:30 PM");
-    expect(mailRow.textContent).not.toMatch(/\d+%/u);
+    const mailGoal = goalRow("read_new_mail");
+    expect(within(mailGoal).queryByRole("progressbar")).toBeNull();
+    expect(mailGoal.textContent).toContain("Checked 12:30 PM");
+    expect(mailGoal.textContent).not.toMatch(/\d+%/u);
 
     // Count progress shows open count with NO progressbar and NO percentage.
-    const questionsRow = table
-      .querySelector('[data-goal-id="questions_for_you"]')!
-      .closest("tr")!;
-    expect(within(questionsRow).queryByRole("progressbar")).toBeNull();
-    expect(questionsRow.textContent).toContain("12 open questions");
-    expect(questionsRow.textContent).not.toMatch(/\d+%/u);
+    const questionsGoal = goalRow("questions_for_you");
+    expect(within(questionsGoal).queryByRole("progressbar")).toBeNull();
+    expect(questionsGoal.textContent).toContain("12 open questions");
+    expect(questionsGoal.textContent).not.toMatch(/\d+%/u);
 
-    // Expanding Import order email reveals overlapNote, sources, and shared accounts.
+    // Running goal renders up to 2 active runs, Stalled badge, and +1 more link.
+    const activeList = within(importGoal).getByRole("list", {
+      name: "Active runs for Import order email",
+    });
+    expect(
+      activeList.querySelector(`a[href*="${SYNTH_RUN_MAIN}"]`),
+    ).not.toBeNull();
+    expect(
+      activeList.querySelector(`a[href*="${SYNTH_RUN_STALLED}"]`),
+    ).not.toBeNull();
+    expect(within(activeList).getByText("Stalled")).toBeVisible();
+    expect(
+      within(activeList).getByRole("link", { name: "+1 more" }),
+    ).toHaveAttribute("href", "/system/runs");
+  });
+
+  it("renders per-goal compact tables with correct columns, default sort, click-to-sort, show all in place, no Shared badge, and overlap footnote", async () => {
+    const { overviewCalls } = renderOverview(
+      buildSyntheticBackgroundOverview(),
+    );
+    await screen.findByTestId("goal-ledger");
+    const callsBeforeExpand = overviewCalls.length;
+
+    // 1. sort_mail: Member, Sorted, Left to sort, Done %. Most left first (Sam 45 before Alex 12).
     fireEvent.click(
-      within(importRow).getByRole("button", {
-        name: "Expand Import order email",
+      screen.getByRole("button", { name: "Expand Sort saved mail" }),
+    );
+    const sortTable = screen.getByRole("table", {
+      name: "Sort saved mail by member",
+    });
+    expect(
+      within(sortTable).getByRole("columnheader", { name: "Left to sort" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(firstColumnTexts(sortTable)).toEqual(["Sam", "Alex"]);
+    expect(
+      sortTable.querySelector(`a[href*="${SYNTH_PARTY_B}"]`),
+    ).not.toBeNull();
+    expect(
+      sortTable.querySelector(`a[href*="${SYNTH_PARTY_A}"]`),
+    ).not.toBeNull();
+
+    // Click to sort ascending on Left to sort flips to Alex, Sam.
+    fireEvent.click(
+      within(sortTable).getByRole("button", { name: "Left to sort" }),
+    );
+    expect(
+      within(sortTable).getByRole("columnheader", { name: "Left to sort" }),
+    ).toHaveAttribute("aria-sort", "ascending");
+    expect(firstColumnTexts(sortTable)).toEqual(["Alex", "Sam"]);
+
+    // 2. import_mail: Account, Waiting, Tried no order, Failed, Last import.
+    // Default: most waiting, then most tried (Example Grocer 9, Sample Hardware 6, Harbor Pharmacy 4/62, North Roasters 4/15...).
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand Import order email" }),
+    );
+    const importGoal = goalRow("import_order_email");
+    // Latest strip appears above the table and opens the Why panel.
+    const latestBtn = within(importGoal).getByRole("button", {
+      name: /Latest:.*Sample Seeds/i,
+    });
+    expect(latestBtn).toBeVisible();
+    fireEvent.click(latestBtn);
+    expect(
+      screen
+        .getAllByTestId("why-panel")
+        .some((panel) =>
+          panel.textContent?.includes("Sample Seeds · 2023 order"),
+        ),
+    ).toBe(true);
+
+    const importTable = within(importGoal).getByRole("table", {
+      name: "Alex · Retained order mail",
+    });
+    expect(
+      within(importTable).getByRole("columnheader", { name: "Waiting" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(
+      within(importTable).getByRole("columnheader", { name: "Tried no order" }),
+    ).toHaveAttribute("aria-sort", "none");
+
+    // Shows first 10 rows initially and ties on waiting=4 break by triedNoOrder (Harbor 62 before North 15).
+    const initialImportRows = firstColumnTexts(importTable);
+    expect(initialImportRows).toHaveLength(10);
+    expect(initialImportRows.slice(0, 4)).toEqual([
+      "Example Grocer · Alex",
+      "Sample Hardware · Sam",
+      "Harbor Pharmacy · Alex",
+      "North Roasters · Alex",
+    ]);
+
+    // No Shared badge anywhere in the ledger.
+    expect(screen.queryByText("Shared")).toBeNull();
+
+    // Overlap + notImportable footnote appears quietly below table (never extraRowCount).
+    expect(
+      within(importGoal).getByText(
+        "5 counted in more than one account · 2 not tied to an account · 3 can't be imported",
+      ),
+    ).toBeVisible();
+
+    // Show all 12 accounts expands IN PLACE with NO refetch, then Show fewer collapses back to 10.
+    fireEvent.click(
+      within(importGoal).getByRole("button", {
+        name: "Show all 12 accounts",
       }),
     );
-    expect(screen.getByText(/counts each email once/i)).toBeVisible();
+    expect(firstColumnTexts(importTable)).toHaveLength(12);
+    expect(overviewCalls.length).toBe(callsBeforeExpand);
+
     fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand Alex · Retained order mail",
-      }),
+      within(importGoal).getByRole("button", { name: "Show fewer" }),
     );
-    expect(screen.getByText("Example Grocer · Alex")).toBeVisible();
-    expect(screen.getAllByText("Shared").length).toBeGreaterThan(0);
-    expect(screen.getByText("Showing 2 of 5 accounts")).toBeVisible();
+    expect(firstColumnTexts(importTable)).toHaveLength(10);
+
+    // Clicking Tried no order sorts descending with aria-sort and persists across refresh.
+    fireEvent.click(
+      within(importTable).getByRole("button", { name: "Tried no order" }),
+    );
+    expect(
+      within(importTable).getByRole("columnheader", { name: "Tried no order" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(firstColumnTexts(importTable)[0]).toBe("Example Grocer · Alex");
+    expect(firstColumnTexts(importTable)[1]).toBe("Pine Outdoor · Alex");
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(overviewCalls.length).toBeGreaterThan(callsBeforeExpand);
+    });
+    expect(
+      within(importTable).getByRole("columnheader", { name: "Tried no order" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(firstColumnTexts(importTable)[1]).toBe("Pine Outdoor · Alex");
+
+    // 3. itemize: Account, Itemized, Missing items, Status. Most missing first.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand Itemize purchases" }),
+    );
+    const itemizeTable = screen.getByRole("table", {
+      name: "Verified retailer accounts",
+    });
+    expect(
+      within(itemizeTable).getByRole("columnheader", { name: "Missing items" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(firstColumnTexts(itemizeTable)).toEqual([
+      "Example Grocer · Alex",
+      "Sample Seeds · Alex",
+      "Sample Hardware · Sam",
+    ]);
+    // Status shows only for running/failed rows, never repeating "2 left" on waiting rows.
+    const itemizeRows = Array.from(itemizeTable.querySelectorAll("tbody tr"));
+    expect(itemizeRows[0]!.textContent).toContain("Repairing");
+    expect(itemizeRows[1]!.textContent).toContain("Failed");
+    expect(itemizeRows[2]!.textContent).not.toContain("2 left");
+
+    // 4. charges: Merchant, Charges, Total. Highest total first; Vendor pill for known vendor, plain text for unknown/unnamed.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand Match payments" }),
+    );
+    const chargesTable = screen.getByRole("table", {
+      name: "Unmatched charges by merchant",
+    });
+    expect(
+      within(chargesTable).getByRole("columnheader", { name: "Total" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(firstColumnTexts(chargesTable)).toEqual([
+      "MAPLE BAKERY POS #7",
+      "Example Grocer",
+      "Unnamed merchant",
+    ]);
+    expect(
+      chargesTable.querySelector(`a[href*="${SYNTH_VENDOR_A}"]`),
+    ).not.toBeNull();
+    // Unknown & unnamed merchants are plain text, not links.
+    expect(
+      within(chargesTable).queryByRole("link", { name: "MAPLE BAKERY POS #7" }),
+    ).toBeNull();
+    expect(
+      within(chargesTable).queryByRole("link", { name: "Unnamed merchant" }),
+    ).toBeNull();
+
+    // 5. research: Account, Researched, Left, Failed. Most left first; null failed shows em dash with title.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand Research products" }),
+    );
+    const researchTable = screen.getByRole("table", {
+      name: "Retailer store listings (Chrome)",
+    });
+    expect(
+      within(researchTable).getByRole("columnheader", { name: "Left" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    expect(firstColumnTexts(researchTable)).toEqual([
+      "Example Grocer · Alex",
+      "Sample Hardware · Sam",
+    ]);
+    const unrecordedFailed = within(researchTable).getAllByTitle(
+      "Failed count is not recorded per account",
+    );
+    expect(unrecordedFailed).toHaveLength(2);
+    expect(unrecordedFailed[0]!.textContent).toBe("—");
+  });
+
+  it("filters Needs you to member blockers while excluding deliberately off goals, provider retries, and quiet hours", async () => {
+    renderOverview(buildSyntheticBackgroundOverview({ night: true }));
+    await screen.findByTestId("goal-ledger");
+
+    const filters = screen.getByRole("group", {
+      name: "Filter goals by state",
+    });
+    fireEvent.click(
+      within(filters).getByRole("button", { name: /^Needs you/ }),
+    );
+
+    const ledger = screen.getByTestId("goal-ledger");
+    // Includes active goals with actor === "member".
+    expect(
+      ledger.querySelector('[data-goal-id="questions_for_you"]'),
+    ).not.toBeNull();
+    expect(
+      ledger.querySelector('[data-goal-id="match_payments"]'),
+    ).not.toBeNull();
+    // Excludes off goal even though its blocker actor is "member".
+    expect(
+      ledger.querySelector('[data-goal-id="find_old_order_email"]'),
+    ).toBeNull();
+    // Excludes provider rate limit retry.
+    expect(
+      ledger.querySelector('[data-goal-id="shop_order_history"]'),
+    ).toBeNull();
+    // Excludes quiet hours blockers.
+    expect(ledger.querySelector('[data-goal-id="read_new_mail"]')).toBeNull();
+    expect(
+      ledger.querySelector('[data-goal-id="sort_retained_mail"]'),
+    ).toBeNull();
+  });
+
+  it("finds accounts beyond the first 10 when searching", async () => {
+    renderOverview(buildSyntheticBackgroundOverview());
+    await screen.findByTestId("goal-ledger");
+
+    const search = screen.getByRole("searchbox", {
+      name: "Filter goals, sources, or accounts",
+    });
+    fireEvent.change(search, { target: { value: "River Bikes" } });
+
+    const importTable = screen.getByRole("table", {
+      name: "Alex · Retained order mail",
+    });
+    expect(firstColumnTexts(importTable)).toEqual(["River Bikes · Alex"]);
   });
 
   it("never shows unknown goals under Caught up and surfaces an Unknown filter only when present", async () => {
     const first = renderOverview(
       buildSyntheticBackgroundOverview({ includeUnknown: false }),
     );
-    await screen.findByRole("table", { name: "Background work goals" });
+    await screen.findByTestId("goal-ledger");
     const filters = screen.getByRole("group", {
       name: "Filter goals by state",
     });
@@ -157,7 +430,7 @@ describe("BackgroundOverviewView", () => {
     harness?.dispose();
 
     renderOverview(buildSyntheticBackgroundOverview({ includeUnknown: true }));
-    await screen.findByRole("table", { name: "Background work goals" });
+    await screen.findByTestId("goal-ledger");
     const withUnknownFilters = screen.getByRole("group", {
       name: "Filter goals by state",
     });
@@ -170,20 +443,17 @@ describe("BackgroundOverviewView", () => {
     fireEvent.click(
       within(withUnknownFilters).getByRole("button", { name: /^Caught up/ }),
     );
-    const table = screen.getByRole("table", { name: "Background work goals" });
+    const ledger = screen.getByTestId("goal-ledger");
     expect(
-      table.querySelector('[data-goal-id="photos_and_search"]'),
+      ledger.querySelector('[data-goal-id="photos_and_search"]'),
     ).not.toBeNull();
     expect(
-      table.querySelector('[data-goal-id="research_products"]'),
+      ledger.querySelector('[data-goal-id="research_products"]'),
     ).toBeNull();
 
     // Filtering to Unknown shows it with unavailable/unknown presentation.
     fireEvent.click(unknownBtn);
-    const unknownRow = table
-      .querySelector('[data-goal-id="research_products"]')!
-      .closest("tr")!;
-    expect(unknownRow).not.toBeNull();
+    const unknownRow = goalRow("research_products");
     expect(
       unknownRow.querySelector('[data-goal-state="unknown"]'),
     ).not.toBeNull();
@@ -211,7 +481,6 @@ describe("BackgroundOverviewView", () => {
       ),
     ).toBeVisible();
 
-    // Run, predecessor, and parent shortcodes render as links/pills.
     await waitFor(() => {
       expect(
         whyPanel.querySelector(`a[href*="${SYNTH_RUN_MAIN}"]`),
@@ -231,21 +500,29 @@ describe("BackgroundOverviewView", () => {
     ).toBeVisible();
   });
 
-  it("explains restricted ownership in the account inspector and hides private details", async () => {
+  it("opens the account inspector on row click or Enter while keeping pill clicks independent", async () => {
     renderOverview(buildSyntheticBackgroundOverview());
+    await screen.findByTestId("goal-ledger");
 
-    await screen.findByRole("table", { name: "Background work goals" });
     fireEvent.click(
       screen.getByRole("button", { name: "Expand Import order email" }),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Expand Alex · Retained order mail" }),
-    );
+    const importTable = screen.getByRole("table", {
+      name: "Alex · Retained order mail",
+    });
 
-    // Restricted account belongs to Sam Example.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Sample Hardware · Sam" }),
-    );
+    // Clicking the entity pill link inside the row does not open the inspector.
+    const pillLink = within(importTable).getByRole("link", {
+      name: "Sample Hardware · Sam",
+    });
+    fireEvent.click(pillLink);
+    expect(screen.queryByTestId("account-inspector-body")).toBeNull();
+
+    // Clicking the row cell opens the restricted account inspector.
+    const restrictedCell = within(importTable).getByRole("cell", {
+      name: "Inspect Sample Hardware · Sam",
+    });
+    fireEvent.click(restrictedCell);
     const body = await screen.findByTestId("account-inspector-body");
     expect(body.textContent).toContain(
       "Private mail, Chrome status, and private Runs for this account belong to Sam Example.",
@@ -253,10 +530,11 @@ describe("BackgroundOverviewView", () => {
     expect(within(body).queryByText("Recent Runs")).toBeNull();
     expect(within(body).getByText("Itemize purchases")).toBeVisible();
 
-    // Owner account shows Chrome redirect back-off, shared brand note, and recent Runs.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Example Grocer · Alex" }),
-    );
+    // Pressing Enter on the owner row cell switches to the owner inspector.
+    const ownerCell = within(importTable).getByRole("cell", {
+      name: "Inspect Example Grocer · Alex",
+    });
+    fireEvent.keyDown(ownerCell, { key: "Enter" });
     await screen.findByText(/Unattended Chrome reads are backed off/i);
     expect(
       screen.getByText(/2 brands share order email senders/i),

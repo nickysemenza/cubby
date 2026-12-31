@@ -1,8 +1,13 @@
-import type { BackgroundOverview } from "@cubby/schemas/background-overview";
+import {
+  BACKGROUND_ACCOUNT_LIMIT_MAX,
+  type BackgroundOverview,
+} from "@cubby/schemas/background-overview";
+import type { EntityRef } from "@cubby/schemas/entity";
 import type { VendorAccountShortcode } from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
+import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
@@ -27,7 +32,9 @@ import {
 import { StuckItemsSection } from "./stuck-items-section";
 
 const overviewQueryOptions = () =>
-  observability.backgroundOverview.queryOptions({});
+  observability.backgroundOverview.queryOptions({
+    accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+  });
 
 function NoSnapshotNotice({
   meta,
@@ -92,17 +99,26 @@ export function BackgroundOverviewView({
     : localAccountId;
 
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [mobileWhyOpen, setMobileWhyOpen] = useState(false);
+  const [whyPanelOpen, setWhyPanelOpen] = useState(false);
 
   const setAccount = (next: VendorAccountShortcode | null) => {
-    if (next) setMobileWhyOpen(false);
+    if (next) setWhyPanelOpen(false);
     if (onSelectAccountUrl) onSelectAccountUrl(next);
     else setLocalAccountId(next);
   };
 
+  const openWhyEvent = (eventId: string) => {
+    setAccount(null);
+    setSelectedEventId(eventId);
+    setWhyPanelOpen(true);
+  };
+
   const refresh = useMutation({
     mutationFn: () =>
-      observability.backgroundOverview.call({ forceRefresh: true }),
+      observability.backgroundOverview.call({
+        forceRefresh: true,
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+      }),
     onSuccess: (next) => {
       queryClient.setQueryData(overviewQueryOptions().queryKey, next);
     },
@@ -129,17 +145,46 @@ export function BackgroundOverviewView({
     ? knownAccounts.indexOf(selectedAccountId)
     : -1;
 
-  const activeMobileEvent = useMemo(() => {
-    if (!isPhone || !mobileWhyOpen || !data || !selectedEventId) return null;
+  const topLevelImageRefs = useMemo<EntityRef[]>(() => {
+    if (!data) return [];
+    const refs: EntityRef[] = [];
+    for (const item of data.activeNow.items) {
+      refs.push({ entityKind: "run", entityId: item.runId });
+    }
+    for (const event of data.recentEvents) {
+      if (event.runId) refs.push({ entityKind: "run", entityId: event.runId });
+      if (event.vendorAccountId) {
+        refs.push({
+          entityKind: "vendorAccount",
+          entityId: event.vendorAccountId,
+        });
+      } else if (event.vendorId) {
+        refs.push({ entityKind: "vendor", entityId: event.vendorId });
+      }
+      if (event.memberShortcode) {
+        refs.push({
+          entityKind: "ledgerParty",
+          entityId: event.memberShortcode,
+        });
+      }
+    }
+    for (const item of data.stuck.items) {
+      if (item.runId) refs.push({ entityKind: "run", entityId: item.runId });
+    }
+    return refs;
+  }, [data]);
+
+  const activeInspectorEvent = useMemo(() => {
+    if (!whyPanelOpen || !data || !selectedEventId) return null;
     return (
       data.recentEvents.find((event) => event.id === selectedEventId) ?? null
     );
-  }, [data, isPhone, mobileWhyOpen, selectedEventId]);
+  }, [data, whyPanelOpen, selectedEventId]);
 
-  const mobileEventIndex =
-    activeMobileEvent && data
+  const inspectorEventIndex =
+    activeInspectorEvent && data
       ? data.recentEvents.findIndex(
-          (event) => event.id === activeMobileEvent.id,
+          (event) => event.id === activeInspectorEvent.id,
         )
       : -1;
 
@@ -158,21 +203,22 @@ export function BackgroundOverviewView({
           : undefined
       }
     />
-  ) : activeMobileEvent && data ? (
+  ) : activeInspectorEvent && data ? (
     <WhyEventSidePanel
-      event={activeMobileEvent}
-      goal={data.goals.find((goal) => goal.id === activeMobileEvent.goalId)}
-      onClose={() => setMobileWhyOpen(false)}
+      event={activeInspectorEvent}
+      goal={data.goals.find((goal) => goal.id === activeInspectorEvent.goalId)}
+      onClose={() => setWhyPanelOpen(false)}
       onPrev={
-        mobileEventIndex > 0
+        inspectorEventIndex > 0
           ? () =>
-              setSelectedEventId(data.recentEvents[mobileEventIndex - 1]!.id)
+              setSelectedEventId(data.recentEvents[inspectorEventIndex - 1]!.id)
           : undefined
       }
       onNext={
-        mobileEventIndex >= 0 && mobileEventIndex < data.recentEvents.length - 1
+        inspectorEventIndex >= 0 &&
+        inspectorEventIndex < data.recentEvents.length - 1
           ? () =>
-              setSelectedEventId(data.recentEvents[mobileEventIndex + 1]!.id)
+              setSelectedEventId(data.recentEvents[inspectorEventIndex + 1]!.id)
           : undefined
       }
       onInspectAccount={(accountId) => setAccount(accountId)}
@@ -181,13 +227,13 @@ export function BackgroundOverviewView({
 
   const inspectorTitle = selectedAccountId
     ? "Retailer account"
-    : activeMobileEvent
-      ? activeMobileEvent.subject
+    : activeInspectorEvent
+      ? activeInspectorEvent.subject
       : "Inspector";
 
   const handleCloseInspector = () => {
     if (selectedAccountId) setAccount(null);
-    else setMobileWhyOpen(false);
+    else setWhyPanelOpen(false);
   };
 
   if (read.isError && !overview) {
@@ -228,7 +274,7 @@ export function BackgroundOverviewView({
             onRefresh={() => refresh.mutate()}
           />
         ) : (
-          <>
+          <EntityDisplayImagesProvider refs={topLevelImageRefs}>
             <SharedLimitsStrip
               limits={data.sharedLimits}
               onOpenProviders={onOpenProviders}
@@ -237,8 +283,11 @@ export function BackgroundOverviewView({
             <GoalLedger
               goals={data.goals}
               runsByHour={data.runsByHour}
+              activeItems={data.activeNow.items}
+              recentEvents={data.recentEvents}
               selectedAccountId={selectedAccountId}
               onSelectAccount={(accountId) => setAccount(accountId)}
+              onOpenWhyEvent={openWhyEvent}
             />
 
             <RecentActivitySection
@@ -249,7 +298,7 @@ export function BackgroundOverviewView({
                 setSelectedEventId(eventId);
                 if (isPhone) {
                   setAccount(null);
-                  setMobileWhyOpen(true);
+                  setWhyPanelOpen(true);
                 }
               }}
               onInspectAccount={(accountId) => setAccount(accountId)}
@@ -266,7 +315,7 @@ export function BackgroundOverviewView({
                   refresh.mutate();
               }}
             />
-          </>
+          </EntityDisplayImagesProvider>
         )}
       </Stack>
     </FloatingInspectorLayout>

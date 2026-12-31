@@ -12,7 +12,6 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { LockIcon } from "~/ui/icons/lock.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
-import { Badge } from "~/ui/primitives/badge";
 import { buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -187,13 +186,8 @@ function AccountOverviewBody({ data }: { data: VendorAccountOverview }) {
           {goals.map((entry) => (
             <li key={entry.goalId} className="space-y-1.5 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
-                  <span>{entry.goalLabel}</span>
-                  {entry.countsShared ? (
-                    <Badge variant="outline" size="xs">
-                      Shared
-                    </Badge>
-                  ) : null}
+                <span className="text-sm font-medium text-foreground">
+                  {entry.goalLabel}
                 </span>
                 <GoalStateBadge state={entry.state} label={entry.stateLabel} />
               </div>
