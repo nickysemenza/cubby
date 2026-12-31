@@ -1,12 +1,13 @@
 import { type ActorContext, systemActor } from "@cubby/schemas/context";
-import type { ExpenseId } from "@cubby/schemas/identifiers";
+import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
+import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { searchDocument } from "~/server/db/retained-tables";
+import { importSourceOrder, searchDocument } from "~/server/db/retained-tables";
 import {
   redirectAndTombstoneEntityIdentities,
   tombstoneEntityIdentities,
@@ -20,6 +21,29 @@ export function internalStep({
 }: ActorContext): ActorContext {
   const within = runId ?? receiptRunId;
   return within ? auditedInRun(systemActor(), within) : systemActor();
+}
+
+/** Purchase IDs backed by either an accepted SourceOrderObservation or a legacy ImportSourceOrder. */
+export async function purchaseIdsWithAcceptedOrderSource(
+  db: Database,
+  purchaseIds: readonly PurchaseId[],
+): Promise<Set<PurchaseId>> {
+  if (!purchaseIds.length) return new Set();
+  const q = repositoryQueries(db);
+  const acceptedSub = acceptedOrdersBoundTo((id) =>
+    inArray(id, [...purchaseIds]),
+  );
+  const [acceptedObs, legacyOrders] = await Promise.all([
+    q.select({ purchaseId: acceptedSub.purchaseId }).from(acceptedSub),
+    q
+      .select({ purchaseId: importSourceOrder.purchaseId })
+      .from(importSourceOrder)
+      .where(inArray(importSourceOrder.purchaseId, [...purchaseIds])),
+  ]);
+  return new Set([
+    ...acceptedObs.flatMap((r) => (r.purchaseId ? [r.purchaseId] : [])),
+    ...legacyOrders.flatMap((r) => (r.purchaseId ? [r.purchaseId] : [])),
+  ]);
 }
 
 export async function softDeleteEntityRows(

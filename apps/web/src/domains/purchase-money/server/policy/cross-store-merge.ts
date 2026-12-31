@@ -35,6 +35,7 @@ export type VerifyBankOnlyDonorInput = {
   orderId: string | null;
   hasAcceptedOrderSource: boolean;
   isMarkedDistinctFromKeeper: boolean;
+  isMarkedDistinctFromOtherDonor?: boolean;
   hasUnsupportedDependencies: boolean;
   allocations: readonly {
     amountMinor: bigint;
@@ -53,6 +54,7 @@ export type VerifyBankOnlyDonorInput = {
     txAllocationCount: number;
     txAllocationTotalMinor: bigint;
     isTxMarkedDistinctFromKeeper: boolean;
+    isTxMarkedDistinctFromOtherDonor?: boolean;
     isTxAlreadyOnKeeper: boolean;
   }[];
   expenses: readonly {
@@ -88,6 +90,10 @@ export function verifyBankOnlyDonor(
     );
   if (input.isMarkedDistinctFromKeeper)
     return fail(`${code} is marked distinct from ${keep}.`);
+  if (input.isMarkedDistinctFromOtherDonor)
+    return fail(
+      `${code} is marked distinct from another Purchase in this merge.`,
+    );
   if (input.allocations.length === 0)
     return fail(`${code} has no live bank charge.`);
   if (input.allocations.length !== 1)
@@ -123,6 +129,10 @@ export function verifyBankOnlyDonor(
   if (alloc.isTxMarkedDistinctFromKeeper)
     return fail(
       `Transaction ${tx.shortcode} on ${code} is marked distinct from ${keep}.`,
+    );
+  if (alloc.isTxMarkedDistinctFromOtherDonor)
+    return fail(
+      `Transaction ${tx.shortcode} on ${code} is marked distinct from another Purchase or charge in this merge.`,
     );
   if (alloc.isTxAlreadyOnKeeper)
     return fail(

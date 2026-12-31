@@ -230,7 +230,6 @@ import {
 } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import {
   acceptedOrderLinesBoundToSql,
-  acceptedOrdersBoundTo,
   acceptedOrdersBoundToSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { resolveCanonicalEntityId } from "~/domains/purchase-money/server/repo/canonical-entity";
@@ -273,6 +272,7 @@ import { PAYMENT_REVIEW_QUESTIONS } from "~/domains/purchase-money/server/repo/p
 import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
 import {
   internalStep,
+  purchaseIdsWithAcceptedOrderSource,
   softDeleteEntityRows,
 } from "~/domains/purchase-money/server/repo/purchase-event-helpers";
 import { resolveSiblingDomainFromOrderMails } from "~/domains/purchase-money/server/repo/sender-vendors";
@@ -20800,18 +20800,12 @@ export async function preparePurchasePairMerge(
     primaryItemLines === secondaryItemLines &&
     Boolean(input.primary.orderId) === Boolean(input.secondary.orderId)
   ) {
-    const acceptedSubquery = acceptedOrdersBoundTo((id) =>
-      inArray(id, [input.primary.id, input.secondary.id]),
-    );
-    const accepted = await q
-      .select({ purchaseId: acceptedSubquery.purchaseId })
-      .from(acceptedSubquery);
-    const primaryHasSource = accepted.some(
-      (obs) => obs.purchaseId === input.primary.id,
-    );
-    const secondaryHasSource = accepted.some(
-      (obs) => obs.purchaseId === input.secondary.id,
-    );
+    const acceptedIds = await purchaseIdsWithAcceptedOrderSource(tx, [
+      input.primary.id,
+      input.secondary.id,
+    ]);
+    const primaryHasSource = acceptedIds.has(input.primary.id);
+    const secondaryHasSource = acceptedIds.has(input.secondary.id);
     if (!primaryHasSource && secondaryHasSource) {
       keeper = input.secondary;
       loser = input.primary;

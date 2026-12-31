@@ -3418,7 +3418,12 @@ export const mergePurchases = async (
       (id) => rows.find((r) => r.id === id)?.vendorId !== keeper.vendorId,
     );
     const verifiedCrossStore = crossStoreDonorIds.length
-      ? await inspectCrossStoreMerge(database, keeper, crossStoreDonorIds)
+      ? await inspectCrossStoreMerge(
+          database,
+          keeper,
+          losers,
+          crossStoreDonorIds,
+        )
       : null;
 
     const violations = checkPurchaseMergeSet(
@@ -3515,13 +3520,7 @@ export const mergePurchases = async (
       actor,
     };
     if (verifiedCrossStore) {
-      await prepareCrossStoreMergePreFold(
-        tx,
-        database,
-        keepId,
-        verifiedCrossStore,
-        actor,
-      );
+      await prepareCrossStoreMergePreFold(database, verifiedCrossStore, actor);
       const { purchaseIds: fxPurchaseIds } =
         await collectForeignPurchaseFxSnaps(() =>
           applyPurchaseMergeFolds(tx, database, foldInput),
@@ -3533,7 +3532,7 @@ export const mergePurchases = async (
           actor,
         );
       }
-      await settleMergedPurchase(database, keepId, actor);
+      await settleMergedPurchase(tx, database, keepId, actor);
     } else {
       await applyPurchaseMergeFolds(tx, database, foldInput);
     }

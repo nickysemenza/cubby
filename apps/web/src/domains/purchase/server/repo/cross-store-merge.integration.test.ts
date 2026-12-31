@@ -30,15 +30,21 @@ import {
   entityAttachment,
   expense,
   expenseAttribution,
+  financialAccount,
   financialTransaction,
   financialTransactionAllocation,
+  importSourceClaim,
+  importSourceOrder,
   purchase,
   purchasePaymentEvidence,
   sourceOrderObservation,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
-import { decisionCurrentState } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { insertWithShortcode as insertRawWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { foldPurchasePair, mergePurchases } from "./purchase";
@@ -1162,6 +1168,485 @@ describe("cross-store purchase merge", () => {
         .where(eq(sourceOrderObservation.purchaseId, orderRow!.id))
     ).length;
     expect(obsCount).toBeGreaterThanOrEqual(1);
+    await assertNoOrphanedLiveExpenses(ctx.db);
+  });
+
+  it("refuses void, expected, or deleted-account keeper allocations and allows pending keeper charges only on exact totals", async () => {
+    const world = await seedWorld();
+    const attachKeeperCharge = async (
+      orderId: typeof purchase.$inferSelect.id,
+      amountMinor: bigint,
+      status: "void" | "expected" | "pending" | "posted",
+      accountId = world.cardAccount.id,
+    ) => {
+      const txRow = await seedBankTransaction(ctx.db, {
+        accountId,
+        amount: amountMinor,
+        kind: "purchase",
+        status,
+        merchant: world.orderStore.name,
+        rawDescription: world.orderStore.name,
+        transactionDate: ORDER_DATE,
+        postedDate: status === "posted" ? ORDER_DATE : null,
+      });
+      await createPurchaseEventRecords(
+        ctx.db,
+        "FinancialTransactionAllocation",
+        [
+          {
+            transactionId: txRow.id,
+            purchaseId: orderId,
+            amountMinor,
+            confirmsMerchant: false,
+          },
+        ],
+        ctx.actor,
+      );
+      return txRow;
+    };
+
+    // 1. Voided $40 charge + $60 posted donor on $100 order MUST refuse.
+    const voidOrder = await seedOrder(world, {
+      orderId: "SYN-VOID-1",
+      lines: [{ name: "Coat", costMinor: 10000n }],
+    });
+    await attachKeeperCharge(voidOrder.purchase.id, 4000n, "void");
+    const donor60 = await seedBankDonor(world, { amountMinor: 6000n });
+    await expect(merge(voidOrder.purchase, [donor60.purchase])).rejects.toThrow(
+      /void, expected, deleted-account, or broken/i,
+    );
+
+    // 2. Expected $40 charge + $60 posted donor on $100 order MUST refuse.
+    const expectedOrder = await seedOrder(world, {
+      orderId: "SYN-EXP-1",
+      lines: [{ name: "Coat", costMinor: 10000n }],
+    });
+    await attachKeeperCharge(expectedOrder.purchase.id, 4000n, "expected");
+    await expect(
+      merge(expectedOrder.purchase, [donor60.purchase]),
+    ).rejects.toThrow(/void, expected, deleted-account, or broken/i);
+
+    // 3. Deleted-account $40 charge + $60 posted donor MUST refuse.
+    const deadAcct = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Deleted Card",
+      ledgerPartyId: world.party.id,
+      identity: { kind: "credit_card", network: "visa" },
+      notes: null,
+    });
+    const deadAcctOrder = await seedOrder(world, {
+      orderId: "SYN-DEAD-ACCT",
+      lines: [{ name: "Coat", costMinor: 10000n }],
+    });
+    await attachKeeperCharge(
+      deadAcctOrder.purchase.id,
+      4000n,
+      "posted",
+      deadAcct.id,
+    );
+    await getDb(ctx.db)
+      .update(financialAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(financialAccount.id, deadAcct.id));
+    await expect(
+      merge(deadAcctOrder.purchase, [donor60.purchase]),
+    ).rejects.toThrow(/void, expected, deleted-account, or broken/i);
+
+    // 4. Pending $40 keeper charge + $60.01 donor (+1¢) MUST refuse adjustment.
+    const pendingOrder = await seedOrder(world, {
+      orderId: "SYN-PEND-1",
+      lines: [{ name: "Coat", costMinor: 10000n }],
+    });
+    const pendingTx = await attachKeeperCharge(
+      pendingOrder.purchase.id,
+      4000n,
+      "pending",
+    );
+    const donor6001 = await seedBankDonor(world, { amountMinor: 6001n });
+    await expect(
+      merge(pendingOrder.purchase, [donor6001.purchase]),
+    ).rejects.toThrow(/still pending/i);
+
+    // 5. Pending $40 keeper charge + $60.00 donor (exact match) SUCCEEDS without adjustment.
+    await merge(pendingOrder.purchase, [donor60.purchase]);
+    expect(
+      await liveAllocationsFor(ctx.db, [pendingTx.id, donor60.tx.id]),
+    ).toHaveLength(2);
+    const pendingLines = await getDb(ctx.db)
+      .select({ cost: expense.cost, lineKind: expense.lineKind })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, pendingOrder.purchase.id),
+          notDeleted(expense),
+        ),
+      );
+    expect(pendingLines.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(10000n);
+    expect(pendingLines.some((l) => l.lineKind === "other_adjustment")).toBe(
+      false,
+    );
+    await assertNoOrphanedLiveExpenses(ctx.db);
+  });
+
+  it("checks settlement conflicts against the final post-fold keeper when a same-store duplicate brings in a purchaser override", async () => {
+    const world = await seedWorld();
+    const memberB = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Member B",
+      kind: "member",
+    });
+    const memberBCard = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Member B Exclusive Card",
+      ledgerPartyId: memberB.id,
+      identity: { kind: "credit_card", network: "mastercard" },
+      notes: null,
+    });
+    // Keeper has no purchaser yet; same-store duplicate carries Member A;
+    // cross-store donor is charged on Member B's exclusive card.
+    const keeper = await seedOrder(world, {
+      orderId: "SYN-POSTFOLD-CONF",
+      purchaserOverrideId: null,
+      lines: [{ name: "Desk Lamp", costMinor: 5000n }],
+    });
+    const sameStoreDup = await seedOrder(world, {
+      orderId: null,
+      purchaserOverrideId: world.party.id,
+      lines: [{ name: "Desk Lamp", costMinor: 5000n }],
+    });
+    const donorB = await seedBankDonor(world, {
+      amountMinor: 5000n,
+      accountId: memberBCard.id,
+    });
+
+    const spendBefore = await totalLiveSpendMinor(ctx.db);
+    await expect(
+      merge(keeper.purchase, [sameStoreDup.purchase, donorB.purchase], {
+        sameOrder: true,
+      }),
+    ).rejects.toThrow(/cannot settle/i);
+
+    expect(await totalLiveSpendMinor(ctx.db)).toBe(spendBefore);
+    expect(await liveAllocationsFor(ctx.db, [donorB.tx.id])).toMatchObject([
+      { purchaseId: donorB.purchase.id, amountMinor: 5000n },
+    ]);
+    await assertNoOrphanedLiveExpenses(ctx.db);
+  });
+
+  it("deduplicates identical gift-card evidence across legacy sourceClaims instead of double-counting it", async () => {
+    const world = await seedWorld();
+    const order = await seedOrder(world, {
+      orderId: "SYN-LEGACY-GIFT",
+      lines: [{ name: "Backpack", costMinor: 5000n }],
+    });
+    const runRow = await insertRawWithShortcode(ctx.db, "run", {
+      ledgerPartyId: world.party.id,
+      actorLedgerPartyShortcode: world.party.shortcode,
+      purpose: "mail_discovery",
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic actor",
+      actorEmail: "synthetic@example.test",
+      trigger: "manual",
+      status: "completed",
+    });
+    const [claim1, claim2] = await getDb(ctx.db)
+      .insert(importSourceClaim)
+      .values([
+        {
+          ledgerPartyId: world.party.id,
+          kind: "mail_message",
+          externalKey: "mail:legacy-gift-1",
+          checksum: "c".repeat(64),
+          firstRunId: runRow.id,
+          lastRunId: runRow.id,
+        },
+        {
+          ledgerPartyId: world.party.id,
+          kind: "mail_message",
+          externalKey: "mail:legacy-gift-2",
+          checksum: "d".repeat(64),
+          firstRunId: runRow.id,
+          lastRunId: runRow.id,
+        },
+      ])
+      .returning();
+    // Two legacy sources both record the same $15 gift card + $35 card.
+    await getDb(ctx.db)
+      .insert(purchasePaymentEvidence)
+      .values([
+        {
+          purchaseId: order.purchase.id,
+          sourceClaimId: claim1!.id,
+          amountMinor: 1500n,
+          tender: "stored_value",
+          description: "Gift card",
+          evidenceIndex: 0,
+        },
+        {
+          purchaseId: order.purchase.id,
+          sourceClaimId: claim1!.id,
+          amountMinor: 3500n,
+          tender: "card",
+          cardLastFour: "4242",
+          evidenceIndex: 1,
+        },
+        {
+          purchaseId: order.purchase.id,
+          sourceClaimId: claim2!.id,
+          amountMinor: 1500n,
+          tender: "stored_value",
+          description: "Gift card",
+          evidenceIndex: 0,
+        },
+        {
+          purchaseId: order.purchase.id,
+          sourceClaimId: claim2!.id,
+          amountMinor: 3500n,
+          tender: "card",
+          cardLastFour: "4242",
+          evidenceIndex: 1,
+        },
+      ]);
+
+    // $20 bank charge would falsely balance if the two $15 rows added up to $30; must refuse.
+    const donor20 = await seedBankDonor(world, { amountMinor: 2000n });
+    await expect(merge(order.purchase, [donor20.purchase])).rejects.toThrow(
+      /exceeds.*settlement tolerance/i,
+    );
+
+    // $35 bank charge + $15 deduplicated gift card = $50 -> succeeds cleanly.
+    const donor35 = await seedBankDonor(world, { amountMinor: 3500n });
+    await merge(order.purchase, [donor35.purchase]);
+    expect(await liveAllocationsFor(ctx.db, [donor35.tx.id])).toMatchObject([
+      {
+        purchaseId: order.purchase.id,
+        amountMinor: 3500n,
+        confirmsMerchant: false,
+      },
+    ]);
+    await assertNoOrphanedLiveExpenses(ctx.db);
+  });
+
+  it("enforces keep-separate rulings across merged-away purchase redirects and between donors", async () => {
+    const world = await seedWorld();
+    const keeper = await seedOrder(world, {
+      orderId: "SYN-DISTINCT-KEEP",
+      lines: [{ name: "Headphones", costMinor: 5000n }],
+    });
+    const oldDup = await seedOrder(world, {
+      orderId: null,
+      lines: [{ name: "Headphones", costMinor: 5000n }],
+    });
+    const donorA = await seedBankDonor(world, { amountMinor: 5000n });
+
+    // Record keep-separate between oldDup and donorA, then merge oldDup into keeper.
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: `purchase:${oldDup.purchase.id}`,
+        slot: `purchase:${donorA.purchase.id}`,
+        field: `purchase:${donorA.purchase.id}`,
+        kind: "distinct",
+        other: `purchase:${donorA.purchase.id}`,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    await merge(keeper.purchase, [oldDup.purchase], { sameOrder: true });
+
+    // Redirected distinct decision now blocks merging donorA into keeper.
+    await expect(merge(keeper.purchase, [donorA.purchase])).rejects.toThrow(
+      /marked distinct/i,
+    );
+
+    // Keep-separate between two donors blocks merging them together into keeper.
+    const donor1 = await seedBankDonor(world, { amountMinor: 3000n });
+    const donor2 = await seedBankDonor(world, { amountMinor: 2000n });
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: `purchase:${donor1.purchase.id}`,
+        slot: `purchase:${donor2.purchase.id}`,
+        field: `purchase:${donor2.purchase.id}`,
+        kind: "distinct",
+        other: `purchase:${donor2.purchase.id}`,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+    await expect(
+      merge(keeper.purchase, [donor1.purchase, donor2.purchase]),
+    ).rejects.toThrow(/marked distinct/i);
+    await assertNoOrphanedLiveExpenses(ctx.db);
+  });
+
+  it("handles unnumbered legacy orders in foldPurchasePair, refund-paired lines, and partly paid orders", async () => {
+    const world = await seedWorld();
+    // 1. Unnumbered legacy order (importSourceOrder, orderId: null) beats bank placeholder in foldPurchasePair.
+    const legacyOrder = await seedOrder(world, {
+      orderId: null,
+      lines: [{ name: "Legacy Item", costMinor: 2800n }],
+    });
+    const runRow = await insertRawWithShortcode(ctx.db, "run", {
+      ledgerPartyId: world.party.id,
+      actorLedgerPartyShortcode: world.party.shortcode,
+      purpose: "mail_discovery",
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic actor",
+      actorEmail: "synthetic@example.test",
+      trigger: "manual",
+      status: "completed",
+    });
+    const [legacyClaim] = await getDb(ctx.db)
+      .insert(importSourceClaim)
+      .values({
+        ledgerPartyId: world.party.id,
+        kind: "mail_message",
+        externalKey: "mail:legacy-unnumbered-1",
+        checksum: "e".repeat(64),
+        firstRunId: runRow.id,
+        lastRunId: runRow.id,
+      })
+      .returning();
+    await getDb(ctx.db)
+      .insert(importSourceOrder)
+      .values({
+        sourceClaimId: legacyClaim!.id,
+        orderKey: `${world.orderStore.id}/SYN-LEGACY-UNNUM`,
+        purchaseId: legacyOrder.purchase.id,
+        checksum: "e".repeat(64),
+        outputFingerprint: "syn-legacy-fp",
+      });
+    // Also remove item_line distinction by giving both 0 item_lines? Even with allocation basis
+    // or equal item_line count, shared accepted-source lookup picks the legacy order over the bank placeholder.
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ lineBasis: "allocation" })
+      .where(eq(expense.purchaseId, legacyOrder.purchase.id));
+    const legacyBank = await seedBankDonor(world, { amountMinor: 2800n });
+    const pair = await foldPurchasePair(ctx.db, {
+      primary: {
+        id: legacyBank.purchase.id,
+        shortcode: legacyBank.purchase.shortcode,
+        orderId: null,
+      },
+      secondary: {
+        id: legacyOrder.purchase.id,
+        shortcode: legacyOrder.purchase.shortcode,
+        orderId: null,
+      },
+      actor: ctx.actor,
+    });
+    expect(pair.keeper.id).toBe(legacyOrder.purchase.id);
+    expect(await liveAllocationsFor(ctx.db, [legacyBank.tx.id])).toMatchObject([
+      {
+        purchaseId: legacyOrder.purchase.id,
+        amountMinor: 2800n,
+        confirmsMerchant: false,
+      },
+    ]);
+
+    // 2. Refund-paired lines on keeper: $100 order with paired -$20 refund credit + -$20 refund tx,
+    // settled by a $100 cross-store bank charge.
+    const refundedOrder = await seedOrder(world, {
+      orderId: "SYN-REFUND-PAIR",
+      lines: [{ name: "Monitor", costMinor: 10000n }],
+    });
+    const refundTx = await seedBankTransaction(ctx.db, {
+      accountId: world.cardAccount.id,
+      amount: -2000n,
+      kind: "refund",
+      status: "posted",
+      merchant: world.orderStore.name,
+      rawDescription: "Partial refund",
+      transactionDate: ORDER_DATE,
+      postedDate: ORDER_DATE,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "FinancialTransactionAllocation",
+      [
+        {
+          transactionId: refundTx.id,
+          purchaseId: refundedOrder.purchase.id,
+          amountMinor: -2000n,
+          confirmsMerchant: false,
+        },
+      ],
+      ctx.actor,
+    );
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: refundedOrder.purchase.id,
+      name: "Partial refund credit",
+      cost: -2000n,
+      date: ORDER_DATE,
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "allocation",
+      economicRole: "vendor",
+      future: false,
+      bookingTransactionCode: refundTx.shortcode,
+    });
+    const charge100 = await seedBankDonor(world, { amountMinor: 10000n });
+    await merge(refundedOrder.purchase, [charge100.purchase]);
+    const refundedLines = await getDb(ctx.db)
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, refundedOrder.purchase.id),
+          notDeleted(expense),
+        ),
+      );
+    expect(refundedLines.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(8000n);
+    expect(
+      await liveAllocationsFor(ctx.db, [refundTx.id, charge100.tx.id]),
+    ).toHaveLength(2);
+
+    // 3. Donor completing an order already partly paid ($40 posted on keeper + $60 cross-store donor).
+    const partialOrder = await seedOrder(world, {
+      orderId: "SYN-PARTIAL-PAID",
+      lines: [{ name: "Chair", costMinor: 10000n }],
+    });
+    const firstCharge = await seedBankTransaction(ctx.db, {
+      accountId: world.cardAccount.id,
+      amount: 4000n,
+      kind: "purchase",
+      status: "posted",
+      merchant: world.orderStore.name,
+      rawDescription: world.orderStore.name,
+      transactionDate: ORDER_DATE,
+      postedDate: ORDER_DATE,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "FinancialTransactionAllocation",
+      [
+        {
+          transactionId: firstCharge.id,
+          purchaseId: partialOrder.purchase.id,
+          amountMinor: 4000n,
+          confirmsMerchant: false,
+        },
+      ],
+      ctx.actor,
+    );
+    const secondCharge = await seedBankDonor(world, { amountMinor: 6000n });
+    await merge(partialOrder.purchase, [secondCharge.purchase]);
+    const partialAllocs = await liveAllocationsFor(ctx.db, [
+      firstCharge.id,
+      secondCharge.tx.id,
+    ]);
+    expect(partialAllocs).toHaveLength(2);
+    expect(partialAllocs.reduce((s, a) => s + a.amountMinor, 0n)).toBe(10000n);
+    const partialLines = await getDb(ctx.db)
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, partialOrder.purchase.id),
+          notDeleted(expense),
+        ),
+      );
+    expect(partialLines.reduce((s, r) => s + (r.cost ?? 0n), 0n)).toBe(10000n);
     await assertNoOrphanedLiveExpenses(ctx.db);
   });
 });

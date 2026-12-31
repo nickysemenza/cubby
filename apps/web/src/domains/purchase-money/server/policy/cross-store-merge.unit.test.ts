@@ -115,6 +115,10 @@ describe("verifyBankOnlyDonor", () => {
     const protectedLine = baseDonor();
     protectedLine.expenses[0]!.hasProtectionOrBlockers = true;
     expect(verifyBankOnlyDonor(protectedLine).ok).toBe(false);
+
+    const distinctOther = baseDonor();
+    distinctOther.isMarkedDistinctFromOtherDonor = true;
+    expect(verifyBankOnlyDonor(distinctOther).ok).toBe(false);
   });
 });
 
@@ -183,6 +187,30 @@ describe("planCrossStoreSettlement", () => {
       adjustment: { action: "create", deltaMinor: 1n },
     });
     expect(settle({ totalBankAllocatedMinor: 5002n }).ok).toBe(false);
+  });
+
+  it("allows a pending charge only when total matches exactly, never with an adjustment", () => {
+    expect(
+      settle({
+        retainedSpendMinor: 10000n,
+        totalBankAllocatedMinor: 10000n,
+        hasPendingBankAllocation: true,
+      }),
+    ).toMatchObject({
+      ok: true,
+      mode: "usd",
+      adjustment: { action: "none", deltaMinor: 0n },
+    });
+    expect(
+      settle({
+        retainedSpendMinor: 10000n,
+        totalBankAllocatedMinor: 10001n,
+        hasPendingBankAllocation: true,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/still pending/i),
+    });
   });
 
   it("accepts balanced post-snap non-manual foreign orders without adjustment and refuses mismatched totals", () => {
