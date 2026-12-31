@@ -265,7 +265,7 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   // That is the one difference from every other removal path — and the reason
   // `cascadeRemoval`'s audit sink is mandatory rather than optional.
   const entries: AuditEntryInput[] = [];
-  const receiptId = currentWriteReceiptId();
+  const receiptId = currentWriteReceiptId(tx);
   const survivorChanges: MergeAuditChanges = {
     ...args.survivorChanges,
     ...(receiptId &&

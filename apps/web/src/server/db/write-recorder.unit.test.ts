@@ -2,25 +2,17 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
   dropWriteRecorderTriggersDdl,
   writeRecorderDesiredDdl,
-  writeRecorderTriggerBatches,
 } from "tooling/db-ddl/write-recorder-ddl";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  collapseWriteReceiptEntries,
-  jsonbEqual,
-  type WriteReceiptEntryRow,
-} from "~/server/db/write-recorder";
-import { buildDecisionUndoPlan } from "~/server/db/write-recorder-decisions";
-import {
   allTriggeredWriteTables,
   assertAllSchemaTablesClassified,
-  recordedWriteTables,
   WRITE_RECORDER_TABLE_CLASSIFICATION,
-  writeRecorderIgnoredColumnsByTable,
+  writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
 
-describe("write recorder classification, DDL, collapse, and capabilities", () => {
+describe("write recorder classification, single table roster, DDL, and capabilities", () => {
   it("classifies every Drizzle pgTable once with no stale names", () => {
     expect(() => assertAllSchemaTablesClassified()).not.toThrow();
     const counts = {
@@ -45,194 +37,84 @@ describe("write recorder classification, DDL, collapse, and capabilities", () =>
     );
   });
 
-  it("emits changed-column trigger DDL, Decision insert/update trigger, and non-overlapping batches", () => {
-    const recorded = recordedWriteTables();
+  it("emits changed-column + JSON-null trigger DDL for every triggered table", () => {
     const triggered = allTriggeredWriteTables();
     const ddl = writeRecorderDesiredDdl();
     const drop = dropWriteRecorderTriggersDdl();
 
     expect(ddl).toContain(`CREATE OR REPLACE FUNCTION cubby_write_record()`);
-    expect(ddl).toContain(`before_diff`);
-    expect(ddl).toContain(`after_diff`);
+    expect(ddl).toContain(`IF OLD IS NOT DISTINCT FROM NEW THEN`);
+    expect(ddl).toContain(`beforeJsonNulls`);
+    expect(ddl).toContain(`afterJsonNulls`);
 
-    for (const { table } of recorded) {
+    for (const spec of triggered) {
+      const events =
+        spec.mode === "append-only"
+          ? "AFTER INSERT OR UPDATE"
+          : "AFTER INSERT OR UPDATE OR DELETE";
       expect(ddl).toContain(
-        `CREATE OR REPLACE TRIGGER "${table}_write_record" AFTER INSERT OR UPDATE OR DELETE ON "${table}" FOR EACH ROW WHEN (current_setting('cubby.write_receipt', true) <> '')`,
+        `CREATE OR REPLACE TRIGGER "${spec.table}_write_record" ${events} ON "${spec.table}" FOR EACH ROW WHEN (current_setting('cubby.write_receipt', true) <> '')`,
       );
       expect(drop).toContain(
-        `DROP TRIGGER IF EXISTS "${table}_write_record" ON "${table}";`,
+        `DROP TRIGGER IF EXISTS "${spec.table}_write_record" ON "${spec.table}";`,
       );
     }
-    // Decision is append-only: records INSERT + physical rekey UPDATE, never DELETE.
+
+    // Decision trigger receives its JSONB `value` column in TG_ARGV[1].
     expect(ddl).toContain(
-      `CREATE OR REPLACE TRIGGER "Decision_write_record" AFTER INSERT OR UPDATE ON "Decision" FOR EACH ROW WHEN (current_setting('cubby.write_receipt', true) <> '')`,
+      `EXECUTE FUNCTION cubby_write_record('{"id"}', '{"value"}');`,
     );
     expect(ddl).not.toContain(`"AuditLog_write_record"`);
     expect(ddl).not.toContain(`"SearchDocument_write_record"`);
-
-    // Split migration batches partition every triggered table exactly once.
-    const batches = writeRecorderTriggerBatches();
-    const batchedTables = batches.flatMap((b) => b.tables.map((t) => t.table));
-    expect(batchedTables.sort()).toEqual(triggered.map((t) => t.table).sort());
-    expect(new Set(batchedTables).size).toBe(triggered.length);
   });
 
-  it("discovers declared recordSource derived columns to ignore on undo check", () => {
-    const ignored = writeRecorderIgnoredColumnsByTable();
-    expect(ignored.get("Recipe")?.has("totals")).toBe(true);
-  });
+  it("maintains one unified column policy (derived, freshness, updatedAt) and FK topological ranks", () => {
+    const roster = writeRecorderTableRoster();
 
-  it("collapses changed-column UPDATE diffs, INSERT+UPDATE, UPDATE+DELETE, and no-ops", () => {
-    const receiptId = "00000000-0000-4000-8000-000000000001";
-    const entries: WriteReceiptEntryRow[] = [
-      // Multi-update with changed columns only: first-wins before, last-wins after
-      {
-        receiptId,
-        seq: 1,
-        tableName: "Vendor",
-        pk: { id: "v1" },
-        op: "UPDATE",
-        before: { aliases: [], website: null },
-        after: { aliases: ["B"], website: "https://one.example" },
-      },
-      {
-        receiptId,
-        seq: 2,
-        tableName: "Vendor",
-        pk: { id: "v1" },
-        op: "UPDATE",
-        before: { aliases: ["B"], website: "https://one.example" },
-        after: { aliases: ["B", "C"], website: null },
-      },
-      // Insert then update folds into final inserted row
-      {
-        receiptId,
-        seq: 3,
-        tableName: "Price",
-        pk: { id: "p1" },
-        op: "INSERT",
-        before: null,
-        after: { id: "p1", amount: 100, notes: "init" },
-      },
-      {
-        receiptId,
-        seq: 4,
-        tableName: "Price",
-        pk: { id: "p1" },
-        op: "UPDATE",
-        before: { notes: "init" },
-        after: { notes: "final" },
-      },
-      // Update then delete overlays first-wins pre-merge columns onto deleted row
-      {
-        receiptId,
-        seq: 5,
-        tableName: "Expense",
-        pk: { id: "e-del" },
-        op: "UPDATE",
-        before: { notes: "original" },
-        after: { notes: "mutated" },
-      },
-      {
-        receiptId,
-        seq: 6,
-        tableName: "Expense",
-        pk: { id: "e-del" },
-        op: "DELETE",
-        before: { id: "e-del", notes: "mutated", cost: 500 },
-        after: null,
-      },
-      // Insert then delete collapses to no-op
-      {
-        receiptId,
-        seq: 7,
-        tableName: "Expense",
-        pk: { id: "e-temp" },
-        op: "INSERT",
-        before: null,
-        after: { id: "e-temp", cost: 100 },
-      },
-      {
-        receiptId,
-        seq: 8,
-        tableName: "Expense",
-        pk: { id: "e-temp" },
-        op: "DELETE",
-        before: { id: "e-temp", cost: 100 },
-        after: null,
-      },
-      // Append-only AuditLog is ignored by recorded row collapse
-      {
-        receiptId,
-        seq: 9,
-        tableName: "AuditLog",
-        pk: { id: "a1" },
-        op: "INSERT",
-        before: null,
-        after: { id: "a1" },
-      },
-    ];
+    // Declared recordSource derived columns are never restored and ignored on check.
+    expect(roster.get("Recipe")?.neverRestoreColumns.has("totals")).toBe(true);
+    expect(roster.get("Recipe")?.ignoredForCheck.has("totals")).toBe(true);
 
-    const collapsed = collapseWriteReceiptEntries(entries);
-    expect(collapsed).toHaveLength(3);
+    // Declared freshness columns are never restored and ignored on check.
+    expect(
+      roster.get("ShopOrder")?.neverRestoreColumns.has("lastSyncedAt"),
+    ).toBe(true);
+    expect(
+      roster
+        .get("SourceTransactionRecord")
+        ?.neverRestoreColumns.has("lastObservedAt"),
+    ).toBe(true);
+    expect(
+      roster.get("BrowserOrderLocator")?.neverRestoreColumns.has("verifiedAt"),
+    ).toBe(true);
+    for (const col of [
+      "attemptCount",
+      "nextCheckAt",
+      "lastCheckedAt",
+      "lastDurationMs",
+      "lastError",
+    ]) {
+      expect(
+        roster.get("ShipmentTrackingLink")?.neverRestoreColumns.has(col),
+      ).toBe(true);
+    }
 
-    const vendorChange = collapsed.find((c) => c.tableName === "Vendor");
-    // `website` returned to null so it is dropped; only `aliases` remains.
-    expect(vendorChange).toMatchObject({
-      netOp: "update",
-      firstBefore: { aliases: [] },
-      lastAfter: { aliases: ["B", "C"] },
-    });
-
-    const priceChange = collapsed.find((c) => c.tableName === "Price");
-    expect(priceChange).toMatchObject({
-      netOp: "insert",
-      firstBefore: null,
-      lastAfter: { id: "p1", amount: 100, notes: "final" },
-    });
-
-    const expenseChange = collapsed.find((c) => c.tableName === "Expense");
-    expect(expenseChange).toMatchObject({
-      netOp: "delete",
-      firstBefore: { id: "e-del", notes: "original", cost: 500 },
-      lastAfter: null,
-    });
-  });
-
-  it("separates physical Decision updates from inserted Decision slots", () => {
-    const plan = buildDecisionUndoPlan(
-      [
-        {
-          seq: 1,
-          pk: { id: "d-rekey" },
-          op: "UPDATE",
-          before: { subject: "order:old-v:100" },
-          after: { subject: "order:new-v:100" },
-        },
-        {
-          seq: 2,
-          pk: { id: "d-ins" },
-          op: "INSERT",
-          before: null,
-          after: {
-            id: "d-ins",
-            channel: "identity",
-            subject: "vendor:a",
-            slot: "vendor:b",
-            kind: "same",
-          },
-        },
-      ],
-      jsonbEqual,
+    // updatedAt is ignored for conflict check but NOT in neverRestoreColumns
+    // (it is conditionally restored only when unchanged from sealed value).
+    expect(roster.get("Vendor")?.ignoredForCheck.has("updatedAt")).toBe(true);
+    expect(roster.get("Vendor")?.neverRestoreColumns.has("updatedAt")).toBe(
+      false,
     );
-    expect(plan.physicalUpdates).toHaveLength(1);
-    expect(plan.physicalUpdates[0]).toMatchObject({
-      id: "d-rekey",
-      firstBefore: { subject: "order:old-v:100" },
-      lastAfter: { subject: "order:new-v:100" },
-    });
-    expect(plan.insertedSlots).toHaveLength(1);
-    expect(plan.insertedSlots[0]?.lastDecisionId).toBe("d-ins");
+
+    // Topological FK order: parents strictly precede children.
+    const rank = (table: string) => roster.get(table)!.fkInsertRank;
+    expect(rank("Entity")).toBeLessThan(rank("Vendor"));
+    expect(rank("Entity")).toBeLessThan(rank("Product"));
+    expect(rank("Vendor")).toBeLessThan(rank("Purchase"));
+    expect(rank("Purchase")).toBeLessThan(rank("Expense"));
+    expect(rank("Product")).toBeLessThan(rank("InventoryEntry"));
+    expect(rank("InventoryEntry")).toBeLessThan(rank("InventoryStockCare"));
+    expect(rank("InventoryEntry")).toBeLessThan(rank("InventoryTagTask"));
   });
 
   it("declares mergeUndo capability once in entityRoster", () => {

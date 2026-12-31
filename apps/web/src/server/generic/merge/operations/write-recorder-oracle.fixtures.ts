@@ -1,14 +1,22 @@
+/**
+ * Independent whole-database oracle for merge+undo verification.
+ *
+ * - Does NOT reuse production write-recorder table classification; carries its
+ *   own short allowlist of tables expected to differ after merge+undo.
+ * - Compares native PostgreSQL row representations (`t::text`, i.e.
+ *   `record_out`) directly so >2^53 JSON numbers and SQL `NULL` vs JSON `null`
+ *   are compared faithfully without JS `JSON.parse` round-tripping.
+ * - Verifies effective `DecisionCurrentState` parity (every pre-existing slot
+ *   returns to its exact original `kind`, `value`, `field`, `other`,
+ *   `actorKind`, `actorId`, and `proposalHash`; new slots must be only
+ *   `distinct` identity decisions or `release` rows for newly-created slots).
+ */
 import type { ActorContext } from "@cubby/schemas/context";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import type { UndoWriteReceiptResult } from "~/server/db/write-recorder";
-import {
-  WRITE_RECORDER_INTERNAL_TABLES,
-  writeRecorderTableClassification,
-  type WriteRecorderTableClass,
-} from "~/server/db/write-recorder-tables";
 import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   runLatestUndoableMerge,
@@ -16,22 +24,69 @@ import {
 } from "~/server/generic/merge/operations/merge-undo.server";
 
 const EXCLUDED_SNAPSHOT_TABLES = new Set<string>([
-  ...WRITE_RECORDER_INTERNAL_TABLES,
+  "WriteReceipt",
+  "WriteReceiptEntry",
   "__drizzle_migrations",
+]);
+
+/**
+ * Oracle-owned short allowlist of non-source-of-truth tables legitimately
+ * expected to advance across merge+undo (append-only logs/deltas and derived
+ * projections). Every other public table must match bit-for-bit natively.
+ */
+const EXPECTED_POST_UNDO_DIFF_TABLES = new Set<string>([
+  // Append-only audit, decision, and count-delta logs
+  "AuditLog",
+  "Decision",
+  "EntityKindCountDelta",
+  // Derived projections & dirty-tracking bookkeeping
+  "CatalogDeltaState",
+  "DecisionCurrentState",
+  "DerivedDirtyTarget",
+  "DerivedWriteReceipt",
+  "DerivedWriteReceiptSettlement",
+  "DerivedWriteReceiptTarget",
+  "EmailPurchaseLink",
+  "ExpenseReadSnapshot",
+  "InventoryReadSnapshot",
+  "ProductCatalogEntry",
+  "ProductConversionCoverage",
+  "ProductReadSnapshot",
+  "PurchaseReadSnapshot",
+  "SearchDocument",
+  "ShipmentReadSnapshot",
+  "ShipmentTrackingKey",
+  "VendorReadSnapshot",
 ]);
 
 type TableDiff = {
   tableName: string;
-  classification: WriteRecorderTableClass | "internal" | "unclassified";
   addedCount: number;
   removedCount: number;
   sampleAdded: string[];
   sampleRemoved: string[];
 };
 
+type EffectiveDecisionSlot = {
+  subject: string;
+  channel: string;
+  slot: string;
+  kind: string;
+  /** Native Postgres `record_out` over effective columns + `(value IS NULL)` flag. */
+  effectiveSignature: string;
+};
+
+type DecisionStateDiff = {
+  changedSlots: Array<{ slotKey: string; before: string; after: string }>;
+  removedSlots: Array<{ slotKey: string; before: string }>;
+  unexpectedAddedSlots: Array<{ slotKey: string; kind: string }>;
+  expectedDistinctSlots: string[];
+};
+
 export type DatabaseDiffReport = {
   unexplained: TableDiff[];
   explained: TableDiff[];
+  decisionDiff: DecisionStateDiff;
 };
 
 export type ReceiptStats = {
@@ -49,21 +104,18 @@ export type RecordedMergeOracleReport<T> = {
   entityKindCountDiff: Record<string, { before: number; after: number }>;
 };
 
-function canonicalRowString(row: unknown): string {
-  if (row === null || typeof row !== "object") return JSON.stringify(row);
-  if (Array.isArray(row)) {
-    return `[${row.map(canonicalRowString).join(",")}]`;
-  }
-  const entries = Object.entries(row as Record<string, unknown>).sort(
-    ([a], [b]) => a.localeCompare(b),
-  );
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalRowString(v)}`).join(",")}}`;
-}
+export type NativeDatabaseSnapshot = {
+  tables: Map<string, string[]>;
+  decisions: Map<string, EffectiveDecisionSlot>;
+};
 
-/** Snapshot every public table (excluding internal write-receipt tables). */
+/**
+ * Snapshot every public table using PostgreSQL native `t::text` (`record_out`),
+ * plus effective `DecisionCurrentState` rows (excluding `decisionId` and `at`).
+ */
 export async function snapshotAllPublicTables(
   db: Database,
-): Promise<Map<string, string[]>> {
+): Promise<NativeDatabaseSnapshot> {
   const client = getDb(db);
   const { rows: tableRows } = await client.execute<{ tablename: string }>(sql`
     SELECT tablename
@@ -71,19 +123,48 @@ export async function snapshotAllPublicTables(
     WHERE schemaname = 'public'
     ORDER BY tablename
   `);
-  const snapshot = new Map<string, string[]>();
+
+  const tables = new Map<string, string[]>();
   for (const { tablename } of tableRows) {
     if (EXCLUDED_SNAPSHOT_TABLES.has(tablename)) continue;
-    const { rows } = await client.execute<{ row: Record<string, unknown> }>(
-      sql`SELECT to_jsonb(t) AS row FROM ${sql.identifier(tablename)} t`,
+    const { rows } = await client.execute<{ nativeRow: string }>(sql`
+      SELECT t::text AS "nativeRow"
+      FROM ${sql.identifier(tablename)} AS t
+      ORDER BY t::text
+    `);
+    tables.set(
+      tablename,
+      rows.map((r) => r.nativeRow),
     );
-    const serialized = rows.map((r) => canonicalRowString(r.row)).sort();
-    snapshot.set(tablename, serialized);
   }
-  return snapshot;
+
+  const { rows: decRows } = await client.execute<EffectiveDecisionSlot>(sql`
+    SELECT
+      subject,
+      channel,
+      slot,
+      kind,
+      ROW(
+        field,
+        kind,
+        value,
+        (value IS NULL),
+        other,
+        "actorKind",
+        "actorId",
+        "proposalHash"
+      )::text AS "effectiveSignature"
+    FROM "DecisionCurrentState"
+    ORDER BY subject, channel, slot
+  `);
+  const decisions = new Map<string, EffectiveDecisionSlot>();
+  for (const row of decRows) {
+    decisions.set(`${row.subject}\0${row.channel}\0${row.slot}`, row);
+  }
+
+  return { tables, decisions };
 }
 
-/** Multiset diff between two sorted arrays of canonical row strings. */
 function diffSortedArrays(
   before: readonly string[],
   after: readonly string[],
@@ -111,40 +192,113 @@ function diffSortedArrays(
   return { added, removed };
 }
 
+function diffEffectiveDecisions(
+  before: ReadonlyMap<string, EffectiveDecisionSlot>,
+  after: ReadonlyMap<string, EffectiveDecisionSlot>,
+): DecisionStateDiff {
+  const changedSlots: DecisionStateDiff["changedSlots"] = [];
+  const removedSlots: DecisionStateDiff["removedSlots"] = [];
+  const unexpectedAddedSlots: DecisionStateDiff["unexpectedAddedSlots"] = [];
+  const expectedDistinctSlots: string[] = [];
+
+  for (const [key, prev] of before) {
+    const cur = after.get(key);
+    if (!cur) {
+      removedSlots.push({ slotKey: key, before: prev.effectiveSignature });
+    } else if (cur.effectiveSignature !== prev.effectiveSignature) {
+      // Undone pair's pre-existing `same` identity decision intentionally becomes `distinct`.
+      if (prev.channel === "identity" && cur.kind === "distinct") {
+        expectedDistinctSlots.push(`${cur.subject}/${cur.slot}`);
+      } else {
+        changedSlots.push({
+          slotKey: key,
+          before: prev.effectiveSignature,
+          after: cur.effectiveSignature,
+        });
+      }
+    }
+  }
+
+  for (const [key, cur] of after) {
+    if (before.has(key)) continue;
+    if (cur.channel === "identity" && cur.kind === "distinct") {
+      expectedDistinctSlots.push(`${cur.subject}/${cur.slot}`);
+    } else if (cur.kind === "release") {
+      // Releasing a slot that had no prior decision restores the effective "no decision" state.
+      continue;
+    } else {
+      unexpectedAddedSlots.push({ slotKey: key, kind: cur.kind });
+    }
+  }
+
+  return {
+    changedSlots,
+    removedSlots,
+    unexpectedAddedSlots,
+    expectedDistinctSlots,
+  };
+}
+
 export function diffDatabaseSnapshots(
-  before: ReadonlyMap<string, readonly string[]>,
-  after: ReadonlyMap<string, readonly string[]>,
+  before: NativeDatabaseSnapshot,
+  after: NativeDatabaseSnapshot,
 ): DatabaseDiffReport {
-  const allTables = new Set([...before.keys(), ...after.keys()]);
+  const allTables = new Set([...before.tables.keys(), ...after.tables.keys()]);
   const unexplained: TableDiff[] = [];
   const explained: TableDiff[] = [];
 
   for (const tableName of [...allTables].sort()) {
-    const b = before.get(tableName) ?? [];
-    const a = after.get(tableName) ?? [];
+    const b = before.tables.get(tableName) ?? [];
+    const a = after.tables.get(tableName) ?? [];
     if (b.length === a.length && b.every((val, idx) => val === a[idx])) {
       continue;
     }
     const { added, removed } = diffSortedArrays(b, a);
     if (added.length === 0 && removed.length === 0) continue;
-    const classification =
-      writeRecorderTableClassification(tableName) ?? "unclassified";
     const diff: TableDiff = {
       tableName,
-      classification,
       addedCount: added.length,
       removedCount: removed.length,
       sampleAdded: added.slice(0, 2),
       sampleRemoved: removed.slice(0, 2),
     };
-    if (classification === "recorded" || classification === "unclassified") {
-      unexplained.push(diff);
-    } else {
+    if (EXPECTED_POST_UNDO_DIFF_TABLES.has(tableName)) {
       explained.push(diff);
+    } else {
+      unexplained.push(diff);
     }
   }
 
-  return { unexplained, explained };
+  const decisionDiff = diffEffectiveDecisions(
+    before.decisions,
+    after.decisions,
+  );
+  if (
+    decisionDiff.changedSlots.length > 0 ||
+    decisionDiff.removedSlots.length > 0 ||
+    decisionDiff.unexpectedAddedSlots.length > 0
+  ) {
+    unexplained.push({
+      tableName: "DecisionCurrentState(effective)",
+      addedCount:
+        decisionDiff.changedSlots.length +
+        decisionDiff.unexpectedAddedSlots.length,
+      removedCount: decisionDiff.removedSlots.length,
+      sampleAdded: [
+        ...decisionDiff.changedSlots.map(
+          (s) => `${s.slotKey}: ${s.before} -> ${s.after}`,
+        ),
+        ...decisionDiff.unexpectedAddedSlots.map(
+          (s) => `${s.slotKey}: ${s.kind}`,
+        ),
+      ].slice(0, 2),
+      sampleRemoved: decisionDiff.removedSlots
+        .map((s) => `${s.slotKey}: ${s.before}`)
+        .slice(0, 2),
+    });
+  }
+
+  return { unexplained, explained, decisionDiff };
 }
 
 async function readEntityKindCounts(
@@ -173,6 +327,7 @@ function diffCounts(
   return out;
 }
 
+/** Accurate payload byte count including INSERT (`before IS NULL`) and DELETE (`after IS NULL`). */
 export async function readReceiptStats(
   db: Database,
   receiptId: string,
@@ -184,7 +339,11 @@ export async function readReceiptStats(
   }>(sql`
     SELECT
       count(*)::text AS "rawEntryCount",
-      coalesce(sum(pg_column_size("before") + pg_column_size("after") + pg_column_size("pk")), 0)::text AS "payloadBytes",
+      coalesce(sum(
+        coalesce(pg_column_size("before"), 0)
+        + coalesce(pg_column_size("after"), 0)
+        + coalesce(pg_column_size("pk"), 0)
+      ), 0)::text AS "payloadBytes",
       array_agg(DISTINCT "tableName" ORDER BY "tableName") AS "tablesRecorded"
     FROM "WriteReceiptEntry"
     WHERE "receiptId" = ${receiptId}::uuid
@@ -200,8 +359,9 @@ export async function readReceiptStats(
 
 /**
  * Whole-database oracle for production wired merge paths:
- * snapshot every table -> run wired merge directly -> read receipt via
- * `latestUndoableMerge` -> undo via `undoMerge` -> snapshot and diff.
+ * snapshot every table + effective DecisionCurrentState natively in Postgres ->
+ * run wired merge directly -> read receipt via `latestUndoableMerge` ->
+ * undo via `undoMerge` -> snapshot and diff.
  */
 export async function runWiredMergeAndUndo<T>(
   db: Database,

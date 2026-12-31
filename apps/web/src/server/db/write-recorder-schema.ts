@@ -3,42 +3,52 @@ import {
   bigint,
   check,
   index,
+  integer,
   jsonb,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { sqlEnumList } from "~/server/db/sql-enum";
 
+export const WRITE_RECORDER_VERSION = 1;
+
 const writeReceiptOpSchema = z.enum(["INSERT", "UPDATE", "DELETE"]);
 export type WriteReceiptOp = z.infer<typeof writeReceiptOpSchema>;
 
-/**
- * Seal-time digest of every recorded row referencing the receipt's merge
- * targets (survivor and donors) across declared incoming edges.
- *
- * Stored privately on `WriteReceipt` so undo can refuse when a later edit or
- * newly added referencing row (which the merge itself never touched) changed
- * state, and name the exact offending records.
- */
 export type WriteReceiptReferenceDigestTarget = {
   entityKind: string;
   entityId: string;
 };
 
+export type WriteReceiptDependentScope = {
+  parentTable: string;
+  parentIds: string[];
+};
+
 export type WriteReceiptReferenceDigestRow = {
   tableName: string;
-  pk: Record<string, unknown>;
+  pkKey: string;
+  entityId?: string | null;
   hash: string;
 };
 
+/**
+ * Seal-time digest of every recorded row referencing the receipt's merge
+ * targets (across `INCOMING_EDGES` and declared non-id dependencies) plus any
+ * column-triggered dependent rows (such as `InventoryStockCare`,
+ * `InventoryTagTask`, and linked `Task`s when `InventoryEntry` quantity
+ * changes). Hashes are computed natively inside PostgreSQL.
+ */
 export type WriteReceiptReferenceDigest = {
   version: 1;
   targets: WriteReceiptReferenceDigestTarget[];
+  dependentScopes: WriteReceiptDependentScope[];
   rows: WriteReceiptReferenceDigestRow[];
 };
 
@@ -51,6 +61,12 @@ export const writeReceipt = pgTable(
   "WriteReceipt",
   {
     id: uuid("id").primaryKey(),
+    seq: bigint("seq", { mode: "number" })
+      .notNull()
+      .generatedAlwaysAsIdentity(),
+    recorderVersion: integer("recorderVersion")
+      .notNull()
+      .default(WRITE_RECORDER_VERSION),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
     sealedAt: timestamp("sealedAt", { mode: "date" }),
     undoneAt: timestamp("undoneAt", { mode: "date" }),
@@ -65,13 +81,14 @@ export const writeReceipt = pgTable(
     actorId: text("actorId"),
   },
   (t) => [
+    uniqueIndex("WriteReceipt_seq_unique").on(t.seq),
     index("WriteReceipt_survivor_idx").on(
       t.entityKind,
       t.survivorId,
-      t.createdAt.desc(),
+      t.seq.desc(),
     ),
     index("WriteReceipt_live_idx")
-      .on(t.createdAt)
+      .on(t.seq)
       .where(sql`${t.undoneAt} IS NULL AND ${t.sealedAt} IS NOT NULL`),
   ],
 );
@@ -80,7 +97,8 @@ export const writeReceipt = pgTable(
  * Per-row change captured by `cubby_write_record()` when `cubby.write_receipt`
  * is active. For `UPDATE`, `before` and `after` contain only changed columns;
  * for `INSERT`, `after` holds the inserted row; for `DELETE`, `before` holds
- * the deleted row.
+ * the deleted row. `beforeJsonNulls`/`afterJsonNulls` list any `json`/`jsonb`
+ * columns holding JSON `null` (distinct from SQL `NULL`).
  */
 export const writeReceiptEntry = pgTable(
   "WriteReceiptEntry",
@@ -96,6 +114,8 @@ export const writeReceiptEntry = pgTable(
     op: text("op").$type<WriteReceiptOp>().notNull(),
     before: jsonb("before").$type<Record<string, unknown> | null>(),
     after: jsonb("after").$type<Record<string, unknown> | null>(),
+    beforeJsonNulls: text("beforeJsonNulls").array(),
+    afterJsonNulls: text("afterJsonNulls").array(),
   },
   (t) => [
     primaryKey({ columns: [t.receiptId, t.seq] }),
@@ -103,6 +123,10 @@ export const writeReceiptEntry = pgTable(
       "WriteReceiptEntry_op_check",
       sql`${t.op} IN (${sqlEnumList(writeReceiptOpSchema)})`,
     ),
-    index("WriteReceiptEntry_row_idx").on(t.tableName, t.pk, t.receiptId),
+    index("WriteReceiptEntry_row_idx").on(
+      t.tableName,
+      sql`md5(${t.pk}::text)`,
+      t.receiptId,
+    ),
   ],
 );

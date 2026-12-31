@@ -1060,15 +1060,34 @@ export async function loadWriteRecorderInvariantHooks() {
   const [
     { enqueueSpendingPredictions },
     { markProductConversionCoverageInputStale },
+    { markProductsPlacementStaleAndWake },
     { refreshPurchaseReadSnapshots },
+    { assertInventoryShelfCareHasExplicitOwner, loadInventoryShelfCare },
+    { validatedInventoryTagGroups },
+    {
+      lockInventoryShelfProducts,
+      lockInventoryShelfReminders,
+      lockInventoryShelfStock,
+    },
   ] = await Promise.all([
     import("~/domains/financial-transaction/server/repo/spending-predictions"),
     import("~/domains/product/server/repo/conversion-coverage"),
+    import("~/domains/product/server/repo/product-groups"),
     import("~/domains/purchase/server/repo/purchase-read-snapshot"),
+    import("~/domains/inventory/server/repo/inventory-shelf-care"),
+    import("~/domains/inventory/server/repo/inventory-shelf-care-plan"),
+    import("~/domains/inventory/server/repo/inventory-shelf-write-state"),
   ]);
   return {
     enqueueSpendingPredictions,
     markProductConversionCoverageInputStale,
+    markProductsPlacementStaleAndWake,
     refreshPurchaseReadSnapshots,
+    assertInventoryShelfCareHasExplicitOwner,
+    loadInventoryShelfCare,
+    validatedInventoryTagGroups,
+    lockInventoryShelfProducts,
+    lockInventoryShelfReminders,
+    lockInventoryShelfStock,
   };
 }

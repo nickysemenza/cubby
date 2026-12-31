@@ -16,7 +16,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   inspectLatestUndoableMerge,
-  inspectWriteReceiptUndo,
+  readWriteReceiptHeader,
   type UndoConflictMismatch,
   WriteReceiptUndoConflictError,
 } from "~/server/db/write-recorder";
@@ -50,9 +50,7 @@ function formatChangedRecords(conflicts: readonly UndoConflictMismatch[]) {
       c.label ?? (c.detail ? `${c.tableName} (${c.detail})` : c.tableName),
     reason: c.reason,
     ...(c.blockingReceiptId ? { blockingReceiptId: c.blockingReceiptId } : {}),
-    ...(c.changedColumns?.length
-      ? { changedColumns: c.changedColumns.map((col) => col.column) }
-      : {}),
+    ...(c.changedColumns?.length ? { changedColumns: c.changedColumns } : {}),
   }));
 }
 
@@ -155,18 +153,18 @@ export async function runUndoMerge(
   }
 
   const [survivorId] = await resolveAllOrThrow(db, entity, [shortcode]);
-  const precheck = await inspectWriteReceiptUndo(db, input.receiptId);
-  if (precheck.status === "not_found") {
+  const header = await readWriteReceiptHeader(db, input.receiptId);
+  if (!header || !header.sealedAt) {
     return {
       status: "refused",
       entity,
       id: shortcode,
       receiptId: input.receiptId,
-      reason: precheck.reason,
+      reason: `Merge receipt ${input.receiptId} was not found.`,
       changedRecords: [],
     };
   }
-  if (precheck.entityKind !== entity || precheck.survivorId !== survivorId) {
+  if (header.entityKind !== entity || header.survivorId !== survivorId) {
     return {
       status: "refused",
       entity,

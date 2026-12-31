@@ -1,69 +1,70 @@
 /**
- * Transaction-scoped write recorder and generic merge undo.
+ * Transaction-scoped Postgres write recorder and generic merge undo core.
  *
- * - `withWriteReceipt(tx, [options], run)` enables the Postgres row-level
- *   write-recorder triggers via transaction-local `cubby.write_receipt`,
- *   captures changed columns only for `UPDATE`s, supports nested calls joining
- *   the outer receipt (or opening a named inner `section` for a fold inside a
- *   larger import), and seals the receipt with a seal-time reference digest.
- * - `undoWriteReceipt(db, receiptId, actor)` runs under `withMoneyLock` plus
- *   any table-declared locks (e.g. `lockShipmentWrites`) in repo lock order,
- *   checks later live receipts, column-level after-images, reference digests,
- *   and append-only `Decision` state, then reverse-applies in vacate-then-fill
- *   and FK-safe order, restores `Decision`s by appending compensating rows +
- *   `distinct` for the undone pair, and runs table-keyed shared invariants.
- * - `inspectLatestUndoableMerge(db, entityKind, survivorId)` answers whether
- *   the latest merge into a record can be undone, or names exactly why not.
+ * Collapse, after-image checks, reference digests, and set-based restores
+ * grouped by `(table, changed-column set)` execute inside PostgreSQL. JS sees
+ * only table names, keys, column names, and structured conflict labels.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ActorContext } from "@cubby/schemas/context";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { boundTransaction, getDb } from "~/server/db/helpers/core";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  boundTransaction,
+  getDb,
+  parentTransactionDatabase,
+  tryEnrollBeforeCommitEffect,
+} from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
+import { readMoneyLockParent } from "~/server/db/money-lock-state";
 import {
   applyDecisionUndo,
-  buildDecisionUndoPlan,
   checkDecisionUndoPlan,
-  type DecisionUndoConflict,
-  type RawDecisionReceiptEntry,
+  loadDecisionUndoPlan,
   type UndoneMergePair,
+  verifyRestoredDecisions,
 } from "~/server/db/write-recorder-decisions";
 import {
-  canonicalJsonKey,
+  COLUMN_TRIGGERED_DEPENDENTS,
   computeReferenceDigest,
   diffReferenceDigests,
 } from "~/server/db/write-recorder-digest";
-import type {
-  WriteReceiptOp,
-  WriteReceiptReferenceDigest,
-  WriteReceiptReferenceDigestTarget,
+import {
+  WRITE_RECORDER_VERSION,
+  type WriteReceiptDependentScope,
+  type WriteReceiptReferenceDigest,
+  type WriteReceiptReferenceDigestTarget,
 } from "~/server/db/write-recorder-schema";
 import {
-  recordedWriteTables,
-  writeRecorderIgnoredColumnsByTable,
-  writeRecorderTableClassification,
+  allTriggeredWriteTables,
+  type RecordedWriteTable,
+  writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
 
-export type RestoredRowSnapshot = {
-  tableName: string;
-  pk: Record<string, unknown>;
-  netOp: "insert" | "update" | "delete";
-  beforeUndo: Record<string, unknown> | null;
-  afterUndo: Record<string, unknown> | null;
+export type UndoTouchedSummary = {
+  readonly touchedIdsByTable: ReadonlyMap<string, readonly string[]>;
+  readonly entityLiveChanges: readonly {
+    id: string;
+    kind: string;
+    wasLiveBeforeUndo: boolean;
+    isLiveAfterUndo: boolean;
+  }[];
+  readonly preUndoPurchaseIds: readonly string[];
+  readonly preUndoShipmentIds: readonly string[];
 };
 
 export type UndoWriteReceiptHooks = {
   acquireLocks?: (
     tx: DrizzleTransaction,
-    touchedTables: readonly string[],
+    touchedIdsByTable: ReadonlyMap<string, readonly string[]>,
   ) => Promise<void>;
   afterRestore?: (
     tx: DrizzleTransaction,
-    allRowsByTable: ReadonlyMap<string, readonly RestoredRowSnapshot[]>,
+    summary: UndoTouchedSummary,
   ) => Promise<void>;
   onUndoneAudit?: (
     tx: DrizzleTransaction,
@@ -78,46 +79,43 @@ export type UndoWriteReceiptHooks = {
 };
 
 export type WriteRecorderTx = Database | DrizzleTransaction;
-
 type ExecutableTx = Pick<DrizzleTransaction, "execute">;
 
-function executable(tx: WriteRecorderTx): ExecutableTx {
-  return "execute" in tx ? tx : getDb(tx);
-}
+const executable = (db: WriteRecorderTx): ExecutableTx =>
+  "execute" in db ? db : getDb(db);
 
-function asTransaction(tx: WriteRecorderTx): DrizzleTransaction {
+function asBoundTransaction(tx: WriteRecorderTx): DrizzleTransaction {
   if ("rollback" in tx) return tx;
   const open = boundTransaction(tx);
   if (open) return open;
-  throw new Error("Write recorder requires an open transaction");
+  throw new Error("withWriteReceipt requires an open transaction");
 }
 
-export type WriteReceiptEntryRow = {
-  receiptId: string;
-  seq: string | number;
-  tableName: string;
-  pk: Record<string, unknown>;
-  op: WriteReceiptOp;
-  before: Record<string, unknown> | null;
-  after: Record<string, unknown> | null;
-};
-
-export type CollapsedRowChange = {
-  tableName: string;
-  pk: Record<string, unknown>;
-  pkKey: string;
-  netOp: "insert" | "update" | "delete";
-  firstSeq: number;
-  lastSeq: number;
-  /** Changed columns only for `update`; full deleted row for `delete`; `null` for `insert`. */
-  firstBefore: Record<string, unknown> | null;
-  /** Changed columns only for `update`; full inserted row for `insert`; `null` for `delete`. */
-  lastAfter: Record<string, unknown> | null;
-};
+function rootTransaction(tx: DrizzleTransaction): object {
+  let cur: object = tx;
+  const seen = new Set<object>();
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    const mp = readMoneyLockParent(cur);
+    if (mp) {
+      cur = mp;
+      continue;
+    }
+    const tp = parentTransactionDatabase(cur as DrizzleTransaction);
+    const parentTx = tp ? boundTransaction(tp) : undefined;
+    if (parentTx && parentTx !== cur) {
+      cur = parentTx;
+      continue;
+    }
+    break;
+  }
+  return cur;
+}
 
 export type UndoConflictMismatch = {
   tableName: string;
-  pk: Record<string, unknown>;
+  pkKey: string;
+  entityId?: string | null;
   label?: string;
   reason:
     | "row_missing"
@@ -127,14 +125,12 @@ export type UndoConflictMismatch = {
     | "reference_added"
     | "reference_removed"
     | "reference_changed"
-    | "later_live_receipt";
+    | "later_live_receipt"
+    | "constraint_violation"
+    | "unsupported_version";
   detail?: string;
   blockingReceiptId?: string;
-  changedColumns?: Array<{
-    column: string;
-    expected: unknown;
-    actual: unknown;
-  }>;
+  changedColumns?: string[];
 };
 
 export class WriteReceiptUndoConflictError extends Error {
@@ -153,37 +149,32 @@ function formatUndoRefusalMessage(
   receiptId: string,
   conflicts: readonly UndoConflictMismatch[],
 ): string {
-  const summary = conflicts
-    .slice(0, 6)
-    .map((c) => {
-      const target = c.label ?? `${c.tableName}(${JSON.stringify(c.pk)})`;
-      if (c.reason === "later_live_receipt") {
+  const parts = conflicts.slice(0, 6).map((c) => {
+    const target = c.label ?? c.tableName;
+    switch (c.reason) {
+      case "later_live_receipt":
         return `blocked by later merge receipt ${c.blockingReceiptId ?? "unknown"}${c.detail ? ` (${c.detail})` : ""}`;
-      }
-      if (c.reason === "reference_added") {
+      case "unsupported_version":
+        return c.detail ?? "unsupported recorder version";
+      case "constraint_violation":
+        return `${target}: ${c.detail ?? "constraint conflict"}`;
+      case "reference_added":
         return `new referencing record ${target} added after merge`;
-      }
-      if (c.reason === "reference_removed") {
+      case "reference_removed":
         return `referencing record ${target} removed after merge`;
-      }
-      if (c.reason === "reference_changed") {
+      case "reference_changed":
         return `referencing record ${target} edited after merge`;
-      }
-      if (c.reason === "decision_superseded") {
+      case "decision_superseded":
         return `decision ${c.detail ?? target} was superseded`;
-      }
-      return `${target}: ${c.reason}${
-        c.changedColumns?.length
-          ? ` [${c.changedColumns.map((d) => d.column).join(", ")}]`
-          : ""
-      }`;
-    })
-    .join("; ");
-  return `Cannot undo merge receipt ${receiptId}: ${summary}`;
+      default:
+        return `${target}: ${c.reason}${c.changedColumns?.length ? ` [${c.changedColumns.join(", ")}]` : ""}`;
+    }
+  });
+  const more = conflicts.length > 6 ? ` (+${conflicts.length - 6} more)` : "";
+  return `Cannot undo merge receipt ${receiptId}: ${parts.join("; ")}${more}`;
 }
 
-export type WriteReceiptOptions = {
-  /** Named inner section (e.g. a fold inside a larger import) opens its own receipt. */
+export type WithWriteReceiptOptions = {
   section?: string;
   entityKind?: string;
   survivorId?: string;
@@ -191,9 +182,16 @@ export type WriteReceiptOptions = {
   actor?: ActorContext;
 };
 
-export type WriteReceiptResult<T> = {
-  receiptId: string;
-  value: T;
+export type WriteReceiptHeader = {
+  id: string;
+  seq: number;
+  recorderVersion: number;
+  createdAt: Date;
+  sealedAt: Date | null;
+  undoneAt: Date | null;
+  entityKind: string | null;
+  survivorId: string | null;
+  donorIds: string[];
 };
 
 export type UndoWriteReceiptResult = {
@@ -207,15 +205,8 @@ export type UndoWriteReceiptResult = {
   tablesTouched: string[];
 };
 
-export type WriteReceiptInspection =
-  | {
-      status: "undoable";
-      receiptId: string;
-      entityKind: string | null;
-      survivorId: string | null;
-      donorIds: string[];
-      createdAt: Date;
-    }
+export type InspectWriteReceiptUndoResult =
+  | { status: "not_found"; receiptId: string; reason: string }
   | {
       status: "already_undone";
       receiptId: string;
@@ -233,646 +224,374 @@ export type WriteReceiptInspection =
       donorIds: string[];
       createdAt: Date;
       reason: string;
-      conflicts: UndoConflictMismatch[];
+      conflicts: readonly UndoConflictMismatch[];
     }
   | {
-      status: "not_found";
+      status: "undoable";
       receiptId: string;
-      reason: string;
+      entityKind: string | null;
+      survivorId: string | null;
+      donorIds: string[];
+      createdAt: Date;
+      tablesTouched: string[];
     };
 
-type ActiveReceiptFrame = {
-  receiptId: string;
-  metadata: {
-    entityKind?: string;
-    survivorId?: string;
-    donorIds?: string[];
-  };
-};
+// --- Trigger manifest verification (cached per isolate) ---
 
-const activeReceiptStorage = new AsyncLocalStorage<ActiveReceiptFrame>();
-
-/** Active write receipt ID inside `withWriteReceipt`, or `null` outside one. */
-export function currentWriteReceiptId(): string | null {
-  return activeReceiptStorage.getStore()?.receiptId ?? null;
+let verifiedTriggerManifest = false;
+export function resetWriteRecorderTriggerCache(): void {
+  verifiedTriggerManifest = false;
 }
 
-type TableColumnMeta = {
-  name: string;
-  generated: boolean;
-  identityAlways: boolean;
-};
+const pgArrayArg = (values: readonly string[]) =>
+  `{${values.map((v) => `"${v}"`).join(",")}}`;
 
-export function jsonbEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null) return false;
-  if (typeof left !== typeof right) return false;
-  if (typeof left !== "object") return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  if (Array.isArray(left) && Array.isArray(right)) {
-    if (left.length !== right.length) return false;
-    for (let i = 0; i < left.length; i++) {
-      if (!jsonbEqual(left[i], right[i])) return false;
-    }
-    return true;
-  }
-  const l = left as Record<string, unknown>;
-  const r = right as Record<string, unknown>;
-  const lKeys = Object.keys(l);
-  const rKeys = Object.keys(r);
-  if (lKeys.length !== rKeys.length) return false;
-  for (const key of lKeys) {
-    if (!Object.hasOwn(r, key) || !jsonbEqual(l[key], r[key])) return false;
-  }
-  return true;
-}
-
-type RowCollapseState = {
-  tableName: string;
-  pk: Record<string, unknown>;
-  pkKey: string;
-  netOp: "insert" | "update" | "delete" | "noop";
-  firstSeq: number;
-  lastSeq: number;
-  firstBefore: Record<string, unknown> | null;
-  lastAfter: Record<string, unknown> | null;
-};
-
-function initialRowCollapseState(
-  entry: WriteReceiptEntryRow,
-  pkKey: string,
-  seq: number,
-): RowCollapseState {
-  if (entry.op === "INSERT") {
-    return {
-      tableName: entry.tableName,
-      pk: entry.pk,
-      pkKey,
-      netOp: "insert",
-      firstSeq: seq,
-      lastSeq: seq,
-      firstBefore: null,
-      lastAfter: entry.after ? { ...entry.after } : null,
-    };
-  }
-  if (entry.op === "DELETE") {
-    return {
-      tableName: entry.tableName,
-      pk: entry.pk,
-      pkKey,
-      netOp: "delete",
-      firstSeq: seq,
-      lastSeq: seq,
-      firstBefore: entry.before ? { ...entry.before } : null,
-      lastAfter: null,
-    };
-  }
-  return {
-    tableName: entry.tableName,
-    pk: entry.pk,
-    pkKey,
-    netOp: "update",
-    firstSeq: seq,
-    lastSeq: seq,
-    firstBefore: entry.before ? { ...entry.before } : {},
-    lastAfter: entry.after ? { ...entry.after } : {},
-  };
-}
-
-function mergeEntryIntoCollapseState(
-  existing: RowCollapseState,
-  entry: WriteReceiptEntryRow,
-  seq: number,
-): void {
-  existing.lastSeq = seq;
-  if (existing.netOp === "insert") {
-    if (entry.op === "UPDATE" && entry.after && existing.lastAfter) {
-      Object.assign(existing.lastAfter, entry.after);
-    } else if (entry.op === "DELETE") {
-      existing.netOp = "noop";
-      existing.firstBefore = null;
-      existing.lastAfter = null;
-    } else if (entry.op === "INSERT") {
-      existing.lastAfter = entry.after ? { ...entry.after } : null;
-    }
-    return;
-  }
-  if (existing.netOp === "update") {
-    if (entry.op === "UPDATE" && entry.before && entry.after) {
-      existing.firstBefore ??= {};
-      existing.lastAfter ??= {};
-      for (const [k, v] of Object.entries(entry.before)) {
-        if (!(k in existing.firstBefore)) existing.firstBefore[k] = v;
-      }
-      for (const [k, v] of Object.entries(entry.after)) {
-        existing.lastAfter[k] = v;
-      }
-    } else if (entry.op === "DELETE" && entry.before) {
-      existing.netOp = "delete";
-      existing.firstBefore = { ...entry.before, ...existing.firstBefore };
-      existing.lastAfter = null;
-    }
-    return;
-  }
-  if (existing.netOp === "delete") {
-    if (entry.op === "INSERT" && entry.after && existing.firstBefore) {
-      const beforeDiff: Record<string, unknown> = {};
-      const afterDiff: Record<string, unknown> = {};
-      const keys = new Set([
-        ...Object.keys(existing.firstBefore),
-        ...Object.keys(entry.after),
-      ]);
-      for (const k of keys) {
-        const b = existing.firstBefore[k] ?? null;
-        const a = entry.after[k] ?? null;
-        if (!jsonbEqual(b, a)) {
-          beforeDiff[k] = b;
-          afterDiff[k] = a;
-        }
-      }
-      existing.netOp = "update";
-      existing.firstBefore = beforeDiff;
-      existing.lastAfter = afterDiff;
-    }
-    return;
-  }
-  if (entry.op === "INSERT") {
-    existing.netOp = "insert";
-    existing.firstBefore = null;
-    existing.lastAfter = entry.after ? { ...entry.after } : null;
-  }
-}
-
-/**
- * Collapse an ordered sequence of receipt entries (where `UPDATE` rows carry
- * changed columns only) into per-row net changes.
- */
-export function collapseWriteReceiptEntries(
-  entries: readonly WriteReceiptEntryRow[],
-): CollapsedRowChange[] {
-  const byRow = new Map<string, RowCollapseState>();
-  for (const entry of entries) {
-    if (writeRecorderTableClassification(entry.tableName) !== "recorded") {
-      continue;
-    }
-    const seq = Number(entry.seq);
-    const pkKey = `${entry.tableName}\0${canonicalJsonKey(entry.pk)}`;
-    const existing = byRow.get(pkKey);
-    if (!existing) {
-      byRow.set(pkKey, initialRowCollapseState(entry, pkKey, seq));
-    } else {
-      mergeEntryIntoCollapseState(existing, entry, seq);
-    }
-  }
-
-  const collapsed: CollapsedRowChange[] = [];
-  for (const state of byRow.values()) {
-    if (state.netOp === "noop") continue;
-    if (state.netOp === "update") {
-      const before = state.firstBefore ?? {};
-      const after = state.lastAfter ?? {};
-      const trimmedBefore: Record<string, unknown> = {};
-      const trimmedAfter: Record<string, unknown> = {};
-      for (const k of Object.keys(after)) {
-        if (jsonbEqual(before[k] ?? null, after[k] ?? null)) continue;
-        trimmedBefore[k] = before[k] ?? null;
-        trimmedAfter[k] = after[k] ?? null;
-      }
-      if (Object.keys(trimmedAfter).length === 0) continue;
-      collapsed.push({
-        tableName: state.tableName,
-        pk: state.pk,
-        pkKey: state.pkKey,
-        netOp: "update",
-        firstSeq: state.firstSeq,
-        lastSeq: state.lastSeq,
-        firstBefore: trimmedBefore,
-        lastAfter: trimmedAfter,
-      });
-    } else {
-      collapsed.push({
-        tableName: state.tableName,
-        pk: state.pk,
-        pkKey: state.pkKey,
-        netOp: state.netOp,
-        firstSeq: state.firstSeq,
-        lastSeq: state.lastSeq,
-        firstBefore: state.firstBefore,
-        lastAfter: state.lastAfter,
-      });
-    }
-  }
-  return collapsed;
-}
-
-/**
- * Enable the transaction-local write recorder for `run`.
- *
- * - Nested calls without `options.section` join the outer receipt.
- * - Nested calls WITH `options.section` open a named inner receipt (e.g. for a
- *   fold inside a larger import), seal it on exit, and restore the outer GUC.
- * - Sealing happens at the end of the opening `withWriteReceipt`, computing
- *   the seal-time reference digest across all survivor and donor targets.
- */
-export async function withWriteReceipt<T>(
-  tx: WriteRecorderTx,
-  run: (tx: WriteRecorderTx) => Promise<T>,
-): Promise<WriteReceiptResult<T>>;
-export async function withWriteReceipt<T>(
-  tx: WriteRecorderTx,
-  options: WriteReceiptOptions,
-  run: (tx: WriteRecorderTx) => Promise<T>,
-): Promise<WriteReceiptResult<T>>;
-export async function withWriteReceipt<T>(
-  tx: WriteRecorderTx,
-  optionsOrRun: WriteReceiptOptions | ((tx: WriteRecorderTx) => Promise<T>),
-  maybeRun?: (tx: WriteRecorderTx) => Promise<T>,
-): Promise<WriteReceiptResult<T>> {
-  const options: WriteReceiptOptions =
-    typeof optionsOrRun === "function" ? {} : optionsOrRun;
-  const run = typeof optionsOrRun === "function" ? optionsOrRun : maybeRun!;
-
-  const outer = activeReceiptStorage.getStore();
-  if (outer && !options.section) {
-    if (!outer.metadata.entityKind && options.entityKind) {
-      outer.metadata.entityKind = options.entityKind;
-    }
-    if (!outer.metadata.survivorId && options.survivorId) {
-      outer.metadata.survivorId = options.survivorId;
-    }
-    if (
-      (!outer.metadata.donorIds || outer.metadata.donorIds.length === 0) &&
-      options.donorIds?.length
-    ) {
-      outer.metadata.donorIds = [...options.donorIds];
-    }
-    const value = await run(tx);
-    return { receiptId: outer.receiptId, value };
-  }
-
-  const client = executable(tx);
-  const receiptId = crypto.randomUUID();
-  const priorRes = await client.execute<{ value: string | null }>(
-    sql`SELECT current_setting('cubby.write_receipt', true) AS value`,
-  );
-  const prior = priorRes.rows[0]?.value ?? "";
-  const actorKind = !options.actor
-    ? null
-    : options.actor.channel === "system"
-      ? "system"
-      : options.actor.agentId
-        ? "agent"
-        : "member";
-  const actorId = options.actor
-    ? (options.actor.agentId ?? options.actor.userId)
-    : null;
-
-  await client.execute(sql`
-    INSERT INTO "WriteReceipt" (
-      "id", "parentReceiptId", "section", "entityKind", "survivorId",
-      "donorIds", "actorKind", "actorId"
-    ) VALUES (
-      ${receiptId}::uuid,
-      ${outer?.receiptId ?? null}::uuid,
-      ${options.section ?? null},
-      ${options.entityKind ?? null},
-      ${options.survivorId ?? null}::uuid,
-      ${options.donorIds ? JSON.stringify([...options.donorIds]) : null}::jsonb,
-      ${actorKind},
-      ${actorId}
-    )
-  `);
-  await client.execute(
-    sql`SELECT set_config('cubby.write_receipt', ${receiptId}, true)`,
-  );
-
-  const frame: ActiveReceiptFrame = {
-    receiptId,
-    metadata: {
-      entityKind: options.entityKind,
-      survivorId: options.survivorId,
-      donorIds: options.donorIds ? [...options.donorIds] : undefined,
-    },
-  };
-
-  let succeeded = false;
-  try {
-    const value = await activeReceiptStorage.run(frame, () => run(tx));
-    succeeded = true;
-
-    // Pause recording before sealing so seal metadata writes are not recorded.
-    await client.execute(
-      sql`SELECT set_config('cubby.write_receipt', ${prior}, true)`,
-    );
-
-    const { targets, inferredEntityKind, inferredSurvivorId, inferredDonors } =
-      await discoverMergeTargetsForReceipt(client, receiptId, frame.metadata);
-
-    const digest = await computeReferenceDigest(client, targets);
-    const finalEntityKind = frame.metadata.entityKind ?? inferredEntityKind;
-    const finalSurvivorId = frame.metadata.survivorId ?? inferredSurvivorId;
-    const finalDonorIds =
-      frame.metadata.donorIds && frame.metadata.donorIds.length > 0
-        ? frame.metadata.donorIds
-        : inferredDonors;
-
-    await client.execute(sql`
-      UPDATE "WriteReceipt"
-      SET
-        "sealedAt" = now(),
-        "entityKind" = ${finalEntityKind},
-        "survivorId" = ${finalSurvivorId}::uuid,
-        "donorIds" = ${finalDonorIds.length > 0 ? JSON.stringify(finalDonorIds) : null}::jsonb,
-        "referenceDigest" = ${JSON.stringify(digest)}::jsonb
-      WHERE "id" = ${receiptId}::uuid
-    `);
-
-    return { receiptId, value };
-  } finally {
-    if (!succeeded) {
-      try {
-        await client.execute(
-          sql`SELECT set_config('cubby.write_receipt', ${prior}, true)`,
-        );
-      } catch {
-        // SILENT: transaction may already be in an aborted state (`25P02`) when `run` throws.
-      }
-    }
-  }
-}
-
-/**
- * Discover every survivor and donor `(entityKind, entityId)` merged during
- * `receiptId` by reading `"Entity"` rows whose `mergedIntoId` became non-null,
- * unioned with explicit `metadata` from `withWriteReceipt`.
- */
-async function discoverMergeTargetsForReceipt(
+async function ensureWriteRecorderTriggersInstalled(
   client: ExecutableTx,
-  receiptId: string,
-  metadata: ActiveReceiptFrame["metadata"],
-): Promise<{
-  targets: WriteReceiptReferenceDigestTarget[];
-  inferredEntityKind: string | null;
-  inferredSurvivorId: string | null;
-  inferredDonors: string[];
-}> {
-  const targets: WriteReceiptReferenceDigestTarget[] = [];
-  if (metadata.entityKind && metadata.survivorId) {
-    targets.push({
-      entityKind: metadata.entityKind,
-      entityId: metadata.survivorId,
-    });
-    for (const donorId of metadata.donorIds ?? []) {
-      targets.push({ entityKind: metadata.entityKind, entityId: donorId });
-    }
-  }
-
-  // Inspect Entity entries where mergedIntoId was set during this receipt.
-  const entityEntries = await client.execute<{
-    pk: Record<string, unknown>;
-    before: Record<string, unknown> | null;
-    after: Record<string, unknown> | null;
-  }>(sql`
-    SELECT "pk", "before", "after"
-    FROM "WriteReceiptEntry"
-    WHERE "receiptId" = ${receiptId}::uuid
-      AND "tableName" = 'Entity'
-      AND "op" = 'UPDATE'
-    ORDER BY "seq" ASC
-  `);
-
-  const mergedPairs: Array<{ donorId: string; survivorId: string }> = [];
-  const entityIds = new Set<string>();
-  for (const row of entityEntries.rows) {
-    const donorId = typeof row.pk.id === "string" ? row.pk.id : null;
-    const beforeMerged = row.before?.mergedIntoId ?? null;
-    const afterMerged =
-      typeof row.after?.mergedIntoId === "string"
-        ? row.after.mergedIntoId
-        : null;
-    if (donorId && beforeMerged === null && afterMerged !== null) {
-      mergedPairs.push({ donorId, survivorId: afterMerged });
-      entityIds.add(donorId);
-      entityIds.add(afterMerged);
-    }
-  }
-
-  let inferredEntityKind: string | null = null;
-  let inferredSurvivorId: string | null = null;
-  const inferredDonors: string[] = [];
-
-  if (entityIds.size > 0) {
-    const kindsRes = await client.execute<{ id: string; kind: string }>(sql`
-      SELECT id, kind
-      FROM "Entity"
-      WHERE id = ANY(${uuidArrayParam([...entityIds])})
-    `);
-    const kindById = new Map(kindsRes.rows.map((r) => [r.id, r.kind]));
-    for (const { donorId, survivorId } of mergedPairs) {
-      const kind = kindById.get(survivorId) ?? kindById.get(donorId);
-      if (!kind) continue;
-      targets.push(
-        { entityKind: kind, entityId: survivorId },
-        { entityKind: kind, entityId: donorId },
-      );
-      if (!inferredSurvivorId) {
-        inferredEntityKind = kind;
-        inferredSurvivorId = survivorId;
-      }
-      if (survivorId === inferredSurvivorId) {
-        inferredDonors.push(donorId);
-      }
-    }
-  }
-
-  return { targets, inferredEntityKind, inferredSurvivorId, inferredDonors };
-}
-
-async function loadTableColumns(
-  client: ExecutableTx,
-  tableNames: readonly string[],
-): Promise<Map<string, TableColumnMeta[]>> {
-  if (tableNames.length === 0) return new Map();
+): Promise<void> {
+  if (verifiedTriggerManifest) return;
   const res = await client.execute<{
     tableName: string;
-    name: string;
-    attgenerated: string;
-    attidentity: string;
+    triggerName: string;
+    enabled: string;
+    tgtype: number;
+    fnName: string;
+    triggerDef: string;
   }>(sql`
-    SELECT
-      c.relname AS "tableName",
-      a.attname AS "name",
-      a.attgenerated AS "attgenerated",
-      a.attidentity AS "attidentity"
-    FROM pg_attribute a
-    JOIN pg_class c ON c.oid = a.attrelid
+    SELECT c.relname AS "tableName", t.tgname AS "triggerName", t.tgenabled::text AS enabled,
+      t.tgtype::int AS tgtype, p.proname AS "fnName", pg_get_triggerdef(t.oid) AS "triggerDef"
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
-      AND c.relname = ANY(ARRAY[${sql.join(
-        tableNames.map((t) => sql`${t}`),
-        sql`, `,
-      )}]::text[])
-      AND a.attnum > 0
-      AND NOT a.attisdropped
-    ORDER BY c.relname, a.attnum
+    JOIN pg_proc p ON p.oid = t.tgfoid
+    WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgname LIKE '%\_write\_record' ESCAPE '\'
   `);
-  const byTable = new Map<string, TableColumnMeta[]>();
-  for (const row of res.rows) {
-    const list = byTable.get(row.tableName) ?? [];
-    list.push({
-      name: row.name,
-      generated: row.attgenerated !== "",
-      identityAlways: row.attidentity === "a",
-    });
-    byTable.set(row.tableName, list);
+  const byTable = new Map(res.rows.map((r) => [r.tableName, r]));
+  const problems: string[] = [];
+  for (const spec of allTriggeredWriteTables()) {
+    const actual = byTable.get(spec.table);
+    const expectedTgtype = spec.mode === "append-only" ? 21 : 29;
+    const expectedCall = `cubby_write_record('${pgArrayArg(spec.pkColumns)}', '${pgArrayArg(spec.jsonColumns)}')`;
+    if (!actual) problems.push(`missing trigger on "${spec.table}"`);
+    else if (actual.triggerName !== `${spec.table}_write_record`)
+      problems.push(`unexpected trigger name on "${spec.table}"`);
+    else if (actual.enabled !== "O" && actual.enabled !== "A")
+      problems.push(`disabled trigger on "${spec.table}"`);
+    else if (actual.tgtype !== expectedTgtype)
+      problems.push(`wrong trigger events on "${spec.table}"`);
+    else if (actual.fnName !== "cubby_write_record")
+      problems.push(`wrong trigger function on "${spec.table}"`);
+    else if (!actual.triggerDef.includes(expectedCall))
+      problems.push(`mismatched trigger args on "${spec.table}"`);
   }
-  return byTable;
+  if (problems.length > 0) {
+    throw new Error(
+      `Write recorder triggers do not match manifest (${problems.length} issue(s)): ${problems.slice(0, 5).join("; ")}`,
+    );
+  }
+  verifiedTriggerManifest = true;
 }
 
-function pkColumnsMap(): Map<string, readonly string[]> {
-  return new Map(
-    recordedWriteTables().map(({ table, pkColumns }) => [table, pkColumns]),
+// --- Transaction-ancestry-scoped frames ---
+
+type ActiveReceiptFrame = {
+  readonly frameId: symbol;
+  readonly receiptId: string;
+  readonly section: string | null;
+  readonly rootTx: object;
+};
+
+const activeFramesByRootTx = new WeakMap<object, ActiveReceiptFrame[]>();
+const activeReceiptAls = new AsyncLocalStorage<ActiveReceiptFrame>();
+
+export function currentWriteReceiptId(tx?: WriteRecorderTx): string | null {
+  if (tx) {
+    const bound = "rollback" in tx ? tx : boundTransaction(tx);
+    if (!bound) return null;
+    return (
+      activeFramesByRootTx.get(rootTransaction(bound))?.at(-1)?.receiptId ??
+      null
+    );
+  }
+  return activeReceiptAls.getStore()?.receiptId ?? null;
+}
+
+function actorHeaderFields(actor?: ActorContext) {
+  if (!actor) return { actorKind: null, actorId: null };
+  if (actor.channel === "system")
+    return { actorKind: "system", actorId: actor.agentId ?? null };
+  return actor.agentId
+    ? { actorKind: "agent", actorId: actor.agentId }
+    : { actorKind: "member", actorId: actor.userId };
+}
+
+export async function withWriteReceipt<T>(
+  tx: WriteRecorderTx,
+  run: (receiptId: string) => Promise<T>,
+): Promise<{ receiptId: string; value: T }>;
+export async function withWriteReceipt<T>(
+  tx: WriteRecorderTx,
+  options: WithWriteReceiptOptions,
+  run: (receiptId: string) => Promise<T>,
+): Promise<{ receiptId: string; value: T }>;
+export async function withWriteReceipt<T>(
+  tx: WriteRecorderTx,
+  optionsOrRun: WithWriteReceiptOptions | ((receiptId: string) => Promise<T>),
+  maybeRun?: (receiptId: string) => Promise<T>,
+): Promise<{ receiptId: string; value: T }> {
+  const options: WithWriteReceiptOptions =
+    typeof optionsOrRun === "function" ? {} : optionsOrRun;
+  const run = typeof optionsOrRun === "function" ? optionsOrRun : maybeRun!;
+  const boundTx = asBoundTransaction(tx);
+  const rootTx = rootTransaction(boundTx);
+  const stack = activeFramesByRootTx.get(rootTx) ?? [];
+  const topFrame = stack.at(-1);
+  const alsFrame = activeReceiptAls.getStore();
+  const matchingAls = alsFrame && alsFrame.rootTx === rootTx ? alsFrame : null;
+
+  if (topFrame && topFrame.frameId !== matchingAls?.frameId) {
+    throw new Error(
+      "Overlapping write receipt sections on the same transaction are not allowed.",
+    );
+  }
+  if (topFrame && !options.section) {
+    return {
+      receiptId: topFrame.receiptId,
+      value: await run(topFrame.receiptId),
+    };
+  }
+
+  const receiptId = crypto.randomUUID();
+  const frame: ActiveReceiptFrame = {
+    frameId: Symbol("write-receipt"),
+    receiptId,
+    section: options.section ?? null,
+    rootTx,
+  };
+  stack.push(frame);
+  activeFramesByRootTx.set(rootTx, stack);
+
+  let value: T;
+  let succeeded = false;
+  let gucSet = false;
+  try {
+    await ensureWriteRecorderTriggersInstalled(boundTx);
+    const { actorKind, actorId } = actorHeaderFields(options.actor);
+    await boundTx.execute(sql`
+      INSERT INTO "WriteReceipt" (
+        id, "recorderVersion", "parentReceiptId", section, "entityKind", "survivorId", "donorIds", "actorKind", "actorId"
+      ) VALUES (
+        ${receiptId}::uuid, ${WRITE_RECORDER_VERSION}, ${topFrame?.receiptId ?? null}::uuid,
+        ${options.section ?? null}, ${options.entityKind ?? null}, ${options.survivorId ?? null}::uuid,
+        ${options.donorIds ? JSON.stringify([...options.donorIds]) : null}::jsonb, ${actorKind}, ${actorId}
+      )
+    `);
+    await boundTx.execute(
+      sql`SELECT set_config('cubby.write_receipt', ${receiptId}, true)`,
+    );
+    gucSet = true;
+    value = await activeReceiptAls.run(frame, () => run(receiptId));
+    succeeded = true;
+  } finally {
+    const idx = stack.lastIndexOf(frame);
+    if (idx !== -1) stack.splice(idx, 1);
+    if (stack.length === 0) activeFramesByRootTx.delete(rootTx);
+    if (gucSet) {
+      try {
+        await boundTx.execute(
+          sql`SELECT set_config('cubby.write_receipt', ${topFrame?.receiptId ?? ""}, true)`,
+        );
+      } catch {
+        // SILENT: transaction already aborted; Postgres clears transaction-local GUCs on rollback.
+      }
+    }
+  }
+
+  if (succeeded) {
+    if (options.donorIds?.length) {
+      const uniqueDonors = [...new Set(options.donorIds)].sort();
+      const res = await boundTx.execute<{ donorId: string }>(sql`
+        SELECT DISTINCT (pk ->> 'id') AS "donorId"
+        FROM "WriteReceiptEntry"
+        WHERE "receiptId" = ${receiptId}::uuid
+          AND (pk ->> 'id') = ANY(${textArrayParam(uniqueDonors)})
+      `);
+      const recorded = new Set(res.rows.map((r) => r.donorId));
+      const missing = uniqueDonors.filter((id) => !recorded.has(id));
+      if (missing.length > 0) {
+        throw new Error(
+          `Refusing to seal merge receipt ${receiptId}: no recorded write for ${missing.length} declared donor(s).`,
+        );
+      }
+    }
+    const sealEffect = (sealTx: DrizzleTransaction) =>
+      sealWriteReceipt(sealTx, receiptId, options);
+    const enrolled =
+      tryEnrollBeforeCommitEffect(tx, "publication", sealEffect) ||
+      tryEnrollBeforeCommitEffect(boundTx, "publication", sealEffect);
+    if (!enrolled) await sealEffect(boundTx);
+  }
+  return { receiptId, value: value! };
+}
+
+async function sealWriteReceipt(
+  tx: DrizzleTransaction,
+  receiptId: string,
+  options: WithWriteReceiptOptions,
+): Promise<void> {
+  const targets = new Map<string, WriteReceiptReferenceDigestTarget>();
+  const add = (kind: string | null | undefined, id: string) => {
+    if (kind && id)
+      targets.set(`${kind}\0${id}`, { entityKind: kind, entityId: id });
+  };
+  if (options.entityKind && options.survivorId)
+    add(options.entityKind, options.survivorId);
+  for (const donorId of options.donorIds ?? [])
+    add(options.entityKind, donorId);
+
+  const entityRes = await tx.execute<{ id: string; kind: string }>(sql`
+    SELECT DISTINCT target.id::text AS id, target.kind
+    FROM "WriteReceiptEntry" w
+    JOIN "Entity" e ON e.id = (w.pk ->> 'id')::uuid
+    JOIN "Entity" target ON target.id = e.id OR target.id = e."mergedIntoId"
+    WHERE w."receiptId" = ${receiptId}::uuid AND w."tableName" = 'Entity'
+  `);
+  for (const row of entityRes.rows) add(row.kind, row.id);
+
+  const dependentScopes: WriteReceiptDependentScope[] = [];
+  for (const parentTable of Object.keys(COLUMN_TRIGGERED_DEPENDENTS).sort()) {
+    const spec = COLUMN_TRIGGERED_DEPENDENTS[parentTable]!;
+    const res = await tx.execute<{ id: string }>(sql`
+      SELECT DISTINCT (pk ->> 'id') AS id
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${parentTable})
+      WHERE net_op <> 'noop'
+        AND (
+          net_op = ANY(${textArrayParam(["insert", "delete"])})
+          OR EXISTS (
+            SELECT 1 FROM unnest(changed_cols) AS col
+            WHERE col = ANY(${textArrayParam(spec.triggerColumns)})
+          )
+        )
+        AND (pk ->> 'id') IS NOT NULL
+      ORDER BY 1
+    `);
+    if (res.rows.length > 0) {
+      dependentScopes.push({
+        parentTable,
+        parentIds: res.rows.map((r) => r.id),
+      });
+    }
+  }
+
+  const digest = await computeReferenceDigest(
+    tx,
+    [...targets.values()],
+    dependentScopes,
+    { forUpdate: false },
   );
+  await tx.execute(sql`
+    UPDATE "WriteReceipt"
+    SET "sealedAt" = now(), "referenceDigest" = ${JSON.stringify(digest)}::jsonb
+    WHERE id = ${receiptId}::uuid
+  `);
 }
 
-function pkWhereSql(pkColumns: readonly string[]) {
+// --- SQL column helpers ---
+
+function pkJoinCondition(spec: RecordedWriteTable, t: string, c: string): SQL {
   return sql.join(
-    pkColumns.map(
-      (col) => sql`t.${sql.identifier(col)} = k.${sql.identifier(col)}`,
-    ),
+    spec.pkColumns.map((col) => {
+      const lhs = sql`${sql.raw(t)}.${sql.identifier(col)}`;
+      const rhs = sql`(${sql.raw(c)}.pk ->> ${col})`;
+      const sqlType = spec.columnsByName.get(col)?.sqlType ?? "text";
+      if (sqlType === "uuid") return sql`${lhs} = ${rhs}::uuid`;
+      if (sqlType === "integer" || sqlType === "int4")
+        return sql`${lhs} = ${rhs}::integer`;
+      if (sqlType === "bigint" || sqlType === "int8")
+        return sql`${lhs} = ${rhs}::bigint`;
+      return sql`${lhs}::text = ${rhs}`;
+    }),
     sql` AND `,
   );
 }
 
-function rowScalarValues(row: Record<string, unknown> | null): Set<string> {
-  const values = new Set<string>();
-  if (!row) return values;
-  for (const val of Object.values(row)) {
-    if (typeof val === "string" || typeof val === "number") {
-      values.add(String(val));
-    }
+const isSingleUuidId = (spec: RecordedWriteTable) =>
+  spec.pkColumns.length === 1 &&
+  spec.pkColumns[0] === "id" &&
+  spec.columnsByName.get("id")?.sqlType === "uuid";
+
+function sqlColumnDiffPredicate(
+  spec: RecordedWriteTable,
+  t: string,
+  jsonCol: "c.first_before" | "c.last_after",
+  jnullsCol: "c.before_jnulls" | "c.after_jnulls",
+  col: string,
+): SQL {
+  const meta = spec.columnsByName.get(col);
+  const jsonExpr = sql.raw(jsonCol);
+  if (meta?.isJsonb || meta?.isJson) {
+    const tVal = meta.isJson
+      ? sql`${sql.raw(t)}.${sql.identifier(col)}::jsonb`
+      : sql`${sql.raw(t)}.${sql.identifier(col)}`;
+    const isJnullExpr =
+      jnullsCol === "c.before_jnulls"
+        ? sql`(${col}::text = ANY(c.before_jnulls))`
+        : sql`(${col}::text = ANY(c.after_jnulls))`;
+    return sql`(CASE
+      WHEN ${isJnullExpr} THEN ${tVal} IS DISTINCT FROM 'null'::jsonb
+      WHEN (${jsonExpr} -> ${col}::text) = 'null'::jsonb THEN ${sql.raw(t)}.${sql.identifier(col)} IS NOT NULL
+      ELSE ${tVal} IS DISTINCT FROM (${jsonExpr} -> ${col}::text)
+    END)`;
   }
-  return values;
+  return sql`((to_jsonb(${sql.raw(t)}) -> ${col}::text) IS DISTINCT FROM (${jsonExpr} -> ${col}::text))`;
 }
 
-function pkScalarValues(changes: readonly CollapsedRowChange[]): Set<string> {
-  const values = new Set<string>();
-  for (const change of changes) {
-    for (const val of Object.values(change.pk)) {
-      if (typeof val === "string" || typeof val === "number") {
-        values.add(String(val));
-      }
-    }
-  }
-  return values;
-}
-
-function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  for (const item of a) {
-    if (b.has(item)) return true;
-  }
-  return false;
-}
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-async function enrichConflictLabels(
-  client: ExecutableTx,
-  conflicts: UndoConflictMismatch[],
-): Promise<UndoConflictMismatch[]> {
-  const uuids = new Set<string>();
-  for (const c of conflicts) {
-    const id = c.pk.id;
-    if (typeof id === "string" && UUID_RE.test(id)) uuids.add(id);
-  }
-  if (uuids.size === 0) return conflicts;
-
-  const res = await client.execute<{
-    id: string;
-    kind: string;
-    shortcode: string | null;
-  }>(sql`
-    SELECT id, kind, shortcode
-    FROM "Entity"
-    WHERE id = ANY(${uuidArrayParam([...uuids])})
-  `);
-  const byId = new Map(res.rows.map((r) => [r.id, r]));
-
-  for (const c of conflicts) {
-    if (c.label) continue;
-    const id = typeof c.pk.id === "string" ? c.pk.id : null;
-    const entity = id ? byId.get(id) : undefined;
-    if (entity?.shortcode) {
-      c.label = `${entity.shortcode} (${c.tableName})`;
-    }
-  }
-  return conflicts;
-}
-
-async function applyUpdate(
-  client: ExecutableTx,
-  tableName: string,
-  pk: Record<string, unknown>,
-  pkColumns: readonly string[],
-  targetPatch: Record<string, unknown>,
-  columnsToWrite: readonly string[],
-): Promise<void> {
-  if (columnsToWrite.length === 0) return;
-  const setClauses = sql.join(
-    columnsToWrite.map(
-      (col) => sql`${sql.identifier(col)} = r.${sql.identifier(col)}`,
+function sqlMismatchArrayExpr(
+  spec: RecordedWriteTable,
+  jsonCol: "c.first_before" | "c.last_after",
+  jnullsCol: "c.before_jnulls" | "c.after_jnulls",
+): SQL {
+  const cols = spec.columns
+    .map((c) => c.name)
+    .filter((n) => !spec.ignoredForCheck.has(n));
+  if (cols.length === 0) return sql`'{}'::text[]`;
+  const jsonExpr = sql.raw(jsonCol);
+  return sql`ARRAY_REMOVE(ARRAY[${sql.join(
+    cols.map(
+      (col) =>
+        sql`CASE WHEN ${jsonExpr} ? ${col}::text AND ${sqlColumnDiffPredicate(spec, "t", jsonCol, jnullsCol, col)} THEN ${col}::text ELSE NULL END`,
     ),
     sql`, `,
-  );
-  await client.execute(sql`
-    UPDATE ${sql.identifier(tableName)} AS t
-    SET ${setClauses}
-    FROM jsonb_populate_record(NULL::${sql.identifier(tableName)}, ${JSON.stringify(targetPatch)}::jsonb) AS r,
-         jsonb_populate_record(NULL::${sql.identifier(tableName)}, ${JSON.stringify(pk)}::jsonb) AS k
-    WHERE ${pkWhereSql(pkColumns)}
-  `);
+  )}]::text[], NULL)`;
 }
 
-async function applyDelete(
-  client: ExecutableTx,
-  tableName: string,
-  pk: Record<string, unknown>,
-  pkColumns: readonly string[],
-): Promise<void> {
-  await client.execute(sql`
-    DELETE FROM ${sql.identifier(tableName)} AS t
-    USING jsonb_populate_record(NULL::${sql.identifier(tableName)}, ${JSON.stringify(pk)}::jsonb) AS k
-    WHERE ${pkWhereSql(pkColumns)}
-  `);
+function sqlRestoreValueExpr(
+  spec: RecordedWriteTable,
+  col: string,
+  popAlias: string,
+): SQL {
+  const meta = spec.columnsByName.get(col);
+  if (meta?.isJsonb) {
+    return sql`CASE
+      WHEN ${col} = ANY(c.before_jnulls) THEN 'null'::jsonb
+      WHEN (c.first_before -> ${col}) = 'null'::jsonb THEN NULL::jsonb
+      ELSE (c.first_before -> ${col}) END`;
+  }
+  if (meta?.isJson) {
+    return sql`CASE
+      WHEN ${col} = ANY(c.before_jnulls) THEN 'null'::json
+      WHEN (c.first_before -> ${col}) = 'null'::jsonb THEN NULL::json
+      ELSE (c.first_before -> ${col})::text::json END`;
+  }
+  return sql`${sql.raw(popAlias)}.${sql.identifier(col)}`;
 }
 
-async function applyInsert(
-  client: ExecutableTx,
-  tableName: string,
-  row: Record<string, unknown>,
-  writableColumns: readonly string[],
-  hasIdentityAlways: boolean,
-): Promise<void> {
-  const colList = sql.join(
-    writableColumns.map((col) => sql.identifier(col)),
-    sql`, `,
-  );
-  const selectList = sql.join(
-    writableColumns.map((col) => sql`r.${sql.identifier(col)}`),
-    sql`, `,
-  );
-  const overriding = hasIdentityAlways ? sql`OVERRIDING SYSTEM VALUE` : sql``;
-  await client.execute(sql`
-    INSERT INTO ${sql.identifier(tableName)} (${colList})
-    ${overriding}
-    SELECT ${selectList}
-    FROM jsonb_populate_record(NULL::${sql.identifier(tableName)}, ${JSON.stringify(row)}::jsonb) AS r
-  `);
-}
+// --- Header lookup, inspection, and planning ---
 
-type LoadedReceiptHeader = {
+type ReceiptRow = {
   id: string;
+  seq: string | number;
+  recorderVersion: number;
   createdAt: Date | string;
   sealedAt: Date | string | null;
   undoneAt: Date | string | null;
@@ -882,239 +601,341 @@ type LoadedReceiptHeader = {
   referenceDigest: WriteReceiptReferenceDigest | null;
 };
 
-function toDate(value: Date | string): Date {
-  return value instanceof Date ? value : new Date(value);
+const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
+
+export async function readWriteReceiptHeader(
+  db: WriteRecorderTx,
+  receiptId: string,
+): Promise<WriteReceiptHeader | null> {
+  const res = await executable(db).execute<ReceiptRow>(sql`
+    SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
+      "entityKind", "survivorId"::text AS "survivorId", "donorIds"
+    FROM "WriteReceipt" WHERE id = ${receiptId}::uuid
+  `);
+  const row = res.rows[0];
+  return row
+    ? {
+        id: row.id,
+        seq: Number(row.seq),
+        recorderVersion: Number(row.recorderVersion),
+        createdAt: toDate(row.createdAt),
+        sealedAt: row.sealedAt ? toDate(row.sealedAt) : null,
+        undoneAt: row.undoneAt ? toDate(row.undoneAt) : null,
+        entityKind: row.entityKind,
+        survivorId: row.survivorId,
+        donorIds: row.donorIds ?? [],
+      }
+    : null;
 }
 
-type CheckedReceiptPlan = {
-  receipt: LoadedReceiptHeader;
-  collapsed: CollapsedRowChange[];
-  currentRowByPkKey: Map<string, Record<string, unknown> | null>;
-  columnsByTable: Map<string, TableColumnMeta[]>;
-  decisionPlan: ReturnType<typeof buildDecisionUndoPlan>;
-  conflicts: UndoConflictMismatch[];
+async function loadReceiptFull(
+  client: ExecutableTx,
+  receiptId: string,
+  forUpdate: boolean,
+): Promise<ReceiptRow | null> {
+  const res = await client.execute<ReceiptRow>(sql`
+    SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
+      "entityKind", "survivorId"::text AS "survivorId", "donorIds", "referenceDigest"
+    FROM "WriteReceipt" WHERE id = ${receiptId}::uuid ${forUpdate ? sql`FOR UPDATE` : sql``}
+  `);
+  return res.rows[0] ?? null;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+async function enrichConflictLabels(
+  client: ExecutableTx,
+  conflicts: UndoConflictMismatch[],
+): Promise<void> {
+  const ids = [
+    ...new Set(
+      conflicts
+        .map((c) => c.entityId)
+        .filter((id): id is string => !!id && UUID_RE.test(id)),
+    ),
+  ];
+  if (ids.length === 0) return;
+  const res = await client.execute<{
+    id: string;
+    kind: string;
+    shortcode: string | null;
+  }>(sql`
+    SELECT id::text AS id, kind, shortcode FROM "Entity" WHERE id = ANY(${uuidArrayParam(ids)})
+  `);
+  const byId = new Map(res.rows.map((r) => [r.id, r]));
+  for (const c of conflicts) {
+    if (c.label || !c.entityId) continue;
+    const entity = byId.get(c.entityId);
+    if (entity?.shortcode) c.label = `${c.tableName} ${entity.shortcode}`;
+    else if (entity) c.label = `${c.tableName} (${entity.kind})`;
+  }
+}
+
+type UpdatePhase = "vacate_soft_delete" | "live_update" | "revive_soft_delete";
+
+type TableCollapsePlan = {
+  tableName: string;
+  spec: RecordedWriteTable;
+  insertCount: number;
+  deleteCount: number;
+  updateGroups: Array<{
+    phase: UpdatePhase;
+    columns: string[];
+    rowCount: number;
+  }>;
+  touchedIds: string[];
 };
 
-async function checkReceiptUndoPlan(
+async function loadRecordedCollapsePlans(
   client: ExecutableTx,
-  receipt: LoadedReceiptHeader,
-  options: { forUpdate: boolean },
-): Promise<CheckedReceiptPlan> {
-  const entriesRes = await client.execute<WriteReceiptEntryRow>(sql`
-    SELECT "receiptId", "seq", "tableName", "pk", "op", "before", "after"
-    FROM "WriteReceiptEntry"
-    WHERE "receiptId" = ${receipt.id}::uuid
-    ORDER BY "seq" ASC
+  receiptId: string,
+): Promise<TableCollapsePlan[]> {
+  const roster = writeRecorderTableRoster();
+  const tablesRes = await client.execute<{ tableName: string }>(sql`
+    SELECT DISTINCT "tableName" FROM "WriteReceiptEntry"
+    WHERE "receiptId" = ${receiptId}::uuid AND "tableName" <> 'Decision'
+    ORDER BY "tableName" ASC
   `);
 
-  const collapsed = collapseWriteReceiptEntries(entriesRes.rows);
-  const decisionEntries: RawDecisionReceiptEntry[] = entriesRes.rows
-    .filter((r) => r.tableName === "Decision")
-    .map((r) => ({
-      seq: Number(r.seq),
-      pk: r.pk,
-      op: r.op,
-      before: r.before,
-      after: r.after,
-    }));
-  const decisionPlan = buildDecisionUndoPlan(decisionEntries, jsonbEqual);
+  const plans: TableCollapsePlan[] = [];
+  for (const { tableName } of tablesRes.rows) {
+    const spec = roster.get(tableName);
+    if (!spec || spec.mode !== "recorded") continue;
+    const opUpdate = "update";
+    const phaseNone = "none";
+    const phaseExpr = spec.hasDeletedAt
+      ? sql`CASE
+          WHEN net_op <> ${opUpdate} THEN ${phaseNone}
+          WHEN (first_before ->> 'deletedAt') IS NOT NULL AND (last_after ->> 'deletedAt') IS NULL THEN 'vacate_soft_delete'
+          WHEN (first_before ->> 'deletedAt') IS NULL AND (last_after ->> 'deletedAt') IS NOT NULL THEN 'revive_soft_delete'
+          ELSE 'live_update' END`
+      : sql`CASE WHEN net_op = ${opUpdate} THEN 'live_update' ELSE ${phaseNone} END`;
 
+    const groupRes = await client.execute<{
+      netOp: "insert" | "update" | "delete";
+      phase: "none" | UpdatePhase;
+      changedCols: string[];
+      rowCount: number;
+    }>(sql`
+      SELECT net_op AS "netOp", ${phaseExpr} AS phase, changed_cols AS "changedCols", count(*)::int AS "rowCount"
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${tableName})
+      WHERE net_op <> 'noop'
+      GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    `);
+
+    let insertCount = 0;
+    let deleteCount = 0;
+    const updateGroups: TableCollapsePlan["updateGroups"] = [];
+    for (const r of groupRes.rows) {
+      if (r.netOp === "insert") insertCount += r.rowCount;
+      else if (r.netOp === "delete") deleteCount += r.rowCount;
+      else if (r.netOp === "update" && r.phase !== "none") {
+        updateGroups.push({
+          phase: r.phase,
+          columns: r.changedCols,
+          rowCount: r.rowCount,
+        });
+      }
+    }
+    if (insertCount === 0 && deleteCount === 0 && updateGroups.length === 0) {
+      continue;
+    }
+
+    const touchedIds = isSingleUuidId(spec)
+      ? (
+          await client.execute<{ id: string }>(sql`
+            SELECT DISTINCT (pk ->> 'id') AS id
+            FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${tableName})
+            WHERE net_op <> 'noop' AND (pk ->> 'id') IS NOT NULL ORDER BY 1
+          `)
+        ).rows.map((r) => r.id)
+      : [];
+
+    plans.push({
+      tableName,
+      spec,
+      insertCount,
+      deleteCount,
+      updateGroups,
+      touchedIds,
+    });
+  }
+  return plans;
+}
+
+async function checkReceiptUndoState(
+  client: ExecutableTx,
+  receipt: ReceiptRow,
+  recordedPlans: readonly TableCollapsePlan[],
+  undonePairs: readonly UndoneMergePair[],
+  options: { forUpdate: boolean },
+) {
   const conflicts: UndoConflictMismatch[] = [];
+  if (Number(receipt.recorderVersion) !== WRITE_RECORDER_VERSION) {
+    conflicts.push({
+      tableName: "WriteReceipt",
+      pkKey: JSON.stringify({ id: receipt.id }),
+      reason: "unsupported_version",
+      detail: `unsupported recorder version ${receipt.recorderVersion} (expected ${WRITE_RECORDER_VERSION})`,
+    });
+    return { conflicts, decisionPlan: null };
+  }
 
-  // 1. Later-live-receipt check: any later sealed, non-undone receipt touching
-  //    any of the same recorded or updated-Decision rows blocks undo and is named.
+  // 1. Later live receipts ordered strictly by monotonic `WriteReceipt.seq`.
   const laterRes = await client.execute<{
-    blockingReceiptId: string;
+    id: string;
     entityKind: string | null;
     survivorId: string | null;
-    survivorShortcode: string | null;
-    tableName: string;
-    pk: Record<string, unknown>;
   }>(sql`
-    SELECT DISTINCT ON (r."id")
-      r."id" AS "blockingReceiptId",
-      r."entityKind",
-      r."survivorId",
-      e."shortcode" AS "survivorShortcode",
-      e2."tableName",
-      e2."pk"
-    FROM "WriteReceiptEntry" e1
-    JOIN "WriteReceiptEntry" e2
-      ON e2."tableName" = e1."tableName"
-     AND e2."pk" = e1."pk"
-     AND e2."receiptId" <> e1."receiptId"
-    JOIN "WriteReceipt" r
-      ON r."id" = e2."receiptId"
-    LEFT JOIN "Entity" e
-      ON e."id" = r."survivorId"
-    WHERE e1."receiptId" = ${receipt.id}::uuid
-      AND r."undoneAt" IS NULL
-      AND r."sealedAt" IS NOT NULL
+    SELECT DISTINCT r.id::text AS id, r."entityKind", r."survivorId"::text AS "survivorId", r.seq
+    FROM "WriteReceipt" r
+    WHERE r.id <> ${receipt.id}::uuid AND r."sealedAt" IS NOT NULL AND r."undoneAt" IS NULL
+      AND r.seq > ${Number(receipt.seq)}
       AND (
-        r."createdAt" > ${toDate(receipt.createdAt)}
-        OR (r."createdAt" = ${toDate(receipt.createdAt)} AND e2."seq" > e1."seq")
+        (${receipt.entityKind}::text IS NOT NULL AND ${receipt.survivorId}::uuid IS NOT NULL
+          AND r."entityKind" = ${receipt.entityKind} AND r."survivorId" = ${receipt.survivorId}::uuid)
+        OR EXISTS (
+          SELECT 1 FROM "WriteReceiptEntry" e1
+          JOIN "WriteReceiptEntry" e2
+            ON e2."tableName" = e1."tableName" AND md5(e2.pk::text) = md5(e1.pk::text) AND e2.pk = e1.pk
+          WHERE e1."receiptId" = ${receipt.id}::uuid AND e2."receiptId" = r.id
+        )
       )
-    ORDER BY r."id", r."createdAt" ASC
+    ORDER BY r.seq DESC LIMIT 10
   `);
-
-  for (const row of laterRes.rows) {
-    const detail = row.survivorShortcode
-      ? `${row.entityKind ?? "record"} ${row.survivorShortcode}`
-      : (row.entityKind ?? undefined);
+  for (const later of laterRes.rows) {
     conflicts.push({
-      tableName: row.tableName,
-      pk: row.pk,
+      tableName: "WriteReceipt",
+      pkKey: JSON.stringify({ id: later.id }),
+      entityId: later.survivorId,
       reason: "later_live_receipt",
-      blockingReceiptId: row.blockingReceiptId,
-      detail,
+      blockingReceiptId: later.id,
+      detail:
+        later.entityKind && later.survivorId
+          ? `${later.entityKind} merge`
+          : undefined,
     });
   }
 
-  // 2. Column-level after-image check on all collapsed recorded rows.
-  const tablesTouched = [...new Set(collapsed.map((c) => c.tableName))].sort();
-  const columnsByTable = await loadTableColumns(client, tablesTouched);
-  const pkColsByTable = pkColumnsMap();
-  const ignoredByTable = writeRecorderIgnoredColumnsByTable();
-  const currentRowByPkKey = new Map<string, Record<string, unknown> | null>();
-  const lockClause = options.forUpdate ? sql`FOR UPDATE` : sql``;
-
-  const sortedForLock = [...collapsed].sort((a, b) =>
-    a.pkKey.localeCompare(b.pkKey),
-  );
-  for (const change of sortedForLock) {
-    const pkCols = pkColsByTable.get(change.tableName);
-    if (!pkCols) {
-      throw new Error(
-        `No PK metadata for recorded table "${change.tableName}"`,
+  // 2. Lock and check every recorded table's collapsed rows natively in Postgres.
+  for (const plan of recordedPlans) {
+    const spec = plan.spec;
+    const joinSql = pkJoinCondition(spec, "t", "c");
+    const pk0 = sql`t.${sql.identifier(spec.pkColumns[0]!)}`;
+    if (options.forUpdate) {
+      const orderSql = sql.join(
+        spec.pkColumns.map((col) => sql`t.${sql.identifier(col)} ASC`),
+        sql`, `,
       );
+      await client.execute(sql`
+        SELECT 1 FROM ${sql.identifier(plan.tableName)} AS t
+        JOIN cubby_write_receipt_collapse(${receipt.id}::uuid, ${plan.tableName}) AS c
+          ON c.net_op <> 'noop' AND ${joinSql}
+        ORDER BY ${orderSql} FOR UPDATE OF t
+      `);
     }
-    const res = await client.execute<{ row: Record<string, unknown> }>(sql`
-      SELECT to_jsonb(t) AS row
-      FROM ${sql.identifier(change.tableName)} AS t,
-           jsonb_populate_record(NULL::${sql.identifier(change.tableName)}, ${JSON.stringify(change.pk)}::jsonb) AS k
-      WHERE ${pkWhereSql(pkCols)}
-      ${lockClause}
-    `);
-    const current = res.rows[0]?.row ?? null;
-    currentRowByPkKey.set(change.pkKey, current);
 
-    if (change.netOp === "delete") {
-      if (current !== null) {
+    const mismatchExpr = sqlMismatchArrayExpr(
+      spec,
+      "c.last_after",
+      "c.after_jnulls",
+    );
+    const entityIdSql = isSingleUuidId(spec)
+      ? sql`(c.pk ->> 'id')`
+      : sql`NULL::text`;
+    const opDelete = "delete";
+    const checkRes = await client.execute<{
+      pkKey: string;
+      entityId: string | null;
+      netOp: "insert" | "update" | "delete";
+      rowExists: boolean;
+      mismatchedCols: string[] | null;
+    }>(sql`
+      SELECT c.pk::text AS "pkKey", ${entityIdSql} AS "entityId", c.net_op AS "netOp",
+        (${pk0} IS NOT NULL) AS "rowExists",
+        CASE WHEN c.net_op = ${opDelete} OR ${pk0} IS NULL THEN NULL ELSE ${mismatchExpr} END AS "mismatchedCols"
+      FROM cubby_write_receipt_collapse(${receipt.id}::uuid, ${plan.tableName}) AS c
+      LEFT JOIN ${sql.identifier(plan.tableName)} AS t ON ${joinSql}
+      WHERE c.net_op <> 'noop' AND (
+        (c.net_op = ${opDelete} AND ${pk0} IS NOT NULL)
+        OR (c.net_op = ANY(${textArrayParam(["insert", "update"])}) AND ${pk0} IS NULL)
+        OR (c.net_op = ANY(${textArrayParam(["insert", "update"])}) AND ${pk0} IS NOT NULL AND cardinality(${mismatchExpr}) > 0)
+      )
+      ORDER BY c.first_seq ASC
+    `);
+    for (const row of checkRes.rows) {
+      if (row.netOp === "delete") {
         conflicts.push({
-          tableName: change.tableName,
-          pk: change.pk,
+          tableName: plan.tableName,
+          pkKey: row.pkKey,
+          entityId: row.entityId,
           reason: "row_reappeared",
         });
+      } else if (!row.rowExists) {
+        conflicts.push({
+          tableName: plan.tableName,
+          pkKey: row.pkKey,
+          entityId: row.entityId,
+          reason: "row_missing",
+        });
+      } else if (row.mismatchedCols?.length) {
+        conflicts.push({
+          tableName: plan.tableName,
+          pkKey: row.pkKey,
+          entityId: row.entityId,
+          reason: "column_changed",
+          changedColumns: row.mismatchedCols,
+        });
       }
-      continue;
-    }
-
-    if (current === null) {
-      conflicts.push({
-        tableName: change.tableName,
-        pk: change.pk,
-        reason: "row_missing",
-      });
-      continue;
-    }
-
-    const tableCols = columnsByTable.get(change.tableName) ?? [];
-    const generatedSet = new Set(
-      tableCols.filter((c) => c.generated).map((c) => c.name),
-    );
-    const ignored = ignoredByTable.get(change.tableName);
-    const colsToCheck = Object.keys(change.lastAfter ?? {});
-    const changedColumns: Array<{
-      column: string;
-      expected: unknown;
-      actual: unknown;
-    }> = [];
-
-    for (const col of colsToCheck) {
-      if (col === "updatedAt" || generatedSet.has(col) || ignored?.has(col)) {
-        continue;
-      }
-      const expected = change.lastAfter?.[col] ?? null;
-      const actual = current[col] ?? null;
-      if (!jsonbEqual(expected, actual)) {
-        changedColumns.push({ column: col, expected, actual });
-      }
-    }
-    if (changedColumns.length > 0) {
-      conflicts.push({
-        tableName: change.tableName,
-        pk: change.pk,
-        reason: "column_changed",
-        changedColumns,
-      });
     }
   }
 
-  // 3. Append-only Decision check (physical updates + current state of inserts).
-  const decisionConflicts: DecisionUndoConflict[] = await checkDecisionUndoPlan(
+  // 3. Check append-only Decision state (sorted slot advisory locks first when forUpdate).
+  const decisionPlan = await loadDecisionUndoPlan(
     client,
-    decisionPlan,
-    jsonbEqual,
-    options,
+    receipt.id,
+    undonePairs,
   );
-  conflicts.push(...decisionConflicts);
+  conflicts.push(
+    ...(await checkDecisionUndoPlan(client, receipt.id, decisionPlan, {
+      forUpdate: options.forUpdate,
+    })),
+  );
 
-  // 4. Reference digest check: detects newly added referencing rows or edits
-  //    to untouched referencing rows (e.g. an edited surviving Expense line).
-  if (receipt.referenceDigest && receipt.referenceDigest.targets.length > 0) {
+  // 4. Lock & check seal-time reference + column-dependent digest.
+  if (receipt.referenceDigest) {
     const liveDigest = await computeReferenceDigest(
       client,
       receipt.referenceDigest.targets,
+      receipt.referenceDigest.dependentScopes ?? [],
+      { forUpdate: options.forUpdate },
     );
-    const digestDiffs = diffReferenceDigests(
+    const seen = new Set(conflicts.map((c) => `${c.tableName}\0${c.pkKey}`));
+    for (const diff of diffReferenceDigests(
       receipt.referenceDigest,
       liveDigest,
-    );
-    // Avoid duplicate reporting for rows already flagged by column-level check.
-    const alreadyFlagged = new Set(
-      conflicts
-        .filter((c) => c.reason !== "later_live_receipt")
-        .map((c) => `${c.tableName}\0${canonicalJsonKey(c.pk)}`),
-    );
-    for (const diff of digestDiffs) {
-      const key = `${diff.tableName}\0${canonicalJsonKey(diff.pk)}`;
-      if (alreadyFlagged.has(key)) continue;
+    )) {
+      if (seen.has(`${diff.tableName}\0${diff.pkKey}`)) continue;
       conflicts.push({
         tableName: diff.tableName,
-        pk: diff.pk,
+        pkKey: diff.pkKey,
+        entityId: diff.entityId,
         reason: diff.reason,
       });
     }
   }
 
-  await enrichConflictLabels(client, conflicts);
-
-  return {
-    receipt,
-    collapsed,
-    currentRowByPkKey,
-    columnsByTable,
-    decisionPlan,
-    conflicts,
-  };
+  if (conflicts.length > 0) await enrichConflictLabels(client, conflicts);
+  return { conflicts, decisionPlan };
 }
 
-/**
- * Inspect whether a specific write receipt can currently be undone without
- * modifying any data.
- */
 export async function inspectWriteReceiptUndo(
   db: WriteRecorderTx,
   receiptId: string,
-): Promise<WriteReceiptInspection> {
+): Promise<InspectWriteReceiptUndoResult> {
   const client = executable(db);
-  const res = await client.execute<LoadedReceiptHeader>(sql`
-    SELECT "id", "createdAt", "sealedAt", "undoneAt", "entityKind",
-           "survivorId", "donorIds", "referenceDigest"
-    FROM "WriteReceipt"
-    WHERE "id" = ${receiptId}::uuid
-  `);
-  const receipt = res.rows[0];
+  const receipt = await loadReceiptFull(client, receiptId, false);
   if (!receipt || !receipt.sealedAt) {
     return {
       status: "not_found",
@@ -1122,324 +943,343 @@ export async function inspectWriteReceiptUndo(
       reason: `Merge receipt ${receiptId} was not found.`,
     };
   }
+  const donorIds = receipt.donorIds ?? [];
+  const createdAt = toDate(receipt.createdAt);
   if (receipt.undoneAt) {
     return {
       status: "already_undone",
       receiptId: receipt.id,
       entityKind: receipt.entityKind,
       survivorId: receipt.survivorId,
-      donorIds: receipt.donorIds ?? [],
-      createdAt: toDate(receipt.createdAt),
+      donorIds,
+      createdAt,
       undoneAt: toDate(receipt.undoneAt),
     };
   }
 
-  const checked = await checkReceiptUndoPlan(client, receipt, {
-    forUpdate: false,
-  });
-  if (checked.conflicts.length > 0) {
+  const recordedPlans = await loadRecordedCollapsePlans(client, receipt.id);
+  const undonePairs: UndoneMergePair[] =
+    receipt.entityKind && receipt.survivorId
+      ? donorIds.map((donorId) => ({
+          entityKind: receipt.entityKind!,
+          survivorId: receipt.survivorId!,
+          donorId,
+        }))
+      : [];
+  const { conflicts, decisionPlan } = await checkReceiptUndoState(
+    client,
+    receipt,
+    recordedPlans,
+    undonePairs,
+    { forUpdate: false },
+  );
+  if (conflicts.length > 0) {
     return {
       status: "blocked",
       receiptId: receipt.id,
       entityKind: receipt.entityKind,
       survivorId: receipt.survivorId,
-      donorIds: receipt.donorIds ?? [],
-      createdAt: toDate(receipt.createdAt),
-      reason: formatUndoRefusalMessage(receipt.id, checked.conflicts),
-      conflicts: checked.conflicts,
+      donorIds,
+      createdAt,
+      reason: formatUndoRefusalMessage(receipt.id, conflicts),
+      conflicts,
     };
   }
+  const tablesTouched = [
+    ...new Set([
+      ...recordedPlans.map((p) => p.tableName),
+      ...(decisionPlan &&
+      (decisionPlan.physicalUpdateIds.length > 0 ||
+        decisionPlan.allInsertedIds.length > 0)
+        ? ["Decision"]
+        : []),
+    ]),
+  ].sort();
   return {
     status: "undoable",
     receiptId: receipt.id,
     entityKind: receipt.entityKind,
     survivorId: receipt.survivorId,
-    donorIds: receipt.donorIds ?? [],
-    createdAt: toDate(receipt.createdAt),
+    donorIds,
+    createdAt,
+    tablesTouched,
   };
 }
 
-/**
- * Inspect the latest sealed merge receipt into `(entityKind, survivorId)` and
- * report whether it can be undone or why it cannot.
- */
 export async function inspectLatestUndoableMerge(
   db: WriteRecorderTx,
   entityKind: string,
   survivorId: string,
-): Promise<WriteReceiptInspection | null> {
-  const client = executable(db);
-  const res = await client.execute<{ id: string }>(sql`
-    SELECT "id"
-    FROM "WriteReceipt"
-    WHERE "entityKind" = ${entityKind}
-      AND "survivorId" = ${survivorId}::uuid
-      AND "sealedAt" IS NOT NULL
-    ORDER BY "createdAt" DESC, "id" DESC
+): Promise<InspectWriteReceiptUndoResult | null> {
+  const res = await executable(db).execute<{ id: string }>(sql`
+    SELECT id::text AS id FROM "WriteReceipt"
+    WHERE "entityKind" = ${entityKind} AND "survivorId" = ${survivorId}::uuid AND "sealedAt" IS NOT NULL
+    ORDER BY (CASE WHEN "undoneAt" IS NULL THEN 0 ELSE 1 END) ASC, seq DESC
     LIMIT 1
   `);
   const latest = res.rows[0];
-  if (!latest) return null;
-  return inspectWriteReceiptUndo(db, latest.id);
+  return latest ? inspectWriteReceiptUndo(db, latest.id) : null;
 }
 
-/**
- * Undo a previously sealed write receipt atomically under the money lock plus
- * any table-declared locks (e.g. `lockShipmentWrites` when shipment tables
- * were touched) in the repo's lock order.
- */
+// --- Set-based SQL restore engine ---
+
+function extractPgConstraintError(error: unknown) {
+  const obj =
+    error && typeof error === "object"
+      ? "cause" in error && error.cause && typeof error.cause === "object"
+        ? (error.cause as Record<string, unknown>)
+        : (error as Record<string, unknown>)
+      : null;
+  const code = typeof obj?.code === "string" ? obj.code : null;
+  if (code !== "23505" && code !== "23503") return null;
+  return {
+    code,
+    table: typeof obj?.table === "string" ? obj.table : undefined,
+    constraint:
+      typeof obj?.constraint === "string" ? obj.constraint : undefined,
+  };
+}
+
+const affectedRows = (res: unknown): number =>
+  res && typeof res === "object" && "rowCount" in res
+    ? Number((res as { rowCount: number | null }).rowCount ?? 0)
+    : 0;
+
+async function applyUpdateGroup(
+  tx: DrizzleTransaction,
+  receiptId: string,
+  plan: TableCollapsePlan,
+  group: TableCollapsePlan["updateGroups"][number],
+): Promise<number> {
+  const spec = plan.spec;
+  const restoreCols = group.columns.filter(
+    (col) => !spec.neverRestoreColumns.has(col),
+  );
+  if (restoreCols.length === 0) return 0;
+
+  const setClauses = sql.join(
+    restoreCols.map((col) =>
+      col === "updatedAt" && spec.hasUpdatedAt
+        ? sql`"updatedAt" = CASE WHEN t."updatedAt" IS NOT DISTINCT FROM pop_after."updatedAt" THEN pop_before."updatedAt" ELSE t."updatedAt" END`
+        : sql`${sql.identifier(col)} = ${sqlRestoreValueExpr(spec, col, "pop_before")}`,
+    ),
+    sql`, `,
+  );
+  const phaseSql = !spec.hasDeletedAt
+    ? sql`TRUE`
+    : group.phase === "vacate_soft_delete"
+      ? sql`(c.first_before ->> 'deletedAt') IS NOT NULL AND (c.last_after ->> 'deletedAt') IS NULL`
+      : group.phase === "revive_soft_delete"
+        ? sql`(c.first_before ->> 'deletedAt') IS NULL AND (c.last_after ->> 'deletedAt') IS NOT NULL`
+        : sql`NOT ((c.first_before ->> 'deletedAt') IS NOT NULL AND (c.last_after ->> 'deletedAt') IS NULL)
+              AND NOT ((c.first_before ->> 'deletedAt') IS NULL AND (c.last_after ->> 'deletedAt') IS NOT NULL)`;
+
+  const opUpdate = "update";
+  const res = await tx.execute(sql`
+    UPDATE ${sql.identifier(plan.tableName)} AS t
+    SET ${setClauses}
+    FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${plan.tableName}) AS c
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::${sql.identifier(plan.tableName)}, c.first_before) AS pop_before
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::${sql.identifier(plan.tableName)}, c.last_after) AS pop_after
+    WHERE c.net_op = ${opUpdate} AND c.changed_cols = ${textArrayParam(group.columns)}
+      AND ${phaseSql} AND ${pkJoinCondition(spec, "t", "c")}
+  `);
+  const updated = affectedRows(res);
+  if (updated !== group.rowCount) {
+    throw new Error(
+      `Expected to restore ${group.rowCount} row(s) in "${plan.tableName}", updated ${updated}.`,
+    );
+  }
+  return updated;
+}
+
+async function restoreRecordedTables(
+  tx: DrizzleTransaction,
+  receiptId: string,
+  plans: readonly TableCollapsePlan[],
+) {
+  const byFkAsc = [...plans].sort(
+    (a, b) =>
+      a.spec.fkInsertRank - b.spec.fkInsertRank ||
+      a.tableName.localeCompare(b.tableName),
+  );
+  const byFkDesc = [...byFkAsc].reverse();
+  const hardDeletedTables = new Set(
+    plans.filter((p) => p.deleteCount > 0).map((p) => p.tableName),
+  );
+
+  let deletedRows = 0;
+  let reinsertedRows = 0;
+  let restoredRows = 0;
+  let activeTable = "WriteReceipt";
+
+  const runUpdatePhase = async (
+    ordered: readonly TableCollapsePlan[],
+    phase: UpdatePhase,
+    predicate: (p: TableCollapsePlan) => boolean = () => true,
+  ) => {
+    for (const plan of ordered) {
+      if (!predicate(plan)) continue;
+      activeTable = plan.tableName;
+      for (const group of plan.updateGroups) {
+        if (group.phase === phase) {
+          restoredRows += await applyUpdateGroup(tx, receiptId, plan, group);
+        }
+      }
+    }
+  };
+
+  try {
+    // Phase 1: delete merge-inserted rows (children -> parents).
+    for (const plan of byFkDesc) {
+      if (plan.insertCount === 0) continue;
+      activeTable = plan.tableName;
+      const res = await tx.execute(sql`
+        DELETE FROM ${sql.identifier(plan.tableName)} AS t
+        USING cubby_write_receipt_collapse(${receiptId}::uuid, ${plan.tableName}) AS c
+        WHERE c.net_op = 'insert' AND ${pkJoinCondition(plan.spec, "t", "c")}
+      `);
+      const deleted = affectedRows(res);
+      if (deleted !== plan.insertCount) {
+        throw new Error(
+          `Expected to delete ${plan.insertCount} inserted row(s) in "${plan.tableName}", deleted ${deleted}.`,
+        );
+      }
+      deletedRows += deleted;
+    }
+
+    // Phase 2: vacate soft-delete updates (children -> parents).
+    await runUpdatePhase(byFkDesc, "vacate_soft_delete");
+
+    // Phase 3a: live updates whose FK parents have no hard-deleted rows.
+    await runUpdatePhase(
+      byFkAsc,
+      "live_update",
+      (p) => !p.spec.fkParents.some((parent) => hardDeletedTables.has(parent)),
+    );
+
+    // Phase 3b: re-insert hard-deleted rows (parents -> children).
+    for (const plan of byFkAsc) {
+      if (plan.deleteCount === 0) continue;
+      activeTable = plan.tableName;
+      const cols = plan.spec.columns.map((c) => c.name);
+      const opDelete = "delete";
+      const res = await tx.execute(sql`
+        INSERT INTO ${sql.identifier(plan.tableName)} (${sql.join(
+          cols.map((c) => sql.identifier(c)),
+          sql`, `,
+        )})
+        SELECT ${sql.join(
+          cols.map((c) => sqlRestoreValueExpr(plan.spec, c, "pop")),
+          sql`, `,
+        )}
+        FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${plan.tableName}) AS c
+        CROSS JOIN LATERAL jsonb_populate_record(NULL::${sql.identifier(plan.tableName)}, c.first_before) AS pop
+        WHERE c.net_op = ${opDelete} ORDER BY c.first_seq ASC
+      `);
+      const inserted = affectedRows(res);
+      if (inserted !== plan.deleteCount) {
+        throw new Error(
+          `Expected to re-insert ${plan.deleteCount} deleted row(s) in "${plan.tableName}", inserted ${inserted}.`,
+        );
+      }
+      reinsertedRows += inserted;
+    }
+
+    // Phase 3c: remaining live updates (tables whose FK parents were re-inserted in 3b).
+    await runUpdatePhase(byFkAsc, "live_update", (p) =>
+      p.spec.fkParents.some((parent) => hardDeletedTables.has(parent)),
+    );
+
+    // Phase 4: revive soft-deleted rows (parents -> children).
+    await runUpdatePhase(byFkAsc, "revive_soft_delete");
+  } catch (error) {
+    const pg = extractPgConstraintError(error);
+    if (pg) {
+      const tableName = pg.table ?? activeTable;
+      throw new WriteReceiptUndoConflictError(receiptId, [
+        {
+          tableName,
+          pkKey: "",
+          label: pg.constraint ? `${tableName} (${pg.constraint})` : tableName,
+          reason: "constraint_violation",
+          detail:
+            pg.code === "23505"
+              ? "unique_constraint_conflict"
+              : "foreign_key_conflict",
+        },
+      ]);
+    }
+    throw error;
+  }
+
+  return { deletedRows, reinsertedRows, restoredRows };
+}
+
+async function verifyRestoredRecordedTables(
+  tx: DrizzleTransaction,
+  receiptId: string,
+  plans: readonly TableCollapsePlan[],
+): Promise<void> {
+  for (const plan of plans) {
+    const spec = plan.spec;
+    const pk0 = sql`t.${sql.identifier(spec.pkColumns[0]!)}`;
+    const mismatchExpr = sqlMismatchArrayExpr(
+      spec,
+      "c.first_before",
+      "c.before_jnulls",
+    );
+    const res = await tx.execute<{ badCount: number }>(sql`
+      SELECT count(*)::int AS "badCount"
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${plan.tableName}) AS c
+      LEFT JOIN ${sql.identifier(plan.tableName)} AS t ON ${pkJoinCondition(spec, "t", "c")}
+      WHERE c.net_op <> 'noop' AND (
+        (c.net_op = 'insert' AND ${pk0} IS NOT NULL)
+        OR (c.net_op = ANY(${textArrayParam(["delete", "update"])}) AND ${pk0} IS NULL)
+        OR (c.net_op = ANY(${textArrayParam(["delete", "update"])}) AND ${pk0} IS NOT NULL AND cardinality(${mismatchExpr}) > 0)
+      )
+    `);
+    if ((res.rows[0]?.badCount ?? 0) > 0) {
+      throw new Error(
+        `Post-restore verification failed for ${res.rows[0]?.badCount} row(s) in "${plan.tableName}" (receipt ${receiptId}).`,
+      );
+    }
+  }
+}
+
+async function distinctNonNullUuids(
+  tx: DrizzleTransaction,
+  table: string,
+  column: string,
+  ids: readonly string[] | undefined,
+): Promise<string[]> {
+  if (!ids?.length) return [];
+  const res = await tx.execute<{ val: string }>(sql`
+    SELECT DISTINCT ${sql.identifier(column)}::text AS val
+    FROM ${sql.identifier(table)}
+    WHERE id = ANY(${uuidArrayParam(ids)}) AND ${sql.identifier(column)} IS NOT NULL
+  `);
+  return res.rows.map((r) => r.val);
+}
+
 export async function undoWriteReceipt(
   db: WriteRecorderTx,
   receiptId: string,
   actor?: ActorContext,
   hooks?: UndoWriteReceiptHooks,
 ): Promise<UndoWriteReceiptResult> {
-  const runInsideTx = async (tx: DrizzleTransaction) =>
-    undoWriteReceiptLocked(tx, receiptId, actor, hooks);
-
   if ("rollback" in db) {
-    // Caller already opened a transaction (e.g. under money lock in tests).
-    return runInsideTx(db);
+    await acquireMoneyLock(db);
+    return undoWriteReceiptLocked(db, receiptId, actor, hooks);
   }
-  return withMoneyLock(db, (lockedDb) => runInsideTx(asTransaction(lockedDb)));
-}
-
-type PartitionedUndoPhases = {
-  phase1aVacateToDeleted: CollapsedRowChange[];
-  phase1bSafe: CollapsedRowChange[];
-  phase1cPreClearFkOnDeleted: Array<{
-    change: CollapsedRowChange;
-    colsToPreClear: string[];
-  }>;
-  phase2DeleteInserts: CollapsedRowChange[];
-  phase3ReinsertDeletes: CollapsedRowChange[];
-  phase3bLiveToLiveAfterReinsert: CollapsedRowChange[];
-  phase4ReviveOrDeleted: CollapsedRowChange[];
-};
-
-function partitionUndoPhases(
-  collapsed: readonly CollapsedRowChange[],
-  currentRowByPkKey: ReadonlyMap<string, Record<string, unknown> | null>,
-): PartitionedUndoPhases {
-  const phase1aVacateToDeleted: CollapsedRowChange[] = [];
-  const phase1bLiveToLive: CollapsedRowChange[] = [];
-  const phase2DeleteInserts: CollapsedRowChange[] = [];
-  const phase3ReinsertDeletes: CollapsedRowChange[] = [];
-  const phase4ReviveOrDeleted: CollapsedRowChange[] = [];
-
-  for (const change of collapsed) {
-    if (change.netOp === "insert") {
-      phase2DeleteInserts.push(change);
-      continue;
-    }
-    if (change.netOp === "delete") {
-      phase3ReinsertDeletes.push(change);
-      continue;
-    }
-    const current = currentRowByPkKey.get(change.pkKey) ?? {};
-    const beforeDeletedAt =
-      "deletedAt" in (change.firstBefore ?? {})
-        ? change.firstBefore!.deletedAt
-        : (current.deletedAt ?? null);
-    const afterDeletedAt =
-      "deletedAt" in (change.lastAfter ?? {})
-        ? change.lastAfter!.deletedAt
-        : (current.deletedAt ?? null);
-    const beforeLive =
-      beforeDeletedAt === null || beforeDeletedAt === undefined;
-    const afterLive = afterDeletedAt === null || afterDeletedAt === undefined;
-
-    if (afterLive && !beforeLive) {
-      phase1aVacateToDeleted.push(change);
-    } else if (afterLive && beforeLive) {
-      phase1bLiveToLive.push(change);
-    } else {
-      phase4ReviveOrDeleted.push(change);
-    }
+  const openTx = boundTransaction(db);
+  if (openTx) {
+    await acquireMoneyLock(openTx);
+    return undoWriteReceiptLocked(openTx, receiptId, actor, hooks);
   }
-
-  const phase3PkValues = pkScalarValues(phase3ReinsertDeletes);
-  const phase1bSafe: CollapsedRowChange[] = [];
-  const phase3bLiveToLiveAfterReinsert: CollapsedRowChange[] = [];
-  for (const change of phase1bLiveToLive) {
-    if (
-      phase3PkValues.size > 0 &&
-      intersects(rowScalarValues(change.firstBefore), phase3PkValues)
-    ) {
-      phase3bLiveToLiveAfterReinsert.push(change);
-    } else {
-      phase1bSafe.push(change);
-    }
-  }
-
-  const phase2PkValues = pkScalarValues(phase2DeleteInserts);
-  const phase1cPreClearFkOnDeleted: Array<{
-    change: CollapsedRowChange;
-    colsToPreClear: string[];
-  }> = [];
-  if (phase2PkValues.size > 0) {
-    for (const change of phase4ReviveOrDeleted) {
-      const before = change.firstBefore ?? {};
-      const current = currentRowByPkKey.get(change.pkKey) ?? {};
-      const cols = Object.keys(before).filter((col) => {
-        if (col === "deletedAt") return false;
-        const curVal = current[col];
-        return (
-          (typeof curVal === "string" || typeof curVal === "number") &&
-          phase2PkValues.has(String(curVal))
-        );
-      });
-      if (cols.length > 0) {
-        phase1cPreClearFkOnDeleted.push({ change, colsToPreClear: cols });
-      }
-    }
-  }
-
-  return {
-    phase1aVacateToDeleted,
-    phase1bSafe,
-    phase1cPreClearFkOnDeleted,
-    phase2DeleteInserts,
-    phase3ReinsertDeletes,
-    phase3bLiveToLiveAfterReinsert,
-    phase4ReviveOrDeleted,
-  };
-}
-
-async function applyUndoPhases(
-  tx: DrizzleTransaction,
-  phases: PartitionedUndoPhases,
-  columnsByTable: ReadonlyMap<string, TableColumnMeta[]>,
-  pkColsByTable: ReadonlyMap<string, readonly string[]>,
-): Promise<{
-  restoredRows: number;
-  deletedRows: number;
-  reinsertedRows: number;
-}> {
-  const writableColsFor = (tableName: string, row: Record<string, unknown>) => {
-    const meta = columnsByTable.get(tableName) ?? [];
-    const generatedSet = new Set(
-      meta.filter((c) => c.generated).map((c) => c.name),
-    );
-    return Object.keys(row).filter((col) => !generatedSet.has(col));
-  };
-
-  let restoredRows = 0;
-  let deletedRows = 0;
-  let reinsertedRows = 0;
-
-  const applyPhaseUpdates = async (items: readonly CollapsedRowChange[]) => {
-    for (const change of [...items].sort((a, b) => b.lastSeq - a.lastSeq)) {
-      const pkCols = pkColsByTable.get(change.tableName)!;
-      const cols = writableColsFor(change.tableName, change.firstBefore!);
-      await applyUpdate(
-        tx,
-        change.tableName,
-        change.pk,
-        pkCols,
-        change.firstBefore!,
-        cols,
-      );
-      restoredRows += 1;
-    }
-  };
-
-  await applyPhaseUpdates(phases.phase1aVacateToDeleted);
-  await applyPhaseUpdates(phases.phase1bSafe);
-
-  for (const { change, colsToPreClear } of phases.phase1cPreClearFkOnDeleted) {
-    const pkCols = pkColsByTable.get(change.tableName)!;
-    const meta = columnsByTable.get(change.tableName) ?? [];
-    const generatedSet = new Set(
-      meta.filter((c) => c.generated).map((c) => c.name),
-    );
-    const cols = colsToPreClear.filter((c) => !generatedSet.has(c));
-    await applyUpdate(
-      tx,
-      change.tableName,
-      change.pk,
-      pkCols,
-      change.firstBefore!,
-      cols,
-    );
-  }
-
-  for (const change of [...phases.phase2DeleteInserts].sort(
-    (a, b) => b.lastSeq - a.lastSeq,
-  )) {
-    const pkCols = pkColsByTable.get(change.tableName)!;
-    await applyDelete(tx, change.tableName, change.pk, pkCols);
-    deletedRows += 1;
-  }
-
-  for (const change of [...phases.phase3ReinsertDeletes].sort(
-    (a, b) => b.firstSeq - a.firstSeq,
-  )) {
-    const meta = columnsByTable.get(change.tableName) ?? [];
-    const writable = writableColsFor(change.tableName, change.firstBefore!);
-    const hasIdentityAlways = meta.some((c) => c.identityAlways);
-    await applyInsert(
-      tx,
-      change.tableName,
-      change.firstBefore!,
-      writable,
-      hasIdentityAlways,
-    );
-    reinsertedRows += 1;
-  }
-
-  await applyPhaseUpdates(phases.phase3bLiveToLiveAfterReinsert);
-  await applyPhaseUpdates(phases.phase4ReviveOrDeleted);
-
-  return { restoredRows, deletedRows, reinsertedRows };
-}
-
-function collectRestoredSnapshots(
-  collapsed: readonly CollapsedRowChange[],
-  currentRowByPkKey: ReadonlyMap<string, Record<string, unknown> | null>,
-): {
-  snapshotsByTable: Map<string, RestoredRowSnapshot[]>;
-  undonePairs: UndoneMergePair[];
-} {
-  const snapshotsByTable = new Map<string, RestoredRowSnapshot[]>();
-  const undonePairs: UndoneMergePair[] = [];
-
-  for (const change of collapsed) {
-    const currentBeforeUndo = currentRowByPkKey.get(change.pkKey) ?? null;
-    const afterUndo =
-      change.netOp === "insert"
-        ? null
-        : change.netOp === "delete"
-          ? change.firstBefore
-          : { ...currentBeforeUndo, ...change.firstBefore };
-
-    const list = snapshotsByTable.get(change.tableName) ?? [];
-    list.push({
-      tableName: change.tableName,
-      pk: change.pk,
-      netOp: change.netOp,
-      beforeUndo: currentBeforeUndo,
-      afterUndo,
-    });
-    snapshotsByTable.set(change.tableName, list);
-
-    if (
-      change.tableName === "Entity" &&
-      change.netOp === "update" &&
-      typeof currentBeforeUndo?.mergedIntoId === "string" &&
-      (afterUndo?.mergedIntoId ?? null) === null &&
-      typeof afterUndo?.kind === "string" &&
-      typeof change.pk.id === "string"
-    ) {
-      undonePairs.push({
-        entityKind: afterUndo.kind,
-        survivorId: currentBeforeUndo.mergedIntoId,
-        donorId: change.pk.id,
-      });
-    }
-  }
-
-  return { snapshotsByTable, undonePairs };
+  return withMoneyLock(db, (txDb) =>
+    undoWriteReceiptLocked(asBoundTransaction(txDb), receiptId, actor, hooks),
+  );
 }
 
 async function undoWriteReceiptLocked(
@@ -1448,32 +1288,13 @@ async function undoWriteReceiptLocked(
   actor?: ActorContext,
   hooks?: UndoWriteReceiptHooks,
 ): Promise<UndoWriteReceiptResult> {
-  // Read touched tables BEFORE acquiring any row locks so table-level locks
-  // (e.g. Shipment lock) are taken in repo lock order: money -> shipment -> rows.
-  const touchedRes = await tx.execute<{ tableName: string }>(sql`
-    SELECT DISTINCT "tableName"
-    FROM "WriteReceiptEntry"
-    WHERE "receiptId" = ${receiptId}::uuid
-  `);
-  const touchedTables = touchedRes.rows.map((r) => r.tableName);
-  if (hooks?.acquireLocks) {
-    await hooks.acquireLocks(tx, touchedTables);
-  }
-
-  const receiptRes = await tx.execute<LoadedReceiptHeader>(sql`
-    SELECT "id", "createdAt", "sealedAt", "undoneAt", "entityKind",
-           "survivorId", "donorIds", "referenceDigest"
-    FROM "WriteReceipt"
-    WHERE "id" = ${receiptId}::uuid
-    FOR UPDATE
-  `);
-  const receipt = receiptRes.rows[0];
+  const receipt = await loadReceiptFull(tx, receiptId, true);
   if (!receipt || !receipt.sealedAt) {
-    throw new Error(`Write receipt not found or not sealed: ${receiptId}`);
+    throw new Error(`WriteReceipt ${receiptId} not found or not sealed`);
   }
-  if (receipt.undoneAt !== null) {
+  if (receipt.undoneAt) {
     return {
-      receiptId,
+      receiptId: receipt.id,
       alreadyUndone: true,
       restoredRows: 0,
       deletedRows: 0,
@@ -1484,42 +1305,112 @@ async function undoWriteReceiptLocked(
     };
   }
 
-  const checked = await checkReceiptUndoPlan(tx, receipt, { forUpdate: true });
-  if (checked.conflicts.length > 0) {
-    throw new WriteReceiptUndoConflictError(receiptId, checked.conflicts);
+  const recordedPlans = await loadRecordedCollapsePlans(tx, receipt.id);
+  const touchedIdsByTable = new Map<string, readonly string[]>(
+    recordedPlans.map((p) => [p.tableName, p.touchedIds]),
+  );
+  if (hooks?.acquireLocks) await hooks.acquireLocks(tx, touchedIdsByTable);
+
+  const donorIds = receipt.donorIds ?? [];
+  const undonePairs: UndoneMergePair[] =
+    receipt.entityKind && receipt.survivorId
+      ? donorIds.map((donorId) => ({
+          entityKind: receipt.entityKind!,
+          survivorId: receipt.survivorId!,
+          donorId,
+        }))
+      : [];
+
+  const { conflicts, decisionPlan } = await checkReceiptUndoState(
+    tx,
+    receipt,
+    recordedPlans,
+    undonePairs,
+    { forUpdate: true },
+  );
+  if (conflicts.length > 0) {
+    throw new WriteReceiptUndoConflictError(receipt.id, conflicts);
   }
 
-  const { collapsed, currentRowByPkKey, columnsByTable, decisionPlan } =
-    checked;
-  const phases = partitionUndoPhases(collapsed, currentRowByPkKey);
-  const { restoredRows, deletedRows, reinsertedRows } = await applyUndoPhases(
-    tx,
-    phases,
-    columnsByTable,
-    pkColumnsMap(),
-  );
+  const entityIds = touchedIdsByTable.get("Entity") ?? [];
+  const loadEntityLive = async () =>
+    entityIds.length === 0
+      ? new Map<string, { kind: string; live: boolean }>()
+      : new Map(
+          (
+            await tx.execute<{
+              id: string;
+              kind: string;
+              deletedAt: Date | null;
+            }>(
+              sql`SELECT id::text AS id, kind, "deletedAt" FROM "Entity" WHERE id = ANY(${uuidArrayParam(entityIds)})`,
+            )
+          ).rows.map((r) => [
+            r.id,
+            { kind: r.kind, live: r.deletedAt === null },
+          ]),
+        );
 
-  const { snapshotsByTable, undonePairs } = collectRestoredSnapshots(
-    collapsed,
-    currentRowByPkKey,
-  );
+  const [entityLiveBefore, expPids, allocPids, preUndoShipmentIds] =
+    await Promise.all([
+      loadEntityLive(),
+      distinctNonNullUuids(
+        tx,
+        "Expense",
+        "purchaseId",
+        touchedIdsByTable.get("Expense"),
+      ),
+      distinctNonNullUuids(
+        tx,
+        "FinancialTransactionAllocation",
+        "purchaseId",
+        touchedIdsByTable.get("FinancialTransactionAllocation"),
+      ),
+      distinctNonNullUuids(
+        tx,
+        "ShipmentObservation",
+        "shipmentId",
+        touchedIdsByTable.get("ShipmentObservation"),
+      ),
+    ]);
 
-  // Restore append-only Decisions (physical rekeys + compensating rows + distinct).
-  const { restoredPhysical, appendedDecisions } = await applyDecisionUndo(
-    tx,
-    decisionPlan,
-    undonePairs,
-    actor,
-  );
+  const { deletedRows, reinsertedRows, restoredRows } =
+    await restoreRecordedTables(tx, receipt.id, recordedPlans);
+  const decisionOutcome = decisionPlan
+    ? await applyDecisionUndo(tx, receipt.id, decisionPlan, undonePairs, actor)
+    : { restoredPhysical: 0, appendedDecisions: 0 };
+
+  await verifyRestoredRecordedTables(tx, receipt.id, recordedPlans);
+  if (decisionPlan) await verifyRestoredDecisions(tx, receipt.id, decisionPlan);
+
+  const entityLiveAfter = await loadEntityLive();
+  const entityLiveChanges = entityIds.flatMap((id) => {
+    const before = entityLiveBefore.get(id);
+    const after = entityLiveAfter.get(id);
+    const kind = after?.kind ?? before?.kind;
+    return kind
+      ? [
+          {
+            id,
+            kind,
+            wasLiveBeforeUndo: before?.live ?? false,
+            isLiveAfterUndo: after?.live ?? false,
+          },
+        ]
+      : [];
+  });
 
   if (hooks?.afterRestore) {
-    await hooks.afterRestore(tx, snapshotsByTable);
+    await hooks.afterRestore(tx, {
+      touchedIdsByTable,
+      entityLiveChanges,
+      preUndoPurchaseIds: [...new Set([...expPids, ...allocPids])],
+      preUndoShipmentIds,
+    });
   }
 
   await tx.execute(sql`
-    UPDATE "WriteReceipt"
-    SET "undoneAt" = now()
-    WHERE "id" = ${receiptId}::uuid
+    UPDATE "WriteReceipt" SET "undoneAt" = now() WHERE id = ${receipt.id}::uuid
   `);
 
   if (
@@ -1529,23 +1420,32 @@ async function undoWriteReceiptLocked(
     receipt.survivorId
   ) {
     await hooks.onUndoneAudit(tx, {
-      receiptId,
+      receiptId: receipt.id,
       entityKind: receipt.entityKind,
       survivorId: receipt.survivorId,
-      donorIds: receipt.donorIds ?? [],
+      donorIds,
       actor,
     });
   }
 
-  const tablesTouched = [...new Set(collapsed.map((c) => c.tableName))].sort();
+  const tablesTouched = [
+    ...new Set([
+      ...recordedPlans.map((p) => p.tableName),
+      ...(decisionOutcome.restoredPhysical > 0 ||
+      decisionOutcome.appendedDecisions > 0
+        ? ["Decision"]
+        : []),
+    ]),
+  ].sort();
+
   return {
-    receiptId,
+    receiptId: receipt.id,
     alreadyUndone: false,
     restoredRows,
     deletedRows,
     reinsertedRows,
-    restoredDecisions: restoredPhysical,
-    appendedDecisions,
+    restoredDecisions: decisionOutcome.restoredPhysical,
+    appendedDecisions: decisionOutcome.appendedDecisions,
     tablesTouched,
   };
 }

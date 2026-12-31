@@ -1,25 +1,28 @@
 /**
  * Table-keyed invariant registry for generic merge undo.
- *
- * Keeps all post-restore shared invariants (entity counts, order identity,
- * shipment locking/tracking keys/identity, search documents, read snapshots,
- * change notifications, spending predictions) driven purely by the SQL tables
- * touched in the receipt — zero entity-type switch statements in the core.
+ * Drives all post-restore shared invariants purely from the SQL tables touched.
  */
 import type { AuditEntityKind } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
-import type { ProductId, PurchaseId } from "@cubby/schemas/identifiers";
+import type {
+  InventoryId,
+  ProductId,
+  PurchaseId,
+} from "@cubby/schemas/identifiers";
+import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import { sql } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   undoWriteReceipt,
-  type RestoredRowSnapshot,
+  type UndoTouchedSummary,
   type UndoWriteReceiptHooks,
   type UndoWriteReceiptResult,
   type WriteRecorderTx,
+  WriteReceiptUndoConflictError,
 } from "~/server/db/write-recorder";
 import {
   loadPurchaseOrderIdentityGuard,
@@ -29,250 +32,296 @@ import {
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
-type TableInvariantContext = {
+type TableLockHandler = (
+  tx: DrizzleTransaction,
+  touchedIdsByTable: ReadonlyMap<string, readonly string[]>,
+) => Promise<void>;
+
+type TableAfterRestoreCtx = {
   tx: DrizzleTransaction;
-  rows: readonly RestoredRowSnapshot[];
-  allRowsByTable: ReadonlyMap<string, readonly RestoredRowSnapshot[]>;
+  ids: readonly string[];
+  summary: UndoTouchedSummary;
+  purchaseSnapshots: Set<PurchaseId>;
+  receiptId: string;
 };
 
-type TableInvariantHandler = {
-  /** Lock acquired upfront in repo lock order (after money lock, before row locks). */
-  acquireLocks?: (tx: DrizzleTransaction) => Promise<void>;
-  /** Shared invariants restored after reverse SQL writes complete. */
-  afterRestore?: (ctx: TableInvariantContext) => Promise<void>;
+const KIND_CATEGORIES = new Set([
+  "vendor",
+  "product",
+  "purchase",
+  "expense",
+  "financialTransaction",
+  "inventory",
+  "location",
+  "project",
+  "task",
+  "ingredient",
+  "recipe",
+  "meal",
+  "shipment",
+  "ledgerParty",
+  "ledgerTransfer",
+  "run",
+]);
+
+/** Single shared shipment lock handler (deduplicated across Shipment & ShipmentObservation). */
+const acquireShipmentLock: TableLockHandler = async (tx) => {
+  const { lockShipmentWrites } = await loadShipmentIdentityGuard();
+  await lockShipmentWrites(tx);
 };
 
-function isLive(row: Record<string, unknown> | null): boolean {
-  if (!row) return false;
-  return !("deletedAt" in row) || row.deletedAt === null;
-}
-
-const KIND_TO_CHANGE_CATEGORY: Readonly<Record<string, string>> = {
-  vendor: "vendor",
-  product: "product",
-  purchase: "purchase",
-  expense: "expense",
-  financialTransaction: "financialTransaction",
-  inventory: "inventory",
-  location: "location",
-  project: "project",
-  task: "task",
-  ingredient: "ingredient",
-  recipe: "recipe",
-  meal: "meal",
-  shipment: "shipment",
-  ledgerParty: "ledgerParty",
-  ledgerTransfer: "ledgerTransfer",
-  run: "run",
-};
-
-function collectUuids(
-  rows: readonly RestoredRowSnapshot[],
-  column: string,
-): string[] {
-  const out = new Set<string>();
-  for (const row of rows) {
-    const fromAfter = row.afterUndo?.[column];
-    const fromBefore = row.beforeUndo?.[column];
-    if (typeof fromAfter === "string") out.add(fromAfter);
-    if (typeof fromBefore === "string") out.add(fromBefore);
+/** Reuse inventory shelf locks (products -> stock -> linked reminders) in repo lock order. */
+const acquireInventoryShelfLocks: TableLockHandler = async (
+  tx,
+  touchedIdsByTable,
+) => {
+  const entryIds = (touchedIdsByTable.get("InventoryEntry") ??
+    []) as InventoryId[];
+  if (entryIds.length === 0) return;
+  const productIds = new Set<string>(touchedIdsByTable.get("Product") ?? []);
+  const res = await tx.execute<{ productId: string }>(sql`
+    SELECT DISTINCT "productId"::text AS "productId" FROM "InventoryEntry"
+    WHERE id = ANY(${uuidArrayParam(entryIds)}) AND "productId" IS NOT NULL
+  `);
+  for (const row of res.rows) productIds.add(row.productId);
+  const {
+    lockInventoryShelfProducts,
+    lockInventoryShelfReminders,
+    lockInventoryShelfStock,
+  } = await loadWriteRecorderInvariantHooks();
+  const sortedProducts = [...productIds].sort() as ProductId[];
+  if (sortedProducts.length > 0) {
+    await lockInventoryShelfProducts(tx, sortedProducts);
+    await lockInventoryShelfStock(tx, sortedProducts, entryIds);
   }
-  return [...out];
-}
+  await lockInventoryShelfReminders(tx, entryIds);
+};
 
 const TABLE_INVARIANT_REGISTRY: Readonly<
-  Record<string, TableInvariantHandler>
+  Record<
+    string,
+    {
+      acquireLocks?: TableLockHandler;
+      afterRestore?: (ctx: TableAfterRestoreCtx) => Promise<void>;
+    }
+  >
 > = {
   Entity: {
-    afterRestore: async ({ tx, rows }) => {
+    afterRestore: async ({ tx, summary }) => {
       const deltaByKind = new Map<string, number>();
       const revivedIds: string[] = [];
       const categories = new Set<string>(["search", "relatedData", "problems"]);
-
-      for (const row of rows) {
-        const kind = String(row.afterUndo?.kind ?? row.beforeUndo?.kind ?? "");
-        const id = String(row.pk.id ?? "");
-        if (!kind) continue;
-        const cat = KIND_TO_CHANGE_CATEGORY[kind];
-        if (cat) categories.add(cat);
-
-        const wasLiveBeforeUndo = isLive(row.beforeUndo);
-        const isLiveAfterUndo = isLive(row.afterUndo);
-        if (!wasLiveBeforeUndo && isLiveAfterUndo) {
-          deltaByKind.set(kind, (deltaByKind.get(kind) ?? 0) + 1);
-          if (id) revivedIds.push(id);
-        } else if (wasLiveBeforeUndo && !isLiveAfterUndo) {
-          deltaByKind.set(kind, (deltaByKind.get(kind) ?? 0) - 1);
+      for (const c of summary.entityLiveChanges) {
+        if (KIND_CATEGORIES.has(c.kind)) categories.add(c.kind);
+        if (!c.wasLiveBeforeUndo && c.isLiveAfterUndo) {
+          deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) + 1);
+          revivedIds.push(c.id);
+        } else if (c.wasLiveBeforeUndo && !c.isLiveAfterUndo) {
+          deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) - 1);
         }
       }
-
       for (const [kind, delta] of deltaByKind) {
-        if (delta === 0) continue;
-        await tx.execute(sql`
-          INSERT INTO "EntityKindCountDelta" ("kind", "delta")
-          VALUES (${kind}, ${delta})
-        `);
+        if (delta !== 0) {
+          await tx.execute(
+            sql`INSERT INTO "EntityKindCountDelta" ("kind", "delta") VALUES (${kind}, ${delta})`,
+          );
+        }
       }
-
       if (revivedIds.length > 0) {
-        // Reviving tombstoned SearchDocuments fires `search_document_stamp_catalog_revision`
-        // to mint fresh monotonic catalog revisions and re-queues embedding sync.
         await tx.execute(sql`
-          UPDATE "SearchDocument"
-          SET "deletedAt" = NULL, "embeddedAt" = NULL
-          WHERE "entityId" = ANY(${uuidArrayParam(revivedIds)})
-            AND "deletedAt" IS NOT NULL
+          UPDATE "SearchDocument" SET "deletedAt" = NULL, "embeddedAt" = NULL
+          WHERE "entityId" = ANY(${uuidArrayParam(revivedIds)}) AND "deletedAt" IS NOT NULL
         `);
       }
-
-      await recordChange(tx, {
-        kind: "source",
-        categories: [...categories],
-      });
+      await recordChange(tx, { kind: "source", categories: [...categories] });
     },
   },
 
   Purchase: {
-    afterRestore: async ({ tx, rows }) => {
-      const purchaseIds = collectUuids(rows, "id") as PurchaseId[];
-      if (purchaseIds.length === 0) return;
+    afterRestore: async ({ tx, ids, purchaseSnapshots }) => {
+      if (ids.length === 0) return;
       const [
         { deferPurchaseVendorOrderIdentity },
-        { enqueueSpendingPredictions, refreshPurchaseReadSnapshots },
+        { enqueueSpendingPredictions },
       ] = await Promise.all([
         loadPurchaseOrderIdentityGuard(),
         loadWriteRecorderInvariantHooks(),
       ]);
       await deferPurchaseVendorOrderIdentity(
         tx,
-        purchaseIds.map((purchaseId) => ({
-          purchaseId,
+        ids.map((id) => ({
+          purchaseId: id as PurchaseId,
           baseline: { kind: "update", before: null },
         })),
       );
-      await refreshPurchaseReadSnapshots(tx, purchaseIds);
-      for (const row of rows) {
-        const id = String(row.pk.id ?? "");
-        if (!id) continue;
-        const target = row.afterUndo ?? row.beforeUndo;
+      for (const id of ids) purchaseSnapshots.add(id as PurchaseId);
+      const res = await tx.execute<{
+        id: string;
+        vendorId: string | null;
+        deletedAt: Date | null;
+      }>(sql`
+        SELECT id::text AS id, "vendorId"::text AS "vendorId", "deletedAt"
+        FROM "Purchase" WHERE id = ANY(${uuidArrayParam(ids)})
+      `);
+      const byId = new Map(res.rows.map((r) => [r.id, r]));
+      for (const id of ids) {
+        const row = byId.get(id);
         await enqueueSpendingPredictions(tx, "purchase", {
           id,
-          vendorId:
-            typeof target?.vendorId === "string" ? target.vendorId : null,
-          removed: !isLive(row.afterUndo),
+          vendorId: row?.vendorId ?? null,
+          removed: !row || row.deletedAt !== null,
         });
       }
     },
   },
 
   Expense: {
-    afterRestore: async ({ tx, rows, allRowsByTable }) => {
-      const { enqueueSpendingPredictions, refreshPurchaseReadSnapshots } =
+    afterRestore: async ({ tx, ids, summary, purchaseSnapshots }) => {
+      for (const pid of summary.preUndoPurchaseIds) {
+        purchaseSnapshots.add(pid as PurchaseId);
+      }
+      if (ids.length === 0) return;
+      const { enqueueSpendingPredictions } =
         await loadWriteRecorderInvariantHooks();
-      const purchaseIds = new Set<PurchaseId>();
-      const alreadyRefreshed = new Set(
-        collectUuids(allRowsByTable.get("Purchase") ?? [], "id"),
-      );
-      for (const row of rows) {
-        const id = String(row.pk.id ?? "");
-        if (!id) continue;
-        const target = row.afterUndo ?? row.beforeUndo;
-        const purchaseId =
-          typeof target?.purchaseId === "string" ? target.purchaseId : null;
-        if (purchaseId && !alreadyRefreshed.has(purchaseId)) {
-          purchaseIds.add(purchaseId as PurchaseId);
-        }
-        const prevPurchaseId =
-          typeof row.beforeUndo?.purchaseId === "string"
-            ? row.beforeUndo.purchaseId
-            : null;
-        if (prevPurchaseId && !alreadyRefreshed.has(prevPurchaseId)) {
-          purchaseIds.add(prevPurchaseId as PurchaseId);
-        }
+      const res = await tx.execute<{
+        id: string;
+        purchaseId: string | null;
+        deletedAt: Date | null;
+      }>(sql`
+        SELECT id::text AS id, "purchaseId"::text AS "purchaseId", "deletedAt"
+        FROM "Expense" WHERE id = ANY(${uuidArrayParam(ids)})
+      `);
+      const byId = new Map(res.rows.map((r) => [r.id, r]));
+      for (const id of ids) {
+        const row = byId.get(id);
+        if (row?.purchaseId)
+          purchaseSnapshots.add(row.purchaseId as PurchaseId);
         await enqueueSpendingPredictions(tx, "expense", {
           id,
-          purchaseId,
-          removed: !isLive(row.afterUndo),
+          purchaseId: row?.purchaseId ?? null,
+          removed: !row || row.deletedAt !== null,
         });
-      }
-      if (purchaseIds.size > 0) {
-        await refreshPurchaseReadSnapshots(tx, [...purchaseIds]);
       }
     },
   },
 
   FinancialTransactionAllocation: {
-    afterRestore: async ({ tx, rows, allRowsByTable }) => {
-      const alreadyRefreshed = new Set(
-        collectUuids(allRowsByTable.get("Purchase") ?? [], "id"),
-      );
-      const purchaseIds = collectUuids(rows, "purchaseId").filter(
-        (id) => !alreadyRefreshed.has(id),
-      ) as PurchaseId[];
-      if (purchaseIds.length > 0) {
-        const { refreshPurchaseReadSnapshots } =
-          await loadWriteRecorderInvariantHooks();
-        await refreshPurchaseReadSnapshots(tx, purchaseIds);
+    afterRestore: async ({ tx, ids, summary, purchaseSnapshots }) => {
+      for (const pid of summary.preUndoPurchaseIds) {
+        purchaseSnapshots.add(pid as PurchaseId);
       }
+      if (ids.length === 0) return;
+      const res = await tx.execute<{ purchaseId: string }>(sql`
+        SELECT DISTINCT "purchaseId"::text AS "purchaseId"
+        FROM "FinancialTransactionAllocation"
+        WHERE id = ANY(${uuidArrayParam(ids)}) AND "purchaseId" IS NOT NULL
+      `);
+      for (const row of res.rows)
+        purchaseSnapshots.add(row.purchaseId as PurchaseId);
     },
   },
 
   Shipment: {
-    acquireLocks: async (tx) => {
-      const { lockShipmentWrites } = await loadShipmentIdentityGuard();
-      await lockShipmentWrites(tx);
-    },
-    afterRestore: async ({ tx, rows }) => {
-      const shipmentIds = collectUuids(rows, "id");
-      if (shipmentIds.length > 0) {
-        const { settleShipmentRows } = await loadShipmentIdentityGuard();
-        await settleShipmentRows(tx, shipmentIds);
-      }
+    acquireLocks: acquireShipmentLock,
+    afterRestore: async ({ tx, ids }) => {
+      if (ids.length === 0) return;
+      const { settleShipmentRows } = await loadShipmentIdentityGuard();
+      await settleShipmentRows(tx, [...ids]);
     },
   },
 
   ShipmentObservation: {
-    acquireLocks: async (tx) => {
-      const { lockShipmentWrites } = await loadShipmentIdentityGuard();
-      await lockShipmentWrites(tx);
-    },
-    afterRestore: async ({ tx, rows, allRowsByTable }) => {
-      const alreadySettled = new Set(
-        collectUuids(allRowsByTable.get("Shipment") ?? [], "id"),
-      );
-      const shipmentIds = collectUuids(rows, "shipmentId").filter(
-        (id) => !alreadySettled.has(id),
-      );
-      if (shipmentIds.length > 0) {
+    acquireLocks: acquireShipmentLock,
+    afterRestore: async ({ tx, ids, summary }) => {
+      const shipmentIds = new Set<string>(summary.preUndoShipmentIds);
+      if (ids.length > 0) {
+        const res = await tx.execute<{ shipmentId: string }>(sql`
+          SELECT DISTINCT "shipmentId"::text AS "shipmentId"
+          FROM "ShipmentObservation"
+          WHERE id = ANY(${uuidArrayParam(ids)}) AND "shipmentId" IS NOT NULL
+        `);
+        for (const r of res.rows) shipmentIds.add(r.shipmentId);
+      }
+      const already = new Set(summary.touchedIdsByTable.get("Shipment"));
+      const toSettle = [...shipmentIds].filter((id) => !already.has(id));
+      if (toSettle.length > 0) {
         const { settleShipmentRows } = await loadShipmentIdentityGuard();
-        await settleShipmentRows(tx, shipmentIds);
+        await settleShipmentRows(tx, toSettle);
       }
     },
   },
 
   Product: {
-    afterRestore: async ({ tx, rows }) => {
-      const productIds = collectUuids(rows, "id") as ProductId[];
-      if (productIds.length > 0) {
-        const { markProductConversionCoverageInputStale } =
-          await loadWriteRecorderInvariantHooks();
-        await markProductConversionCoverageInputStale(tx, productIds);
+    afterRestore: async ({ tx, ids }) => {
+      if (ids.length === 0) return;
+      const {
+        markProductConversionCoverageInputStale,
+        markProductsPlacementStaleAndWake,
+      } = await loadWriteRecorderInvariantHooks();
+      await markProductConversionCoverageInputStale(tx, ids as ProductId[]);
+      const liveRes = await tx.execute<{ id: string }>(sql`
+        SELECT p.id::text AS id FROM "Product" p
+        WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("p")} ORDER BY p.id
+      `);
+      if (liveRes.rows.length > 0) {
+        await markProductsPlacementStaleAndWake(
+          tx,
+          liveRes.rows.map((r) => r.id as ProductId),
+        );
       }
     },
   },
 
-  Vendor: {
-    afterRestore: async ({ tx }) => {
-      await recordChange(tx, { kind: "source", categories: ["vendor"] });
-    },
-  },
-
-  FinancialTransaction: {
-    afterRestore: async ({ tx }) => {
-      await recordChange(tx, {
-        kind: "source",
-        categories: ["financialTransaction"],
-      });
+  InventoryEntry: {
+    acquireLocks: acquireInventoryShelfLocks,
+    afterRestore: async ({ tx, ids, receiptId }) => {
+      if (ids.length === 0) return;
+      const {
+        assertInventoryShelfCareHasExplicitOwner,
+        loadInventoryShelfCare,
+        validatedInventoryTagGroups,
+      } = await loadWriteRecorderInvariantHooks();
+      const res = await tx.execute<{
+        id: string;
+        shortcode: string | null;
+        amountValue: number;
+        amountUnit: string;
+        ownershipMode: InventoryOwnershipMode;
+      }>(sql`
+        SELECT ie.id::text AS id, ie.shortcode, ie."amountValue", ie."amountUnit", ie."ownershipMode"
+        FROM "InventoryEntry" ie
+        WHERE ie.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("ie")} ORDER BY ie.id
+      `);
+      if (res.rows.length === 0) return;
+      const careById = await loadInventoryShelfCare(
+        tx,
+        res.rows.map((r) => r.id as InventoryId),
+      );
+      for (const entry of res.rows) {
+        const care = careById.get(entry.id as InventoryId);
+        if (!care) continue;
+        try {
+          assertInventoryShelfCareHasExplicitOwner(entry.ownershipMode, care);
+          validatedInventoryTagGroups(
+            care.groups,
+            Number(entry.amountValue),
+            entry.amountUnit,
+          );
+        } catch {
+          throw new WriteReceiptUndoConflictError(receiptId, [
+            {
+              tableName: "InventoryStockCare",
+              pkKey: JSON.stringify({ inventoryEntryId: entry.id }),
+              entityId: entry.id,
+              label: entry.shortcode
+                ? `InventoryEntry ${entry.shortcode}`
+                : "InventoryEntry",
+              reason: "constraint_violation",
+              detail: "inventory_tag_quantity_mismatch",
+            },
+          ]);
+        }
+      }
     },
   },
 
@@ -287,46 +336,56 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
   },
 };
 
-const WRITE_RECORDER_INVARIANTS_HOOKS: UndoWriteReceiptHooks = {
-  acquireLocks: async (tx, touchedTables) => {
-    const seen = new Set<(tx: DrizzleTransaction) => Promise<void>>();
-    for (const table of [...new Set(touchedTables)].sort()) {
-      const fn = TABLE_INVARIANT_REGISTRY[table]?.acquireLocks;
-      if (!fn || seen.has(fn)) continue;
-      seen.add(fn);
-      await fn(tx);
-    }
-  },
-  afterRestore: async (tx, allRowsByTable) => {
-    for (const table of [...allRowsByTable.keys()].sort()) {
-      const handler = TABLE_INVARIANT_REGISTRY[table]?.afterRestore;
-      if (!handler) continue;
-      const rows = allRowsByTable.get(table);
-      if (!rows || rows.length === 0) continue;
-      await handler({ tx, rows, allRowsByTable });
-    }
-  },
-  onUndoneAudit: async (tx, info) => {
-    await logAuditEntries(databaseForTransaction(tx), info.actor, [
-      {
-        entityKind: info.entityKind as AuditEntityKind,
-        entityId: info.survivorId,
-        action: "update",
-        changes: {
-          mergeUndoneReceiptId: { from: null, to: info.receiptId },
-          ...(info.donorIds.length > 0
-            ? { restoredFromMerge: { from: null, to: info.donorIds } }
-            : {}),
+function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
+  return {
+    acquireLocks: async (tx, touchedIdsByTable) => {
+      const seen = new Set<TableLockHandler>();
+      for (const table of [...touchedIdsByTable.keys()].sort()) {
+        const fn = TABLE_INVARIANT_REGISTRY[table]?.acquireLocks;
+        if (fn && !seen.has(fn)) {
+          seen.add(fn);
+          await fn(tx, touchedIdsByTable);
+        }
+      }
+    },
+    afterRestore: async (tx, summary) => {
+      const purchaseSnapshots = new Set<PurchaseId>();
+      for (const table of [...summary.touchedIdsByTable.keys()].sort()) {
+        const handler = TABLE_INVARIANT_REGISTRY[table]?.afterRestore;
+        if (handler) {
+          await handler({
+            tx,
+            ids: summary.touchedIdsByTable.get(table) ?? [],
+            summary,
+            purchaseSnapshots,
+            receiptId,
+          });
+        }
+      }
+      if (purchaseSnapshots.size > 0) {
+        const { refreshPurchaseReadSnapshots } =
+          await loadWriteRecorderInvariantHooks();
+        await refreshPurchaseReadSnapshots(tx, [...purchaseSnapshots]);
+      }
+    },
+    onUndoneAudit: async (tx, info) => {
+      await logAuditEntries(databaseForTransaction(tx), info.actor, [
+        {
+          entityKind: info.entityKind as AuditEntityKind,
+          entityId: info.survivorId,
+          action: "update",
+          changes: {
+            mergeUndoneReceiptId: { from: null, to: info.receiptId },
+            ...(info.donorIds.length > 0
+              ? { restoredFromMerge: { from: null, to: info.donorIds } }
+              : {}),
+          },
         },
-      },
-    ]);
-  },
-};
+      ]);
+    },
+  };
+}
 
-/**
- * Production merge-undo entry point binding the table-keyed invariant registry
- * and survivor audit-log writer to the DB-layer `undoWriteReceipt` core.
- */
 export function undoMergeWriteReceipt(
   db: WriteRecorderTx,
   receiptId: string,
@@ -336,6 +395,6 @@ export function undoMergeWriteReceipt(
     db,
     receiptId,
     actor,
-    WRITE_RECORDER_INVARIANTS_HOOKS,
+    createInvariantHooks(receiptId),
   );
 }

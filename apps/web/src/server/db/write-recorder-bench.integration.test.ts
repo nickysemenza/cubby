@@ -7,6 +7,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { expense, purchase } from "~/server/db/schema";
+import { resetWriteRecorderTriggerCache } from "~/server/db/write-recorder";
+import { writeRecorderTableRoster } from "~/server/db/write-recorder-tables";
 import { insertPayloadsWithIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   runLatestUndoableMerge,
@@ -64,16 +66,9 @@ describe("write recorder: off-state overhead and 1,000-purchase benchmarks", () 
       }
     });
 
+    const expenseSpec = writeRecorderTableRoster().get("Expense")!;
     const enableExpenseTrigger = () =>
-      getDb(ctx.db).execute(
-        sql.raw(
-          writeRecorderTriggerDdl({
-            table: "Expense",
-            pkColumns: ["id"],
-            mode: "recorded",
-          }),
-        ),
-      );
+      getDb(ctx.db).execute(sql.raw(writeRecorderTriggerDdl(expenseSpec)));
     const disableExpenseTrigger = () =>
       getDb(ctx.db).execute(
         sql.raw(`DROP TRIGGER IF EXISTS "Expense_write_record" ON "Expense";`),
@@ -175,6 +170,9 @@ describe("write recorder: off-state overhead and 1,000-purchase benchmarks", () 
         },
       }),
     );
+
+    await enableExpenseTrigger();
+    resetWriteRecorderTriggerCache();
 
     expect(normalWith).toHaveLength(ROUNDS);
     expect(normalWithout).toHaveLength(ROUNDS);
