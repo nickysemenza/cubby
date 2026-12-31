@@ -75,7 +75,7 @@ export async function updateColumns<
   }
   const before: ColumnSnapshot[] = [];
   try {
-    return await bulkPatchEntities(
+    const result = await bulkPatchEntities(
       ctx.db,
       ctx.actorContext,
       {
@@ -89,6 +89,10 @@ export async function updateColumns<
       ids,
       input,
     );
+    return {
+      ...result,
+      beforeById: new Map(before.map((row) => [String(row.id), row] as const)),
+    };
   } catch (error) {
     const pg = findPgError(error);
     const index =

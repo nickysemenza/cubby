@@ -22,6 +22,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { entitySchema } from "@cubby/schemas/entity";
 import { qualityBreakdown } from "@cubby/schemas/field-explanation";
 import type { EntityId, LedgerPartyId } from "@cubby/schemas/identifiers";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
@@ -39,6 +40,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { memberVisibleEntitySql } from "~/server/entity-kernel/repo/member-visible-entity";
 import {
   exceptionReasonsFor,
@@ -672,6 +674,16 @@ function materializePublishedEvaluation(
   };
 }
 
+const entityLiteralSql = (kind: ScoredEntity): SQL =>
+  sqlEnumConstant(entitySchema, kind);
+
+const rulesVersionLiteralSql = (version: number): SQL => {
+  if (!Number.isInteger(version)) {
+    throw new Error(`Invalid quality rulesVersion: ${version}`);
+  }
+  return sql.raw(String(version));
+};
+
 const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   db: Database | DrizzleTransaction,
   entity: E,
@@ -679,6 +691,8 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
 ): Promise<Map<EntityId<E>, DataQuality>> => {
   if (!ids.length) return new Map();
   const entry = storedEntryFor(entity);
+  const entitySql = entityLiteralSql(entity);
+  const ownerVersionSql = rulesVersionLiteralSql(entry.rulesVersion);
   const t = entry.table;
   const ownerLive = Object.entries(entry.liveChecks?.(t) ?? {});
   const ownerLiveNames = new Set(ownerLive.map(([check]) => check));
@@ -701,8 +715,8 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
           FROM ${t}
           LEFT JOIN "QualitySnapshot" q
             ON q."entityId" = ${t.id}
-           AND q.kind = ${entity}
-           AND q."rulesVersion" = ${entry.rulesVersion}
+           AND q.kind = ${entitySql}
+           AND q."rulesVersion" = ${ownerVersionSql}
           WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
             AND ${liveQualityRow(t)}
         )
@@ -720,7 +734,7 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
             FROM owner_rows o
             JOIN "DataException"
               ON ${dataExceptionRecord.entityId} = o.id
-             AND ${dataExceptionRecord.entityKind} = ${entity}
+             AND ${dataExceptionRecord.entityKind} = ${entitySql}
              AND ${dataExceptionRecord.check} = ANY(${textArrayParam([...dataChecksByEntity[entity].options])})),
             '[]'::json
           ) AS exceptions`,
@@ -742,56 +756,60 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
 
   const liveNamesByTarget = new Map<ScoredEntity, ReadonlySet<string>>();
   const pairBranchesSql = sql.join(
-    activeLinks.map(
-      ([target, link]) => sql`
-        SELECT ${target}::text AS target, p."ownerId"::uuid AS "ownerId", p."relatedId"::uuid AS "relatedId"
-        FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`,
-    ),
+    activeLinks.map(([target, link]) => {
+      const targetSql = entityLiteralSql(target);
+      return sql`
+        SELECT ${targetSql}::text AS target, p."ownerId"::uuid AS "ownerId", p."relatedId"::uuid AS "relatedId"
+        FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`;
+    }),
     sql` UNION ALL `,
   );
   const relatedRowsSql = sql.join(
     activeLinks.map(([target]) => {
       const targetEntry = storedEntryFor(target);
+      const targetSql = entityLiteralSql(target);
+      const targetVersionSql = rulesVersionLiteralSql(targetEntry.rulesVersion);
       const rt = targetEntry.table;
       const relLive = Object.entries(targetEntry.liveChecks?.(rt) ?? {});
       liveNamesByTarget.set(target, new Set(relLive.map(([check]) => check)));
       const relOverlay = liveChecksOverlaySql(targetEntry, relLive);
       return sql`
-        SELECT ${target}::text AS kind,
+        SELECT ${targetSql}::text AS kind,
                ${rt.id}::text AS id,
                ${rt.shortcode} AS shortcode,
                ${visibleQualityChecksSql(target, rt, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${relOverlay} END)`)} AS checks
         FROM (
           SELECT DISTINCT p."relatedId" AS id
           FROM pair_rows p
-          WHERE p.target = ${target}
+          WHERE p.target = ${targetSql}
         ) rel_ids
         JOIN ${rt} ON ${rt.id} = rel_ids.id AND ${liveQualityRow(rt)}
         LEFT JOIN "QualitySnapshot" q
           ON q."entityId" = ${rt.id}
-         AND q.kind = ${target}
-         AND q."rulesVersion" = ${targetEntry.rulesVersion}`;
+         AND q.kind = ${targetSql}
+         AND q."rulesVersion" = ${targetVersionSql}`;
     }),
     sql` UNION ALL `,
   );
   const excTargetsSql = sql.join(
     [
       sql`
-        SELECT ${entity}::text AS kind,
+        SELECT ${entitySql}::text AS kind,
                o.id AS "entityId",
                ${textArrayParam([...dataChecksByEntity[entity].options])} AS checks
         FROM owner_rows o`,
-      ...activeLinks.map(
-        ([target]) => sql`
-          SELECT ${target}::text AS kind,
+      ...activeLinks.map(([target]) => {
+        const targetSql = entityLiteralSql(target);
+        return sql`
+          SELECT ${targetSql}::text AS kind,
                  r.id AS "entityId",
                  ${textArrayParam([...dataChecksByEntity[target].options])} AS checks
           FROM (
             SELECT DISTINCT p."relatedId" AS id
             FROM pair_rows p
-            WHERE p.target = ${target}
-          ) r`,
-      ),
+            WHERE p.target = ${targetSql}
+          ) r`;
+      }),
     ],
     sql` UNION ALL `,
   );
@@ -807,8 +825,8 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
         FROM ${t}
         LEFT JOIN "QualitySnapshot" q
           ON q."entityId" = ${t.id}
-         AND q.kind = ${entity}
-         AND q."rulesVersion" = ${entry.rulesVersion}
+         AND q.kind = ${entitySql}
+         AND q."rulesVersion" = ${ownerVersionSql}
         WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
           AND ${liveQualityRow(t)}
       ),
@@ -913,6 +931,8 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
     inTimeoutTx: boolean,
   ): Promise<Map<EntityId<E>, DataQuality>> => {
     const t = entry.table;
+    const entitySql = entityLiteralSql(entity);
+    const ownerVersionSql = rulesVersionLiteralSql(entry.rulesVersion);
     const ownerOverlay = liveChecksOverlaySql(entry);
     const dirtyTargetsList: ScoredEntity[] = [
       entity,
@@ -920,17 +940,19 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
     ];
     const dirtyValuesSql = sql.join(
       dirtyTargetsList.map(
-        (kind) => sql`(${kind}::text, ${qualityDirtyExistsSql(kind)})`,
+        (kind) =>
+          sql`(${entityLiteralSql(kind)}::text, ${qualityDirtyExistsSql(kind)})`,
       ),
       sql`, `,
     );
     const pairBranchesSql: SQL = activeLinks.length
       ? sql.join(
-          activeLinks.map(
-            ([target, link]) => sql`
-              SELECT ${target}::text AS target, p."ownerId"::uuid AS "ownerId", p."relatedId"::uuid AS "relatedId"
-              FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`,
-          ),
+          activeLinks.map(([target, link]) => {
+            const targetSql = entityLiteralSql(target);
+            return sql`
+              SELECT ${targetSql}::text AS target, p."ownerId"::uuid AS "ownerId", p."relatedId"::uuid AS "relatedId"
+              FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`;
+          }),
           sql` UNION ALL `,
         )
       : sql`SELECT NULL::text AS target, NULL::uuid AS "ownerId", NULL::uuid AS "relatedId" WHERE false`;
@@ -938,10 +960,14 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       ? sql.join(
           activeLinks.map(([target]) => {
             const targetEntry = storedEntryFor(target);
+            const targetSql = entityLiteralSql(target);
+            const targetVersionSql = rulesVersionLiteralSql(
+              targetEntry.rulesVersion,
+            );
             const rt = targetEntry.table;
             const overlay = liveChecksOverlaySql(targetEntry);
             return sql`
-              SELECT ${target}::text AS kind,
+              SELECT ${targetSql}::text AS kind,
                      ${rt.id}::text AS id,
                      ${rt.shortcode} AS shortcode,
                      rel_usable.usable,
@@ -953,14 +979,14 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
               FROM (
                 SELECT DISTINCT p."relatedId" AS id
                 FROM pair_rows p
-                WHERE p.target = ${target}
-                  AND NOT COALESCE((SELECT d.stale FROM dirty_flags d WHERE d.kind = ${target}), false)
+                WHERE p.target = ${targetSql}
+                  AND NOT COALESCE((SELECT d.stale FROM dirty_flags d WHERE d.kind = ${targetSql}), false)
               ) clean_ids
               JOIN ${rt} ON ${rt.id} = clean_ids.id AND ${liveQualityRow(rt)}
               LEFT JOIN "QualitySnapshot" q
                 ON q."entityId" = ${rt.id}
-               AND q.kind = ${target}
-               AND q."rulesVersion" = ${targetEntry.rulesVersion}
+               AND q.kind = ${targetSql}
+               AND q."rulesVersion" = ${targetVersionSql}
               CROSS JOIN LATERAL (
                 SELECT (
                   q."entityId" IS NOT NULL
@@ -975,21 +1001,22 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
     const excTargetsSql: SQL = sql.join(
       [
         sql`
-          SELECT ${entity}::text AS kind,
+          SELECT ${entitySql}::text AS kind,
                  o.id AS "entityId",
                  ${textArrayParam([...dataChecksByEntity[entity].options])} AS checks
           FROM owner_rows o`,
-        ...activeLinks.map(
-          ([target]) => sql`
-            SELECT ${target}::text AS kind,
+        ...activeLinks.map(([target]) => {
+          const targetSql = entityLiteralSql(target);
+          return sql`
+            SELECT ${targetSql}::text AS kind,
                    r.id AS "entityId",
                    ${textArrayParam([...dataChecksByEntity[target].options])} AS checks
             FROM (
               SELECT DISTINCT p."relatedId" AS id
               FROM pair_rows p
-              WHERE p.target = ${target}
-            ) r`,
-        ),
+              WHERE p.target = ${targetSql}
+            ) r`;
+        }),
       ],
       sql` UNION ALL `,
     );
@@ -1006,7 +1033,7 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
         ),
         owner_dirty AS (
           SELECT COALESCE(bool_or(stale), false) AS stale
-          FROM dirty_flags WHERE kind = ${entity}
+          FROM dirty_flags WHERE kind = ${entitySql}
         ),
         owner_rows AS MATERIALIZED (
           SELECT ${t.id} AS id,
@@ -1021,8 +1048,8 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
           CROSS JOIN owner_dirty
           LEFT JOIN "QualitySnapshot" q
             ON q."entityId" = ${t.id}
-           AND q.kind = ${entity}
-           AND q."rulesVersion" = ${entry.rulesVersion}
+           AND q.kind = ${entitySql}
+           AND q."rulesVersion" = ${ownerVersionSql}
           CROSS JOIN LATERAL (
             SELECT (
               NOT owner_dirty.stale

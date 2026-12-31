@@ -434,7 +434,7 @@ const buildUpdateOperation =
         ) {
           throw new Error(`${binding.entity} patch is not column-patchable`);
         }
-        const { updatedIds, updatedShortcodes, changedFields } =
+        const { updatedIds, updatedShortcodes, changedFields, beforeById } =
           await updateColumns(
             writeContext,
             binding.entity,
@@ -448,6 +448,7 @@ const buildUpdateOperation =
             id: entityId,
             patch: repositoryPatch,
             changedFields: changedFields.get(entityId) ?? [],
+            before: beforeById.get(entityId),
           },
         ]);
         const savedColumns = Object.fromEntries(
@@ -867,7 +868,7 @@ const buildEntityOperations = <
         )
       )
         throw new Error(`${binding.entity} patch is not column-patchable`);
-      const { updatedIds, updatedShortcodes, changedFields } =
+      const { updatedIds, updatedShortcodes, changedFields, beforeById } =
         await updateColumns(
           context,
           binding.entity,
@@ -876,7 +877,12 @@ const buildEntityOperations = <
         );
       if (binding.repository.afterColumnUpdates)
         for (const id of updatedIds)
-          edits.push({ id, patch, changedFields: changedFields.get(id) ?? [] });
+          edits.push({
+            id,
+            patch,
+            changedFields: changedFields.get(id) ?? [],
+            before: beforeById.get(id),
+          });
       const written = new Map(
         updatedShortcodes.map((shortcode, index) => [
           canonicalCode(shortcode),
