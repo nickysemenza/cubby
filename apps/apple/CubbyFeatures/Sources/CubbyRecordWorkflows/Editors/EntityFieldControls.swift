@@ -442,7 +442,7 @@ package struct EntityFieldControl: View {
         switch renderer {
         case .entitySelect: .entityReference
         case .money: .money
-        case .url, .upcLookup: .text
+        case .productSize, .upcLookup, .url: .text
         case .externalIds, .labelNutrition, .sourceAliases, .sourceRefs, .structuredField, .unitMappings,
             .usdaFood:
             nil

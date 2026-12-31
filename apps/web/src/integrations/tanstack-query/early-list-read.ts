@@ -35,6 +35,7 @@ export const EARLY_LIST_READS = {
         "name",
         "notes",
         "onHandUnits",
+        "onHandUnitsLabel",
         "owners",
         "price",
         "primaryGtin",
