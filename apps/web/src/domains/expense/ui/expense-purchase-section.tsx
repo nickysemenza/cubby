@@ -243,6 +243,10 @@ function SiblingExpenses({
     [displayImages],
   );
 
+  const mostBeneficiaries = Math.max(
+    1,
+    ...orderedLines.map((line) => beneficiaryParties(line).length),
+  );
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<ExpenseOut>((add) => {
@@ -269,11 +273,13 @@ function SiblingExpenses({
             {
               id: "beneficiaries",
               header: "For",
+              // Rows are one line high, so every name needs its own room.
+              minSize: mostBeneficiaries * 110,
               cell: ({ row }) => {
                 const parties = beneficiaryParties(row.original);
                 if (parties.length === 0) return <NoneValue />;
                 return (
-                  <span className="inline-flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-foreground">
                     {parties.map((party) => (
                       <span
                         key={party.id}
@@ -319,7 +325,7 @@ function SiblingExpenses({
           },
         ).visit(add);
       }),
-    [embeddedColumns, imageOf, queryClient],
+    [embeddedColumns, imageOf, mostBeneficiaries, queryClient],
   );
 
   const workbench = useBoundedListWorkbench({

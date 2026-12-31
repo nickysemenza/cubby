@@ -187,6 +187,8 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({
               helper.accessor("remotePaused", {
                 id: "remotePaused",
                 header: "Paused",
+                // Room for the state and its whole switch.
+                minSize: 128,
                 enableSorting: true,
                 cell: ({ row }) => {
                   const install = row.original;
