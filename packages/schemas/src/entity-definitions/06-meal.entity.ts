@@ -2,6 +2,7 @@ import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { galleryImagesField, galleryWriteFields } from "./image-fields";
 import {
+  entitySelect,
   idField,
   optionalVal,
   readField,
@@ -16,7 +17,9 @@ import {
 import { mealReadSchemas } from "../meal-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
-import { mealShortcode } from "../identifier-fields.js";
+import { mealShortcode, placeShortcode } from "../identifier-fields.js";
+import { plainDate } from "../base-entity";
+import { restaurantPlaceInput } from "../values/meal-restaurant";
 import {
   MEAL_KIND_LABELS,
   MEAL_TYPE_LABELS,
@@ -36,6 +39,7 @@ import { mealDate } from "@cubby/schemas/meal-shared";
 import { imageOut } from "./field-primitives.js";
 import { labelField } from "./label-field.js";
 import { z } from "zod";
+import { sourceTransactionRecordShortcode } from "@cubby/schemas/values/shortcode";
 const mealTypeWriteSchema = mealTypeSchema
   .describe(
     "Which eating occasion of the day this is. Null when unslotted; the planning calendar orders a day's meals by it.",
@@ -529,6 +533,52 @@ Rules:
           },
           validation: readOnly(z.array(z.string())),
         },
+        {
+          key: "placeId",
+          label: "Restaurant",
+          column: true,
+          kind: "identifier",
+          nullable: true,
+          reference: { entity: "place" },
+          control: entitySelect(),
+          display: { labelPath: "placeName", listHidden: true },
+          validation: optionalVal(placeShortcode.nullable()),
+        },
+        readField("placeName", "text", z.string().nullable(), {
+          nullable: true,
+          provenance: { kind: "derived", sources: [{ label: "Restaurant" }] },
+        }),
+        {
+          key: "sourceTransactionRecordId",
+          label: "Card charge",
+          column: true,
+          kind: "identifier",
+          nullable: true,
+          reference: { entity: "sourceTransactionRecord" },
+          control: entitySelect(),
+          display: { listHidden: true },
+          validation: optionalVal(sourceTransactionRecordShortcode.nullable()),
+        },
+        readField("chargeAmount", "number", z.number().nullable(), {
+          nullable: true,
+          provenance: { kind: "derived", sources: [{ label: "Card charge" }] },
+          display: { format: "currency", listHidden: true },
+        }),
+        readField("chargeDate", "date", plainDate.nullable(), {
+          nullable: true,
+          provenance: { kind: "derived", sources: [{ label: "Card charge" }] },
+          display: { format: "plainDate", listHidden: true },
+        }),
+        {
+          key: "restaurantPlace",
+          kind: "json",
+          output: false,
+          validation: {
+            read: null,
+            create: restaurantPlaceInput.optional(),
+            update: null,
+          },
+        },
         timestampField("createdAt"),
         timestampField("updatedAt"),
         { output: false, key: "shortcode", kind: "text" },
@@ -553,6 +603,9 @@ Rules:
             "name",
             "mealType",
             "mealKind",
+            "placeId",
+            "sourceTransactionRecordId",
+            "restaurantPlace",
             "recipes",
             "pendingImageIds",
           ],
@@ -561,6 +614,8 @@ Rules:
             "name",
             "mealType",
             "mealKind",
+            "placeId",
+            "sourceTransactionRecordId",
             "sortOrder",
             "pendingImageIds",
             "removeImageIds",
@@ -590,6 +645,11 @@ Rules:
     },
     storage: {
       indexes: [
+        { on: ["placeId"], where: "{placeId} IS NOT NULL" },
+        {
+          on: ["sourceTransactionRecordId"],
+          where: "{sourceTransactionRecordId} IS NOT NULL",
+        },
         {
           name: "Meal_date_active_idx",
           on: ["date"],
@@ -597,6 +657,12 @@ Rules:
         },
       ],
       relations: {
+        place: { one: "place", field: "placeId", references: "id" },
+        sourceTransactionRecord: {
+          one: "sourceTransactionRecord",
+          field: "sourceTransactionRecordId",
+          references: "id",
+        },
         recipes: { many: "mealRecipe" },
         recipePortions: { many: "mealRecipePortion" },
         foodEntries: { many: "mealFoodEntry" },

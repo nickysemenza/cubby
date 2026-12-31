@@ -380,6 +380,12 @@ async function readMeals(db: Database, rows: MealRows) {
 }
 
 export const mealHandlers = implementOperationDomain(mealContract, {
+  photoShelfContext: async () => {
+    throw new Error("Meal shelf implementation is pending.");
+  },
+  linkRestaurant: async () => {
+    throw new Error("Meal restaurant implementation is pending.");
+  },
   getNutrition: (context, input) =>
     getMealNutrition(
       context.db,

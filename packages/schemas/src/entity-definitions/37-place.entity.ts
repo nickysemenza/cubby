@@ -29,6 +29,32 @@ const { definition, readSchemas } = defineEntityModel({
   key: "place",
   edges: [
     fkEdge({
+      column: "Meal.placeId",
+      from: "meal",
+      to: "place",
+      toEnd: {
+        role: "history",
+        label: "meals",
+        description: "Meals linked to this restaurant.",
+      },
+      order: 4,
+      onDelete: {
+        code: "block-live-meals",
+        effect: "block",
+        description: "Unlink live meals before deleting this place.",
+      },
+      onMerge: {
+        code: "repoint-meals",
+        effect: "repoint",
+        description: "Meals follow the surviving place.",
+        handler: {
+          module: "~/domains/place/server/repo/place",
+          export: "placeMergeEdgeHandlers",
+          member: "repointMeals",
+        },
+      },
+    }),
+    fkEdge({
       column: "Place.parentPlaceId",
       from: "place",
       to: "place",

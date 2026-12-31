@@ -1,4 +1,4 @@
-import { plainDate } from "@cubby/schemas/base-entity";
+import { operationReceiptKey, plainDate } from "@cubby/schemas/base-entity";
 import { dateTime } from "@cubby/schemas/codec";
 import { mealFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/meal";
 import {
@@ -8,10 +8,17 @@ import {
   logMealOut,
 } from "@cubby/schemas/diary";
 import {
+  imageShortcode,
   ledgerPartyShortcode,
   mealShortcode,
+  placeShortcode,
+  recipeShortcode,
 } from "@cubby/schemas/identifiers";
 import * as schemas from "@cubby/schemas/meal";
+import {
+  mealKindSchema,
+  mealTypeSchema,
+} from "@cubby/schemas/meal-classification";
 import { MAX_INTAKE_RANGE_DAYS } from "@cubby/schemas/meal-entry-change";
 import {
   applyEntryChangeInput,
@@ -22,6 +29,8 @@ import {
   mealEntryFields,
   previewEntryChangeInput,
 } from "@cubby/schemas/meal-entry-change";
+import { restaurantPlaceInput } from "@cubby/schemas/values/meal-restaurant";
+import { sourceTransactionRecordShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -106,9 +115,101 @@ const dailyIntakeOut = z.object({
   ),
 });
 
+const shelfPoint = z.object({ lat: z.number(), lng: z.number() });
+
+const photoShelfContextInput = z.object({
+  from: plainDate,
+  to: plainDate,
+  includeHome: z.boolean().optional(),
+});
+
+const photoShelfContextOutput = z.object({
+  charges: z.array(
+    z.object({
+      sourceTransactionRecordId: sourceTransactionRecordShortcode,
+      statementDate: plainDate,
+      amount: z.number().positive(),
+      displayMerchant: z.string(),
+      searchTerms: z.array(z.string()).min(1).max(3),
+      accountLabel: z.string().nullable(),
+      ambiguousGroupKey: z.string().nullable(),
+      matchedPlace: z
+        .object({
+          placeId: placeShortcode,
+          name: z.string(),
+          latitude: z.number().nullable(),
+          longitude: z.number().nullable(),
+        })
+        .nullable(),
+    }),
+  ),
+  linkedMealsNeedingInfo: z.array(
+    z.object({
+      mealId: mealShortcode,
+      date: plainDate,
+      mealType: mealTypeSchema.nullable(),
+      mealKind: mealKindSchema,
+      storedName: z.string().nullable(),
+      displayName: z.string(),
+      placeId: placeShortcode.nullable(),
+      sourceTransactionRecordId: sourceTransactionRecordShortcode.nullable(),
+      captureLocation: shelfPoint
+        .extend({ horizontalAccuracy: z.number().optional() })
+        .nullable(),
+      imageIds: z.array(imageShortcode),
+    }),
+  ),
+  home: shelfPoint.extend({ radiusMeters: z.number() }).nullable(),
+  recentRecipes: z.array(
+    z.object({
+      recipeId: recipeShortcode,
+      name: z.string(),
+      date: plainDate,
+      mealType: mealTypeSchema.nullable(),
+    }),
+  ),
+});
+
+const linkRestaurantInput = z.object({
+  idempotencyKey: operationReceiptKey,
+  mealId: mealShortcode,
+  sourceTransactionRecordId: sourceTransactionRecordShortcode,
+  place: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("existing"), placeId: placeShortcode }),
+    restaurantPlaceInput.extend({ kind: z.literal("poi") }),
+  ]),
+  setName: z.string().trim().nullable().optional(),
+  forceName: z.boolean().optional(),
+  setMealKind: z.enum(["eating_out", "takeout"]).nullable().optional(),
+});
+
+const linkRestaurantOutput = z.object({
+  mealId: mealShortcode,
+  name: z.string().nullable(),
+  displayName: z.string(),
+  placeId: placeShortcode,
+  placeName: z.string(),
+  placeCreated: z.boolean(),
+  sourceTransactionRecordId: sourceTransactionRecordShortcode,
+});
+
 export const mealContract = defineContract(
   "meal",
   {
+    photoShelfContext: query({
+      exposure: "view",
+      native: { method: "mealPhotoShelfContext" },
+      input: photoShelfContextInput,
+      output: photoShelfContextOutput,
+    }),
+    linkRestaurant: mutation({
+      note: "The photo shelf links a restaurant and charge after the member reviews the match.",
+      exposure: "view",
+      native: { method: "linkMealRestaurant" },
+      input: linkRestaurantInput,
+      output: linkRestaurantOutput,
+      invalidates: ["meal", "place"],
+    }),
     // Bounded Home summary; see expense.monthlySummary.
     getNutrition: query({
       native: true,
