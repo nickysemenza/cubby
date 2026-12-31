@@ -204,7 +204,7 @@ const mailMemberSummarySchema = z.object({
   notImportable: n,
   overlap: overlapSchema,
 });
-export type MailMemberSummary = z.infer<typeof mailMemberSummarySchema>;
+type MailMemberSummary = z.infer<typeof mailMemberSummarySchema>;
 
 const paymentMerchantRowSchema = z.object({
   merchant: strNull,
@@ -214,7 +214,6 @@ const paymentMerchantRowSchema = z.object({
   charges: n,
   totalCents: n,
 });
-export type PaymentMerchantRow = z.infer<typeof paymentMerchantRowSchema>;
 
 const retainedSourcesSchema = sourcesOverviewData.pick({
   sources: true,

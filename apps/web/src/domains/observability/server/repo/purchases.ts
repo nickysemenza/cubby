@@ -138,7 +138,7 @@ export type PaymentMatchStats = {
   unmatchedPurchaseCharges: number;
 };
 
-export type UnmatchedMerchantRow = {
+type UnmatchedMerchantRow = {
   merchant: string | null;
   vendorShortcode: string | null;
   vendorName: string | null;

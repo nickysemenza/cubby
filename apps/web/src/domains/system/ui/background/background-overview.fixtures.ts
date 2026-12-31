@@ -51,7 +51,7 @@ export const SYNTH_RUN_PREV = parseShortcodeFor("run", "RUN-4K7N");
 export const SYNTH_RUN_PARENT = parseShortcodeFor("run", "RUN-4K7P");
 const SYNTH_RUN_STUCK = parseShortcodeFor("run", "RUN-4K7Q");
 export const SYNTH_RUN_STALLED = parseShortcodeFor("run", "RUN-4K7R");
-export const SYNTH_RUN_EXTRA = parseShortcodeFor("run", "RUN-4K7S");
+const SYNTH_RUN_EXTRA = parseShortcodeFor("run", "RUN-4K7S");
 
 const HOUR_MS = 3_600_000;
 
