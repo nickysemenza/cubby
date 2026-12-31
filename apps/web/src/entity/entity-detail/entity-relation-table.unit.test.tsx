@@ -762,13 +762,22 @@ describe("EntityRelationTable", () => {
       />,
       { wrapper: harness.wrapper },
     );
+    fireEvent.click(
+      // The name and the amount are both headed "Price"; the name comes first.
+      (await screen.findAllByRole("button", { name: "Price column menu" }))[0]!,
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Hide column" }),
+    );
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-entity-column-role="identity"]'),
+      ).toBe(null),
+    );
     await waitFor(() =>
       expect(container.querySelector("tfoot")).toHaveTextContent(
         "Showing 6 of 11",
       ),
     );
-    expect(
-      container.querySelector('[data-entity-column-role="identity"]'),
-    ).toBe(null);
   });
 });
