@@ -288,6 +288,8 @@ struct PurchaseReceiptParts {
                     showAmount: categories.count > 1 || category.incomplete
                         || (category.amount != nil && category.amount != cost)
                 )
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: EntityTableCell.minimumHeight)
                 .modifier(
                     FieldExplanationPresenter(
