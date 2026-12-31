@@ -15,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { deleteTasks } from "~/domains/task/server/repo/crud";
+import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -60,23 +61,21 @@ async function refreshDocs(
  * committed `"SearchDocument"` rows in this test DB before asserting settled
  * reads (never called while a test intentionally holds an open transaction).
  */
-async function waitForClusterXminSettled(
-  db: Parameters<typeof readCatalogDelta>[0],
-) {
+async function waitForClusterXminSettled(db: Database) {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const res = await getDb(db).execute(sql`
-      SELECT EXISTS (
-        SELECT 1
-        FROM "SearchDocument"
-        WHERE "catalogXid" IS NOT NULL
-          AND "catalogXid" >= pg_snapshot_xmin(pg_current_snapshot())
-      ) AS pending
-    `);
-    const pending = Boolean(
-      (res.rows as Array<{ pending?: boolean }>)[0]?.pending,
+    const rows = await getDb(db).execute<{ pending?: boolean }>(
+      sql`
+        SELECT EXISTS (
+          SELECT 1
+          FROM "SearchDocument"
+          WHERE "catalogXid" IS NOT NULL
+            AND "catalogXid" >= pg_snapshot_xmin(pg_current_snapshot())
+        ) AS pending
+      `,
+      "objects",
     );
-    if (!pending) return;
+    if (!rows[0]?.pending) return;
     if (Date.now() >= deadline) {
       throw new Error(
         "Timed out waiting for cluster pg_snapshot_xmin to advance past committed SearchDocument rows",
@@ -86,19 +85,16 @@ async function waitForClusterXminSettled(
   }
 }
 
-async function waitForXidBelowClusterXmin(
-  db: Parameters<typeof readCatalogDelta>[0],
-  xid: string,
-) {
+async function waitForXidBelowClusterXmin(db: Database, xid: string) {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const res = await getDb(db).execute(sql`
-      SELECT (${xid}::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AS settled
-    `);
-    const settled = Boolean(
-      (res.rows as Array<{ settled?: boolean }>)[0]?.settled,
+    const rows = await getDb(db).execute<{ settled?: boolean }>(
+      sql`
+        SELECT (${xid}::xid8 < pg_snapshot_xmin(pg_current_snapshot())) AS settled
+      `,
+      "objects",
     );
-    if (settled) return;
+    if (rows[0]?.settled) return;
     if (Date.now() >= deadline) {
       throw new Error(
         `Timed out waiting for cluster pg_snapshot_xmin to advance past xid ${xid}`,
@@ -109,7 +105,7 @@ async function waitForXidBelowClusterXmin(
 }
 
 async function readSettledCatalogDelta(
-  db: Parameters<typeof readCatalogDelta>[0],
+  db: Database,
   options: Parameters<typeof readCatalogDelta>[1],
 ) {
   await waitForClusterXminSettled(db);
