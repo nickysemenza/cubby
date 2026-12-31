@@ -251,6 +251,16 @@ export async function startReclassifyRun(
   return { id: runId, shortcode: created.shortcode };
 }
 
+/** Acquire canonical `email-reconcile` advisory locks in global sorted order for a batch of Emails. */
+export async function lockReclassifyTargetEmails(
+  db: Database,
+  targetIds: readonly string[],
+) {
+  const sorted = [...new Set(targetIds)].sort();
+  if (!sorted.length) return;
+  await advisoryXactLocks(getDb(db), "email-reconcile", sorted);
+}
+
 /** One prepared relevance rerun per mailbox batch, created together or not at all. */
 export async function startPreparedReclassifyRuns(
   db: Database,
@@ -258,11 +268,15 @@ export async function startPreparedReclassifyRuns(
   groups: readonly (readonly OwnedEmail[])[],
   fallback?: true,
 ) {
-  return withTransactionDatabase(db, async (tx) => {
+  const allTargetIds = groups.flatMap((group) =>
+    group.map((email) => email.id),
+  );
+  const runBatch = async (txDb: Database) => {
+    await lockReclassifyTargetEmails(txDb, allTargetIds);
     const runs = [];
     for (const group of groups) {
       const started = await startReclassifyRun(
-        tx,
+        txDb,
         actor,
         "relevance",
         group,
@@ -272,7 +286,10 @@ export async function startPreparedReclassifyRuns(
       runs.push(started);
     }
     return runs;
-  });
+  };
+  return boundTransaction(db) || isTransaction(db)
+    ? withTransactionDatabase(db, runBatch)
+    : withEmailEvidenceWrite(db, (txDb) => runBatch(txDb), "member");
 }
 
 /** Acquisition and durable classifier intent commit together; search never judges relevance. */

@@ -2,7 +2,10 @@ import { buildActorContext } from "@cubby/schemas/context";
 import { userId } from "@cubby/schemas/identifiers";
 import { groupBy } from "es-toolkit";
 
-import { startReclassifyRun } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
+import {
+  lockReclassifyTargetEmails,
+  startReclassifyRun,
+} from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
 import {
   hasDailyRetainedClassificationRoster,
   retainedClassificationKeyPrefix,
@@ -23,6 +26,7 @@ export async function admitRetainedMailClassification(
   if (await hasDailyRetainedClassificationRoster(db, day)) return;
   const targets = await selectRetainedClassificationTargets(db);
   if (!targets.length) return;
+  const allTargetIds = targets.map((item) => item.id);
   const groups = groupBy(targets, (item) =>
     JSON.stringify([item.ledgerPartyId, item.mailboxId]),
   );
@@ -32,6 +36,9 @@ export async function admitRetainedMailClassification(
       (await hasDailyRetainedClassificationRoster(tx, day))
     )
       return;
+    // Acquire all email-reconcile advisory locks in global sorted order before
+    // any per-group Email row lock to preserve canonical lock ordering.
+    await lockReclassifyTargetEmails(tx, allTargetIds);
     for (const [mailbox, group] of Object.entries(groups)) {
       const [first] = group;
       if (!first) continue;
