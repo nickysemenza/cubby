@@ -235,7 +235,7 @@ describe("BackgroundOverviewView", () => {
     ).toBe(true);
 
     const importTable = within(importGoal).getByRole("table", {
-      name: "Alex · Retained order mail",
+      name: "Alex · Saved order mail",
     });
     expect(
       within(importTable).getByRole("columnheader", { name: "Waiting" }),
@@ -459,7 +459,7 @@ describe("BackgroundOverviewView", () => {
     fireEvent.change(search, { target: { value: "River Bikes" } });
 
     const importTable = screen.getByRole("table", {
-      name: "Alex · Retained order mail",
+      name: "Alex · Saved order mail",
     });
     expect(firstColumnTexts(importTable)).toEqual(["River Bikes · Alex"]);
   });
@@ -558,7 +558,7 @@ describe("BackgroundOverviewView", () => {
       screen.getByRole("button", { name: "Expand Import order email" }),
     );
     const importTable = screen.getByRole("table", {
-      name: "Alex · Retained order mail",
+      name: "Alex · Saved order mail",
     });
 
     // Clicking the entity pill link inside the row does not open the inspector.

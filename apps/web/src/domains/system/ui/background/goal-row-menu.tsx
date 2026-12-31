@@ -18,6 +18,12 @@ import { useState } from "react";
 
 import { ControlledReconciliationDialog } from "~/domains/browser-companion/ui/chrome-actions";
 import { ImportMailHistoryDialog } from "~/domains/email/ui/import-mail-history";
+import { EmailImportIcon } from "~/ui/icons/email-import.gen";
+import { EmailIcon } from "~/ui/icons/email.gen";
+import { EvidenceIcon } from "~/ui/icons/evidence.gen";
+import { FinancialTransactionIcon } from "~/ui/icons/financial-transaction.gen";
+import { OpenIcon } from "~/ui/icons/open.gen";
+import { RepairIcon } from "~/ui/icons/repair.gen";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -68,6 +74,7 @@ function OpenRecordItem({
     <DropdownMenuItem
       render={<Link to="/$shortcode" params={{ shortcode: id }} />}
     >
+      <OpenIcon aria-hidden />
       {label}
     </DropdownMenuItem>
   );
@@ -89,6 +96,7 @@ function GoalRowMenuItems({
         <DropdownMenuItem
           render={<Link to="/system/background" search={{ view: "mail" }} />}
         >
+          <EvidenceIcon aria-hidden />
           Order coverage
         </DropdownMenuItem>
       );
@@ -109,6 +117,7 @@ function GoalRowMenuItems({
               />
             }
           >
+            <EmailIcon aria-hidden />
             View emails
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -119,11 +128,13 @@ function GoalRowMenuItems({
               />
             }
           >
+            <EvidenceIcon aria-hidden />
             Order coverage
           </DropdownMenuItem>
           <OpenRecordItem id={vendorAccountId} label="Open account" />
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => onOpenDialog("import_mail_history")}>
+            <EmailImportIcon aria-hidden />
             Import mail history
           </DropdownMenuItem>
         </>
@@ -134,6 +145,7 @@ function GoalRowMenuItems({
       return (
         <>
           <DropdownMenuItem onClick={() => onOpenDialog("fill_gaps")}>
+            <RepairIcon aria-hidden />
             Fill gaps
           </DropdownMenuItem>
           <OpenRecordItem id={vendorAccountId} label="Open account" />
@@ -148,6 +160,7 @@ function GoalRowMenuItems({
           <DropdownMenuItem
             render={<Link to="/financial-transactions" search={search} />}
           >
+            <FinancialTransactionIcon aria-hidden />
             View charges
           </DropdownMenuItem>
           {account.vendorId ? (

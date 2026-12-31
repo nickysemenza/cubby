@@ -491,7 +491,7 @@ export function buildSyntheticBackgroundOverview(
           sources: [
             {
               id: "import-mail:alex",
-              label: "Alex · Retained order mail",
+              label: "Alex · Saved order mail",
               memberShortcode: SYNTH_PARTY_A,
               progress: fractionProgress(310, 360, "emails linked", {
                 detail: "26 waiting · 4 failed",

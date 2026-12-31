@@ -293,7 +293,7 @@ describe("Background work browser preview", () => {
           .click();
       });
       const importTable = screen.getByRole("table", {
-        name: "Alex · Retained order mail",
+        name: "Alex · Saved order mail",
       });
       await act(async () => {
         within(importTable)
@@ -331,7 +331,7 @@ describe("Background work browser preview", () => {
 
       // Measured compact tables have 28px body rows and 24px headers at 1440.
       const importTable = screen.getByRole("table", {
-        name: "Alex · Retained order mail",
+        name: "Alex · Saved order mail",
       });
       const bodyRows = Array.from(importTable.querySelectorAll("tbody tr"));
       expect(bodyRows.length).toBe(10);
@@ -414,7 +414,7 @@ describe("Background work browser preview", () => {
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       // Compact goal table scrolls sideways inside its own container and keeps >=44px rows.
       const importTable = screen.getByRole("table", {
-        name: "Alex · Retained order mail",
+        name: "Alex · Saved order mail",
       });
       const tableContainer = importTable.closest(
         '[data-slot="table-container"]',

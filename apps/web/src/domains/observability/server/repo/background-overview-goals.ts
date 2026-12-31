@@ -529,7 +529,7 @@ function buildImportOrderEmailGoal(
                 : "No saved order emails waiting for import.";
     return makeGoalSource({
       id: `import-mail:${e.ledgerPartyId}`,
-      label: `${name} · Retained order mail`,
+      label: `${name} · Saved order mail`,
       memberShortcode: safePartyCode(e.ledgerPartyId),
       progress: fractionProgress(
         e.funnel.linked,
