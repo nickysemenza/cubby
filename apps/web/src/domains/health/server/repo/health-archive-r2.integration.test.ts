@@ -2197,4 +2197,83 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     expect(remainingOutbox).toEqual([]);
     expect(mem.store.size).toBe(0);
   });
+
+  it("coordinates uploader and drainer via per-object lock so concurrent drain never deletes an active upload before publication", async () => {
+    const STEPS = "HKQuantityTypeIdentifierStepCount";
+    const { phone, owner, generation } = await setupMember([STEPS]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    await uploadHealth(phone, {
+      generation,
+      type: STEPS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: randomUUID(),
+          start: "2026-04-10T15:00:00.000Z",
+          end: "2026-04-10T15:10:00.000Z",
+          source: "Watch",
+          unit: "count",
+          value: 4200,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const [stepStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, STEPS)),
+      );
+
+    // Intercept bucket.put so that AFTER bytes land in R2 (while the upload
+    // transaction is still uncommitted and holds health-archive-object), a
+    // concurrent drainPendingHealthArchiveDeletions runs with minAgeMs=0.
+    let concurrentDrainResult: Awaited<
+      ReturnType<typeof drainPendingHealthArchiveDeletions>
+    > | null = null;
+    const coordinatedBucket: R2Bucket = fromPartial({
+      put: async (key: string, value: ArrayBuffer | ArrayBufferView) => {
+        const res = await mem.bucket.put(key, value);
+        concurrentDrainResult = await drainPendingHealthArchiveDeletions(
+          ctx.db,
+          mem.bucket,
+          { memberId: owner.id, minAgeMs: 0 },
+        );
+        return res;
+      },
+      get: (key: string) => mem.bucket.get(key),
+      delete: (keys: string | string[]) => mem.bucket.delete(keys),
+    });
+
+    const archived = await archiveHealthStreamMonth(ctx.db, coordinatedBucket, {
+      streamId: stepStream!.id,
+      monthKey: "2026-04",
+    });
+    expect(archived?.verification.ok).toBe(true);
+    // Concurrent drainer skipped the actively uploading object!
+    expect(concurrentDrainResult).toEqual({
+      deletedCount: 0,
+      failedCount: 0,
+      failedKeys: [],
+    });
+    // Published segment's R2 object is intact and verifies cleanly!
+    expect(mem.store.has(archived!.segment.objectKey)).toBe(true);
+    const verified = await verifyHealthArchiveSegment(
+      ctx.db,
+      mem.bucket,
+      archived!.segment.id,
+    );
+    expect(verified.ok).toBe(true);
+    // Outbox reservation was removed atomically on commit.
+    const outboxAfterCommit = await client
+      .select()
+      .from(healthArchiveDeletion)
+      .where(eq(healthArchiveDeletion.memberId, owner.id));
+    expect(outboxAfterCommit).toEqual([]);
+  });
 });

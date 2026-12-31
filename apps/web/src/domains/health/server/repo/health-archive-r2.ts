@@ -24,7 +24,10 @@ import {
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { advisoryXactLock } from "~/server/db/advisory-lock";
+import {
+  advisoryXactLock,
+  tryAdvisoryXactLock,
+} from "~/server/db/advisory-lock";
 import { arrayElement } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
@@ -697,8 +700,12 @@ export async function archiveHealthStreamMonth(
         "health-type",
         `${initialStream.memberId}/${initialStream.type}`,
       );
+      // Coordinate with drainPendingHealthArchiveDeletions via a per-object
+      // exclusive transaction lock so no drainer can delete this object while
+      // upload, verification, or publication is still in flight.
+      await advisoryXactLock(txClient, "health-archive-object", objectKey);
 
-      // Re-verify stream still exists under both locks (guards against concurrent erase).
+      // Re-verify stream still exists under all locks (guards against concurrent erase).
       const [streamRow] = await txClient
         .select({
           id: healthStream.id,
@@ -710,6 +717,19 @@ export async function archiveHealthStreamMonth(
         .limit(1);
       if (!streamRow) {
         throw new Error(`HealthStream ${streamId} was erased during archival.`);
+      }
+
+      // Ensure our pre-upload cleanup reservation is still present under the
+      // per-object lock before any bytes are written to R2.
+      const [reservation] = await txClient
+        .select({ objectKey: healthArchiveDeletion.objectKey })
+        .from(healthArchiveDeletion)
+        .where(eq(healthArchiveDeletion.objectKey, objectKey))
+        .limit(1);
+      if (!reservation) {
+        throw new Error(
+          `Pre-upload cleanup reservation for ${objectKey} was cleared before lock acquisition.`,
+        );
       }
 
       // Sync any legacy tombstones for this stream so they are durably tracked in HealthReadingLocator.
@@ -1420,44 +1440,77 @@ export async function drainPendingHealthArchiveDeletions(
   const failedKeys: string[] = [];
   for (let i = 0; i < allKeys.length; i += R2_DELETE_BATCH_SIZE) {
     const batch = allKeys.slice(i, i + R2_DELETE_BATCH_SIZE);
-    try {
-      await bucket.delete(batch);
-      await client
-        .delete(healthArchiveDeletion)
-        .where(inArray(healthArchiveDeletion.objectKey, batch));
-      deletedCount += batch.length;
-    } catch (batchError) {
-      // SILENT: batch delete failure is logged and retried per-key so every remaining key is still deleted.
-      log.error("Batch R2 archive deletion failed; retrying individually", {
-        batchSize: batch.length,
-        error: batchError,
-      });
+    await withTransactionDatabase(db, async (tx) => {
+      const txClient = getDb(tx);
+      // Acquire the per-object exclusive lock without blocking; any key whose
+      // lock is currently held belongs to an active archiveHealthStreamMonth
+      // upload and MUST be skipped.
+      const lockedKeys: string[] = [];
       for (const key of batch) {
-        try {
-          await bucket.delete(key);
-          await client
-            .delete(healthArchiveDeletion)
-            .where(eq(healthArchiveDeletion.objectKey, key));
-          deletedCount++;
-        } catch (keyError) {
-          // SILENT: failure is logged and persisted on HealthArchiveDeletion so erasure can retry later.
-          const message =
-            keyError instanceof Error ? keyError.message : String(keyError);
-          log.error("Failed to delete erased health archive object", {
-            key,
-            error: keyError,
-          });
-          await client
-            .update(healthArchiveDeletion)
-            .set({
-              attempts: sql`${healthArchiveDeletion.attempts} + 1`,
-              lastError: message,
-            })
-            .where(eq(healthArchiveDeletion.objectKey, key));
-          failedKeys.push(key);
+        if (await tryAdvisoryXactLock(txClient, "health-archive-object", key)) {
+          lockedKeys.push(key);
         }
       }
-    }
+      if (lockedKeys.length === 0) return;
+
+      // Recheck eligibility under the held per-object locks: only delete keys
+      // that are still in HealthArchiveDeletion and NOT published as a live
+      // HealthArchiveSegment.
+      const eligibleRows = await txClient
+        .select({ objectKey: healthArchiveDeletion.objectKey })
+        .from(healthArchiveDeletion)
+        .where(
+          and(
+            inArray(healthArchiveDeletion.objectKey, lockedKeys),
+            sql`NOT EXISTS (
+              SELECT 1 FROM "HealthArchiveSegment" s
+              WHERE s."objectKey" = ${healthArchiveDeletion.objectKey}
+                AND s."erasedAt" IS NULL
+            )`,
+          ),
+        );
+      const eligibleKeys = eligibleRows.map((row) => row.objectKey);
+      if (eligibleKeys.length === 0) return;
+
+      try {
+        await bucket.delete(eligibleKeys);
+        await txClient
+          .delete(healthArchiveDeletion)
+          .where(inArray(healthArchiveDeletion.objectKey, eligibleKeys));
+        deletedCount += eligibleKeys.length;
+      } catch (batchError) {
+        // SILENT: batch delete failure is logged and retried per-key so every remaining key is still deleted.
+        log.error("Batch R2 archive deletion failed; retrying individually", {
+          batchSize: eligibleKeys.length,
+          error: batchError,
+        });
+        for (const key of eligibleKeys) {
+          try {
+            await bucket.delete(key);
+            await txClient
+              .delete(healthArchiveDeletion)
+              .where(eq(healthArchiveDeletion.objectKey, key));
+            deletedCount++;
+          } catch (keyError) {
+            // SILENT: failure is logged and persisted on HealthArchiveDeletion so erasure can retry later.
+            const message =
+              keyError instanceof Error ? keyError.message : String(keyError);
+            log.error("Failed to delete erased health archive object", {
+              key,
+              error: keyError,
+            });
+            await txClient
+              .update(healthArchiveDeletion)
+              .set({
+                attempts: sql`${healthArchiveDeletion.attempts} + 1`,
+                lastError: message,
+              })
+              .where(eq(healthArchiveDeletion.objectKey, key));
+            failedKeys.push(key);
+          }
+        }
+      }
+    });
   }
   return {
     deletedCount,
