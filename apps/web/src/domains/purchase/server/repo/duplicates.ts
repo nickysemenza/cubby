@@ -3,6 +3,7 @@ import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
   parseEntityId,
+  parseShortcodeFor,
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -16,7 +17,9 @@ import { and, asc, eq, gt, inArray, ne, sql, type SQL } from "drizzle-orm";
 
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { loadDistinctFinancePairs } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
+import { sumMinor } from "~/domains/purchase-money/server/policy/order-match";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { readSettlementAdjustmentExpenseId } from "~/domains/purchase-money/server/repo/settlement-adjustment";
 import {
   effectivePurchaseTotalMinor,
   evaluatePurchaseDuplicateEvidence,
@@ -36,6 +39,7 @@ import {
   type PurchasePairCandidate,
   type PurchaseSplitGroupCandidate,
 } from "~/domains/purchase/server/policy/duplicates";
+import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
   evaluateVendorDuplicateEvidence,
@@ -58,6 +62,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   clampSweepLimit,
   defineDuplicateDetector,
@@ -1269,14 +1274,33 @@ export async function loadPurchaseDuplicateDisplay(
   const uniqueIds = [...new Set(ids)];
   if (uniqueIds.length === 0) return new Map();
 
-  const records = await hydratePurchaseRecords(db, uniqueIds);
+  const [records, createdRows] = await Promise.all([
+    hydratePurchaseRecords(db, uniqueIds),
+    repositoryQueries(db)
+      .select({ id: purchase.id, createdAt: purchase.createdAt })
+      .from(purchase)
+      .where(and(inArray(purchase.id, uniqueIds), notDeleted(purchase))),
+  ]);
+  const createdAtById = new Map(
+    createdRows.map((row) => [row.id, row.createdAt.toISOString()]),
+  );
   const display = new Map<PurchaseId, DuplicateMemberDisplay>();
   for (const [id, record] of records) {
     const total = effectivePurchaseTotalMinor(record);
+    // Keep the order/itemized record ahead of a bank-only charge when choosing the default keeper.
+    const connectionCount = record.isBankOnly
+      ? 0
+      : 1 +
+        record.items.length +
+        (record.orderId ? 1 : 0) +
+        record.linkedMailOrderKeys.length +
+        record.trackingNumbers.length;
     display.set(id, {
       id,
       shortcode: record.shortcode,
       label: record.vendorName,
+      connectionCount,
+      createdAt: createdAtById.get(id),
       facts: [
         {
           key: "date",
@@ -1304,14 +1328,113 @@ export async function loadPurchaseDuplicateDisplay(
   return display;
 }
 
+const BANK_ONLY_KEEPER_REFUSAL =
+  "Keep the order, not the bank charge. Its items and store stay on the merged purchase.";
+const INTERNAL_REFUSAL_RE =
+  /\b(?:[A-Z]{2,4}-[A-Z0-9]{4,}|Purchase|Expense|FinancialTransaction|SourceOrderObservation|lineBasis|allocation|placeholder|Drift|booking|lump)\b/u;
+const REFUSAL_MAP: readonly [RegExp, string][] = [
+  [
+    /pending/iu,
+    "Wait for the pending bank charge to post before merging these purchases.",
+  ],
+  [
+    /different bank transactions/iu,
+    "These purchases are linked to different bank charges and cannot be merged from this list. Review them on the purchase page.",
+  ],
+  [
+    /different stated totals|equivalent amounts|exceeds the .* settlement tolerance|FX tolerance|final spending .* does not match payments/iu,
+    "These purchases have different totals or items and cannot be merged from this list. Review them on the purchase page.",
+  ],
+  [
+    /linked refund allocation/iu,
+    "The refund lines do not match the linked bank refund. Review them on the purchase page before merging.",
+  ],
+  [
+    /void|deleted financial account|deleted-account/iu,
+    "One of the linked bank charges is void or incomplete. Resolve it before merging.",
+  ],
+  [
+    /no recorded order spending|unpriced expense|no priced order/iu,
+    "Add or price the order's items before merging a bank charge into it.",
+  ],
+  [
+    /bank-only|placeholder|split across|linked records|cannot be retired/iu,
+    "Only an unedited bank charge can be merged into this order from the list. Review these purchases on the purchase page.",
+  ],
+  [
+    /different dates/iu,
+    "These purchases are too far apart in date to merge automatically. Review them on the purchase page.",
+  ],
+];
+
+function toMemberPurchaseMergeError(error: AppError): AppError {
+  if (
+    error.reason === "JOB_NOT_FOUND" ||
+    error.code === "NOT_FOUND" ||
+    error.reason === "PURCHASE_MERGE_ORDER_COLLISION" ||
+    error.message === BANK_ONLY_KEEPER_REFUSAL ||
+    (error.reason === "CONSTRAINT_VIOLATION" &&
+      /distinct|separate/iu.test(error.message))
+  )
+    return error;
+  const mapped = REFUSAL_MAP.find(([re]) => re.test(error.message))?.[1];
+  if (mapped) return createAppError("CONSTRAINT_VIOLATION", mapped);
+  if (error.reason === "PURCHASE_MERGE_VENDOR_MISMATCH")
+    return createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Only an unedited bank charge can be merged into this order from the list. Review these purchases on the purchase page.",
+    );
+  return INTERNAL_REFUSAL_RE.test(error.message)
+    ? createAppError(
+        "CONSTRAINT_VIOLATION",
+        "These purchases have conflicting details that need review before merging. Open them on the purchase page.",
+      )
+    : error;
+}
+
+async function readPurchaseVendorSpendState(
+  db: Database,
+  purchaseId: PurchaseId,
+) {
+  const q = repositoryQueries(db);
+  const [[header], lines, adjId] = await Promise.all([
+    q
+      .select({
+        sourceCurrency: purchase.sourceCurrency,
+        fxStatus: purchase.fxStatus,
+      })
+      .from(purchase)
+      .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+      .limit(1),
+    q
+      .select({ id: expense.id, cost: expense.cost })
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, purchaseId),
+          notDeleted(expense),
+          eq(expense.economicRole, expenseEconomicRoleSchema.enum.vendor),
+          eq(expense.future, false),
+        ),
+      ),
+    readSettlementAdjustmentExpenseId(db, purchaseId),
+  ]);
+  const adj = adjId ? lines.find((line) => line.id === adjId) : undefined;
+  const nonAdj = lines.filter((line) => line.id !== adj?.id);
+  return {
+    sourceCurrency: header?.sourceCurrency ?? null,
+    fxStatus: header?.fxStatus ?? null,
+    totalSpendMinor: sumMinor(lines.map((line) => line.cost ?? 0n)),
+    orderSpendMinor: sumMinor(nonAdj.map((line) => line.cost ?? 0n)),
+    adjustmentMinor: adj?.cost ?? 0n,
+    nonAdjLineCount: nonAdj.length,
+  };
+}
+
 /** Cap on open Purchase duplicate rows at any time. */
 export const PURCHASE_DUPLICATE_OPEN_CAP = 200;
 
-/**
- * Purchase registration for the shared Likely duplicates list.
- * `merge` is omitted until Purchase merges can be undone; until then a row
- * offers Compare and Keep separate.
- */
+/** Purchase registration for the shared Likely duplicates list. */
 export const purchaseDuplicateType = defineDuplicateType({
   entity: "purchase",
   label: "Purchases",
@@ -1320,4 +1443,55 @@ export const purchaseDuplicateType = defineDuplicateType({
   volumeBudget: PURCHASE_DUPLICATE_OPEN_CAP,
   detector: purchaseDuplicateDetector,
   loadDisplay: loadPurchaseDuplicateDisplay,
+  merge: async (db, { targetId, targetShortcode, donorShortcodes, actor }) => {
+    const before = await readPurchaseVendorSpendState(db, targetId);
+    let merged: Awaited<ReturnType<typeof mergePurchases>>;
+    try {
+      merged = await mergePurchases(
+        db,
+        {
+          keepId: parseShortcodeFor("purchase", targetShortcode),
+          mergeIds: donorShortcodes.map((code) =>
+            parseShortcodeFor("purchase", code),
+          ),
+        },
+        actor,
+        undefined,
+        { duplicateListMerge: true },
+      );
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw toMemberPurchaseMergeError(error);
+      }
+      throw error;
+    }
+
+    const after = await readPurchaseVendorSpendState(db, targetId);
+    const snappedEstimatedFx =
+      before.sourceCurrency !== null &&
+      before.fxStatus === "estimated" &&
+      after.fxStatus === "settled";
+    const inflatedSpend = snappedEstimatedFx
+      ? after.nonAdjLineCount > before.nonAdjLineCount
+      : after.totalSpendMinor > before.orderSpendMinor + after.adjustmentMinor;
+    if (inflatedSpend) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Merging these purchases would double-count their spending, so nothing changed. Review them on the purchase page.",
+      );
+    }
+    if (!merged.receiptId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Could not record an undo receipt for this merge, so nothing changed.",
+      );
+    }
+    return {
+      receiptId: merged.receiptId,
+      survivor: {
+        shortcode: merged.purchase.id,
+        label: merged.purchase.vendorName,
+      },
+    };
+  },
 });

@@ -130,6 +130,7 @@ export type VerifiedCrossStoreMerge = {
     PurchaseId,
     { verifiedBankOnly: boolean; refusalReason?: string }
   >;
+  keeperIsBankOnly: boolean;
   keeperOrderRefusalReason?: string;
   retireExpenseIds: ExpenseId[];
   clearMerchantConfirmationIds: string[];
@@ -220,6 +221,7 @@ export async function inspectCrossStoreMerge(
       .select({
         id: purchase.id,
         shortcode: purchase.shortcode,
+        vendorId: purchase.vendorId,
         orderId: purchase.orderId,
         lifecycleDisposition: purchase.lifecycleDisposition,
       })
@@ -269,12 +271,27 @@ export async function inspectCrossStoreMerge(
   const keeperSubj = `purchase:${keeper.id}`;
 
   const keeperRow = purchaseRows.find((r) => r.id === keeper.id)!;
+  const keeperExpenses = scopeExpenses.filter(
+    (e) => e.purchaseId === keeper.id,
+  );
+  const keeperHasItemizedLines = keeperExpenses.some(
+    (e) => e.lineBasis === "item_line",
+  );
+  const keeperIsBankOnly =
+    keeperRow.orderId === null &&
+    !acceptedSourceIds.has(keeper.id) &&
+    !keeperHasItemizedLines &&
+    keeperTxIds.size > 0;
+  const sameStoreOnly = purchaseRows.every(
+    (r) => r.vendorId === keeper.vendorId,
+  );
   const keeperCheck = verifyCrossStoreKeeper({
     ...keeperRow,
     hasAcceptedOrderSource: acceptedSourceIds.has(keeper.id),
-    retainedVendorExpenses: scopeExpenses.filter(
-      (e) =>
-        e.purchaseId === keeper.id && !e.future && e.economicRole === "vendor",
+    sameStoreOnly,
+    hasItemizedLines: keeperHasItemizedLines,
+    retainedVendorExpenses: keeperExpenses.filter(
+      (e) => !e.future && e.economicRole === "vendor",
     ),
   });
 
@@ -356,14 +373,23 @@ export async function inspectCrossStoreMerge(
     if (check.ok && ownExpenses[0]) retireExpenseIds.push(ownExpenses[0].id);
   }
 
+  const vendorByPurchaseId = new Map(
+    purchaseRows.map((row) => [row.id, row.vendorId]),
+  );
   return {
     donorStatus,
+    keeperIsBankOnly,
     ...(!keeperCheck.ok
       ? { keeperOrderRefusalReason: keeperCheck.reason }
       : {}),
     retireExpenseIds,
     clearMerchantConfirmationIds: donorAllocs
-      .filter((a) => a.allocation.confirmsMerchant)
+      .filter(
+        (a) =>
+          a.allocation.confirmsMerchant &&
+          vendorByPurchaseId.get(a.allocation.purchaseId) !== keeper.vendorId &&
+          donorStatus.get(a.allocation.purchaseId)?.verifiedBankOnly === true,
+      )
       .map((a) => a.allocation.id),
   };
 }
@@ -464,7 +490,7 @@ export async function settleMergedPurchase(
     ) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Cannot complete cross-store merge: ${keeper.shortcode} has a void, expected, deleted-account, or broken charge allocation (${a.transaction.shortcode}). Resolve it before merging.`,
+        `Cannot complete merge: ${keeper.shortcode} has a void, expected, deleted-account, or broken charge allocation (${a.transaction.shortcode}). Resolve it before merging.`,
       );
     }
   }

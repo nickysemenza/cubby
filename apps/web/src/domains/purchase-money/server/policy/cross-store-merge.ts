@@ -173,30 +173,34 @@ export function verifyBankOnlyDonor(
   return ok;
 }
 
-/** Positive proof that the cross-store keeper is an active, priced order. */
+/** Positive proof that the keeper is an active, priced order. */
 export function verifyCrossStoreKeeper(input: {
   shortcode: string;
   lifecycleDisposition: string;
   orderId: string | null;
   hasAcceptedOrderSource: boolean;
+  sameStoreOnly?: boolean;
+  hasItemizedLines?: boolean;
   retainedVendorExpenses: readonly { cost: bigint | null }[];
 }): PolicyCheckResult {
   const { shortcode: code } = input;
   if (input.lifecycleDisposition !== "active")
-    return fail(
-      `${code} is cancelled and cannot absorb a charge from another store.`,
-    );
-  if (input.orderId === null && !input.hasAcceptedOrderSource)
+    return fail(`${code} is cancelled and cannot absorb a bank charge.`);
+  if (
+    input.orderId === null &&
+    !input.hasAcceptedOrderSource &&
+    !(input.sameStoreOnly && input.hasItemizedLines)
+  )
     return fail(
       `${code} has no order number or accepted order source to prove it is an order.`,
     );
   if (input.retainedVendorExpenses.length === 0)
     return fail(
-      `${code} has no recorded order spending yet; add or import order items before merging a charge from another store.`,
+      `${code} has no recorded order spending yet; add or import order items before merging a bank charge.`,
     );
   if (input.retainedVendorExpenses.some((line) => line.cost === null))
     return fail(
-      `${code} has an unpriced expense line; price it before merging a charge from another store.`,
+      `${code} has an unpriced expense line; price it before merging a bank charge.`,
     );
   return ok;
 }
@@ -246,7 +250,7 @@ export function planCrossStoreSettlement(input: {
   if (isForeignCurrency(input.sourceCurrency) && input.fxStatus !== "manual") {
     if (input.retainedSpendMinor !== paid)
       return fail(
-        `Cannot complete cross-store merge: final spending (${usd(input.retainedSpendMinor)}) does not match payments (${usd(paid)}).`,
+        `Cannot complete merge: final spending (${usd(input.retainedSpendMinor)}) does not match payments (${usd(paid)}).`,
       );
     if (existing?.protected)
       return fail(

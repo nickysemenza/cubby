@@ -289,6 +289,7 @@ import {
   logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "~/server/generic/duplicates/storage";
 import {
   loadPurchaseDocumentEvidence,
   loadPurchaseExpenseEvidence,
@@ -3294,6 +3295,7 @@ async function applyPurchaseMergeFolds(
     notes: string | null;
     survivingOrderId: string | null;
     actor: ActorContext;
+    preserveLikelyDuplicates?: boolean;
   },
 ): Promise<void> {
   const {
@@ -3305,6 +3307,7 @@ async function applyPurchaseMergeFolds(
     notes,
     survivingOrderId,
     actor,
+    preserveLikelyDuplicates,
   } = input;
   // Fold while each source Purchase is still live so inherited Expense
   // attribution can be resolved and preserved. Each fold soft-deletes its
@@ -3332,6 +3335,9 @@ async function applyPurchaseMergeFolds(
       dismissNeedsYouForRecord(database, "purchase", loser, {
         includeAlerts: true,
         includeMissingFacts: true,
+        ...(preserveLikelyDuplicates
+          ? { excludeClusterKeys: [LIKELY_DUPLICATES_CLUSTER_KEY] }
+          : {}),
       }),
     ),
   );
@@ -3380,8 +3386,12 @@ export const mergePurchases = async (
   input: MergePurchasesInput,
   actor: ActorContext,
   observationId?: string,
+  options?: { duplicateListMerge?: boolean },
 ): Promise<
-  Omit<MergePurchasesOut, "purchase"> & { purchase: RawPurchaseOut }
+  Omit<MergePurchasesOut, "purchase"> & {
+    purchase: RawPurchaseOut;
+    receiptId?: string;
+  }
 > => {
   if (input.sourceOrder || input.reviewedDocuments) {
     const [duplicate] = input.mergeIds;
@@ -3417,7 +3427,7 @@ export const mergePurchases = async (
     keepId: input.keepId,
     mergeIds: input.mergeIds,
   });
-  const deletedIds = await withTransaction(db, async (tx) => {
+  const { deletedIds, receiptId } = await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
     // Lock every row first so a concurrent merge can't interleave and leave the
     // unique index deciding the outcome.
@@ -3449,17 +3459,21 @@ export const mergePurchases = async (
     }
 
     const database = databaseForTransaction(tx);
+    const duplicateListMerge = options?.duplicateListMerge === true;
     const crossStoreDonorIds = losers.filter(
       (id) => rows.find((r) => r.id === id)?.vendorId !== keeper.vendorId,
     );
-    const verifiedCrossStore = crossStoreDonorIds.length
-      ? await inspectCrossStoreMerge(
-          database,
-          keeper,
-          losers,
-          crossStoreDonorIds,
-        )
+    const inspectDonorIds = duplicateListMerge ? losers : crossStoreDonorIds;
+    const verifiedCrossStore = inspectDonorIds.length
+      ? await inspectCrossStoreMerge(database, keeper, losers, inspectDonorIds)
       : null;
+
+    if (duplicateListMerge && verifiedCrossStore?.keeperIsBankOnly) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Keep the order, not the bank charge. Its items and store stay on the merged purchase.",
+      );
+    }
 
     const violations = checkPurchaseMergeSet(
       verifiedCrossStore
@@ -3501,6 +3515,26 @@ export const mergePurchases = async (
       );
     }
 
+    const verifiedBankOnlyIds = new Set(
+      losers.filter(
+        (id) =>
+          verifiedCrossStore?.donorStatus.get(id)?.verifiedBankOnly === true,
+      ),
+    );
+    const useBankOnlySettlement =
+      verifiedCrossStore !== null &&
+      (crossStoreDonorIds.length > 0 || verifiedBankOnlyIds.size > 0);
+    if (
+      duplicateListMerge &&
+      verifiedBankOnlyIds.size > 0 &&
+      verifiedCrossStore?.keeperOrderRefusalReason
+    ) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        verifiedCrossStore.keeperOrderRefusalReason,
+      );
+    }
+
     const sources = await readFoldSources(
       database,
       [keepId, ...losers],
@@ -3510,13 +3544,19 @@ export const mergePurchases = async (
       keeper,
       ...losers.flatMap((id) => rows.filter((row) => row.id === id)),
     ];
-    const sameStoreTargets = verifiedCrossStore
-      ? orderedTargets.filter((row) => row.vendorId === keeper.vendorId)
+    const sameStoreTargets = useBankOnlySettlement
+      ? orderedTargets.filter(
+          (row) =>
+            row.id === keeper.id ||
+            (row.vendorId === keeper.vendorId &&
+              !verifiedBankOnlyIds.has(row.id)),
+        )
       : orderedTargets;
     const orderIdBearers = sameStoreTargets.filter(
       (row) => row.orderId !== null,
     );
-    const foldTargets = input.sameOrder ? sameStoreTargets : orderIdBearers;
+    const foldTargets =
+      input.sameOrder || duplicateListMerge ? sameStoreTargets : orderIdBearers;
     const [foldKeeper, ...foldDonors] = foldTargets;
     // Consolidate proven duplicates before combining id-less bookings. When
     // `sameOrder` is asserted (duplicate convergence), fold every loser through
@@ -3553,8 +3593,9 @@ export const mergePurchases = async (
       notes,
       survivingOrderId,
       actor,
+      preserveLikelyDuplicates: duplicateListMerge,
     };
-    await withWriteReceipt(
+    const { receiptId: mergeReceiptId } = await withWriteReceipt(
       tx,
       {
         entityKind: "purchase",
@@ -3563,7 +3604,7 @@ export const mergePurchases = async (
         actor,
       },
       async () => {
-        if (verifiedCrossStore) {
+        if (useBankOnlySettlement && verifiedCrossStore) {
           await prepareCrossStoreMergePreFold(
             database,
             verifiedCrossStore,
@@ -3599,9 +3640,12 @@ export const mergePurchases = async (
     );
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
     const codesById = new Map(rows.map((row) => [row.id, row.shortcode]));
-    return losers.map((id) =>
-      parseShortcodeFor("purchase", codesById.get(id)!),
-    );
+    return {
+      deletedIds: losers.map((id) =>
+        parseShortcodeFor("purchase", codesById.get(id)!),
+      ),
+      receiptId: mergeReceiptId,
+    };
   });
 
   return {
@@ -3611,6 +3655,7 @@ export const mergePurchases = async (
       deletedIds,
       merged: deletedIds.length,
     },
+    receiptId,
   };
 };
 
