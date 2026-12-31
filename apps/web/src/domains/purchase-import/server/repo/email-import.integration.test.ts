@@ -47,7 +47,10 @@ import {
 
 import { syntheticRetainedMail } from "../service/gmail/retained-mail.fixtures";
 import { startEmailImport } from "./email-actions";
-import { currentInvestigationConnection } from "./gmail/investigation";
+import {
+  currentInvestigationConnection,
+  findInvestigationConnection,
+} from "./gmail/investigation";
 import { readMailAttemptBudget } from "./mail-attempts";
 import { admitMailImport, startMailImport } from "./mail-import-run";
 import {
@@ -603,6 +606,389 @@ describe("selected Email import", () => {
       });
       expect(admitted).toMatchObject({ status: "fulfilled" });
     }
+  });
+
+  it("completes receipt-repair lookup + mail import admission racing a concurrent receipt lookup without deadlocking", async () => {
+    const { own, sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const ownPartyId = parseEntityId("ledgerParty", own.party.id);
+    const waiters = (count: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+          expect(rows[0]?.count).toBe(count);
+        },
+        { timeout: 1_500, interval: 20 },
+      );
+
+    let markFirstReady!: () => void;
+    const firstReady = new Promise<void>((resolve) => {
+      markFirstReady = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstCanAdmit = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    // Receipt repair calls currentInvestigationConnection(..., true) and then
+    // admitMailImport in the same transaction. Locking LedgerParty FOR SHARE in
+    // the lookup allowed a second lookup to also hold FOR SHARE while waiting
+    // on AppSettings, causing admitMailImport's FOR NO KEY UPDATE upgrade to
+    // deadlock. Locking FOR NO KEY UPDATE up front prevents the upgrade cycle.
+    const repairTx = Promise.allSettled([
+      withTransactionDatabase(ctx.db, async (tx) => {
+        const connection = await currentInvestigationConnection(
+          { db: tx, userId: ctx.actor.userId },
+          siblingMailbox,
+          true,
+        );
+        markFirstReady();
+        await firstCanAdmit;
+        const admitted = await admitMailImport(tx, {
+          ledgerPartyId: ownPartyId,
+          userId: ctx.actor.userId,
+          mailboxId: own.mail.mailboxId,
+          messageIds: [own.mail.id],
+        });
+        return { connection, admitted };
+      }),
+    ]);
+
+    await firstReady;
+    const concurrentLookup = Promise.allSettled([
+      withTransactionDatabase(ctx.db, (lookup) =>
+        currentInvestigationConnection(
+          { db: lookup, userId: ctx.actor.userId },
+          siblingMailbox,
+          true,
+        ),
+      ),
+    ]);
+    await waiters(1);
+    releaseFirst();
+
+    const [[repairResult], [lookupResult]] = await Promise.all([
+      repairTx,
+      concurrentLookup,
+    ]);
+    if (repairResult?.status === "rejected") throw repairResult.reason;
+    if (lookupResult?.status === "rejected") throw lookupResult.reason;
+    expect(repairResult).toMatchObject({
+      status: "fulfilled",
+      value: {
+        connection: { ledgerPartyId: sibling.party.id },
+        admitted: [expect.objectContaining({ created: true })],
+      },
+    });
+    expect(lookupResult).toMatchObject({
+      status: "fulfilled",
+      value: { ledgerPartyId: sibling.party.id },
+    });
+  });
+
+  it("completes setHouseholdReceiptLookup racing automatic mail import admission without deadlocking", async () => {
+    const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const siblingPartyId = parseEntityId("ledgerParty", sibling.party.id);
+    const siblingOwner = {
+      userId: siblingUserId,
+      ledgerPartyId: siblingPartyId,
+    };
+    await setMailImport(ctx.db, {
+      mailboxId: siblingMailbox.mailboxId,
+      enabled: true,
+    });
+    const seedSiblingMailboxMail = async () => {
+      const mail = await syntheticRetainedMail(ctx.db, {
+        ledgerPartyId: siblingPartyId,
+        mailboxId: siblingMailbox.mailboxId,
+        messageId: crypto.randomUUID(),
+        rawChecksum: "f".repeat(63) + Math.floor(Math.random() * 10),
+        sender: "orders@retailer.example.test",
+        subject: "Synthetic receipt toggle race",
+        receivedAt: new Date(),
+        content: {
+          bodyText: "Synthetic order total $18.00",
+          bodyHtml: null,
+          snippet: null,
+        },
+      });
+      await updateEmailStateWhere(
+        ctx.db,
+        { classification: "related" },
+        eq(emailTable.orderMailId, mail.id),
+      );
+      return mail;
+    };
+    const waiters = (count: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+          expect(rows[0]?.count).toBe(count);
+        },
+        { timeout: 1_500, interval: 20 },
+      );
+
+    // Barrier 1: holding AppSettings first queues setHouseholdReceiptLookup on
+    // AppSettings while holding LedgerParty; an inverted toggle (AppSettings ->
+    // LedgerParty) would deadlock against admission (LedgerParty -> AppSettings).
+    const mail1 = await seedSiblingMailboxMail();
+    const barrier1 = await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .select({ id: appSettings.id })
+        .from(appSettings)
+        .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID))
+        .for("update");
+      const toggling = Promise.allSettled([
+        setHouseholdReceiptLookup(
+          ctx.db,
+          { mailboxId: siblingMailbox.mailboxId, enabled: false },
+          siblingOwner,
+        ),
+      ]);
+      await waiters(1);
+      const admitting = Promise.allSettled([
+        admitMailImport(ctx.db, {
+          ledgerPartyId: siblingPartyId,
+          userId: siblingUserId,
+          mailboxId: siblingMailbox.mailboxId,
+          messageIds: [mail1.id],
+          automatic: true,
+        }),
+      ]);
+      await waiters(2);
+      return { toggling, admitting };
+    }).then(async (pending) => ({
+      toggled: (await pending.toggling)[0],
+      admitted: (await pending.admitting)[0],
+    }));
+    expect(barrier1.toggled).toMatchObject({ status: "fulfilled" });
+    expect(barrier1.admitted).toMatchObject({ status: "fulfilled" });
+
+    // Barrier 2: holding LedgerParty first queues admission ahead of toggle;
+    // an inverted toggle would hold AppSettings while waiting on LedgerParty.
+    const mail2 = await seedSiblingMailboxMail();
+    const barrier2 = await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(eq(ledgerParty.id, siblingPartyId))
+        .for("update");
+      const admitting = Promise.allSettled([
+        admitMailImport(ctx.db, {
+          ledgerPartyId: siblingPartyId,
+          userId: siblingUserId,
+          mailboxId: siblingMailbox.mailboxId,
+          messageIds: [mail2.id],
+          automatic: true,
+        }),
+      ]);
+      await waiters(1);
+      const toggling = Promise.allSettled([
+        setHouseholdReceiptLookup(
+          ctx.db,
+          { mailboxId: siblingMailbox.mailboxId, enabled: true },
+          siblingOwner,
+        ),
+      ]);
+      await waiters(2);
+      return { toggling, admitting };
+    }).then(async (pending) => ({
+      toggled: (await pending.toggling)[0],
+      admitted: (await pending.admitting)[0],
+    }));
+    expect(barrier2.toggled).toMatchObject({ status: "fulfilled" });
+    expect(barrier2.admitted).toMatchObject({ status: "fulfilled" });
+
+    // Unconstrained repeated races.
+    for (let i = 0; i < 4; i++) {
+      const mail = await seedSiblingMailboxMail();
+      const [toggled, admitted] = await Promise.allSettled([
+        setHouseholdReceiptLookup(
+          ctx.db,
+          { mailboxId: siblingMailbox.mailboxId, enabled: i % 2 === 0 },
+          siblingOwner,
+        ),
+        admitMailImport(ctx.db, {
+          ledgerPartyId: siblingPartyId,
+          userId: siblingUserId,
+          mailboxId: siblingMailbox.mailboxId,
+          messageIds: [mail.id],
+          automatic: true,
+        }),
+      ]);
+      expect(toggled).toMatchObject({ status: "fulfilled" });
+      expect(admitted).toMatchObject({ status: "fulfilled" });
+    }
+  });
+
+  it("reuses outer held parties across nested savepoints without locking a newly inserted member after AppSettings", async () => {
+    const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const lateUserId = testUserId("synthetic-late-member");
+    const latePartyId = parseEntityId(
+      "ledgerParty",
+      "55555555-5555-4555-8555-555555555555",
+    );
+    const lateConnectionId = crypto.randomUUID();
+    const lateMailbox = {
+      mailboxId: "synthetic-late-member",
+      connectionId: lateConnectionId,
+      anchor: { kind: "tracking" as const, value: "1Z1234567891234567" },
+    };
+
+    const result = await withTransactionDatabase(ctx.db, async (outerTx) => {
+      const outer = await findInvestigationConnection(
+        { db: outerTx, userId: ctx.actor.userId },
+        siblingMailbox,
+        true,
+      );
+
+      // Insert a brand-new member outside outerTx after outerTx already locked
+      // all live members and AppSettings.
+      await getDb(ctx.db).insert(user).values({
+        id: lateUserId,
+        name: "Synthetic late member",
+        email: "late-member@example.test",
+        emailVerified: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        id: latePartyId,
+        name: "Synthetic late member",
+        kind: "member",
+        userId: lateUserId,
+      });
+      await getDb(ctx.db).insert(account).values({
+        id: lateConnectionId,
+        accountId: lateMailbox.mailboxId,
+        providerId: "google",
+        userId: lateUserId,
+        scope: GMAIL_READONLY_SCOPE,
+        updatedAt: new Date(),
+      });
+
+      // Hold FOR UPDATE on the newly inserted member in a separate transaction
+      // while the nested savepoint runs. If the nested savepoint tried to
+      // re-lock LedgerParty (either via lockInvestigationParties or
+      // receiptLookupConnections), it would block on this lock and fail.
+      let holderLocked!: () => void;
+      const holderReady = new Promise<void>((resolve) => {
+        holderLocked = resolve;
+      });
+      let releaseHolder!: () => void;
+      const holderDone = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      const holder = withTransaction(ctx.db, async (tx) => {
+        await tx
+          .select({ id: ledgerParty.id })
+          .from(ledgerParty)
+          .where(eq(ledgerParty.id, latePartyId))
+          .for("update");
+        holderLocked();
+        await holderDone;
+      });
+      await holderReady;
+
+      try {
+        const inner = await withTransactionDatabase(
+          outerTx,
+          async (innerTx) => {
+            await getDb(innerTx).execute(
+              sql`SELECT set_config('lock_timeout', '500', true)`,
+            );
+            const reused = await findInvestigationConnection(
+              { db: innerTx, userId: ctx.actor.userId },
+              siblingMailbox,
+              true,
+            );
+            const late = await findInvestigationConnection(
+              { db: innerTx, userId: ctx.actor.userId },
+              lateMailbox,
+              true,
+            );
+            return { reused, late };
+          },
+        );
+        return { outer, ...inner };
+      } finally {
+        releaseHolder();
+        await holder;
+      }
+    });
+
+    expect(result.outer?.ledgerPartyId).toBe(sibling.party.id);
+    expect(result.reused?.ledgerPartyId).toBe(sibling.party.id);
+    expect(result.late).toBeNull();
+
+    // Verify savepoint rollback does not leak held parties to the outer tx:
+    // if a savepoint acquires locks and rolls back, the outer tx re-locks fresh.
+    const postRollbackUserId = testUserId("synthetic-post-rollback-member");
+    const postRollbackPartyId = parseEntityId(
+      "ledgerParty",
+      "66666666-6666-4666-8666-666666666666",
+    );
+    const postRollbackConnectionId = crypto.randomUUID();
+    const postRollbackMailbox = {
+      mailboxId: "synthetic-post-rollback",
+      connectionId: postRollbackConnectionId,
+      anchor: { kind: "tracking" as const, value: "1Z1234567891234567" },
+    };
+
+    const afterRollback = await withTransactionDatabase(
+      ctx.db,
+      async (outerTx) => {
+        await expect(
+          withTransactionDatabase(outerTx, async (innerTx) => {
+            await findInvestigationConnection(
+              { db: innerTx, userId: ctx.actor.userId },
+              siblingMailbox,
+              true,
+            );
+            throw new Error("rollback inner savepoint");
+          }),
+        ).rejects.toThrow("rollback inner savepoint");
+
+        await getDb(ctx.db).insert(user).values({
+          id: postRollbackUserId,
+          name: "Synthetic post-rollback member",
+          email: "post-rollback@example.test",
+          emailVerified: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        await insertWithShortcode(ctx.db, "ledgerParty", {
+          id: postRollbackPartyId,
+          name: "Synthetic post-rollback member",
+          kind: "member",
+          userId: postRollbackUserId,
+        });
+        await getDb(ctx.db).insert(account).values({
+          id: postRollbackConnectionId,
+          accountId: postRollbackMailbox.mailboxId,
+          providerId: "google",
+          userId: postRollbackUserId,
+          scope: GMAIL_READONLY_SCOPE,
+          updatedAt: new Date(),
+        });
+        await setHouseholdReceiptLookup(
+          ctx.db,
+          { mailboxId: postRollbackMailbox.mailboxId, enabled: true },
+          { userId: postRollbackUserId, ledgerPartyId: postRollbackPartyId },
+        );
+
+        return findInvestigationConnection(
+          { db: outerTx, userId: ctx.actor.userId },
+          postRollbackMailbox,
+          true,
+        );
+      },
+    );
+
+    expect(afterRollback?.ledgerPartyId).toBe(postRollbackPartyId);
   });
 
   it.each([

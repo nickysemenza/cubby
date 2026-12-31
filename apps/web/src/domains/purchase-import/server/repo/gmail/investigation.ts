@@ -1,6 +1,6 @@
 import { plainDate } from "@cubby/schemas/base-entity";
 import type { investigationAnchor } from "@cubby/schemas/browser-repair";
-import type { UserId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import type { investigationReceiptQuery } from "@cubby/schemas/purchase-agent-services";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
@@ -30,7 +30,10 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import {
+  repositoryParentDatabase as parentTransactionDatabase,
+  repositoryQueries as getDb,
+} from "~/server/db/repository-access.boundary";
 import { ledgerParty } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -164,27 +167,41 @@ type MailboxReference = Pick<
 >;
 
 /**
- * Live member parties already locked `FOR SHARE` in this transaction.
- * Re-querying under `READ COMMITTED` after `AppSettings` is locked could try
- * to lock a newly added member out of order.
+ * Live member parties already locked `FOR NO KEY UPDATE` in this transaction
+ * or an enclosing transaction (across nested savepoints). Re-querying under
+ * `READ COMMITTED` after `AppSettings` is locked could try to lock a newly
+ * added member out of order.
  */
 const heldInvestigationParties = new WeakMap<
   object,
-  ReadonlyMap<string, string>
+  ReadonlyMap<LedgerPartyId, string>
 >();
+
+function heldPartiesFor(db: Database) {
+  let current: Database | undefined = db;
+  while (current) {
+    const client = getDb(current);
+    const held =
+      "rollback" in client ? heldInvestigationParties.get(client) : undefined;
+    if (held) return held;
+    current = parentTransactionDatabase(current);
+  }
+  return undefined;
+}
 
 /**
  * Lock every live household member in one ascending id-ordered statement
- * before locking `AppSettings`, matching the global
- * `LedgerParty (ASC id) -> AppSettings` lock order used by Email admission.
+ * `FOR NO KEY UPDATE` before locking `AppSettings`, matching the global
+ * `LedgerParty (ASC id) -> AppSettings` lock order and lock strength used by
+ * Email admission so receipt repair never upgrades `FOR SHARE` after holding
+ * `AppSettings`.
  */
 async function lockInvestigationParties({
   db,
   userId,
-}: InvestigationGmailContext): Promise<ReadonlySet<string> | null> {
+}: InvestigationGmailContext): Promise<ReadonlySet<LedgerPartyId> | null> {
   const client = getDb(db);
-  let held =
-    "rollback" in client ? heldInvestigationParties.get(client) : undefined;
+  let held = heldPartiesFor(db);
   if (!held) {
     const parties = await client
       .select({ id: ledgerParty.id, userId: ledgerParty.userId })
@@ -197,7 +214,7 @@ async function lockInvestigationParties({
         ),
       )
       .orderBy(asc(ledgerParty.id))
-      .for("share");
+      .for("no key update");
     held = new Map(
       parties.flatMap((party) =>
         party.userId ? [[party.id, party.userId] as const] : [],
@@ -219,21 +236,18 @@ export async function findInvestigationConnection(
   // locking AppSettings so receipt lookup follows the same global
   // LedgerParty -> AppSettings hierarchy as automatic Mail import admission.
   const heldParties = lock ? await lockInvestigationParties(ctx) : null;
-  if (lock && !heldParties) return null;
+  if (lock && (!heldParties || heldParties.size === 0)) return null;
   const settings = lock ? await readMailImportSettings(db, true) : null;
-  // Locking the connection also locks its owner: refuse one not held already.
-  if (
-    heldParties &&
-    !(await receiptLookupConnections(db, mailboxId)).every((connection) =>
-      heldParties.has(connection.ledgerPartyId),
-    )
-  )
-    return null;
-  const [connection, duplicate] = await receiptLookupConnections(
-    db,
-    mailboxId,
-    lock,
-  );
+  // Filter to parties already locked before AppSettings and lock only
+  // `account`, eliminating both READ COMMITTED TOCTOU and out-of-order
+  // LedgerParty locks.
+  const [connection, duplicate] = heldParties
+    ? await receiptLookupConnections(db, mailboxId, {
+        lock: true,
+        partyIds: [...heldParties],
+        lockParty: false,
+      })
+    : await receiptLookupConnections(db, mailboxId);
   if (
     !connection ||
     duplicate ||

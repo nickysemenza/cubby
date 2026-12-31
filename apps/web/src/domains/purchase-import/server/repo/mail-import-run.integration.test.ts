@@ -104,6 +104,7 @@ import {
   admitMailImport,
   hasPrioritySenderRecheckCandidates,
   importPendingEmails,
+  prioritySenderCursor,
   startMailImport,
 } from "./mail-import-run";
 import { readMailImportSettings, setMailImport } from "./mail-import-settings";
@@ -4228,6 +4229,59 @@ describe("newest-first pending admission", () => {
         expect(expiredOnFirst).toBe(true);
         expect(result2.prioritySenders.skipped).toHaveLength(500);
         expect(result2.prioritySenders.done).toBe(true);
+      });
+
+      // Failure: an oversized persisted prioritySenders cursor (>500 skipped)
+      // returned un-trimmed on early returns before admitPrioritySenderRechecks.
+      it("normalizes an oversized persisted prioritySenders cursor on early capacity return", async () => {
+        const { party } = await backlog();
+        await holdSlots(party, 4);
+        const oversized501 = Array.from({ length: 501 }, () =>
+          crypto.randomUUID(),
+        );
+        const aloneId = crypto.randomUUID();
+
+        // Direct schema parse normalizes oversized cursors and deduplicates
+        // before applying the 500-entry cap.
+        expect(
+          prioritySenderCursor.parse({
+            skipped: oversized501,
+            alone: [aloneId],
+            done: false,
+          }),
+        ).toEqual({
+          skipped: oversized501.slice(0, 500),
+          alone: [],
+          done: true,
+        });
+        expect(
+          prioritySenderCursor.parse({
+            skipped: [oversized501[0]!, ...oversized501.slice(0, 499)],
+            alone: [aloneId],
+            done: false,
+          }),
+        ).toEqual({
+          skipped: oversized501.slice(0, 499),
+          alone: [aloneId],
+          done: false,
+        });
+
+        // Early return in importPendingEmails when all 4 slots are full.
+        const result = await importPendingEmails(ctx.db, {
+          pending: drained,
+          prioritySenders: {
+            skipped: oversized501,
+            alone: [aloneId],
+            done: false,
+          },
+        });
+        expect(result.capacityReached).toBe(true);
+        expect(result.prioritySenders.skipped).toHaveLength(500);
+        expect(result.prioritySenders.skipped).toEqual(
+          oversized501.slice(0, 500),
+        );
+        expect(result.prioritySenders.alone).toEqual([]);
+        expect(result.prioritySenders.done).toBe(true);
       });
     });
 

@@ -3049,24 +3049,43 @@ export const pendingAdmissionCursor = z.object({
 type PendingAdmissionCursor = z.infer<typeof pendingAdmissionCursor>;
 
 /**
- * Progress of the confirmed-sender pass. An admitted Email leaves the pass's
- * query by itself, so only the ones it could not admit need remembering.
- */
-export const prioritySenderCursor = z.object({
-  /** Emails that failed or were refused, left to the recheck sweep. */
-  skipped: z.array(z.uuid()).default([]),
-  /** Emails whose admission used up a whole page: each is next tried alone. */
-  alone: z.array(z.uuid()).default([]),
-  done: z.boolean().default(false),
-});
-
-type PrioritySenderCursor = z.infer<typeof prioritySenderCursor>;
-
-/**
  * This many Emails that cannot be admitted end the confirmed-sender pass and
  * leave the rest to the sweep, so its cursor always fits a queue message.
  */
 const PRIORITY_SENDER_SKIP_LIMIT = 500;
+
+/**
+ * Progress of the confirmed-sender pass. An admitted Email leaves the pass's
+ * query by itself, so only the ones it could not admit need remembering.
+ */
+export const prioritySenderCursor = z
+  .object({
+    /** Emails that failed or were refused, left to the recheck sweep. */
+    skipped: z.array(z.uuid()).default([]),
+    /** Emails whose admission used up a whole page: each is next tried alone. */
+    alone: z.array(z.uuid()).default([]),
+    done: z.boolean().default(false),
+  })
+  .transform(({ skipped, alone, done }) => {
+    const uniqueSkipped = [...new Set(skipped)].slice(
+      0,
+      PRIORITY_SENDER_SKIP_LIMIT,
+    );
+    if (uniqueSkipped.length >= PRIORITY_SENDER_SKIP_LIMIT) {
+      return {
+        skipped: uniqueSkipped,
+        alone: [],
+        done: true,
+      };
+    }
+    return {
+      skipped: uniqueSkipped,
+      alone,
+      done,
+    };
+  });
+
+type PrioritySenderCursor = z.infer<typeof prioritySenderCursor>;
 
 /** Fresh Emails read per newest-first page. */
 const PENDING_PAGE_SIZE = 50;
@@ -3547,8 +3566,9 @@ export async function importPendingEmails(
   } = {},
 ) {
   const pendingStart = options.pending ?? pendingAdmissionCursor.parse({});
-  const priorityStart =
-    options.prioritySenders ?? prioritySenderCursor.parse({});
+  const priorityStart = prioritySenderCursor.parse(
+    options.prioritySenders ?? {},
+  );
   if (!(await hasMailImportRunCapacity(db))) {
     return {
       errors: [],
