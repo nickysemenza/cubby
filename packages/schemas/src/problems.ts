@@ -1,5 +1,3 @@
-import { duplicateProductIdentitySchema } from "./problem-identities";
-export { duplicateProductIdentitySchema } from "./problem-identities";
 import { withFieldEnvelopes } from "./field-envelope";
 import {
   productFieldEnvelopeFields,
@@ -357,14 +355,6 @@ const detector = <
  */
 export const rawProblemDetectors = {
   // --- fast lane ---
-  // Two rows for one brand and model split spend, stock, and identifiers
-  // across both, and the group converges to zero once merged. No auto-fix:
-  // which row survives decides which identifiers and name stand.
-  duplicateProductIdentities: detector(
-    "fast",
-    "defect",
-    duplicateProductIdentitySchema,
-  ),
   orphanedProducts: detector("fast", "defect", rawOrphanedProductSchema),
   // Unambiguously wrong and converges to zero: a live record of a checked kind
   // (see `ORPHAN_CHECK_KINDS`) with no physical connection at all is nothing
@@ -832,7 +822,6 @@ export { problemClasses as PROBLEM_CLASS };
  * routes its rows to the agent backlog. A new detector must declare one.
  */
 export const PROBLEM_DECISION = {
-  duplicateProductIdentities: "merge",
   orphanedProducts: "delete",
   unconnectedEntities: "delete",
   toolsUsedOutsideOwnership: "contradiction",

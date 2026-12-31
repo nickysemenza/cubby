@@ -38,7 +38,6 @@ import {
 } from "~/server/generic/problems/repo/detectors-integrity";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
 import {
-  findDuplicateProductIdentities,
   findOrphanedProducts,
   findProductIdentifiersOutsideIssuer,
   findProductsWithInvalidBarcodes,
@@ -193,9 +192,6 @@ export const diagnosticAdapters = {
   ),
   "products-with-invalid-barcodes": listed((db) =>
     findProductsWithInvalidBarcodes(db),
-  ),
-  "duplicate-product-identities": listed((db) =>
-    findDuplicateProductIdentities(db),
   ),
   "orphaned-products": listed((db) => findOrphanedProducts(db)),
   "unconnected-entities": {

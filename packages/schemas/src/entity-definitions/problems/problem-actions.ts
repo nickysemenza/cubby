@@ -11,14 +11,6 @@ import type { ProblemAction } from "./problem-query";
  * scope is broader than the displayed Problem population.
  */
 export const problemActionCapabilities = {
-  duplicateProductIdentities: [
-    {
-      id: "merge",
-      label: "Merge",
-      scope: "item",
-      target: "item",
-    },
-  ],
   orphanedProducts: [
     {
       id: "delete",

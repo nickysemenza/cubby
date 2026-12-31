@@ -538,7 +538,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry lists all three types; Purchases have no merge hook yet.
+    // 1. Production registry lists all four types; Purchases have no merge hook yet.
     const prodRegistry = await loadDuplicateTypeRegistry();
     expect(prodRegistry.get("vendor")?.active).toBe(true);
     expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(true);
@@ -550,6 +550,10 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     );
     expect(prodRegistry.get("financialTransaction")?.merge).toBeDefined();
     expect(prodRegistry.get("financialTransaction")?.volumeBudget).toBe(200);
+    expect(prodRegistry.get("product")?.active).toBe(true);
+    expect(prodRegistry.get("product")?.isMergeAvailable).toBe(true);
+    expect(prodRegistry.get("product")?.merge).toBeDefined();
+    expect(prodRegistry.get("product")?.volumeBudget).toBe(200);
     expect(prodRegistry.get("purchase")?.active).toBe(true);
     expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(false);
     expect(prodRegistry.get("purchase")?.merge).toBeUndefined();

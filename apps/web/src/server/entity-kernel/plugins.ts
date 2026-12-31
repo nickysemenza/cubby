@@ -276,6 +276,7 @@ export function loadDuplicateTypeRegistry() {
     import("~/server/generic/duplicates/registry"),
     import("~/domains/vendor/server/repo/duplicates"),
     import("~/domains/financial-transaction/server/repo/duplicates"),
+    import("~/domains/product/server/repo/duplicates"),
     import("~/domains/purchase/server/repo/duplicates"),
   ])
     .then(
@@ -283,11 +284,13 @@ export function loadDuplicateTypeRegistry() {
         { createDuplicateTypeRegistry },
         { vendorDuplicateType },
         { financialTransactionDuplicateType },
+        { productDuplicateType },
         { purchaseDuplicateType },
       ]) =>
         createDuplicateTypeRegistry([
           vendorDuplicateType,
           financialTransactionDuplicateType,
+          productDuplicateType,
           purchaseDuplicateType,
         ]),
     )
@@ -560,7 +563,7 @@ export async function loadVendorDuplicateProblemHooks() {
 export async function loadProductProblemHooks() {
   const [
     { categoryFeatureSql },
-    { loadAllGtins, loadPrimaryGtins, productHasAnyGtin },
+    { loadPrimaryGtins, productHasAnyGtin },
     { loadProductOwnershipTimelines },
     { loadProductPricing },
     { unitMappingSides },
@@ -577,7 +580,6 @@ export async function loadProductProblemHooks() {
   ]);
   return {
     categoryFeatureSql,
-    loadAllGtins,
     loadPrimaryGtins,
     productHasAnyGtin,
     loadProductOwnershipTimelines,
