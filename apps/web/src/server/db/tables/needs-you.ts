@@ -189,4 +189,23 @@ export const openQuestionForMember = (
   );
 };
 
+/**
+ * Questions about one record: as their primary or secondary record, or as one
+ * of the compared records a multi-candidate card lists in its metadata.
+ */
+export const needsYouMentionsRecord = (entity: string, entityId: string) =>
+  or(
+    and(
+      eq(needsYouQuestion.primaryEntity, entity),
+      eq(needsYouQuestion.primaryEntityId, entityId),
+    ),
+    and(
+      eq(needsYouQuestion.secondaryEntity, entity),
+      eq(needsYouQuestion.secondaryEntityId, entityId),
+    ),
+    sql`${needsYouQuestion.metadata}->'candidates' @> ${JSON.stringify([
+      { entity, id: entityId },
+    ])}::jsonb`,
+  );
+
 export type NeedsYouQuestionRow = typeof needsYouQuestion.$inferSelect;

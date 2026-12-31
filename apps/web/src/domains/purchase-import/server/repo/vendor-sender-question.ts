@@ -616,14 +616,14 @@ async function evaluateVendorSenderEmailEligibility(
 }
 
 /**
- * Finds all other unsettled related Emails for the same member and sender that
- * independently satisfy the full `vendor_sender` eligibility predicate for the
- * exact candidate Vendor.
+ * Finds all other unsettled related Emails from the same sender, in any
+ * member's mailbox, that independently satisfy the full `vendor_sender`
+ * eligibility predicate for the exact candidate Vendor. The question is the
+ * household's, so one member's mail settling never closes it for another.
  */
 async function findEligibleWaitingEmailsForVendorSender(
   db: Database,
   input: {
-    ledgerPartyId: typeof email.$inferSelect.ledgerPartyId;
     excludeEmailId: typeof email.$inferSelect.id;
     senderAddress: string;
     vendorId: VendorId;
@@ -635,7 +635,6 @@ async function findEligibleWaitingEmailsForVendorSender(
     .where(
       and(
         notDeleted(email),
-        eq(email.ledgerPartyId, input.ledgerPartyId),
         eq(email.classification, "related"),
         eq(email.status, "unsettled"),
         ne(email.id, input.excludeEmailId),
@@ -674,7 +673,7 @@ async function findEligibleWaitingEmailsForVendorSender(
  */
 async function reconcilePrimaryVendorSenderQuestion(
   db: Database,
-  row: Pick<typeof email.$inferSelect, "id" | "ledgerPartyId" | "sender">,
+  row: Pick<typeof email.$inferSelect, "id" | "sender">,
 ): Promise<void> {
   const q = repositoryQueries(db);
   const openForEmail = await q
@@ -725,7 +724,6 @@ async function reconcilePrimaryVendorSenderQuestion(
     }
 
     const replacements = await findEligibleWaitingEmailsForVendorSender(db, {
-      ledgerPartyId: row.ledgerPartyId,
       excludeEmailId: row.id,
       senderAddress: expectedSender,
       vendorId: expectedVendorId,
@@ -910,7 +908,6 @@ export async function syncVendorSenderNeedsYouForEmail(
 
   const { address, candidate } = eligibility;
   const otherEligible = await findEligibleWaitingEmailsForVendorSender(db, {
-    ledgerPartyId: row.ledgerPartyId,
     excludeEmailId: row.id,
     senderAddress: address,
     vendorId: candidate.id,

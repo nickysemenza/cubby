@@ -1746,6 +1746,96 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     ]);
   });
 
+  it("counts every member's waiting mail and keeps the question open for the next mailbox when one member's settles", async () => {
+    const q = getDb(ctx.db);
+    const mine = await seedMemberAndMailbox("box-shared-mine");
+    const otherId = userId.parse(crypto.randomUUID());
+    await q.insert(user).values({
+      id: otherId,
+      name: "Synthetic Other Member",
+      email: "other-member@example.test",
+    });
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Other Member",
+      kind: "member",
+      userId: otherId,
+    });
+    const otherMailbox = "box-shared-other";
+    await q.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: otherMailbox,
+      providerId: "google",
+      userId: otherId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: otherMailbox, enabled: true });
+    await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Lantern Works",
+      orderEmailSenders: [],
+    });
+    const waiting = {
+      sender: "Synthetic Lantern Works <orders@synth-lantern.example>",
+      claimSenderVendor: null,
+    };
+    const theirs = await settleUnresolvedIdentityEmail({
+      ...waiting,
+      partyId: otherParty.id,
+      userId: otherId,
+      mailboxId: otherMailbox,
+      messageId: "msg-lantern-other",
+      subject: "Synthetic Lantern Works order #701",
+      checksum: "a".repeat(64),
+    });
+    const primary = await settleUnresolvedIdentityEmail({
+      ...waiting,
+      partyId: mine.party.id,
+      mailboxId: mine.mailboxId,
+      messageId: "msg-lantern-mine",
+      subject: "Synthetic Lantern Works order #702",
+      checksum: "b".repeat(64),
+    });
+    const questions = () =>
+      q
+        .select()
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    const settle = async (id: typeof primary.emailRow.id) => {
+      await q
+        .update(emailTable)
+        .set({ status: "completed" })
+        .where(eq(emailTable.id, id));
+      await reconcileEmail(ctx.db, id);
+    };
+
+    const opened = await questions();
+    expect(opened).toMatchObject([
+      {
+        status: "open",
+        memberPartyId: null,
+        primaryEntityId: primary.emailRow.id,
+        metadata: { missingFact: { unblocksCount: 2 } },
+      },
+    ]);
+
+    await settle(primary.emailRow.id);
+    expect(await questions()).toMatchObject([
+      {
+        id: opened[0]!.id,
+        status: "open",
+        primaryEntityId: theirs.emailRow.id,
+        primaryShortcode: theirs.emailRow.shortcode,
+        metadata: {
+          emailChecksum: theirs.emailRow.checksum,
+          missingFact: { unblocksCount: 1 },
+        },
+      },
+    ]);
+
+    // With no member's mail waiting, it closes.
+    await settle(theirs.emailRow.id);
+    expect(await questions()).toMatchObject([{ status: "dismissed" }]);
+  });
+
   it("rejects mixed questionId + receipt fields on purchaseImport.undoSenderAttribution", async () => {
     vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
       true,

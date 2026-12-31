@@ -126,6 +126,13 @@ function describe(data: Pulse, quiet: boolean, now: number) {
       : "ok";
   return { ...data, statusTone, caughtUpSentence: phrases.join(" · ") };
 }
+/**
+ * One user's direct sessions and delegated agents count different questions, so
+ * each scope keeps its own snapshot. Marking activity seen dirties only the
+ * member's; the seen watermark below covers the shared one.
+ */
+const pulseSnapshotKey = (user: UserId, directMember: boolean) =>
+  directMember ? pulseKey(user) : pulseKey(user) + ":shared";
 export async function readHouseholdPulse(
   user: UserId,
   database: () => Database,
@@ -142,7 +149,7 @@ export async function readHouseholdPulse(
     // SILENT: awaited below, where a failure surfaces; this only stops an unhandled rejection.
   });
   const snapshot = await readWithNightSnapshot(
-    pulseKey(user),
+    pulseSnapshotKey(user, directMember),
     retained,
     async () => {
       const db = database();
@@ -165,9 +172,12 @@ export async function readHouseholdPulse(
       ]);
       const [items, needsYouCount] = await Promise.all([
         outcomeItems(db, start, member.since ?? start),
-        countOpenNeedsYouQuestions(db, member.id, null, directMember).then(
-          (open) => open.totalCount,
-        ),
+        countOpenNeedsYouQuestions(
+          db,
+          directMember ? member.id : null,
+          null,
+          directMember,
+        ).then((open) => open.totalCount),
       ]);
       const calendar = await calendarRead;
       const calendarConnected = Boolean(

@@ -37,6 +37,7 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  needsYouMentionsRecord,
   needsYouQuestion,
   openQuestionForMember,
 } from "~/server/db/tables/needs-you";
@@ -508,7 +509,11 @@ function originHopRow(hop: RecordTrace["hops"][number]): ReportRecordRow {
   };
 }
 
-/** The baseline for one record; `code` is its public code (or a USDA FDC id). */
+/**
+ * The baseline for one record; `code` is its public code (or a USDA FDC id).
+ * Without `directMember` it lists only shared questions, as every other record
+ * reader does, whoever the viewer is.
+ */
 export async function buildOperatorBaseline(
   db: Database,
   entity: Entity,
@@ -581,7 +586,7 @@ export async function buildOperatorBaseline(
           CASE WHEN "primaryEntityId" = ${id}::uuid THEN "secondaryShortcode" ELSE "primaryShortcode" END AS "otherCode",
           ${isoText(sql`"createdAt"`)} AS at
         FROM ${needsYouQuestion}
-        WHERE ${openQuestionForMember(viewer, undefined, directMember)} AND ("primaryEntityId" = ${id}::uuid OR "secondaryEntityId" = ${id}::uuid)
+        WHERE ${openQuestionForMember(directMember ? viewer : null, undefined, directMember)} AND ${needsYouMentionsRecord(entity, id)}
         ORDER BY "createdAt" DESC LIMIT 10`,
     ),
     operatorRows(

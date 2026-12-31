@@ -32,6 +32,7 @@ import {
   needsYouQuestion,
   openQuestionForMember,
 } from "~/server/db/tables/needs-you";
+import { buildOperatorBaseline } from "~/server/generic/entity-report/repo/operator-baseline";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { memberSessionAgent } from "~/server/lib/member-actor";
@@ -594,6 +595,81 @@ describe("Needs you scope", () => {
       error: { reason: "CONSTRAINT_VIOLATION" },
     });
     expect(await snapshot([repair!])).toEqual(before);
+  });
+
+  it("lists a record's questions in its operator report as the record itself does, compared candidates included", async () => {
+    const { mine, other } = await members();
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Compared Seller",
+    });
+    const bought = await createRepoEntity(ctx, "purchase", {
+      vendorId: seller.output.id,
+      date: "2026-03-01",
+      defaultTrade: "other",
+    });
+    const primary = {
+      primaryEntity: "purchase",
+      primaryEntityId: bought.entityId,
+      primaryShortcode: bought.output.id,
+    };
+    const compared = {
+      primaryEntity: "purchase",
+      primaryShortcode: "PUR-TST2",
+      kind: "duplicate_or_conflict" as const,
+      metadata: {
+        candidates: [
+          {
+            entity: "purchase",
+            id: bought.entityId,
+            shortcode: bought.output.id,
+          },
+        ],
+      },
+    };
+    const [shared, own, theirs, candidate, theirCandidate] = await seed([
+      primary,
+      { ...primary, memberPartyId: mine },
+      { ...primary, memberPartyId: other },
+      compared,
+      { ...compared, memberPartyId: other },
+      // Its member's alone, so no operator report shows it.
+      { ...primary, memberPartyId: mine, metadata: { repairAsks: [] } },
+      // Another record's candidates are not this record's.
+      { ...compared, metadata: { candidates: [] } },
+    ]);
+    const everyone = [shared, candidate];
+    const household = [...everyone, own, theirs, theirCandidate];
+
+    for (const [viewer, directMember, visible] of [
+      [mine, true, household],
+      [other, true, household],
+      [mine, false, everyone],
+      [null, false, everyone],
+    ] as const) {
+      const { blocks } = await buildOperatorBaseline(
+        ctx.db,
+        "purchase",
+        bought.output.id,
+        Date.now(),
+        viewer,
+        directMember,
+      );
+      const needs = blocks.find(
+        (block) => block.kind === "records" && block.key === "operator:needs",
+      );
+      expect(
+        new Set(
+          needs?.kind === "records" ? needs.rows.map(({ key }) => key) : [],
+        ),
+      ).toEqual(new Set(visible.map((id) => `need:${id}`)));
+      const onRecord = await readNeedsYouForRecord(ctx.db, {
+        entity: "purchase",
+        entityId: bought.entityId,
+        memberPartyId: directMember ? viewer : null,
+        directMember,
+      });
+      expect(new Set(onRecord.map(({ id }) => id))).toEqual(new Set(visible));
+    }
   });
 
   it("refuses answers from anyone but a member acting directly, and shows them only shared questions", async () => {

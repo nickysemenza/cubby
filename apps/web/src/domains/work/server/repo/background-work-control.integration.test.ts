@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
   beforeEach,
@@ -75,8 +75,8 @@ describe("cross-member Background Work control", () => {
   const insertRun = async (
     owner: Awaited<ReturnType<typeof setupHousehold>>["owner"],
     overrides: {
-      purpose: "mail_import" | "purchase_repair";
-      status: "running" | "paused_auth";
+      purpose: "mail_import" | "purchase_repair" | "shop_sync";
+      status: "running" | "paused" | "paused_auth" | "paused_offline";
       routine?: boolean;
       failureCode?: string | null;
       progress?: {
@@ -96,7 +96,10 @@ describe("cross-member Background Work control", () => {
       actorLedgerPartyKind: owner.party.kind,
       trigger: "scheduled",
       purpose: overrides.purpose,
-      coordinatorModel: coordinatorModelFor(overrides.purpose),
+      coordinatorModel:
+        overrides.purpose === "shop_sync"
+          ? null
+          : coordinatorModelFor(overrides.purpose),
       status: overrides.status,
       routine: overrides.routine ?? false,
       failureCode: overrides.failureCode ?? null,
@@ -295,6 +298,148 @@ describe("cross-member Background Work control", () => {
       } finally {
         vi.useRealTimers();
       }
+    }
+  });
+
+  it("names what a routine Run waits on overnight when that is not quiet hours", async () => {
+    const { owner } = await setupHousehold();
+    const night = householdDateTime("2026-12-08", 23 * 60 + 30);
+    const quietEndDate = householdDateTime("2026-12-09", 7 * 60);
+    const quietEnd = quietEndDate.toISOString();
+    const pastQuiet = new Date(
+      quietEndDate.getTime() + 30 * 60_000,
+    ).toISOString();
+    const beforeQuietEnds = new Date(night.getTime() + 600_000).toISOString();
+    const SIGN_IN = AGENT_AUTHORIZATION_WAIT;
+    const OFFLINE = "Waiting for its device to come online";
+    const mail = "mail_import" as const;
+    const cases = [
+      [
+        {
+          purpose: mail,
+          status: "paused_auth",
+          failureCode: AGENT_AUTHORIZATION_REQUIRED,
+        },
+        { reason: SIGN_IN, eligibleAt: null },
+      ],
+      [
+        {
+          purpose: mail,
+          status: "paused_auth",
+          failureCode: AGENT_AUTHORIZATION_REQUIRED,
+          progress: { deferredUntil: quietEnd },
+        },
+        { reason: SIGN_IN, eligibleAt: quietEnd },
+      ],
+      [
+        { purpose: mail, status: "paused_offline" },
+        { reason: OFFLINE, eligibleAt: null },
+      ],
+      [
+        {
+          purpose: mail,
+          status: "paused",
+          failureCode: "synthetic_blocker",
+          progress: { deferredUntil: quietEnd },
+        },
+        { reason: "Waiting for synthetic blocker", eligibleAt: quietEnd },
+      ],
+      [
+        {
+          purpose: "shop_sync",
+          status: "running",
+          progress: { waitingUntil: pastQuiet },
+        },
+        {
+          reason: "Waiting for Shop to become eligible",
+          eligibleAt: pastQuiet,
+        },
+      ],
+      [
+        {
+          purpose: mail,
+          status: "running",
+          progress: { waitingUntil: pastQuiet },
+        },
+        { reason: "Paused until eligible", eligibleAt: pastQuiet },
+      ],
+      // Eligible before morning, so quiet hours are what holds it.
+      [
+        {
+          purpose: mail,
+          status: "running",
+          progress: { waitingUntil: beforeQuietEnds },
+        },
+        { reason: "Waiting for quiet hours to end", eligibleAt: quietEnd },
+      ],
+    ] as const;
+    for (const [overrides, expected] of cases) {
+      const run = await insertRun(owner, { ...overrides, routine: true });
+      const view = await readBackgroundWork(ctx.db, owner.actor, {}, night);
+      const item = view.items.find((entry) => entry.run?.id === run.shortcode);
+      // `overrides` names the failing case.
+      expect({ overrides, item }).toMatchObject({
+        overrides,
+        item: { ...expected, state: "waiting", canRunNow: false },
+      });
+    }
+  });
+
+  it("refuses Run now and keeps a wait recorded after the eligibility read", async () => {
+    const { owner } = await setupHousehold();
+    const night = householdDateTime("2026-12-08", 23 * 60 + 30);
+    const later = new Date(night.getTime() + 600_000).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(night);
+    try {
+      for (const wait of [{ deferredUntil: later }, { waitingUntil: later }]) {
+        const run = await insertRun(owner, {
+          purpose: "mail_import",
+          status: "running",
+          routine: true,
+        });
+        const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+        const item = view.items.find(
+          (entry) => entry.run?.id === run.shortcode,
+        );
+        expect(item?.canRunNow).toBe(true);
+        const progressNow = async () =>
+          (
+            await getDb(ctx.db)
+              .select({ progress: runTable.progress })
+              .from(runTable)
+              .where(eq(runTable.id, run.id))
+          )[0]?.progress;
+
+        // The step holds the row while Run now reads the Run as eligible and
+        // reaches its update, then commits the new wait.
+        const { loser } = await raceUniqueInsert(ctx, {
+          winner: ({ releaseSignal, markWinnerReady }) =>
+            withTransactionDatabase(ctx.db, async (tx) => {
+              await getDb(tx)
+                .update(runTable)
+                .set({ progress: fromPartial(wait) })
+                .where(eq(runTable.id, run.id));
+              markWinnerReady();
+              await releaseSignal;
+            }),
+          loser: () => runBackgroundWorkNow(ctx.db, ctx.actor, item!.id),
+        });
+        expect(loser).toEqual({ started: false });
+        expect(await progressNow()).toEqual(wait);
+
+        // Pressing it again meets the saved wait and leaves it alone too.
+        expect(await runBackgroundWorkNow(ctx.db, ctx.actor, item!.id)).toEqual(
+          { started: false },
+        );
+        expect(await progressNow()).toEqual(wait);
+      }
+      expect(queueSend).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "run_step" }),
+        undefined,
+      );
+    } finally {
+      vi.useRealTimers();
     }
   });
 

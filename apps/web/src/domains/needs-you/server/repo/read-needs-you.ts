@@ -10,7 +10,7 @@ import {
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
-import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -23,6 +23,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   needsYouCandidates,
+  needsYouMentionsRecord,
   needsYouQuestion,
   needsYouQuestionUrgency,
   type NeedsYouQuestionRow,
@@ -363,26 +364,12 @@ export async function readNeedsYouForRecord(
     directMember?: boolean;
   },
 ): Promise<NeedsYouQuestionWire[]> {
-  const recordMatch = or(
-    and(
-      eq(needsYouQuestion.primaryEntity, input.entity),
-      eq(needsYouQuestion.primaryEntityId, input.entityId),
-    ),
-    and(
-      eq(needsYouQuestion.secondaryEntity, input.entity),
-      eq(needsYouQuestion.secondaryEntityId, input.entityId),
-    ),
-    // Multi-candidate duplicate cards list compared records in metadata.
-    sql`${needsYouQuestion.metadata}->'candidates' @> ${JSON.stringify([
-      { entity: input.entity, id: input.entityId },
-    ])}::jsonb`,
-  );
   const where = and(
     openNeedsYouInScope({
       memberPartyId: input.memberPartyId,
       directMember: input.directMember,
     }),
-    recordMatch,
+    needsYouMentionsRecord(input.entity, input.entityId),
   );
 
   const rows = await repositoryQueries(db)
