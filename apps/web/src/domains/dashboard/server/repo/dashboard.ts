@@ -17,7 +17,7 @@ import {
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type LocalCountEntity = keyof DashboardLocalCounts;

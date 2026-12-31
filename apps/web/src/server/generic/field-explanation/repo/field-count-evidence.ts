@@ -1,7 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import type { FieldCountEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 
 /** Concrete, linked inputs for count fields whose public projections only carry a scalar. */

@@ -19,9 +19,9 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { historicalMailDiscoverySql } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
-import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import { readMailRunTargetsForRuns } from "~/domains/purchase-import/server/repo/mail-run-lifecycle";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import { historicalMailImportEnabledSql } from "~/server/db/computed/mail-history";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";

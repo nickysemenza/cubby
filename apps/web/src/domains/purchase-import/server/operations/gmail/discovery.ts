@@ -41,7 +41,6 @@ import { chunk } from "es-toolkit";
 import { z } from "zod";
 
 import { recordDiscoveryEmailReceipt } from "~/domains/email/server/repo/discovery-email-audit";
-import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import {
   adoptLegacyControlledMailImports,
   launchNextControlledMailImport,
@@ -88,6 +87,7 @@ import type { UnparsedError } from "~/lib/error-utils";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
+import { historyDeferredEmailSql } from "~/server/db/computed/mail-history";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   boundTransaction,

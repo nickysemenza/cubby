@@ -5,7 +5,7 @@ import type { Database } from "~/server/db";
 import { createDatabase } from "~/server/db/database-runtime";
 import * as plugins from "~/server/entity-kernel/plugins";
 import * as displayImage from "~/server/entity-kernel/repo/entity-display-image";
-import * as scaffolds from "~/server/entity-kernel/scaffolds";
+import * as scaffoldLoader from "~/server/entity-kernel/scaffold-loader";
 
 import { getFilterOptions } from "./filter-options";
 
@@ -34,7 +34,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("getFilterOptions lookahead slicing and empty-page guards", () => {
   it("slices the +1 lookahead row before resolveEntityDisplayImages and skips on empty results", async () => {
-    vi.spyOn(scaffolds, "loadKernelScaffold").mockResolvedValue(undefined);
+    vi.spyOn(scaffoldLoader, "loadKernelScaffold").mockResolvedValue(undefined);
     const resolveImages = vi
       .spyOn(displayImage, "resolveEntityDisplayImages")
       .mockResolvedValue(new Map());
@@ -84,7 +84,7 @@ describe("getFilterOptions lookahead slicing and empty-page guards", () => {
   });
 
   it("slices the +1 lookahead row before locationWithInventory decoration and skips on empty results", async () => {
-    vi.spyOn(scaffolds, "loadKernelScaffold").mockResolvedValue(undefined);
+    vi.spyOn(scaffoldLoader, "loadKernelScaffold").mockResolvedValue(undefined);
     const loadAncestors = vi.fn(
       async (_db: unknown, _ids: readonly string[]) => new Map(),
     );

@@ -5,26 +5,6 @@ import { relationshipQueryDefinition } from "@cubby/schemas/relationship-query-d
 import { and, sql, type SQL } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 
-import {
-  emailFinancialAssociationsForEmailSql,
-  emailFinancialAssociationsForTargetSql,
-} from "~/domains/email/server/repo/email-decision-sql";
-import {
-  purchaseAssociatedEmailsForPurchasesSql,
-  purchaseAssociatedEmailsSql,
-  emailPurchaseAssociationsSql,
-} from "~/domains/email/server/repo/email-sql";
-import { purchaseRowSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
-import { latestImageExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipts";
-import { inventoryAcquisitionPurchaseIdSql } from "~/domains/inventory/server/repo/ownership";
-import {
-  purchasePurchaserSetSql,
-  purchasePurchasersSql,
-} from "~/domains/purchase/server/repo/purchase-purchaser";
-import {
-  sourceObservationFactsForRecords,
-  sourceObservationPopulationFacts,
-} from "~/domains/transaction-import/server/repo/source-observation-state";
 import { liveProductAndLocation } from "~/server/db/computed/inventory-placement";
 import {
   sourceTransactionSettlementsForRecords,
@@ -37,6 +17,22 @@ import {
   purchase as purchaseTable,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { relationshipQuerySql } from "~/server/entity-kernel/scaffolds";
+
+const {
+  emailFinancialAssociationsForEmailSql,
+  emailFinancialAssociationsForTargetSql,
+  purchaseAssociatedEmailsForPurchasesSql,
+  purchaseAssociatedEmailsSql,
+  emailPurchaseAssociationsSql,
+  purchaseRowSql,
+  latestImageExecutionReceipt,
+  inventoryAcquisitionPurchaseIdSql,
+  purchasePurchaserSetSql,
+  purchasePurchasersSql,
+  sourceObservationFactsForRecords,
+  sourceObservationPopulationFacts,
+} = relationshipQuerySql;
 
 const livePurchases = new QueryBuilder()
   .select({ id: purchaseTable.id, vendorId: purchaseTable.vendorId })

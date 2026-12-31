@@ -13,7 +13,7 @@ import {
 import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   issuePurchaseAgentDelegation,
-} from "~/domains/run/server/repo/agent-delegation-token";
+} from "~/server/lib/agent-delegation-token";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 
 import { verifyMcpToken as verifyRealMcpToken } from "./auth";

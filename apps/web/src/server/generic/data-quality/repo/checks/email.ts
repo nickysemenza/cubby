@@ -6,6 +6,7 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { and, inArray, eq, getTableColumns, sql, Subquery } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -74,7 +75,7 @@ async function loadEmailQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
-  const { completedShipmentEmailSql, emailLinkedSql, historyHeldEmailSql } =
+  const { completedShipmentEmailSql, emailLinkedSql } =
     await loadEmailQualityCheckHooks();
   // Probe completed mail_import Run sources through the partial GIN index for
   // this page's IDs instead of materializing every Run row's TOAST payload.

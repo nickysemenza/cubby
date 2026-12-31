@@ -9,7 +9,6 @@ import {
   retainedMailClassificationWait,
   mailboxClassificationStage,
   emailStatus,
-  BROAD_MAIL_DEFERRED_REASON,
   type MailboxClassification,
 } from "@cubby/schemas/mailbox-research";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
@@ -20,14 +19,12 @@ import {
   emailLinkDecisionsForPurchasesSql,
   emailReviewsForEmailSql,
 } from "~/domains/email/server/repo/email-decision-sql";
-import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import {
   acceptedOrdersBoundToSetSql,
   acceptedOrdersForEmailSql,
   currentMailSourceSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
@@ -36,39 +33,6 @@ export const failedQuoteProofSql = (reason: SQL) => sql`${reason} IN (
   ${retainedMailClassificationWait.invalid_evidence},
   ${"Isolated classification exception: A quote could not be verified against this Email."}
 )`;
-
-const deferredHistoryStatuses = [
-  emailStatus.enum.pending,
-  emailStatus.enum.unsettled,
-  emailStatus.enum.completed,
-] as const;
-
-export function historyDeferredEmailSql(alias = "Email") {
-  const mail = sql.identifier(alias);
-  return sql<boolean>`(${notDeleted(alias)}
-    AND ${mail}.status = ANY(${textArrayParam(deferredHistoryStatuses)})
-    AND ${mail}.classification IS NOT DISTINCT FROM ${mailboxClassification.enum.uncertain}
-    AND ${mail}."classificationReason" IS NOT DISTINCT FROM ${BROAD_MAIL_DEFERRED_REASON})`;
-}
-
-export const historyHeldEmailSql = (alias = "Email") => sql<boolean>`
-  (${historyDeferredEmailSql(alias)} AND NOT ${historicalMailImportEnabledSql()})`;
-
-export const isHistoryDeferredEmail = (
-  mail: {
-    deletedAt: Date | null;
-    status: string;
-    classification: string | null;
-    classificationReason: string | null;
-  } | null,
-) =>
-  Boolean(
-    mail &&
-    !mail.deletedAt &&
-    deferredHistoryStatuses.some((status) => status === mail.status) &&
-    mail.classification === mailboxClassification.enum.uncertain &&
-    mail.classificationReason === BROAD_MAIL_DEFERRED_REASON,
-  );
 
 const { rule, decision, model, resolution } = mailboxClassificationStage.enum;
 const automatedStagesSql = sql`(${rule}, ${decision}, ${model})`;

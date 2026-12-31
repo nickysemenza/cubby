@@ -67,7 +67,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getEntityConnections } from "~/server/generic/entity-links/repo/entity-edge-source";

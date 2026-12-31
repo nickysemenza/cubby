@@ -6,7 +6,11 @@ function unavailableContext(): never {
     "Server request context is unavailable in a component preview",
   );
 }
-export {
-  unavailableContext as getStartContext,
-  unavailableContext as runWithStartContext,
-};
+
+export function getStartContext(): never {
+  return unavailableContext();
+}
+
+export function runWithStartContext(): never {
+  return unavailableContext();
+}

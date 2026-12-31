@@ -20,7 +20,7 @@ import {
   purchase,
   sourceTransactionRecord,
 } from "~/server/db/schema";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { previewEntityMerge } from "~/server/generic/merge/repo/merge-preview";
 import {
   createImageFixture,

@@ -10,7 +10,7 @@ import {
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { getTableName, sql, type SQL } from "drizzle-orm";
 
-import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";

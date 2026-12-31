@@ -40,6 +40,7 @@ import {
 } from "~/domains/run/server/repo/run-operation";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { MAIL_IMPORT_SETTINGS_ID } from "~/server/db/computed/mail-history";
 import type { Database } from "~/server/db/database";
 import {
   getDb,
@@ -73,7 +74,6 @@ import {
   setHouseholdReceiptLookup,
   setMailImport,
 } from "./mail-import-settings";
-import { MAIL_IMPORT_SETTINGS_ID } from "./mail-import-settings-sql";
 import { authorizePurchaseAgent } from "./purchase-agent-workerd.fixtures";
 
 describe("selected Email import", () => {

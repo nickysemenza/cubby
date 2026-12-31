@@ -186,8 +186,14 @@ export async function executePurchaseAgentMutation<T>(input: {
       appVersion: null,
     },
   };
-  const { completeOperation, failOperation, insertOperation, readOperation } =
-    await loadPurchaseAgentProtocolHooks();
+  const {
+    completeOperation,
+    failOperation,
+    insertOperation,
+    readOperation,
+    loadResolveMail,
+    loadPrepareShipmentEvidenceCapture,
+  } = await loadPurchaseAgentProtocolHooks();
   const checkReplay = (
     operation: NonNullable<Awaited<ReturnType<typeof readOperation>>>,
   ) => {
@@ -256,9 +262,7 @@ export async function executePurchaseAgentMutation<T>(input: {
       if (!(error instanceof PiEvidenceHold)) throw error;
       // The admission check raised this before a domain write. The Email and
       // its claim are still locked. Commit the member hold with the refusal.
-      const { resolveMail } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the mail tool loads only to commit an evidence hold.
-        await import("~/domains/purchase-import/server/operations/mail-tool");
+      const resolveMail = await loadResolveMail();
       await resolveMail(
         transactionDb,
         {
@@ -290,9 +294,8 @@ export async function executePurchaseAgentMutation<T>(input: {
     }
     if (prepareAuthorized) {
       // Its R2 read and upload must not run under the transaction's money lock.
-      const { prepareShipmentEvidenceCapture } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- shipment evidence capture loads only for delegated shipments.record calls.
-        await import("~/domains/shipment/server/repo/evidence");
+      const prepareShipmentEvidenceCapture =
+        await loadPrepareShipmentEvidenceCapture();
       await prepareShipmentEvidenceCapture(
         input.principal.context.db,
         input.args,

@@ -764,7 +764,19 @@ export async function loadMcpKernelActionHooks() {
 export async function loadPurchaseAgentProtocolHooks() {
   const { completeOperation, failOperation, insertOperation, readOperation } =
     await import("~/domains/run/server/repo/run-operation");
-  return { completeOperation, failOperation, insertOperation, readOperation };
+  return {
+    completeOperation,
+    failOperation,
+    insertOperation,
+    readOperation,
+    loadResolveMail: async () =>
+      // oxlint-disable-next-line cubby/domain-layers -- The kernel composes this lazy operation. Remove with the legacy layer rule.
+      (await import("~/domains/purchase-import/server/operations/mail-tool"))
+        .resolveMail,
+    loadPrepareShipmentEvidenceCapture: async () =>
+      (await import("~/domains/shipment/server/repo/evidence"))
+        .prepareShipmentEvidenceCapture,
+  };
 }
 
 export async function loadEmailCoverageWindowHook() {
@@ -773,9 +785,9 @@ export async function loadEmailCoverageWindowHook() {
 }
 
 export async function loadEmailQualityCheckHooks() {
-  const { completedShipmentEmailSql, emailLinkedSql, historyHeldEmailSql } =
+  const { completedShipmentEmailSql, emailLinkedSql } =
     await import("~/domains/email/server/repo/email-sql");
-  return { completedShipmentEmailSql, emailLinkedSql, historyHeldEmailSql };
+  return { completedShipmentEmailSql, emailLinkedSql };
 }
 
 export async function loadExpenseQualityCheckHooks() {

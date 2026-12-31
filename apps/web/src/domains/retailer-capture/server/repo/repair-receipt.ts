@@ -25,7 +25,6 @@ import {
   failedQuoteProofSql,
   emailAcceptedEvidenceSql,
   purchaseEmailSourcesSql,
-  historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
 import {
   RETAINED_MAIL_PROVIDERS,
@@ -42,6 +41,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

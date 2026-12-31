@@ -20,7 +20,6 @@ import {
   hasAcceptedEmailAssociation,
   isEmailLinked,
 } from "~/domains/email/server/repo/email";
-import { isHistoryDeferredEmail } from "~/domains/email/server/repo/email-sql";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import {
   discardMailAttachmentUpload,
@@ -62,6 +61,7 @@ import {
   WorkDeferredError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { isHistoryDeferredEmail } from "~/server/lib/mail-history";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import {

@@ -18,11 +18,11 @@ import { emailAcceptedAssociationSql } from "~/domains/email/server/repo/email";
 import {
   emailMemberClassificationSql,
   emailPendingRelevanceSql,
-  historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
 import { emailHasProtectingIntentSql } from "~/domains/purchase-import/server/repo/email-review-intent";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import type { Database } from "~/server/db";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { account, email, ledgerParty } from "~/server/db/schema";

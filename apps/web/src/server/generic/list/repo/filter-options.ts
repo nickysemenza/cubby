@@ -38,8 +38,7 @@ import {
 } from "~/server/db/schema";
 import { loadLocationTreeHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
-import type { loadKernelScaffold as loadKernelScaffoldType } from "~/server/entity-kernel/scaffolds";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { loadRelatedOptions } from "~/server/generic/entity-links/repo/related-view";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import {
@@ -113,7 +112,7 @@ type FilterOptionSpec = {
 
 const optionSpec = async (
   kind: FilterOptionKind,
-  loadScaffold: typeof loadKernelScaffoldType,
+  loadScaffold: typeof loadKernelScaffold,
 ): Promise<FilterOptionSpec> => {
   const entity =
     kind === "ingredientWithProduct"

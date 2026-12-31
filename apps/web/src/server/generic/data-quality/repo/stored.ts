@@ -14,8 +14,8 @@ import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { and, eq, getTableName, inArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import {
   hasActiveJobTelemetry,
   recordDatabaseJobOutcomes,

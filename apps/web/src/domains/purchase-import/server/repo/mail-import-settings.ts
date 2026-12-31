@@ -6,10 +6,12 @@ import {
 } from "@cubby/schemas/mail-import-settings";
 import { and, eq, isNotNull } from "drizzle-orm";
 
-import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
-import { MAIL_IMPORT_SETTINGS_ID } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { account } from "~/server/db/auth.schema";
+import {
+  historyDeferredEmailSql,
+  MAIL_IMPORT_SETTINGS_ID,
+} from "~/server/db/computed/mail-history";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {

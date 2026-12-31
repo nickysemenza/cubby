@@ -2,10 +2,7 @@ import type { ProductId, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
-import {
-  purchaseEmailSourcesSql,
-  historyHeldEmailSql,
-} from "~/domains/email/server/repo/email-sql";
+import { purchaseEmailSourcesSql } from "~/domains/email/server/repo/email-sql";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { withSeveralPlaceholders } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { verifiedPosting } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
@@ -14,6 +11,7 @@ import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrit
 import { reconcileShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import type { Database } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";

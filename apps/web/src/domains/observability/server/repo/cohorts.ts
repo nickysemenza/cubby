@@ -11,7 +11,7 @@ import { qualityOverviewData } from "@cubby/schemas/observability";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { sql, type SQL } from "drizzle-orm";
 
-import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
