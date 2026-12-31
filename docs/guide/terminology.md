@@ -23,8 +23,13 @@ resolves concepts whose names differ across layers.
   something similar because nobody sells the Product alone. Once every part of a
   kit has a Price per `each`, the kit's cost is split in that proportion.
 - A **measured price** prices a Product by weight or another unit: what weighed
-  Expense lines paid per lb, then its saved Prices not per `each`. It prices
-  recipes but is never a unit conversion and never enters Product price totals.
+  Expense lines paid per lb, then its saved Prices not per `each`. It values
+  stock and shop checkout, but is never a unit conversion and never enters
+  Product price totals.
+- A Product's **unit price** is the plain average of its purchases, kit shares
+  and saved Prices, each converted to one unit and counted once. Recipes cost
+  from it. The same Seller, day and rate count as one price, and estimates count
+  only when no real price converts. Inventory value never uses it.
 - A **weighed purchase** states a weight instead of a pack count. Totals word it
   as weight (`0.07 lb`). They add packs and weight together (`3.92 oz`) only when
   every pack's own Expense name states its size, and otherwise keep them apart
