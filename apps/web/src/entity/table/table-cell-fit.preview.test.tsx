@@ -121,6 +121,15 @@ it("keeps every column while cells go from full to tight and then scroll", async
   await page.viewport(375, 800);
   await frames();
   expect(pane.scrollWidth).toBeGreaterThan(pane.clientWidth);
+  // Cells past the pane mount once it scrolls to them.
+  table
+    .querySelector('th[data-column-id="purchaseDate"]')
+    ?.scrollIntoView({ inline: "end", block: "nearest" });
+  await waitFor(() =>
+    expect(
+      table.querySelector('td[data-column-id="purchaseDate"]'),
+    ).not.toBeNull(),
+  );
   const date = table.querySelector('td[data-column-id="purchaseDate"]');
   expect(date).toHaveTextContent("Sep ’20");
   expect(

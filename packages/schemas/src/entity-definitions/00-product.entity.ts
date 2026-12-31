@@ -2499,6 +2499,7 @@ Rules:
           nullable: true,
           display: {
             columnGroup: "Stock",
+            columnLabel: "On hand",
             listOrder: 8,
             preview: true,
             detail: false,
