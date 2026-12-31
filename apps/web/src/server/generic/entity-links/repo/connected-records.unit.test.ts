@@ -1,8 +1,11 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { drizzle } from "drizzle-orm/node-postgres";
+import { sql } from "drizzle-orm";
+import { drizzle as nodePgDrizzle } from "drizzle-orm/node-postgres";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { acceptedOrdersBoundToSetSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { createDatabase } from "~/server/db/database-runtime";
 import { tracePool, type RequestDbRole } from "~/server/db/db-pg-tracing";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
@@ -10,10 +13,12 @@ import {
   withOperationReadBudget,
   withoutInteractiveReadBudget,
 } from "~/server/db/interactive-read-budget";
+import { relationshipQueryTargets } from "~/server/generic/relatedness/repo/relationship-query";
 
 import {
   compiledConnectedRoutes,
   getConnectedRecords,
+  getConnectedRecordsPreview,
 } from "./connected-records";
 
 function statementText(input: unknown): string {
@@ -73,7 +78,7 @@ function makeTracedDb(options: {
     options.role ?? "strong",
     options.originStatementTimeoutMs ?? 30_000,
   );
-  const client = drizzle({ client: pool });
+  const client = nodePgDrizzle({ client: pool });
   const db = createDatabase(() => ({
     client,
     withConnection: (fn) => fn(client),
@@ -137,7 +142,7 @@ describe("connected-records execution mode", () => {
         getConnectedRecords(db, input),
       ),
     ).rejects.toThrow(
-      "Loading connected records exceeded the database statement timeout (SQLSTATE 57014).",
+      "Loading connected records exceeded the database statement timeout (SQLSTATE 57014) for run.products.",
     );
     expect(executed).toHaveLength(1);
     expect(executed[0]!.text).not.toMatch(/\bBEGIN\b|\bCOMMIT\b|set_config/iu);
@@ -162,7 +167,7 @@ describe("connected-records execution mode", () => {
       await vi.advanceTimersByTimeAsync(5_000);
       await expect(settled).resolves.toMatchObject({
         message:
-          "Loading connected records exceeded the database statement timeout (SQLSTATE 57014).",
+          "Loading connected records exceeded the database statement timeout (SQLSTATE 57014) for run.products.",
       });
 
       expect(executed).toHaveLength(1);
@@ -256,7 +261,7 @@ describe("connected-records execution mode", () => {
     await expect(
       withTransactionDatabase(db, (txDb) => getConnectedRecords(txDb, input)),
     ).rejects.toThrow(
-      "Loading connected records exceeded the database statement timeout (SQLSTATE 57014).",
+      "Loading connected records exceeded the database statement timeout (SQLSTATE 57014) for run.products.",
     );
     expect(
       executed.some((entry) => /^rollback to savepoint\b/iu.test(entry.text)),
@@ -329,5 +334,201 @@ describe("compiledConnectedRoutes direct-relationship filtering", () => {
       (await routes()).length,
     );
     expect(await routes([])).toEqual([]);
+  });
+});
+
+describe("connected-records preview two-bucket split and SQL guardrails", () => {
+  const dialect = new PgDialect();
+  const compileSql = (fragment: ReturnType<typeof sql>) =>
+    dialect.sqlToQuery(fragment).sql;
+
+  it("batches plain FK views together, isolates candidate views, and skips empty views in SQL", async () => {
+    const { db, executed } = makeTracedDb({
+      role: "strong",
+      originStatementTimeoutMs: 30_000,
+      onQuery: async (text, values) => {
+        if (text.includes('AS "viewIndex"')) {
+          const viewIndices = values.filter(
+            (v, idx) =>
+              typeof v === "number" &&
+              text.includes(`$${idx + 1}::int AS "viewIndex"`),
+          );
+          return {
+            command: "SELECT",
+            rowCount: viewIndices.length,
+            oid: 0,
+            fields: [],
+            rows: viewIndices.map((viewIndex) => ({
+              viewIndex,
+              totalCount: 0,
+              items: [],
+            })),
+          };
+        }
+        return emptyPageResult();
+      },
+    });
+
+    const preview = await getConnectedRecordsPreview(db, {
+      source: { entityKind: "product", entityId: "PRD-EXAMPLE" },
+      allowedDirectRelations: ["artists", "eaters", "images"],
+    });
+
+    expect(preview.views.length).toBeGreaterThan(2);
+    // Plain FK views share one UNION ALL statement, and the candidate-hop Email
+    // view runs in its own isolated statement (never inside the UNION ALL).
+    expect(executed.length).toBeGreaterThanOrEqual(2);
+    const plainStatements = executed.filter((entry) =>
+      entry.text.includes('AS "viewIndex"'),
+    );
+    const candidateStatements = executed.filter(
+      (entry) => !entry.text.includes('AS "viewIndex"'),
+    );
+    expect(plainStatements).toHaveLength(1);
+    expect(candidateStatements.length).toBeGreaterThanOrEqual(1);
+    for (const entry of executed) {
+      expect(entry.text).not.toContain(`SELECT 0::int AS "totalCount"`);
+    }
+    expect(
+      candidateStatements.some((entry) =>
+        entry.text.includes("LATERAL (SELECT * FROM ("),
+      ),
+    ).toBe(true);
+  });
+
+  it("attributes a statement timeout in getConnectedRecordsPreview to the failing viewKey", async () => {
+    const { db } = makeTracedDb({
+      role: "strong",
+      originStatementTimeoutMs: 30_000,
+      onQuery: async (text, values) => {
+        if (text.includes('AS "viewIndex"')) {
+          const viewIndices = values.filter(
+            (v, idx) =>
+              typeof v === "number" &&
+              text.includes(`$${idx + 1}::int AS "viewIndex"`),
+          );
+          return {
+            command: "SELECT",
+            rowCount: viewIndices.length,
+            oid: 0,
+            fields: [],
+            rows: viewIndices.map((viewIndex) => ({
+              viewIndex,
+              totalCount: 0,
+              items: [],
+            })),
+          };
+        }
+        throw Object.assign(
+          new Error("canceling statement due to statement timeout"),
+          { code: "57014" },
+        );
+      },
+    });
+
+    await expect(
+      getConnectedRecordsPreview(db, {
+        source: { entityKind: "product", entityId: "PRD-EXAMPLE" },
+        allowedDirectRelations: ["artists"],
+      }),
+    ).rejects.toThrow(
+      "Loading connected records exceeded the database statement timeout (SQLSTATE 57014) for product.entity:email.",
+    );
+  });
+
+  it("skips SQL completely when every preview view is filtered out", async () => {
+    const { db, executed } = makeTracedDb({
+      role: "strong",
+      originStatementTimeoutMs: 30_000,
+      onQuery: async () => emptyPageResult(),
+    });
+
+    const preview = await getConnectedRecordsPreview(db, {
+      source: { entityKind: "location", entityId: "LOC-EXAMPLE" },
+      allowedDirectRelations: [],
+      allowedIndirectViews: [],
+    });
+
+    expect(executed).toHaveLength(0);
+    expect(preview.views.every((view) => view.totalCount === 0)).toBe(true);
+  });
+
+  it("runs split preview statements sequentially inside a nested transaction", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { db } = makeTracedDb({
+      role: "strong",
+      originStatementTimeoutMs: 30_000,
+      onQuery: async (text, values) => {
+        if (text.includes("pg_settings") && text.includes("set_config")) {
+          return {
+            command: "SELECT",
+            rowCount: 1,
+            oid: 0,
+            fields: [],
+            rows: [{ ms: 15_000 }],
+          };
+        }
+        if (text.includes("connected_source")) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await Promise.resolve();
+          inFlight -= 1;
+          if (text.includes('AS "viewIndex"')) {
+            const viewIndices = values.filter(
+              (v, idx) =>
+                typeof v === "number" &&
+                text.includes(`$${idx + 1}::int AS "viewIndex"`),
+            );
+            return {
+              command: "SELECT",
+              rowCount: viewIndices.length,
+              oid: 0,
+              fields: [],
+              rows: viewIndices.map((viewIndex) => ({
+                viewIndex,
+                totalCount: 0,
+                items: [],
+              })),
+            };
+          }
+          return emptyPageResult();
+        }
+        return emptyResult();
+      },
+    });
+
+    await withTransactionDatabase(db, (txDb) =>
+      getConnectedRecordsPreview(txDb, {
+        source: { entityKind: "product", entityId: "PRD-EXAMPLE" },
+        allowedDirectRelations: ["artists"],
+      }),
+    );
+
+    expect(maxInFlight).toBe(1);
+  });
+
+  it("keeps candidate hops behind a LATERAL OFFSET 0 barrier, avoids purchaseEmails double-join, and uses set-based SQL", async () => {
+    const routes = await compiledConnectedRoutes("product", "entity:email");
+    expect(routes.length).toBeGreaterThan(0);
+    for (const route of routes) {
+      const joinsSql = compileSql(route.traversal.joins);
+      expect(joinsSql).toContain("LATERAL (SELECT * FROM (");
+      expect(joinsSql).toContain(") _candidate OFFSET 0)");
+      expect(joinsSql).not.toContain('JOIN "Email" candidate');
+    }
+
+    const vendorEmailsSql = compileSql(
+      relationshipQueryTargets("vendorEmails", sql.raw("s"), true),
+    );
+    expect(vendorEmailsSql).not.toContain("CROSS JOIN LATERAL");
+    expect(vendorEmailsSql).toContain("requested_purchases AS MATERIALIZED");
+
+    const boundSetSql = compileSql(
+      acceptedOrdersBoundToSetSql(sql`SELECT id FROM requested_purchases`),
+    );
+    expect(boundSetSql).not.toContain("ANY(ARRAY(");
+    expect(boundSetSql).toContain('WHERE owner."mergedIntoId" IS NULL');
+    expect(boundSetSql).toContain('WHERE owner."mergedIntoId" IN (');
   });
 });

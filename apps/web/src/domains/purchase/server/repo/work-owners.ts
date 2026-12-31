@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 
 import {
   acceptedOrderPurchasesSql,
-  acceptedOrdersBoundToSql,
+  acceptedOrdersBoundToSetSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { workRunOwners } from "~/domains/run/server/repo/work-owners";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -40,8 +40,8 @@ export const workAcceptedOrderOwnersFor = (purchases: SQL, name?: string) =>
   acceptedOrderOwners(
     sql`(
       WITH purchase_targets(id) AS MATERIALIZED (${purchases})
-      SELECT * FROM ${acceptedOrdersBoundToSql(
-        (purchaseId) => sql`${purchaseId} IN (SELECT id FROM purchase_targets)`,
+      SELECT * FROM ${acceptedOrdersBoundToSetSql(
+        sql`SELECT id FROM purchase_targets`,
       )} accepted
     )`,
     name,

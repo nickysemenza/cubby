@@ -1,5 +1,5 @@
 import { testUserId } from "@cubby/schemas/testing";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
@@ -10,8 +10,13 @@ import { createPlanting } from "~/domains/garden/server/repo/garden";
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
 import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
 import { createVendor } from "~/domains/vendor/server/repo/vendor";
-import { getDb } from "~/server/db/helpers/core";
+import {
+  getDb,
+  unwrapDb,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { ledgerParty, product, user } from "~/server/db/schema";
+import { createTraversalScope } from "~/server/generic/relatedness/repo/traversal";
 import {
   createImageFixture,
   createPlantFixture,
@@ -22,6 +27,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import {
+  compiledConnectedRoutes,
   getConnectedRecords,
   getConnectedRecordsPreview,
 } from "./connected-records";
@@ -469,5 +475,105 @@ describe("complete connected record tables", () => {
       evidence.items.find((row) => row.target.entityId === manual.shortcode)
         ?.target.image,
     ).toBeUndefined();
+  });
+
+  it("plans Product -> Email connected reads without outer Email pull-up or SourceOrderObservation seq scan", async () => {
+    const routes = await compiledConnectedRoutes("product", "entity:email");
+    const expenseRoute = routes.find((route) =>
+      route.nodes.some((node) => node.entity === "expense"),
+    );
+    expect(expenseRoute).toBeDefined();
+
+    const scope = createTraversalScope("connected_source");
+    const query = sql`EXPLAIN (FORMAT JSON)
+      WITH connected_source AS MATERIALIZED (
+        SELECT * FROM "Product" s WHERE s."shortcode" = ${"PRD-PLAN"} AND s."deletedAt" IS NULL
+      )
+      SELECT DISTINCT s.id, t.id
+      FROM connected_source s
+      ${scope.joins(expenseRoute!.traversal)}`;
+
+    const planRoot = await withTransactionDatabase(
+      ctx.db,
+      async (tx) => {
+        const client = unwrapDb(tx);
+        await client.execute(sql`SET LOCAL enable_seqscan = off`);
+        const rows = await client.execute<{
+          "QUERY PLAN": Array<{ Plan: Record<string, unknown> }>;
+        }>(query, "objects");
+        return rows[0]?.["QUERY PLAN"]?.[0]?.Plan;
+      },
+      { accessMode: "read only" },
+    );
+    expect(planRoot).toBeDefined();
+
+    const allNodes: Record<string, unknown>[] = [];
+    const outerEmailScans: Record<string, unknown>[] = [];
+    const containsRelation = (
+      node: Record<string, unknown>,
+      relation: string,
+    ): boolean => {
+      if (node["Relation Name"] === relation) return true;
+      const children = node.Plans;
+      return (
+        Array.isArray(children) &&
+        children.some(
+          (child) =>
+            child &&
+            typeof child === "object" &&
+            containsRelation(child as Record<string, unknown>, relation),
+        )
+      );
+    };
+    const visit = (
+      node: Record<string, unknown>,
+      insidePurchaseLoop: boolean,
+    ) => {
+      allNodes.push(node);
+      if (!insidePurchaseLoop && node["Relation Name"] === "Email") {
+        outerEmailScans.push(node);
+      }
+      const children = node.Plans;
+      if (!Array.isArray(children)) return;
+      const isPurchaseLateralLoop =
+        node["Node Type"] === "Nested Loop" &&
+        children.some(
+          (child) =>
+            child &&
+            typeof child === "object" &&
+            (child as Record<string, unknown>)["Parent Relationship"] ===
+              "Outer" &&
+            containsRelation(child as Record<string, unknown>, "Purchase"),
+        );
+      for (const child of children) {
+        if (!child || typeof child !== "object") continue;
+        const childNode = child as Record<string, unknown>;
+        const childInside =
+          insidePurchaseLoop ||
+          (isPurchaseLateralLoop &&
+            childNode["Parent Relationship"] === "Inner");
+        visit(childNode, childInside);
+      }
+    };
+    visit(planRoot!, false);
+
+    // SourceOrderObservation must resolve via index (never forced into Seq Scan
+    // by an unindexable OR disjunction).
+    const sooSeqScans = allNodes.filter(
+      (node) =>
+        node["Relation Name"] === "SourceOrderObservation" &&
+        node["Node Type"] === "Seq Scan",
+    );
+    expect(sooSeqScans).toEqual([]);
+    const sooIndexScans = allNodes.filter(
+      (node) =>
+        node["Relation Name"] === "SourceOrderObservation" &&
+        node["Index Name"] === "SourceOrderObservation_purchase_idx",
+    );
+    expect(sooIndexScans.length).toBeGreaterThanOrEqual(2);
+
+    // Every Email scan must stay strictly inside the lateral Nested Loop driven
+    // by Purchase, never lifted above it into a Cartesian join.
+    expect(outerEmailScans).toEqual([]);
   });
 });

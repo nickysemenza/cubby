@@ -96,6 +96,51 @@ export const acceptedOrdersBoundToSql = (
     reimport: bound(sql`live_owner.id`),
   });
 
+/**
+ * Accepted observations whose live bound Purchase is in `purchaseIds` (a
+ * `SELECT id FROM ...` relation).
+ *
+ * Splits the original branch into its two disjoint ownership cases (unmerged
+ * observation vs absorbed Purchase merged into a live target) so Postgres uses
+ * `SourceOrderObservation_purchase_idx` and `Entity_mergedIntoId_idx` instead
+ * of falling back to a full `SourceOrderObservation` scan on an `IN (...) OR
+ * ANY(ARRAY(...))` disjunction, and avoids repeating the `purchaseIds`
+ * semi-join on `live_owner.id`.
+ */
+export const acceptedOrdersBoundToSetSql = (purchaseIds: SQL): SQL => sql`(
+  SELECT observation.*, observation."purchaseId" AS "acceptedPurchaseId",
+    live_owner.id AS "boundPurchaseId"
+  FROM "SourceOrderObservation" observation
+  LEFT JOIN "Entity" owner ON owner.id = observation."purchaseId"
+  JOIN "Purchase" live_owner
+    ON live_owner.id = observation."purchaseId"
+    AND ${notDeleted("live_owner")}
+  WHERE owner."mergedIntoId" IS NULL
+    AND observation."purchaseId" IN (${purchaseIds})
+  UNION ALL
+  SELECT observation.*, observation."purchaseId" AS "acceptedPurchaseId",
+    live_owner.id AS "boundPurchaseId"
+  FROM "Entity" owner
+  JOIN "SourceOrderObservation" observation
+    ON observation."purchaseId" = owner.id
+  JOIN "Purchase" live_owner
+    ON live_owner.id = owner."mergedIntoId"
+    AND ${notDeleted("live_owner")}
+  WHERE owner."mergedIntoId" IN (${purchaseIds})
+  UNION ALL
+  SELECT observation.*, (reimport.value->>'purchaseId')::uuid AS "acceptedPurchaseId",
+    live_owner.id AS "boundPurchaseId"
+  FROM "Decision" reimport
+  JOIN "SourceOrderObservation" observation
+    ON observation.id = (reimport.value->>'observationId')::uuid
+  LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+  LEFT JOIN "Purchase" live_owner
+    ON live_owner.id = coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid)
+    AND ${notDeleted("live_owner")}
+  WHERE ${REIMPORT_DECISION_FILTER_SQL}
+    AND live_owner.id IN (${purchaseIds})
+)`;
+
 const lineExpenseColumns = sql`(binding->>'lineIndex')::int AS "lineIndex", (binding->>'productId')::uuid AS "productId",
    CASE WHEN choice.kind=${"set"} AND jsonb_typeof(choice.value)='string' THEN (choice.value#>>'{}')::uuid
      ELSE (binding->>'legacyExpenseId')::uuid END AS "expenseId"`;

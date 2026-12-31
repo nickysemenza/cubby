@@ -214,7 +214,7 @@ async function loadPurchaseQualityRecords(
     purchaseMembersSql,
     purchasePayingAccountIdsSql,
     settlementPartyConflictSql,
-    acceptedOrdersBoundToSql,
+    acceptedOrdersBoundToSetSql,
     purchaseItemizationExpectationSql,
     purchaseHasItemizationSql,
     purchaseHasPrimaryDocumentSql,
@@ -236,7 +236,7 @@ async function loadPurchaseQualityRecords(
     );
   const acceptedOrders = client.$with("quality_order_evidence", {}).as(sql`
     SELECT orders."boundPurchaseId", orders."orderKey", orders."emailId", orders."ledgerPartyId"
-    FROM ${acceptedOrdersBoundToSql((id) => sql`${id} IN (SELECT id FROM ${requested})`)} orders
+    FROM ${acceptedOrdersBoundToSetSql(sql`SELECT id FROM ${requested}`)} orders
   `);
   // sourceOrderKey puts the kind immediately after the vendor. A receipt
   // locator can itself be a URL containing /order/.

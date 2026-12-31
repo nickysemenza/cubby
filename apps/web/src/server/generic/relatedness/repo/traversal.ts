@@ -582,12 +582,15 @@ export const compileTraversal = (
   return { ...traversal, joins: renderJoins(traversal) };
 };
 
-/** Each join is structurally parenthesized, so callers never inherit precedence. */
+/** Each join is structurally parenthesized, so callers never inherit precedence.
+ * Candidate hops wrap a correlated relationship subquery in an `OFFSET 0`
+ * barrier so Postgres cannot lift an inner target table above the `LATERAL`
+ * boundary into a Cartesian join against the outer traversal. */
 export const renderJoins = (traversal: Pick<Traversal, "hops">): SQL =>
   sql.join(
     traversal.hops.map(
       (hop) =>
-        sql`JOIN ${hop.candidate ? sql`LATERAL (${hop.candidate.rows})` : sql.raw(`"${hop.relation ?? hop.table}"`)} ${sql.raw(hop.alias)} ON (${hop.candidate ? sql`true` : hop.condition}${
+        sql`JOIN ${hop.candidate ? sql`LATERAL (SELECT * FROM (${hop.candidate.rows}) _candidate OFFSET 0)` : sql.raw(`"${hop.relation ?? hop.table}"`)} ${sql.raw(hop.alias)} ON (${hop.candidate ? sql`true` : hop.condition}${
           hop.softDelete
             ? sql` AND ${sql.raw(`${hop.alias}."deletedAt"`)} IS NULL`
             : sql``

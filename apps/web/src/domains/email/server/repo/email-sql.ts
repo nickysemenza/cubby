@@ -22,7 +22,7 @@ import {
 } from "~/domains/email/server/repo/email-decision-sql";
 import { historicalMailImportEnabledSql } from "~/domains/purchase-import/server/repo/mail-import-settings-sql";
 import {
-  acceptedOrdersBoundToSql,
+  acceptedOrdersBoundToSetSql,
   acceptedOrdersForEmailSql,
   currentMailSourceSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -139,7 +139,7 @@ export const purchaseEmailSourcesSql = (
 ): SQL => sql`
  WITH requested_purchases AS MATERIALIZED (${purchaseIds})
  SELECT accepted."boundPurchaseId" AS "purchaseId", e.id AS "emailId"
- FROM ${acceptedOrdersBoundToSql((id) => sql`${id} IN (SELECT id FROM requested_purchases)`)} accepted
+ FROM ${acceptedOrdersBoundToSetSql(sql`SELECT id FROM requested_purchases`)} accepted
  JOIN "Email" e ON e.id=accepted."emailId" AND e."ledgerPartyId"=accepted."ledgerPartyId"
  ${options?.currentEvidenceOnly ? sql`AND accepted.checksum=e.checksum` : sql``}
  UNION
@@ -154,8 +154,10 @@ export const purchaseEmailSourcesSql = (
  }
 `;
 
-export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL => sql`
- SELECT "Email".* FROM (${purchaseEmailSourcesSql(sql`SELECT ${purchaseId} AS id`)}) source
+export const purchaseAssociatedEmailsForPurchasesSql = (
+  purchaseIds: SQL,
+): SQL => sql`
+ SELECT "Email".* FROM (${purchaseEmailSourcesSql(purchaseIds)}) source
  JOIN "Email" ON "Email".id=source."emailId" AND ${notDeleted("Email")}
  JOIN "Purchase" p ON p.id=source."purchaseId" AND ${notDeleted("p")}
  LEFT JOIN "VendorAccount" account ON account.id=p."vendorAccountId" AND ${notDeleted("account")}
@@ -165,6 +167,9 @@ export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL => sql`
    partyId: sql`"Email"."ledgerPartyId"`,
  })}
 `;
+
+export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL =>
+  purchaseAssociatedEmailsForPurchasesSql(sql`SELECT ${purchaseId} AS id`);
 
 export const purchaseMailPartiesSql = (purchases: SQL): SQL => sql`
  SELECT DISTINCT source."purchaseId", "Email"."ledgerPartyId"
