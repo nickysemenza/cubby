@@ -70,6 +70,7 @@ const TABLE_GROUPS: Readonly<
     "ExpenseContribution",
     "ExpenseReadSnapshot",
     "ExpenseShare",
+    "GoalProgressDay",
     "HealthDay",
     "ImageDerivative",
     "IngredientReadSnapshot",
