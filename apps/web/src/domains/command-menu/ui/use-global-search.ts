@@ -19,12 +19,175 @@ import {
 import type { ActionItem } from "~/entity/actions/action-items";
 import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { useLocalCatalogSearch } from "~/lib/catalog-sync/catalog-sync-runtime";
+import { isCatalogSyncEntity } from "~/lib/catalog-sync/catalog-types";
 
 import { quickActions } from "./quick-actions";
 
 const COMMAND_SEARCH_RESULT_LIMIT = 12;
 const LEXICAL_DEBOUNCE_MS = 120;
 const RELATED_FALLBACK_DEBOUNCE_MS = 350;
+
+const groupRecordKey = (entityKind: SearchableEntity, id: string): string =>
+  `${entityKind}:${id}`;
+
+function markGroupKeys(group: SearchResultGroup, seen: Set<string>): void {
+  seen.add(groupRecordKey(group.primary.entityKind, group.primary.id));
+  for (const sibling of group.foldedSiblings ?? []) {
+    seen.add(groupRecordKey(sibling.primary.entityKind, sibling.primary.id));
+  }
+}
+
+/**
+ * Deterministically merge instant local catalog groups with async server
+ * `lexicalSearch.grouped` groups without duplicates (`(entityKind, id)` and
+ * folded siblings). Matching local rows are upgraded in place with richer
+ * server groups (e.g. product placement summaries or folded siblings) so rows
+ * do not jump jankily as server results arrive.
+ */
+export function mergeCatalogAndServerGroups(params: {
+  localGroups: readonly SearchResultGroup[] | undefined;
+  serverGroups: readonly SearchResultGroup[] | undefined;
+  limit?: number;
+}): SearchResultGroup[] | undefined {
+  const {
+    localGroups,
+    serverGroups,
+    limit = COMMAND_SEARCH_RESULT_LIMIT,
+  } = params;
+
+  if (!localGroups || localGroups.length === 0) {
+    return serverGroups ? [...serverGroups] : undefined;
+  }
+  if (!serverGroups || serverGroups.length === 0) {
+    return localGroups.slice(0, limit);
+  }
+
+  const serverByPrimary = new Map<string, SearchResultGroup>();
+  const serverByFoldedSibling = new Map<string, SearchResultGroup>();
+  for (const serverGroup of serverGroups) {
+    serverByPrimary.set(
+      groupRecordKey(serverGroup.primary.entityKind, serverGroup.primary.id),
+      serverGroup,
+    );
+    for (const sibling of serverGroup.foldedSiblings ?? []) {
+      serverByFoldedSibling.set(
+        groupRecordKey(sibling.primary.entityKind, sibling.primary.id),
+        serverGroup,
+      );
+    }
+  }
+
+  const seenKeys = new Set<string>();
+  const mergedLocal: SearchResultGroup[] = [];
+
+  for (const localGroup of localGroups) {
+    const localKey = groupRecordKey(
+      localGroup.primary.entityKind,
+      localGroup.primary.id,
+    );
+    if (seenKeys.has(localKey)) continue;
+
+    const richer =
+      serverByPrimary.get(localKey) ?? serverByFoldedSibling.get(localKey);
+    if (richer) {
+      const richerKey = groupRecordKey(
+        richer.primary.entityKind,
+        richer.primary.id,
+      );
+      if (seenKeys.has(richerKey)) {
+        seenKeys.add(localKey);
+        continue;
+      }
+      mergedLocal.push(richer);
+      markGroupKeys(richer, seenKeys);
+      seenKeys.add(localKey);
+      continue;
+    }
+
+    mergedLocal.push(localGroup);
+    seenKeys.add(localKey);
+  }
+
+  const serverOnly: SearchResultGroup[] = [];
+  for (const serverGroup of serverGroups) {
+    const serverKey = groupRecordKey(
+      serverGroup.primary.entityKind,
+      serverGroup.primary.id,
+    );
+    if (seenKeys.has(serverKey)) continue;
+    const remainingSiblings = (serverGroup.foldedSiblings ?? []).filter(
+      (sibling) =>
+        !seenKeys.has(
+          groupRecordKey(sibling.primary.entityKind, sibling.primary.id),
+        ),
+    );
+    const cleaned =
+      serverGroup.foldedSiblings &&
+      remainingSiblings.length !== serverGroup.foldedSiblings.length
+        ? remainingSiblings.length > 0
+          ? { ...serverGroup, foldedSiblings: remainingSiblings }
+          : { ...serverGroup, foldedSiblings: undefined, foldedKind: undefined }
+        : serverGroup;
+    serverOnly.push(cleaned);
+    markGroupKeys(cleaned, seenKeys);
+  }
+
+  if (mergedLocal.length + serverOnly.length <= limit) {
+    return [...mergedLocal, ...serverOnly];
+  }
+
+  // Keep instant local rows anchored at the top, while reserving room at the
+  // tail for server-only non-catalog hits (e.g. purchases, expenses, mail) so
+  // they are never hidden when local catalog hits fill the limit.
+  const nonCatalogServerOnly = serverOnly.filter(
+    (group) => !isCatalogSyncEntity(group.primary.entityKind),
+  );
+  const catalogServerOnly = serverOnly.filter((group) =>
+    isCatalogSyncEntity(group.primary.entityKind),
+  );
+  const reservedNonCatalog = nonCatalogServerOnly.slice(
+    0,
+    Math.min(nonCatalogServerOnly.length, Math.max(1, Math.floor(limit / 3))),
+  );
+  const localBudget = Math.max(0, limit - reservedNonCatalog.length);
+  const keptLocal = mergedLocal.slice(0, localBudget);
+  const remainingSlots = Math.max(
+    0,
+    limit - keptLocal.length - reservedNonCatalog.length,
+  );
+  return [
+    ...keptLocal,
+    ...reservedNonCatalog,
+    ...catalogServerOnly.slice(0, remainingSlots),
+  ];
+}
+
+export function mergeCatalogAndServerCounts(params: {
+  localCounts: Partial<Record<string, number>> | undefined;
+  serverCounts: SearchCounts | undefined;
+}): SearchCounts | undefined {
+  const { localCounts, serverCounts } = params;
+  if (!localCounts) return serverCounts;
+  if (!serverCounts) {
+    const countsByKind: Record<string, number> = {};
+    for (const [kind, count] of Object.entries(localCounts)) {
+      if (count !== undefined && count > 0) {
+        countsByKind[kind] = count;
+      }
+    }
+    return { countsByKind, cappedKinds: [] };
+  }
+  const countsByKind: Record<string, number> = { ...serverCounts.countsByKind };
+  for (const [kind, count] of Object.entries(localCounts)) {
+    if (count === undefined || count <= 0) continue;
+    countsByKind[kind] = Math.max(countsByKind[kind] ?? 0, count);
+  }
+  return {
+    countsByKind,
+    cappedKinds: serverCounts.cappedKinds,
+  };
+}
 
 interface UseGlobalSearchResult {
   laneMetrics: SearchLaneMetrics[];
@@ -112,6 +275,11 @@ export function useGlobalSearch(
   entityKind?: SearchableEntity,
 ): UseGlobalSearchResult {
   const timeline = useSearchLaneTiming(searchQuery, entityKind, true);
+  const localCatalog = useLocalCatalogSearch(
+    searchQuery,
+    entityKind,
+    COMMAND_SEARCH_RESULT_LIMIT,
+  );
 
   const { settled: current, ready: shouldSearch } = useSettledQuery(
     searchQuery,
@@ -144,10 +312,39 @@ export function useGlobalSearch(
 
   const isSettled = current && !lexical.isPlaceholderData;
   const currentLexical = isSettled ? lexical.data : undefined;
+
+  const localGroups =
+    trimmedSearch && localCatalog.active
+      ? localCatalog.result?.groups
+      : undefined;
+
+  const results = useMemo(() => {
+    if (!trimmedSearch) return undefined;
+    if (!localCatalog.active) return currentLexical?.groups;
+    return mergeCatalogAndServerGroups({
+      localGroups,
+      serverGroups: currentLexical?.groups,
+      limit: COMMAND_SEARCH_RESULT_LIMIT,
+    });
+  }, [currentLexical?.groups, localCatalog.active, localGroups, trimmedSearch]);
+
+  const counts = useMemo(() => {
+    if (!trimmedSearch) return undefined;
+    if (!localCatalog.active) return currentLexical;
+    return mergeCatalogAndServerCounts({
+      localCounts: localCatalog.result?.countsByKind,
+      serverCounts: currentLexical,
+    });
+  }, [
+    currentLexical,
+    localCatalog.active,
+    localCatalog.result?.countsByKind,
+    trimmedSearch,
+  ]);
+
   // Don't start paid lookups when the palette is already full of direct hits.
   // Slow lexical reads never hold up background results or explicit image searches.
-  const enoughMatches =
-    !entityKind && (currentLexical?.groups.length ?? 0) >= 4;
+  const enoughMatches = !entityKind && (results?.length ?? 0) >= 4;
   const skipFallback = trimmedSearch.length < 3 || enoughMatches;
   const mediaExpected = mediaScope && !skipFallback;
   const mediaDebouncing = !fallbackSettled;
@@ -190,8 +387,6 @@ export function useGlobalSearch(
     );
   }, [entityKind, searchQuery]);
 
-  const results = trimmedSearch ? currentLexical?.groups : undefined;
-
   const relatedResults = useMemo(() => {
     if (!shouldSearchRelated || related.data?.status !== "ready") return [];
     return withoutShownResults(related.data.groups, results ?? []);
@@ -221,7 +416,7 @@ export function useGlobalSearch(
       media.photosMetrics,
       media.documentsMetrics,
     ],
-    counts: currentLexical,
+    counts,
     relatedResults,
     isRelatedLoading,
     relatedError: shouldSearchRelated ? related.error : null,
