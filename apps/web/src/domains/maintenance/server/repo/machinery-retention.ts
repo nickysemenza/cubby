@@ -2,6 +2,7 @@ import { AI_USAGE_RAW_RETENTION_DAYS } from "@cubby/schemas/ai-cost";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import {
   emailStatus,
+  mailboxClassificationStage,
   retainedMailContent,
   retainedMailClassificationWait,
 } from "@cubby/schemas/mailbox-research";
@@ -41,7 +42,7 @@ const CLAIM_RESULT_RETENTION_DAYS = 14;
 /** Completed Runs' mail handling receipts are pruned after this; failed/cancelled keep 30d for retry safety. */
 const COMPLETED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 14;
 const ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 30;
-/** Classification observations for superseded or ended/resolved mail are pruned/compacted after this. */
+/** Superseded or soft-deleted/excluded mail classification observations are pruned after this. */
 const CLASSIFICATION_OBSERVATION_RETENTION_DAYS = 14;
 /** Non-receipt telemetry events on terminal ImageProcessingJobs are pruned after this. */
 const IMAGE_PROCESSING_EVENT_RETENTION_DAYS = 30;
@@ -55,6 +56,13 @@ const ENDED_RUN_LIVE_PROGRESS_RETENTION_DAYS = 14;
 
 /** Matches `CARRIER_FEED_REASON` in `mail-tracking-recovery.ts`. */
 const CARRIER_FEED_REASON = "A carrier feed lists the household's packages.";
+
+/** Matches `automatedStagesSql` in `email-sql.ts`. */
+const AUTOMATED_CLASSIFICATION_STAGES = [
+  mailboxClassificationStage.enum.rule,
+  mailboxClassificationStage.enum.decision,
+  mailboxClassificationStage.enum.model,
+] as const;
 
 const NON_COMPLETED_ENDED_RUN_STATUSES = ENDED_RUN_STATUSES.filter(
   (status) => status !== runStatus.enum.completed,
@@ -72,13 +80,12 @@ const TERMINAL_IMAGE_JOB_STATES = [
  * Ended-Run operation kinds whose JSONB `result` is only read while a Run is
  * live (or never read after completion); clearing `result` to NULL preserves
  * row headers, state, operationId, timestamps, and FKs while reclaiming bloat.
- * Never includes `commit_purchase_import`, `browser.order_reading`,
- * `mail_extraction_attempt`, `repair_report`, `investigation_gmail_candidate`,
- * `public_product_research*`, `member_pi_*`, `member_session_evidence`, or
- * `__debug_event`.
+ * Never includes `prepare_purchase_import`, `commit_purchase_import`,
+ * `browser.order_reading`, `mail_extraction_attempt`, `repair_report`,
+ * `investigation_gmail_candidate`, `public_product_research*`, `member_pi_*`,
+ * `member_session_evidence`, or `__debug_event`.
  */
 const CLEARABLE_ENDED_RUN_OPERATION_KINDS = [
-  "prepare_purchase_import",
   "research_mail_scope",
   "research_mail_choice",
   "research_mail_page",
@@ -647,7 +654,7 @@ const compactTargetOutcomeResult = (result: ReturnType<typeof sql>) => sql`
  * JSONB `result` payloads on ended Runs older than the retention window:
  * - `claim_next_work`: keep compact routing/matching headers, drop Email copy & catalog context
  * - `target_outcome`: strip `target.diff` & extra top-level blobs, keep `target` header & `mailOutcome`
- * - transient research/browser/prepare kinds: clear `result = NULL`, keep row headers & FKs.
+ * - transient research/browser kinds: clear `result = NULL`, keep row headers & FKs.
  */
 export async function compactEndedRunOperations(
   db: Database,
@@ -813,20 +820,25 @@ export async function pruneEndedMailHandlingReceipts(
 }
 
 /**
- * Prune classification observations older than 14 days for superseded history
- * (stale or same checksum) and ended/resolved mail, then strip bulky
- * `publication` JSONB from retained >14d observations on ended mail.
+ * Prune classification observations older than 14 days for superseded
+ * non-latest history or soft-deleted/excluded mail while preserving immutable
+ * prediction history and `publication` capture evidence on active/reviewable
+ * mail (ADR 0011).
  *
- * Strictly preserved:
+ * Strictly preserved across every deletion branch:
  * - all observations within 14 days
  * - observations of any Run still in flight
- * - latest/applied observations of active/open review mail (`pending`,
- *   `researching`, `unsettled`, `uncertain`, or unclassified)
+ * - the latest `applied` observation per email and at current `Email.checksum`
+ *   (protects effective classification and `reconcile-email` against falling
+ *   back to an older `Decision`-referenced row; `unverified` never supersedes
+ *   `applied`)
+ * - the latest automated (`rule`, `decision`, `model`) observation per email
+ *   and at current `Email.checksum` (needed by `emailReviewConflictSql`, even
+ *   after a newer `resolution` or `unverified` row)
+ * - unreviewed/latest observations and `publication` payloads on active and
+ *   completed emails (`email-decisions.ts`, `observations.ts` insert dedup)
  * - observations referenced by any assignment `Decision` (`subjectId`,
  *   `observationId`, `reimport-purchase`) or retained `MailHandlingReceipt`
- * - latest automated observation behind a member `resolution`
- *   (`emailReviewConflictSql`) and latest applied `unrelated` observation
- *   when `reconcile-email` compares against a holding Run or `target_outcome`
  * - carrier-feed release guards (`mail-tracking-recovery`) and active
  *   exception retry counters (`session-classification-read`).
  */
@@ -870,48 +882,26 @@ export async function pruneOldClassificationObservations(
               OR EXISTS (
                 SELECT 1 FROM "EmailClassificationObservation" newer_applied
                 WHERE newer_applied."emailId" = o."emailId"
-                  AND newer_applied.application IN (${"applied"}, ${"unverified"})
+                  AND newer_applied.application = ${"applied"}
                   AND newer_applied.checksum IS NOT DISTINCT FROM e.checksum
                   AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
               )
             )
           )
-          OR (
-            (
-              e."deletedAt" IS NOT NULL
-              OR e.status IN (${emailStatus.enum.deleted}, ${emailStatus.enum.excluded})
-              OR (
-                e.status = ${emailStatus.enum.completed}
-                AND e.classification IS NOT NULL
-                AND e.classification <> ${"uncertain"}
-              )
+          OR e."deletedAt" IS NOT NULL
+          OR e.status IN (${emailStatus.enum.deleted}, ${emailStatus.enum.excluded})
+        )
+        AND NOT (
+          o.application = ${"applied"}
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM "EmailClassificationObservation" newer_applied
+              WHERE newer_applied."emailId" = o."emailId"
+                AND newer_applied.application = ${"applied"}
+                AND (newer_applied."createdAt", newer_applied.id) > (o."createdAt", o.id)
             )
-            AND NOT (
+            OR (
               o.checksum IS NOT DISTINCT FROM e.checksum
-              AND e."classificationStage" IS NOT DISTINCT FROM ${"resolution"}
-              AND o.stage IS NOT NULL
-              AND o.stage IN (${"rule"}, ${"decision_model"}, ${"model"})
-              AND NOT EXISTS (
-                SELECT 1 FROM "EmailClassificationObservation" newer_auto
-                WHERE newer_auto."emailId" = o."emailId"
-                  AND newer_auto.checksum IS NOT DISTINCT FROM e.checksum
-                  AND newer_auto.stage IN (${"rule"}, ${"decision_model"}, ${"model"})
-                  AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
-              )
-            )
-            AND NOT (
-              o.checksum IS NOT DISTINCT FROM e.checksum
-              AND o.application = ${"applied"}
-              AND e.classification IS NOT DISTINCT FROM ${"unrelated"}
-              AND (
-                e."runId" IS NOT NULL
-                OR EXISTS (
-                  SELECT 1 FROM "RunOperation" ro
-                  WHERE ro.kind = ${"target_outcome"}
-                    AND ro."hasMailOutcome" = true
-                    AND ro."targetEntityId" = e.id
-                )
-              )
               AND NOT EXISTS (
                 SELECT 1 FROM "EmailClassificationObservation" newer_applied
                 WHERE newer_applied."emailId" = o."emailId"
@@ -923,15 +913,37 @@ export async function pruneOldClassificationObservations(
           )
         )
         AND NOT (
+          o.stage IS NOT NULL
+          AND o.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM "EmailClassificationObservation" newer_auto
+              WHERE newer_auto."emailId" = o."emailId"
+                AND newer_auto.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+                AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
+            )
+            OR (
+              o.checksum IS NOT DISTINCT FROM e.checksum
+              AND NOT EXISTS (
+                SELECT 1 FROM "EmailClassificationObservation" newer_auto
+                WHERE newer_auto."emailId" = o."emailId"
+                  AND newer_auto.checksum IS NOT DISTINCT FROM e.checksum
+                  AND newer_auto.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+                  AND (newer_auto."createdAt", newer_auto.id) > (o."createdAt", o.id)
+              )
+            )
+          )
+        )
+        AND NOT (
           o.checksum IS NOT DISTINCT FROM e.checksum
-          AND o.stage IS NOT DISTINCT FROM ${"rule"}
+          AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
           AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
           AND e.classification IS DISTINCT FROM ${"related"}
           AND e."structuredSignals"->>'carrierFeed' IS NOT NULL
         )
         AND NOT (
           o.checksum IS NOT DISTINCT FROM e.checksum
-          AND o.stage IS NOT DISTINCT FROM ${"model"}
+          AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
           AND (
             starts_with(coalesce(e."classificationReason", ''), ${"Isolated classification exception: "})
             OR e."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
@@ -971,45 +983,7 @@ export async function pruneOldClassificationObservations(
     )
     SELECT count(*)::int AS affected FROM removed
   `);
-  const deleted = removedRows[0]?.affected ?? 0;
-  if (deleted >= batchSize) return { affected: deleted, more: true };
-
-  // Strip unused bulky `publication` JSONB on retained >14d observations of ended mail.
-  const { rows: compactedRows } = await database.execute<{
-    affected: number;
-  }>(sql`
-    WITH targets AS (
-      SELECT o.id
-      FROM "EmailClassificationObservation" o
-      JOIN "Email" e ON e.id = o."emailId"
-      WHERE o."createdAt" < ${utcTimestamp(cutoff)}
-        AND o.publication IS NOT NULL
-        -- includes-deleted: a soft-deleted Run is no longer in flight.
-        AND (o."runId" IS NULL OR EXISTS (
-          SELECT 1 FROM "Run" r
-          WHERE r.id = o."runId"
-            AND (
-              r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-              OR r."deletedAt" IS NOT NULL
-            )
-        ))
-        AND (
-          e."deletedAt" IS NOT NULL
-          OR e.status IN (${emailStatus.enum.deleted}, ${emailStatus.enum.excluded}, ${emailStatus.enum.completed})
-        )
-      LIMIT ${batchSize - deleted}
-      FOR UPDATE OF o SKIP LOCKED
-    ),
-    compacted AS (
-      UPDATE "EmailClassificationObservation" o
-      SET publication = NULL
-      FROM targets t
-      WHERE o.id = t.id
-      RETURNING o.id
-    )
-    SELECT count(*)::int AS affected FROM compacted
-  `);
-  const affected = deleted + (compactedRows[0]?.affected ?? 0);
+  const affected = removedRows[0]?.affected ?? 0;
   return { affected, more: affected >= batchSize };
 }
 
