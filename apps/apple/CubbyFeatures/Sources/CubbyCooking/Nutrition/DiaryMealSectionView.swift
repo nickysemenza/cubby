@@ -704,9 +704,11 @@ private struct DiaryFoodRowView: View {
         Button("Plan for mealtime", systemImage: CubbyIcon.pending.systemName) { setIntent(.planned) }
         Button("Skip", systemImage: CubbyIcon.excluded.systemName) { setIntent(.skipped) }
         Divider()
-        Button(role: .destructive, action: onDelete) {
-            Label(recipeMealRecipeID == nil ? "Remove food" : "Remove portion", icon: .delete)
-        }
+        DestructiveButton(
+            recipeMealRecipeID == nil ? "Remove food" : "Remove portion",
+            icon: .delete,
+            action: onDelete
+        )
     }
 
     private func rollup(_ totals: MealTotals) -> MacroRollup {

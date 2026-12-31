@@ -55,7 +55,7 @@ struct EntityImageBlock: View {
                     }
                 }
                 .contextMenu {
-                    Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+                    DestructiveButton("Remove", icon: .remove) {
                         remove(id)
                     }
                 }

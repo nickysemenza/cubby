@@ -270,9 +270,7 @@ package struct ProductGroupDetailSlot: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Menu {
-                Button(
-                    "Not the same item", systemImage: CubbyIcon.remove.systemName, role: .destructive
-                ) {
+                DestructiveButton("Not the same item", icon: .remove) {
                     Task { await removeMember(member, in: group) }
                 }
             } label: {

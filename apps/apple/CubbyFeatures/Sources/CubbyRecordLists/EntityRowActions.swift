@@ -88,8 +88,14 @@ struct PlacedActionItem: View {
     var body: some View {
         if case .share = action.kind {
             ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id)))
+        } else if action.isDestructive && !inSwipe {
+            DestructiveButton(action.label, icon: action.symbol) {
+                runner.run(action, key: key, row: row, appModel: appModel, openURL: openURL, select: onSelect)
+            }
+            .disabled(!action.enabled || (runner.busy && isWrite))
+            .accessibilityIdentifier("browse.\(key.rawValue).action.\(action.id).\(row.id)")
         } else {
-            Button(role: action.isDestructive && !inSwipe ? .destructive : nil) {
+            Button {
                 runner.run(action, key: key, row: row, appModel: appModel, openURL: openURL, select: onSelect)
             } label: {
                 Label(action.label, icon: action.symbol)

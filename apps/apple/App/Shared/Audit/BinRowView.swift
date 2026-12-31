@@ -55,7 +55,7 @@ struct BinRowView: View {
     private var decisionButtons: some View {
         Button("Verify", systemImage: CubbyIcon.check.systemName) { session.stage(.verify, for: row.id) }
         Button("Adjust count…", systemImage: CubbyIcon.adjust.systemName) { showingAdjust = true }
-        Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+        DestructiveButton("Remove", icon: .remove) {
             session.stage(.remove, for: row.id)
         }
         Button("Move to Unknown", systemImage: CubbyIcon.unfiled.systemName) {

@@ -123,3 +123,31 @@ package struct CubbyButton: View {
         .buttonStyle(CubbyButtonStyle(role: role, fullWidth: fullWidth))
     }
 }
+
+/// A destructive `Button` (`role: .destructive`) tinted with `CubbyTokens.destructive` so its
+/// icon renders red alongside its label in `Menu`, `.contextMenu`, and inline actions instead of
+/// inheriting the app's green `.tint`.
+package struct DestructiveButton<ButtonLabel: View>: View {
+    private let action: () -> Void
+    private let label: ButtonLabel
+
+    package init(action: @escaping () -> Void, @ViewBuilder label: () -> ButtonLabel) {
+        self.action = action
+        self.label = label()
+    }
+
+    package var body: some View {
+        Button(role: .destructive, action: action) {
+            label
+        }
+        .tint(CubbyTokens.destructive)
+    }
+}
+
+extension DestructiveButton where ButtonLabel == Label<Text, Image> {
+    package init(_ title: String, icon: CubbyIcon, action: @escaping () -> Void) {
+        self.init(action: action) {
+            Label(title, icon: icon)
+        }
+    }
+}

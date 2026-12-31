@@ -917,7 +917,7 @@ private struct ReportListTableView: View {
             priceActions.copyCode(price)
         }
         if separateDelete { Divider() }
-        Button("Delete", systemImage: CubbyIcon.delete.systemName, role: .destructive) {
+        DestructiveButton("Delete", icon: .delete) {
             priceActions.delete(price, appModel: appModel)
         }
         .disabled(priceActions.isBusy)

@@ -260,7 +260,7 @@ private struct ExperienceCard: View {
                 appModel.navigator.push(.entityDetail(.product, id: product.id.rawValue))
             }
             Divider()
-            Button("Remove", systemImage: CubbyIcon.delete.systemName, role: .destructive) {
+            DestructiveButton("Remove", icon: .delete) {
                 Task { await model.remove(experience) }
             }
         } label: {

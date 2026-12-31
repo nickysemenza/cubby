@@ -311,12 +311,12 @@ struct PhotoVoiceEstimateSheet: View {
                         TextField("Food name", text: $item.name)
                             .font(.subheadline.weight(.semibold))
 
-                        Button(role: .destructive) {
+                        DestructiveButton {
                             items.removeAll { $0.id == item.id }
                         } label: {
                             Image(.delete)
                                 .font(.caption)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .foregroundStyle(CubbyTokens.destructive)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Remove \(item.name)")
