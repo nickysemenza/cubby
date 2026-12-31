@@ -228,7 +228,7 @@ async function vendorIssuedProducts(
  * included) for listing-URL evidence, and exactly the page's own Vendor for
  * store-issued SKU, MPN and variant ids.
  */
-export type ProductMatchScope = {
+type ProductMatchScope = {
   vendorIds: readonly VendorId[];
   exactVendorIds: readonly VendorId[];
 };
@@ -323,7 +323,7 @@ async function productCandidates(
   return [...new Set([...global.map((row) => row.id as string), ...scoped])];
 }
 
-export type ProductMatchResult =
+type ProductMatchResult =
   | {
       kind: "matched";
       id: ProductId;

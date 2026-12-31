@@ -22,10 +22,10 @@ export const CALENDAR_SHADE_OPTIONS = [
 ] as const satisfies readonly { value: CalendarShade; label: string }[];
 
 /** One of the five `--brand-heat-*` steps; 0 is an unshaded day. */
-export type HeatStep = 0 | 1 | 2 | 3 | 4 | 5;
+type HeatStep = 0 | 1 | 2 | 3 | 4 | 5;
 
 /** The day figures a shade reads. */
-export type CalendarHeatDay = Pick<
+type CalendarHeatDay = Pick<
   CalendarOverviewDay,
   "actualSpend" | "plannedSpend" | "mealCount" | "busyCount"
 >;

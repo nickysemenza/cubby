@@ -16,7 +16,7 @@ type DeclaredInput<P extends StepRunPurpose, K extends RunStepKey<P>> = Extract<
 >["input"];
 
 /** Kinds whose `run.execute` Job pages their ledger. */
-export type ExecutedStepPurpose = StepRunPurpose & ExecutedRunPurpose;
+type ExecutedStepPurpose = StepRunPurpose & ExecutedRunPurpose;
 
 /**
  * One driver per declared step: a missing or extra key fails typecheck, and a

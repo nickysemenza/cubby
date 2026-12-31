@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/entity-graph";
 import { chunk } from "es-toolkit";
 
-export type GraphPathSearchLimits = {
+type GraphPathSearchLimits = {
   maxDepth: number;
   maxNodes: number;
   maxEdges: number;
@@ -49,7 +49,7 @@ type Side = {
   visits: Map<string, Visit>;
 };
 
-export type GraphPathSearchResult = Omit<EntityGraphPathsOutput, "nodes">;
+type GraphPathSearchResult = Omit<EntityGraphPathsOutput, "nodes">;
 
 const trailKey = (trail: Trail): string =>
   `${trail.nodeRefs.map((ref) => entityRefKey(ref.entityKind, ref.entityId)).join(">")}|${trail.edgeIds.join(">")}`;

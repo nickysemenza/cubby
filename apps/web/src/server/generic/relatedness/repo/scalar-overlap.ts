@@ -12,7 +12,7 @@ const overlapRow = z.object({
   entityId: z.string(),
   values: z.array(z.string()),
 });
-export type ScalarOverlapRow = z.infer<typeof overlapRow>;
+type ScalarOverlapRow = z.infer<typeof overlapRow>;
 
 /** Expand only a declared stored text field. Caps suppress ubiquitous tag hubs. */
 export async function readScalarOverlaps(

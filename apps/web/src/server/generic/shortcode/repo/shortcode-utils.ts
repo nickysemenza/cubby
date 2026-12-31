@@ -51,7 +51,7 @@ import {
 } from "./shortcode-tables";
 
 export { SHORTCODE_TABLE } from "./shortcode-tables";
-export type { ShortcodeTable, ShortcodeTableFor } from "./shortcode-tables";
+export type { ShortcodeTable } from "./shortcode-tables";
 export type { ShortcodeGeneratorPort };
 
 /**

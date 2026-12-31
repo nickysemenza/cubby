@@ -635,12 +635,12 @@ const receiptInput = z.object({
  * pipeline: MCP's entity-kernel verbs, named by their tool action
  * (`entity.create`), and test handlers. Its id never shadows a registry id.
  */
-export type AdHocOperation = {
+type AdHocOperation = {
   readonly id: string;
   readonly kind: "query" | "mutation";
 };
 
-export type RunOperationOptions<
+type RunOperationOptions<
   InputSchema extends ParseableSchema,
   OutputSchema extends ParseableSchema,
 > = {

@@ -30,7 +30,7 @@ import {
 type Options = readonly { readonly value: string; readonly label: string }[];
 
 /** A filter over one relation column. */
-export interface RelationFilter {
+interface RelationFilter {
   readonly columnId: string;
   readonly label: string;
   readonly kind: Extract<
@@ -317,7 +317,7 @@ type FilterInputFields<F extends RelationFilter> = F["kind"] extends "text"
 type FiltersInputFields<Fs extends readonly RelationFilter[]> =
   UnionToIntersection<{ [I in keyof Fs]: FilterInputFields<Fs[I]> }[number]>;
 
-export interface RelationListDeclaration<
+interface RelationListDeclaration<
   C extends GeneratedGroupChoice = GeneratedGroupChoice,
   V extends string = string,
   Fs extends readonly RelationFilter[] = readonly RelationFilter[],

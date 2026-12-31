@@ -18,7 +18,7 @@ import {
 } from "~/server/db/schema";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
-export type ConvergedPhysicalCopyLink = {
+type ConvergedPhysicalCopyLink = {
   inventoryId: InventoryId;
   productId: ProductId;
   expenseId: ExpenseId;

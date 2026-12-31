@@ -18,7 +18,7 @@ import {
   usePanelDrillState,
 } from "~/ui/surfaces/panel-drill";
 
-export interface ContinuumKeys {
+interface ContinuumKeys {
   onPrev?: () => void;
   onNext?: () => void;
   onClose?: () => void;

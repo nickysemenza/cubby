@@ -127,7 +127,7 @@ const macroSummary = z
     partial: z.boolean(),
   })
   .meta({ id: "MacroSummary" });
-export type MacroSummary = z.infer<typeof macroSummary>;
+type MacroSummary = z.infer<typeof macroSummary>;
 
 export const nutritionTotals = nutritionTotalsValues.extend({
   macros: macroSummary,

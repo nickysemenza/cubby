@@ -93,7 +93,7 @@ export interface PlotRelationshipContext {
   requests?: readonly PlotSeriesRequest[];
 }
 
-export interface RelationshipScopeResolution {
+interface RelationshipScopeResolution {
   ok: boolean;
   blockedReason: string | null;
   xMember: string | null | undefined;
@@ -115,7 +115,7 @@ export interface PlotRelationshipPairInspection {
   pair: RelationshipPair;
 }
 
-export interface PlotRelationshipViewProps {
+interface PlotRelationshipViewProps {
   data: PlotQueryOutput;
   plotted: readonly PlotSeriesOut[];
   tokens: ChartTokens;
@@ -552,7 +552,7 @@ export function buildRelationshipScatterOption(opts: {
   };
 }
 
-export interface PairedLaneSlot {
+interface PairedLaneSlot {
   xBucketIndex: number;
   yBucketIndex: number;
   xBucket: PlotBucket;

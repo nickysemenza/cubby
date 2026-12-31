@@ -47,7 +47,7 @@ const storedValuationColumn = sql<
   number | null
 >`${storedDerivedSql("inventory", "valuation", inventoryEntry.id)}`;
 
-export interface InventoryValuationRow {
+interface InventoryValuationRow {
   id: InventoryId;
   productId: ProductId;
   amountValue: number;
@@ -56,7 +56,7 @@ export interface InventoryValuationRow {
   sourcePurchaseId?: PurchaseId | null;
 }
 
-export type InventoryValuations = ReadonlyMap<InventoryId, number | null>;
+type InventoryValuations = ReadonlyMap<InventoryId, number | null>;
 type ValuationFacts = z.output<typeof inventoryAcquisitionValuationFacts>;
 type PaidLine = Awaited<ReturnType<typeof loadInventoryPaidLines>>[number];
 
@@ -115,13 +115,13 @@ const positivePaidLine = (
   quantity: number;
 } => pricedLine(line) && line.cost > 0 && line.quantity > 0;
 
-export type SavedReplacementPrice = {
+type SavedReplacementPrice = {
   price: number;
   estimated: boolean;
   seenOn: string;
 };
 
-export type ReplacementPaidLine = {
+type ReplacementPaidLine = {
   id: string;
   cost: number | null;
   quantity: number | null;

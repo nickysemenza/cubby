@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export type SchemaOutput<S extends z.ZodType> = z.output<S>;
 
-export type RelationMutationSpec = Readonly<{
+type RelationMutationSpec = Readonly<{
   entity: ShortcodeEntity;
   relation: string;
   target: ShortcodeEntity;

@@ -17,7 +17,7 @@ const boundedText = (value: string, max: number): string =>
 
 export const COOKBOOK_SECTION_CLASSES = cookbookSectionClassSchema.options;
 
-export interface CookbookSectionTriageInput {
+interface CookbookSectionTriageInput {
   doc_index: number;
   doc_path: string;
   first_line: number;
@@ -69,7 +69,7 @@ export function cookbookSectionTriagePrompt(
 
 export const COOKBOOK_IMAGE_CLASSES = cookbookImageClassSchema.options;
 
-export interface CookbookImageTriageInput {
+interface CookbookImageTriageInput {
   path: string;
   mime: string;
   alt?: string | null;
@@ -109,7 +109,7 @@ export function cookbookImageTriagePrompt(
 
 export const COOKBOOK_QA_VERDICTS = cookbookQaVerdictSchema.options;
 
-export interface CookbookChunkQaInput {
+interface CookbookChunkQaInput {
   chunk_id: string;
   chunk_index: number;
   lines: number;
@@ -201,7 +201,7 @@ export const cookbookSpansPayloadSchema = z.object({
 
 export type CookbookSpansPayload = z.infer<typeof cookbookSpansPayloadSchema>;
 
-export interface CookbookSpansExtractRequestInput {
+interface CookbookSpansExtractRequestInput {
   system: string;
   user: string;
 }

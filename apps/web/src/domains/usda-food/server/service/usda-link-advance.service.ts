@@ -12,7 +12,7 @@ import type { Database } from "~/server/db";
 // Bounds each lookupBatch response; a full FoodSummary is a few KB.
 const LOOKUP_CHUNK = 200;
 
-export type UsdaLinkAdvance = {
+type UsdaLinkAdvance = {
   productId: ProductId;
   fromFdcId: number;
   toFdcId: number;

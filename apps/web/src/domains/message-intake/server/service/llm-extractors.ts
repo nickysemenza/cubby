@@ -27,7 +27,7 @@ function appearsVerbatim(value: string, content: string): boolean {
   return needle.length > 0 && squash(content).includes(needle);
 }
 
-export type LlmShipmentReading =
+type LlmShipmentReading =
   | { outcome: "parsed"; parse: SmsShipmentParse }
   /** Nothing to record: not a shipment notice, no package named, or an ETA without a day. */
   | { outcome: "ignored"; detail: string }

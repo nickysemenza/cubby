@@ -23,7 +23,7 @@ import {
   modelSwapSchema,
 } from "./responses-model-swap";
 
-export { emptyEvalUsage, evalUsageReport, type EvalUsage };
+export { emptyEvalUsage, evalUsageReport };
 
 /**
  * Shared plumbing for opt-in model evals: the candidate list, the

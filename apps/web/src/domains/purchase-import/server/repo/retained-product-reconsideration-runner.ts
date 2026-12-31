@@ -53,7 +53,7 @@ import { loadSellerVendors, orderLineProvenQuery } from "./order-line-proof";
 
 const log = createLogger("retained-product-reconsideration");
 
-export type CommitAcceptedSourceOrderReconciliationFn = (
+type CommitAcceptedSourceOrderReconciliationFn = (
   db: Database,
   raw: CommitAcceptedSourceOrderReconciliationInput,
   actor: ActorContext,
@@ -100,7 +100,7 @@ const unboundAcceptedLine = z.object({
 type UnboundAcceptedLine = z.infer<typeof unboundAcceptedLine>;
 type LineKey = Pick<UnboundAcceptedLine, "sourceOrderId" | "lineIndex">;
 
-export type LearnedSku = {
+type LearnedSku = {
   productId: ProductId;
   source: string;
   externalId: string;

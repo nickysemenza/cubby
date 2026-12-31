@@ -268,7 +268,7 @@ function useInspectorFloats(): boolean {
 }
 
 /** What the root panel tells its stack: its name, its key and its J/K. */
-export interface InspectorRoot {
+interface InspectorRoot {
   /** The landmark's name ("Task inspector"). */
   label: string;
   /** The root record's key; a new key starts a new path at the root. */
@@ -291,7 +291,7 @@ export interface InspectorLevel {
   pin?: InspectorPin;
 }
 
-export interface InspectorPin {
+interface InspectorPin {
   pinned: boolean;
   onChange: (pinned: boolean) => void;
 }

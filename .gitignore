@@ -103,3 +103,5 @@ apps/web/.e2e/
 
 # Vite+ generated Git hook dispatcher.
 .vite-hooks/_
+
+/.fallow/

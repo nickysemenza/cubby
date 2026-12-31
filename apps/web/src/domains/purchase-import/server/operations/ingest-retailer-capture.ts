@@ -75,7 +75,7 @@ async function readRunAccount(
 }
 
 /** A durable Browser Companion hold: why, and the receipt's replay aliases. */
-export type CaptureReviewHold = {
+type CaptureReviewHold = {
   detail: string;
   aliases?: readonly string[];
   unverified?: boolean;

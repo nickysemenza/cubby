@@ -364,7 +364,7 @@ export const activeShipmentPredicateSql = (alias: string, today: SQL): SQL => {
       OR (${a}.eta IS NOT NULL AND ${a}.eta >= ${today} - 3))`;
 };
 
-export type CalendarShipmentDateRow = {
+type CalendarShipmentDateRow = {
   id: string;
   shortcode: string;
   stage: "delivered" | "eta";
@@ -675,7 +675,7 @@ export function chooseOrderShipment(input: {
 }
 
 /** The three order identities an order-level message can reach a Shipment through. */
-export type OrderShipmentTargetsInput = {
+type OrderShipmentTargetsInput = {
   /** Required for the ShopOrder order-key and sibling-Email hops. */
   ledgerPartyId?: string | null;
   /** Hop a: Shipments on matched Purchases (and their linked ShopOrders). */

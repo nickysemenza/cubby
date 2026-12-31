@@ -147,7 +147,7 @@ const enumOf = <const Values extends readonly [string, ...string[]]>(
 const dateBoundSchema = dateRangeFields("d").dFrom;
 const idFilters = new Map<ShortcodeEntity, z.ZodType>();
 
-export type DerivedFilterFieldSpec =
+type DerivedFilterFieldSpec =
   | Readonly<{
       kind: "text";
       readKey?: string;

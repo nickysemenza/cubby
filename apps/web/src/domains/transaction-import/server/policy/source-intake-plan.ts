@@ -746,7 +746,7 @@ function planHeads(
 ): RowOutcome[] {
   const { retained, observedAt, source, accounts, supersededIds, locked } =
     loaded;
-  // oxlint-disable-next-line complexity -- Head selection combines evidence, ordering, withdrawal and conflict fences.
+  // fallow-override-threshold-next-line maxCyclomatic=158 -- Head selection combines evidence, ordering, withdrawal and conflict fences.
   return chosen.map((row): RowOutcome => {
     const ownerRef = ownerRefOf(row);
     const stored =

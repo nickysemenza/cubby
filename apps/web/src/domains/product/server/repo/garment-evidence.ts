@@ -4,7 +4,7 @@ import { productColorFamily } from "@cubby/schemas/product-color";
 export const garmentDecisionFields = ["garmentType"] as const;
 /** What new photo evidence can settle. Its color goes to the brand's Color. */
 export const garmentPhotoFields = [...garmentDecisionFields, "color"] as const;
-export type GarmentDecisionField = (typeof garmentDecisionFields)[number];
+type GarmentDecisionField = (typeof garmentDecisionFields)[number];
 
 export function isGarmentDecisionField(
   entity: string,

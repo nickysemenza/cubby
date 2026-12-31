@@ -413,7 +413,7 @@ export function formatFormulaTokenLabel(token: FormulaEditorToken): string {
   }
 }
 
-export type TokenCompileResult =
+type TokenCompileResult =
   | { readonly ok: true; readonly expression: PlotFormulaExpression }
   | { readonly ok: false; readonly error: string };
 

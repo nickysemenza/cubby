@@ -18,13 +18,13 @@ import {
   type MailboxClassificationStage,
   type MailboxCoverage,
 } from "@cubby/schemas/mailbox-research";
-import { sql, getTableName } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   type PgTableExtraConfigValue,
   boolean,
   check,
   doublePrecision,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -47,8 +47,7 @@ const emailClassificationApplication = z.enum([
   "applied",
   "unverified",
 ]);
-import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
-/* oxlint-disable import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables */
+import { baseTimestamps, namedFk, pkUuid } from "~/server/db/schema-primitives";
 import {
   email,
   image,
@@ -58,7 +57,11 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 
 import { aiUsage } from "./ai-usage";
-/* oxlint-enable import/no-cycle */
+
+const mailObservationFks = (table: {
+  emailId: AnyPgColumn;
+  runId: AnyPgColumn;
+}) => [namedFk(table.emailId, email.id), namedFk(table.runId, run.id)];
 
 export const emailCandidateObservation = pgTable(
   "EmailCandidateObservation",
@@ -70,32 +73,7 @@ export const emailCandidateObservation = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "EmailCandidateObservation",
-        "emailId",
-        getTableName(email),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }),
-    foreignKey({
-      name: [
-        "EmailCandidateObservation",
-        "runId",
-        getTableName(run),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
+    ...mailObservationFks(table),
     // The latest candidate observation per Email; also serves emailId-only probes.
     index("EmailCandidateObservation_email_created_idx").on(
       table.emailId,
@@ -133,45 +111,8 @@ export const emailClassificationObservation = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "EmailClassificationObservation",
-        "emailId",
-        getTableName(email),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }),
-    foreignKey({
-      name: [
-        "EmailClassificationObservation",
-        "runId",
-        getTableName(run),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
-    foreignKey({
-      name: [
-        "EmailClassificationObservation",
-        "usageId",
-        getTableName(aiUsage),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.usageId],
-      foreignColumns: [aiUsage.id],
-    }).onDelete("set null"),
+    ...mailObservationFks(table),
+    namedFk(table.usageId, aiUsage.id).onDelete("set null"),
     index("EmailClassificationObservation_email_idx").on(table.emailId),
     // A Run's classification observations in creation order.
     index("EmailClassificationObservation_runId_createdAt_idx")
@@ -217,26 +158,7 @@ export const emailRetrievalFailure = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "EmailRetrievalFailure",
-        "emailId",
-        getTableName(email),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }),
-    foreignKey({
-      name: ["EmailRetrievalFailure", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
+    ...mailObservationFks(table),
     index("EmailRetrievalFailure_email_idx").on(table.emailId),
     check(
       "EmailRetrievalFailure_httpStatus_check",
@@ -258,19 +180,7 @@ export const mailboxCursor = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "MailboxCursor",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
     uniqueIndex("MailboxCursor_party_provider_mailbox_key").on(
       table.ledgerPartyId,
       table.provider,
@@ -313,33 +223,9 @@ export const mailboxMessage = pgTable(
     providerRemovedAt: timestamp("providerRemovedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "MailboxMessage",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: ["MailboxMessage", "emailId", getTableName(email), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }).onDelete("set null"),
-    foreignKey({
-      name: ["MailboxMessage", "discoveryRunId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.discoveryRunId],
-      foreignColumns: [run.id],
-    }).onDelete("set null"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.emailId, email.id).onDelete("set null"),
+    namedFk(table.discoveryRunId, run.id).onDelete("set null"),
     uniqueIndex("MailboxMessage_party_provider_mailbox_message_key").on(
       table.ledgerPartyId,
       table.provider,
@@ -386,26 +272,8 @@ export const orderMail = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "OrderMail",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: ["OrderMail", "vendorId", getTableName(vendor), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.vendorId],
-      foreignColumns: [vendor.id],
-    }),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.vendorId, vendor.id),
     uniqueIndex("OrderMail_contentObjectKey_key")
       .on(table.contentObjectKey)
       .where(sql`${table.contentObjectKey} IS NOT NULL`),
@@ -433,19 +301,7 @@ export const orderMailEvent = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "OrderMailEvent",
-        "orderMailId",
-        getTableName(orderMail),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.orderMailId],
-      foreignColumns: [orderMail.id],
-    }),
+    namedFk(table.orderMailId, orderMail.id),
     uniqueIndex("OrderMailEvent_source_key").on(
       table.orderMailId,
       table.sourceKey,
@@ -472,26 +328,8 @@ export const orderMailAttachment = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "OrderMailAttachment",
-        "orderMailId",
-        getTableName(orderMail),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.orderMailId],
-      foreignColumns: [orderMail.id],
-    }),
-    foreignKey({
-      name: ["OrderMailAttachment", "imageId", getTableName(image), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.imageId],
-      foreignColumns: [image.id],
-    }),
+    namedFk(table.orderMailId, orderMail.id),
+    namedFk(table.imageId, image.id),
     uniqueIndex("OrderMailAttachment_provider_key").on(
       table.orderMailId,
       table.providerAttachmentId,

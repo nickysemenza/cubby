@@ -24,5 +24,3 @@ export function EntityCover({ entity, fallback, ...props }: EntityCoverProps) {
     />
   );
 }
-
-export type { EntityCoverProps };

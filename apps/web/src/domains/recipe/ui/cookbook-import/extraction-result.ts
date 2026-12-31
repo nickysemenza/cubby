@@ -12,7 +12,7 @@ import {
 import type { BookEstimate } from "./types";
 
 /** One finished run, in the shapes `upsertCookbook` takes. */
-export type StoredExtraction = {
+type StoredExtraction = {
   cookbook: CookbookExtraction;
   report: CookbookRunReport;
 };

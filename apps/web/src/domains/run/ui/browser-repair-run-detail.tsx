@@ -325,7 +325,7 @@ async function importBoundOrderViaChrome(
   return true;
 }
 
-export type InterventionDraft = { url: string; note: string };
+type InterventionDraft = { url: string; note: string };
 
 function deriveBrowserRepairModel(
   run: RunDetail,
@@ -686,9 +686,7 @@ export function useBrowserRepairController({
   };
 }
 
-export type BrowserRepairController = ReturnType<
-  typeof useBrowserRepairController
->;
+type BrowserRepairController = ReturnType<typeof useBrowserRepairController>;
 
 /** Needs-you Chrome prompt, built on `Alert` with draft survival across polls and sends. */
 export function RepairInterventionAlert({

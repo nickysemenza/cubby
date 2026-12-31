@@ -14,7 +14,7 @@ import { isExpectedAppError } from "./app-error";
  * and deferred work, a newer claim owns superseded work, and an external
  * site's refusal is that site's behaviour.
  */
-export type UnreportedReason =
+type UnreportedReason =
   | "refusal"
   | "cancelled"
   | "retryable"

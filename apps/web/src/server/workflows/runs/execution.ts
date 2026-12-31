@@ -24,7 +24,7 @@ type ExecutionFence = Readonly<{
  * One Run's execution under its claim. Workflow code reads
  * the generation it runs under and fences its writes on `live`.
  */
-export type RunExecution = Readonly<{
+type RunExecution = Readonly<{
   runId: string;
   /** The execution generation `Run.progress.attempt` records. */
   generation: number;

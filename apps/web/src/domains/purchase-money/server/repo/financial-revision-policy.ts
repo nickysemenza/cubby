@@ -5,7 +5,7 @@ import { AMOUNT_REVISION_TIP_CEILING_PERCENT } from "@cubby/schemas/financial-bo
  * minor units (positive = money out), so the ceiling never rounds.
  */
 
-export type TipDeltaCheck =
+type TipDeltaCheck =
   | { ok: true; delta: bigint }
   | { ok: false; reason: string };
 
@@ -47,14 +47,14 @@ export type RevisionObservation = {
   createdAt: Date;
 };
 
-export type RevisionOccurrence = {
+type RevisionOccurrence = {
   identityKind: string | null;
   reviewState: string | null;
   currentObservationId: string | null;
   withdrawnAt: Date | null;
 };
 
-export type PendingPostedPair<O extends RevisionObservation> =
+type PendingPostedPair<O extends RevisionObservation> =
   | { ok: true; pending: O; posted: O }
   | { ok: false; reason: string };
 
@@ -153,14 +153,14 @@ export type TipEvidenceLine = {
   foreign: boolean;
 };
 
-export type TipEvidenceReceipt = {
+type TipEvidenceReceipt = {
   id: string;
   currency: string | null;
   printedGrandTotalMinor: bigint | null;
   tipMinor: bigint | null;
 };
 
-export type TipEvidence =
+type TipEvidence =
   | {
       ok: true;
       evidence:

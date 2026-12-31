@@ -2,7 +2,7 @@
  * A shipment's human display name, derived from its purchase/products, optional
  * custom description, vendor, and carrier — never embedding raw tracking numbers.
  */
-export type ShipmentDisplayNameInput = {
+type ShipmentDisplayNameInput = {
   name?: string | null;
   vendorName?: string | null;
   carrierName?: string | null;

@@ -35,13 +35,12 @@ import type {
   StoredRecipeInstruction,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
-import { sql, getTableName } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
   check,
   doublePrecision,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -56,6 +55,7 @@ import { z } from "zod";
 
 import {
   baseTimestamps,
+  namedFk,
   pkUuid,
   softDeletedAt,
 } from "~/server/db/schema-primitives";
@@ -86,19 +86,7 @@ export const productUnitMappings = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ProductUnitMapping",
-        "productId",
-        getTableName(product),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }),
+    namedFk(table.productId, product.id),
     index("ProductUnitMapping_productId_idx").on(table.productId),
   ],
 );
@@ -122,19 +110,7 @@ export const productConversionCoverage = pgTable(
     computedAt: timestamp("computedAt", { mode: "date" }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ProductConversionCoverage",
-        "productId",
-        getTableName(product),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }).onDelete("cascade"),
+    namedFk(table.productId, product.id).onDelete("cascade"),
     index("ProductConversionCoverage_tier_idx").on(table.coverageTier),
     index("ProductConversionCoverage_island_idx").on(table.islandCount),
     index("ProductConversionCoverage_status_idx").on(table.status),
@@ -162,19 +138,7 @@ export const catalogTable = pgTable(
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "CatalogTable",
-        "categoryId",
-        getTableName(productCategory),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.categoryId],
-      foreignColumns: [productCategory.id],
-    }).onDelete("cascade"),
+    namedFk(table.categoryId, productCategory.id).onDelete("cascade"),
     index("CatalogTable_categoryId_idx").on(table.categoryId, table.position),
   ],
 );
@@ -212,32 +176,8 @@ export const productCatalogEntry = pgTable(
     updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ProductCatalogEntry",
-        "productId",
-        getTableName(product),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: [
-        "ProductCatalogEntry",
-        "tableId",
-        getTableName(catalogTable),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.tableId],
-      foreignColumns: [catalogTable.id],
-    }).onDelete("set null"),
+    namedFk(table.productId, product.id).onDelete("cascade"),
+    namedFk(table.tableId, catalogTable.id).onDelete("set null"),
     index("ProductCatalogEntry_groupKey_idx")
       .on(table.groupKey)
       .where(sql`${table.groupKey} IS NOT NULL`),
@@ -262,13 +202,7 @@ export const recipeSection = pgTable(
     sortOrder: integer("sortOrder"),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["RecipeSection", "recipeId", getTableName(recipe), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.recipeId],
-      foreignColumns: [recipe.id],
-    }),
+    namedFk(table.recipeId, recipe.id),
     index("RecipeSection_recipeId_idx").on(table.recipeId),
     index("RecipeSection_createdAt_idx").on(table.createdAt),
   ],
@@ -306,45 +240,9 @@ export const recipeSectionIngredient = pgTable(
       "RecipeSectionIngredient_retainedFraction_check",
       sql`${table.retainedFraction} IS NULL OR (${table.retainedFraction} > 0 AND ${table.retainedFraction} <= 1)`,
     ),
-    foreignKey({
-      name: [
-        "RecipeSectionIngredient",
-        "recipeSectionId",
-        getTableName(recipeSection),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.recipeSectionId],
-      foreignColumns: [recipeSection.id],
-    }),
-    foreignKey({
-      name: [
-        "RecipeSectionIngredient",
-        "ingredientId",
-        getTableName(ingredient),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ingredientId],
-      foreignColumns: [ingredient.id],
-    }),
-    foreignKey({
-      name: [
-        "RecipeSectionIngredient",
-        "subRecipeId",
-        getTableName(recipe),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.subRecipeId],
-      foreignColumns: [recipe.id],
-    }),
+    namedFk(table.recipeSectionId, recipeSection.id),
+    namedFk(table.ingredientId, ingredient.id),
+    namedFk(table.subRecipeId, recipe.id),
     check(
       "RecipeSectionIngredient_target_xor_check",
       sql`(${table.ingredientId} IS NULL) <> (${table.subRecipeId} IS NULL)`,
@@ -377,45 +275,12 @@ export const recipeSectionIngredientOption = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "RecipeSectionIngredientOption",
-        "recipeSectionIngredientId",
-        getTableName(recipeSectionIngredient),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.recipeSectionIngredientId],
-      foreignColumns: [recipeSectionIngredient.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: [
-        "RecipeSectionIngredientOption",
-        "ingredientId",
-        getTableName(ingredient),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ingredientId],
-      foreignColumns: [ingredient.id],
-    }),
-    foreignKey({
-      name: [
-        "RecipeSectionIngredientOption",
-        "subRecipeId",
-        getTableName(recipe),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.subRecipeId],
-      foreignColumns: [recipe.id],
-    }),
+    namedFk(
+      table.recipeSectionIngredientId,
+      recipeSectionIngredient.id,
+    ).onDelete("cascade"),
+    namedFk(table.ingredientId, ingredient.id),
+    namedFk(table.subRecipeId, recipe.id),
     check(
       "RecipeSectionIngredientOption_target_xor_check",
       sql`(${table.ingredientId} IS NULL) <> (${table.subRecipeId} IS NULL)`,
@@ -466,20 +331,8 @@ export const mealRecipe = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["MealRecipe", "mealId", getTableName(meal), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.mealId],
-      foreignColumns: [meal.id],
-    }),
-    foreignKey({
-      name: ["MealRecipe", "recipeId", getTableName(recipe), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.recipeId],
-      foreignColumns: [recipe.id],
-    }),
+    namedFk(table.mealId, meal.id),
+    namedFk(table.recipeId, recipe.id),
     index("MealRecipe_mealId_idx").on(table.mealId),
     index("MealRecipe_recipeId_idx").on(table.recipeId),
     index("MealRecipe_decisionTotals_stale_idx")
@@ -515,39 +368,9 @@ export const mealRecipePortion = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "MealRecipePortion",
-        "mealRecipeId",
-        getTableName(mealRecipe),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.mealRecipeId],
-      foreignColumns: [mealRecipe.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: ["MealRecipePortion", "mealId", getTableName(meal), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.mealId],
-      foreignColumns: [meal.id],
-    }),
-    foreignKey({
-      name: [
-        "MealRecipePortion",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.mealRecipeId, mealRecipe.id).onDelete("cascade"),
+    namedFk(table.mealId, meal.id),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
     uniqueIndex("MealRecipePortion_live_source_target_eater_key")
       .on(table.mealRecipeId, table.mealId, table.ledgerPartyId)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -595,46 +418,10 @@ export const mealFoodEntry = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["MealFoodEntry", "mealId", getTableName(meal), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.mealId],
-      foreignColumns: [meal.id],
-    }),
-    foreignKey({
-      name: [
-        "MealFoodEntry",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: [
-        "MealFoodEntry",
-        "ingredientId",
-        getTableName(ingredient),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ingredientId],
-      foreignColumns: [ingredient.id],
-    }),
-    foreignKey({
-      name: ["MealFoodEntry", "productId", getTableName(product), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }),
+    namedFk(table.mealId, meal.id),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.ingredientId, ingredient.id),
+    namedFk(table.productId, product.id),
     index("MealFoodEntry_mealId_idx").on(table.mealId),
     index("MealFoodEntry_ledgerPartyId_idx").on(table.ledgerPartyId),
     index("MealFoodEntry_ingredientId_idx").on(table.ingredientId),

@@ -13,7 +13,7 @@ import { formatPlainDate } from "~/lib/plain-date";
 const PLAIN_DATE_INPUT_ERROR =
   "Couldn’t understand that date. Try ‘Aug 18, 2026’ or ‘next Friday’.";
 
-export type PlainDateInputResult =
+type PlainDateInputResult =
   | { ok: true; value: string | null }
   | { ok: false; error: string };
 

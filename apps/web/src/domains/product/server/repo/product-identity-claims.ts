@@ -37,7 +37,7 @@ const receiptBindings = retainedProductIdentifierClaim
   .pick({ bindingId: true, productId: true, lineIndex: true })
   .array();
 
-export type DroppedProductIdentifierClaim = {
+type DroppedProductIdentifierClaim = {
   productId: string;
   bindingId: string;
   productUrl: string | null;

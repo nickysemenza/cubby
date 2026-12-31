@@ -9,7 +9,7 @@ import { z } from "zod";
 
 export type SchemaOutput<S extends z.ZodType> = z.output<S>;
 
-export type RelationListSpec = Readonly<{
+type RelationListSpec = Readonly<{
   entity: ShortcodeEntity;
   relation: string;
   rowSchema: ParseableSchema;

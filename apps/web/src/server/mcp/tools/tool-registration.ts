@@ -126,7 +126,7 @@ const declaredPiRisk = z.looseObject({
 
 export type ToolArguments = AgentToolArguments;
 /** Every distinct entity a call acted on, in input order. */
-export type ToolEntityExtractor = (params: ToolArguments) => readonly string[];
+type ToolEntityExtractor = (params: ToolArguments) => readonly string[];
 type ToolExtra = Parameters<ToolCallback<typeof emptyInputSchema>>[1];
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 

@@ -16,8 +16,6 @@ import type {
   NativeWorkflowCommand,
 } from "./native-ir.ts";
 
-export type { NativeContract } from "./native-ir.ts";
-
 const hasNoInput = (schema: z.ZodType): boolean => {
   let current = schema;
   while (
@@ -147,7 +145,7 @@ const registerRecordSchemas = (
   return projectedRecords;
 };
 
-export interface CollectNativeContractOptions {
+interface CollectNativeContractOptions {
   /**
    * When true (default), only operations declaring `native` on their contract
    * are projected into `operations` and `models`; all HTTP operations remain in

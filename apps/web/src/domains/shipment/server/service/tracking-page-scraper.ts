@@ -69,7 +69,7 @@ export type TrackingPageParcel = {
   expectedText?: string;
 };
 
-export type TrackingPageReading =
+type TrackingPageReading =
   | {
       outcome: "read";
       via: "json_ld" | "page_text" | "model";

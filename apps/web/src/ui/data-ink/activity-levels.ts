@@ -5,7 +5,7 @@ export interface ActivityDay {
   count: number;
 }
 
-export interface LeveledActivity {
+interface LeveledActivity {
   date: string;
   count: number;
   level: number;

@@ -23,7 +23,7 @@ import {
   type RankingOutcome,
   type RankingScope,
 } from "@cubby/schemas/ranking";
-import { getTableName, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
@@ -41,6 +41,7 @@ import {
 
 import {
   baseTimestamps,
+  namedFk,
   pkUuid,
   softDeletedAt,
 } from "~/server/db/schema-primitives";
@@ -74,20 +75,8 @@ export const outingSet = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["OutingSet", "outingId", getTableName(outing), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.outingId],
-      foreignColumns: [outing.id],
-    }),
-    foreignKey({
-      name: ["OutingSet", "placeOverrideId", getTableName(place), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.placeOverrideId],
-      foreignColumns: [place.id],
-    }),
+    namedFk(table.outingId, outing.id),
+    namedFk(table.placeOverrideId, place.id),
     uniqueIndex("OutingSet_publicSlug_key")
       .on(table.publicSlug)
       .where(
@@ -118,26 +107,8 @@ export const outingSetArtist = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "OutingSetArtist",
-        "outingSetId",
-        getTableName(outingSet),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.outingSetId],
-      foreignColumns: [outingSet.id],
-    }),
-    foreignKey({
-      name: ["OutingSetArtist", "artistId", getTableName(artist), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.artistId],
-      foreignColumns: [artist.id],
-    }),
+    namedFk(table.outingSetId, outingSet.id),
+    namedFk(table.artistId, artist.id),
     uniqueIndex("OutingSetArtist_outingSetId_position_key")
       .on(table.outingSetId, table.position)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -166,26 +137,8 @@ export const outingAttendance = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["OutingAttendance", "outingId", getTableName(outing), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.outingId],
-      foreignColumns: [outing.id],
-    }),
-    foreignKey({
-      name: [
-        "OutingAttendance",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.outingId, outing.id),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
     uniqueIndex("OutingAttendance_outingId_ledgerPartyId_key")
       .on(table.outingId, table.ledgerPartyId)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -216,32 +169,8 @@ export const outingSetAttendance = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "OutingSetAttendance",
-        "outingSetId",
-        getTableName(outingSet),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.outingSetId],
-      foreignColumns: [outingSet.id],
-    }),
-    foreignKey({
-      name: [
-        "OutingSetAttendance",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.outingSetId, outingSet.id),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
     uniqueIndex("OutingSetAttendance_outingSetId_ledgerPartyId_key")
       .on(table.outingSetId, table.ledgerPartyId)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -288,59 +217,11 @@ export const rankingComparison = pgTable(
     voidedAt: timestamp("voidedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "RankingComparison",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: [
-        "RankingComparison",
-        "outingSetAId",
-        getTableName(outingSet),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.outingSetAId],
-      foreignColumns: [outingSet.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: [
-        "RankingComparison",
-        "outingSetBId",
-        getTableName(outingSet),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.outingSetBId],
-      foreignColumns: [outingSet.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: ["RankingComparison", "recipeAId", getTableName(recipe), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.recipeAId],
-      foreignColumns: [recipe.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: ["RankingComparison", "recipeBId", getTableName(recipe), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.recipeBId],
-      foreignColumns: [recipe.id],
-    }).onDelete("restrict"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.outingSetAId, outingSet.id).onDelete("restrict"),
+    namedFk(table.outingSetBId, outingSet.id).onDelete("restrict"),
+    namedFk(table.recipeAId, recipe.id).onDelete("restrict"),
+    namedFk(table.recipeBId, recipe.id).onDelete("restrict"),
     foreignKey({
       name: "RankingComparison_productAId_Product_id_fk",
       columns: [table.productAId],

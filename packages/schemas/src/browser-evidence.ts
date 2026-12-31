@@ -152,7 +152,7 @@ export const browserTrackingStatus = z.enum([
   "delivered",
   "exception",
 ]);
-export type BrowserTrackingStatus = z.infer<typeof browserTrackingStatus>;
+type BrowserTrackingStatus = z.infer<typeof browserTrackingStatus>;
 
 export const browserEvidenceRefusal = z.enum([
   "permission",

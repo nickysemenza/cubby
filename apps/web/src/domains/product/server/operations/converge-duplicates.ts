@@ -224,7 +224,7 @@ export const isReviewQuestionPair = (pair: {
 export const productPairDedupeKey = (a: string, b: string) =>
   researchDuplicateKey(`product:${a}`, `product:${b}`);
 
-export type ConvergePhotoPurchaseDuplicatesOptions = {
+type ConvergePhotoPurchaseDuplicatesOptions = {
   /** Exclusive pair cursor from the preceding page of this sweep. */
   after?: string | null;
   /** Count what would happen without merging or opening questions. */
@@ -236,7 +236,7 @@ export type ConvergePhotoPurchaseDuplicatesOptions = {
   vectorStore?: Pick<VectorStorePort, "configured" | "getByIds">;
 };
 
-export type ConvergePhotoPurchaseDuplicatesResult = {
+type ConvergePhotoPurchaseDuplicatesResult = {
   scanned: number;
   merged: number;
   questionsOpened: number;

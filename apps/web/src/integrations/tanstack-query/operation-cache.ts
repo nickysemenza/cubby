@@ -249,7 +249,7 @@ function readsOtherRecords(query: Query) {
  * `now` rereads at once; `soon` joins the next bounded pass over image work;
  * `landing` asks again once the read in flight lands, which may bring the image.
  */
-export type ChangeUrgency = "now" | "soon" | "landing";
+type ChangeUrgency = "now" | "soon" | "landing";
 
 function whenShown(
   query: Query,

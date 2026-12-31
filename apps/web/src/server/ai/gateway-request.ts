@@ -100,12 +100,12 @@ export interface GatewayControls {
 }
 
 /** {@link GatewayControls} scoped to one gateway, as `AI.run` takes them. */
-export interface WorkersAiRunGateway extends GatewayControls {
+interface WorkersAiRunGateway extends GatewayControls {
   id: string;
 }
 
 /** The documented `cf-aig-*` headers; each control's header is sent only when set. */
-export interface GatewayControlHeaders {
+interface GatewayControlHeaders {
   "cf-aig-metadata": string;
   "cf-aig-skip-cache"?: string;
   "cf-aig-cache-ttl"?: string;

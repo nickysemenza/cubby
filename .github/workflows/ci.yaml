@@ -250,6 +250,9 @@ jobs:
       NODE_OPTIONS: "--max-old-space-size=4096"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Clone checks compare with the common ancestor of the PR and main.
+          fetch-depth: 0
       - id: setup
         uses: ./.github/actions/setup-node-with-deps
       - name: Validate workspace

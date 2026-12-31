@@ -373,7 +373,7 @@ export type ProjectTree = {
  * the folded date window ({@link aggregateSubtreeDates}) for every project in
  * the tree.
  */
-export type ProjectSubtreeRollups = ProjectTree & {
+type ProjectSubtreeRollups = ProjectTree & {
   ownRollups: Map<ProjectId, ProjectOwnRollup>;
   /** Own live task/expense dates, before descendant folds or manual overrides. */
   ownContentDates: Map<ProjectId, ProjectContentDates>;
@@ -382,7 +382,7 @@ export type ProjectSubtreeRollups = ProjectTree & {
 };
 
 /** The live load also names each project's unpriced Expenses. */
-export type LiveProjectSubtreeRollups = ProjectSubtreeRollups & {
+type LiveProjectSubtreeRollups = ProjectSubtreeRollups & {
   unpricedExpenseIds: ReadonlyMap<ProjectId, readonly string[]>;
 };
 

@@ -34,7 +34,7 @@ interface RelationListPage<TRow> {
 }
 
 /** Repository-side seam used by generated entity relation bindings. */
-export interface EntityRelationMutationAdapter<TItem, TRow> {
+interface EntityRelationMutationAdapter<TItem, TRow> {
   /** The owner's current rows, read for the kernel `listRelation` action. */
   list(db: Database, ownerShortcode: string): Promise<TRow[]>;
   listPage(
@@ -64,7 +64,7 @@ type LinkTo<K extends EntityLinkKind> = (typeof ENTITY_LINK_KINDS)[K]["to"];
  * preflight its mutation refuses on, and the audited writes. Ids arrive
  * resolved to the link's declared endpoint entities.
  */
-export interface LinkRelationSpec<
+interface LinkRelationSpec<
   K extends EntityLinkKind,
   TItem extends { id: string },
   TRow,

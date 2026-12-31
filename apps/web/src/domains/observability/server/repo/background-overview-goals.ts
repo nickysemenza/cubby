@@ -57,7 +57,7 @@ import {
   unknownGoal,
 } from "./overview-shared";
 
-export type GoalProjectionContext = {
+type GoalProjectionContext = {
   now: Date;
   accountLimit: number;
   snapshot: BackgroundOverviewSnapshot;

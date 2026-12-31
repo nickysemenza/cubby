@@ -19,7 +19,7 @@ import {
 } from "~/domains/product/server/repo/order-line-cover";
 import type { Database } from "~/server/db";
 
-export type OrderLineEnrichmentOutcome = {
+type OrderLineEnrichmentOutcome = {
   requestedCovers: ProductId[];
   conflicts: OrderLineCoverConflict[];
 };

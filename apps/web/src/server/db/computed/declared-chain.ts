@@ -23,10 +23,10 @@ import { type SQL, sql } from "drizzle-orm";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 
 /** A field that declares `resolution.chain`. */
-export type ChainField<E extends Entity> = GeneratedChainField<E>;
+type ChainField<E extends Entity> = GeneratedChainField<E>;
 
 /** The declared rung keys of a chain, in no particular order. */
-export type ChainRungKey<
+type ChainRungKey<
   E extends Entity,
   F extends ChainField<E>,
 > = GeneratedChainRungKey<E, F>;

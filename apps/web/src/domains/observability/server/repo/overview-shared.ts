@@ -199,7 +199,7 @@ export const PRODUCT_RESEARCH_GAP_SQL = sql`q.checks IS NOT NULL AND EXISTS (
   WHERE c.v = ${checkState.gap} AND c.k = ANY(${textArrayParam(researchCheckKeys)})
 )`;
 
-export type GoalTotals = {
+type GoalTotals = {
   done: number;
   total: number;
   open: number;

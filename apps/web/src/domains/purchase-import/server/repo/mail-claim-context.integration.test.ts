@@ -18,10 +18,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
-import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import { readOrderReviewCandidates } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { historyDeferredEmailSql } from "~/server/db/computed/mail-history";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";

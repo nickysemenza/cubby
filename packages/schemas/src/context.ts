@@ -44,7 +44,7 @@ export function clientAppName(reported: string): string {
   return CLIENT_APP_NAMES[name.toLowerCase()] ?? name;
 }
 
-export interface ActorAttribution {
+interface ActorAttribution {
   writeSource?: WriteSource;
   /** Verified producer when a session or the Pi acts for a member. */
   agentId?: string | null;

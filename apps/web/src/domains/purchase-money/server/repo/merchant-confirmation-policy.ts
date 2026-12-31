@@ -41,7 +41,7 @@ type LiveVendorIdentityRow = {
   aliases: string[];
 };
 
-export type MerchantConfirmationContext = {
+type MerchantConfirmationContext = {
   liveVendors: readonly LiveVendorIdentityRow[];
   distinctVendors: ReadonlySet<string>;
 };

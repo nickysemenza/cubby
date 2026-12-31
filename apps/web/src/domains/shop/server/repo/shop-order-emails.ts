@@ -48,7 +48,7 @@ export interface EmailPill {
   name: string;
 }
 
-export interface ShopOrderPill {
+interface ShopOrderPill {
   id: ShortcodeFor<"shopOrder">;
   name: string;
 }
@@ -178,7 +178,7 @@ function distinctiveTitlePrefix(displayName: string): string | null {
   return trimmed.slice(0, SUBJECT_PREFIX_SLICE).toLowerCase();
 }
 
-export interface ShopOrderMatchCandidate {
+interface ShopOrderMatchCandidate {
   source: string;
   displayName: string;
   sellerName: string | null;
@@ -186,7 +186,7 @@ export interface ShopOrderMatchCandidate {
   placedAt: Date | null;
 }
 
-export interface EmailMatchCandidate {
+interface EmailMatchCandidate {
   sender: string | null;
   subject: string | null;
   receivedAt: Date | null;
@@ -246,7 +246,7 @@ export function emailMatchesShopOrderContent(
 }
 
 /** A member's receivedAt range that can hold a content-matched Email. */
-export interface ShopOrderEmailWindow {
+interface ShopOrderEmailWindow {
   ledgerPartyId: LedgerPartyId;
   from: Date;
   to: Date;

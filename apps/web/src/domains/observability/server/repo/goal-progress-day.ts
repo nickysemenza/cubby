@@ -49,7 +49,7 @@ type QualityScorecardRow = {
   checkCounts?: Record<string, { open: number; applicable: number }>;
 };
 
-export type HouseholdGoalFractionInputs = {
+type HouseholdGoalFractionInputs = {
   mailboxes?:
     | readonly {
         searchesCompleted: number;

@@ -81,7 +81,7 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
        each later switching back to the default profile. */
     {
       name: "Gmail profile tests",
-      testMatch: /(^|\/)gmail\.[^/]*\.spec\.ts$/,
+      testMatch: "**/gmail.*.spec.ts",
       workers: 1,
       use: {
         workerdProfile: "gmail",
@@ -91,21 +91,24 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
        option, so they share this project's workers. */
     {
       name: "Authenticated tests",
-      testMatch: /\.spec\.ts$/,
-      testIgnore:
-        /(^|\/)(gmail\.[^/]*|purchase-import-run|household-exploration)\.spec\.ts$/,
+      testMatch: "**/*.spec.ts",
+      testIgnore: [
+        "**/gmail.*.spec.ts",
+        "**/purchase-import-run.spec.ts",
+        "**/household-exploration.spec.ts",
+      ],
     },
     /* Opt-in screenshot/exploration lane; never splits regression workers. */
     {
       name: "Household exploration",
-      testMatch: /(^|\/)household-exploration\.spec\.ts$/,
+      testMatch: "**/household-exploration.spec.ts",
       workers: 1,
     },
     /* The purchase agent with a scripted model: an informative CI lane
        (`test:e2e:ci:purchase-import`), outside the required desktop shards. */
     {
       name: "Purchase import agent",
-      testMatch: /(^|\/)purchase-import-run\.spec\.ts$/,
+      testMatch: "**/purchase-import-run.spec.ts",
     },
   ],
 

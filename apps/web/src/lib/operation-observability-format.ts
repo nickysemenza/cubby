@@ -21,7 +21,7 @@ export type OperationTraceContext = {
 
 export type OperationHeaders = Record<string, string>;
 
-export type OperationTraceAttributes = Record<string, string>;
+type OperationTraceAttributes = Record<string, string>;
 
 export const operationTraceName = (context: OperationTraceContext): string =>
   `start.${context.kind}.${context.operation}`;

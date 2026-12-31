@@ -12,12 +12,12 @@ import type { Database } from "~/server/db";
 import { triggerDocumentSearchSync } from "~/server/generic/search/service/document-search.service";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
 
-export interface R2EventMessageEntry {
+interface R2EventMessageEntry {
   readonly event: R2EventNotification;
   readonly message: BackgroundQueueBatch["messages"][number];
 }
 
-export interface R2EventHandlerOptions {
+interface R2EventHandlerOptions {
   readonly bucketName: string;
   readonly keyPrefix: string;
   readonly captureException: (error: UnparsedError) => void;

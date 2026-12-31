@@ -49,7 +49,7 @@ export function arePurchasersCompatible(
   return leftPartyId === rightPartyId;
 }
 
-export type BankTxMatchInput = {
+type BankTxMatchInput = {
   provedPaymentId?: string | null;
   /** Purchases whose payment evidence independently anchored this charge within `POSTING_WINDOW_DAYS` of a proved `chargedAt` or shipment invoice date. */
   provedAnchorPurchaseIds?: ReadonlySet<string>;

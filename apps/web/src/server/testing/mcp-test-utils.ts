@@ -203,7 +203,7 @@ export function registerTestTool<
 }
 
 /** Only the members a tool under test reads; absent handles stay null. */
-export type McpTestRequestContext = {
+type McpTestRequestContext = {
   [Key in keyof McpRequestContext]?: McpRequestContext[Key] | null;
 };
 

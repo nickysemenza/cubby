@@ -1,6 +1,6 @@
 import { sleep } from "~/lib/retry";
 
-export type DoRetryPlatform = {
+type DoRetryPlatform = {
   random(): number;
   wait(ms: number, signal?: AbortSignal): Promise<void>;
 };

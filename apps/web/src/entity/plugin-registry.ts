@@ -11,7 +11,7 @@ import {
 } from "./plugin-loader-core";
 import type { AnyEntityWebPlugin } from "./plugin-types";
 
-export type EntityWebPluginLoader = (
+type EntityWebPluginLoader = (
   entity: Entity,
 ) => Promise<AnyEntityWebPlugin | null>;
 

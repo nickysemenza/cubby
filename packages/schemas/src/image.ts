@@ -149,7 +149,7 @@ export const isDisplayableImageFile = (file: DisplayableFile): boolean =>
     ({ field, values }) => !values.some((value) => file[field] === value),
   );
 
-export type PartitionedEntityFiles<T> = { images: T[]; documents: T[] };
+type PartitionedEntityFiles<T> = { images: T[]; documents: T[] };
 
 export const partitionEntityFiles = <T extends { contentType: string }>(
   files: T[],
@@ -616,7 +616,6 @@ export type SetPerceptualHashesOutput = z.infer<
 // `attachableImageEntity` is. Gallery, cover, and logo storage modes are all
 // authoritative association targets.
 export {
-  imageAssociationRole,
   imageAssociationSchema,
   type ImageAssociation,
 } from "./image-processing";

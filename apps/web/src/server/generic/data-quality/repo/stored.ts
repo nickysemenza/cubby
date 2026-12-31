@@ -14,8 +14,8 @@ import { workQueueGapViews } from "@cubby/schemas/work-queue";
 import { and, eq, getTableName, inArray, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import {
   hasActiveJobTelemetry,
   recordDatabaseJobOutcomes,
@@ -109,12 +109,12 @@ const rawQualityExceptionSchema = z.object({
 
 export type RawQualityException = z.infer<typeof rawQualityExceptionSchema>;
 
-export type QualityExceptionScope = {
+type QualityExceptionScope = {
   kind: ScoredEntity;
   ids: readonly string[];
 };
 
-export type QualityDirtyChecks = {
+type QualityDirtyChecks = {
   /** Sweeps and open tables where any `DerivedDirtyTarget` row marks stale. */
   readonly unconditionalComputes: readonly string[];
   /** Captured tables where `op = 'update'` marks stale only on watched columns, NULL columns, or broad writes. */
@@ -581,7 +581,7 @@ export async function loadPublishedQuality(
   });
 }
 
-export type QualityPublication = {
+type QualityPublication = {
   entityId: string;
   kind: ScoredEntity;
   rulesVersion: number;

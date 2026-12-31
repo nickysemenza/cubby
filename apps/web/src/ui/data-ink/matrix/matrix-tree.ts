@@ -20,7 +20,7 @@ export interface FlattenedMatrixRow<T> {
   data: T;
 }
 
-export interface FlattenMatrixTreeOptions<T> {
+interface FlattenMatrixTreeOptions<T> {
   expandedIds: ReadonlySet<string>;
   /** Expand every visible branch regardless of `expandedIds` (e.g. search active). */
   forceExpandAll?: boolean;

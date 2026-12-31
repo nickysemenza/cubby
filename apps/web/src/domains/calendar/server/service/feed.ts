@@ -26,7 +26,7 @@ const responseHeaders = (
   "X-Cubby-Calendar-Items": String(result.itemCount),
 });
 
-export type CalendarFeedStateResolver = (
+type CalendarFeedStateResolver = (
   origin: string,
 ) => Promise<CalendarFeedState | null>;
 

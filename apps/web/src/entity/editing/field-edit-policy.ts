@@ -54,7 +54,7 @@ const CONSEQUENTIAL_FIELD_REASONS: Partial<
   },
 };
 
-export type FieldEditMode = "inline" | "explicit" | "readonly";
+type FieldEditMode = "inline" | "explicit" | "readonly";
 
 /**
  * Parent pickers on category taxonomies may target `groupOnly` containers;

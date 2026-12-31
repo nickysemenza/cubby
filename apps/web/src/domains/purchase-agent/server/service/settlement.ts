@@ -9,7 +9,7 @@ import type { z } from "zod";
 
 import type { RunServices } from "./environment";
 
-export type SettlementReport =
+type SettlementReport =
   | { kind: "reconcile" }
   | { kind: "fail"; failureCode: AgentFailureCode; detail: string };
 

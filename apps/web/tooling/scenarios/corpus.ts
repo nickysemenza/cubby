@@ -94,7 +94,7 @@ const storageOptions = z.object({
   keyPrefix: z.string().min(1),
   referenceDate: plainDate.optional(),
 });
-export type HouseholdStorage = z.infer<typeof storageOptions>;
+type HouseholdStorage = z.infer<typeof storageOptions>;
 
 type FixtureImageLabel = "shirt" | "boots" | "label";
 /**

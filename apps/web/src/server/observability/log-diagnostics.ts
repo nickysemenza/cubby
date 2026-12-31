@@ -1,4 +1,4 @@
-export type SerializedLogValue =
+type SerializedLogValue =
   | string
   | number
   | boolean

@@ -3,10 +3,7 @@ import type {
   ScheduledJobCadence,
 } from "@cubby/schemas/scheduled-jobs";
 
-export type LiveScheduledJobCadence = Exclude<
-  ScheduledJobCadence,
-  "event_driven"
->;
+type LiveScheduledJobCadence = Exclude<ScheduledJobCadence, "event_driven">;
 
 export type ScheduledJobDescriptor = Pick<
   ScheduledJob,
@@ -197,7 +194,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
   cadence: LiveScheduledJobCadence;
 })[];
 
-export type LiveScheduledJobDescriptor =
+type LiveScheduledJobDescriptor =
   (typeof LIVE_SCHEDULED_JOB_DESCRIPTORS)[number];
 
 export type LiveScheduledJobKey = LiveScheduledJobDescriptor["key"];

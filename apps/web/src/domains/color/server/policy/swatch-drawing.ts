@@ -18,7 +18,7 @@ export interface DrawingWords {
   readonly after: string;
 }
 
-export interface DrawingShade {
+interface DrawingShade {
   readonly hex: string;
   readonly family: ProductColorFamily | null;
 }

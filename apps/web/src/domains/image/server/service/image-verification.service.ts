@@ -17,7 +17,7 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("image-verification");
 
-export type ImageVerificationResult = {
+type ImageVerificationResult = {
   imageId: string;
   storageStatus: "available" | "missing" | "metadata_mismatch";
   /** `verified` only when every pixel row decoded; see `InspectedImageFile`. */

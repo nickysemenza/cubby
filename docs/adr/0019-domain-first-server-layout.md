@@ -47,11 +47,12 @@ product concept or workflow. Include only the parts it uses.
   takes typed plain data and returns decisions without a database handle,
   network, locks or an implicit clock. Repository code loads its inputs and
   applies its output. Table imports used only for row types are erased.
-- **Layer direction.** `cubby/domain-layers` (oxlint) allows imports only to the
-  same or a lower role — `operations` → `service` → `repo` → `db` — in any
-  domain. The entry points `http/`, `mcp/`, `worker/`, and `workflows/` import like
-  `operations` but are imported as platform infrastructure
-  (`workflows/runs/execution`, `http/request-context`). `ai/repo/` ranks as `repo`.
+- **Layer direction.** Fallow checks resolved imports against the zones and
+  rules in [`.fallowrc.jsonc`](../../.fallowrc.jsonc). Domain imports flow from
+  `operations` to `service` to `repo` to `db`, even across domains. HTTP, Worker, workflow
+  and operation-handler entry points compose domain services. MCP and the
+  rest of server core consume domain behavior through composition roots.
+  `ai/repo/` ranks as `repo`.
   `repo` never imports `ai/` except `ai/repo/` and `ai/policy/`: the model-free
   declarations (feature identities, prompt builders, field-suggest rules,
   catalog field rows and the AI refresh manifest) that repos read to stamp
@@ -84,13 +85,14 @@ product concept or workflow. Include only the parts it uses.
 - **Lazy imports and cycles.** Use static imports by default. The allowed
   lazy loaders and their targets live in
   [the dynamic import rule](../../tools/oxlint/cubby/rules/no-arbitrary-dynamic-import.ts).
-  Extract shared leaf modules to break cycles. The
-  [repository checks](../../apps/web/tooling/checks/repo-invariants.test.ts)
-  check platform and domain server code together for static import cycles.
+  Extract shared leaf modules to break cycles. Fallow checks static cycles
+  across the workspace and allows the three Drizzle foreign-key cycles listed
+  in its configuration.
 - **Naming and shape guards.** Under `apps/web/{src,tests,generator}`, TS/TSX
   files and all folders are kebab-case,
   except TanStack route files (their `$param` names are URL contract). No
-  `index.ts` re-export barrels under `apps/web/src` (`cubby/domain-layers`). Naming and responsibility placement remain review
+  `index.ts` or `index.tsx` re-export barrels under `apps/web/src`
+  (`cubby/no-barrel-reexport`). Naming and responsibility placement remain review
   concerns. The cross-repository simplification retires source-layout tests and
   file-count ceilings: coherent ownership and deleted duplication matter more
   than mechanically splitting files or folders to meet a number.

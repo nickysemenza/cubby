@@ -70,7 +70,7 @@ interface SleepWakeWindow {
   endMs: number;
 }
 
-export interface SleepIntervalInput {
+interface SleepIntervalInput {
   start: Date | string;
   end: Date | string;
   label?: string | null;
@@ -87,7 +87,7 @@ interface ResolvedSleepSegment<T extends SleepIntervalInput> {
   samples: readonly T[];
 }
 
-export interface ResolvedSleepNight<T extends SleepIntervalInput> {
+interface ResolvedSleepNight<T extends SleepIntervalInput> {
   wakeDate: string;
   msByStage: Record<SleepStageKey, number>;
   asleepMs: number;

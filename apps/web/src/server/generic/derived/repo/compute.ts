@@ -81,7 +81,7 @@ export interface DerivedPublishOptions {
  * outside the publication transaction; `publish` writes the selected ids
  * and reports how many follow-up Passes it started.
  */
-export interface DerivedSink<Prepared = unknown> {
+interface DerivedSink<Prepared = unknown> {
   readonly kind: "sink";
   readonly preparationBatchSize?: number;
   prepare(db: Database, ids: readonly string[]): Promise<Prepared>;

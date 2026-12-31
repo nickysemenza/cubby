@@ -2,7 +2,7 @@ import { resolveSleepByWakeDate, type SleepStageKey } from "./sleep-stages";
 
 export type { SleepStageKey };
 
-export interface RawSleepSample {
+interface RawSleepSample {
   start: Date;
   end: Date;
   label: string | null;

@@ -67,11 +67,11 @@ import {
   textArraySomeSql,
 } from "~/server/lib/name-alias-match";
 
-export type ResolvableEntity = keyof typeof generatedEntityResolveCapabilities;
+type ResolvableEntity = keyof typeof generatedEntityResolveCapabilities;
 
 type Db = Database | DrizzleTransaction;
 
-export interface ResolveRequest<E extends ResolvableEntity> {
+interface ResolveRequest<E extends ResolvableEntity> {
   name: string;
   /** Extra stored-column equality a match must satisfy (a plant's crop). */
   where?: Readonly<Record<string, string>>;
@@ -88,7 +88,7 @@ interface ResolvedRow<E extends ResolvableEntity> {
   created: boolean;
 }
 
-export interface ResolvedName<E extends ResolvableEntity> {
+interface ResolvedName<E extends ResolvableEntity> {
   /** The request's name, trimmed. */
   name: string;
   row: ResolvedRow<E> | null;

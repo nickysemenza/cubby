@@ -51,7 +51,7 @@ const attachedImageSchema = z.object({
   width: z.number().nullable(),
   height: z.number().nullable(),
 });
-export type AttachedImage = z.infer<typeof attachedImageSchema>;
+type AttachedImage = z.infer<typeof attachedImageSchema>;
 
 const attachedImageCounts = z.object({
   total: z.number(),

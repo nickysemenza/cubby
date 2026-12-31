@@ -76,7 +76,7 @@ function preloadedReferenceShortcode(
  * mappings already resolved by `lookupReferenceBuckets` with concurrent
  * `loadCurrentAssignmentFacts` runs inside `withPageFields`.
  */
-export type PageReferenceShortcodeBridge = {
+type PageReferenceShortcodeBridge = {
   claim(
     ids: readonly string[],
     resolved: Promise<ReadonlyMap<string, string>>,

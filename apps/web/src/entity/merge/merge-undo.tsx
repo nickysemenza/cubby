@@ -30,7 +30,7 @@ type MergeUndoChangedRecord = Extract<
   { status: "refused" }
 >["changedRecords"][number];
 
-export type MergeUndoRefusal = {
+type MergeUndoRefusal = {
   readonly reason: string;
   readonly changedRecords: readonly MergeUndoChangedRecord[];
 };
@@ -50,7 +50,7 @@ export type MergeUndoOperations = {
   ) => Promise<LatestUndoableMergeOut>;
 };
 
-export type NotifyMergeSuccessParams = {
+type NotifyMergeSuccessParams = {
   readonly entity: ShortcodeEntity;
   readonly survivorId: string;
   readonly receiptId?: string | null;

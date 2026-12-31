@@ -25,7 +25,7 @@ export type HistoryEvidencePoint = {
   weight: number;
 };
 
-export type HistorySuggestionTarget = {
+type HistorySuggestionTarget = {
   purchaseId: string | null;
   /** Signed or unsigned minor units (cents); absolute value, min 1 cent. */
   amountMinor: number | null;
@@ -35,7 +35,7 @@ export type HistorySuggestionTarget = {
   vetoedCategoryIds: ReadonlySet<string>;
 };
 
-export type HistorySuggestionScore =
+type HistorySuggestionScore =
   | {
       outcome: "guess";
       categoryId: string;
@@ -49,7 +49,7 @@ export type HistorySuggestionScore =
       evidenceCount: number;
     };
 
-export type HistoryAnswerOutput = {
+type HistoryAnswerOutput = {
   proposal: {
     value: string;
     label: null;

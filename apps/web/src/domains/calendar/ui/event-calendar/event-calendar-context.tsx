@@ -117,7 +117,7 @@ interface EventCalendarSettings<TData> extends EventCalendarCallbacks<TData> {
   ) => number;
 }
 
-export interface EventCalendarState<TData> {
+interface EventCalendarState<TData> {
   period: CalendarPeriod;
   date: Date;
   visibleRange: EventCalendarDateRange;

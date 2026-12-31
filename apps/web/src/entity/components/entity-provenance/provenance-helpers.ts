@@ -17,7 +17,7 @@ import {
 } from "~/ui/machinery/precedence-layers";
 import type { ContributionState } from "~/ui/machinery/score-contribution";
 
-export type ProvenanceSupportedEntity =
+type ProvenanceSupportedEntity =
   | "product"
   | "purchase"
   | "expense"

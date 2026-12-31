@@ -31,7 +31,7 @@ const pencilRailButtonClass = cn(CELL_RAIL_BUTTON_CLASS, "justify-center p-0");
 
 const NO_ITEMS: readonly ComboboxItem[] = [];
 
-export interface EditableEntityCellProps<TId extends string> {
+interface EditableEntityCellProps<TId extends string> {
   /** Current related entity as a combobox item (null = unset). */
   value: ComboboxItem<TId> | null;
   /** Save the new id (null only when `clearable`). */

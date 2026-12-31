@@ -48,7 +48,7 @@ export function patternFill(
 }
 
 /** The chart mark a legend key stands for: a filled area, or a line series. */
-export type ChartSwatchMark = "fill" | "line" | "dashed-line";
+type ChartSwatchMark = "fill" | "line" | "dashed-line";
 
 /** A legend key drawn like its series: a filled square, or a short line. */
 export function ChartSwatch({

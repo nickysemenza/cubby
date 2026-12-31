@@ -20,7 +20,7 @@ export interface ReportServices {
   recipeCosting: RecipeCostingPort;
 }
 
-export interface ReportRequest {
+interface ReportRequest {
   db: Database;
   id: string;
   slots: readonly EntityReportInput["slot"][];

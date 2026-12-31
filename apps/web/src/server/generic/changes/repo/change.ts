@@ -7,7 +7,7 @@ import type { RepositoryQueryInput } from "~/server/db/repository-access.boundar
  * Reader notifications. `kind` describes the write; notification treats
  * source and projection writes alike.
  */
-export type RepositoryChange = {
+type RepositoryChange = {
   kind: "source" | "projection";
   categories: readonly string[];
   /** Public shortcodes for categories whose affected records are known. */

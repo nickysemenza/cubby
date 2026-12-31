@@ -11,8 +11,13 @@ import {
   valueAxis,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatDecimal } from "~/lib/number-format";
+import { formatDecimal } from "~/lib/number-format";
+import { selectSparseDateTicks } from "~/ui/data-ink/date-ticks";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
+import {
+  buildWeightNiceBounds,
+  formatWeightAxisTick,
+} from "~/ui/data-ink/weight-chart-axis";
 
 const BODY_MASS_TYPE = "HKQuantityTypeIdentifierBodyMass";
 
@@ -22,76 +27,6 @@ export function isBodyMassType(type: string): boolean {
 
 export function formatWeightValue(value: number, unit?: string | null): string {
   return [formatDecimal(value, 1), unit].filter(Boolean).join(" ");
-}
-
-export function formatWeightAxisTick(value: number, interval?: number): string {
-  if (interval !== undefined && interval < 1) {
-    return formatCount(value, 1);
-  }
-  return formatCount(Math.round(value), 0);
-}
-
-export function buildWeightNiceBounds(
-  values: readonly number[],
-  options: {
-    minSpan?: number;
-    padFraction?: number;
-    stepCandidates?: readonly number[];
-  } = {},
-): { min: number; max: number; interval: number } {
-  const {
-    minSpan = 4,
-    padFraction = 0.12,
-    stepCandidates = [1, 2, 5, 10, 20],
-  } = options;
-  if (values.length === 0) {
-    return {
-      min: 0,
-      max: minSpan,
-      interval: stepCandidates[0] ?? minSpan / 4,
-    };
-  }
-  let rawMin = values[0]!;
-  let rawMax = values[0]!;
-  for (const v of values) {
-    if (v < rawMin) rawMin = v;
-    if (v > rawMax) rawMax = v;
-  }
-  const span = Math.max(minSpan, rawMax - rawMin);
-  const pad = span * padFraction;
-  const center = (rawMin + rawMax) / 2;
-  const lo = Math.min(rawMin - pad, center - minSpan / 2);
-  const hi = Math.max(rawMax + pad, center + minSpan / 2);
-  const rawStep = Math.max((hi - lo) / 4, 1e-6);
-  const step =
-    stepCandidates.find((candidate) => candidate >= rawStep) ??
-    stepCandidates.at(-1) ??
-    Math.ceil(rawStep);
-
-  const snappedMin = Math.round(Math.floor(lo / step) * step * 1000) / 1000;
-  let snappedMax = Math.round(Math.ceil(hi / step) * step * 1000) / 1000;
-  if (snappedMax <= snappedMin) snappedMax = snappedMin + step;
-
-  return { min: snappedMin, max: snappedMax, interval: step };
-}
-
-export function selectWeightDateTicks(
-  dates: readonly string[],
-  maxTicks = 4,
-): string[] {
-  if (dates.length <= maxTicks || maxTicks <= 1) {
-    return dates.length > 0 && maxTicks === 1 ? [dates[0]!] : [...dates];
-  }
-  const ticks: string[] = [];
-  const lastIndex = dates.length - 1;
-  for (let i = 0; i < maxTicks; i++) {
-    const index = Math.round((i * lastIndex) / (maxTicks - 1));
-    const date = dates[index];
-    if (date && ticks[ticks.length - 1] !== date) {
-      ticks.push(date);
-    }
-  }
-  return ticks;
 }
 
 export function WeightSeriesChart({
@@ -119,7 +54,7 @@ export function WeightSeriesChart({
       (v): v is number => v != null && Number.isFinite(v),
     );
     const yBounds = buildWeightNiceBounds(allNumeric);
-    const tickSet = new Set(selectWeightDateTicks(dates, 4));
+    const tickSet = new Set(selectSparseDateTicks(dates, 4));
 
     const series: unknown[] = [];
 

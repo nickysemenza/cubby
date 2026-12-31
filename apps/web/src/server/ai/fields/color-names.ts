@@ -120,7 +120,7 @@ export const colorPorts: ColorPorts = {
   },
 };
 
-export interface ColorProduct {
+interface ColorProduct {
   id: ProductId;
   shortcode: string;
   name: string;
@@ -208,7 +208,7 @@ function planFromMeaning(
   };
 }
 
-export interface LearnOptions {
+interface LearnOptions {
   actor: ActorContext;
   ports?: ColorPorts;
 }

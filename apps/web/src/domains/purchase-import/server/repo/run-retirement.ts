@@ -38,7 +38,7 @@ export type RetireSettledCoordinatorsOptions = {
   now?: () => number;
 };
 
-export type RetireSettledCoordinatorsPage = {
+type RetireSettledCoordinatorsPage = {
   considered: number;
   retired: number;
   failures: Array<{ runId: string; error: string }>;

@@ -3,7 +3,7 @@
  * timezone or hour boundaries in the extension.
  */
 
-export type QuietHoursWindow = {
+type QuietHoursWindow = {
   timeZone: string;
   startHour: number;
   endHour: number;

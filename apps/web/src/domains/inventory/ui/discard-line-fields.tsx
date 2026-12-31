@@ -6,7 +6,7 @@ import type {
 
 import { PlainDateField, UnifiedTextField } from "~/ui/forms/form-utils";
 
-export interface DiscardLineFieldValues extends FieldValues {
+interface DiscardLineFieldValues extends FieldValues {
   date: string | null;
   reason: string;
 }

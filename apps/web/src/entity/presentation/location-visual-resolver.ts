@@ -15,7 +15,7 @@ interface LocationChildVisual {
   image: ImageOut;
 }
 
-export interface ResolvedLocationVisual {
+interface ResolvedLocationVisual {
   primaryImage: ImageUrlSummary | null;
   primarySource: LocationPrimaryVisualSource;
   childVisuals: LocationChildVisual[];
@@ -23,7 +23,7 @@ export interface ResolvedLocationVisual {
   hiddenChildCount: number;
 }
 
-export interface ResolvedLocationPrimaryVisual {
+interface ResolvedLocationPrimaryVisual {
   image: ImageUrlSummary | null;
   source: LocationPrimaryVisualSource;
 }

@@ -75,7 +75,7 @@ const SUPPORTED_VISION_MIMES = new Set([
 
 const DATA_URL_RE = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/iu;
 
-export interface CookbookAiTransportContext {
+interface CookbookAiTransportContext {
   readonly db: Database;
   readonly actorContext: ActorContext;
 }

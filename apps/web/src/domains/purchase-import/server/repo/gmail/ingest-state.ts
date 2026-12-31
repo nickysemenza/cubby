@@ -64,7 +64,7 @@ export async function hasRetainedOrderMailContent(
   return original !== undefined;
 }
 
-export type StagedRestoredOrderMailBody = {
+type StagedRestoredOrderMailBody = {
   key: string;
   hasRetainedText: boolean;
   hasRetainedBody: boolean;

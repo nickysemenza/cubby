@@ -64,7 +64,7 @@ const DRAIN_ACTIVE_LEASE_MS = Math.min(DRAIN_LEASE_MS, 2 * 60_000);
 /** How soon to look again behind another holder, which may have died with the lease. */
 const HELD_LEASE_RECHECK_MS = 60_000;
 
-export type DerivedDrainOutcome = {
+type DerivedDrainOutcome = {
   /** This drain did not run: another held the lease, or a burst is still arriving. */
   skipped: boolean;
   /** Captured writes wait on something no one is sure to wake a drain for: look again after `ms`. */

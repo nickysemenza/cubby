@@ -85,7 +85,7 @@ type Plan = z.input<typeof rawEntityListInputSchema>;
 export type EntityListInputByEntity = {
   [E in ListEntity]: Omit<Plan, "entity"> & { entity: E };
 };
-export type ParsedEntityListInputByEntity = {
+type ParsedEntityListInputByEntity = {
   [E in ListEntity]: Omit<
     z.output<typeof rawEntityListInputSchema>,
     "entity"

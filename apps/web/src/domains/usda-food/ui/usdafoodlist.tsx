@@ -59,7 +59,7 @@ type USDAListFilters = {
 
 const USDA_TABLE_STATE = { initialSort: "fdc_id" } as const;
 
-export interface USDAFoodListOperations {
+interface USDAFoodListOperations {
   list: typeof usdaFood.list;
 }
 

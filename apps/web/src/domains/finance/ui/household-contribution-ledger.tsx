@@ -112,7 +112,7 @@ function signedPositionCell(value: number, muted = false) {
   );
 }
 
-export type AccountingCheck = {
+type AccountingCheck = {
   label: string;
   ok: boolean;
   value: string;

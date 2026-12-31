@@ -3,7 +3,7 @@ import { findFundingWait } from "~/server/ai/budget";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import type { WorkDeferredError } from "~/server/errors/work-errors";
 
-export type LadderStepOutcome =
+type LadderStepOutcome =
   | { readonly kind: "advance"; readonly fundingWait: WorkDeferredError }
   | { readonly kind: "stop"; readonly error: unknown };
 

@@ -1,14 +1,13 @@
 import { userId } from "@cubby/schemas/identifiers";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 
-// oxlint-disable-next-line cubby/domain-layers -- pure-JWT delegation verifier with zero DB imports; keeps cold MCP auth off entity-kernel/plugins.ts and db/schema.
+import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
+import { getAuth } from "~/server/http/auth";
 import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   isPurchaseAgentDelegationToken,
   verifyPurchaseAgentDelegation,
-} from "~/domains/run/server/repo/agent-delegation-token";
-import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
-import { getAuth } from "~/server/http/auth";
+} from "~/server/lib/agent-delegation-token";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { createLogger } from "~/server/observability/log";
 

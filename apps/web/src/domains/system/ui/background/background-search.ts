@@ -34,7 +34,7 @@ export const backgroundSearchSchema = z.object({
   account: z.string().optional(),
   mailView: mailCoverageView.optional().catch(undefined),
 });
-export type BackgroundSearch = z.output<typeof backgroundSearchSchema>;
+type BackgroundSearch = z.output<typeof backgroundSearchSchema>;
 
 export function resolveBackgroundView(
   search: BackgroundSearch,

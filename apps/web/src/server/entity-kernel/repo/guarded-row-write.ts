@@ -4,7 +4,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import type { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
 
-export type RowIdentityGuards = Pick<
+type RowIdentityGuards = Pick<
   Awaited<ReturnType<typeof loadShipmentIdentityGuard>>,
   "writeShipmentIdentityRows"
 >;

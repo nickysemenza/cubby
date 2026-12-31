@@ -24,7 +24,7 @@ export const COORDINATOR_SLOT_POOL = "coordinator";
 const CRON_GATE_SINGLETON_NAME = "household";
 const CRON_GATE_LOCATION_HINT = "wnam" as const;
 
-export type CronGateNamespaceLike = {
+type CronGateNamespaceLike = {
   idFromName(name: string): unknown;
   get(id: unknown, options?: { locationHint?: "wnam" }): CronGateRpc;
 };

@@ -27,7 +27,7 @@ const source = z.discriminatedUnion("type", [
     mimeType: z.string(),
   }),
 ]);
-export const modelRequest = z.object({
+const modelRequest = z.object({
   systemPrompts: z.array(z.string()),
   messages: z.array(
     z.object({

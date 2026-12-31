@@ -3,7 +3,7 @@ interface DndPoint {
   y: number;
 }
 
-export interface DndAutoScrollOptions {
+interface DndAutoScrollOptions {
   edgeSize?: number;
   maxSpeed?: number;
   onScroll?: (container: HTMLElement) => void;
@@ -68,7 +68,7 @@ function findDndScrollContainer(
   return null;
 }
 
-export interface DndAutoScroller {
+interface DndAutoScroller {
   update(point: DndPoint, containers: Iterable<HTMLElement | null>): void;
   stop(): void;
 }

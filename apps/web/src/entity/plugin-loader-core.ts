@@ -1,7 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
-export type RawEntityPluginLoader = (
+type RawEntityPluginLoader = (
   entity: Entity,
 ) => Promise<{ readonly entity: Entity } | null>;
 

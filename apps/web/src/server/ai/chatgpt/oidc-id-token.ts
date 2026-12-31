@@ -115,7 +115,7 @@ function matchesJwk(
   return true;
 }
 
-export interface VerifyOidcIdTokenOptions {
+interface VerifyOidcIdTokenOptions {
   issuer: string;
   audience: string;
   requiredClaims: readonly string[];

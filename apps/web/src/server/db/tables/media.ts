@@ -23,7 +23,7 @@ import {
   imageSightingSourceType,
   type ImageSightingCamera,
 } from "@cubby/schemas/image-sighting-fields";
-import { sql, getTableName } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
@@ -40,15 +40,13 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
-/* oxlint-disable import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables */
+import { baseTimestamps, namedFk, pkUuid } from "~/server/db/schema-primitives";
 import {
   device,
   image,
   imageProcessingJob,
   ledgerParty,
 } from "~/server/generated/entity-table-definitions.gen";
-/* oxlint-enable import/no-cycle */
 
 import { entityIdentity } from "../entity-identity-schema";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
@@ -99,33 +97,9 @@ export const imageSighting = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["ImageSighting", "imageId", getTableName(image), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.imageId],
-      foreignColumns: [image.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: [
-        "ImageSighting",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: ["ImageSighting", "deviceId", getTableName(device), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.deviceId],
-      foreignColumns: [device.id],
-    }),
+    namedFk(table.imageId, image.id).onDelete("cascade"),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.deviceId, device.id),
     uniqueIndex("ImageSighting_image_party_asset_key").on(
       table.imageId,
       table.ledgerPartyId,
@@ -163,13 +137,7 @@ export const imageDerivative = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["ImageDerivative", "imageId", getTableName(image), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.imageId],
-      foreignColumns: [image.id],
-    }),
+    namedFk(table.imageId, image.id),
     uniqueIndex("ImageDerivative_image_purpose_source_revision_key").on(
       table.imageId,
       table.purpose,
@@ -224,19 +192,7 @@ export const imageProcessingEvent = pgTable(
       .defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ImageProcessingEvent",
-        "jobId",
-        getTableName(imageProcessingJob),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.jobId],
-      foreignColumns: [imageProcessingJob.id],
-    }).onDelete("cascade"),
+    namedFk(table.jobId, imageProcessingJob.id).onDelete("cascade"),
     uniqueIndex("ImageProcessingEvent_job_event_key").on(
       table.jobId,
       table.eventKey,
@@ -276,32 +232,10 @@ export const imageProcessingSubmissionJob = pgTable(
     baselineAttempts: integer("baselineAttempts").notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ImageProcessingSubmissionJob",
-        "submissionId",
-        getTableName(imageProcessingSubmission),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.submissionId],
-      foreignColumns: [imageProcessingSubmission.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: [
-        "ImageProcessingSubmissionJob",
-        "jobId",
-        getTableName(imageProcessingJob),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.jobId],
-      foreignColumns: [imageProcessingJob.id],
-    }).onDelete("cascade"),
+    namedFk(table.submissionId, imageProcessingSubmission.id).onDelete(
+      "cascade",
+    ),
+    namedFk(table.jobId, imageProcessingJob.id).onDelete("cascade"),
     uniqueIndex("ImageProcessingSubmissionJob_membership_key").on(
       table.submissionId,
       table.jobId,

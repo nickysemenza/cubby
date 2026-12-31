@@ -65,7 +65,7 @@ export const PERSONAL_OUTING_REPORTS: ReadonlySet<OutingReportId> = new Set([
   "taste_over_time",
 ]);
 
-export interface ComputePlotOutingsOptions {
+interface ComputePlotOutingsOptions {
   /** Signed-in member's shortcode, used as the default for personal reports. */
   currentMemberShortcode?: LedgerPartyShortcode | null;
 }
@@ -403,7 +403,7 @@ function resolveSetArtistCredits(
   return credits;
 }
 
-export interface EntertainmentBucketClassification {
+interface EntertainmentBucketClassification {
   bucket: EntertainmentSpendBucket;
   /** True when no explicit bucket or non-ticket keyword matched and the row defaulted to `other_trip`. */
   ambiguous: boolean;

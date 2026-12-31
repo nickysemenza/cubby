@@ -164,7 +164,7 @@ function StartInvestigationButton({
   );
 }
 
-export type ReconciliationTarget =
+type ReconciliationTarget =
   | { vendorShortcode: DetailRecordOf<"vendor">["id"]; mode: "repair" }
   | Extract<
       StartPurchaseRepairInput,

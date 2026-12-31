@@ -10,8 +10,8 @@ import type {
   TypedEditableEntity,
 } from "./intent-types";
 
-export type UnparsedEntityEditData = unknown;
-export type EntityEditBulkUpdateInput<E extends TypedEditableEntity> =
+type UnparsedEntityEditData = unknown;
+type EntityEditBulkUpdateInput<E extends TypedEditableEntity> =
   EntityEditValidationInputs[E]["bulkUpdate"];
 
 // Reflected bulk collection keys have an erased static type; their original

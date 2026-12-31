@@ -12,8 +12,6 @@ import {
   type OptionGlyphName,
 } from "./option-glyphs.gen";
 
-export type { OptionGlyphName };
-
 const DRAWABLE: ReadonlySet<string> = new Set(OPTION_GLYPH_NAMES);
 
 /**

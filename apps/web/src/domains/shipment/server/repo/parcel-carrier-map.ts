@@ -7,7 +7,7 @@ import {
 } from "~/domains/shipment/server/repo/carrier-recognition";
 
 /** Parcel codes Cubby may register; Amazon Logistics is pull-only. */
-export type RegistrableParcelCarrierCode = Exclude<ParcelCarrierCode, "amzlus">;
+type RegistrableParcelCarrierCode = Exclude<ParcelCarrierCode, "amzlus">;
 
 type CarrierFamily = NonNullable<ReturnType<typeof carrierFamilyName>>;
 

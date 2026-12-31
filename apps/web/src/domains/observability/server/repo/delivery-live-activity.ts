@@ -354,7 +354,7 @@ function buildHouseholdActivityItem(
   };
 }
 
-export type DeliveryLiveActivityPlan =
+type DeliveryLiveActivityPlan =
   | { kind: "none" }
   | { kind: "endImmediate" }
   | {

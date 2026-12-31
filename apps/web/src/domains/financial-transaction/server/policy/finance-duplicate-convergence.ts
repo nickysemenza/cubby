@@ -81,7 +81,7 @@ export type TwinTransactionCandidate = {
   sourceRecords: readonly TwinSourceRecord[];
 };
 
-export type TwinConvergenceAction =
+type TwinConvergenceAction =
   | { kind: "auto_merge"; keeperId: string; loserId: string }
   | {
       kind: "open_question";

@@ -328,7 +328,7 @@ const PRODUCT_WORKLIST_FILTERS = {
   },
 } as const;
 
-export interface IntegrityScorecardOperations {
+interface IntegrityScorecardOperations {
   problemsReport: typeof problems.report;
   repairReferentialLiveness: typeof maintenance.repairReferentialLiveness;
 }

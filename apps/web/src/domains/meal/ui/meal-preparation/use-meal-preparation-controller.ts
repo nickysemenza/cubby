@@ -25,7 +25,7 @@ import type {
   PreparationTargetOption,
 } from "./types";
 
-export type PreparationSourceChoice = {
+type PreparationSourceChoice = {
   value: string;
   mealId: MealShortcode;
   mealRecipeId: string;

@@ -12,7 +12,6 @@ import { HighlightMatch } from "~/ui/primitives/highlight-match";
 
 import { getLocationIcon, getLocationTypeColor } from "./location-type-theme";
 
-export type { SearchHit } from "@cubby/schemas/search";
 export { HighlightMatch };
 
 export function searchHitContext(item: SearchDestination): string | null {

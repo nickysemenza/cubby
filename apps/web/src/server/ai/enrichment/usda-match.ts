@@ -25,15 +25,13 @@ import {
   type UsdaQueryProfile,
 } from "./usda-shortlist";
 
-export type { UsdaIngredientHint, UsdaLookupPort } from "./usda-shortlist";
-
-export interface UsdaFoodSuggestion {
+interface UsdaFoodSuggestion {
   food: UsdaFoodListRow | null;
   confidence: Confidence;
   reasoning: string;
 }
 
-export interface UsdaMatchAiPort {
+interface UsdaMatchAiPort {
   select: typeof runAiSelection<UsdaShortlistEntry>;
 }
 

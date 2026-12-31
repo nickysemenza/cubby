@@ -412,7 +412,7 @@ export const expenseInheritanceReadExtras = () => {
   };
 };
 
-export type ExpenseInheritanceTuple = {
+type ExpenseInheritanceTuple = {
   lineKind: ExpenseLineKind;
   cost: number | bigint | null;
   future: boolean;
@@ -423,12 +423,12 @@ export type ExpenseInheritanceTuple = {
   trade: Trade | null;
 };
 
-export type ResolvedExpenseInheritance = {
+type ResolvedExpenseInheritance = {
   effectiveProjectId: ProjectId | null;
   effectiveTrade: Trade | null;
 };
 
-export type ExpenseFieldDraft = {
+type ExpenseFieldDraft = {
   name?: string | null;
   lineKind?: ExpenseLineKind | "auto";
   cost?: number | null;

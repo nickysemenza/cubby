@@ -37,7 +37,7 @@ export const kernelActionName = z.enum([
 ]);
 export type KernelActionName = z.infer<typeof kernelActionName>;
 
-export interface KernelActionRef<K extends Kind = Kind> {
+interface KernelActionRef<K extends Kind = Kind> {
   readonly kernel: KernelActionName;
   readonly kind: K;
 }

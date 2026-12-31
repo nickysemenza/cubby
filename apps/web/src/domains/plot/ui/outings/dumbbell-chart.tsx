@@ -19,7 +19,7 @@ interface DumbbellItem {
   detail?: ReactNode;
 }
 
-export interface DumbbellChartProps {
+interface DumbbellChartProps {
   title: ReactNode;
   meta?: ReactNode;
   controls?: ReactNode;

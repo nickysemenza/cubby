@@ -30,7 +30,7 @@ import {
 } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 
-export type SourceJudgmentPatch = {
+type SourceJudgmentPatch = {
   accountId?: FinancialAccountId | null;
   disposition?: SourceTransactionRecordDisposition;
   dispositionReason?: SourceTransactionRecordDispositionReason | null;

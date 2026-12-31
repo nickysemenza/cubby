@@ -1,14 +1,14 @@
 export const OTHER_BUCKET = "__other__";
 export const ROLLUP_BUCKET = "__rollup__";
 
-export interface CountedGroup {
+interface CountedGroup {
   key: string;
   label: string;
   count: number;
   resolution?: "unresolved";
 }
 
-export interface FoldedGroup {
+interface FoldedGroup {
   key: string;
   label: string;
   resolution?: "unresolved";

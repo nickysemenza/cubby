@@ -113,7 +113,7 @@ type CostingProduct = CostingProductLean & {
   food: FoodSummary | null;
 };
 
-export type CostingIngredientLean = {
+type CostingIngredientLean = {
   id: IngredientShortcode;
   name: string;
   naKinds: z.output<typeof rawIngredientOutput.shape.naKinds>;

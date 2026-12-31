@@ -15,7 +15,7 @@ export interface ExpenseSummaryAmounts {
   unpricedCount?: number;
 }
 
-export interface ExpenseSummaryMetric {
+interface ExpenseSummaryMetric {
   id: "actual" | "committed" | "credits" | "net";
   label: string;
   /** Signed as it reads, so the first three add up to `net`. */

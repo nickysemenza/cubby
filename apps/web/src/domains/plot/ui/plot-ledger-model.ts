@@ -38,7 +38,7 @@ export const DEFAULT_PLOT_LEDGER_STATE: PlotLedgerState = {
   selectedKey: null,
 };
 
-export type PlotLedgerPathSegment = NonNullable<PlotSeriesOut["path"]>[number];
+type PlotLedgerPathSegment = NonNullable<PlotSeriesOut["path"]>[number];
 
 export interface PlotLedgerNode {
   /** Stable key across sorts, searches, axis flips, and data refreshes. */
@@ -62,7 +62,7 @@ export interface PlotLedgerNode {
   children: PlotLedgerNode[];
 }
 
-export interface PlotLedgerTree {
+interface PlotLedgerTree {
   roots: PlotLedgerNode[];
   /** Server-supplied grand total rollups (empty when multi-request or ungrouped). */
   grandTotals: PlotSeriesOut[];
@@ -82,7 +82,7 @@ export interface LedgerHeatScale {
   maxAbs: number;
 }
 
-export interface PaginatedSlice<T> {
+interface PaginatedSlice<T> {
   items: readonly T[];
   page: number;
   pageCount: number;

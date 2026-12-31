@@ -27,7 +27,7 @@ const INSERT_OP = sqlEnumConstant(derivedWriteOpSchema, "insert");
 
 type ExecutableClient = Pick<RepositoryQueryClient, "execute">;
 
-export type TransactionImportRecordWriteClient =
+type TransactionImportRecordWriteClient =
   | RepositoryQueryInput
   | ExecutableClient;
 
@@ -39,7 +39,7 @@ export type TransactionImportRecordUpsertRow = {
   createdAt?: Date | string;
 };
 
-export type UpsertedTransactionImportRecordRef = {
+type UpsertedTransactionImportRecordRef = {
   statementRowId: EntityId<"sourceTransactionRecord">;
   importId: EntityId<"transactionImport">;
 };
@@ -196,7 +196,7 @@ export async function upsertTransactionImportRecords(
   return res.rows;
 }
 
-export type DeletedTransactionImportRecordRow = {
+type DeletedTransactionImportRecordRow = {
   importId: EntityId<"transactionImport">;
   statementRowId: EntityId<"sourceTransactionRecord">;
   rowPosition: number | null;

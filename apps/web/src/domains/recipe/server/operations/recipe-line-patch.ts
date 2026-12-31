@@ -27,7 +27,7 @@ import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 type RecipeDetail = z.infer<typeof recipeOut>;
 type LineInput = z.infer<typeof recipeIngredientInput>;
 type SectionsUpdate = NonNullable<z.infer<typeof recipeUpdateData>["sections"]>;
-export type RecipeLinePatch = z.infer<typeof recipeLinePatchFields>;
+type RecipeLinePatch = z.infer<typeof recipeLinePatchFields>;
 
 const linePrimaryAsOption = (line: LineInput): RecipeLineOptionInput =>
   line.type === "ingredient"

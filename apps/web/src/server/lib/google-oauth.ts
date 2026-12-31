@@ -298,7 +298,7 @@ export const createGoogleOAuthAccountStore = (
 });
 
 /** A stored token row as the shared refresh loop needs it. */
-export type StoredGoogleOAuthToken = GoogleOAuthTokenRecord & {
+type StoredGoogleOAuthToken = GoogleOAuthTokenRecord & {
   /** The exact Better Auth `account.id`. */
   id: string;
 };

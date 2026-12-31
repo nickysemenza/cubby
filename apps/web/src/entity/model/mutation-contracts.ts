@@ -5,8 +5,7 @@ import type { z } from "zod";
 
 import { entityMutationOutputEntities } from "../generated/entity-read-keys.gen";
 export { entityMutationOutputEntities };
-export type EntityMutationOutputEntity =
-  (typeof entityMutationOutputEntities)[number];
+type EntityMutationOutputEntity = (typeof entityMutationOutputEntities)[number];
 
 export type EntityMutationOutputByEntity = {
   [E in EntityMutationOutputEntity]: z.output<typeof entityMutationItem>;

@@ -139,7 +139,7 @@ function describeResponseFailure(failure: GatewayResponseFailure): string {
  * so `run-feature.unit.test.ts` can assert the policy without faking a
  * provider.
  */
-export interface StructuredRunPlan {
+interface StructuredRunPlan {
   tier: AiChatFeature["tier"];
   model: SupportedChatModel;
   policy: ChatRoutingPolicy;

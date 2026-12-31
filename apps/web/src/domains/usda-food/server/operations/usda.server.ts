@@ -20,7 +20,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 const products = bindShortcodeResolver("product");
 
-export type UsdaSuggestionPort = Pick<USDAService, "findFood" | "listFoods">;
+type UsdaSuggestionPort = Pick<USDAService, "findFood" | "listFoods">;
 type UsdaProductSuggestions = z.output<typeof usdaProductSuggestionsOut>;
 
 const SUGGESTIONS_PER_QUERY = 5;

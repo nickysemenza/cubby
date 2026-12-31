@@ -19,7 +19,7 @@ import {
   executeEntityAs,
 } from "~/server/entity-kernel/execute";
 import { listEntityRecords } from "~/server/entity-kernel/repo/entity-records";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import {
   getDetailActivity,
   getMonthlyExpenseSpend,

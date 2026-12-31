@@ -61,7 +61,7 @@ const bookingTimes = z.object({
   purchase: z.iso.datetime(),
   expense: z.iso.datetime(),
 });
-export type BookingTimes = z.output<typeof bookingTimes>;
+type BookingTimes = z.output<typeof bookingTimes>;
 const productBookingTransition = z.object({
   before: bookingTimes,
   after: bookingTimes,

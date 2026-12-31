@@ -9,7 +9,7 @@
  * wasm `decompose_ingredient` export emits, so a segment's `field` indexes this
  * map directly.
  */
-export type IngredientPart = "amount" | "name" | "modifier";
+type IngredientPart = "amount" | "name" | "modifier";
 
 export const INGREDIENT_PART_COLOR = {
   amount: "var(--ingredient-amount)",

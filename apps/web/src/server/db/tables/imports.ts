@@ -14,12 +14,11 @@ import {
   type ImportExtractionOutcome,
   type SourceOrderObservationBindings,
 } from "@cubby/schemas/purchase-import";
-import { sql, getTableName } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   bigint,
   check,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -30,7 +29,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
+import { baseTimestamps, namedFk, pkUuid } from "~/server/db/schema-primitives";
 import {
   email,
   expense,
@@ -60,59 +59,11 @@ export const importSourceClaim = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ImportSourceClaim",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportSourceClaim",
-        "vendorAccountId",
-        getTableName(vendorAccount),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.vendorAccountId],
-      foreignColumns: [vendorAccount.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportSourceClaim",
-        "canonicalClaimId",
-        getTableName(importSourceClaim),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.canonicalClaimId],
-      foreignColumns: [importSourceClaim.id],
-    }),
-    foreignKey({
-      name: ["ImportSourceClaim", "firstRunId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.firstRunId],
-      foreignColumns: [run.id],
-    }),
-    foreignKey({
-      name: ["ImportSourceClaim", "lastRunId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.lastRunId],
-      foreignColumns: [run.id],
-    }),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.vendorAccountId, vendorAccount.id),
+    namedFk(table.canonicalClaimId, importSourceClaim.id),
+    namedFk(table.firstRunId, run.id),
+    namedFk(table.lastRunId, run.id),
     uniqueIndex("ImportSourceClaim_source_key").on(
       table.ledgerPartyId,
       table.kind,
@@ -175,104 +126,14 @@ export const sourceOrderObservation = pgTable(
     index("SourceOrderObservation_factKeys_idx")
       .using("gin", table.factKeys)
       .with({ fastupdate: false }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "sourceClaimId",
-        getTableName(importSourceClaim),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.sourceClaimId],
-      foreignColumns: [importSourceClaim.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "emailId",
-        getTableName(email),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "purchaseId",
-        getTableName(purchase),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.purchaseId],
-      foreignColumns: [purchase.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "vendorId",
-        getTableName(vendor),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.vendorId],
-      foreignColumns: [vendor.id],
-    }),
-    foreignKey({
-      name: ["SourceOrderObservation", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "primaryDocumentImageId",
-        getTableName(image),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.primaryDocumentImageId],
-      foreignColumns: [image.id],
-    }),
-    foreignKey({
-      name: [
-        "SourceOrderObservation",
-        "screenshotImageId",
-        getTableName(image),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.screenshotImageId],
-      foreignColumns: [image.id],
-    }),
+    namedFk(table.sourceClaimId, importSourceClaim.id),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
+    namedFk(table.emailId, email.id),
+    namedFk(table.purchaseId, purchase.id),
+    namedFk(table.vendorId, vendor.id),
+    namedFk(table.runId, run.id),
+    namedFk(table.primaryDocumentImageId, image.id),
+    namedFk(table.screenshotImageId, image.id),
     uniqueIndex("SourceOrderObservation_content_key").on(
       table.sourceClaimId,
       table.orderKey,
@@ -325,45 +186,9 @@ export const importSourceOrder = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ImportSourceOrder",
-        "sourceClaimId",
-        getTableName(importSourceClaim),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.sourceClaimId],
-      foreignColumns: [importSourceClaim.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportSourceOrder",
-        "purchaseId",
-        getTableName(purchase),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.purchaseId],
-      foreignColumns: [purchase.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportSourceOrder",
-        "acceptedObservationId",
-        getTableName(sourceOrderObservation),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.acceptedObservationId],
-      foreignColumns: [sourceOrderObservation.id],
-    }),
+    namedFk(table.sourceClaimId, importSourceClaim.id),
+    namedFk(table.purchaseId, purchase.id),
+    namedFk(table.acceptedObservationId, sourceOrderObservation.id),
     uniqueIndex("ImportSourceOrder_source_order_key")
       .on(table.sourceClaimId, table.orderKey)
       .where(sql`${table.purchaseId} IS NOT NULL`),
@@ -384,45 +209,9 @@ export const importSourceProduct = pgTable(
     productId: uuid("productId").$type<ProductId>(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ImportSourceProduct",
-        "sourceOrderId",
-        getTableName(importSourceOrder),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.sourceOrderId],
-      foreignColumns: [importSourceOrder.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportSourceProduct",
-        "expenseId",
-        getTableName(expense),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.expenseId],
-      foreignColumns: [expense.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportSourceProduct",
-        "productId",
-        getTableName(product),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }),
+    namedFk(table.sourceOrderId, importSourceOrder.id),
+    namedFk(table.expenseId, expense.id),
+    namedFk(table.productId, product.id),
     uniqueIndex("ImportSourceProduct_sourceOrder_line_key").on(
       table.sourceOrderId,
       table.lineIndex,
@@ -450,45 +239,9 @@ export const purchasePaymentEvidence = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "PurchasePaymentEvidence",
-        "purchaseId",
-        getTableName(purchase),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.purchaseId],
-      foreignColumns: [purchase.id],
-    }),
-    foreignKey({
-      name: [
-        "PurchasePaymentEvidence",
-        "sourceClaimId",
-        getTableName(importSourceClaim),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.sourceClaimId],
-      foreignColumns: [importSourceClaim.id],
-    }),
-    foreignKey({
-      name: [
-        "PurchasePaymentEvidence",
-        "orderObservationId",
-        getTableName(sourceOrderObservation),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.orderObservationId],
-      foreignColumns: [sourceOrderObservation.id],
-    }),
+    namedFk(table.purchaseId, purchase.id),
+    namedFk(table.sourceClaimId, importSourceClaim.id),
+    namedFk(table.orderObservationId, sourceOrderObservation.id),
     uniqueIndex("PurchasePaymentEvidence_source_purchase_index_key").on(
       table.sourceClaimId,
       table.purchaseId,
@@ -539,65 +292,11 @@ export const importPreparedOrder = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["ImportPreparedOrder", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportPreparedOrder",
-        "vendorId",
-        getTableName(vendor),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.vendorId],
-      foreignColumns: [vendor.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportPreparedOrder",
-        "targetPurchaseId",
-        getTableName(purchase),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.targetPurchaseId],
-      foreignColumns: [purchase.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportPreparedOrder",
-        "primaryDocumentImageId",
-        getTableName(image),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.primaryDocumentImageId],
-      foreignColumns: [image.id],
-    }),
-    foreignKey({
-      name: [
-        "ImportPreparedOrder",
-        "screenshotImageId",
-        getTableName(image),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.screenshotImageId],
-      foreignColumns: [image.id],
-    }),
+    namedFk(table.runId, run.id),
+    namedFk(table.vendorId, vendor.id),
+    namedFk(table.targetPurchaseId, purchase.id),
+    namedFk(table.primaryDocumentImageId, image.id),
+    namedFk(table.screenshotImageId, image.id),
     uniqueIndex("ImportPreparedOrder_run_item_operation_key").on(
       table.runId,
       table.itemOperationId,
@@ -636,19 +335,7 @@ export const importPreparedLine = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ImportPreparedLine",
-        "preparedOrderId",
-        getTableName(importPreparedOrder),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.preparedOrderId],
-      foreignColumns: [importPreparedOrder.id],
-    }),
+    namedFk(table.preparedOrderId, importPreparedOrder.id),
     uniqueIndex("ImportPreparedLine_order_stable_line_key").on(
       table.preparedOrderId,
       table.stableLineId,

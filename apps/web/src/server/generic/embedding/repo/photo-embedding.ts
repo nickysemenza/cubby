@@ -30,7 +30,7 @@ import {
 import { entityAttachment, image, product } from "~/server/db/schema";
 import { parsePhotoVectorId } from "~/server/generic/embedding/repo/semantic/hash";
 
-export interface PendingPhotoEmbeddingRow {
+interface PendingPhotoEmbeddingRow {
   id: ImageId;
   key: string;
   sha256: string;

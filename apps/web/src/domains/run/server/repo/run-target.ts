@@ -127,7 +127,7 @@ function runSummaryQuery(
     .orderBy(desc(targetRuns.startedAt));
 }
 
-export type RunTargetOutcome = Pick<
+type RunTargetOutcome = Pick<
   typeof runOperation.$inferSelect,
   "id" | "runId" | "operationId"
 > &

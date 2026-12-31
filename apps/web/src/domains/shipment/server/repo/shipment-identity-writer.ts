@@ -81,7 +81,7 @@ const IDENTITY_COLUMNS = {
   ],
 } as const;
 
-export type ShipmentIdentityTable = keyof typeof IDENTITY_COLUMNS;
+type ShipmentIdentityTable = keyof typeof IDENTITY_COLUMNS;
 
 /** Whether a patch to this table can change which parcel a Shipment is. */
 export const patchTouchesShipmentIdentity = (

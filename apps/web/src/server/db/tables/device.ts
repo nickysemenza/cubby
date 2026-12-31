@@ -1,8 +1,6 @@
 import type { DeviceId } from "@cubby/schemas/identifiers";
-import { getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
-  foreignKey,
   index,
   pgTable,
   text,
@@ -11,7 +9,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { pkUuid } from "~/server/db/schema-primitives";
+import { namedFk, pkUuid } from "~/server/db/schema-primitives";
 import { device } from "~/server/generated/entity-table-definitions.gen";
 
 /**
@@ -28,13 +26,7 @@ export const deviceMachineKey = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["DeviceMachineKey", "deviceId", getTableName(device), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.deviceId],
-      foreignColumns: [device.id],
-    }).onDelete("cascade"),
+    namedFk(table.deviceId, device.id).onDelete("cascade"),
     uniqueIndex("DeviceMachineKey_machineKey_key").on(table.machineKey),
     index("DeviceMachineKey_deviceId_idx").on(table.deviceId),
   ],

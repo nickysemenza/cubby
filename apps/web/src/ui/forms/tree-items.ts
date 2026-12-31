@@ -2,7 +2,7 @@ import { groupForest } from "~/lib/forest";
 
 import type { ComboboxItem } from "./combobox-types";
 
-export interface TreePickerItemsOptions<T> {
+interface TreePickerItemsOptions<T> {
   idOf: (node: T) => string;
   parentIdOf: (node: T) => string | null;
   labelOf: (node: T) => string;

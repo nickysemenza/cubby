@@ -191,7 +191,7 @@ type BankAiTriage = {
   budget: BankTriageBudget;
 };
 
-export type ReconcileBankTransactionOptions = {
+type ReconcileBankTransactionOptions = {
   actor?: ActorContext;
   /** Optional model/caller classification hint when statement category is generic. */
   kindHint?: FinancialTransactionKind | null;
@@ -311,7 +311,7 @@ export type ReconcileBankTransactionResult =
       needsPurchaseReconcile: boolean;
     };
 
-export type MergeTwinFinancialTransactionsResult = {
+type MergeTwinFinancialTransactionsResult = {
   merged: true;
   keepId: FinancialTransactionId;
   keepShortcode: string;
@@ -629,7 +629,7 @@ type DecisionRow = typeof decision.$inferSelect;
 type ImportDateKind = (typeof transactionImport.$inferSelect)["dateKind"];
 
 /** One head a statement history page reconciles. */
-export type BankReconcilePageHead = {
+type BankReconcilePageHead = {
   occurrenceId: string;
   observationId: string;
   accountId: string;
@@ -644,7 +644,7 @@ export type BankReconcilePageHead = {
  * page prefetched and otherwise falls back to the database, and every write
  * the page makes to a cached row is mirrored here before the next head reads.
  */
-export type BankReconcilePageCache = {
+type BankReconcilePageCache = {
   /** Head observations and events and every observation of those events, deleted included. */
   recordsById: Map<string, SourceRecordRow>;
   /** Every observation of each head's event, deleted included. */

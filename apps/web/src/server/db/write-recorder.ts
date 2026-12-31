@@ -242,7 +242,7 @@ function formatUndoRefusalMessage(
   return "Records from this merge changed afterward.";
 }
 
-export type WithWriteReceiptOptions = {
+type WithWriteReceiptOptions = {
   section?: string;
   entityKind?: string;
   survivorId?: string;
@@ -250,7 +250,7 @@ export type WithWriteReceiptOptions = {
   actor?: ActorContext;
 };
 
-export type WriteReceiptHeader = {
+type WriteReceiptHeader = {
   id: string;
   seq: number;
   recorderVersion: number;
@@ -281,7 +281,7 @@ type ReceiptSummary = {
   createdAt: Date;
 };
 
-export type InspectWriteReceiptUndoResult =
+type InspectWriteReceiptUndoResult =
   | { status: "not_found"; receiptId: string; reason: string }
   | ({ status: "already_undone"; undoneAt: Date } & ReceiptSummary)
   | ({

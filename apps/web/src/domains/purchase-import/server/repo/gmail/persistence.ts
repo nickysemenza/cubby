@@ -1053,12 +1053,12 @@ async function deleteRetiredAttachmentKey(
 
 const ORIGINAL_DISPOSAL_PAGE_SIZE = 50;
 
-export type RetiredAttachmentCursor = {
+type RetiredAttachmentCursor = {
   createdAt: string;
   id: string;
 };
 
-export type OriginalDisposalPageResult = {
+type OriginalDisposalPageResult = {
   cleared: number;
   more: boolean;
   nextAfterId: string | null;

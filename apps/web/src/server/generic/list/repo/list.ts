@@ -303,7 +303,7 @@ interface ListOrderByOpts {
 }
 
 /** The already-built clauses a list's row query applies. */
-export interface ListPage {
+interface ListPage {
   where: SQL | undefined;
   orderBy: SQL[];
   limit: number;
@@ -327,7 +327,7 @@ interface ListRequest<Filters extends object> {
 }
 
 /** What a list request reads, so `scaffold.context` prepares only that. */
-export interface ListContextRequest<Filters extends object> {
+interface ListContextRequest<Filters extends object> {
   includeMetrics?: boolean;
   includeTotals?: boolean;
   preparation?: ListPreparationScope;

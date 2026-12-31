@@ -249,7 +249,7 @@ function cacheMetadata<
  * hit can be months old, so `analyzedAt` is the stored row's timestamp rather
  * than the time of this request.
  */
-export interface LocationDescriptionResult extends LocationDescription {
+interface LocationDescriptionResult extends LocationDescription {
   cache: ReturnType<typeof cacheMetadata>;
   analyzedAt: Date;
   /**
@@ -687,7 +687,7 @@ async function matchDetectedItems(
  * hit/miss; the timestamp is what makes a hit readable as "read in March"
  * rather than "read now".
  */
-export interface DetectedInventoryResult extends DetectedInventory {
+interface DetectedInventoryResult extends DetectedInventory {
   analyzedAt: Date;
 }
 

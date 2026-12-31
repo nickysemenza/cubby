@@ -52,7 +52,7 @@ const LEVEL_VARS = [
   "var(--chart-seq-5)",
 ] as const;
 
-export interface ActivityCalendarCardProps {
+interface ActivityCalendarCardProps {
   days: readonly ActivityDay[];
   /** First and last ISO day shown; missing days read as zero unless marked missing. */
   from?: string;

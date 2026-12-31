@@ -13,7 +13,7 @@ import {
 
 import { LocationIcon } from "./location-icons";
 
-export interface LocationSegment {
+interface LocationSegment {
   id?: string;
   name: string;
   type: LocationType | null;

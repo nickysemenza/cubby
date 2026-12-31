@@ -64,7 +64,7 @@ export const expenseFiltersForScope = (
 };
 
 /** The expense list's fields an attach candidate is worded from. */
-export type LinkExpenseRow = Pick<
+type LinkExpenseRow = Pick<
   RawExpenseOut,
   | "id"
   | "name"

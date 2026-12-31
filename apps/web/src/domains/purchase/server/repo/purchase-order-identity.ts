@@ -23,7 +23,7 @@ import {
 import { PURCHASE_ORDER_IDENTITY_CONSTRAINT } from "~/server/errors/db-errors";
 import { liveAliasSql } from "~/server/lib/live-row";
 
-export type PurchaseOrderIdentityTx =
+type PurchaseOrderIdentityTx =
   | RepositoryQueryInput
   | Pick<RepositoryQueryClient, "execute">;
 
@@ -37,7 +37,7 @@ type PurchaseOrderIdentityBaseline =
   | { kind: "insert" }
   | { kind: "update"; before: PurchaseOrderIdentitySnapshot | null };
 
-export type PurchaseOrderIdentityValidationEntry = {
+type PurchaseOrderIdentityValidationEntry = {
   purchaseId: string;
   baseline: PurchaseOrderIdentityBaseline;
 };

@@ -149,7 +149,7 @@ const orderedProduct = z.strictObject({
   sku: z.string().nullable(),
   gtin: z.string().nullable(),
 });
-export type OrderedProduct = z.infer<typeof orderedProduct>;
+type OrderedProduct = z.infer<typeof orderedProduct>;
 
 type OrderedAxes = NonNullable<ProductCaptureInput["orderedAxes"]>;
 type OrderVariantHints = NonNullable<ProductCaptureInput["orderVariantHints"]>;

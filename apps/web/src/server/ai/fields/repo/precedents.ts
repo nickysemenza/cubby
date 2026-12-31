@@ -44,7 +44,7 @@ export const precedentSchema = z.object({
   value: z.json(),
   corrected: z.boolean(),
 });
-export type Precedent = z.infer<typeof precedentSchema>;
+type Precedent = z.infer<typeof precedentSchema>;
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
 const VETO = sqlEnumConstant(decisionChannel, "veto");

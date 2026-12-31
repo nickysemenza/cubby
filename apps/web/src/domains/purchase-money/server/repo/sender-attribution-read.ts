@@ -46,7 +46,7 @@ const senderEvidenceSummaryRowSchema = z.object({
 });
 
 type SenderEvidencePreviewRow = z.infer<typeof senderEvidencePreviewRowSchema>;
-export type SenderEvidenceRow = z.infer<typeof senderEvidenceRowSchema>;
+type SenderEvidenceRow = z.infer<typeof senderEvidenceRowSchema>;
 
 export type SenderEvidenceSummaryRow = {
   sender: string;

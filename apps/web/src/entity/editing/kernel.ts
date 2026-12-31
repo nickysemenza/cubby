@@ -32,7 +32,7 @@ const isDefaultsFactory = (
   >["defaults"],
 ): value is EntityEditDefaultsFactory => typeof value === "function";
 
-export interface ResolvedEntityEdit<E extends EditableEntity = EditableEntity> {
+interface ResolvedEntityEdit<E extends EditableEntity = EditableEntity> {
   definition: EntityEditDefinition<E, EntityEditRecord>;
   fieldModel: EntityFieldModel;
   operation: EntityEditOperationDefinition<E, EntityEditRecord>;

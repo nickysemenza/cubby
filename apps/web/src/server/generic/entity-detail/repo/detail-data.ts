@@ -34,7 +34,7 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { loadExpenseAnalyticsHooks } from "~/server/entity-kernel/plugins";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { compiledConnectedRoutes } from "~/server/generic/entity-links/repo/connected-records";
 import { resolvePublicEntityDisplayImagesWithAvatars } from "~/server/generic/entity-links/repo/entity-media";

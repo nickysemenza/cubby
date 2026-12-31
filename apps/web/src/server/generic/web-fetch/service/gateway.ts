@@ -895,12 +895,12 @@ export async function fetchWebResource(
   }
 }
 
-export type RedirectTraceStep =
+type RedirectTraceStep =
   | { kind: "follow" }
   | { kind: "stop" }
   | { kind: "refuse"; detail: string };
 
-export type RedirectTrace = {
+type RedirectTrace = {
   outcome: "resolved" | "refused" | "failed";
   /** Every URL visited, starting with the request. */
   seen: URL[];

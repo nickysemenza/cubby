@@ -16,7 +16,7 @@ import { htmlWasm } from "~/server/wasm-html";
 /** Every retained money-mail reason starts with this. */
 const RETAINED_MONEY_MAIL = "Money evidence, not a purchase:";
 
-export type MailRelevanceVerdict = {
+type MailRelevanceVerdict = {
   classification: "unrelated" | "uncertain";
   reason: string;
 };

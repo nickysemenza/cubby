@@ -24,7 +24,7 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 const transactionLog = createLogger("db-transaction");
 
 /** Work that must not happen unless the enclosing transaction commits. */
-export type AfterCommitEffect = (committedDb: Database) => Promise<void>;
+type AfterCommitEffect = (committedDb: Database) => Promise<void>;
 
 /**
  * After-commit effects of each open {@link withTransaction}, keyed by both its

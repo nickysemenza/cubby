@@ -11,8 +11,6 @@ import type { DatabaseRuntime } from "./database-runtime";
 import type { DbSession, RequestDbConnections } from "./db-runtime-resolver";
 import { withoutInteractiveReadBudget } from "./interactive-read-budget";
 
-export type { DbSession, RequestDbConnections };
-
 const requestDbStore = new AsyncLocalStorage<DbSession>();
 const log = createLogger("db");
 

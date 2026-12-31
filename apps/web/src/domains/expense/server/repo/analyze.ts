@@ -815,7 +815,7 @@ function projectPresenceFacetQuery(
     .where(where);
 }
 
-export type ExpenseAnalysisPeriod = {
+type ExpenseAnalysisPeriod = {
   rows: BucketRow[];
   columns: BucketRow[];
   cells: CellRow[];
@@ -1127,7 +1127,7 @@ const projectAnalysisBuckets = (
   }));
 
 type ExpenseAnalysisCauses = ReturnType<typeof analysisCausesFromRows>;
-export type ExpenseAnalysisComparison = ReturnType<
+type ExpenseAnalysisComparison = ReturnType<
   typeof previousExpenseFilters
 > | null;
 

@@ -24,7 +24,7 @@ export const AGENT_CONNECTION_REQUIRED =
 export const EXCLUDED_FAILED_DESCRIPTION_REASON =
   "Description failed; continued without this photo (the photo is kept)";
 
-export type RepairPhotoRunDescriptions = (
+type RepairPhotoRunDescriptions = (
   db: Database,
   runId: RunId,
   imageCodes: readonly string[],

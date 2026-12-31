@@ -293,7 +293,7 @@ const orderMailImportOrder = z.object({
   evidenceChecksum: z.string().min(1),
   orderId: z.string().min(1),
 });
-export type OrderMailImportOrder = z.infer<typeof orderMailImportOrder>;
+type OrderMailImportOrder = z.infer<typeof orderMailImportOrder>;
 /**
  * `Run.input` for mail-only imports. The single form (one confirmation) is
  * what every run started before multi-select carries and stays readable; the
@@ -549,7 +549,7 @@ const retiredSweepFamilyScope = z.discriminatedUnion("family", [
     scope: z.record(z.string(), z.json()).default({}),
   }),
 ]);
-export type RetiredSweepFamilyScope = z.infer<typeof retiredSweepFamilyScope>;
+type RetiredSweepFamilyScope = z.infer<typeof retiredSweepFamilyScope>;
 export const RETIRED_SWEEP_FAMILY_LABEL = {
   statement_transaction: "Statements",
   transfer_pair: "Transfer pairs",

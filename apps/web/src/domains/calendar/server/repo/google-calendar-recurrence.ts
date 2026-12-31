@@ -73,7 +73,7 @@ export type ExpansionWindow = {
   endDateExclusive: string;
 };
 
-export type ExpansionOptions = {
+type ExpansionOptions = {
   window: ExpansionWindow;
   /** The calendar's own zone, the fallback for events with none. */
   calendarTimeZone?: string | null;

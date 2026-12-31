@@ -26,7 +26,7 @@ const principalLine = sqlEnumConstant(
 );
 const taskEntity = sqlEnumConstant(entitySchema, entitySchema.enum.task);
 
-export type InheritanceScope =
+type InheritanceScope =
   | {
       kind:
         | "task"
@@ -136,7 +136,7 @@ export async function validateLiveEffectiveTrades(
 }
 
 /** Which Expenses a line-level write touched; omitted checks the whole graph. */
-export type ProductPolicyScope =
+type ProductPolicyScope =
   | { expenseIds: readonly string[] }
   | { purchaseId: string }
   | { vendorId: string }

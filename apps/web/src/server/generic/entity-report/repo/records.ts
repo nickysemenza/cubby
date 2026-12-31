@@ -408,7 +408,7 @@ export const locationAiDescriptionReport = async (
   );
 };
 
-export type RecordRunHistoryRow = Omit<
+type RecordRunHistoryRow = Omit<
   RunSummary,
   "publicId" | "purpose" | "startedAt" | "endedAt"
 > & {

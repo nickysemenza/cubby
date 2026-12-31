@@ -9,9 +9,7 @@ import { z } from "zod";
 import { claimedWorkItem, type EscalationStore } from "./escalation";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 
-export type WebResearchRequest = z.infer<
-  typeof photoInventoryToolInputs.research_web
->;
+type WebResearchRequest = z.infer<typeof photoInventoryToolInputs.research_web>;
 
 /** Web research calls one Email may spend, cited or not. */
 const WEB_RESEARCH_PER_EMAIL = 2;

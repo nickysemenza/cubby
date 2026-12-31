@@ -9,7 +9,7 @@ export interface CrossTabColumn<C> {
   groupKey?: string;
 }
 
-export interface ColumnRun<C> {
+interface ColumnRun<C> {
   /** `undefined` for ungrouped columns, which always run one at a time. */
   groupKey: string | undefined;
   columns: CrossTabColumn<C>[];

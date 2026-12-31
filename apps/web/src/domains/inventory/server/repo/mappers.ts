@@ -24,7 +24,7 @@ import {
   inventoryOwnerResolution,
 } from "./ownership";
 
-export type InventoryOwnershipTrace = {
+type InventoryOwnershipTrace = {
   ownership: EffectiveInventoryOwnership;
   steps: InventoryOwnershipStep[];
 };

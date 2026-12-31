@@ -55,7 +55,7 @@ export async function assertAssignableSpendingCategory(
   await assertAssignableSpendingCategories(db, [id]);
 }
 
-export type DirectSpendingCategoryCounts = {
+type DirectSpendingCategoryCounts = {
   expenses: number;
   purchases: number;
   vendors: number;

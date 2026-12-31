@@ -15,7 +15,7 @@ import { wasm } from "~/lib/wasm";
 import type { DiaryPersonBudget } from "./diary-model";
 import { supportedNutritionBounds } from "./meal-measurement";
 
-export type PortionSupply = {
+type PortionSupply = {
   unit: "g" | "serving";
   batch: WPortionBounds | undefined;
   /** Other portions plus food shared with guests. Absent when one has no amount or share. */

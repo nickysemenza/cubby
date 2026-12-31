@@ -84,7 +84,7 @@ const rosterResults = (
     refetch,
   }));
 
-export type DeferredEntityRoster = {
+type DeferredEntityRoster = {
   tags?: never;
   key: string;
   target: BrowserRoutedEntity;

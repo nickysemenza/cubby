@@ -66,7 +66,7 @@ export type FoodAmountSource =
   | { kind: "manual"; nutrients: MealFoodNutrients }
   | { kind: "unavailable" };
 
-export type FoodAmountCalculation = {
+type FoodAmountCalculation = {
   totals: NutritionTotals;
   /** Exact resolved weight only; ranged weights remain represented in `weight`. */
   grams: number | null;

@@ -231,13 +231,13 @@ const SHOP_PREFETCH_BACKSTOP_MS = 15_000;
 const SHOP_PREFETCH_STALL_MS = 5 * 60_000;
 const SHOP_REJECTED_INCREMENTAL_RETRY_MS = 10_000;
 
-export type ExecuteRunStepJobInput = {
+type ExecuteRunStepJobInput = {
   runId: string;
   purpose: HostedRunStepPurpose;
   reason?: string;
 };
 
-export type ExecuteRunStepJobResult =
+type ExecuteRunStepJobResult =
   | { status: "skipped"; detail: string }
   | { status: "continued"; delaySeconds?: number; detail?: string }
   | { status: "waiting"; delaySeconds?: number; detail?: string }

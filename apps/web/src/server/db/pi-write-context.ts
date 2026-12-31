@@ -5,7 +5,7 @@ import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import type { Database } from "./database";
 
 /** Self-governed writers recheck the dispatcher's claim after replay, under their write lock. */
-export type PiWriteScope = (
+type PiWriteScope = (
   db: Database,
   item?: { action: string; args: AgentToolArguments },
 ) => Promise<PublicationCheck | void>;

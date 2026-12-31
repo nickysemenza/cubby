@@ -90,7 +90,7 @@ function useLazyComponent<TComponent>(
   return state;
 }
 
-export interface PreviewState {
+interface PreviewState {
   entityKind: Entity;
   id: string;
   rowKey: string;

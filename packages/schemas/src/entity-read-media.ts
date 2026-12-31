@@ -12,9 +12,7 @@ import { createEntityReadMedia } from "./entity-read-media-factory";
 import type { EntityAttachmentRole } from "./entity-attachment";
 import type { ParseableSchema } from "./parseable-schema";
 
-export type EntityAttachmentRead = z.output<
-  typeof imageAttachmentReadSchema
-> & {
+type EntityAttachmentRead = z.output<typeof imageAttachmentReadSchema> & {
   role: EntityAttachmentRole;
   position: number;
 };
@@ -87,7 +85,7 @@ interface RecursiveFieldEnvelopeEdge {
   readonly optional: boolean;
 }
 
-export interface EntityFieldEnvelopeSpec {
+interface EntityFieldEnvelopeSpec {
   readonly name?: string;
   readonly output: z.ZodObject;
   readonly list: z.ZodObject;
@@ -112,7 +110,7 @@ export interface EntityFieldEnvelopeSpec {
   >;
 }
 
-export interface CompiledFieldEnvelopeSchemas {
+interface CompiledFieldEnvelopeSchemas {
   readonly output: z.ZodObject;
   readonly list: z.ZodObject;
   readonly detail: z.ZodObject;

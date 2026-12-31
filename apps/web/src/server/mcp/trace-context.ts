@@ -9,7 +9,7 @@ const ALL_ZERO_TRACE_ID = "00000000000000000000000000000000";
 const ALL_ZERO_SPAN_ID = "0000000000000000";
 const MAX_PROPAGATED_HEADER_LEN = 512;
 
-export interface ParsedMcpTraceContext {
+interface ParsedMcpTraceContext {
   readonly traceId: string;
   readonly spanId: string;
   readonly traceFlags: number;

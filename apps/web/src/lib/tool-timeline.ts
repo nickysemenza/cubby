@@ -56,7 +56,7 @@ export const UNKNOWN_OWNERSHIP: ProductOwnershipTimeline = {
   confidenceLostAt: null,
 };
 
-export type ToolTimelineConflict =
+type ToolTimelineConflict =
   | {
       kind: "acquired_after_end";
       /** The tool's first acquisition. */

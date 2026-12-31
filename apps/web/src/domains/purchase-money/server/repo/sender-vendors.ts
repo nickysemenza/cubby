@@ -126,7 +126,7 @@ export type SenderProofCache = Map<string, SenderProofVendor | null>;
 /** Create a pass-scoped cache for read-only `senderProofVendors` loops. */
 export const createSenderProofCache = (): SenderProofCache => new Map();
 
-export type PreloadedSenderProofVendorRow = {
+type PreloadedSenderProofVendorRow = {
   id: VendorId;
   shortcode: string;
   name: string;
@@ -363,7 +363,7 @@ async function unlearnedSenderVendor(
     : null;
 }
 
-export type MailVendorProof = {
+type MailVendorProof = {
   vendor: SenderProofVendor;
   address: string;
   byText?: true;

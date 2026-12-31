@@ -766,7 +766,7 @@ export type DecisionChoiceArgs = {
  * `TEXT_DECISION_MODELS` (or `INCLUDED_TEXT_DECISION_MODELS` when
  * `usage.funding === "included"`) advancing only on classified funding refusals.
  */
-export function decisionModelsFor(
+function decisionModelsFor(
   args: Pick<DecisionChoiceArgs, "feature" | "decisionModel" | "port"> &
     DecisionChoicePrompt & {
       usage?: Partial<AiRunContext>;

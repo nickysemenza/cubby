@@ -56,7 +56,7 @@ export function isConfigUsableForSettledPage(
   );
 }
 
-export type SyncResult =
+type SyncResult =
   | { status: "ok"; config: CachedConfig }
   | { status: "signed_out" }
   | { status: "revoked" }

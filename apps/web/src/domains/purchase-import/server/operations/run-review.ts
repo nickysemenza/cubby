@@ -457,7 +457,7 @@ async function staleRunStillEligible(
 
 const EXPIRE_STALE_RUNS_LIMIT = 25;
 
-export type ExpireStaleRunsCursor = {
+type ExpireStaleRunsCursor = {
   updatedAt: string;
   id: string;
 };

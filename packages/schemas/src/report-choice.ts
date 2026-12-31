@@ -32,7 +32,7 @@ export interface ChoiceAnswer {
 }
 export type ChoiceAnswers = Readonly<Record<string, ChoiceAnswer | undefined>>;
 
-export interface CommitPreparedInput {
+interface CommitPreparedInput {
   runId: CommitPreparedRequest["runId"];
   operationId: string;
   prepareOperationId: string;

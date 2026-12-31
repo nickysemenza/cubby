@@ -11,7 +11,7 @@ import {
   pruneDefaultDecisions,
 } from "~/lib/recipe-decisions";
 
-export type DecisionSummary = {
+type DecisionSummary = {
   pruned: RecipeDecisions;
   entries: Array<[string, RecipeLineDecision]>;
   total: number;

@@ -55,7 +55,7 @@ const IMAGE_DATA_URL_RE =
   /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/iu;
 const PDF_DATA_URL_PREFIX_RE = /^data:application\/pdf;base64,/iu;
 
-export type UnifiedRecipeImportSource =
+type UnifiedRecipeImportSource =
   | {
       kind: "url";
       url: string;
@@ -83,7 +83,7 @@ export type UnifiedRecipeImportSource =
       filename?: string;
     };
 
-export interface UnifiedRecipeImportOptions {
+interface UnifiedRecipeImportOptions {
   /** AI context for gating, extraction, escalation, and hybrid ingredient repair. */
   ai?: AiRunContext | null;
   scraperOptions?: ScraperFetchOptions;

@@ -40,7 +40,7 @@ export type LinkedRecordsTab =
   | "vendors"
   | "edit";
 
-export interface CategorySliceTarget {
+interface CategorySliceTarget {
   productCategoryId?: ProductCategoryShortcode | null;
   exactProductCategoryIds?: readonly ProductCategoryShortcode[];
   spendingCategoryId?: SpendingCategoryShortcode | null;

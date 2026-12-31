@@ -64,9 +64,9 @@ type ConfiguredOperationHandler<Descriptor extends OperationDomainDescriptor> =
     output?: RuntimeOutputSchema<Descriptor> | OutputSchemaResolver<Descriptor>;
   };
 
-export type OperationHandlerEntry<
-  Descriptor extends OperationDomainDescriptor,
-> = OperationRun<Descriptor> | ConfiguredOperationHandler<Descriptor>;
+type OperationHandlerEntry<Descriptor extends OperationDomainDescriptor> =
+  | OperationRun<Descriptor>
+  | ConfiguredOperationHandler<Descriptor>;
 
 type OperationDescriptorOf<
   Contract extends OperationContract,

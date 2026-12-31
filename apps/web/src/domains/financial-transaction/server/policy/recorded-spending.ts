@@ -205,7 +205,7 @@ export type AuthoritativeCapacityGraph = Omit<CapacityRead, "lines"> & {
   lines: readonly (CapacityLine & { offsetsExpenseId: string | null })[];
 };
 
-export type AuthoritativeOrderCapacity = {
+type AuthoritativeOrderCapacity = {
   orderTotalMinor: number;
   settledMinor: number;
   remainingCapacityMinor: number;

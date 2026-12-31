@@ -112,7 +112,7 @@ type IdentityWriters = {
 const identityWriters: IdentityWriters = IDENTITY_WRITERS;
 
 /** The `{ db, actor }` pair `withTestDb()` hands every integration test. */
-export interface RepoContext {
+interface RepoContext {
   db: Database;
   actor: ActorContext;
 }

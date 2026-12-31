@@ -77,7 +77,7 @@ function dependencyKind(entity: DependencyEntity) {
  *      resulting graph — DEPENDENCY_CYCLE.
  *   5. Soft-delete links no longer named, insert the new ones.
  */
-export async function replaceDependencyEdges<E extends DependencyEntity>(
+async function replaceDependencyEdges<E extends DependencyEntity>(
   tx: DrizzleTransaction,
   opts: {
     /** Table the incoming ids must exist (live) in. */

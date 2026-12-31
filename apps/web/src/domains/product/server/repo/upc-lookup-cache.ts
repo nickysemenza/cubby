@@ -59,7 +59,7 @@ export class UpcLookupUnavailableError extends Error {
 /** Provider data is advisory; refresh at most once per UPC per week. */
 const UPC_LOOKUP_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-export type CachedUpcLookup = {
+type CachedUpcLookup = {
   upc: string;
   name: string | null;
   manufacturer: string | null;
@@ -161,7 +161,7 @@ export const recordUpcLookups = async (
 };
 
 /** The only persistence operations used by `readCachedUpcLookups`. */
-export type UpcLookupCacheStore = {
+type UpcLookupCacheStore = {
   getRows: (upcs: readonly string[]) => Promise<CachedUpcLookup[]>;
   record: (
     requestedUpcs: readonly string[],

@@ -31,7 +31,7 @@ export const needsYouQuestionUrgency = needsYouUrgencySchema;
 export type NeedsYouQuestionUrgency = z.infer<typeof needsYouQuestionUrgency>;
 
 export const needsYouQuestionStatus = z.enum(["open", "answered", "dismissed"]);
-export type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
+type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
 
 export type NeedsYouQuestionAction = {
   id: string;
@@ -50,7 +50,7 @@ const needsYouCandidateSchema = z.object({
   shortcode: z.string().min(1),
   label: z.string().nullable().optional(),
 });
-export type NeedsYouCandidate = z.infer<typeof needsYouCandidateSchema>;
+type NeedsYouCandidate = z.infer<typeof needsYouCandidateSchema>;
 
 /** Reads `metadata.candidates`, dropping malformed entries. */
 export function needsYouCandidates(

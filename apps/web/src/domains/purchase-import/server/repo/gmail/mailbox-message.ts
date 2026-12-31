@@ -34,7 +34,7 @@ const mailboxMessageWhere = (input: {
     eq(mailboxMessage.messageId, input.messageId),
   );
 
-export type MailboxMessageRecordInput = {
+type MailboxMessageRecordInput = {
   ledgerPartyId: string;
   provider?: string;
   mailboxId: string;

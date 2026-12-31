@@ -57,7 +57,7 @@ import {
 import { SeriesCompareNote, seriesDisplayLabel } from "./plot-legend";
 import { readSeriesBucketMeta } from "./plot-readout";
 
-export interface CrossPanelHighlightMatch {
+interface CrossPanelHighlightMatch {
   panelId: string;
   panelTitle: string;
   seriesLabel: string;
@@ -483,7 +483,7 @@ function formatMetricTimeBasis(desc: PlotMetricDescriptor): string {
   return desc.timeBasis.label;
 }
 
-export interface ExploreInspectorProps {
+interface ExploreInspectorProps {
   view: ExploreInspectorView;
   onViewChange: (view: ExploreInspectorView) => void;
   panels: readonly ExplorePanelState[];

@@ -15,7 +15,7 @@ import {
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { Tooltip, TooltipContent } from "~/ui/primitives/tooltip";
 
-export type RecordPillWrap = "truncate" | "words";
+type RecordPillWrap = "truncate" | "words";
 
 /**
  * Which optional slots the surrounding surface has room for. A pill never

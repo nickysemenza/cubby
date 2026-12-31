@@ -943,7 +943,7 @@ function summarizeQueue({
  * here puts the entity kernel under the Worker binding graph, which collapses
  * the inferred `Env`.
  */
-export type VendorNameResolver = (
+type VendorNameResolver = (
   db: Database,
   names: readonly string[],
 ) => Promise<
@@ -2003,7 +2003,7 @@ export function buildMailboxesSection(
   });
 }
 
-export type CoverageRowShell = {
+type CoverageRowShell = {
   key: string;
   vendorName: string;
   vendorAccountId: string | null;

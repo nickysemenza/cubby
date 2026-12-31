@@ -478,7 +478,7 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
 };
 
 /** What a policy-driven delete reports. */
-export type PolicyDeleteResult<E extends RemovableEntity> = {
+type PolicyDeleteResult<E extends RemovableEntity> = {
   ids: EntityId<E>[];
   /** Public ids of every removed row, `expand`ed ones included. */
   shortcodes: string[];

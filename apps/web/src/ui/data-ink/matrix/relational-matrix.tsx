@@ -51,7 +51,7 @@ type RelationalMatrixCellTone =
   | "info"
   | "muted";
 
-export type RelationalMatrixCellMarker = "override" | "unclassified";
+type RelationalMatrixCellMarker = "override" | "unclassified";
 
 type RelationalMatrixHeaderLayout = "auto" | "angled" | "horizontal";
 
@@ -132,7 +132,7 @@ export interface RelationalMatrixSelection {
   columnKey: string | null;
 }
 
-export interface RelationalMatrixProps<R, C> {
+interface RelationalMatrixProps<R, C> {
   cornerLabel: ReactNode;
   rows: readonly FlattenedMatrixRow<R>[];
   columns: readonly RelationalMatrixColumn<C>[];

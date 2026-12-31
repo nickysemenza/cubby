@@ -18,7 +18,7 @@ import { wasmFormat } from "~/lib/wasm";
 /** One decimal place, dropping a trailing `.0` (`12.0` → `12`, `0.25` → `0.3`). */
 export const trimAmount = (v: number) => roundTo(v, 1).toString();
 
-export type CompactEstimateUnit = "kcal" | "macro";
+type CompactEstimateUnit = "kcal" | "macro";
 export type EstimateMeasure = "cost" | "kcal" | "macro" | "share";
 
 /**

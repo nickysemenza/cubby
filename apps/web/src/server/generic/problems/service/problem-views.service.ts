@@ -20,7 +20,7 @@ import { loadConversionCoverageHooks } from "~/server/entity-kernel/plugins";
 import {
   hasKernelScaffold,
   loadKernelScaffold,
-} from "~/server/entity-kernel/scaffolds";
+} from "~/server/entity-kernel/scaffold-loader";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { selectListReadRows } from "~/server/generic/list/repo/list-read-schema";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";

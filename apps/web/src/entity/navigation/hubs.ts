@@ -37,7 +37,7 @@ import { WhatCanIMakeIcon } from "~/ui/icons/what-can-i-make.gen";
  * One page of a hub. `label` is the short tab text; `name` is how the page is
  * found from search and named on phones when it is not the hub's first tab.
  */
-export type HubTab = {
+type HubTab = {
   to: NonNullable<LinkProps["to"]>;
   search?: Readonly<Record<string, string>>;
   label: string;

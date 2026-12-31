@@ -19,8 +19,6 @@ import {
 } from "~/domains/product/server/repo/pricing";
 import type { Database, DrizzleTransaction } from "~/server/db";
 
-export type { EffectivePriceSnapshot };
-
 export const pricingProductIds = (
   values: ReadonlyArray<ProductId | null | undefined>,
 ) =>

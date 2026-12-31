@@ -130,7 +130,7 @@ export function catalogRecordFromUpsert(
   };
 }
 
-export interface CatalogScopeDescriptor {
+interface CatalogScopeDescriptor {
   readonly scopeKey: string;
   readonly databaseName: string;
   readonly collectionId: string;

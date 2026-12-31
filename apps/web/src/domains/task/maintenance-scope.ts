@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { TaskFilters } from "@cubby/schemas/project";
 
-export type ResolvedMaintenanceScope =
+type ResolvedMaintenanceScope =
   | {
       mode: "explicit-projects";
       taskFilters: TaskFilters;

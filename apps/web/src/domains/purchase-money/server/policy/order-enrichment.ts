@@ -3,7 +3,7 @@ import { type EntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
 import { canonicalOrderId } from "~/domains/purchase-money/server/policy/order-identity";
 
-export type PurchaseEnrichmentExisting = {
+type PurchaseEnrichmentExisting = {
   orderId: string | null;
   statedTotal: bigint | null;
   vendorAccountId: EntityId<"vendorAccount"> | null;
@@ -24,7 +24,7 @@ export type PurchaseEnrichmentIncoming = {
   sourceStatedTotalMinor?: number | null;
 };
 
-export type PurchaseEnrichmentPatch = {
+type PurchaseEnrichmentPatch = {
   orderId?: string;
   statedTotal?: bigint;
   vendorAccountId?: EntityId<"vendorAccount">;
@@ -146,7 +146,7 @@ export function planAdjustmentRefinement<
   };
 }
 
-export type BankLumpExpenseCheck = {
+type BankLumpExpenseCheck = {
   id: string;
   cost: bigint | null;
   lineBasis: string;

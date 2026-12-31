@@ -11,7 +11,7 @@ import { cardEndingsIn, FOREIGN_CURRENCY } from "./printed-order";
  * the card and that no other row could be meant. What a column or a status
  * means is for the Run and its second reader to say. */
 
-export type Charge = { date: string; amountMinor: bigint };
+type Charge = { date: string; amountMinor: bigint };
 type Table = BrowserCommandObservation["tables"][number];
 type Row = readonly string[];
 

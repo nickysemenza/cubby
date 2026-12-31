@@ -329,14 +329,14 @@ const sectionTotalsSchema = z.record(z.string(), z.number().int());
  * network); `coverage` tolerates a per-product WASM call; `upc` calls the UPC
  * provider.
  */
-export type ProblemLane = "fast" | "coverage" | "upc";
+type ProblemLane = "fast" | "coverage" | "upc";
 
 /**
  * `defect` rows are unambiguously wrong and converge to zero; only they reach
  * `totalProblems` and the navbar badge. `coverage` rows are a standing backlog
  * (or ambiguous) and are counted separately.
  */
-export type ProblemClass = "defect" | "coverage";
+type ProblemClass = "defect" | "coverage";
 
 const detector = <
   const L extends ProblemLane,

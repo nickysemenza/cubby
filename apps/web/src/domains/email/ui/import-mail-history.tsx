@@ -12,7 +12,7 @@ import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-export type ImportMailHistoryScope = Pick<
+type ImportMailHistoryScope = Pick<
   ControlledMailImportInput,
   "vendorId" | "vendorAccountId"
 >;

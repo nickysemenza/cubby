@@ -22,7 +22,7 @@ import { financialTransactionStatus } from "@cubby/schemas/financial-transaction
 import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";

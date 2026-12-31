@@ -47,7 +47,6 @@ import {
 import {
   emailLinkedSql,
   emailPendingRelevanceSql,
-  historyHeldEmailSql,
   emailReviewConflictSql,
 } from "~/domains/email/server/repo/email-sql";
 import { importOrderEmailAccountRowsSql } from "~/domains/email/server/repo/import-order-email-sql";
@@ -64,6 +63,7 @@ import {
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";

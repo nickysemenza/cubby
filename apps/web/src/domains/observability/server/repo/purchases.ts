@@ -133,7 +133,7 @@ export function readConvergence(db: Database) {
  ),'[]'::jsonb) AS recent FROM scored`,
   );
 }
-export type PaymentMatchStats = {
+type PaymentMatchStats = {
   totalPurchaseCharges: number;
   matchedPurchaseCharges: number;
   unmatchedPurchaseCharges: number;
@@ -148,7 +148,7 @@ type UnmatchedMerchantRow = {
   totalCents: number;
 };
 
-export type PaymentMatchSummary = {
+type PaymentMatchSummary = {
   stats: PaymentMatchStats;
   merchants: UnmatchedMerchantRow[];
   merchantsTotal: number;

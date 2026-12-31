@@ -14,7 +14,7 @@ import type {
   GraphSubgraphRollup,
 } from "./graph-flow-types";
 
-export interface GraphNodeHealth {
+interface GraphNodeHealth {
   status: "ok" | "warning" | "critical";
   label?: string;
 }

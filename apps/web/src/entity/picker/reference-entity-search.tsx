@@ -27,7 +27,7 @@ import {
 } from "./with-search-hook";
 import { WithVendorShortcodeSearch } from "./with-vendor-search";
 
-export interface ReferenceEntitySearchOptions {
+interface ReferenceEntitySearchOptions {
   /** Allow selecting `groupOnly` category rows (for `parentId` pickers only). */
   allowGroupOnly?: boolean;
 }

@@ -8,7 +8,7 @@ import type { TelemetryQueueBatch } from "./telemetry-queue-types";
 
 const log = createLogger("telemetry");
 
-export interface TelemetryQueuePorts {
+interface TelemetryQueuePorts {
   readonly persistTelemetryMessages: typeof persistTelemetryMessages;
 }
 

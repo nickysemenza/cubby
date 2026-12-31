@@ -8,7 +8,7 @@ export { entityFieldEnvelopeSchemas };
 export { entityFieldEnvelopeFields } from "./generated/entity-field-envelopes.gen";
 
 export type FieldEnvelopeEntity = keyof typeof entityFieldEnvelopeSchemas;
-export type FieldEnvelopeProjection =
+type FieldEnvelopeProjection =
   | "output"
   | "list"
   | "detail"

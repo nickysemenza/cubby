@@ -11,7 +11,7 @@ type RefreshState =
   | { refreshError?: never; onRetry?: never }
   | { refreshError: unknown; onRetry: () => void };
 
-export type VisualizationState =
+type VisualizationState =
   | { status: "loading" }
   | ({ status: "empty" } & RefreshState)
   | { status: "error"; error: unknown; onRetry: () => void }

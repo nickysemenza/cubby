@@ -808,7 +808,7 @@ function minimapNodeColor(node: DependencyFlowNode): string {
   return node.data.accent;
 }
 
-export interface DependencyGraphCanvasProps {
+interface DependencyGraphCanvasProps {
   graph: PreparedGraph;
   grouped: boolean;
   groupByLocation?: boolean;

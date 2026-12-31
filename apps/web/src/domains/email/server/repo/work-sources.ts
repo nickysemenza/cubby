@@ -3,10 +3,8 @@ import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research"
 import { and, sql, type SQL } from "drizzle-orm";
 
 import { emailScaffold } from "~/domains/email/server/repo/email";
-import {
-  failedQuoteProofSql,
-  historyHeldEmailSql,
-} from "~/domains/email/server/repo/email-sql";
+import { failedQuoteProofSql } from "~/domains/email/server/repo/email-sql";
+import { historyHeldEmailSql } from "~/server/db/computed/mail-history";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { email } from "~/server/db/schema";

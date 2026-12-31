@@ -10,7 +10,7 @@ import {
   mailHandlingReceipt,
 } from "~/server/db/retained-tables";
 
-export type ReclassificationPublicationSummary = {
+type ReclassificationPublicationSummary = {
   kind: string;
   reason?: "resolution_kept" | "awaiting_acceptance";
 };

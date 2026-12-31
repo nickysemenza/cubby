@@ -32,7 +32,7 @@ export type ToolCategory =
   | "control"
   | "other";
 
-export interface ToolPresentation {
+interface ToolPresentation {
   category: ToolCategory;
   /** Human-readable verb phrase for completed or active state. */
   verb: string;

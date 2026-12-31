@@ -125,7 +125,7 @@ async function readTxAllocStats(
   return stats;
 }
 
-export type VerifiedCrossStoreMerge = {
+type VerifiedCrossStoreMerge = {
   donorStatus: Map<
     PurchaseId,
     {

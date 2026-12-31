@@ -633,7 +633,7 @@ const validateFanoutSelections = (
   }
 };
 
-// oxlint-disable-next-line eslint/complexity -- Field compilation enforces cross-property model invariants in one pass.
+// fallow-override-threshold-next-line maxCyclomatic=130 -- Field compilation enforces cross-property model invariants in one pass.
 const compileFieldModel = (
   value: EntityFieldModelMetadata | undefined,
   context: string,

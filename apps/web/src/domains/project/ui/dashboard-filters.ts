@@ -36,7 +36,7 @@ type DashboardFilterColumn = (typeof DASHBOARD_FILTER_COLUMNS)[number];
 export const DASHBOARD_KIND_FILTER = "kind" satisfies DashboardFilterColumn;
 
 /** The value lists read from the server's filter-option rosters. */
-export type DashboardRosters = Partial<
+type DashboardRosters = Partial<
   Record<"locations" | "completionYear", readonly string[]>
 >;
 

@@ -76,7 +76,7 @@ import type { TimeSpine } from "../spine";
 import type { PlotSourceContext, PlotSourceResult } from "../types";
 import { runPurchasedWeightPlotSource } from "./purchased-weight";
 
-export type ExpensePlotFilterInput = Omit<
+type ExpensePlotFilterInput = Omit<
   Pick<
     NonNullable<PlotSeriesRequest["filters"]>,
     | "spendingCategoryParent"

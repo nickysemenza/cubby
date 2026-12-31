@@ -49,7 +49,7 @@ interface RelationshipCaution {
   detail: string;
 }
 
-export interface OrdinaryLeastSquaresResult {
+interface OrdinaryLeastSquaresResult {
   slope: number;
   intercept: number;
   rSquared: number;
@@ -81,7 +81,7 @@ export interface RelationshipAnalysis {
   lagDescription: string;
 }
 
-export interface AnalyzeRelationshipInput {
+interface AnalyzeRelationshipInput {
   buckets: readonly PlotBucket[];
   granularity: PlotGranularity;
   xSeries: Pick<PlotSeriesOut, "label" | "values" | "meta">;

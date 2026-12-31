@@ -28,7 +28,7 @@ import {
 } from "./relationship-shape";
 
 type RelationshipEdge = SourceRelationshipEdgeKey;
-export type RelationshipStep = {
+type RelationshipStep = {
   edge: RelationshipEdge;
   direction: "outgoing" | "incoming";
 };
@@ -41,7 +41,7 @@ type NamedOptions = Omit<
 >;
 type Cardinality = "one" | "many";
 
-export type RelationshipHandle<
+type RelationshipHandle<
   From extends string,
   To extends string,
   C extends Cardinality,
@@ -60,7 +60,7 @@ export type RelationshipHandle<
     label: string,
   ): z.infer<typeof entityRelationSourceMetadataSchema>;
 };
-export type TraversableRelationshipHandle<
+type TraversableRelationshipHandle<
   From extends string,
   To extends string,
   C extends Cardinality,

@@ -24,7 +24,7 @@ import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { entityIdentity } from "~/server/db/retained-tables";
 
-export type EntityIdentityResolution =
+type EntityIdentityResolution =
   | { state: "live"; kind: ShortcodeEntity; id: string; shortcode: string }
   | {
       state: "redirected";
@@ -67,7 +67,7 @@ const identityRow = (db: Database | DrizzleTransaction) =>
 
 type IdentityRow = Awaited<ReturnType<typeof identityRow>>[number];
 
-export type EntityIdentityByIdResolution =
+type EntityIdentityByIdResolution =
   | Exclude<EntityIdentityResolution, { state: "redirected" }>
   | (Omit<
       Extract<EntityIdentityResolution, { state: "redirected" }>,

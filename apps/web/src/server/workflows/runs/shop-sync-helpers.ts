@@ -253,7 +253,7 @@ export function buildShopSearchRequest(
   };
 }
 
-export type FullHistoryPaginationResult =
+type FullHistoryPaginationResult =
   | { kind: "exhausted" }
   | { kind: "next"; cursor: string }
   | {
@@ -443,7 +443,7 @@ export function buildNextShopSummary(input: {
   };
 }
 
-export type PlannedShopCursorTransition = {
+type PlannedShopCursorTransition = {
   nextCursor: ShopSyncCursor;
   writeReceipt: boolean;
   completeRun: boolean;

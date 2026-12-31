@@ -55,14 +55,14 @@ export function providerDisplayName(provider: string): string {
   return PROVIDER_LABELS[provider] ?? provider;
 }
 
-export interface TokenProfile {
+interface TokenProfile {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
 }
 
-export interface DecisionBaseline {
+interface DecisionBaseline {
   calls: number;
   operation?: string;
   avgInputTokens: number;
@@ -96,10 +96,13 @@ const SAVINGS_REASONS = [
   "discount",
 ] as const;
 
-function sumUsageRows(rows: readonly AiUsageSummaryRow[]): UsageTotals {
+function sumUsage<T extends Omit<UsageTotals, "calls">>(
+  rows: readonly T[],
+  callsFor: (row: T) => number,
+): UsageTotals {
   return rows.reduce<UsageTotals>(
     (totals, row) => ({
-      calls: totals.calls + row.count,
+      calls: totals.calls + callsFor(row),
       inputTokens: totals.inputTokens + row.inputTokens,
       outputTokens: totals.outputTokens + row.outputTokens,
       cacheReadTokens: totals.cacheReadTokens + row.cacheReadTokens,
@@ -138,6 +141,14 @@ function sumUsageRows(rows: readonly AiUsageSummaryRow[]): UsageTotals {
       durationMs: 0,
     },
   );
+}
+
+function sumUsageRows(rows: readonly AiUsageSummaryRow[]): UsageTotals {
+  return sumUsage(rows, (row) => row.count);
+}
+
+function sumUsageTotals(items: readonly UsageTotals[]): UsageTotals {
+  return sumUsage(items, (item) => item.calls);
 }
 
 const modelKey = (row: { provider: string; model: string }) =>
@@ -358,7 +369,7 @@ export interface LadderPivotGroup {
   readonly dailyErrors: readonly (number | null)[];
 }
 
-export interface LadderPivotModel {
+interface LadderPivotModel {
   readonly groups: readonly LadderPivotGroup[];
   readonly allLeaves: readonly LadderPivotLeafRow[];
   readonly grandTotals: UsageTotals;
@@ -449,48 +460,6 @@ function sumNullableSeries(
     }
   }
   return out;
-}
-
-function sumUsageTotals(items: readonly UsageTotals[]): UsageTotals {
-  return items.reduce<UsageTotals>(
-    (acc, cur) => ({
-      calls: acc.calls + cur.calls,
-      inputTokens: acc.inputTokens + cur.inputTokens,
-      outputTokens: acc.outputTokens + cur.outputTokens,
-      cacheReadTokens: acc.cacheReadTokens + cur.cacheReadTokens,
-      cacheWriteTokens: acc.cacheWriteTokens + cur.cacheWriteTokens,
-      chargedCost: acc.chargedCost + cur.chargedCost,
-      standardCost: acc.standardCost + cur.standardCost,
-      chargedUnpricedCount: acc.chargedUnpricedCount + cur.chargedUnpricedCount,
-      standardUnpricedCount:
-        acc.standardUnpricedCount + cur.standardUnpricedCount,
-      failedWithoutUsageCount:
-        acc.failedWithoutUsageCount + cur.failedWithoutUsageCount,
-      savings: acc.savings + cur.savings,
-      savingsByReason: mapRecord(
-        SAVINGS_REASONS,
-        (reason) => acc.savingsByReason[reason] + cur.savingsByReason[reason],
-      ),
-      comparedCalls: acc.comparedCalls + cur.comparedCalls,
-      durationMs: acc.durationMs + cur.durationMs,
-    }),
-    {
-      calls: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      chargedCost: 0,
-      standardCost: 0,
-      chargedUnpricedCount: 0,
-      standardUnpricedCount: 0,
-      failedWithoutUsageCount: 0,
-      savings: 0,
-      savingsByReason: { plan: 0, subscriberCredit: 0, cache: 0, discount: 0 },
-      comparedCalls: 0,
-      durationMs: 0,
-    },
-  );
 }
 
 function buildGroup(

@@ -5,7 +5,7 @@ import { Button } from "~/ui/primitives/button";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Pill } from "~/ui/primitives/pill";
 
-export type ReadoutState = "idle" | "scrub" | "locked";
+type ReadoutState = "idle" | "scrub" | "locked";
 export type ReadoutTone = "positive" | "destructive" | "muted";
 
 const TONE_CLASS: Record<ReadoutTone, string> = {

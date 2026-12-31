@@ -130,7 +130,7 @@ const FIELD_FILL_VERSION = 8;
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");
 const VETO = sqlEnumConstant(decisionChannel, "veto");
 
-export type FieldFillJobInput = {
+type FieldFillJobInput = {
   entity: string;
   recordId: string;
   /** Only these fields; all of the entity's fill fields when omitted. */
@@ -139,7 +139,7 @@ export type FieldFillJobInput = {
 };
 
 /** Test seam: a synthetic producer answers in place of the decision model. */
-export type FieldFillPorts = {
+type FieldFillPorts = {
   produce?: (input: FieldAskInput) => Promise<FieldAnswer>;
   enqueue?: typeof enqueueBackgroundJob;
   color?: ColorPorts;
@@ -969,7 +969,7 @@ export async function runFieldFillJob(
   return outcomes;
 }
 
-export type RecordAnalysisJobInput = {
+type RecordAnalysisJobInput = {
   entity: "location" | "run";
   recordId: string;
 };

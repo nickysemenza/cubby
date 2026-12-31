@@ -26,7 +26,7 @@ import { canonical } from "~/domains/shipment/server/repo/evidence-intake";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 
-export type MessageIntakeMember = { userId: string; ledgerPartyId: string };
+type MessageIntakeMember = { userId: string; ledgerPartyId: string };
 
 const normalizeSender = (sender: string) =>
   sender.trim().replace(/\s+/gu, " ").toLowerCase();

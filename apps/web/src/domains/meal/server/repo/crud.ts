@@ -174,7 +174,7 @@ async function validateRecipeProductChoices(
 
 /** A protocol adapter may compare its stale projection while this update owns
  * the row lock. The Meal repository remains the only owner of writes. */
-export type MealMutationHooks = {
+type MealMutationHooks = {
   beforeUpdate?: (tx: DrizzleTransaction, id: MealId) => Promise<void>;
 };
 

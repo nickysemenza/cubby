@@ -37,6 +37,7 @@ import {
   linkValues,
   liveLinks,
 } from "~/server/generic/entity-links/repo/entity-links";
+import { loadLiveLinkTargetIds } from "~/server/generic/entity-links/repo/live-link-target-ids";
 
 export async function listPurchasePaymentAccounts(
   db: Database,
@@ -105,25 +106,6 @@ async function linkedAccountShortcodes(
   return rows.map((row) => row.shortcode);
 }
 
-async function linkedAccountIds(
-  dbc: DrizzleClient | DrizzleTransaction,
-  purchaseId: PurchaseId,
-  accountIds: readonly FinancialAccountId[],
-): Promise<Set<string>> {
-  if (accountIds.length === 0) return new Set();
-  const rows = await dbc
-    .select({ id: entityLink.toEntityId })
-    .from(entityLink)
-    .where(
-      and(
-        eq(entityLink.fromEntityId, purchaseId),
-        inArray(entityLink.toEntityId, [...accountIds]),
-        liveLinks("purchasePaymentAccount"),
-      ),
-    );
-  return new Set(rows.map((row) => row.id));
-}
-
 async function paymentAccountPreflight(
   dbc: DrizzleClient | DrizzleTransaction,
   purchaseId: PurchaseId,
@@ -147,7 +129,12 @@ async function paymentAccountPreflight(
     codeById: new Map(accounts.map((row) => [row.id, row.shortcode])),
   };
   if (action === "detach") {
-    const existing = await linkedAccountIds(dbc, purchaseId, requested);
+    const existing = await loadLiveLinkTargetIds(
+      dbc,
+      "purchasePaymentAccount",
+      purchaseId,
+      requested,
+    );
     return {
       ...base,
       alreadySatisfied: requested.filter((id) => !existing.has(id)),
@@ -162,7 +149,12 @@ async function paymentAccountPreflight(
     .from(purchase)
     .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
     .limit(1);
-  const existing = await linkedAccountIds(dbc, purchaseId, requested);
+  const existing = await loadLiveLinkTargetIds(
+    dbc,
+    "purchasePaymentAccount",
+    purchaseId,
+    requested,
+  );
   return {
     ...base,
     parentMissing: !livePurchase,

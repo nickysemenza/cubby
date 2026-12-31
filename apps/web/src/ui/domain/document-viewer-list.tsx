@@ -14,7 +14,7 @@ import { Stack } from "~/ui/surfaces/stack";
  * caller into a per-document detail round-trip just to satisfy the type.
  * `size` stays optional and the byte chip hides when it's absent.
  */
-export type ViewableDocument = {
+type ViewableDocument = {
   id: string;
   url: string;
   filename: string;
@@ -25,7 +25,7 @@ export type ViewableDocument = {
  * A wiki-link jump request from the notes (see ProductNotesMarkdown). `nonce`
  * makes repeat clicks on the same link re-trigger the scroll effect.
  */
-export interface DocumentViewTarget {
+interface DocumentViewTarget {
   documentId: string;
   page: number;
   nonce: number;

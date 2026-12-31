@@ -75,7 +75,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 
-export type DiscardProductInput = {
+type DiscardProductInput = {
   productId: ProductId;
   quantity: number;
   date: string | null;
@@ -106,7 +106,7 @@ type DiscardLineResult = {
   } | null;
 };
 
-export type DiscardProductResult = DiscardLineResult & {
+type DiscardProductResult = DiscardLineResult & {
   priceAffectedProductIds: ProductId[];
 };
 
@@ -369,13 +369,13 @@ export const discardProductUnits = async (
     return { ...line, priceAffectedProductIds: [] };
   });
 
-export type DiscardFromInventoryInput = {
+type DiscardFromInventoryInput = {
   items: readonly { inventoryEntryId: InventoryId; quantity: number }[];
   date: string | null;
   reason: string | null;
 };
 
-export type DiscardFromInventoryResult = {
+type DiscardFromInventoryResult = {
   /** One per submitted item, in submission order. `inventory` is never null. */
   items: DiscardLineResult[];
   priceAffectedProductIds: ProductId[];

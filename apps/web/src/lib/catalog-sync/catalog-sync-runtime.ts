@@ -63,13 +63,13 @@ export interface CatalogBrowserRuntimeModule {
   ): Promise<void>;
 }
 
-export interface CatalogSyncRuntimeDeps {
+interface CatalogSyncRuntimeDeps {
   readonly getOrigin: () => string | null;
   readonly isKnownActor?: (userId: string | null) => userId is string;
   readonly loadBrowserRuntime: () => Promise<CatalogBrowserRuntimeModule>;
 }
 
-export interface CatalogSyncRuntimeController {
+interface CatalogSyncRuntimeController {
   getSnapshot(): CatalogSyncSnapshot;
   getActiveProvider(): CatalogSearchProvider | null;
   getActiveScopeKey(): string | null;
@@ -494,7 +494,7 @@ export function startCatalogSyncLifecycle(): () => void {
   };
 }
 
-export interface UseLocalCatalogSearchResult {
+interface UseLocalCatalogSearchResult {
   readonly active: boolean;
   readonly snapshot: CatalogSyncSnapshot;
   readonly result: CatalogLocalSearchResult | null;

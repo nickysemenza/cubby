@@ -254,7 +254,7 @@ export async function resolveBrowserInstance(
   };
 }
 
-export type GrantFenceRefusal = "grant_revoked" | "binding_invalid";
+type GrantFenceRefusal = "grant_revoked" | "binding_invalid";
 
 /** A browser key that stopped speaking for its member mid-request. */
 export class GrantFenceError extends Error {

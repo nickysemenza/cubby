@@ -502,7 +502,7 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
 }
 
 /** A row's quick command and how to run it. */
-export interface EntityRowQuickAction {
+interface EntityRowQuickAction {
   verb: ActionVerbId;
   run: () => Promise<BulkActionResult>;
 }
@@ -513,7 +513,7 @@ export interface EntityActionsEntry {
   rowQuickAction?: (row: EntityActionRow) => EntityRowQuickAction | null;
 }
 
-export type EntityActionsContextValue = readonly EntityActionsEntry[];
+type EntityActionsContextValue = readonly EntityActionsEntry[];
 
 const EntityActionsContext = createContext<EntityActionsContextValue | null>(
   null,

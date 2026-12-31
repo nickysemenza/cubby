@@ -67,7 +67,6 @@ export {
   type EntityActionSubject,
   type EntityActionsEntry,
   EntityActionsProvider,
-  type UseEntityActionsReturn,
 };
 
 const leadingGenericEntityActions: readonly EntityActionDefinition[] = [
@@ -157,7 +156,7 @@ const allLoadedEntityActions = (): readonly EntityActionDefinition[] => [
   ...trailingGenericEntityActions,
 ];
 
-export interface EntityActionCatalogDescriptor extends Omit<
+interface EntityActionCatalogDescriptor extends Omit<
   EntityActionDefinition,
   "use" | "preload" | "surfaces"
 > {

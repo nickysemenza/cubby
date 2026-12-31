@@ -13,7 +13,7 @@ import { groupForest, type ForestNode } from "~/lib/forest";
 
 export type { ForestNode } from "~/lib/forest";
 
-export interface Forest<T extends ForestNode> {
+interface Forest<T extends ForestNode> {
   /**
    * Nodes to start walking from, in input order. A node is a root when it has
    * no parent OR its parent isn't in the input — **orphan promotion**: a child

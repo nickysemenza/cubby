@@ -23,7 +23,7 @@ export interface HierarchicalSheetColumn<T> {
   cell: (row: FlattenedMatrixRow<T>) => ReactNode;
 }
 
-export interface HierarchicalSheetProps<T> {
+interface HierarchicalSheetProps<T> {
   rows: readonly FlattenedMatrixRow<T>[];
   treeColumnHeader: ReactNode;
   treeColumnWidth?: string;

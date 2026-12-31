@@ -2,7 +2,7 @@ import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 
-export type WholeOrderCancellationMailInput = {
+type WholeOrderCancellationMailInput = {
   targetCount: number;
   targetOrderId: string | null;
   targetVendorId: VendorId;
@@ -15,7 +15,7 @@ export type WholeOrderCancellationMailInput = {
   truncated?: boolean;
 };
 
-export type WholeOrderCancellationMailProof =
+type WholeOrderCancellationMailProof =
   | {
       proved: true;
       normalizedOrderId: string;

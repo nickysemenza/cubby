@@ -190,7 +190,7 @@ export const enumerateStaleMealRecipeDecisionTotals = async (
  * One computed occurrence, carrying the inputs it was computed from so
  * publication can refuse a result an edit or recipe refresh overtook.
  */
-export type PreparedMealRecipeDecisionTotals = {
+type PreparedMealRecipeDecisionTotals = {
   id: string;
   decisions: RecipeDecisions | null;
   rowVersion: string;

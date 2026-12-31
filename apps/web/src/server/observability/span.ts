@@ -88,7 +88,7 @@ export const wrapCfSpan = (span: CfSpan): TraceSpan => ({
   },
 });
 
-export interface EnterSpanOptions {
+interface EnterSpanOptions {
   attributes?: Record<string, SpanAttr>;
   /** Extra marking on a thrown error, after the standard `error.type`/`error`. */
   onError?: (span: TraceSpan, error: unknown) => void;

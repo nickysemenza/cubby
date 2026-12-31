@@ -40,7 +40,7 @@ function formatCoverageCount(count: number): string {
   return "Not logged";
 }
 
-export interface LoggingCoverage {
+interface LoggingCoverage {
   from: string;
   to: string;
   days: ActivityDay[];

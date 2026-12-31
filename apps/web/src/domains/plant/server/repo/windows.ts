@@ -20,7 +20,7 @@ import { plantingGuides } from "~/lib/garden-guides";
 import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
 import { shiftPlainDate } from "~/lib/household-date";
 
-export type GardenGuideKey = GardenCropKey;
+type GardenGuideKey = GardenCropKey;
 
 const gardenCropKeySet = new Set<string>(gardenCropKeys);
 
@@ -129,7 +129,7 @@ function guideMonthsFor(
 
 /** The resolved months per guide method — a named contract for the planting
  * timeline's recommended bands (one band per method that has a window). */
-export type GuideBandMonths = {
+type GuideBandMonths = {
   sow: number[] | null;
   transplant: number[] | null;
 };
@@ -167,7 +167,7 @@ function formatMonths(months: readonly number[]): string {
 
 /** The formatted `guideWindowsFor` result — a named contract so its return
  * type carries evidence instead of an inline object-literal type. */
-export type GuideWindows = {
+type GuideWindows = {
   sow: string | null;
   transplant: string | null;
 };
@@ -242,7 +242,7 @@ export type PlantMaturityDays = {
   daysFromTransplantMax: number | null;
 };
 
-export type ExpectedHarvest = {
+type ExpectedHarvest = {
   start: string | null;
   end: string | null;
   startSource: string | null;

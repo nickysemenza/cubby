@@ -4,7 +4,7 @@ import { z } from "zod";
 export const plotTrendlineModeSchema = z.enum(["none", "rolling", "linear"]);
 export type PlotTrendlineMode = z.infer<typeof plotTrendlineModeSchema>;
 
-export interface RollingAverageDetail {
+interface RollingAverageDetail {
   values: Array<number | null>;
   /** Finite readings inside the trailing window for each bucket (0 when emitted null). */
   sampleCounts: number[];
@@ -12,7 +12,7 @@ export interface RollingAverageDetail {
   requiredSamples: number;
 }
 
-export interface LinearTrendDetail {
+interface LinearTrendDetail {
   values: Array<number | null>;
   slopePerBucket: number;
   intercept: number;

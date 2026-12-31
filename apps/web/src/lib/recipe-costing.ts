@@ -564,7 +564,7 @@ const projectRecipeCosting = (
   };
 };
 
-export type ComputeRecipeCostingOpts = {
+type ComputeRecipeCostingOpts = {
   explain?: boolean;
   decisions?: RecipeDecisions;
   rootDecisions?: RecipeDecisions[];

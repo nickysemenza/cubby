@@ -40,7 +40,7 @@ const sortInput = z.array(sortParams).min(1).max(MAX_SORTS);
  * schema itself, which changes the JSON Schema MCP advertises from a plain
  * array to `prefixItems` — a worse trade than a test.
  */
-export type SortInput = SortParams[];
+type SortInput = SortParams[];
 
 export const normalizeSorts = (sort: SortInput): SortParams[] => {
   const seen = new Set<string>();

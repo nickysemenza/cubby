@@ -11,7 +11,7 @@ import type {
 } from "@cloudflare/workers-types";
 import { fromPartial } from "@total-typescript/shoehorn";
 
-export interface StoredMemoryR2Object {
+interface StoredMemoryR2Object {
   bytes: Uint8Array<ArrayBuffer>;
   httpMetadata?: R2HTTPMetadata;
   customMetadata?: Record<string, string>;

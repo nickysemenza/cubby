@@ -20,7 +20,6 @@ import {
   hasAcceptedEmailAssociation,
   isEmailLinked,
 } from "~/domains/email/server/repo/email";
-import { isHistoryDeferredEmail } from "~/domains/email/server/repo/email-sql";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import {
   discardMailAttachmentUpload,
@@ -62,6 +61,7 @@ import {
   WorkDeferredError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { isHistoryDeferredEmail } from "~/server/lib/mail-history";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import {
@@ -131,7 +131,7 @@ import {
 } from "./uncertain-mail";
 import { isIsolatedClassificationException } from "./uncertain-mail-decision";
 
-export type GmailIngestOutcome = {
+type GmailIngestOutcome = {
   saved: string[];
   orderMailIds: string[];
   deleted: string[];
@@ -903,7 +903,7 @@ function serializeGmailPublication() {
   };
 }
 
-// oxlint-disable-next-line eslint/complexity -- Routing and publication share the prepared original and its stale-evidence fence.
+// fallow-override-threshold-next-line maxCyclomatic=74 -- Routing and publication share the prepared original and its stale-evidence fence.
 async function acquireEligible(
   db: Database,
   provider: GmailProvider,

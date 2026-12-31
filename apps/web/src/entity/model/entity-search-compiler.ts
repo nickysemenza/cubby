@@ -56,7 +56,7 @@ const groupByField = <const Keys extends readonly [string, ...string[]]>(
  * validation call while preserving separate `input` (for `<Link search>`) and
  * `output` (for `useSearch()`) types for TanStack Router.
  */
-export type LazySearchSchema<TSchema extends z.ZodType> = {
+type LazySearchSchema<TSchema extends z.ZodType> = {
   readonly "~standard": Omit<
     z.ZodType<z.output<TSchema>, z.input<TSchema>>["~standard"],
     "jsonSchema"

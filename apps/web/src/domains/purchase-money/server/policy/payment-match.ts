@@ -41,11 +41,7 @@ export function matchesPaymentCharge(
  * `unmatched`: the charge names no Vendor and its statement text does not
  * name the payment's. `unknown`: the charge carries no merchant text at all.
  */
-export type PaymentEvidenceMerchant =
-  | "same"
-  | "different"
-  | "unmatched"
-  | "unknown";
+type PaymentEvidenceMerchant = "same" | "different" | "unmatched" | "unknown";
 
 export function paymentEvidenceMerchant(read: {
   chargeVendorId: string | null;
@@ -255,7 +251,7 @@ export type OrderProofDependency =
   | "decision";
 
 /** Current rows about one Order observation and the event its proof moves to. */
-export type OrderProofRead = {
+type OrderProofRead = {
   /** No later revision or reviewed head replaces the observation. */
   head: boolean;
   /** The printed vendor order reference, normalized. */

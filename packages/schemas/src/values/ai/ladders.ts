@@ -64,7 +64,7 @@ export interface AiLadderRung {
   readonly includedCap?: true;
 }
 
-export interface AiLadderDefinition {
+interface AiLadderDefinition {
   readonly id: AiLadderId;
   readonly label: string;
   readonly description: string;
@@ -248,7 +248,7 @@ const CHAT_CREDIT_RUNG_BY_PROVIDER = new Map<string, AiLadderRung>(
     .map((rung) => [rung.provider, rung] as const),
 );
 
-export type UsageLadderAttribution =
+type UsageLadderAttribution =
   | { readonly ladderId: AiLadderId; readonly rungId: string }
   | { readonly ladderId: "historical"; readonly rungId: string };
 

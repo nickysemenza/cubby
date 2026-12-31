@@ -279,7 +279,7 @@ export const loadCalendarPlantingSeasons = (
     .orderBy(asc(seasonStart), asc(planting.id));
 
 /** Row shape `mapPlantingSeasons` maps from; structural, as `CalendarPlantingRow` is. */
-export interface CalendarPlantingSeasonRow {
+interface CalendarPlantingSeasonRow {
   shortcode: string;
   plantName: string;
   gardenGuideKey: string | null;

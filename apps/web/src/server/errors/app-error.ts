@@ -11,7 +11,7 @@ import { z } from "zod";
 import { createLogger } from "~/server/observability/log";
 import { annotateActiveSpanError } from "~/server/observability/tracing";
 
-export type AppErrorCode = (typeof AppErrors)[AppErrorReason];
+type AppErrorCode = (typeof AppErrors)[AppErrorReason];
 
 /** Transport-neutral domain failure. Adapters decide its wire representation. */
 export class AppError extends Error {
@@ -170,7 +170,7 @@ export function createBlockedError(
  * become the client's problem, and the branded `publicImpactItemSchema` is what
  * makes "keyed by shortcode, never uuid" a checked property at the boundary.
  */
-export interface PublicErrorPayload {
+interface PublicErrorPayload {
   code?: string;
   /** The `AppErrorReason` (or boundary slug) stamped onto `cause`. */
   reason?: string;

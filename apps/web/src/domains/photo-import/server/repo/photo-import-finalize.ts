@@ -29,7 +29,7 @@ const productionFinalizeImportedImagesPorts: FinalizeImportedImagesPorts = {
   persistAnalysis: persistLocalImageAnalysis,
 };
 
-export interface FinalizeImportedImagesInput {
+interface FinalizeImportedImagesInput {
   pending: readonly PendingImageActivation[];
   runId?: RunId;
   analyses: readonly PendingImageAnalysis[];

@@ -484,7 +484,7 @@ function LivelineHeader({
   );
 }
 
-export interface LivelineCardProps {
+interface LivelineCardProps {
   data: LivelinePoint[];
   /** The latest value; Liveline eases the line toward it. */
   value: number;

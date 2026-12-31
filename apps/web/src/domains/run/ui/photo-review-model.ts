@@ -634,7 +634,7 @@ type RegroupSidePreview = {
   stockAfter: string;
 };
 
-export type RegroupPreview = {
+type RegroupPreview = {
   title: string;
   summary: string;
   movedLabelText: string | null;
@@ -983,7 +983,7 @@ export function buildRegroupPreview(
   };
 }
 
-export type ReviewOutcomeToast = {
+type ReviewOutcomeToast = {
   tone: "success" | "warning";
   title: string;
   description?: string;

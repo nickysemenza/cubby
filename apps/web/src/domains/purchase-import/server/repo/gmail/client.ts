@@ -41,7 +41,7 @@ export type GmailFetcher = (
   init?: RequestInit,
 ) => Promise<Response>;
 
-export type GmailApiClientOptions = {
+type GmailApiClientOptions = {
   accessToken: string;
   baseUrl?: string;
   fetcher?: GmailFetcher;

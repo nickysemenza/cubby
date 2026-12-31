@@ -31,7 +31,7 @@ import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Grid } from "~/ui/surfaces/grid";
 
-export type HierarchyEntity = "location" | "productCategory";
+type HierarchyEntity = "location" | "productCategory";
 
 const NEUTRAL_INK = "var(--chart-neutral)";
 

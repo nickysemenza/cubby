@@ -193,7 +193,7 @@ type SenderAttributionAuditEntry = {
   auditEntryKey: string;
 };
 
-export type SenderAttributionReceipt = {
+type SenderAttributionReceipt = {
   operationId: string;
   sender: string;
   affectedVendorIds: VendorId[];
@@ -549,7 +549,7 @@ export async function setSenderAttribution(
   };
 }
 
-export type UndoSenderAttributionInput =
+type UndoSenderAttributionInput =
   | {
       sender: string;
       auditEntryKeys: readonly string[];

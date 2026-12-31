@@ -28,7 +28,7 @@ type ImageDecision = Awaited<
   ReturnType<typeof decideImageProvenanceWithEvidence>
 >;
 
-export interface ImageProvenanceClassifierPorts {
+interface ImageProvenanceClassifierPorts {
   select: typeof selectImagesForProvenanceClassification;
   count: typeof countImagesForProvenanceClassification;
   loadAnalysisCapturedAt: typeof loadAnalysisCapturedAtForImages;

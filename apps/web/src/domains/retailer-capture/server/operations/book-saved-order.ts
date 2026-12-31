@@ -160,7 +160,7 @@ export type SavedOrder = {
 };
 
 /** The saved page an enrichment cites, and the Run it is a write of. */
-export type SavedPageSource = {
+type SavedPageSource = {
   enter: EnterRepair;
 } & Pick<RepairWrite, "requestKey" | "pageRef" | "commandId" | "booking">;
 

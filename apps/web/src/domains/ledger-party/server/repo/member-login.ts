@@ -8,7 +8,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 
-export type MemberLoginUser = {
+type MemberLoginUser = {
   id: string;
   name: string;
   email: string;
@@ -19,7 +19,7 @@ export type MemberLoginUser = {
   } | null;
 };
 
-export type MemberLoginParty = {
+type MemberLoginParty = {
   shortcode: LedgerPartyShortcode;
   name: string;
   userId: string | null;

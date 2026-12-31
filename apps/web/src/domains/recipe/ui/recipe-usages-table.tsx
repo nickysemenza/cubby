@@ -25,7 +25,7 @@ import { formatAmounts } from "~/ui/primitives/format-amount";
 
 import { ParseSuggestion } from "./parse-drift-indicator";
 
-export type UsageRow = RecipeUsage & {
+type UsageRow = RecipeUsage & {
   // Re-parsing the stored raw line with the *current* parser, compared field-by-field
   // against what's persisted. Non-null fields are stale and would change on re-parse.
   drift: ParseDrift;

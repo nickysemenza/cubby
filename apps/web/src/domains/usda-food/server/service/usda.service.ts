@@ -16,7 +16,7 @@ import { unitMappingsFromFood } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
-export type USDAServiceClient = Pick<
+type USDAServiceClient = Pick<
   USDAClient,
   "findFood" | "findFoodsBatch" | "getFoodSummaryByID" | "listFoods"
 >;

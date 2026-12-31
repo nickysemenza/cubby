@@ -6,6 +6,7 @@ import {
 import type { RankingRecipePool } from "@cubby/schemas/ranking";
 import { and, eq } from "drizzle-orm";
 
+import { selectRecipePortions } from "~/domains/meal/server/repo/recipe-portion-query";
 import type { RankingTarget } from "~/domains/ranking/lib/compute-ranking";
 import {
   countsAsActualIntake,
@@ -15,12 +16,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  meal,
-  mealRecipe,
-  mealRecipePortion,
-  recipe,
-} from "~/server/db/schema";
+import { meal, mealRecipePortion, recipe } from "~/server/db/schema";
 
 type Db = Database | DrizzleTransaction;
 
@@ -124,37 +120,19 @@ export async function loadRecipeTargets(
       })),
     );
   }
-  const portions = await repositoryQueries(db)
-    .select({
-      recipeId: recipe.id,
-      recipeShortcode: recipe.shortcode,
-      recipeName: recipe.name,
-      mealDate: meal.date,
-      mealType: meal.mealType,
-      intakeIntent: mealRecipePortion.intakeIntent,
-      confirmedAt: mealRecipePortion.confirmedAt,
-    })
-    .from(mealRecipePortion)
-    .innerJoin(
-      mealRecipe,
-      and(
-        eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
-        notDeleted(mealRecipe),
-      ),
-    )
-    .innerJoin(
-      meal,
-      and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
-    )
-    .innerJoin(
-      recipe,
-      and(eq(recipe.id, mealRecipe.recipeId), notDeleted(recipe)),
-    )
-    .where(
-      and(
-        eq(mealRecipePortion.ledgerPartyId, memberId),
-        notDeleted(mealRecipePortion),
-      ),
-    );
+  const portions = await selectRecipePortions(repositoryQueries(db), {
+    recipeId: recipe.id,
+    recipeShortcode: recipe.shortcode,
+    recipeName: recipe.name,
+    mealDate: meal.date,
+    mealType: meal.mealType,
+    intakeIntent: mealRecipePortion.intakeIntent,
+    confirmedAt: mealRecipePortion.confirmedAt,
+  }).where(
+    and(
+      eq(mealRecipePortion.ledgerPartyId, memberId),
+      notDeleted(mealRecipePortion),
+    ),
+  );
   return buildRecipeTargets(selectTriedRecipes(portions, clock));
 }

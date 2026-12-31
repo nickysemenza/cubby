@@ -1607,7 +1607,7 @@ export type PacketState = {
   repeatedObservations: number;
 };
 
-export type PacketContext = {
+type PacketContext = {
   input: ShipmentWriterInput;
   actor: ActorContext;
   capture: typeof shipmentSourceCapture.$inferSelect;
@@ -1920,7 +1920,7 @@ async function prepareShipmentPacket(
   };
 }
 
-// oxlint-disable-next-line complexity -- Candidate locks, evidence revalidation, and write admission follow the shipment transaction order.
+// fallow-override-threshold-next-line maxCyclomatic=95 -- Candidate locks, evidence revalidation, and write admission follow the shipment transaction order.
 async function admitAndWriteShipment(
   tdb: Database,
   context: PacketContext,

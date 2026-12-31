@@ -53,7 +53,7 @@ const OTHER_BUCKET = "__other__";
 const ROLLUP_BUCKET = "__rollup__";
 const DIRECT_PARENT_BUCKET = "__direct__";
 
-export type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
+type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
 
 const EXPENSE_METRIC_IDS = new Set<string>(expensePlotMetricIdSchema.options);
 const EXPENSE_DIMENSIONS = new Set<string>(expensePlotDimensionSchema.options);
@@ -117,7 +117,7 @@ export interface EvidencePageSummary {
   hasNext: boolean;
 }
 
-export interface EvidenceTimeBasis {
+interface EvidenceTimeBasis {
   label: string;
   detail?: string;
 }
@@ -250,7 +250,7 @@ export type PlotEvidencePlan =
       reason: string;
     };
 
-export interface ResolvePlotEvidencePlanInput {
+interface ResolvePlotEvidencePlanInput {
   series: PlotSeriesOut;
   bucket: PlotBucket | null;
   range: PlotDrillRange;
@@ -418,7 +418,7 @@ function isCoachingPlotMetric(
   return COACHING_METRIC_IDS.has(metric);
 }
 
-export interface CoachingEvidenceObservation {
+interface CoachingEvidenceObservation {
   value: number | null;
   provenance: string;
   excludedReason: string | null;

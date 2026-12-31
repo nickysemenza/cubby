@@ -30,7 +30,7 @@ export interface LocationSubtreeRollup {
 }
 
 /** One live Location node in a subtree walk paired with its canonical rollup. */
-export interface LocationSubtreeNode extends LocationSubtreeRollup {
+interface LocationSubtreeNode extends LocationSubtreeRollup {
   readonly id: LocationId;
   readonly parentId: LocationId | null;
   readonly shortcode: string;

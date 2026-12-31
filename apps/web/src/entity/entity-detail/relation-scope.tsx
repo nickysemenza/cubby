@@ -6,7 +6,7 @@ import { createContext, useContext } from "react";
  * on the pair — an Email's Link/Dismiss on a Purchase page names that
  * Purchase. Null outside a relation section.
  */
-export type RelationScope = { source: Entity; recordId: string };
+type RelationScope = { source: Entity; recordId: string };
 
 export const RelationScopeContext = createContext<RelationScope | null>(null);
 

@@ -68,7 +68,7 @@ export type ProductMutationSnapshot = Pick<RawProductDetail, "id"> & {
 type ProductReceiptSnapshot = ProductMutationSnapshot &
   Pick<RawProductDetail, "name">;
 
-export type ProductWriteResult<TOutput = RawProductDetail> = {
+type ProductWriteResult<TOutput = RawProductDetail> = {
   output: TOutput;
   entityId: ProductId;
 };

@@ -8,7 +8,7 @@ import type { ActionVerbId } from "~/entity/actions/action-verbs";
 import type { BulkActionResult } from "~/ui/data-ink/table/bulk-actions.types";
 
 /** Reads a batch's unfinished members: the `batch` scope under the active phase. */
-export type BatchMemberReader<TRow> = (
+type BatchMemberReader<TRow> = (
   batch: ListBatch,
   signal: AbortSignal,
 ) => Promise<readonly TRow[]>;

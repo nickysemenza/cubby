@@ -23,10 +23,10 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 // (centred, overflow clipped) so one stacked cell cannot stretch its row.
 
 /** Single rows, or the title over its subline. */
-export type RowLines = "single" | "double";
+type RowLines = "single" | "double";
 
 /** The person's table density; compact is the desktop default. */
-export type TableDensity = "comfortable" | "dense" | "photos";
+type TableDensity = "comfortable" | "dense" | "photos";
 
 /** Desktop row and head heights in px, mirrored by styles.css. */
 export const TABLE_GEOMETRY = {
@@ -148,7 +148,7 @@ function rowDensity(
   };
 }
 
-export type RowDensity = ReturnType<typeof rowDensity>;
+type RowDensity = ReturnType<typeof rowDensity>;
 
 function subscribe(onChange: () => void) {
   const { desktop, narrow } = mediaQueries();

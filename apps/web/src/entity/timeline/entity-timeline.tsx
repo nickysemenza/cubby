@@ -72,7 +72,7 @@ export interface EntityTimelineOperations {
   readonly timeline: typeof entityTimeline.timeline;
 }
 
-export interface EntityTimelineProps<
+interface EntityTimelineProps<
   E extends TimelineEntity,
 > extends EntityTimelineControls {
   entity: E;

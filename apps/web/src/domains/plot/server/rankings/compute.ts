@@ -128,7 +128,7 @@ function findSessionIndexForInstant(
   return bestIndex;
 }
 
-export interface BuildRankingEvolutionInput {
+interface BuildRankingEvolutionInput {
   scope: PlotRankingScope;
   targets: readonly PlotRankingTarget[];
   comparisons: readonly StoredComparison[];
@@ -724,7 +724,7 @@ export function buildFirstEatenDatesByFitId(
   );
 }
 
-export interface BuildFoodFavoritesInput {
+interface BuildFoodFavoritesInput {
   recipePool: PlotRankingRecipePool;
   targets: readonly PlotRankingTarget[];
   comparisons: readonly StoredComparison[];
@@ -1106,7 +1106,7 @@ export function computeSpearmanCorrelation(
   };
 }
 
-export interface BuildMethodComparisonInput {
+interface BuildMethodComparisonInput {
   scope: PlotRankingScope;
   targets: readonly PlotRankingTarget[];
   computation: RankingComputation;

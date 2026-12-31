@@ -32,7 +32,7 @@ export interface PivotSort {
   desc: boolean;
 }
 
-export interface PivotModel {
+interface PivotModel {
   rows: PivotRow[];
   columns: PivotAxisValue[];
   /** Columns folded into Other; empty when every column is visible. */

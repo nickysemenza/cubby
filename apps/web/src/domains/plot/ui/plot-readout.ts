@@ -28,7 +28,7 @@ interface PlotSeriesBucketMetaExt {
   quality?: readonly PlotBucketQuality[];
 }
 
-export interface PlotBucketMetadata {
+interface PlotBucketMetadata {
   sampleCount: number | null;
   eligibleCount: number | null;
   quality: PlotBucketQuality | null;

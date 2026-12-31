@@ -56,7 +56,7 @@ export type CatalogVariant = {
   inputs: readonly { id: string; match: "exact" | "featured" }[];
 };
 
-export interface CatalogIdentityPorts {
+interface CatalogIdentityPorts {
   foodIds?: (gtins: string[]) => Promise<(number | null)[]>;
   lookupVariants(identifiers: string[]): Promise<CatalogVariant[]>;
 }
@@ -66,7 +66,7 @@ const shopifyCatalogPorts: CatalogIdentityPorts = {
     (await lookupShopifyVariants(identifiers)).variants,
 };
 
-export type CatalogIdentityOutcome =
+type CatalogIdentityOutcome =
   | {
       productId: ProductId;
       status: "review" | "no_match" | "ambiguous";

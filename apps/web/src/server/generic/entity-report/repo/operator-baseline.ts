@@ -468,7 +468,7 @@ function fetchAttemptRow(attempt: WebFetchAttemptSummary): ReportRecordRow {
   };
 }
 
-export type OperatorBaseline = {
+type OperatorBaseline = {
   blocks: ReportBlock[];
   operator: OperatorSummary;
 };

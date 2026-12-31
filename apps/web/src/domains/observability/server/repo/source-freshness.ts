@@ -191,7 +191,7 @@ async function readTransactionImportFreshness(
   return { monarch, statementImport, newestQualifying };
 }
 
-export type HouseholdSourceConnections = {
+type HouseholdSourceConnections = {
   shopConnected: boolean;
   parcelConnected: boolean | null;
   googleCalendarConnected: boolean;

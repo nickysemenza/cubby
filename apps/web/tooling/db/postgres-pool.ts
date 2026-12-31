@@ -1,5 +1,4 @@
 import { nodePgRawTextTypes } from "drizzle-orm/node-postgres";
-// oxlint-disable-next-line eslint/no-restricted-imports -- the shared tooling pool factory owns raw pg Pools.
 import { Pool, type PoolConfig, type PoolClient } from "pg";
 import { z } from "zod";
 

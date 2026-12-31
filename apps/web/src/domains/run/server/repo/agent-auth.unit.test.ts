@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
+import {
+  PURCHASE_AGENT_DELEGATION_ISSUER,
+  isPurchaseAgentDelegationToken,
+} from "~/server/lib/agent-delegation-token";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 import {
@@ -15,10 +19,6 @@ import {
   verifyPurchaseAgentOAuthState,
   type PurchaseAgentDelegationClaims,
 } from "./agent-auth";
-import {
-  PURCHASE_AGENT_DELEGATION_ISSUER,
-  isPurchaseAgentDelegationToken,
-} from "./agent-delegation-token";
 
 const secret = "test-secret-with-more-than-enough-entropy";
 

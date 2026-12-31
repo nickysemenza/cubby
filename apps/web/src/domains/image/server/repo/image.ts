@@ -2495,7 +2495,7 @@ export interface ImageMetadataExtractionRow {
   sourceRevision: string;
 }
 
-export type ImageMetadataCursor = { createdAt: string; id: string };
+type ImageMetadataCursor = { createdAt: string; id: string };
 
 /** A maintenance step's frozen cutoff bounds both its COUNT and its pages. */
 const metadataExtractionWhere = (createdBefore?: string | null) =>
@@ -2821,7 +2821,7 @@ export type AttachedImagePublication = {
   documentKind?: PurchaseDocumentKind;
 };
 
-export type AttachedImagePublicationOutcome =
+type AttachedImagePublicationOutcome =
   | { ok: true; row: typeof image.$inferSelect; reused: boolean }
   | { ok: false; error: unknown };
 

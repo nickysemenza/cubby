@@ -53,7 +53,7 @@ export interface ScraperFetchOptions extends WebFetchAttribution {
   browserTimeoutMs?: number;
 }
 
-export interface PageMarkdownFetchOptions extends WebFetchAttribution {
+interface PageMarkdownFetchOptions extends WebFetchAttribution {
   fetchResponse?: typeof fetchExternalResponse;
   browser?: BrowserRunBinding | null;
   useBrowserFallback?: boolean;
@@ -76,7 +76,7 @@ export const hasUsableRecipeContent = (scraped: WScrapedRecipe): boolean =>
 const isTimeoutMessage = (message: string): boolean =>
   /\b(?:timed?\s*out|timeout|aborted)\b/iu.test(message);
 
-export type RecipePageFetchOutcome =
+type RecipePageFetchOutcome =
   | {
       kind: "scraped";
       recipe: ImportRecipe;

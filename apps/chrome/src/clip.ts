@@ -88,7 +88,7 @@ export type ClipTargets = {
   note?: string;
 };
 
-export type ClipRequest = {
+type ClipRequest = {
   tabId: number;
   destination: ClipDestination;
   /** Order pages: `save` (default), `itemize` or `enrich`. */

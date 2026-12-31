@@ -12,7 +12,7 @@ import { formatInstant } from "~/lib/date-format";
 
 import { humanizeKey } from "../humanize-key";
 
-export type RunVerdict = RunHealth["verdict"];
+type RunVerdict = RunHealth["verdict"];
 
 /** How each health verdict draws through `StateBadge`. */
 export const VERDICT_BADGE = {

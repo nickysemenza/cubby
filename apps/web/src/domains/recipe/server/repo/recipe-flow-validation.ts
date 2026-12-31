@@ -5,7 +5,7 @@ import type {
 } from "@cubby/schemas/recipe-flow";
 import type { RawRecipeOutput as RecipeOut } from "@cubby/schemas/recipe-raw-read";
 
-export type RecipeFlowValidationResult =
+type RecipeFlowValidationResult =
   | { ok: true; warnings: RecipeFlowWarning[] }
   | { ok: false; issues: string[] };
 

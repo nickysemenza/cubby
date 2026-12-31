@@ -621,12 +621,12 @@ export type OrderReconcileGap = {
   inputHash: string | null;
 };
 
-export type OrderRelatedPaymentOutcome = {
+type OrderRelatedPaymentOutcome = {
   paymentKey: string;
   gap: OrderReconcileGap;
 };
 
-export type ReconcilePurchaseOrderTarget =
+type ReconcilePurchaseOrderTarget =
   | { kind: "order"; observationId: string }
   | { kind: "transaction"; transactionId: string };
 
@@ -4597,7 +4597,7 @@ export const groupedDuplicateDedupeKey = (
 ): string =>
   `${GROUPED_DUPLICATE_DEDUPE_PREFIX}${orderPurchaseId}:${reviewDigest.slice(0, 16)}`;
 
-export type GroupedDuplicateSettlementReviewResult =
+type GroupedDuplicateSettlementReviewResult =
   | { kind: "noop"; reason: "no_duplicate_settlement_candidates" }
   | {
       kind: "review_opened";
@@ -12874,7 +12874,7 @@ const settlementFoldUndoReceiptSchema = z.object({
   removedAllocationIds: z.array(z.string()),
 });
 
-export type UndoOrderSettlementSetFoldResult = {
+type UndoOrderSettlementSetFoldResult = {
   foldId: string;
   survivorPurchaseId: string;
   restoredLumpPurchaseIds: string[];

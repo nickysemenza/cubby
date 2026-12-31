@@ -8,14 +8,11 @@ import {
   answerRequestIdentityOf,
   buildAnswerEnvelope,
   type DirectAnswerProduceSpec,
-  type DirectAnswerSpec,
   correctionHashOf,
   insertAnswer,
   readNewestAnswer,
 } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db/database";
-
-export type { DirectAnswerSpec };
 
 const declaredFieldSchema = z.object({ field: z.string() });
 const declaredRevisionSchema = z.object({ revision: z.json() });

@@ -25,7 +25,7 @@ import { recordFeatureUsage } from "~/server/ai/usage";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 
-export interface RecipeFlowPorts extends RecipeFlowReadPorts {
+interface RecipeFlowPorts extends RecipeFlowReadPorts {
   readonly recordFeatureUsage: typeof recordFeatureUsage;
   readonly generateRecipeFlow: ReturnType<
     typeof getAiClient

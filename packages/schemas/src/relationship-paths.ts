@@ -11,13 +11,13 @@ export type RelationshipCatalog = readonly {
   relationships: readonly EntityRelationship[];
 }[];
 
-export type RelationshipSource = {
+type RelationshipSource = {
   key: string;
   label: string;
   provenance: RelationshipProvenance;
 };
 
-export type TraversableRelationship = {
+type TraversableRelationship = {
   key: string;
   label: string;
   target: Entity;

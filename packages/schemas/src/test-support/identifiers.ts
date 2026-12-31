@@ -13,8 +13,6 @@ import {
 } from "../identifiers";
 import type { ShortcodeEntity } from "../entity-manifest";
 
-export type { EntityId, ShortcodeFor };
-
 export function testUserId(seed: string): UserId {
   return userId.parse(seed);
 }

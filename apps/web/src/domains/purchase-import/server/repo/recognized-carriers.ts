@@ -18,7 +18,7 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shipment } from "~/server/db/schema";
 
-export type RecognizedCarrier = { id: string; carrierId: string };
+type RecognizedCarrier = { id: string; carrierId: string };
 
 /** Fill recognized carriers for one page; returns how many Shipments took one. */
 export async function applyRecognizedCarriers(

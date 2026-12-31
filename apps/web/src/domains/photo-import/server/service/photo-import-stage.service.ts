@@ -12,7 +12,7 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("photo-import");
 
-export interface PhotoImportStagePorts {
+interface PhotoImportStagePorts {
   findReusable: typeof findReusableImagesBySha256;
   initiateUpload: typeof initiateImageUploadWithoutEntity;
   /** Defaults to the real resolver; existing test doubles need not supply it. */

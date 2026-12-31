@@ -271,7 +271,7 @@ type OwnCheckId<D> = D extends {
           ? `${Lowercase<K>}_display_image`
           : never)
   : never;
-export type ReadSchemaFacts<D> = Readonly<{
+type ReadSchemaFacts<D> = Readonly<{
   ownDataCheck: z.ZodEnum<{ [Id in OwnCheckId<D>]: Id }>;
 }>;
 type BaseReadFields<D> = {
@@ -283,7 +283,7 @@ type BaseReadFields<D> = {
   (D extends { capabilities: { dataQuality: object } }
     ? { dataQuality: typeof dataQuality }
     : Record<never, never>);
-export type BaseReadSchema<D> = z.ZodObject<BaseReadFields<D>>;
+type BaseReadSchema<D> = z.ZodObject<BaseReadFields<D>>;
 type DefaultReadSchemas<D> = Readonly<{
   output: BaseReadSchema<D>;
   list: BaseReadSchema<D>;
@@ -652,7 +652,7 @@ const modeFieldSchemas = <
  * back the declaration's own Zod instances (the field-map-drift test relies
  * on that identity).
  */
-export type FieldSchemas<D extends MutableDeclaration & ReadableDeclaration> = {
+type FieldSchemas<D extends MutableDeclaration & ReadableDeclaration> = {
   create: ModeFieldSchemas<D, "create">;
   update: ModeFieldSchemas<D, "update">;
   read: ReadFieldSchemas<D> &

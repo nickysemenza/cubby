@@ -12,7 +12,7 @@ const UPCITEMDB_API_URL = "https://api.upcitemdb.com/prod/trial/lookup";
 const TIMEOUT_MS = 5000;
 
 /** The UPC source's only environmental dependencies. */
-export interface UPCitemdbRuntime {
+interface UPCitemdbRuntime {
   fetch: typeof fetch;
   timeoutSignal: (milliseconds: number) => AbortSignal;
   decideOfferComparability: Parameters<typeof extractBestPrice>[2];

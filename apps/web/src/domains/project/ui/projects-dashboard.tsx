@@ -79,7 +79,7 @@ const ProjectAnalytics = lazy(() =>
 );
 
 /** The two project dashboard slots declared beside the ordinary list. */
-export type DashboardView = "overview" | "analytics";
+type DashboardView = "overview" | "analytics";
 
 /** Cover image (first attached image) per project id — keyed lookup for the gallery/overview cards. */
 type CoverImages = z.output<typeof projectImageSummariesOut>;

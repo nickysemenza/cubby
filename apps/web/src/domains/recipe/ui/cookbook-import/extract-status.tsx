@@ -113,7 +113,7 @@ function ProgressStepStrip({
   );
 }
 
-export type ExtractStageView = ProgressStepItem & {
+type ExtractStageView = ProgressStepItem & {
   key: ExtractStageKey;
 };
 

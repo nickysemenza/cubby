@@ -22,7 +22,7 @@ import type { UseEntitySelectionReturn } from "./use-entity-selection";
  * grouping, bulk actions, and deletion chrome one prop at a time. The hooks
  * assemble that implementation detail once; ListWorkbench consumes it once.
  */
-export interface ListWorkbenchModel<TItem extends RowData> {
+interface ListWorkbenchModel<TItem extends RowData> {
   entity?: Entity;
   navigation?: { kind: "none" };
   table: CubbyTable<TItem>;

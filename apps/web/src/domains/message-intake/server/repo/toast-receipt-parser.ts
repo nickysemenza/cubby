@@ -353,7 +353,7 @@ export function parseToastReceiptMarkdown(
   };
 }
 
-export type CentConservation =
+type CentConservation =
   | { ok: true; totalCents: number }
   | { ok: false; detail: string };
 
@@ -402,7 +402,7 @@ export function verifyCentConservation(
 const money = (cents: number) =>
   formatCurrency(cents / 100, 2, { fixedCents: true });
 
-export type ToastPurchaseLine = {
+type ToastPurchaseLine = {
   title: string;
   amount: number;
   lineKind: "principal" | "tax" | "tip" | "fee" | "discount";
@@ -490,12 +490,7 @@ function scaleToCents(
   });
 }
 
-export type ReceiptMealType =
-  | "breakfast"
-  | "brunch"
-  | "lunch"
-  | "snack"
-  | "dinner";
+type ReceiptMealType = "breakfast" | "brunch" | "lunch" | "snack" | "dinner";
 
 const minutesOf = (time: string) => {
   const [hour, minute] = time.split(":").map(Number);

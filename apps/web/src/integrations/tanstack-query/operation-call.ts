@@ -311,7 +311,7 @@ const dispatchStart: StartDispatch = (operation, input, transport) => {
   return dispatchServerOperation(operation, input, transport);
 };
 
-export interface Operation<Input, Output> {
+interface Operation<Input, Output> {
   readonly operation: OperationId;
   /**
    * Query/mutation metadata derived from the same declaration the call uses, so

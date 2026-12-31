@@ -58,7 +58,7 @@ export const relatednessPairRegistry = {
 >;
 
 type RelatednessPair = keyof typeof relatednessPairRegistry;
-export type ActiveRelatednessPair = {
+type ActiveRelatednessPair = {
   [
     K in RelatednessPair
   ]: (typeof relatednessPairRegistry)[K]["active"] extends true ? K : never;

@@ -12,6 +12,7 @@ import type {
 } from "@cubby/schemas/plot";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { selectRecipePortions } from "~/domains/meal/server/repo/recipe-portion-query";
 import type { StoredComparison } from "~/domains/ranking/lib/compute-ranking";
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
 import {
@@ -32,7 +33,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   ledgerParty,
   meal,
-  mealRecipe,
   mealRecipePortion,
   recipe,
 } from "~/server/db/schema";
@@ -83,39 +83,21 @@ async function loadRecipeDataForMember(
   clock: IntakeClock,
 ): Promise<LoadedRecipeData> {
   const [portionsRows, allRecipeTargets] = await Promise.all([
-    repositoryQueries(db)
-      .select({
-        recipeId: recipe.id,
-        recipeShortcode: recipe.shortcode,
-        recipeName: recipe.name,
-        mealId: meal.id,
-        mealDate: meal.date,
-        mealType: meal.mealType,
-        intakeIntent: mealRecipePortion.intakeIntent,
-        confirmedAt: mealRecipePortion.confirmedAt,
-      })
-      .from(mealRecipePortion)
-      .innerJoin(
-        mealRecipe,
-        and(
-          eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
-          notDeleted(mealRecipe),
-        ),
-      )
-      .innerJoin(
-        meal,
-        and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
-      )
-      .innerJoin(
-        recipe,
-        and(eq(recipe.id, mealRecipe.recipeId), notDeleted(recipe)),
-      )
-      .where(
-        and(
-          eq(mealRecipePortion.ledgerPartyId, memberId),
-          notDeleted(mealRecipePortion),
-        ),
+    selectRecipePortions(repositoryQueries(db), {
+      recipeId: recipe.id,
+      recipeShortcode: recipe.shortcode,
+      recipeName: recipe.name,
+      mealId: meal.id,
+      mealDate: meal.date,
+      mealType: meal.mealType,
+      intakeIntent: mealRecipePortion.intakeIntent,
+      confirmedAt: mealRecipePortion.confirmedAt,
+    }).where(
+      and(
+        eq(mealRecipePortion.ledgerPartyId, memberId),
+        notDeleted(mealRecipePortion),
       ),
+    ),
     pool === "all"
       ? loadRecipeTargets(db, memberId, "all", clock)
       : Promise.resolve(null),
@@ -173,7 +155,7 @@ async function loadRecipeDataForMember(
   return { targets, portions, costFacts, firstEatenDateByFitId };
 }
 
-export interface ExecutePlotRankingsOptions {
+interface ExecutePlotRankingsOptions {
   /** Injectable clock for deterministic tests; defaults to now. */
   now?: Date;
 }

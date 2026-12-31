@@ -55,7 +55,7 @@ export type DatabasePhaseAggregate = {
   counts: DatabasePhaseCounts;
 };
 
-export type DatabaseJobOutcomeCounts = {
+type DatabaseJobOutcomeCounts = {
   fieldFillWritten: number;
   fieldFillReview: number;
   fieldFillKept: number;

@@ -749,7 +749,7 @@ export function resolveVolumeOtherExcludeCarriers(
   return excluded;
 }
 
-export interface HighlightedOtherFilterResolution {
+interface HighlightedOtherFilterResolution {
   canApply: boolean;
   highlightExcludeCarriers: string[];
   applyExcludeCarriers: string[];
@@ -904,7 +904,7 @@ export function mergeHighlightIntoSearch(params: {
   return next;
 }
 
-export type OtherComplementResolution =
+type OtherComplementResolution =
   | { status: "not_applicable" }
   | { status: "pending" }
   | { status: "proven"; excludeCarriers: string[] }

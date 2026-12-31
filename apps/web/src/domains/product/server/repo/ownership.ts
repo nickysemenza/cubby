@@ -24,8 +24,6 @@ import { expense } from "~/server/db/schema";
 
 import { loadProductMovementExpenses } from "./quantity-ledger";
 
-export type { ProductOwnershipTimeline };
-
 /**
  * Purchases whose Expenses sum negative — the shape a disposal is modelled in.
  * The stale-stock detector uses this stricter signal so an ordinary refund does

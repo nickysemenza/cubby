@@ -68,7 +68,7 @@ export type ExistingExpenseSnapshot = {
   productQuantity?: number | null;
 };
 
-export type LineWriteDecision =
+type LineWriteDecision =
   | { kind: "insert"; lines: ExtractedPurchaseLine[] }
   | {
       kind: "review_aggregate";
@@ -204,7 +204,7 @@ export const decideLineWrite = (
   return { kind: "conflict", reason: "duplicate_lines" };
 };
 
-export type SettlementCandidate = {
+type SettlementCandidate = {
   id: string;
   amount: number;
   occurredAt: Date;
@@ -214,7 +214,7 @@ export type SettlementCandidate = {
   storedValue: boolean;
 };
 
-export type PaymentAllocation = {
+type PaymentAllocation = {
   transactionId: string;
   paymentIndex: number;
   amount: number;

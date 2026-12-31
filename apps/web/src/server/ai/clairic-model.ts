@@ -145,7 +145,7 @@ interface ClairicRequest {
   images?: readonly (string | { content_type: string; base64: string })[];
 }
 
-export interface ClairicExtractionResult<Fields extends ClairicFieldsSchema> {
+interface ClairicExtractionResult<Fields extends ClairicFieldsSchema> {
   model: SupportedExtractionModel;
   answers: ClairicAnswers<Fields>;
   usage: {
@@ -169,7 +169,7 @@ export type ClairicPort = (args: {
   gateway?: GatewayResponseInfo;
 }>;
 
-export interface ClairicExtractionArgs<Fields extends ClairicFieldsSchema> {
+interface ClairicExtractionArgs<Fields extends ClairicFieldsSchema> {
   feature: AiExtractionFeature;
   state: string;
   fields: Fields;
@@ -189,7 +189,7 @@ export interface ClairicExtractionArgs<Fields extends ClairicFieldsSchema> {
   port?: ClairicPort;
 }
 
-export interface ClairicEscalationArgs<
+interface ClairicEscalationArgs<
   Fields extends ClairicFieldsSchema,
 > extends Omit<ClairicExtractionArgs<Fields>, "model"> {
   /**
@@ -213,7 +213,7 @@ export interface ClairicEscalationArgs<
   escalationModel?: SupportedExtractionModel;
 }
 
-export interface ClairicEscalationResult<
+interface ClairicEscalationResult<
   Fields extends ClairicFieldsSchema,
 > extends ClairicExtractionResult<Fields> {
   escalated: boolean;

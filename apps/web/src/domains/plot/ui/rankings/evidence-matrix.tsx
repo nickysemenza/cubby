@@ -41,7 +41,7 @@ function readCell(
   );
 }
 
-export interface HeadToHeadMatrixTargetMeta {
+interface HeadToHeadMatrixTargetMeta {
   id: string;
   subtitle?: string | null;
   date?: string | null;

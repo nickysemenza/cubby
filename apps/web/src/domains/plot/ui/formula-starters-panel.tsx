@@ -25,7 +25,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { PLOT_DOMAIN_ICONS } from "./plot-icons";
 
-export interface FormulaStartersPanelProps {
+interface FormulaStartersPanelProps {
   readonly activeStarterId?: string | null;
   /** Authorized metric catalog for the current member; filters out starters referencing unavailable metrics. */
   readonly metrics?: readonly PlotMetricDescriptor[];

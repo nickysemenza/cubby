@@ -191,12 +191,12 @@ const rawRetainingAnswerFeaturesSql = sql.join(
 /** Wall-clock budget one retention page spends looping batches. */
 const RETENTION_PAGE_BUDGET_MS = 5_000;
 
-export type RetentionBatchOutcome = {
+type RetentionBatchOutcome = {
   affected: number;
   more: boolean;
 };
 
-export type ImageEventPruneCursor = {
+type ImageEventPruneCursor = {
   occurredAt: string;
   id: string;
 };
@@ -235,7 +235,7 @@ const EMPTY_RETENTION_COUNTS: RetentionCounts = {
   auditLogBlobsOffloaded: 0,
 };
 
-export type MachineryRetentionPage = RetentionCounts & {
+type MachineryRetentionPage = RetentionCounts & {
   /** Where the next page resumes; null once every phase has drained. */
   cursor: MachineryRetentionCursor | null;
   more: boolean;

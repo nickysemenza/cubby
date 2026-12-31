@@ -10,7 +10,7 @@ const EMBEDDING_READINESS_POLL_TIMEOUT_MS = 120_000;
 
 type PollPhase = "idle" | "polling" | "timedOut";
 
-export interface EmbeddingReadinessPoll {
+interface EmbeddingReadinessPoll {
   /** Stable — pass straight through as the relatedness query's `refetchInterval`. */
   refetchInterval: () => number | false;
   /** Feed the relatedness query's current `status` in on every render (a

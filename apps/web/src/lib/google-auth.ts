@@ -18,7 +18,7 @@ type GoogleOAuthTokens = {
 
 type GoogleIdTokenVerifier = typeof verifyGoogleIdToken;
 
-export type StoredGoogleAccountAccess = {
+type StoredGoogleAccountAccess = {
   id: string;
   hasRefreshToken: boolean;
   scopes: readonly string[];

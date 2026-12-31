@@ -18,7 +18,7 @@ import {
 
 type CompiledDataQuality = NonNullable<CompiledEntity["dataQuality"]>;
 /** What one declaration's block compiles to, beside the field model it extends. */
-export interface CompiledDataQualityResult {
+interface CompiledDataQualityResult {
   dataQuality: CompiledDataQuality | null;
   fieldModel: EntityFieldModel;
   descriptors: readonly FilterDescriptor[];

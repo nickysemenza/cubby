@@ -9,7 +9,7 @@ import type { UnparsedError } from "~/lib/error-utils";
  * here would create a cycle.
  */
 
-export interface ErrorDetailsDialogState {
+interface ErrorDetailsDialogState {
   open: boolean;
   error: UnparsedError;
 }

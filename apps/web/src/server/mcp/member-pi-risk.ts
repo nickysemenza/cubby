@@ -94,7 +94,7 @@ export type ReversibleEdit = {
   after: Record<string, string | null>;
 };
 
-export type MemberPiDecision = MemberPiClassification & {
+type MemberPiDecision = MemberPiClassification & {
   edit?: ReversibleEdit;
 };
 

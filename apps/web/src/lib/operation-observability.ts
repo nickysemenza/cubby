@@ -21,7 +21,6 @@ import {
   serverFunctionTraceName,
   type OperationHeaders,
   type OperationKind,
-  type OperationTraceAttributes,
   type OperationTraceContext,
 } from "./operation-observability-format";
 
@@ -30,10 +29,8 @@ export {
   operationTraceAttributes,
   operationTraceName,
   serverFunctionTraceName,
-  type OperationHeaders,
   type OperationId,
   type OperationKind,
-  type OperationTraceAttributes,
   type OperationTraceContext,
 };
 

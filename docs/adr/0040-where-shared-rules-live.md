@@ -35,15 +35,24 @@ A rule written twice on purpose needs a file in
 layout, record state badges, the Health sync story and the plain TypeScript
 number formatters.
 
-## Considered Options
+## Duplication checks
+
+`pnpm check` uses Fallow to detect structural TypeScript clones and jscpd to
+detect token clones in Swift and Rust. Both compare against the merge base with
+`origin/main`, so a new copy can fail the check even when the original file
+never changed. This catches repeated source blocks. The ownership rules and
+golden vectors still guide changes when two implementations have drifted.
+
+## Considered options
 
 - **Server or Rust only.** Labels and limits would need a network read or an FFI
   call, and widgets need them offline.
 - **Rust for every shared rule.** Web would load WASM to draw a calendar or print
   a label, and PostgreSQL cannot call it, so order and tracking number matching
   would still need a second copy in SQL.
-- **A copy-paste limit in CI.** Exact copies were under 1% of the code when this
-  was decided. The copies that had drifted were written differently.
+- **A repository-wide duplication limit.** Exact copies were under 1% of the
+  code when this was decided. A total percentage can miss a new copy, and
+  the implementations that had drifted were already written differently.
 
 ## Consequences
 

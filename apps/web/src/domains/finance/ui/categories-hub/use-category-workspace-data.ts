@@ -13,7 +13,7 @@ export type SpendingCategoryRow = ListRowOf<"spendingCategory">;
 
 export const UNCATEGORIZED_SPENDING_KEY = "__uncategorized__";
 
-export interface CategoryCellMetric {
+interface CategoryCellMetric {
   netCents: number;
   count: number;
   unpricedCount: number;

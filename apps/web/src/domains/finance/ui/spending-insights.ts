@@ -18,7 +18,7 @@ interface DailyExtreme {
   isPartial: boolean;
 }
 
-export interface DailyExtremesSummary {
+interface DailyExtremesSummary {
   observedDays: number;
   totalDays: number;
   meanDailyCents: number | null;

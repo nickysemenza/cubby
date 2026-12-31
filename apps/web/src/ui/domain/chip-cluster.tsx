@@ -16,7 +16,7 @@ const CLUSTER_MAX_HEIGHT = "max-h-(--table-row-height)";
  * One chip. `label` is its plain name for titles and the "+N" accessible
  * name; `overflow` replaces `node` in the "+N" popover list.
  */
-export type ChipClusterItem = {
+type ChipClusterItem = {
   key: string;
   label?: string;
   node: ReactNode;

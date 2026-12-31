@@ -1,7 +1,7 @@
 import type { PickerRecordSource } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
-export interface DeferredFilterOptionSource {
+interface DeferredFilterOptionSource {
   options: PickerOption[];
   onActivate: (selectedIds?: readonly string[]) => void;
   onSearchChange?: (query: string) => void;
@@ -16,9 +16,7 @@ export interface DeferredFilterOptionSource {
   records?: PickerRecordSource;
 }
 
-export type RuntimeFilterOptionSource =
-  | PickerOption[]
-  | DeferredFilterOptionSource;
+type RuntimeFilterOptionSource = PickerOption[] | DeferredFilterOptionSource;
 
 export type RuntimeFilterOptions = Record<string, RuntimeFilterOptionSource>;
 

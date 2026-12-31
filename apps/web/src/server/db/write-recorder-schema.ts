@@ -19,7 +19,7 @@ import { sqlEnumList } from "~/server/db/sql-enum";
 export const WRITE_RECORDER_VERSION = 1;
 
 const writeReceiptOpSchema = z.enum(["INSERT", "UPDATE", "DELETE"]);
-export type WriteReceiptOp = z.infer<typeof writeReceiptOpSchema>;
+type WriteReceiptOp = z.infer<typeof writeReceiptOpSchema>;
 
 const referenceDigestTargetSchema = z.strictObject({
   entityKind: z.string().min(1),

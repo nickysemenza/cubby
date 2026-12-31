@@ -38,7 +38,7 @@ export interface FundingRefusal {
  * with no status: a stream's terminal message, or a failure message that
  * wraps the provider body.
  */
-export interface FundingFailure {
+interface FundingFailure {
   status?: number;
   text: string;
   funding: InferenceFunding;

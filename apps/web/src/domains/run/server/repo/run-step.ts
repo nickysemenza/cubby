@@ -58,9 +58,9 @@ import {
 export type RunStepRow = typeof runStep.$inferSelect;
 type SweepRunInput = z.infer<typeof sweepRunInput>;
 export type StepRunOwner = typeof run.$inferSelect;
-export type RunStepDefinition = { key: string; label: string };
+type RunStepDefinition = { key: string; label: string };
 /** `left` is null for a step without a frozen count (a tally or an estimate). */
-export type RunStepRead = RunStepRow & { left: number | null };
+type RunStepRead = RunStepRow & { left: number | null };
 
 /** Creates a Run's ordered steps once; a relaunch keeps every count and cursor. */
 export async function ensureRunSteps(

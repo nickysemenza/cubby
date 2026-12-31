@@ -18,7 +18,7 @@ import {
   shipmentTrackingPortalKind,
   type ShipmentTrackingPortalKind,
 } from "@cubby/schemas/shipment-evidence";
-import { sql, getTableName } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
@@ -35,7 +35,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { pkUuid } from "~/server/db/schema-primitives";
+import { namedFk, pkUuid } from "~/server/db/schema-primitives";
 import {
   email,
   expense,
@@ -70,49 +70,13 @@ export const shipmentSourceCapture = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ShipmentSourceCapture",
-        "emailId",
-        getTableName(email),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.emailId],
-      foreignColumns: [email.id],
-    }),
-    foreignKey({
-      name: [
-        "ShipmentSourceCapture",
-        "shopOrderId",
-        getTableName(shopOrder),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.shopOrderId],
-      foreignColumns: [shopOrder.id],
-    }),
+    namedFk(table.emailId, email.id),
+    namedFk(table.shopOrderId, shopOrder.id),
     index("ShipmentSourceCapture_shopOrder_idx").on(table.shopOrderId),
     index("ShipmentSourceCapture_email_idx")
       .on(table.emailId)
       .where(sql`${table.emailId} IS NOT NULL`),
-    foreignKey({
-      name: [
-        "ShipmentSourceCapture",
-        "actorUserId",
-        getTableName(user),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.actorUserId],
-      foreignColumns: [user.id],
-    }),
+    namedFk(table.actorUserId, user.id),
     uniqueIndex("ShipmentSourceCapture_source_checksum_key").on(
       table.sourceKey,
       table.checksum,
@@ -138,19 +102,7 @@ export const shipmentSourcePackage = pgTable(
     packageKey: text("packageKey").notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ShipmentSourcePackage",
-        "shipmentId",
-        getTableName(shipment),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.shipmentId],
-      foreignColumns: [shipment.id],
-    }),
+    namedFk(table.shipmentId, shipment.id),
     uniqueIndex("ShipmentSourcePackage_source_package_key").on(
       table.sourceKey,
       table.packageKey,
@@ -177,58 +129,10 @@ export const shipmentObservation = pgTable(
     supersededById: uuid("supersededById"),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ShipmentObservation",
-        "shipmentId",
-        getTableName(shipment),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.shipmentId],
-      foreignColumns: [shipment.id],
-    }),
-    foreignKey({
-      name: [
-        "ShipmentObservation",
-        "sourceCaptureId",
-        getTableName(shipmentSourceCapture),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.sourceCaptureId],
-      foreignColumns: [shipmentSourceCapture.id],
-    }),
-    foreignKey({
-      name: [
-        "ShipmentObservation",
-        "sourcePackageId",
-        getTableName(shipmentSourcePackage),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.sourcePackageId],
-      foreignColumns: [shipmentSourcePackage.id],
-    }),
-    foreignKey({
-      name: [
-        "ShipmentObservation",
-        "supersededById",
-        getTableName(shipmentObservation),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.supersededById],
-      foreignColumns: [shipmentObservation.id],
-    }),
+    namedFk(table.shipmentId, shipment.id),
+    namedFk(table.sourceCaptureId, shipmentSourceCapture.id),
+    namedFk(table.sourcePackageId, shipmentSourcePackage.id),
+    namedFk(table.supersededById, shipmentObservation.id),
     index("ShipmentObservation_shipment_idx").on(table.shipmentId),
     index("ShipmentObservation_sourceCapture_live_idx")
       .on(table.sourceCaptureId)
@@ -246,32 +150,8 @@ export const shipmentObservationCapture = pgTable(
     lastSeenAt: timestamp("lastSeenAt", { mode: "date" }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ShipmentObservationCapture",
-        "observationId",
-        getTableName(shipmentObservation),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.observationId],
-      foreignColumns: [shipmentObservation.id],
-    }),
-    foreignKey({
-      name: [
-        "ShipmentObservationCapture",
-        "captureId",
-        getTableName(shipmentSourceCapture),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.captureId],
-      foreignColumns: [shipmentSourceCapture.id],
-    }),
+    namedFk(table.observationId, shipmentObservation.id),
+    namedFk(table.captureId, shipmentSourceCapture.id),
     uniqueIndex("ShipmentObservationCapture_observation_capture_key").on(
       table.observationId,
       table.captureId,

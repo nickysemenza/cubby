@@ -19,7 +19,7 @@ export type Json<T> = T extends string | number | boolean | null | undefined
         : T;
 
 /** The input and output value encoded inside an operation envelope. */
-export type WireIo = "input" | "output";
+type WireIo = "input" | "output";
 
 export class WireSchemaError extends Error {
   constructor(

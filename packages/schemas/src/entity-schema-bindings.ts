@@ -39,7 +39,7 @@ type CompiledBulkUpdateSchema<
     : null
   : null;
 
-export interface EntitySchemaBinding<
+interface EntitySchemaBinding<
   E extends ShortcodeEntity,
   SCreate extends ParseableSchema | null,
   SUpdate extends ParseableSchema | null,

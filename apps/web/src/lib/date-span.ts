@@ -71,7 +71,7 @@ function monthDayRange(first: string, last: string) {
 export const yearMark = (year: string) => `’${year.slice(-2)}`;
 
 /** A stacked cell's day line and its muted distance line. */
-export type StackedDate = { primary: string; secondary: string | null };
+type StackedDate = { primary: string; secondary: string | null };
 
 /**
  * The stacked table-cell form of `formatDateSpan`: the day ("Sep 3",

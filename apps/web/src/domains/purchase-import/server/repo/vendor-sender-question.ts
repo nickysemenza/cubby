@@ -488,7 +488,7 @@ export async function dismissOpenVendorSenderQuestionsForSender(
   return rows.length;
 }
 
-export type SyncVendorSenderContext = {
+type SyncVendorSenderContext = {
   settled: boolean;
   classification: MailboxClassification | null;
   linked: boolean;

@@ -127,7 +127,7 @@ interface PlannedReportBatch {
   sectionIds: string[];
 }
 
-export interface DetailPageSidecarPlan {
+interface DetailPageSidecarPlan {
   sections: readonly ResolvedSection[];
   connected: ResolvedSection | undefined;
   wanted: Set<OutputKey>;

@@ -25,7 +25,7 @@ interface PublicClientLookupResponse {
   error?: { message?: string } | null;
 }
 
-export type PublicClientLookup = (
+type PublicClientLookup = (
   clientId: string,
 ) => Promise<PublicClientLookupResponse>;
 

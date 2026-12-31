@@ -125,7 +125,7 @@ export function patchParcelMeta(
 }
 
 /** Why a call never left the Worker: the account object refused it. */
-export type ParcelDeferral = {
+type ParcelDeferral = {
   kind: "deferred";
   reason:
     | "disconnected"

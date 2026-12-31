@@ -1,6 +1,6 @@
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 
-export type TransferPerson = {
+type TransferPerson = {
   id: string | null;
   name: string;
 };

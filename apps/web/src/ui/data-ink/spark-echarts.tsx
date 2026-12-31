@@ -23,8 +23,6 @@ import {
   type ValuePolarity,
 } from "./spark-options";
 
-export type { ValuePolarity };
-
 type Size = number | string;
 
 function box(width: Size, height: Size): CSSProperties {
@@ -215,7 +213,7 @@ function ScrubFrame({
   );
 }
 
-export interface EChartSparkLineProps extends ScrubProps {
+interface EChartSparkLineProps extends ScrubProps {
   values: readonly (number | null)[];
   /** 64×20 in KPI cells, 96×24 in table rows (default), "100%"×64 for pace. */
   width?: Size;
@@ -294,7 +292,7 @@ export function EChartSparkLine({
   );
 }
 
-export interface EChartSparkBarsProps extends ScrubProps {
+interface EChartSparkBarsProps extends ScrubProps {
   values: readonly (number | null)[];
   width?: Size;
   height?: Size;
@@ -367,7 +365,7 @@ export function EChartSparkBars({
   );
 }
 
-export interface SparkStripProps {
+interface SparkStripProps {
   /** Short caption shown at the left of the inline header (e.g. "Syncs a day"). */
   caption: ReactNode;
   /** Bucket values aligned with `periods`. */
@@ -674,7 +672,7 @@ function MicroFigure({
   );
 }
 
-export interface EChartBulletBarProps {
+interface EChartBulletBarProps {
   actual: number;
   committed?: number | null;
   pace?: number | null;
@@ -730,7 +728,7 @@ export function EChartBulletBar({
   );
 }
 
-export interface EChartRangePillProps {
+interface EChartRangePillProps {
   min: number;
   max: number;
   low?: number | null;

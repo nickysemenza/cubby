@@ -413,7 +413,7 @@ export async function getLocalImageAnalysis(
   return parsed.success ? parsed.data : null;
 }
 
-export interface PhotoImportRelationTraversal {
+interface PhotoImportRelationTraversal {
   readonly targetEntity: Entity;
   readonly steps: readonly RelationshipPathStep[];
 }

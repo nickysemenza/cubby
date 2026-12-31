@@ -50,7 +50,7 @@ export type EventCalendarDragData<T> = {
   kind: GestureKind;
   segment: EventCalendarSegment<T>;
 };
-export type EventCalendarDropData = {
+type EventCalendarDropData = {
   calendarDrop: true;
   day: Date;
 };

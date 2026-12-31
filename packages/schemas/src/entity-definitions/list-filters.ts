@@ -619,7 +619,7 @@ export interface FilterCodec {
   ): ColumnFilterValue[];
 }
 
-export type ColumnFilterValue = { id: string; value: string | string[] };
+type ColumnFilterValue = { id: string; value: string | string[] };
 
 export const compileFilterCodec = (
   specs: readonly FilterSpecCore[],
@@ -807,7 +807,7 @@ export function filterGetterFromSearch<TSearch extends NonNullable<unknown>>(
 // React dependency to drag in.
 
 /** One sort term. Structurally TanStack's `ColumnSort`, without the import. */
-export interface SortTerm {
+interface SortTerm {
   id: string;
   desc: boolean;
 }
@@ -863,7 +863,7 @@ const MAX_SEGMENTS = 3;
  * callers pass `getEntityFilters(entity)` straight through — `FilterSpec`
  * structurally satisfies it.
  */
-export type SummarizableSpec = FilterSpecCore & {
+type SummarizableSpec = FilterSpecCore & {
   options?: ReadonlyArray<{ value: string; label: string }>;
 };
 

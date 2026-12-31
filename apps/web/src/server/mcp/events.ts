@@ -20,8 +20,10 @@ import {
   isNull,
   lt,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { getDb } from "~/server/db/helpers/core";
@@ -164,6 +166,115 @@ function checkPage<T extends { ts: Date; key: string }, P>(
     ...(options.truncated ? { truncated: true } : {}),
     nextPollMs: DEFAULT_NEXT_POLL_MS,
   };
+}
+
+function selectRuns<Fields extends SelectedFields>(
+  db: ReturnType<typeof getDb>,
+  fields: Fields,
+) {
+  return db
+    .select({ shortcode: runTable.shortcode, ...fields })
+    .from(runTable)
+    .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId));
+}
+
+type RunPollRow<Fields extends SelectedFields> = Awaited<
+  ReturnType<typeof selectRuns<Fields>>
+>[number];
+
+async function pollRunEvents<
+  Fields extends SelectedFields,
+  Row extends { ts: Date; key: string },
+  Payload,
+>(
+  ctx: CheckContext,
+  args: {
+    status?: (typeof runTable.$inferSelect)["status"];
+    purpose?: (typeof runTable.$inferSelect)["purpose"];
+  },
+  cursor: string | null,
+  {
+    stream,
+    timestampColumn,
+    lifecyclePredicate,
+    statuses,
+    fields,
+    parseRows,
+    toEvent,
+  }: {
+    stream: "cubby.run.finished" | "cubby.run.blocked";
+    timestampColumn: typeof runTable.endedAt | typeof runTable.updatedAt;
+    lifecyclePredicate: SQL;
+    statuses: readonly (typeof runTable.$inferSelect)["status"][];
+    fields: Fields;
+    parseRows: (rows: RunPollRow<Fields>[]) => Row[];
+    toEvent: (row: Row) => EventResult<Payload>["events"][number];
+  },
+): Promise<EventResult<Payload>> {
+  const principal = requireEventsPrincipal();
+  const db = getDb(principal.context.db);
+  const basePredicates = [
+    isNull(runTable.deletedAt),
+    lifecyclePredicate,
+    inArray(runTable.status, args.status ? [args.status] : statuses),
+    runVisibleToMember(principal.context.actorContext.userId),
+    ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
+  ];
+
+  const cursorTimestamp = sql`date_trunc('milliseconds', ${timestampColumn})`;
+  if (cursor === null) {
+    const [latest] = await selectRuns(db, {
+      timestamp: timestampColumn,
+    })
+      .where(and(...basePredicates))
+      .orderBy(desc(cursorTimestamp), desc(runTable.shortcode))
+      .limit(1);
+    return {
+      events: [],
+      cursor: encodeEventCursor(
+        stream,
+        latest?.timestamp ?? new Date(),
+        latest?.shortcode ?? "",
+      ),
+      nextPollMs: DEFAULT_NEXT_POLL_MS,
+    };
+  }
+
+  const decoded = decodeEventCursor(cursor, stream);
+  const limit = effectiveLimit(ctx);
+  const floor = maxAgeFloor(ctx);
+  const since = sql.param(decoded.timestamp, timestampColumn);
+  const cursorPredicate = and(
+    gte(timestampColumn, decoded.timestamp),
+    or(
+      gt(cursorTimestamp, since),
+      and(eq(cursorTimestamp, since), gt(runTable.shortcode, decoded.key)),
+    ),
+  );
+  const [rows, skipped] = await Promise.all([
+    selectRuns(db, fields)
+      .where(
+        and(
+          ...basePredicates,
+          cursorPredicate,
+          ...(floor ? [gte(timestampColumn, floor)] : []),
+        ),
+      )
+      .orderBy(asc(cursorTimestamp), asc(runTable.shortcode))
+      .limit(limit + 1),
+    floor && floor.getTime() > decoded.timestamp.getTime()
+      ? selectRuns(db, {})
+          .where(
+            and(...basePredicates, cursorPredicate, lt(timestampColumn, floor)),
+          )
+          .limit(1)
+      : Promise.resolve([]),
+  ]);
+
+  return checkPage(stream, parseRows(rows), limit, cursor, toEvent, {
+    truncated: skipped.length > 0,
+    floor,
+  });
 }
 
 const needsYouInputSchema = z.object({
@@ -398,117 +509,42 @@ export function createCubbyEventsExtension(): EventsExtension {
     inputSchema: runFinishedInputSchema,
     payloadSchema: runFinishedPayloadSchema,
     delivery: { push: false },
-    check: async (ctx, args, cursor) => {
-      const principal = requireEventsPrincipal();
-      const db = getDb(principal.context.db);
-      const statuses = args.status ? [args.status] : [...FINISHED_RUN_STATUSES];
-      const basePredicates = [
-        isNull(runTable.deletedAt),
-        isNotNull(runTable.endedAt),
-        inArray(runTable.status, statuses),
-        runVisibleToMember(principal.context.actorContext.userId),
-        ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
-      ];
-
-      const cursorEndedAt = sql`date_trunc('milliseconds', ${runTable.endedAt})`;
-      if (cursor === null) {
-        const [latest] = await db
-          .select({
-            endedAt: runTable.endedAt,
-            shortcode: runTable.shortcode,
-          })
-          .from(runTable)
-          .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-          .where(and(...basePredicates))
-          .orderBy(desc(cursorEndedAt), desc(runTable.shortcode))
-          .limit(1);
-        return {
-          events: [],
-          cursor: encodeEventCursor(
-            "cubby.run.finished",
-            latest?.endedAt ?? new Date(),
-            latest?.shortcode ?? "",
-          ),
-          nextPollMs: DEFAULT_NEXT_POLL_MS,
-        };
-      }
-
-      const decoded = decodeEventCursor(cursor, "cubby.run.finished");
-      const limit = effectiveLimit(ctx);
-      const floor = maxAgeFloor(ctx);
-      const since = sql.param(decoded.timestamp, runTable.endedAt);
-      const cursorPredicate = and(
-        gte(runTable.endedAt, decoded.timestamp),
-        or(
-          gt(cursorEndedAt, since),
-          and(eq(cursorEndedAt, since), gt(runTable.shortcode, decoded.key)),
-        ),
-      );
-      const [rows, skipped] = await Promise.all([
-        db
-          .select({
-            shortcode: runTable.shortcode,
-            purpose: runTable.purpose,
-            status: runTable.status,
-            trigger: runTable.trigger,
-            startedAt: runTable.startedAt,
-            endedAt: runTable.endedAt,
-            failureCode: runTable.failureCode,
-            ordersSeen: runTable.ordersSeen,
-            imported: runTable.imported,
-            updated: runTable.updated,
-            skipped: runTable.skipped,
-          })
-          .from(runTable)
-          .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-          .where(
-            and(
-              ...basePredicates,
-              cursorPredicate,
-              ...(floor ? [gte(runTable.endedAt, floor)] : []),
-            ),
-          )
-          .orderBy(asc(cursorEndedAt), asc(runTable.shortcode))
-          .limit(limit + 1),
-        floor && floor.getTime() > decoded.timestamp.getTime()
-          ? db
-              .select({ shortcode: runTable.shortcode })
-              .from(runTable)
-              .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-              .where(
-                and(
-                  ...basePredicates,
-                  cursorPredicate,
-                  lt(runTable.endedAt, floor),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([]),
-      ]);
-
-      const finishedStatusSchema = z.enum(FINISHED_RUN_STATUSES);
-      const validRows = rows.map((row) => {
-        if (!row.endedAt) {
-          throw new Error(
-            `Finished run ${row.shortcode} is missing endedAt despite non-null query filter.`,
-          );
-        }
-        const status = finishedStatusSchema.parse(row.status);
-        return {
-          ...row,
-          status,
-          endedAt: row.endedAt,
-          ts: row.endedAt,
-          key: row.shortcode,
-        };
-      });
-
-      return checkPage(
-        "cubby.run.finished",
-        validRows,
-        limit,
-        cursor,
-        (row) => ({
+    check: (ctx, args, cursor) =>
+      pollRunEvents(ctx, args, cursor, {
+        stream: "cubby.run.finished",
+        timestampColumn: runTable.endedAt,
+        lifecyclePredicate: isNotNull(runTable.endedAt),
+        statuses: FINISHED_RUN_STATUSES,
+        fields: {
+          purpose: runTable.purpose,
+          status: runTable.status,
+          trigger: runTable.trigger,
+          startedAt: runTable.startedAt,
+          endedAt: runTable.endedAt,
+          failureCode: runTable.failureCode,
+          ordersSeen: runTable.ordersSeen,
+          imported: runTable.imported,
+          updated: runTable.updated,
+          skipped: runTable.skipped,
+        },
+        parseRows: (rows) => {
+          const finishedStatusSchema = z.enum(FINISHED_RUN_STATUSES);
+          return rows.map((row) => {
+            if (!row.endedAt) {
+              throw new Error(
+                `Finished run ${row.shortcode} is missing endedAt despite non-null query filter.`,
+              );
+            }
+            return {
+              ...row,
+              status: finishedStatusSchema.parse(row.status),
+              endedAt: row.endedAt,
+              ts: row.endedAt,
+              key: row.shortcode,
+            };
+          });
+        },
+        toEvent: (row) => ({
           eventId: `run_finished:${row.shortcode}:${row.endedAt.toISOString()}`,
           timestamp: row.endedAt.toISOString(),
           data: {
@@ -525,9 +561,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             skipped: row.skipped,
           },
         }),
-        { truncated: skipped.length > 0, floor },
-      );
-    },
+      }),
   });
 
   // 3. cubby.run.blocked — backed by Run_live_stuck_updatedAt_idx
@@ -537,107 +571,34 @@ export function createCubbyEventsExtension(): EventsExtension {
     inputSchema: runBlockedInputSchema,
     payloadSchema: runBlockedPayloadSchema,
     delivery: { push: false },
-    check: async (ctx, args, cursor) => {
-      const principal = requireEventsPrincipal();
-      const db = getDb(principal.context.db);
-      const statuses = args.status ? [args.status] : [...BLOCKED_RUN_STATUSES];
-      const basePredicates = [
-        isNull(runTable.deletedAt),
-        isNull(runTable.retiredAt),
-        inArray(runTable.status, statuses),
-        runVisibleToMember(principal.context.actorContext.userId),
-        ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
-      ];
-
-      const cursorUpdatedAt = sql`date_trunc('milliseconds', ${runTable.updatedAt})`;
-      if (cursor === null) {
-        const [latest] = await db
-          .select({
-            updatedAt: runTable.updatedAt,
-            shortcode: runTable.shortcode,
-          })
-          .from(runTable)
-          .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-          .where(and(...basePredicates))
-          .orderBy(desc(cursorUpdatedAt), desc(runTable.shortcode))
-          .limit(1);
-        return {
-          events: [],
-          cursor: encodeEventCursor(
-            "cubby.run.blocked",
-            latest?.updatedAt ?? new Date(),
-            latest?.shortcode ?? "",
-          ),
-          nextPollMs: DEFAULT_NEXT_POLL_MS,
-        };
-      }
-
-      const decoded = decodeEventCursor(cursor, "cubby.run.blocked");
-      const limit = effectiveLimit(ctx);
-      const floor = maxAgeFloor(ctx);
-      const since = sql.param(decoded.timestamp, runTable.updatedAt);
-      const cursorPredicate = and(
-        gte(runTable.updatedAt, decoded.timestamp),
-        or(
-          gt(cursorUpdatedAt, since),
-          and(eq(cursorUpdatedAt, since), gt(runTable.shortcode, decoded.key)),
-        ),
-      );
-      const [rows, skipped] = await Promise.all([
-        db
-          .select({
-            shortcode: runTable.shortcode,
-            purpose: runTable.purpose,
-            status: runTable.status,
-            failureCode: runTable.failureCode,
-            updatedAt: runTable.updatedAt,
-          })
-          .from(runTable)
-          .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-          .where(
-            and(
-              ...basePredicates,
-              cursorPredicate,
-              ...(floor ? [gte(runTable.updatedAt, floor)] : []),
-            ),
-          )
-          .orderBy(asc(cursorUpdatedAt), asc(runTable.shortcode))
-          .limit(limit + 1),
-        floor && floor.getTime() > decoded.timestamp.getTime()
-          ? db
-              .select({ shortcode: runTable.shortcode })
-              .from(runTable)
-              .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
-              .where(
-                and(
-                  ...basePredicates,
-                  cursorPredicate,
-                  lt(runTable.updatedAt, floor),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([]),
-      ]);
-
-      const validRows = rows.flatMap((row) => {
-        const parsedStatus = z.enum(BLOCKED_RUN_STATUSES).safeParse(row.status);
-        if (!parsedStatus.success) return [];
-        return [
-          {
-            ...row,
-            status: parsedStatus.data,
-            ts: row.updatedAt,
-            key: row.shortcode,
-          },
-        ];
-      });
-
-      return checkPage(
-        "cubby.run.blocked",
-        validRows,
-        limit,
-        cursor,
-        (row) => ({
+    check: (ctx, args, cursor) =>
+      pollRunEvents(ctx, args, cursor, {
+        stream: "cubby.run.blocked",
+        timestampColumn: runTable.updatedAt,
+        lifecyclePredicate: isNull(runTable.retiredAt),
+        statuses: BLOCKED_RUN_STATUSES,
+        fields: {
+          purpose: runTable.purpose,
+          status: runTable.status,
+          failureCode: runTable.failureCode,
+          updatedAt: runTable.updatedAt,
+        },
+        parseRows: (rows) =>
+          rows.flatMap((row) => {
+            const parsedStatus = z
+              .enum(BLOCKED_RUN_STATUSES)
+              .safeParse(row.status);
+            if (!parsedStatus.success) return [];
+            return [
+              {
+                ...row,
+                status: parsedStatus.data,
+                ts: row.updatedAt,
+                key: row.shortcode,
+              },
+            ];
+          }),
+        toEvent: (row) => ({
           eventId: `run_blocked:${row.shortcode}:${row.updatedAt.toISOString()}`,
           timestamp: row.updatedAt.toISOString(),
           data: {
@@ -648,9 +609,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             updatedAt: row.updatedAt.toISOString(),
           },
         }),
-        { truncated: skipped.length > 0, floor },
-      );
-    },
+      }),
   });
 
   // 4. cubby.purchase.gap_detected — backed by QualitySnapshot_research_gap_idx

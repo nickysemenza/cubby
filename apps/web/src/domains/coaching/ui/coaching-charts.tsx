@@ -15,11 +15,6 @@ import { Link } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
-import {
-  buildWeightNiceBounds,
-  formatWeightAxisTick,
-  selectWeightDateTicks,
-} from "~/domains/health/ui/weight-series-chart";
 import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
 import {
   bandSeries,
@@ -46,7 +41,12 @@ import {
   type ChartInlineLegendItem,
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
+import { selectSparseDateTicks } from "~/ui/data-ink/date-ticks";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
+import {
+  buildWeightNiceBounds,
+  formatWeightAxisTick,
+} from "~/ui/data-ink/weight-chart-axis";
 import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
 import { WeightIcon } from "~/ui/icons/weight.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -73,29 +73,6 @@ const IMPORTED_TREND_SERIES_ID = "Imported trend";
 export const EXPENDITURE_SERIES_ID = "Adaptive expenditure";
 export const LOGGED_INTAKE_SERIES_ID = "Logged intake";
 const IMPORTED_EXPENDITURE_SERIES_ID = "Imported expenditure";
-
-/**
- * Evenly spaced date ticks across `[dates[0], dates[last]]` so adjacent labels
- * never collide on 14-day windows or side-by-side chart cards.
- */
-export function selectSparseDateTicks(
-  dates: readonly string[],
-  maxTicks = 5,
-): string[] {
-  if (dates.length <= maxTicks || maxTicks <= 1) {
-    return dates.length > 0 && maxTicks === 1 ? [dates[0]!] : [...dates];
-  }
-  const ticks: string[] = [];
-  const lastIndex = dates.length - 1;
-  for (let i = 0; i < maxTicks; i++) {
-    const index = Math.round((i * lastIndex) / (maxTicks - 1));
-    const date = dates[index];
-    if (date && ticks[ticks.length - 1] !== date) {
-      ticks.push(date);
-    }
-  }
-  return ticks;
-}
 
 function niceBounds(
   values: readonly number[],
@@ -202,11 +179,7 @@ export function buildUncertaintyBandSeries(
   return { base, span };
 }
 
-export type MeasurementDotKind =
-  | "fasting"
-  | "partial"
-  | "estimated"
-  | "measured";
+type MeasurementDotKind = "fasting" | "partial" | "estimated" | "measured";
 
 export function classifyMeasurementDot(
   date: string,
@@ -401,7 +374,7 @@ export function WeightTrendChart({
       benchmarkPoints: benchPts,
       projectionByDate: projMap,
       rows: tableRows,
-      xTickSet: new Set(selectWeightDateTicks(combinedDates, 4)),
+      xTickSet: new Set(selectSparseDateTicks(combinedDates, 4)),
       yBounds: buildWeightNiceBounds(numericValues, {
         minSpan: 4,
         stepCandidates: [1, 2, 5, 10, 20],

@@ -28,14 +28,14 @@ import { traceRedirects } from "~/server/generic/web-fetch/service/gateway";
 const MAX_HOPS = 5;
 const HOP_TIMEOUT_MS = 6_000;
 
-export type TrackingLinkCandidate = {
+type TrackingLinkCandidate = {
   /** The href exactly as the Email links it. */
   href: string;
   /** The anchor text. */
   text: string;
 };
 
-export type ResolvedTrackingLink = {
+type ResolvedTrackingLink = {
   href: string;
   /** Whether a click wrapper was followed. */
   wrapped: boolean;

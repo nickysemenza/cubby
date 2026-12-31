@@ -137,7 +137,7 @@ interface EncodedHealthArchiveSegment {
   sampleCount: number;
 }
 
-export interface HealthArchiveSegmentVerification {
+interface HealthArchiveSegmentVerification {
   ok: boolean;
   segmentId: string;
   objectKey: string;
@@ -147,14 +147,14 @@ export interface HealthArchiveSegmentVerification {
   errors: string[];
 }
 
-export interface ArchiveHealthStreamMonthResult {
+interface ArchiveHealthStreamMonthResult {
   segment: HealthArchiveSegmentRow;
   verification: HealthArchiveSegmentVerification;
   prunedReadings: number;
   prunedParts: number;
 }
 
-export interface ArchivePendingHealthReadingsResult {
+interface ArchivePendingHealthReadingsResult {
   archivedMonths: number;
   archivedSamples: number;
   prunedReadings: number;
@@ -164,12 +164,12 @@ export interface ArchivePendingHealthReadingsResult {
   more: boolean;
 }
 
-export interface SyncHealthTombstonesResult {
+interface SyncHealthTombstonesResult {
   syncedCount: number;
   prunedCount: number;
 }
 
-export interface RestoreHealthSegmentResult {
+interface RestoreHealthSegmentResult {
   segmentId: string;
   verified: boolean;
   totalInSegment: number;
@@ -180,7 +180,7 @@ export interface RestoreHealthSegmentResult {
   restoredParts: number;
 }
 
-export interface DrainPendingHealthArchiveDeletionsResult {
+interface DrainPendingHealthArchiveDeletionsResult {
   deletedCount: number;
   failedCount: number;
   failedKeys: string[];
@@ -334,7 +334,7 @@ export function buildUuidBloomFilter(uuids: Iterable<string>): Uint8Array {
   return buf;
 }
 
-export interface CandidateLiveSegment {
+interface CandidateLiveSegment {
   id: string;
   monthKey: string;
   objectKey: string;
@@ -854,6 +854,28 @@ function isReadableStream(
   );
 }
 
+async function writeArchiveBytes(
+  writer: WritableStreamDefaultWriter<Uint8Array>,
+  view: Uint8Array,
+): Promise<void> {
+  try {
+    for (
+      let offset = 0;
+      offset < view.byteLength;
+      offset += DECODE_INPUT_CHUNK_BYTES
+    ) {
+      const end = Math.min(offset + DECODE_INPUT_CHUNK_BYTES, view.byteLength);
+      await writer.write(view.subarray(offset, end));
+    }
+    await writer.close();
+  } catch (error) {
+    await writer.abort(error).catch(() => {
+      // SILENT: best-effort stream writer abort before rethrowing original error.
+    });
+    throw error;
+  }
+}
+
 /**
  * Stream-decompress a gzipped NDJSON segment and incrementally split/validate
  * lines without holding the full uncompressed NDJSON text in memory.
@@ -872,28 +894,7 @@ async function streamDecodeHealthArchiveSegment(
     readable = source.pipeThrough(decompression);
   } else {
     const view = source instanceof Uint8Array ? source : new Uint8Array(source);
-    const writer = decompression.writable.getWriter();
-    writePromise = (async () => {
-      try {
-        for (
-          let offset = 0;
-          offset < view.byteLength;
-          offset += DECODE_INPUT_CHUNK_BYTES
-        ) {
-          const end = Math.min(
-            offset + DECODE_INPUT_CHUNK_BYTES,
-            view.byteLength,
-          );
-          await writer.write(view.subarray(offset, end));
-        }
-        await writer.close();
-      } catch (error) {
-        await writer.abort(error).catch(() => {
-          // SILENT: best-effort stream writer abort before rethrowing original error.
-        });
-        throw error;
-      }
-    })();
+    writePromise = writeArchiveBytes(decompression.writable.getWriter(), view);
     readable = decompression.readable;
   }
 
@@ -1009,28 +1010,7 @@ async function* iterateArchiveSegmentRecordBatches(
     );
   } else {
     const view = new Uint8Array(await obj.arrayBuffer());
-    const writer = decompression.writable.getWriter();
-    writePromise = (async () => {
-      try {
-        for (
-          let offset = 0;
-          offset < view.byteLength;
-          offset += DECODE_INPUT_CHUNK_BYTES
-        ) {
-          const end = Math.min(
-            offset + DECODE_INPUT_CHUNK_BYTES,
-            view.byteLength,
-          );
-          await writer.write(view.subarray(offset, end));
-        }
-        await writer.close();
-      } catch (error) {
-        await writer.abort(error).catch(() => {
-          // SILENT: best-effort stream writer abort before rethrowing original error.
-        });
-        throw error;
-      }
-    })();
+    writePromise = writeArchiveBytes(decompression.writable.getWriter(), view);
     readable = decompression.readable;
   }
 

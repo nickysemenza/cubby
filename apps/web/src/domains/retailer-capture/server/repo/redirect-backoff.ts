@@ -24,12 +24,12 @@ import { atStore } from "./store-stops";
  */
 export const UNATTENDED_REDIRECT_BACKOFF_MS = 24 * 60 * 60_000;
 
-export type RedirectBackoffScope = {
+type RedirectBackoffScope = {
   vendorAccountId: string;
   ledgerPartyId: string;
 };
 
-export type RedirectBackoffStatus = {
+type RedirectBackoffStatus = {
   active: boolean;
   untilAt: string | null;
   origin: string | null;

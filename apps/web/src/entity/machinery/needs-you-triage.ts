@@ -112,7 +112,7 @@ export function clusterDecisionNotice(result: ClusterDecisionResult): string {
     .join(" · ");
 }
 
-export type ClusterDecisionInput = {
+type ClusterDecisionInput = {
   clusterKey: string;
   actionId: string;
   /** Exact visible, selected question IDs to answer (required, nonempty). */

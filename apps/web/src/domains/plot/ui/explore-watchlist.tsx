@@ -47,7 +47,7 @@ import { isModeledTrendMetric, isGapBridgeEligible } from "./plot-scale";
 import { seriesHasCompareBaseline, type SeriesDisplay } from "./series-display";
 import { SeriesDisplayControls } from "./series-display-controls";
 
-export interface ExploreWatchlistProps {
+interface ExploreWatchlistProps {
   panels: readonly ExplorePanelState[];
   activePanelId: string;
   activePanelData: PlotQueryOutput | undefined;

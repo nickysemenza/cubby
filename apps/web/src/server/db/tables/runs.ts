@@ -46,7 +46,7 @@ import {
   type RunStepMeta,
   type RunStepState,
 } from "@cubby/schemas/run-step";
-import { type SQL, sql, getTableName } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
@@ -63,7 +63,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
+import { baseTimestamps, namedFk, pkUuid } from "~/server/db/schema-primitives";
 import {
   deviceInstall,
   image,
@@ -128,20 +128,8 @@ export const photoRunImage = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["PhotoRunImage", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
-    foreignKey({
-      name: ["PhotoRunImage", "imageId", getTableName(image), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.imageId],
-      foreignColumns: [image.id],
-    }),
+    namedFk(table.runId, run.id),
+    namedFk(table.imageId, image.id),
     uniqueIndex("PhotoRunImage_run_image_work_key").on(
       table.runId,
       table.imageId,
@@ -197,13 +185,7 @@ export const runOperation = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["RunOperation", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
+    namedFk(table.runId, run.id),
     uniqueIndex("RunOperation_run_operation_key").on(
       table.runId,
       table.operationId,
@@ -291,65 +273,11 @@ export const photoGroupProposal = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["PhotoGroupProposal", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
-    foreignKey({
-      name: [
-        "PhotoGroupProposal",
-        "productId",
-        getTableName(product),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productId],
-      foreignColumns: [product.id],
-    }),
-    foreignKey({
-      name: [
-        "PhotoGroupProposal",
-        "productCreateBrandId",
-        getTableName(vendor),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.productCreateBrandId],
-      foreignColumns: [vendor.id],
-    }),
-    foreignKey({
-      name: [
-        "PhotoGroupProposal",
-        "inventoryLocationId",
-        getTableName(location),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.inventoryLocationId],
-      foreignColumns: [location.id],
-    }),
-    foreignKey({
-      name: [
-        "PhotoGroupProposal",
-        "inventoryOwnerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.inventoryOwnerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.runId, run.id),
+    namedFk(table.productId, product.id),
+    namedFk(table.productCreateBrandId, vendor.id),
+    namedFk(table.inventoryLocationId, location.id),
+    namedFk(table.inventoryOwnerPartyId, ledgerParty.id),
     uniqueIndex("PhotoGroupProposal_run_group_key").on(
       table.runId,
       table.groupKey,
@@ -394,13 +322,7 @@ export const runControlEvent = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["RunControlEvent", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }),
+    namedFk(table.runId, run.id),
     index("RunControlEvent_run_created_idx").on(table.runId, table.createdAt),
     check(
       "RunControlEvent_action_check",
@@ -426,26 +348,8 @@ export const runPushRegistration = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["RunPushRegistration", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: [
-        "RunPushRegistration",
-        "deviceId",
-        getTableName(deviceInstall),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.deviceId],
-      foreignColumns: [deviceInstall.id],
-    }).onDelete("cascade"),
+    namedFk(table.runId, run.id).onDelete("cascade"),
+    namedFk(table.deviceId, deviceInstall.id).onDelete("cascade"),
     uniqueIndex("RunPushRegistration_run_device_kind_key").on(
       table.runId,
       table.deviceId,
@@ -494,13 +398,7 @@ export const runStep = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: ["RunStep", "runId", getTableName(run), "id", "fk"]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.runId],
-      foreignColumns: [run.id],
-    }).onDelete("cascade"),
+    namedFk(table.runId, run.id).onDelete("cascade"),
     uniqueIndex("RunStep_run_key").on(table.runId, table.key),
     check(
       "RunStep_state_check",
@@ -531,19 +429,7 @@ export const deviceAlertDelivery = pgTable(
     lastError: text("lastError"),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "DeviceAlertDelivery",
-        "deviceId",
-        getTableName(deviceInstall),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.deviceId],
-      foreignColumns: [deviceInstall.id],
-    }).onDelete("cascade"),
+    namedFk(table.deviceId, deviceInstall.id).onDelete("cascade"),
     uniqueIndex("DeviceAlertDelivery_device_creation_key").on(
       table.deviceId,
       table.creationKey,
@@ -590,19 +476,7 @@ export const deliveryLiveActivityRegistration = pgTable(
     ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "DeliveryLiveActivityRegistration",
-        "deviceId",
-        getTableName(deviceInstall),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.deviceId],
-      foreignColumns: [deviceInstall.id],
-    }).onDelete("cascade"),
+    namedFk(table.deviceId, deviceInstall.id).onDelete("cascade"),
     uniqueIndex("DeliveryLiveActivityRegistration_device_key").on(
       table.deviceId,
     ),

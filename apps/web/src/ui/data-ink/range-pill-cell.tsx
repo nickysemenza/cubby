@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 const DEFAULT_RANGE_PILL_WIDTH = 112;
 const DEFAULT_RANGE_PILL_LABEL_WIDTH = 128;
 
-export interface RangePillCellProps {
+interface RangePillCellProps {
   /** Pill graphic (for example `<EChartRangePill />`). Omitting keeps the shared X origin. */
   pill?: ReactNode;
   /** Numeric readout rendered in the fixed-width right-aligned slot. */
@@ -53,7 +53,7 @@ export function RangePillCell({
   );
 }
 
-export interface RangePillScaleHeaderProps {
+interface RangePillScaleHeaderProps {
   /** Column heading rendered above the pill scale ticks. */
   title: ReactNode;
   /** Left scale tick label (for example `"0d"`). */

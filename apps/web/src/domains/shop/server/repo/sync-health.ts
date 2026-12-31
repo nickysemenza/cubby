@@ -26,7 +26,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shopSyncWindowReceipt } from "~/server/db/retained-tables";
 import { run } from "~/server/db/schema";
 
-export type MemberShopSyncWindows = {
+type MemberShopSyncWindows = {
   latestIncremental: ShopSyncWindowSummary | null;
   latestBackfill: ShopSyncWindowSummary | null;
   backfill: ShopBackfillStatus | null;

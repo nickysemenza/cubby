@@ -25,7 +25,6 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 
-import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import {
   admissionRequestedAtSql,
   LEGACY_CONTROLLED_MAIL_WAIT,
@@ -33,6 +32,7 @@ import {
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { senderAddress } from "~/lib/vendor/domains";
+import { historyDeferredEmailSql } from "~/server/db/computed/mail-history";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -83,7 +83,7 @@ export const controlledRunSelectsVendorSql = (vendorIds: readonly VendorId[]) =>
     ),
   );
 
-export type ControlledSeller = { id: VendorId; terms: string[] };
+type ControlledSeller = { id: VendorId; terms: string[] };
 
 export async function readControlledSellers(
   db: Database,

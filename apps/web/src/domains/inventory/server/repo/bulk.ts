@@ -67,7 +67,7 @@ import { sumStockQuantities } from "./stock-quantity";
 
 type InventoryRow = typeof inventoryEntry.$inferSelect;
 
-export type ResolvedReconcileSessionPayload = {
+type ResolvedReconcileSessionPayload = {
   locationId: LocationId;
   expectedInventoryEntryIds: InventoryId[];
   snapshotUpdatedAt: Date | null;
@@ -151,7 +151,7 @@ const assertInventoryOwnersLive = async (
   for (const ownerId of ownerIds) await assertIndividualOwner(tx, ownerId);
 };
 
-export type ResolvedMoveInventoryEntriesPayload = {
+type ResolvedMoveInventoryEntriesPayload = {
   items: Array<{
     inventoryEntryId: InventoryId;
     targetLocationId: LocationId;

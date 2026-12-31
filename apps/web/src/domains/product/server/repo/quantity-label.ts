@@ -19,7 +19,7 @@ export interface QuantityLine {
   unit: string | null;
 }
 
-export type PackSizes = ReadonlyMap<string, TitleSizeProposal | null>;
+type PackSizes = ReadonlyMap<string, TitleSizeProposal | null>;
 
 export const EACH_UNIT = "each";
 

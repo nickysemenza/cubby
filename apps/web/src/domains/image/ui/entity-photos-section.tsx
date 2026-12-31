@@ -290,5 +290,3 @@ export function EntityPhotosSection<E extends GalleryEntity>({
     </div>
   );
 }
-
-export type { EntityPhotosSectionProps };

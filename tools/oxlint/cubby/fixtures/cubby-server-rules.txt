@@ -1,5 +1,5 @@
 import { and, sql } from "drizzle-orm";
-import { Pool } from "pg";
+import pg from "pg";
 export async function bad(
   db: {
     query: { item: { findMany: (a?: unknown) => Promise<unknown[]>; findFirst: (a?: unknown) => Promise<unknown> } };
@@ -10,7 +10,7 @@ export async function bad(
   const id = setInterval(() => undefined, 1000);
   process.env.FOO = "bar";
   await db.query.item.findMany({ where: { id: 1 }, with: { owner: true } });
-  const p = new Pool();
+  const p = new pg.Pool();
   const dsn = "https://abc@o1.ingest.us.sentry.io/1";
   const api = "https://api.openai.com/v1";
   await db.query.item.findFirst({ columns: { id: true } });

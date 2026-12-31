@@ -4,8 +4,6 @@ import {
   type ContextCall,
 } from "@cubby/schemas/context-breakdown";
 
-export type { ContextCall };
-
 type MessageWithMetadata = Pick<AgentConversationMessage, "id" | "metadata">;
 
 /**
@@ -33,7 +31,7 @@ export function contextCallsFromMessages(
 
 type ContextSegment = { key: string; label: string };
 
-export type ContextSummary = {
+type ContextSummary = {
   segments: ContextSegment[];
   rows: Array<{
     call: number;

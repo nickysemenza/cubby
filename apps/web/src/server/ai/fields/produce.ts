@@ -39,7 +39,7 @@ import {
   type SuggestFieldsPorts,
 } from "./suggest";
 
-export type PreparedFieldQuestions = {
+type PreparedFieldQuestions = {
   questions: NonNullable<FieldAskInput["questions"]>;
   incomplete: boolean;
 };

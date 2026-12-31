@@ -21,7 +21,7 @@ import type {
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
-export type VersionsShow = "all" | "onHand" | "missing";
+type VersionsShow = "all" | "onHand" | "missing";
 export type VersionsSort = "default" | "lastPaid" | "unitPrice";
 
 function sortVersions(versions: ProductVersion[], sort: VersionsSort) {

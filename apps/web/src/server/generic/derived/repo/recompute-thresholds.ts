@@ -24,8 +24,8 @@ export const SWEEP_ERROR_MS = 120 * MINUTE_MS;
  */
 export const SWEEP_RECOVERY_MS = 10 * MINUTE_MS;
 
-export type FreshnessLane = "search" | "analytics";
-export type FreshnessHealth = "ok" | "warning" | "error";
+type FreshnessLane = "search" | "analytics";
+type FreshnessHealth = "ok" | "warning" | "error";
 
 export function freshnessWarningMs(lane: FreshnessLane): number {
   return lane === "search"

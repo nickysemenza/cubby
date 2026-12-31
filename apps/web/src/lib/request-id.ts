@@ -25,7 +25,7 @@ import { notifyNativeWorkspaceResponse } from "./native-workspace/bridge";
 /** Response header carrying the server's request id back to the client. */
 const REQUEST_ID_HEADER = "x-request-id";
 
-export type BrowserRequestDiagnostic = {
+type BrowserRequestDiagnostic = {
   operation?: string;
   requestId: string;
   status: number;

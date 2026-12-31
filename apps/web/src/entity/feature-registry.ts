@@ -9,7 +9,7 @@ import type { WorkActionTable } from "~/entity/work-queue/work-actions";
  * actions, editor fields, and summaries live in `domains/<entity>/ui/plugin.tsx`
  * and load on demand via `entity/plugin-registry.ts`.
  */
-export interface FeatureRegistry {
+interface FeatureRegistry {
   /** What performs each work source's declared row and group actions. */
   workActions: WorkActionTable;
   /** Shared gallery section rendered on any gallery entity's detail page. */

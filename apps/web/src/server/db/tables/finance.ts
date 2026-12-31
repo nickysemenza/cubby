@@ -9,14 +9,13 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { ContributionRole } from "@cubby/schemas/ledger-party";
 import { contributionRole } from "@cubby/schemas/ledger-party-fields";
-import { sql, getTableName } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   bigint,
   boolean,
   check,
   doublePrecision,
-  foreignKey,
   index,
   integer,
   jsonb,
@@ -29,6 +28,7 @@ import {
 
 import {
   baseTimestamps,
+  namedFk,
   pkUuid,
   softDeletedAt,
 } from "~/server/db/schema-primitives";
@@ -60,32 +60,8 @@ export const financialTransactionAllocation = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "FinancialTransactionAllocation",
-        "transactionId",
-        getTableName(financialTransaction),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.transactionId],
-      foreignColumns: [financialTransaction.id],
-    }),
-    foreignKey({
-      name: [
-        "FinancialTransactionAllocation",
-        "purchaseId",
-        getTableName(purchase),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.purchaseId],
-      foreignColumns: [purchase.id],
-    }),
+    namedFk(table.transactionId, financialTransaction.id),
+    namedFk(table.purchaseId, purchase.id),
     uniqueIndex("FinancialTransactionAllocation_transactionId_purchaseId_key")
       .on(table.transactionId, table.purchaseId)
       .where(sql`${table.deletedAt} IS NULL`),
@@ -112,32 +88,8 @@ export const expenseAttribution = pgTable(
     ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "ExpenseAttribution",
-        "expenseId",
-        getTableName(expense),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.expenseId],
-      foreignColumns: [expense.id],
-    }),
-    foreignKey({
-      name: [
-        "ExpenseAttribution",
-        "ledgerPartyId",
-        getTableName(ledgerParty),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.ledgerPartyId],
-      foreignColumns: [ledgerParty.id],
-    }),
+    namedFk(table.expenseId, expense.id),
+    namedFk(table.ledgerPartyId, ledgerParty.id),
     uniqueIndex("ExpenseAttribution_expenseId_role_ledgerPartyId_key")
       .on(table.expenseId, table.role, table.ledgerPartyId)
       .where(
@@ -180,58 +132,10 @@ export const financialEvidenceAlias = pgTable(
     deletedAt: timestamp("deletedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "FinancialEvidenceAlias",
-        "source",
-        getTableName(externalSource),
-        "slug",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.source],
-      foreignColumns: [externalSource.slug],
-    }).onUpdate("cascade"),
-    foreignKey({
-      name: [
-        "FinancialEvidenceAlias",
-        "observationId",
-        getTableName(sourceTransactionRecord),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.observationId],
-      foreignColumns: [sourceTransactionRecord.id],
-    }),
-    foreignKey({
-      name: [
-        "FinancialEvidenceAlias",
-        "eventId",
-        getTableName(sourceTransactionRecord),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.eventId],
-      foreignColumns: [sourceTransactionRecord.id],
-    }),
-    foreignKey({
-      name: [
-        "FinancialEvidenceAlias",
-        "historicalTransactionId",
-        getTableName(financialTransaction),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.historicalTransactionId],
-      foreignColumns: [financialTransaction.id],
-    }),
+    namedFk(table.source, externalSource.slug).onUpdate("cascade"),
+    namedFk(table.observationId, sourceTransactionRecord.id),
+    namedFk(table.eventId, sourceTransactionRecord.id),
+    namedFk(table.historicalTransactionId, financialTransaction.id),
     uniqueIndex("FinancialEvidenceAlias_provenance_key").on(
       table.provenanceKey,
     ),
@@ -266,32 +170,8 @@ export const transactionImportRecord = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      name: [
-        "TransactionImportRecord",
-        "importId",
-        getTableName(transactionImport),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.importId],
-      foreignColumns: [transactionImport.id],
-    }),
-    foreignKey({
-      name: [
-        "TransactionImportRecord",
-        "statementRowId",
-        getTableName(sourceTransactionRecord),
-        "id",
-        "fk",
-      ]
-        .join("_")
-        .slice(0, 63),
-      columns: [table.statementRowId],
-      foreignColumns: [sourceTransactionRecord.id],
-    }),
+    namedFk(table.importId, transactionImport.id),
+    namedFk(table.statementRowId, sourceTransactionRecord.id),
     uniqueIndex("TransactionImportRecord_import_row_key").on(
       table.importId,
       table.statementRowId,

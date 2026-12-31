@@ -43,7 +43,7 @@ const catalogSyncEntitySqlList = sqlEnumList(
   CATALOG_SYNC_ENTITY_KINDS,
 );
 
-export type CatalogDeltaCursor =
+type CatalogDeltaCursor =
   | {
       readonly mode: "incremental";
       readonly schemaVersion: number;
@@ -379,7 +379,7 @@ function isCursorValidForSnapshot(
   return true;
 }
 
-export interface ReadCatalogDeltaOptions {
+interface ReadCatalogDeltaOptions {
   readonly cursor?: string | null;
   readonly schemaVersion?: number;
   readonly limit?: number;

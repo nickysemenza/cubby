@@ -63,7 +63,7 @@ export type ToastReceiptDeps = {
   extractors?: MessageIntakeExtractors;
 };
 
-export type ToastReceiptOutcome = HandlerOutcome & {
+type ToastReceiptOutcome = HandlerOutcome & {
   parserStage: "receipt_fetch" | "llm";
 };
 

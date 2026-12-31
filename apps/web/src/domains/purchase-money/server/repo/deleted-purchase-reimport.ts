@@ -26,7 +26,7 @@ const preservedExpense = (row: SavedExpense): string =>
     (_field, value) => (typeof value === "bigint" ? value.toString() : value),
   );
 
-export type ReimportDecision = {
+type ReimportDecision = {
   channel: "assignment" | "rejection";
   kind: "set" | "reject";
   subject: string;

@@ -440,7 +440,7 @@ export const kernelRunHealthSchema = z.object({
   oldestRoutineHeartbeatAt: z.iso.datetime().nullable(),
   activeCount: z.number().int().nonnegative(),
 });
-export type KernelRunHealth = z.infer<typeof kernelRunHealthSchema>;
+type KernelRunHealth = z.infer<typeof kernelRunHealthSchema>;
 
 /** Database-backed aggregate Run health for sidebar status; metadata only. */
 export async function readKernelRunHealth(

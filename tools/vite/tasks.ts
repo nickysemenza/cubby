@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+
 import { wasmOutputs } from "../wasm.ts";
 import type { UserConfig } from "vite-plus";
 
@@ -76,6 +79,9 @@ const checkThreads = 2;
 const checkCache = {
   input: [
     ...source,
+    ".ignore",
+    ".rgignore",
+    ".fallowrc.jsonc",
     "apps/chrome/{native-host,tests}/**",
     "apps/chrome/playwright.config.ts",
   ],
@@ -89,6 +95,38 @@ const lintOtherCache = {
 };
 /** Local lint depends on what main holds, which no cache key here sees. */
 const lintCache = <T>(cache: T) => (process.env.CI ? cache : false);
+
+// Vite hashes the command as well as source inputs. Include the Git baseline
+// in the command so two runs against different bases cannot share an answer.
+const cloneBase = spawnSync("git", ["merge-base", "HEAD", "origin/main"], {
+  cwd: resolve(import.meta.dirname, "../.."),
+  encoding: "utf8",
+}).stdout?.trim();
+const hasCloneBase = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(cloneBase ?? "");
+const missingCloneBase = process.env.CI
+  ? 'echo "Missing merge base with origin/main for clone comparison" >&2 && exit 1'
+  : 'echo "Skipping clone comparison: no merge base with origin/main"';
+const checkWebClones = hasCloneBase
+  ? `fallow audit --only-analyses duplication --no-css --changed-since ${cloneBase} --fail-on-findings --quiet`
+  : missingCloneBase;
+const checkNativeClones = hasCloneBase
+  ? `jscpd --config .jscpd.json --baseline-from-ref ${cloneBase} --new-only --fail-on-new-clones`
+  : missingCloneBase;
+const checkNativeCache = {
+  input: [
+    "apps/apple/**",
+    "crates/**",
+    ".jscpd.json",
+    ".gitignore",
+    "package.json",
+    "pnpm-lock.yaml",
+    "tools/vite/tasks.ts",
+    "!**/{DerivedData,build,target,.build}/**",
+    ...noise,
+  ],
+  env: runtime,
+  output: [],
+};
 const packageTypecheckCache = (inputs: string[]) => ({
   input: [
     ...inputs,
@@ -315,11 +353,20 @@ export const run: NonNullable<UserConfig["run"]> = {
         untrackedEnv: ["RAYON_NUM_THREADS"],
       }),
     },
-    "knip-web": {
-      command:
-        "CUBBY_TASK=1 ./node_modules/.bin/knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && CUBBY_TASK=1 ./node_modules/.bin/knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
+    "fallow-web": {
+      command: [
+        "fallow dead-code",
+        "fallow dead-code --production --only-rules unused-file,unused-dependency",
+        "fallow architecture",
+        "fallow health --only-rules high-cyclomatic-complexity,invalid-threshold-override",
+        checkWebClones,
+      ].join(" && "),
       dependsOn: web,
       cache: checkCache,
+    },
+    "jscpd-native": {
+      command: checkNativeClones,
+      cache: checkNativeCache,
     },
     "format-check": {
       command: `./node_modules/.bin/vp fmt --check --threads=${checkThreads} .`,
@@ -348,13 +395,18 @@ export const run: NonNullable<UserConfig["run"]> = {
         "typecheck-root",
         "lint-web",
         "lint-other",
-        "knip-web",
+        "fallow-web",
       ],
       cache: false,
     },
     "check-all": {
       command: "true",
-      dependsOn: ["design-tokens-check", "check-web", "format-check"],
+      dependsOn: [
+        "design-tokens-check",
+        "check-web",
+        "jscpd-native",
+        "format-check",
+      ],
       cache: false,
     },
     // Vite restores archived files but leaves obsolete chunks in place.
@@ -374,6 +426,7 @@ export const run: NonNullable<UserConfig["run"]> = {
     // Repository invariant tests in `scripts` can read any source, doc, or agent file.
     "vitest-node": test("test:node", undefined, false, [
       ...source,
+      ".fallowrc.jsonc",
       "Cargo.lock",
       "AGENTS.md",
       "apps/*/AGENTS.md",

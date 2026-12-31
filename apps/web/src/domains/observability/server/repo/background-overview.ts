@@ -49,8 +49,6 @@ import {
   quietHoursSummary,
 } from "./overview-shared";
 
-export type { BackgroundOverviewPorts } from "./background-overview-inputs";
-
 const STUCK_ITEM_LIMIT = 25;
 
 /**

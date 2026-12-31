@@ -46,7 +46,7 @@ export type CatalogFacts = {
   food: boolean;
 };
 
-export type CatalogRoute = {
+type CatalogRoute = {
   provider: CatalogProvider;
   /** Exact inputs, deduplicated, in the order they are tried. */
   identifiers: string[];

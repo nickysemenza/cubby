@@ -109,6 +109,7 @@ import {
   linkValues,
   liveLinks,
 } from "~/server/generic/entity-links/repo/entity-links";
+import { loadLiveLinkTargetIds } from "~/server/generic/entity-links/repo/live-link-target-ids";
 import { foldAssociation } from "~/server/generic/merge/repo/collisions";
 
 import { maxPlainDate } from "./helpers";
@@ -654,25 +655,6 @@ async function assertNoTimelineConflict(
   }
 }
 
-async function liveResourceProductIds(
-  dbc: DrizzleClient | DrizzleTransaction,
-  projectId: ProjectId,
-  productIds: readonly ProductId[],
-): Promise<Set<string>> {
-  if (productIds.length === 0) return new Set();
-  const rows = await dbc
-    .select({ productId: entityLink.toEntityId })
-    .from(entityLink)
-    .where(
-      and(
-        eq(entityLink.fromEntityId, projectId),
-        inArray(entityLink.toEntityId, [...productIds]),
-        liveLinks("projectTool"),
-      ),
-    );
-  return new Set(rows.map((row) => row.productId));
-}
-
 /** Separates missing products from live products with an ineligible category. */
 async function preflightAttachProjectResources(
   dbc: DrizzleClient | DrizzleTransaction,
@@ -686,7 +668,12 @@ async function preflightAttachProjectResources(
     .from(project)
     .where(and(eq(project.id, projectId), notDeleted(project)))
     .limit(1);
-  const alreadyLive = await liveResourceProductIds(dbc, projectId, requested);
+  const alreadyLive = await loadLiveLinkTargetIds(
+    dbc,
+    "projectTool",
+    projectId,
+    requested,
+  );
   const byId = new Map(rows.map((row) => [row.id, row]));
   return {
     ...emptyPreflight(),
@@ -709,7 +696,12 @@ async function preflightDetachProjectResources(
 ): Promise<RelationPreflight> {
   const requested = uniq([...productIds]);
   const { codeById } = await loadRelationProducts(dbc, requested);
-  const alreadyLive = await liveResourceProductIds(dbc, projectId, requested);
+  const alreadyLive = await loadLiveLinkTargetIds(
+    dbc,
+    "projectTool",
+    projectId,
+    requested,
+  );
   return {
     ...emptyPreflight(),
     requested,

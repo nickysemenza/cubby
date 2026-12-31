@@ -430,6 +430,13 @@ mod tests {
         }
     }
 
+    fn calories_per_100(amount: f64) -> WNutrientPer100 {
+        WNutrientPer100 {
+            unit: "kcal".to_string(),
+            amount,
+        }
+    }
+
     fn complete(value: f64) -> WMeasureEstimate {
         known(value, None)
     }
@@ -500,44 +507,50 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mapped_food_uses_the_costing_engine_graph() {
-        let result = calculate_food_amount_impl(WFoodAmountInput {
-            amount: Some(amount(0.5, "cup")),
+    fn calculate_for_product(
+        amount: WAmount,
+        product: WProductInput,
+        nutrient_target: WNutrientTarget,
+    ) -> WFoodAmountResult {
+        calculate_food_amount_impl(WFoodAmountInput {
+            amount: Some(amount),
             source: WFoodAmountSource::Mapped {
                 nutrient_opt_out_codes: vec![],
                 derived_from: None,
-                products: vec![WProductInput {
-                    id: "product".to_string(),
-                    price: Some(4.0),
-                    unit_mappings: vec![
-                        WUnitMapping {
-                            a: amount(1.0, "each"),
-                            b: amount(200.0, "g"),
-                            source: None,
-                            source_metadata: None,
-                        },
-                        WUnitMapping {
-                            a: amount(1.0, "cup"),
-                            b: amount(100.0, "g"),
-                            source: None,
-                            source_metadata: None,
-                        },
-                    ],
-                    food: Some(WFoodInput {
-                        fdc_id: 1,
-                        nutrients_per_100: vec![WNutrientPer100 {
-                            unit: "kcal".to_string(),
-                            amount: 300.0,
-                        }],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }],
+                products: vec![product],
             },
-            nutrient_targets: vec![target("208", "kcal")],
+            nutrient_targets: vec![nutrient_target],
         })
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn mapped_food_uses_the_costing_engine_graph() {
+        let product = WProductInput {
+            id: "product".to_string(),
+            price: Some(4.0),
+            unit_mappings: vec![
+                WUnitMapping {
+                    a: amount(1.0, "each"),
+                    b: amount(200.0, "g"),
+                    source: None,
+                    source_metadata: None,
+                },
+                WUnitMapping {
+                    a: amount(1.0, "cup"),
+                    b: amount(100.0, "g"),
+                    source: None,
+                    source_metadata: None,
+                },
+            ],
+            food: Some(WFoodInput {
+                fdc_id: 1,
+                nutrients_per_100: vec![calories_per_100(300.0)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = calculate_for_product(amount(0.5, "cup"), product, target("208", "kcal"));
         assert_eq!(result.grams, Some(50.0));
         assert_eq!(result.weight, complete(50.0));
         assert_eq!(result.totals.cost, complete(1.0));
@@ -549,46 +562,35 @@ mod tests {
 
     #[test]
     fn label_serving_weight_overrides_stored_and_usda_servings() {
-        let result = calculate_food_amount_impl(WFoodAmountInput {
-            amount: Some(amount(1.0, "serving")),
-            source: WFoodAmountSource::Mapped {
-                nutrient_opt_out_codes: vec![],
-                derived_from: None,
-                products: vec![WProductInput {
-                    id: "product".to_string(),
-                    unit_mappings: vec![
-                        WUnitMapping {
-                            a: amount(1.0, "serving"),
-                            b: amount(35.0, "g"),
-                            source: None,
-                            source_metadata: None,
-                        },
-                        WUnitMapping {
-                            a: amount(1.0, "serving"),
-                            b: amount(30.0, "g"),
-                            source: Some("label serving".to_string()),
-                            source_metadata: None,
-                        },
-                    ],
-                    food: Some(WFoodInput {
-                        fdc_id: 1,
-                        serving: Some(WFoodServing {
-                            serving_size: Some(40.0),
-                            serving_size_unit: Some("g".to_string()),
-                            household_serving_fulltext: Some("1 serving".to_string()),
-                        }),
-                        nutrients_per_100: vec![WNutrientPer100 {
-                            unit: "kcal".to_string(),
-                            amount: 400.0,
-                        }],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }],
-            },
-            nutrient_targets: vec![target("208", "kcal")],
-        })
-        .unwrap();
+        let product = WProductInput {
+            id: "product".to_string(),
+            unit_mappings: vec![
+                WUnitMapping {
+                    a: amount(1.0, "serving"),
+                    b: amount(35.0, "g"),
+                    source: None,
+                    source_metadata: None,
+                },
+                WUnitMapping {
+                    a: amount(1.0, "serving"),
+                    b: amount(30.0, "g"),
+                    source: Some("label serving".to_string()),
+                    source_metadata: None,
+                },
+            ],
+            food: Some(WFoodInput {
+                fdc_id: 1,
+                serving: Some(WFoodServing {
+                    serving_size: Some(40.0),
+                    serving_size_unit: Some("g".to_string()),
+                    household_serving_fulltext: Some("1 serving".to_string()),
+                }),
+                nutrients_per_100: vec![calories_per_100(400.0)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = calculate_for_product(amount(1.0, "serving"), product, target("208", "kcal"));
         assert_eq!(result.grams, Some(30.0));
         assert_eq!(
             result.totals.nutrition[0].estimate,

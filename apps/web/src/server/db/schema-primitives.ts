@@ -1,5 +1,5 @@
 import type { ShortcodeType } from "@cubby/schemas/values/shortcode";
-import { sql } from "drizzle-orm";
+import { getColumnTable, getTableName, sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   foreignKey,
@@ -25,6 +25,23 @@ export const pkUuid = <T extends string = string>() =>
     .primaryKey()
     .default(sql`gen_random_uuid()`)
     .$type<T>();
+
+/** Use the migration naming convention for a single-column foreign key. */
+export function namedFk(column: AnyPgColumn, foreignColumn: AnyPgColumn) {
+  return foreignKey({
+    name: [
+      getTableName(getColumnTable(column)),
+      column.name,
+      getTableName(getColumnTable(foreignColumn)),
+      foreignColumn.name,
+      "fk",
+    ]
+      .join("_")
+      .slice(0, 63),
+    columns: [column],
+    foreignColumns: [foreignColumn],
+  });
+}
 
 const entityIdColumn = () => uuid("entityId");
 const entityKindColumn = <K extends string>() => text("entityKind").$type<K>();

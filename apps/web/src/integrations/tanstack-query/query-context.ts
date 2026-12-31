@@ -43,7 +43,7 @@ const writeTargets = z.object({
   ids: z.array(z.string()).optional(),
 });
 
-export interface RootMutationSuccessRuntime {
+interface RootMutationSuccessRuntime {
   registeredInvalidations<Variables>(
     operation: string | undefined,
     variables: Variables,

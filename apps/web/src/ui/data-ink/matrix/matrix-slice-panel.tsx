@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 
-export interface MatrixSlicePanelProps {
+interface MatrixSlicePanelProps {
   title: ReactNode;
   badges?: ReactNode;
   actions?: ReactNode;

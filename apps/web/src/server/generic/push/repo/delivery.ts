@@ -46,7 +46,7 @@ import {
   loadRunPhraseHooks,
 } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
-import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffold-loader";
 import {
   DAILY_QUESTIONS_KEY_PREFIX,
   RUN_QUESTIONS_KEY_PREFIX,

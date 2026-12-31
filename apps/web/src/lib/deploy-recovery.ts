@@ -11,7 +11,7 @@ type TimerHandle = number;
 type ReloadAttempt = { marker: string; timer?: TimerHandle };
 type ReloadMarker = { at: number; release: string | null };
 
-export type StaleAssetRecoveryDecision =
+type StaleAssetRecoveryDecision =
   | "scheduled"
   | "pending"
   | "leaving"
@@ -33,7 +33,7 @@ export interface StaleAssetRecoveryRuntime {
   cancel: (handle: TimerHandle) => void;
 }
 
-export interface StaleAssetRecovery {
+interface StaleAssetRecovery {
   recover: (error: unknown) => StaleAssetRecoveryDecision;
   handleDocumentLeaving: () => void;
   handleDocumentRestored: () => void;

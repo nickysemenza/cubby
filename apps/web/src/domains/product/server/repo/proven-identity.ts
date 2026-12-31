@@ -711,7 +711,7 @@ export type VerifiedProductIdentifiers = {
   issuerSkus?: readonly SourcedIdentifier[];
 };
 
-export type OrderLineIdentityInput = {
+type OrderLineIdentityInput = {
   title: string;
   brand?: string | null;
   model?: string | null;
@@ -980,7 +980,7 @@ export function leavesVariantUnstated(
   );
 }
 
-export type ProvenIdentityMatch = {
+type ProvenIdentityMatch = {
   proven: boolean;
   /** Non-null only when `proven`. */
   basis: ProductIdentityProvenBasis | null;

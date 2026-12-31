@@ -12,7 +12,7 @@ import {
 import { comparedRefs } from "./needs-you-parts";
 
 /** A compared record and its name, once known. */
-export type NamedRef = { id: string; name: string | null };
+type NamedRef = { id: string; name: string | null };
 
 /**
  * An answer's label with each compared record's code replaced by its name:

@@ -76,7 +76,7 @@ const log = createLogger("shipment.tracking_links");
 const MAX_EMAIL_LINKS = 3;
 const MAX_CAPTURE_CHARS = 200_000;
 
-export type TrackingLinkPorts = TrackingLinkResolverPorts &
+type TrackingLinkPorts = TrackingLinkResolverPorts &
   Omit<TrackingPageScraperPorts, "usage"> & {
     /** False disables the model fallback (and its usage). */
     modelFallback?: boolean;

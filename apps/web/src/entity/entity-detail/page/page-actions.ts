@@ -10,7 +10,7 @@ import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import type { MoreItem } from "../plan/plan-detail-page";
 import type { sectionActionsFor } from "../section-actions";
 
-export type PageActionRecord = EntityActionRow & {
+type PageActionRecord = EntityActionRow & {
   actions?: readonly {
     id: string;
     enabled: boolean;
@@ -18,7 +18,7 @@ export type PageActionRecord = EntityActionRow & {
   }[];
 };
 
-export interface ResolvePageActionInput {
+interface ResolvePageActionInput {
   action: string;
   entity: Entity;
   record: PageActionRecord;

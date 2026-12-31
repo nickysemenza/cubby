@@ -61,7 +61,7 @@ export function preferredImageUrl(image: {
   return image.representations?.preferred ?? image.url;
 }
 
-export type DisplayMediaSurface =
+type DisplayMediaSurface =
   | "avatar"
   | "strip"
   | "gallery"
@@ -151,7 +151,7 @@ export const publicImageUrlSummary = z.object({
     representations: computedFieldEnvelope(imageRepresentations).optional(),
   }),
 });
-export type PublicImageUrlSummary = z.output<typeof publicImageUrlSummary>;
+type PublicImageUrlSummary = z.output<typeof publicImageUrlSummary>;
 
 export function publicImageUrl(
   image: PublicImageUrlSummary,

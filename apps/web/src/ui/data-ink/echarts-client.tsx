@@ -103,7 +103,7 @@ function dispatchHighlightTargets(
   });
 }
 
-export interface EChartKeyboardNavigation {
+interface EChartKeyboardNavigation {
   /** Total selectable buckets along the primary axis. */
   bucketCount: number;
   /** Accessible label for the keyboard scrubber; defaults to `ariaLabel`. */

@@ -190,7 +190,7 @@ export type AgentTurnTimeoutOptions = {
   absoluteTimeoutMs?: number;
 };
 
-export type AgentTurnOptions = AgentTurnTimeoutOptions & {
+type AgentTurnOptions = AgentTurnTimeoutOptions & {
   /**
    * Private R2 bucket for turn replay storage (`ARCHIVE_BUCKET` in production).
    * Omit to resolve `getArchiveBucket()`; pass `null` to force the legacy

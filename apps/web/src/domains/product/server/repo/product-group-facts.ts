@@ -36,7 +36,7 @@ export type FactColumns = {
 };
 
 type FactSource = "name" | "size" | "color";
-export type VerifiedValue = { value: string; from: FactSource };
+type VerifiedValue = { value: string; from: FactSource };
 
 const plain = (text: string) =>
   text

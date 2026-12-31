@@ -88,7 +88,7 @@ const OUTING_REPORTS: readonly OutingReportDescriptor[] = [
   },
 ] as const;
 
-export interface OutingReportProps {
+interface OutingReportProps {
   data: PlotOutingsOutput;
   report: string;
   onChangeReport: (id: string) => void;

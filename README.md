@@ -187,7 +187,7 @@ See [evidence intake](docs/guide/import-journey.md#evidence-intake), [Needs you 
 ```sh
 pnpm install     # install dependencies and Git hooks
 pnpm dev        # local workerd + PostgreSQL with synthetic data
-pnpm check      # generate, types, lint (changed files), format, knip
+pnpm check      # generate, types, lint (changed files), format, fallow, jscpd
 pnpm test       # fast web and Chrome tests
 pnpm build      # restore or build the same Worker and sourcemaps used by deploy
 ```

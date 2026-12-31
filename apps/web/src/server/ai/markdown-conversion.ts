@@ -11,7 +11,7 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("markdown-conversion");
 
-export interface PdfMarkdownResult {
+interface PdfMarkdownResult {
   markdown: string;
   tokens: number;
 }

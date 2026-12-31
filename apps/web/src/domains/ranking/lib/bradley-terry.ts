@@ -73,7 +73,7 @@ export interface BradleyTerryFit {
   items: Map<string, BradleyTerryItemFit>;
 }
 
-export interface BradleyTerryOptions {
+interface BradleyTerryOptions {
   /** Default strength of the seed prior, in virtual comparisons. Must be > 0. */
   alpha?: number;
   /** Stop when no strength moves by more than this fraction. */

@@ -185,7 +185,7 @@ export function actionsForSurface(surface: ActionSurface): ActionItem[] {
 }
 
 /** Where an entity's create affordance lives, as typed navigation. */
-export interface CreateTarget {
+interface CreateTarget {
   to: string;
   search?: EntityCreateSearch;
 }

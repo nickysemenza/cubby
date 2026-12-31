@@ -6,7 +6,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
-export type ToolCallMiddlewareNext = (
+type ToolCallMiddlewareNext = (
   request: CallToolRequest,
   extra: ServerContext,
 ) => Promise<Result>;

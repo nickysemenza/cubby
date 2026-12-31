@@ -1,5 +1,4 @@
 import {
-  // oxlint-disable-next-line no-restricted-imports -- The one place that draws codes.
   generateShortcode,
   type ShortcodeType,
 } from "@cubby/schemas/values/shortcode";
@@ -59,13 +58,13 @@ export type EntityPayloadValues<T extends PgTable> = Omit<
   deletedAt?: Date | null;
 };
 
-export type EntityIdentityRowRef = {
+type EntityIdentityRowRef = {
   id: string;
   kind: ShortcodeType;
   shortcode: string | null;
 };
 
-export type EntityIdentityInsertRow = {
+type EntityIdentityInsertRow = {
   id: string;
   kind: ShortcodeType;
   shortcode?: string | null;
@@ -74,23 +73,23 @@ export type EntityIdentityInsertRow = {
   mergedIntoId?: string | null;
 };
 
-export type InsertEntityIdentitiesOptions = {
+type InsertEntityIdentitiesOptions = {
   onConflictDoNothing?: "id" | "shortcode";
 };
 
-export type TombstoneEntityIdentitiesOptions = {
+type TombstoneEntityIdentitiesOptions = {
   /** Delete stored derived snapshot rows before tombstoning (default true). */
   pruneSnapshots?: boolean;
 };
 
-export type RestoreEntityIdentitiesOptions = {
+type RestoreEntityIdentitiesOptions = {
   /** Also clear `mergedIntoId` when restoring merged-away donor identities. */
   clearMergedIntoId?: boolean;
 };
 
 type ExecutableClient = Pick<RepositoryQueryClient, "execute">;
 
-export type EntityIdentityWriteClient =
+type EntityIdentityWriteClient =
   | RepositoryQueryInput
   | (ExecutableClient & {
       rollback?: () => never;
