@@ -145,7 +145,7 @@ export type DatabaseDiffReport = {
   decisionDiff: DecisionStateDiff;
 };
 
-export type ReceiptStats = {
+type ReceiptStats = {
   receiptId: string;
   rawEntryCount: number;
   payloadBytes: number;
@@ -604,7 +604,7 @@ function diffCounts(
 }
 
 /** Accurate payload byte count including INSERT (`before IS NULL`) and DELETE (`after IS NULL`). */
-export async function readReceiptStats(
+async function readReceiptStats(
   db: Database,
   receiptId: string,
 ): Promise<ReceiptStats> {
