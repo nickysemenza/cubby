@@ -1,18 +1,8 @@
 name: Apple TestFlight
 
-# Publishes current main to TestFlight; ordinary merges never publish. The
-# nightly run publishes when native inputs changed since the last complete
-# upload or that upload is 30 days old; a manual run always publishes; a push
-# that changes the server minimum version publishes immediately. The `plan`
-# job decides in seconds on Linux before any macOS runner or credential is
-# used (apps/apple/tooling/apple-release.ts). Retry with a fresh dispatch, never a rerun.
+# Dispatch on main. Retry with a fresh dispatch so each release gets a new build number.
 on:
-  schedule:
-    - cron: "17 10 * * *"
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: [packages/schemas/src/values/apple-client-version.ts]
 
 # One publisher at a time; a newer request waits in the single pending slot.
 concurrency:
@@ -29,149 +19,43 @@ env:
   VP_REMOTE_CACHE: read
 
 jobs:
-  # Decides whether to publish and, when publishing, generates the gitignored
-  # Swift and project settings in the same Linux job so macOS legs start faster
-  # and need no dependency install.
+  # Validates the manual main release and generates the gitignored Swift,
+  # project settings, and Safari Web Extension in the same Linux job so macOS
+  # legs start faster and need no dependency install.
   plan:
     name: Plan release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      publish: ${{ steps.gate.outputs.publish }}
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
-      gen_hash: ${{ steps.gen-hash.outputs.hash }}
     steps:
-      # Manual dispatches always publish HEAD and only inspect checkpoint tags;
-      # schedule and push runs need commit history back to the last upload.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 1 || 0 }}
-          fetch-tags: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - name: Decide
+      - name: Validate and plan release
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.event.after }}
         run: node apps/apple/tooling/apple-release.ts plan
-      # Changes since the uploaded commit that can reach the shipped app:
-      # native and generator sources (`apple`), or root, CI, and tooling
-      # files outside every app (`full`). Documentation never selects either.
-      - name: Classify changes since the last upload
-        id: paths
-        if: steps.plan.outputs.action == 'compare'
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          base: ${{ steps.plan.outputs.base }}
-          ref: ${{ steps.plan.outputs.sha }}
-          predicate-quantifier: some-with-excludes
-          filters: |
-            full:
-              - "**"
-              - &notMarkdown "!**/*.@([mM][dD]|[mM][dD][xX]|[mM][aA][rR][kK][dD][oO][wW][nN])"
-              - "!apps/**"
-              - "!packages/**"
-              - "!crates/cubby-ffi/**"
-              - "!crates/recipebridge/**"
-              - "!crates/cubby-media/**"
-              - "!crates/cubby-html/**"
-              - "!crates/cubby-capture/**"
-              - "!crates/cookbook-wasm/**"
-              - "!Cargo.{toml,lock}"
-            native:
-              - "apps/apple/**"
-              - "apps/chrome/**"
-              - "apps/web/public/favicon.svg"
-              - "crates/cubby-ffi/**"
-              - "crates/cubby-capture/**"
-              - "crates/recipebridge/**"
-              - "crates/cubby-media/**"
-              - "crates/cookbook-wasm/**"
-              - "Cargo.{toml,lock}"
-              - "packages/design-tokens/**"
-              - "tools/design-tokens.ts"
-              - "packages/schemas/src/values/apple-*.ts"
-              - "packages/schemas/src/{browser-evidence,browser-repair,identifier-fields}.ts"
-              - "packages/schemas/src/values/browser-domains.ts"
-              - "packages/schemas/src/values/{browser-bridge,browser-capture,browser-order,receipt-digest}.ts"
-              - "packages/schemas/src/values/sha256.ts"
-              - "apps/web/cloudflare.config.ts"
-              - "apps/web/tooling/workerd/cloudflare-public-config.ts"
-              - "apps/web/tooling/dev/config.ts"
-              - "apps/web/tooling/dev-services/dev-profile.ts"
-              - *notMarkdown
-            codegen:
-              - "apps/web/src/**"
-              - "apps/web/generator/**"
-              - "packages/schemas/**"
-              - *notMarkdown
-      - name: Classify generation need
-        id: preflight
-        env:
-          ACTION: ${{ steps.plan.outputs.action }}
-          FULL: ${{ steps.paths.outputs.full }}
-          NATIVE: ${{ steps.paths.outputs.native }}
-          CODEGEN: ${{ steps.paths.outputs.codegen }}
-        run: |
-          if [[ "$ACTION" == publish || ( "$ACTION" == compare && ( "$FULL" == true || "$NATIVE" == true ) ) ]]; then
-            echo "decision=publish" >> "$GITHUB_OUTPUT"
-          elif [[ "$ACTION" == compare && "$CODEGEN" == true ]]; then
-            echo "decision=compare" >> "$GITHUB_OUTPUT"
-          else
-            echo "decision=skip" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.preflight.outputs.decision != 'skip'
-        uses: ./.github/actions/setup-node-with-deps
+      - uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/chrome..."
       - name: Generate Apple inputs
-        if: steps.preflight.outputs.decision != 'skip'
         run: pnpm generate
-      - name: Hash generated Apple inputs
-        id: gen-hash
-        if: steps.preflight.outputs.decision != 'skip'
+      - name: Collect generated Apple inputs
+        id: generated
         run: node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
-      - name: Report
-        id: gate
-        env:
-          ACTION: ${{ steps.plan.outputs.action }}
-          REASON: ${{ steps.plan.outputs.reason }}
-          FULL: ${{ steps.paths.outputs.full }}
-          NATIVE: ${{ steps.paths.outputs.native }}
-          CODEGEN: ${{ steps.paths.outputs.codegen }}
-          DECISION: ${{ steps.preflight.outputs.decision }}
-          BASE_GEN_HASH: ${{ steps.plan.outputs.base_gen_hash }}
-          HEAD_GEN_HASH: ${{ steps.gen-hash.outputs.hash }}
-        run: |
-          if [[ "$DECISION" == publish ]]; then
-            echo "::notice::Publishing TestFlight ($ACTION: $REASON, full=$FULL native=$NATIVE)"
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$DECISION" == compare ]]; then
-            if [[ -n "$BASE_GEN_HASH" && "$HEAD_GEN_HASH" == "$BASE_GEN_HASH" ]]; then
-              echo "::notice::Web/schema changes produced identical Apple generated artifacts ($HEAD_GEN_HASH); skipping TestFlight."
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "::notice::Generated Apple artifacts changed ($BASE_GEN_HASH -> $HEAD_GEN_HASH); publishing TestFlight."
-              echo "publish=true" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "::notice::$ACTION: $REASON (full=$FULL native=$NATIVE codegen=$CODEGEN)"
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Build Safari Web Extension
-        if: steps.gate.outputs.publish == 'true'
         env:
           CUBBY_CAPTURE_RELEASE: "1"
           CUBBY_CAPTURE_ORIGINS: "https://cubby.nickysemenza.com"
         run: node apps/chrome/scripts/build.ts --target safari --out apps/apple/App/SafariExtension/dist
       - name: Upload Apple generated inputs
-        if: steps.gate.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apple-generated
@@ -179,16 +63,15 @@ jobs:
           retention-days: 3
           # Their common root, apps/apple, is where the release legs restore them.
           path: |
-            ${{ steps.gen-hash.outputs.paths }}
+            ${{ steps.generated.outputs.paths }}
             apps/apple/App/SafariExtension/dist
 
   # One leg per platform archives, verifies, and uploads its own build, so
   # the Rust FFI build compiles only the target that platform needs. A failed
-  # leg does not stop the other, but only both succeeding records an upload.
+  # leg does not stop the other.
   release:
     name: Release ${{ matrix.platform }}
     needs: [plan]
-    if: needs.plan.outputs.publish == 'true'
     permissions:
       contents: read
       actions: write
@@ -394,40 +277,3 @@ jobs:
         run: |
           rm -f "$HOME/.sentryclirc"
           if [[ -n "${ASC_API_KEY_PATH:-}" ]]; then rm -f "$ASC_API_KEY_PATH"; fi
-
-  # Upload acceptance by App Store Connect for BOTH platforms, not TestFlight
-  # availability: one immutable annotated tag per upload, its message the
-  # checkpoint JSON. apps/apple/tooling/apple-release.ts reads the highest build as the
-  # last complete upload, and the tag list is the upload history.
-  checkpoint:
-    name: Record the upload
-    needs: [plan, release]
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Tag the uploaded commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ needs.plan.outputs.sha }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          BUILD: ${{ needs.plan.outputs.build }}
-          GEN_HASH: ${{ needs.plan.outputs.gen_hash }}
-        run: |
-          set -euo pipefail
-          # A failed checkpoint job can be rerun without the guarded upload jobs.
-          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || {
-            echo "::error::Checkpoint reruns are refused; dispatch a fresh release."
-            exit 1
-          }
-          tag="testflight/$VERSION-$BUILD"
-          message="$(jq -n --arg sha "$SHA" --arg version "$VERSION" --argjson build "$BUILD" \
-            --arg uploadedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg appleGenHash "$GEN_HASH" \
-            '{sha: $sha, version: $version, build: $build, uploadedAt: $uploadedAt} + (if $appleGenHash != "" then {appleGenHash: $appleGenHash} else {} end)')"
-          object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" \
-            -f message="$message" -f object="$SHA" -f type=commit --jq .sha)"
-          # Creating an existing ref fails, so a recorded upload is never rewritten.
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$object" > /dev/null
-          echo "::notice::Recorded $tag: $message"

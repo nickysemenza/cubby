@@ -3,8 +3,6 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       fresh:
@@ -26,44 +24,64 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
-  # PR updates supersede old results. Main must finish publishing reusable
-  # caches. The default single pending slot retains only the newest waiting run.
+  # PR updates supersede old runs; manual dispatches run to completion.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
   pull-requests: read
+  statuses: read
 
 env:
-  # Cache reads are public. Only this repository's main and PR jobs can publish.
+  # Cache reads are public. Only same-repo PR jobs publish.
   VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
   VP_REMOTE_CACHE: ${{ inputs.fresh && 'off' || 'read' }}
 
-# Linux validation and web shards run every time and replay unchanged tasks
-# from Vite Task. Apple PRs and manual runs also use one Mac.
-# `CI passed` is the one required check (docs/adr/0020-cache-routed-ci.md).
+# Same-repo owner PRs with verified local proof run Playwright smoke unless CI,
+# E2E harness, or broad browser paths changed; routine paths also skip hosted
+# validation and Vitest. Missing proof, forks, and manual runs stay full.
 jobs:
   plan:
     name: Select checks
     runs-on: ubuntu-slim
     timeout-minutes: 10
     outputs:
-      # Manual runs start Rust, Chrome and Apple. The WASM lane is for pushes and same-repo PRs.
-      wasm: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.filter.outputs.wasm == 'true' }}
+      wasm: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.filter.outputs.wasm == 'true' }}
       rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
       chrome: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
       apple: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.apple == 'true') }}
       purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
+      hosted_full: ${{ steps.proof.outputs.trusted_local != 'true' || steps.filter.outputs.broad != 'false' || steps.filter.outputs.full_e2e != 'false' }}
+      e2e_shards: ${{ steps.proof.outputs.trusted_local == 'true' && steps.filter.outputs.full_e2e == 'false' && '["smoke"]' || '[1,2,3,4,5,6]' }}
     steps:
-      # A push diffs against its `before` commit with git; a pull request
-      # lists its files through the API.
-      - if: github.event_name == 'push'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: filter
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            all:
+              - '**'
+            smoke_ok:
+              - 'apps/web/src/**'
+              - 'apps/web/drizzle/**'
+              - 'packages/schemas/**'
+              - 'apps/apple/**'
+              - 'apps/chrome/**'
+              - 'crates/**'
+              - 'docs/**'
+              - '.agents/**'
+            full_e2e:
+              - 'apps/web/src/routes/__root.tsx'
+              - 'apps/web/src/styles.css'
+              - 'apps/web/src/server/{auth,http,worker}/**'
+            broad:
+              - 'apps/web/drizzle/**'
+              - 'packages/schemas/**'
+              - 'apps/web/src/server/**'
+              - 'apps/web/src/domains/{purchase,purchase-money,purchase-import,retailer-capture,finance,financial-transaction,expense,shop}/server/**'
+              - 'apps/web/src/contracts/**'
+              - 'apps/apple/tooling/**'
+              - 'apps/chrome/scripts/**'
             wasm:
               - 'crates/recipebridge/**'
               - 'crates/cubby-media/**'
@@ -128,6 +146,36 @@ jobs:
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'
               - 'packages/schemas/src/purchase*'
+      - name: Check trusted local proof
+        id: proof
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == github.repository_owner &&
+          steps.filter.outputs.all_count != '0' &&
+          steps.filter.outputs.smoke_ok_count == steps.filter.outputs.all_count
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          ALL_COUNT: ${{ steps.filter.outputs.all_count }}
+        run: |
+          set -o pipefail
+          trusted=false
+          if [[ "$CHANGED_FILES" =~ ^[1-9][0-9]*$ && "$ALL_COUNT" =~ ^[1-9][0-9]*$ ]] \
+            && (( ALL_COUNT >= CHANGED_FILES )) \
+            && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            && gh api "repos/${REPO}/commits/${HEAD_SHA}/statuses?per_page=100" 2>/dev/null \
+              | jq -e --arg o "$OWNER" --arg d "base=${BASE_SHA}" \
+                'map(select(.context == "cubby/local-proof"))[0] | . != null and .creator.login == $o and .state == "success" and .description == $d' >/dev/null 2>&1 \
+            && gh api "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" 2>/dev/null \
+              | jq -e '(.behind_by == 0) and (.status == "ahead" or .status == "identical")' >/dev/null 2>&1; then
+            trusted=true
+          fi
+          echo "trusted_local=${trusted}" >> "$GITHUB_OUTPUT"
 
   # Compile changed WASM modules once on x86_64 Linux so downstream jobs
   # restore them from Vite Task remote cache instead of compiling in parallel.
@@ -141,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      VP_REMOTE_CACHE: &publish-cache ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'read-write' || inputs.fresh && 'off' || 'read' }}
+      VP_REMOTE_CACHE: &publish-cache ${{ inputs.fresh && 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'read-write' || 'read' }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -190,8 +238,8 @@ jobs:
             apps/apple/App/SafariExtension/dist
 
   validation:
-    needs: wasm
-    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    needs: [plan, wasm]
+    if: ${{ !cancelled() && needs.plan.outputs.hosted_full == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
     name: Validation and docs
     runs-on: ubuntu-latest
@@ -240,8 +288,8 @@ jobs:
 
   # test-services.ts starts isolated PostgreSQL only for commands that run.
   vitest:
-    needs: wasm
-    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    needs: [plan, wasm]
+    if: ${{ !cancelled() && needs.plan.outputs.hosted_full == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
     name: Vitest (${{ (matrix.shard == 'node' || matrix.shard == 'ui' || matrix.shard == 'browser') && matrix.shard || format('{0}/6', matrix.shard) }})
     runs-on: ubuntu-latest
@@ -286,37 +334,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Warm the Worker cache once on trusted PRs. Main usually restores the
-  # PR build. Every shard can still build on a miss, including on forks.
-  worker:
-    name: Build Playwright Worker
-    needs: wasm
-    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-    permissions: *cache-writer
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      VP_REMOTE_CACHE: *publish-cache
-      NODE_OPTIONS: "--max-old-space-size=4096"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/setup-node-with-deps
-        with:
-          workspace-filter: "cubby @cubby/web..."
-          ignore-scripts: "true"
-      - run: pnpm exec vp run build-cf
-
   playwright:
-    name: Playwright (${{ matrix.shard }}/6)
-    needs: [wasm, worker]
-    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') && (needs.worker.result == 'success' || needs.worker.result == 'skipped') }}
+    name: Playwright (${{ matrix.shard == 'smoke' && 'smoke' || format('{0}/6', matrix.shard) }})
+    needs: [plan, wasm]
+    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
     env: *test-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -330,8 +358,18 @@ jobs:
       - name: Run Playwright shard
         env:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
-          CUBBY_E2E_SHARD: ${{ matrix.shard }}/6
-        run: pnpm exec vp run e2e
+          SHARD: ${{ matrix.shard }}
+          CUBBY_E2E_SHARD: ${{ matrix.shard != 'smoke' && format('{0}/6', matrix.shard) || '' }}
+        run: |
+          if [[ "$SHARD" == "smoke" ]]; then
+            pnpm exec vp run build-cf
+            pnpm --dir apps/web run test:e2e:ci:desktop --workers=2 \
+              tests/e2e/unauth.pages.spec.ts tests/e2e/browser-operation-dispatch.spec.ts \
+              tests/e2e/workspace-roots.spec.ts tests/e2e/financial-booking-review.spec.ts \
+              tests/e2e/work-operations.spec.ts
+          else
+            pnpm exec vp run e2e
+          fi
       - name: Upload Playwright failure traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -486,11 +524,13 @@ jobs:
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-
-            ${{ needs.plan.outputs.wasm != 'true' && 'wasm,' || '' }}
-            ${{ needs.plan.outputs.chrome != 'true' && 'chrome,' || '' }}
-            ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
+            ${{ needs.plan.outputs.wasm == 'false' && 'wasm,' || '' }}
+            ${{ needs.plan.outputs.chrome == 'false' && 'chrome,' || '' }}
+            ${{ needs.plan.outputs.rust == 'false' && 'rust,' || '' }}
             ${{ needs.plan.outputs.apple == 'false' && 'apple-inputs,' || '' }}
             ${{ needs.plan.outputs.apple == 'false' && 'apple,' || '' }}
+            ${{ needs.plan.outputs.hosted_full == 'false' && 'validation,' || '' }}
+            ${{ needs.plan.outputs.hosted_full == 'false' && 'vitest,' || '' }}
 
   # Informative only, outside `CI passed` and allowed to fail: the purchase
   # agent driven through the browser against a scripted model and gateway,

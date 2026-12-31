@@ -24,7 +24,7 @@ import {
   TasteOverTimeView,
 } from "./reports-cross-domain";
 
-export interface OutingReportDescriptor {
+interface OutingReportDescriptor {
   id: OutingReportId;
   title: string;
   subtitle: string;
@@ -33,7 +33,7 @@ export interface OutingReportDescriptor {
 /**
  * Curated report & cross-domain analysis catalog for Explore discovery.
  */
-export const OUTING_REPORTS: readonly OutingReportDescriptor[] = [
+const OUTING_REPORTS: readonly OutingReportDescriptor[] = [
   {
     id: "year_in_music",
     title: "My year in music",

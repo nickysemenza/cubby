@@ -14,43 +14,16 @@ import { test } from "vite-plus/test";
 import {
   APPLE_GENERATED_DIRS,
   BUILD_NUMBER_OFFSET,
-  isOlderVersion,
-  commitExists,
-  checkpointTag,
-  decide,
+  buildNumberForRun,
   hashAppleGeneratedArtifacts,
+  isOlderVersion,
   newerRunThatBegan,
-  readCheckpoint,
   refuseUnsafeRun,
-  versionAtCommit,
-  type Checkpoint,
+  validateReleaseVersions,
   type GitHub,
 } from "./apple-release.ts";
 
 const WORKFLOW_ID = 4242;
-const MAIN = "a".repeat(40);
-const UPLOADED = "b".repeat(40);
-const now = new Date("2026-03-31T10:17:00Z");
-const daysAgo = (days: number) =>
-  new Date(now.getTime() - days * 86_400_000).toISOString();
-const checkpoint = (overrides: Partial<Checkpoint> = {}): Checkpoint => ({
-  sha: UPLOADED,
-  version: "3.1.0",
-  build: BUILD_NUMBER_OFFSET + 7,
-  uploadedAt: daysAgo(2),
-  ...overrides,
-});
-const facts = (overrides: Partial<Parameters<typeof decide>[0]> = {}) => ({
-  event: "schedule",
-  previousVersion: "3.1.0",
-  pushedVersion: "3.1.0",
-  sha: MAIN,
-  version: "3.1.0",
-  checkpoint: checkpoint(),
-  baselineAvailable: true,
-  now,
-  ...overrides,
-});
 
 // Synthetic GitHub REST API: a path → JSON map. Any unmapped path fails
 // like a permission error would.
@@ -61,60 +34,6 @@ const fakeGitHub = (routes: Record<string, Json>): GitHub => ({
     if (body === undefined) throw new Error(`GET ${route}: 403 forbidden`);
     return body as T;
   },
-});
-
-// A throwaway repository with one synthetic commit.
-const withRepository = (
-  body: (
-    root: string,
-    head: string,
-    git: (...args: string[]) => string,
-  ) => void,
-) => {
-  const root = mkdtempSync(path.join(tmpdir(), "cubby-apple-release-"));
-  try {
-    const git = (...args: string[]) =>
-      execFileSync(
-        "git",
-        [
-          "-C",
-          root,
-          "-c",
-          "user.name=Test",
-          "-c",
-          "user.email=test@example.test",
-          ...args,
-        ],
-        { encoding: "utf8" },
-      ).trim();
-    git("init", "-q");
-    writeFileSync(path.join(root, "file.txt"), "synthetic\n");
-    git("add", ".");
-    git("commit", "-qm", "synthetic");
-    body(root, git("rev-parse", "HEAD"), git);
-  } finally {
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-  }
-};
-
-test("a version module move alone does not change the TestFlight minimum", () => {
-  withRepository((root, _, git) => {
-    for (const file of ["previous.ts", "current.ts"]) {
-      writeFileSync(
-        path.join(root, "package.json"),
-        JSON.stringify({ exports: { "./native/client-version": "./" + file } }),
-      );
-      writeFileSync(
-        path.join(root, file),
-        'export const APPLE_CLIENT_MINIMUM_VERSION = "3.1.0";\n',
-      );
-      git("add", ".");
-      git("commit", "-qm", file);
-      git("rm", "-q", file);
-    }
-    assert.equal(versionAtCommit(root, git("rev-parse", "HEAD^")), "3.1.0");
-    assert.equal(versionAtCommit(root, git("rev-parse", "HEAD")), "3.1.0");
-  });
 });
 
 test("release tooling loads with native Node TypeScript before dependency installation", () => {
@@ -148,75 +67,56 @@ test("release tooling loads with native Node TypeScript before dependency instal
   }
 });
 
-test("only a main-branch first attempt may plan or publish", () => {
+test("only a manual main-branch first attempt may plan or publish", () => {
   assert.throws(
-    () => refuseUnsafeRun({ ref: "refs/heads/feature", runAttempt: 1 }),
+    () =>
+      refuseUnsafeRun({
+        event: "schedule",
+        ref: "refs/heads/main",
+        runAttempt: 1,
+      }),
+    /workflow_dispatch/u,
+  );
+  assert.throws(
+    () =>
+      refuseUnsafeRun({
+        event: "push",
+        ref: "refs/heads/main",
+        runAttempt: 1,
+      }),
+    /workflow_dispatch/u,
+  );
+  assert.throws(
+    () =>
+      refuseUnsafeRun({
+        event: "workflow_dispatch",
+        ref: "refs/heads/feature",
+        runAttempt: 1,
+      }),
     /only from main/u,
   );
   assert.throws(
-    () => refuseUnsafeRun({ ref: "refs/heads/main", runAttempt: 2 }),
+    () =>
+      refuseUnsafeRun({
+        event: "workflow_dispatch",
+        ref: "refs/heads/main",
+        runAttempt: 2,
+      }),
     /fresh/u,
   );
-  refuseUnsafeRun({ ref: "refs/heads/main", runAttempt: 1 });
-});
-
-test("a manual dispatch publishes current main even when nothing changed", () => {
-  assert.deepEqual(
-    decide(
-      facts({
-        event: "workflow_dispatch",
-        checkpoint: checkpoint({ sha: MAIN }),
-      }),
-    ),
-    { action: "publish", reason: "manual request" },
-  );
-});
-
-test("a nightly run compares main against the uploaded SHA, not the previous commit", () => {
-  assert.deepEqual(decide(facts()), { action: "compare", base: UPLOADED });
-  assert.deepEqual(decide(facts({ checkpoint: checkpoint({ sha: MAIN }) })), {
-    action: "skip",
-    reason: "main is the uploaded commit",
+  refuseUnsafeRun({
+    event: "workflow_dispatch",
+    ref: "refs/heads/main",
+    runAttempt: 1,
   });
 });
 
-test("an upload 30 days old is refreshed; 29 days is not", () => {
-  const stale = checkpoint({ sha: MAIN, uploadedAt: daysAgo(30) });
-  assert.deepEqual(decide(facts({ checkpoint: stale })), {
-    action: "publish",
-    reason: "30-day refresh",
-  });
-  const fresh = checkpoint({ sha: MAIN, uploadedAt: daysAgo(29) });
-  assert.equal(decide(facts({ checkpoint: fresh })).action, "skip");
-});
-
-test("missing history rebuilds instead of skipping", () => {
-  assert.deepEqual(decide(facts({ checkpoint: null })), {
-    action: "publish",
-    reason: "missing upload checkpoint",
-  });
-  assert.deepEqual(decide(facts({ baselineAvailable: false })), {
-    action: "publish",
-    reason: "missing upload checkpoint",
-  });
-});
-
-test("a minimum version bump publishes on push; a same-value edit waits for the nightly", () => {
-  assert.deepEqual(
-    decide(facts({ event: "push", version: "3.2.0", pushedVersion: "3.2.0" })),
-    {
-      action: "publish",
-      reason: "minimum version bump",
-    },
-  );
-  assert.deepEqual(decide(facts({ event: "push" })), {
-    action: "skip",
-    reason: "minimum version unchanged",
-  });
-  assert.deepEqual(decide(facts({ version: "3.2.0" })), {
-    action: "publish",
-    reason: "marketing version change",
-  });
+test("monotonic build numbers add the offset to positive run numbers", () => {
+  assert.equal(buildNumberForRun(1), BUILD_NUMBER_OFFSET + 1);
+  assert.equal(buildNumberForRun(355), BUILD_NUMBER_OFFSET + 355);
+  for (const invalid of [0, -1, 1.5, Number.NaN]) {
+    assert.throws(() => buildNumberForRun(invalid), /positive integer/u);
+  }
 });
 
 test("compares versions numerically, not as strings", () => {
@@ -225,89 +125,39 @@ test("compares versions numerically, not as strings", () => {
   assert.equal(isOlderVersion("3.0.0", "2.70.1"), false);
 });
 
-test("same-value pushes skip even without upload history", () => {
-  for (const overrides of [{ checkpoint: null }, { baselineAvailable: false }])
-    assert.deepEqual(decide(facts({ event: "push", ...overrides })), {
-      action: "skip",
-      reason: "minimum version unchanged",
-    });
-});
-
-test("a later main version bump cannot turn a comment-only push into a release", () => {
-  assert.deepEqual(decide(facts({ event: "push", version: "3.2.0" })), {
-    action: "skip",
-    reason: "minimum version unchanged",
+test("validates release versions and refuses marketing versions older than the minimum", () => {
+  validateReleaseVersions({
+    marketingVersion: "2.72.0",
+    minimumVersion: "2.72.0",
   });
-});
-
-test("the highest-build checkpoint tag wins; no tag is missing history", () => {
-  withRepository((root, head, git) => {
-    assert.equal(readCheckpoint(root), null);
-    const tag = (upload: Checkpoint) =>
-      git(
-        "tag",
-        "-a",
-        checkpointTag(upload),
-        "-m",
-        JSON.stringify(upload),
-        upload.sha,
-      );
-    const older = checkpoint({ sha: head, build: BUILD_NUMBER_OFFSET + 9 });
-    const newest = checkpoint({ sha: head, build: BUILD_NUMBER_OFFSET + 10 });
-    tag(newest);
-    tag(older);
-    // Numeric, not lexical: build 10 outranks build 9.
-    assert.deepEqual(readCheckpoint(root), newest);
+  validateReleaseVersions({
+    marketingVersion: "2.73.0",
+    minimumVersion: "2.72.0",
   });
-});
-
-test("lightweight, malformed, or mismatched checkpoint tags fail", () => {
-  const cases: [string, (head: string) => string[], RegExp][] = [
-    ["lightweight", () => ["tag", "testflight/3.1.0-10007"], /not annotated/u],
-    [
-      "unnumbered",
-      () => ["tag", "-a", "testflight/next", "-m", "{}"],
-      /names no build/u,
-    ],
-    [
-      "malformed",
-      (head) => [
-        "tag",
-        "-a",
-        checkpointTag(checkpoint()),
-        "-m",
-        JSON.stringify({ ...checkpoint({ sha: head }), version: "3.1" }),
-      ],
-      /malformed/u,
-    ],
-    [
-      "renamed",
-      (head) => [
-        "tag",
-        "-a",
-        "testflight/3.1.0-10008",
-        "-m",
-        JSON.stringify(checkpoint({ sha: head })),
-      ],
-      /malformed/u,
-    ],
-    [
-      "retargeted",
-      () => [
-        "tag",
-        "-a",
-        checkpointTag(checkpoint()),
-        "-m",
-        JSON.stringify(checkpoint()),
-      ],
-      /points away/u,
-    ],
-  ];
-  for (const [label, args, error] of cases)
-    withRepository((root, head, git) => {
-      git(...args(head));
-      assert.throws(() => readCheckpoint(root), error, label);
-    });
+  assert.throws(
+    () =>
+      validateReleaseVersions({
+        marketingVersion: "2.71.0",
+        minimumVersion: "2.72.0",
+      }),
+    /older than APPLE_CLIENT_MINIMUM_VERSION/u,
+  );
+  assert.throws(
+    () =>
+      validateReleaseVersions({
+        marketingVersion: "2.72",
+        minimumVersion: "2.72.0",
+      }),
+    /three numeric components/u,
+  );
+  assert.throws(
+    () =>
+      validateReleaseVersions({
+        marketingVersion: "2.72.0",
+        minimumVersion: "2.72.0-beta",
+      }),
+    /three numeric components/u,
+  );
 });
 
 test("a higher-numbered run that began blocks an older publisher; pending ones do not", async () => {
@@ -337,39 +187,12 @@ test("a higher-numbered run that began blocks an older publisher; pending ones d
     null,
   );
 
-  // A nightly that skipped still began, so its number is spent.
-  const newerSkip = fakeGitHub({
+  // A newer run that started jobs spent its build number even if it finished early.
+  const newerStarted = fakeGitHub({
     [runsPage]: runs({ id: 21, run_number: 21, status: "completed" }, ours),
     ...jobs(21, 1),
   });
-  assert.equal(await newerRunThatBegan(newerSkip, WORKFLOW_ID, 20), 21);
-});
-
-test("a baseline commit absent from the checkout is unavailable history", () => {
-  withRepository((root, head) => {
-    assert.equal(commitExists(root, head), true);
-    assert.equal(commitExists(root, "d".repeat(40)), false);
-  });
-});
-
-test("checkpoint tags optionally preserve and validate appleGenHash", () => {
-  const validHash = "0123456789abcdef".repeat(4);
-  withRepository((root, head, git) => {
-    const saved = checkpoint({ sha: head, appleGenHash: validHash });
-    git("tag", "-a", checkpointTag(saved), "-m", JSON.stringify(saved));
-    assert.deepEqual(readCheckpoint(root), saved);
-  });
-  withRepository((root, head, git) => {
-    const bad = { ...checkpoint({ sha: head }), appleGenHash: "not-a-sha256" };
-    git(
-      "tag",
-      "-a",
-      checkpointTag(checkpoint({ sha: head })),
-      "-m",
-      JSON.stringify(bad),
-    );
-    assert.throws(() => readCheckpoint(root), /malformed/u);
-  });
+  assert.equal(await newerRunThatBegan(newerStarted, WORKFLOW_ID, 20), 21);
 });
 
 test("hashAppleGeneratedArtifacts hashes generated directories deterministically", () => {
