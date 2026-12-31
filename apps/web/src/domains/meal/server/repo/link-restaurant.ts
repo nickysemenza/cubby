@@ -79,7 +79,7 @@ export async function linkMealRestaurant(
     ) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        "This meal already has a different card charge. Edit the meal to change it.",
+        "This meal already has a different card charge.",
       );
     }
     const [restaurant] = await tx

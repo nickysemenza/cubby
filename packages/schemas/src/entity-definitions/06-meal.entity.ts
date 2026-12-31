@@ -562,7 +562,6 @@ Rules:
           kind: "identifier",
           nullable: true,
           reference: { entity: "sourceTransactionRecord" },
-          control: entitySelect(),
           display: { listHidden: true },
           validation: optionalVal(sourceTransactionRecordShortcode.nullable()),
         },

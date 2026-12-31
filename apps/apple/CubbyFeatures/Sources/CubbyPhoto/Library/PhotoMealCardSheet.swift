@@ -135,7 +135,7 @@ private struct PhotoMealCardSheet: View {
                         ? "Choose the restaurant to link." : "The photos were taken nearby."
                 )
                 .font(.cubbyLabel)
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
                 ForEach(card.restaurant.venues, id: \.self) { option in
                     choice(option.name, detail: option.address, selected: option == venue) {
                         pick { $0.toggle(option) }
