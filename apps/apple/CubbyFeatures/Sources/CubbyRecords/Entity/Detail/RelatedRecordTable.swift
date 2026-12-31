@@ -45,11 +45,9 @@ struct RelatedTableColumn: Identifiable, Equatable {
 /// minimum when even those do not fit and the table scrolls sideways.
 struct RelatedTableGeometry: Equatable {
     static let spacing = CubbyTokens.Space.md
-    /// Narrower than this, a pinned name and one column leave nothing to scroll, so rows read better.
-    static let minimumWidth: CGFloat = 360
-    /// A receipt pins its cost as well as its item, so it needs room for a quantity and a whole
-    /// category between them at their narrowest.
-    static let receiptMinimumWidth: CGFloat = 500
+    /// Room for a name and about three columns. Narrower than this a table would scroll its figures
+    /// out of sight, so rows, which show every column with the money first, read better.
+    static let minimumWidth: CGFloat = 500
 
     let widths: [CGFloat]
     let total: CGFloat
@@ -256,7 +254,6 @@ extension View {
 /// Measures the room a section gives its related records and says whether a table fits there:
 /// iPad and Mac at ordinary text sizes. iPhone, a compact split and accessibility sizes keep rows.
 struct RelatedRecordsLayout<Content: View>: View {
-    var minimumWidth = RelatedTableGeometry.minimumWidth
     /// The width a table may use, or nil for rows.
     @ViewBuilder let content: (CGFloat?) -> Content
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -277,7 +274,7 @@ struct RelatedRecordsLayout<Content: View>: View {
             if !allowsTable {
                 content(nil)
             } else if let width {
-                content(width >= minimumWidth ? width : nil)
+                content(width >= RelatedTableGeometry.minimumWidth ? width : nil)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

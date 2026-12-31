@@ -934,10 +934,7 @@ struct RecordPageSectionView: View {
             if descriptor.key == .planting && model.target.key == .gardenEntry {
                 journalRows(shownRows, model: model)
             } else {
-                RelatedRecordsLayout(
-                    minimumWidth: isPurchaseReceipt
-                        ? RelatedTableGeometry.receiptMinimumWidth : RelatedTableGeometry.minimumWidth
-                ) { tableWidth in
+                RelatedRecordsLayout { tableWidth in
                     switch (tableWidth, isPurchaseReceipt) {
                     case (let width?, true):
                         PurchaseReceiptTable(
