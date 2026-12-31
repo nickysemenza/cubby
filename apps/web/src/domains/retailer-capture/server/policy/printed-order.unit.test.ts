@@ -13,6 +13,7 @@ import { type Item, pairsHold } from "../operations/linked-mail.fixtures";
 import { claimAsExtraction } from "./ai-receipt-extraction";
 import {
   agreedOptions,
+  checkReceiptMail,
   checkSameItems,
   checkReadingsAgree,
   checkStoredPage,
@@ -1307,5 +1308,309 @@ describe("items of one name and price in both readings of a mail", () => {
   ])("%s", async (_what, own, other, booked) => {
     const items = await checkSameItems(rows(...own), rows(...other), "", never);
     expect(items).toEqual(rows(...booked));
+  });
+});
+
+describe("recommendation and promotional sections on stored pages and receipt mails", () => {
+  const storedPage = (
+    text: string,
+    overrides: Partial<BrowserCommandObservation> = {},
+  ) =>
+    fromPartial<BrowserCommandObservation>({
+      finalUrl: "https://store.example/orders/SYN-4001",
+      title: "Order details",
+      kind: "order",
+      headings: ["Order details", "You may also like"],
+      text,
+      tables: [],
+      challenge: { detected: false },
+      truncated: false,
+      observedAt: "2026-05-05T12:00:00.000Z",
+      ...overrides,
+    });
+
+  const claim = (
+    lines: Array<{ title: string; amount: number }>,
+    total: number,
+    overrides: Partial<ItemizedOrderClaim> = {},
+  ): ItemizedOrderClaim => ({
+    orderId: "SYN-4001",
+    orderedAt: "2026-05-01",
+    currency: "USD",
+    total,
+    subtotal: null,
+    lines: lines.map(({ title, amount }) => ({
+      title,
+      quantity: 1,
+      unit: null,
+      unitPrice: null,
+      amount,
+    })),
+    charges: [],
+    payments: [
+      {
+        tender: "card",
+        label: "Visa ending in 4242",
+        amount: total,
+        cardLastFour: "4242",
+      },
+    ],
+    refunds: [],
+    tenderNotes: [],
+    tender: "single_payment",
+    confidence: "high",
+    warnings: [],
+    answers: YES,
+    ...overrides,
+  });
+
+  it("refuses a recommended product after items on a stored order page", () => {
+    const pageWithAd = storedPage(
+      [
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Cedar Mug",
+        "$15.00",
+        "Order total $27.00",
+        "Visa ending in 4242",
+        "",
+        "You may also like",
+        "Brass Keychain",
+        "$12.00",
+      ].join("\n"),
+    );
+    expect(() =>
+      checkStoredPage(
+        pageWithAd,
+        claim(
+          [
+            { title: "Cedar Mug", amount: 15 },
+            { title: "Brass Keychain", amount: 12 },
+          ],
+          27,
+        ),
+      ),
+    ).toThrow(
+      /"Brass Keychain" appears only in a recommendation or promotional section/u,
+    );
+  });
+
+  it("keeps the same product when it is both bought and recommended on a page", () => {
+    const pageWithRepeat = storedPage(
+      [
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Cedar Mug",
+        "$15.00",
+        "Order total $15.00",
+        "Visa ending in 4242",
+        "",
+        "Customers also bought",
+        "Cedar Mug",
+        "$15.00",
+        "Brass Keychain",
+        "$12.00",
+      ].join("\n"),
+    );
+    expect(() =>
+      checkStoredPage(
+        pageWithRepeat,
+        claim([{ title: "Cedar Mug", amount: 15 }], 15),
+      ),
+    ).not.toThrow();
+  });
+
+  it("keeps real items in page.tables even when page.text ends with a recommendation heading", () => {
+    const pageWithTable = storedPage(
+      [
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Order total $15.00",
+        "Visa ending in 4242",
+        "You may also like",
+        "Brass Keychain $12.00",
+      ].join("\n"),
+      {
+        tables: [{ rows: [["Cedar Mug", "$15.00"]] }],
+      },
+    );
+    expect(() =>
+      checkStoredPage(
+        pageWithTable,
+        claim([{ title: "Cedar Mug", amount: 15 }], 15),
+      ),
+    ).not.toThrow();
+  });
+
+  it("keeps real items whose names contain heading-like words on a page", () => {
+    const pageWithHeadingWords = storedPage(
+      [
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Recommended Daily Planner",
+        "$18.00",
+        "Sponsored Athlete Cap",
+        "$22.00",
+        "Order total $40.00",
+        "Visa ending in 4242",
+      ].join("\n"),
+      { headings: ["Order details"] },
+    );
+    expect(() =>
+      checkStoredPage(
+        pageWithHeadingWords,
+        claim(
+          [
+            { title: "Recommended Daily Planner", amount: 18 },
+            { title: "Sponsored Athlete Cap", amount: 22 },
+          ],
+          40,
+        ),
+      ),
+    ).not.toThrow();
+  });
+
+  it("handles recommendations placed before items on a stored order page", () => {
+    const pageLeadingAds = storedPage(
+      [
+        "Recommended for you",
+        "Brass Keychain",
+        "$12.00",
+        "",
+        "Order Summary",
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Cedar Mug",
+        "$15.00",
+        "Order total $15.00",
+        "Visa ending in 4242",
+      ].join("\n"),
+    );
+    expect(() =>
+      checkStoredPage(
+        pageLeadingAds,
+        claim([{ title: "Cedar Mug", amount: 15 }], 15),
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      checkStoredPage(
+        storedPage(pageLeadingAds.text.replace("$15.00\nVisa", "$27.00\nVisa")),
+        claim(
+          [
+            { title: "Cedar Mug", amount: 15 },
+            { title: "Brass Keychain", amount: 12 },
+          ],
+          27,
+        ),
+      ),
+    ).toThrow(
+      /"Brass Keychain" appears only in a recommendation or promotional section \(under "Recommended for you"\)/u,
+    );
+  });
+
+  it("keeps pages with no recommendation heading unchanged", () => {
+    const plainPage = storedPage(
+      [
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Cedar Mug",
+        "$15.00",
+        "Order total $15.00",
+        "Visa ending in 4242",
+      ].join("\n"),
+      { headings: ["Order details"] },
+    );
+    expect(() =>
+      checkStoredPage(
+        plainPage,
+        claim([{ title: "Cedar Mug", amount: 15 }], 15),
+      ),
+    ).not.toThrow();
+  });
+
+  it("preserves existing sum-mismatch behaviour when lines do not sum to total", () => {
+    const pageWithAd = storedPage(
+      [
+        "Order #SYN-4001",
+        "Order placed May 1, 2026",
+        "Cedar Mug",
+        "$15.00",
+        "Order total $15.00",
+        "Visa ending in 4242",
+        "You may also like",
+        "Brass Keychain",
+        "$12.00",
+      ].join("\n"),
+    );
+    expect(() =>
+      checkStoredPage(
+        pageWithAd,
+        claim(
+          [
+            { title: "Cedar Mug", amount: 15 },
+            { title: "Brass Keychain", amount: 12 },
+          ],
+          15,
+        ),
+      ),
+    ).toThrow(/The claim's own amounts disagree: items of 27\.00/u);
+  });
+
+  it("refuses ad lines in receipt mails and resets across multi-mail boundaries", () => {
+    const multiMail = storedPage(
+      [
+        "--- Email 1 of 2 (EML-SYN1 · 2026-05-01 · Subject: Order confirmed) ---",
+        "Order #SYN-4001",
+        "Cedar Mug $15.00",
+        "Order total $25.00",
+        "Sponsored",
+        "Brass Keychain $10.00",
+        "",
+        "--- Email 2 of 2 (EML-SYN2 · 2026-05-02 · Subject: Shipped) ---",
+        "Order #SYN-4001",
+        "Linen Towel $10.00",
+      ].join("\n"),
+      { headings: [] },
+    );
+    expect(() =>
+      checkReceiptMail(
+        multiMail,
+        claim(
+          [
+            { title: "Cedar Mug", amount: 15 },
+            { title: "Linen Towel", amount: 10 },
+          ],
+          25,
+        ),
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      checkReceiptMail(
+        multiMail,
+        claim(
+          [
+            { title: "Cedar Mug", amount: 15 },
+            { title: "Brass Keychain", amount: 10 },
+          ],
+          25,
+        ),
+      ),
+    ).toThrow(
+      /"Brass Keychain" appears only in a recommendation or promotional section \(under "Sponsored"\)/u,
+    );
+  });
+
+  it("tells the browser page-reader prompt to exclude recommendations and promotional sections", () => {
+    const prompt = browserOrderExtractionRequest({
+      pageUrl: "https://store.example/orders/SYN-4001",
+      title: "Order details",
+      compactText: "Order #SYN-4001",
+      tables: "",
+    }).systemPrompts.join("\n");
+    expect(prompt).toMatch(
+      /Exclude recommendations, upsells, sponsored and promotional sections/u,
+    );
   });
 });

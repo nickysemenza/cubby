@@ -542,6 +542,48 @@ describe("quotes of a complete Email", () => {
       }),
     ).toContain("precise evidence gap");
   });
+
+  it("blocks a mail prepare call that quotes a product only in a recommendation section", () => {
+    const attempts = claimedAttempts();
+    attempts.observeClaim({
+      ...completeClaim,
+      read: {
+        ...completeClaim.read,
+        content: {
+          ...completeClaim.read.content,
+          bodyText: [
+            "Order SYN-100 on 2026-09-20",
+            "Synthetic mug 1 x $12.00",
+            "Total $12.00",
+            "",
+            "You may also like",
+            "Synthetic keychain $9.00",
+          ].join("\n"),
+        },
+      },
+    });
+    const withAd = prepare([
+      ready({
+        ...candidate,
+        lines: [
+          ...candidate.lines,
+          {
+            title: "Synthetic keychain",
+            amount: 9,
+            quantity: 1,
+            lineKind: "principal",
+            quote: "Synthetic keychain $9.00",
+          },
+        ],
+      }),
+    ]);
+    expect(attempts.extractionBlock(withAd)).toMatch(
+      /lines\[1\]\.quote appears only in a recommendation or promotional section \(under "You may also like"\)/u,
+    );
+    expect(
+      attempts.extractionBlock(prepare([ready(candidate)])),
+    ).toBeUndefined();
+  });
 });
 
 function claimedAttempts() {

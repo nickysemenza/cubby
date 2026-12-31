@@ -12,6 +12,7 @@ import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+import { recommendationHeadingForTitle } from "~/lib/evidence-text";
 import { formatDecimal } from "~/lib/number-format";
 import { calendarDay, normalizeExtractedDate } from "~/lib/printed-date";
 import type {
@@ -970,6 +971,34 @@ function contradictsMarkup(
   );
 }
 
+/** Independent text blocks for section checks: keeps page.headings out of page.text order. */
+const pageEvidenceSources = (
+  page: BrowserCommandObservation,
+  splitGluedCells = false,
+) =>
+  [
+    page.title,
+    splitGluedCells
+      ? page.text.replace(/(?<=[\p{Ll}\d])(?=\p{Lu}\p{Ll})/gu, " ")
+      : page.text,
+    ...page.tables.map((table) =>
+      [table.caption ?? "", ...table.rows.map((row) => row.join(" "))]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+    ...(page.collapsedItems ?? []),
+  ].filter(Boolean);
+
+function checkNotOnlyRecommended(sources: readonly string[], title: string) {
+  const heading = recommendationHeadingForTitle(sources, title);
+  if (heading)
+    refuse(
+      "claim_mismatch",
+      `"${title}" appears only in a recommendation or promotional section (under "${heading}"), not in the order items. Drop recommended or advertised products that were not purchased and send the claim again.`,
+      "lines",
+    );
+}
+
 /** A refused claim can be kept for review only if the page prints it. One
  * without an order number can be only if the page names no order either. */
 export function checkPrintedOrder(
@@ -1042,6 +1071,7 @@ export function checkPrintedOrder(
           .toSorted((a, b) => b.length - a.length),
       ),
     );
+  const evidenceSources = pageEvidenceSources(page);
   for (const line of order.lines) {
     needsAmounts(amounts, "lines", line.amount, line.unitPrice);
     const title = words(line.title);
@@ -1050,6 +1080,7 @@ export function checkPrintedOrder(
     if (!prints(text, title)) missing("lines", "one of the stated titles");
     if (!endsLine(lines, title))
       missing("lines", "one of the stated titles in full. Its line goes on");
+    checkNotOnlyRecommended(evidenceSources, line.title);
     if (line.unit && line.quantity === null && isMeasureUnit(line.unit))
       missing("lines", "how much of a measured item was bought");
     const weights = rows.flatMap((row, at) =>
@@ -1160,6 +1191,7 @@ export function checkReceiptMail(
       .split(" ")
       .every((word) => printed.has(word)) ||
     missing(field, "every word of one of the stated names");
+  const evidenceSources = pageEvidenceSources(page, true);
   for (const { title, amount, unitPrice } of order.lines) {
     if (TEMPLATE_CODE.test(title))
       refuse(
@@ -1169,6 +1201,7 @@ export function checkReceiptMail(
       );
     needsAmounts(amounts, "lines", amount, unitPrice);
     needsWords("lines", title);
+    checkNotOnlyRecommended(evidenceSources, title);
   }
   for (const { label, amount } of order.charges) {
     needsAmounts(amounts, "charges", amount);
