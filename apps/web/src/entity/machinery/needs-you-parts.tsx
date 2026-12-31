@@ -11,6 +11,7 @@ import type {
   NeedsYouQuestionWire,
   NeedsYouUrgency,
 } from "@cubby/schemas/needs-you";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 

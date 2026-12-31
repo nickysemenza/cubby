@@ -56,7 +56,7 @@ function RawEvidenceBody({ input }: { input: unknown }) {
           type="search"
           value={query}
           placeholder="Search raw evidence"
-          className="h-7 min-w-0 flex-1 text-xs"
+          className="h-7 min-w-0 flex-1 basis-32 text-xs"
           onChange={(event) => setQuery(event.target.value)}
         />
         {matches !== null ? (
