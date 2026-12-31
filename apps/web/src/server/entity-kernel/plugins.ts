@@ -1058,10 +1058,12 @@ export async function loadShipmentIdentityGuard() {
 
 export async function loadWriteRecorderInvariantHooks() {
   const [
+    { reconcileEmail },
     { enqueueSpendingPredictions },
     { markProductConversionCoverageInputStale },
     { markProductsPlacementStaleAndWake },
     { refreshPurchaseReadSnapshots },
+    { refreshSearchDocuments },
     { assertInventoryShelfCareHasExplicitOwner, loadInventoryShelfCare },
     { validatedInventoryTagGroups },
     {
@@ -1070,19 +1072,23 @@ export async function loadWriteRecorderInvariantHooks() {
       lockInventoryShelfStock,
     },
   ] = await Promise.all([
+    import("~/domains/email/server/repo/reconcile-email"),
     import("~/domains/financial-transaction/server/repo/spending-predictions"),
     import("~/domains/product/server/repo/conversion-coverage"),
     import("~/domains/product/server/repo/product-groups"),
     import("~/domains/purchase/server/repo/purchase-read-snapshot"),
+    import("~/server/generic/search/repo/search-document"),
     import("~/domains/inventory/server/repo/inventory-shelf-care"),
     import("~/domains/inventory/server/repo/inventory-shelf-care-plan"),
     import("~/domains/inventory/server/repo/inventory-shelf-write-state"),
   ]);
   return {
+    reconcileEmail,
     enqueueSpendingPredictions,
     markProductConversionCoverageInputStale,
     markProductsPlacementStaleAndWake,
     refreshPurchaseReadSnapshots,
+    refreshSearchDocuments,
     assertInventoryShelfCareHasExplicitOwner,
     loadInventoryShelfCare,
     validatedInventoryTagGroups,

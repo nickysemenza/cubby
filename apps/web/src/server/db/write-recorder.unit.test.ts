@@ -85,8 +85,14 @@ describe("write recorder classification, single table roster, DDL, and capabilit
         ?.neverRestoreColumns.has("lastObservedAt"),
     ).toBe(true);
     expect(
-      roster.get("BrowserOrderLocator")?.neverRestoreColumns.has("verifiedAt"),
+      roster.get("BrowserOrderLocator")?.ignoredForDigest.has("verifiedAt"),
     ).toBe(true);
+    expect(
+      roster.get("BrowserOrderLocator")?.ignoredForCheck.has("verifiedAt"),
+    ).toBe(false);
+    expect(
+      roster.get("BrowserOrderLocator")?.neverRestoreColumns.has("verifiedAt"),
+    ).toBe(false);
     for (const col of [
       "attemptCount",
       "nextCheckAt",

@@ -1,6 +1,7 @@
 /**
- * SQL-native append-only `Decision` verification and compensation for merge
- * undo, keeping all JSONB payloads inside PostgreSQL.
+ * SQL-native append-only `Decision` sealing, verification, stacked-merge
+ * resolution, and compensation for merge undo, keeping all JSONB payloads
+ * inside PostgreSQL.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import {
@@ -14,6 +15,14 @@ import type { DrizzleTransaction } from "~/server/db";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withDecisionScopeRekey } from "~/server/db/owned-columns";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import type {
+  WriteReceiptSealedDecisionSlot,
+  WriteReceiptUndoDecisionLink,
+} from "~/server/db/write-recorder-schema";
+import {
+  entityKindForTableName,
+  writeRecorderTableRoster,
+} from "~/server/db/write-recorder-tables";
 
 type ExecutableTx = Pick<DrizzleTransaction, "execute">;
 
@@ -22,9 +31,11 @@ type DecisionSlotTuple = { subject: string; channel: string; slot: string };
 export type DecisionUndoPlan = {
   physicalUpdateIds: string[];
   physicalGroups: Array<{ columns: string[]; ids: string[] }>;
-  insertedSlots: Array<DecisionSlotTuple & { winnerDecisionId: string }>;
+  sealedSlots: WriteReceiptSealedDecisionSlot[];
   allInsertedIds: string[];
   allLockSlots: DecisionSlotTuple[];
+  /** `rekeyNew` slots that accepted a stacked-undo compensating row and must be released/restored on undo. */
+  stackedRekeyNewSlots: WriteReceiptSealedDecisionSlot[];
 };
 
 export type DecisionUndoConflict = {
@@ -32,7 +43,7 @@ export type DecisionUndoConflict = {
   pkKey: string;
   entityId: string | null;
   reason: "row_missing" | "column_changed" | "decision_superseded";
-  detail?: string;
+  decisionSlot?: DecisionSlotTuple;
   changedColumns?: string[];
 };
 
@@ -41,6 +52,14 @@ export type UndoneMergePair = {
   survivorId: string;
   donorId: string;
 };
+
+const SKIPPED_ASSIGNMENT_COLUMNS = new Set<string>([
+  "id",
+  "shortcode",
+  "createdAt",
+  "updatedAt",
+  "deletedAt",
+]);
 
 function actorFields(actor?: ActorContext): {
   actorKind: DecisionActorKind;
@@ -67,6 +86,9 @@ function canonicalIdentityPair(pair: UndoneMergePair) {
   return { subject: subject!, other: other! };
 }
 
+const slotKey = (s: DecisionSlotTuple) =>
+  `${s.subject}\0${s.channel}\0${s.slot}`;
+
 function decisionColDiffSql(
   jsonCol: "c.first_before" | "c.last_after",
   jnullsCol: "c.before_jnulls" | "c.after_jnulls",
@@ -82,10 +104,242 @@ function decisionColDiffSql(
   END`);
 }
 
+/**
+ * Seal the effective `DecisionCurrentState` winner (and prior winner for
+ * inserted/rekeyed slots) for every slot touched by the receipt:
+ *  1. Inserted `Decision` rows.
+ *  2. Both old and new scopes of physically updated `Decision` rows.
+ *  3. Canonical identity pairs (declared survivor/donor + any folded `Entity`).
+ *  4. Assignment slots for changed non-ignored columns on recorded entity tables.
+ */
+export async function computeSealedDecisionSlots(
+  tx: ExecutableTx,
+  receiptId: string,
+  undonePairs: readonly UndoneMergePair[],
+): Promise<WriteReceiptSealedDecisionSlot[]> {
+  const slotMeta = new Map<
+    string,
+    {
+      subject: string;
+      channel: string;
+      slot: string;
+      inserted: boolean;
+      rekeyNew: boolean;
+    }
+  >();
+  const addSlot = (
+    subject: string | null,
+    channel: string | null,
+    slot: string | null,
+    flags: { inserted?: boolean; rekeyNew?: boolean } = {},
+  ) => {
+    if (!subject || !channel || slot === null) return;
+    const key = `${subject}\0${channel}\0${slot}`;
+    const existing = slotMeta.get(key);
+    if (existing) {
+      if (flags.inserted) existing.inserted = true;
+      if (flags.rekeyNew) existing.rekeyNew = true;
+    } else {
+      slotMeta.set(key, {
+        subject,
+        channel,
+        slot,
+        inserted: Boolean(flags.inserted),
+        rekeyNew: Boolean(flags.rekeyNew),
+      });
+    }
+  };
+
+  // 1. Inserted Decision rows.
+  const insRes = await tx.execute<{ id: string }>(sql`
+    SELECT (pk ->> 'id') AS id
+    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision')
+    WHERE first_op = 'INSERT'
+    ORDER BY 1
+  `);
+  const allInsertedIds = insRes.rows.map((r) => r.id);
+  if (allInsertedIds.length > 0) {
+    const slotsRes = await tx.execute<DecisionSlotTuple>(sql`
+      SELECT DISTINCT d.subject, d.channel, d.slot
+      FROM "Decision" d
+      WHERE d.id = ANY(${uuidArrayParam(allInsertedIds)})
+    `);
+    for (const s of slotsRes.rows) {
+      addSlot(s.subject, s.channel, s.slot, { inserted: true });
+    }
+  }
+
+  // 2. Both old and new scopes of physically updated Decision rows.
+  const physRes = await tx.execute<{
+    id: string;
+    oldSubject: string | null;
+    oldChannel: string | null;
+    oldSlot: string | null;
+    newSubject: string | null;
+    newChannel: string | null;
+    newSlot: string | null;
+  }>(sql`
+    SELECT
+      (c.pk ->> 'id') AS id,
+      coalesce(c.first_before ->> 'subject', d.subject) AS "oldSubject",
+      coalesce(c.first_before ->> 'channel', d.channel) AS "oldChannel",
+      coalesce(c.first_before ->> 'slot', d.slot) AS "oldSlot",
+      coalesce(c.last_after ->> 'subject', d.subject) AS "newSubject",
+      coalesce(c.last_after ->> 'channel', d.channel) AS "newChannel",
+      coalesce(c.last_after ->> 'slot', d.slot) AS "newSlot"
+    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Decision') c
+    LEFT JOIN "Decision" d ON d.id = (c.pk ->> 'id')::uuid
+    WHERE c.first_op = 'UPDATE' AND c.last_op = 'UPDATE' AND cardinality(c.changed_cols) > 0
+  `);
+  const physicalUpdateIds = physRes.rows.map((r) => r.id);
+  for (const r of physRes.rows) {
+    addSlot(r.oldSubject, r.oldChannel, r.oldSlot);
+    const scopeChanged =
+      r.oldSubject !== r.newSubject ||
+      r.oldChannel !== r.newChannel ||
+      r.oldSlot !== r.newSlot;
+    addSlot(r.newSubject, r.newChannel, r.newSlot, { rekeyNew: scopeChanged });
+  }
+
+  // 3. Canonical identity pairs (declared + folded Entity rows).
+  for (const pair of undonePairs) {
+    const { subject, other } = canonicalIdentityPair(pair);
+    addSlot(subject, decisionChannel.enum.identity, other);
+  }
+  const netOpUpdate = "update";
+  const foldedEntityRes = await tx.execute<{
+    kind: string;
+    donorId: string;
+    survivorId: string;
+  }>(sql`
+    SELECT e.kind, (c.pk ->> 'id') AS "donorId", (c.last_after ->> 'mergedIntoId') AS "survivorId"
+    FROM cubby_write_receipt_collapse(${receiptId}::uuid, 'Entity') c
+    JOIN "Entity" e ON e.id = (c.pk ->> 'id')::uuid
+    WHERE c.net_op = ${netOpUpdate}
+      AND (c.first_before ->> 'mergedIntoId') IS NULL
+      AND (c.last_after ->> 'mergedIntoId') IS NOT NULL
+  `);
+  for (const row of foldedEntityRes.rows) {
+    const { subject, other } = canonicalIdentityPair({
+      entityKind: row.kind,
+      survivorId: row.survivorId,
+      donorId: row.donorId,
+    });
+    addSlot(subject, decisionChannel.enum.identity, other);
+  }
+
+  // 4. Assignment slots for changed columns on recorded entity tables.
+  const roster = writeRecorderTableRoster();
+  const tablesRes = await tx.execute<{ tableName: string }>(sql`
+    SELECT DISTINCT "tableName" FROM "WriteReceiptEntry"
+    WHERE "receiptId" = ${receiptId}::uuid AND "tableName" <> 'Decision'
+    ORDER BY 1
+  `);
+  for (const { tableName } of tablesRes.rows) {
+    const entityKind = entityKindForTableName(tableName);
+    const spec = roster.get(tableName);
+    if (!entityKind || !spec || spec.mode !== "recorded") continue;
+    const rowsRes = await tx.execute<{ id: string; changedCols: string[] }>(sql`
+      SELECT (pk ->> 'id') AS id, changed_cols AS "changedCols"
+      FROM cubby_write_receipt_collapse(${receiptId}::uuid, ${tableName})
+      WHERE net_op = ${netOpUpdate} AND cardinality(changed_cols) > 0 AND (pk ->> 'id') IS NOT NULL
+    `);
+    for (const row of rowsRes.rows) {
+      for (const col of row.changedCols) {
+        if (
+          SKIPPED_ASSIGNMENT_COLUMNS.has(col) ||
+          spec.ignoredForCheck.has(col)
+        ) {
+          continue;
+        }
+        addSlot(
+          `${entityKind}:${row.id}`,
+          decisionChannel.enum.assignment,
+          col,
+        );
+      }
+    }
+  }
+
+  if (slotMeta.size === 0) return [];
+  const allSlots = [...slotMeta.values()].sort(
+    (a, b) =>
+      a.subject.localeCompare(b.subject) ||
+      a.channel.localeCompare(b.channel) ||
+      a.slot.localeCompare(b.slot),
+  );
+  const slotsJson = JSON.stringify(
+    allSlots.map((s) => ({
+      subject: s.subject,
+      channel: s.channel,
+      slot: s.slot,
+    })),
+  );
+
+  // Query seal-time effective winners for every slot in one set-based query.
+  const winnersRes = await tx.execute<
+    DecisionSlotTuple & { decisionId: string | null }
+  >(sql`
+    SELECT s.subject, s.channel, s.slot, dcs."decisionId"::text AS "decisionId"
+    FROM jsonb_to_recordset(${slotsJson}::jsonb)
+      AS s(subject text, channel text, slot text)
+    LEFT JOIN "DecisionCurrentState" dcs
+      ON dcs.subject = s.subject AND dcs.channel = s.channel AND dcs.slot = s.slot
+  `);
+  const winnerByKey = new Map(
+    winnersRes.rows.map((r) => [slotKey(r), r.decisionId]),
+  );
+
+  // Compute exact prior winner before this receipt's own writes for inserted & rekeyNew slots.
+  const needsPrior = allSlots.filter((s) => s.inserted || s.rekeyNew);
+  const priorByKey = new Map<string, string | null>();
+  if (needsPrior.length > 0) {
+    const excludeIds = [...new Set([...allInsertedIds, ...physicalUpdateIds])];
+    const priorRes = await tx.execute<
+      DecisionSlotTuple & { priorId: string | null }
+    >(sql`
+      SELECT s.subject, s.channel, s.slot, prior.id::text AS "priorId"
+      FROM jsonb_to_recordset(${JSON.stringify(
+        needsPrior.map((s) => ({
+          subject: s.subject,
+          channel: s.channel,
+          slot: s.slot,
+        })),
+      )}::jsonb) AS s(subject text, channel text, slot text)
+      LEFT JOIN LATERAL (
+        SELECT d.id
+        FROM "Decision" d
+        WHERE d.subject = s.subject AND d.channel = s.channel AND d.slot = s.slot
+          ${excludeIds.length > 0 ? sql`AND d.id <> ALL(${uuidArrayParam(excludeIds)})` : sql``}
+        ORDER BY d.at DESC, d.id DESC
+        LIMIT 1
+      ) prior ON TRUE
+    `);
+    for (const r of priorRes.rows) priorByKey.set(slotKey(r), r.priorId);
+  }
+
+  return allSlots.map((s) => {
+    const key = slotKey(s);
+    return {
+      subject: s.subject,
+      channel: s.channel,
+      slot: s.slot,
+      sealedWinnerId: winnerByKey.get(key) ?? null,
+      ...(s.inserted
+        ? { inserted: true, priorDecisionId: priorByKey.get(key) ?? null }
+        : {}),
+      ...(s.rekeyNew
+        ? { rekeyNew: true, priorDecisionId: priorByKey.get(key) ?? null }
+        : {}),
+    };
+  });
+}
+
 /** Load `"Decision"` undo plan metadata via `cubby_write_receipt_collapse` (no JSONB in JS). */
 export async function loadDecisionUndoPlan(
   client: ExecutableTx,
   receiptId: string,
+  sealedDecisions: readonly WriteReceiptSealedDecisionSlot[] | null,
   undonePairs: readonly UndoneMergePair[] = [],
 ): Promise<DecisionUndoPlan> {
   const physRes = await client.execute<{
@@ -121,27 +375,38 @@ export async function loadDecisionUndoPlan(
   `);
   const allInsertedIds = insRes.rows.map((r) => r.id);
 
-  // Resolve each inserted slot's winner by `(at DESC, id DESC)` matching DecisionCurrentState.
-  const insertedSlots =
-    allInsertedIds.length > 0
-      ? (
-          await client.execute<
-            DecisionSlotTuple & { winnerDecisionId: string }
-          >(
-            sql`
-              SELECT DISTINCT ON (d.subject, d.channel, d.slot)
-                d.subject, d.channel, d.slot, d.id::text AS "winnerDecisionId"
-              FROM "Decision" d
-              WHERE d.id = ANY(${uuidArrayParam(allInsertedIds)})
-              ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC
-            `,
-          )
-        ).rows
-      : [];
+  // Use sealed slots when present; fall back to inserted slots for legacy/unsealed callers.
+  let sealedSlots: WriteReceiptSealedDecisionSlot[];
+  if (sealedDecisions) {
+    sealedSlots = [...sealedDecisions];
+  } else if (allInsertedIds.length > 0) {
+    const fallbackRes = await client.execute<
+      DecisionSlotTuple & { winnerDecisionId: string }
+    >(sql`
+      SELECT DISTINCT ON (d.subject, d.channel, d.slot)
+        d.subject, d.channel, d.slot, d.id::text AS "winnerDecisionId"
+      FROM "Decision" d
+      WHERE d.id = ANY(${uuidArrayParam(allInsertedIds)})
+      ORDER BY d.subject, d.channel, d.slot, d.at DESC, d.id DESC
+    `);
+    sealedSlots = fallbackRes.rows.map((r) => ({
+      subject: r.subject,
+      channel: r.channel,
+      slot: r.slot,
+      sealedWinnerId: r.winnerDecisionId,
+      inserted: true,
+    }));
+  } else {
+    sealedSlots = [];
+  }
 
   const groupMap = new Map<string, { columns: string[]; ids: string[] }>();
   const lockSlotMap = new Map<string, DecisionSlotTuple>();
-  const addSlot = (s: string | null, c: string | null, k: string | null) => {
+  const addLockSlot = (
+    s: string | null,
+    c: string | null,
+    k: string | null,
+  ) => {
     if (s && c && k !== null) {
       lockSlotMap.set(`${s}\0${c}\0${k}`, { subject: s, channel: c, slot: k });
     }
@@ -155,31 +420,136 @@ export async function loadDecisionUndoPlan(
     const group = groupMap.get(key) ?? { columns: cols, ids: [] };
     group.ids.push(row.id);
     groupMap.set(key, group);
-    addSlot(row.oldSubject, row.oldChannel, row.oldSlot);
-    addSlot(row.newSubject, row.newChannel, row.newSlot);
+    addLockSlot(row.oldSubject, row.oldChannel, row.oldSlot);
+    addLockSlot(row.newSubject, row.newChannel, row.newSlot);
   }
-  for (const s of insertedSlots) addSlot(s.subject, s.channel, s.slot);
+  for (const s of sealedSlots) addLockSlot(s.subject, s.channel, s.slot);
   for (const pair of undonePairs) {
     const { subject, other } = canonicalIdentityPair(pair);
-    addSlot(subject, "identity", other);
+    addLockSlot(subject, decisionChannel.enum.identity, other);
   }
 
   return {
     physicalUpdateIds,
     physicalGroups: [...groupMap.values()],
-    insertedSlots,
+    sealedSlots,
     allInsertedIds,
     allLockSlots: [...lockSlotMap.values()],
+    stackedRekeyNewSlots: [],
   };
 }
 
 /**
+ * Resolve mismatched slot winners that came from compensating `Decision` rows
+ * appended by later already-undone receipts (`seq > receiptSeq`) and verify
+ * effective content equality natively in PostgreSQL.
+ */
+async function resolveStackedUndoRestorations(
+  client: ExecutableTx,
+  receiptSeq: number,
+  mismatches: ReadonlyArray<{
+    slot: WriteReceiptSealedDecisionSlot;
+    actualId: string;
+  }>,
+): Promise<Set<string>> {
+  const accepted = new Set<string>();
+  if (mismatches.length === 0) return accepted;
+
+  const linksRes = await client.execute<{
+    links: WriteReceiptUndoDecisionLink[] | null;
+  }>(sql`
+    SELECT "undoDecisionLinks" AS links
+    FROM "WriteReceipt"
+    WHERE "undoneAt" IS NOT NULL
+      AND seq > ${receiptSeq}
+      AND "undoDecisionLinks" IS NOT NULL
+  `);
+  const byAppendedId = new Map<string, WriteReceiptUndoDecisionLink>();
+  for (const row of linksRes.rows) {
+    for (const link of row.links ?? []) {
+      byAppendedId.set(link.appendedDecisionId, link);
+    }
+  }
+  if (byAppendedId.size === 0) return accepted;
+
+  const candidates: Array<{
+    key: string;
+    actualId: string;
+    expectedId: string | null;
+  }> = [];
+  for (const { slot, actualId } of mismatches) {
+    let cur: string | null = actualId;
+    const seen = new Set<string>();
+    let traced = false;
+    while (cur !== null && !seen.has(cur)) {
+      seen.add(cur);
+      const link = byAppendedId.get(cur);
+      if (
+        !link ||
+        link.subject !== slot.subject ||
+        link.channel !== slot.channel ||
+        link.slot !== slot.slot
+      ) {
+        break;
+      }
+      cur = link.restoredDecisionId;
+      if (cur === slot.sealedWinnerId) {
+        traced = true;
+        break;
+      }
+    }
+    if (traced) {
+      candidates.push({
+        key: slotKey(slot),
+        actualId,
+        expectedId: slot.sealedWinnerId,
+      });
+    }
+  }
+  if (candidates.length === 0) return accepted;
+
+  // Verify natively inside Postgres that each candidate's live Decision row
+  // matches the sealed winner's effective content (or `release` when null).
+  const payload = candidates.map((c, idx) => ({
+    idx,
+    actualId: c.actualId,
+    expectedId: c.expectedId,
+  }));
+  const verifyRes = await client.execute<{ idx: number; matches: boolean }>(sql`
+    SELECT c.idx,
+      CASE
+        WHEN c."expectedId" IS NULL THEN (a.id IS NOT NULL AND a.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.release)})
+        ELSE (
+          a.id IS NOT NULL AND e.id IS NOT NULL
+          AND a.field IS NOT DISTINCT FROM e.field
+          AND a.kind IS NOT DISTINCT FROM e.kind
+          AND a.value IS NOT DISTINCT FROM e.value
+          AND (a.value IS NULL) = (e.value IS NULL)
+          AND a.other IS NOT DISTINCT FROM e.other
+          AND a."actorKind" IS NOT DISTINCT FROM e."actorKind"
+          AND a."actorId" IS NOT DISTINCT FROM e."actorId"
+          AND a."proposalHash" IS NOT DISTINCT FROM e."proposalHash"
+        )
+      END AS matches
+    FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb)
+      AS c(idx int, "actualId" uuid, "expectedId" uuid)
+    LEFT JOIN "Decision" a ON a.id = c."actualId"
+    LEFT JOIN "Decision" e ON e.id = c."expectedId"
+  `);
+  for (const row of verifyRes.rows) {
+    if (row.matches) accepted.add(candidates[row.idx]!.key);
+  }
+  return accepted;
+}
+
+/**
  * Acquire `DecisionCurrentState` slot advisory locks in global sorted order
- * before row locks, then verify physical updates and inserted slots in SQL.
+ * before row locks, then verify physical updates and every sealed slot winner.
  */
 export async function checkDecisionUndoPlan(
   client: ExecutableTx,
   receiptId: string,
+  receiptSeq: number,
   plan: DecisionUndoPlan,
   options: { forUpdate: boolean },
 ): Promise<DecisionUndoConflict[]> {
@@ -245,8 +615,14 @@ export async function checkDecisionUndoPlan(
     }
   }
 
-  if (plan.insertedSlots.length > 0) {
-    const slotsJson = JSON.stringify(plan.insertedSlots);
+  if (plan.sealedSlots.length > 0) {
+    const slotsJson = JSON.stringify(
+      plan.sealedSlots.map((s) => ({
+        subject: s.subject,
+        channel: s.channel,
+        slot: s.slot,
+      })),
+    );
     if (options.forUpdate) {
       await client.execute(sql`
         SELECT dcs."decisionId"
@@ -257,45 +633,85 @@ export async function checkDecisionUndoPlan(
         FOR UPDATE OF dcs
       `);
     }
-    const res = await client.execute<{
-      subject: string;
-      channel: string;
-      slot: string;
-      expectedId: string;
-      actualId: string | null;
-    }>(sql`
-      SELECT s.subject, s.channel, s.slot, s."winnerDecisionId" AS "expectedId",
-        dcs."decisionId"::text AS "actualId"
+    const res = await client.execute<
+      DecisionSlotTuple & { actualId: string | null }
+    >(sql`
+      SELECT s.subject, s.channel, s.slot, dcs."decisionId"::text AS "actualId"
       FROM jsonb_to_recordset(${slotsJson}::jsonb)
-        AS s(subject text, channel text, slot text, "winnerDecisionId" text)
+        AS s(subject text, channel text, slot text)
       LEFT JOIN "DecisionCurrentState" dcs
         ON dcs.subject = s.subject AND dcs.channel = s.channel AND dcs.slot = s.slot
       ORDER BY s.subject, s.channel, s.slot
     `);
-    for (const row of res.rows) {
-      if (row.actualId !== row.expectedId) {
-        conflicts.push({
-          tableName: "Decision",
-          pkKey: JSON.stringify({ id: row.expectedId }),
-          entityId: row.expectedId,
-          reason: "decision_superseded",
-          detail: `${row.channel}:${row.subject}/${row.slot}`,
-        });
+    const actualByKey = new Map(res.rows.map((r) => [slotKey(r), r.actualId]));
+
+    const mismatchedWithActual: Array<{
+      slot: WriteReceiptSealedDecisionSlot;
+      actualId: string;
+    }> = [];
+    const hardMismatches: Array<{
+      slot: WriteReceiptSealedDecisionSlot;
+      actualId: string | null;
+    }> = [];
+
+    for (const slot of plan.sealedSlots) {
+      const actualId = actualByKey.get(slotKey(slot)) ?? null;
+      if (actualId === slot.sealedWinnerId) continue;
+      if (actualId !== null) {
+        mismatchedWithActual.push({ slot, actualId });
+      } else {
+        hardMismatches.push({ slot, actualId });
       }
+    }
+
+    const acceptedStacked = await resolveStackedUndoRestorations(
+      client,
+      receiptSeq,
+      mismatchedWithActual,
+    );
+    plan.stackedRekeyNewSlots = [];
+    for (const { slot, actualId } of mismatchedWithActual) {
+      if (acceptedStacked.has(slotKey(slot))) {
+        if (slot.rekeyNew) plan.stackedRekeyNewSlots.push(slot);
+        continue;
+      }
+      hardMismatches.push({ slot, actualId });
+    }
+
+    for (const { slot, actualId } of hardMismatches) {
+      const refId = actualId ?? slot.sealedWinnerId;
+      conflicts.push({
+        tableName: "Decision",
+        pkKey: JSON.stringify(refId ? { id: refId } : {}),
+        entityId: refId,
+        reason: "decision_superseded",
+        decisionSlot: {
+          subject: slot.subject,
+          channel: slot.channel,
+          slot: slot.slot,
+        },
+      });
     }
   }
 
   return conflicts;
 }
 
-/** Reverse physical Decision updates and append compensating / `distinct` rows in SQL. */
+/**
+ * Reverse physical Decision updates, append compensating / `distinct` rows in
+ * SQL, and return the compensating decision links for stacked-merge tracking.
+ */
 export async function applyDecisionUndo(
   tx: DrizzleTransaction,
   receiptId: string,
   plan: DecisionUndoPlan,
   undonePairs: readonly UndoneMergePair[],
   actor?: ActorContext,
-): Promise<{ restoredPhysical: number; appendedDecisions: number }> {
+): Promise<{
+  restoredPhysical: number;
+  appendedDecisions: number;
+  undoDecisionLinks: WriteReceiptUndoDecisionLink[];
+}> {
   let restoredPhysical = 0;
 
   if (plan.physicalGroups.length > 0) {
@@ -337,22 +753,51 @@ export async function applyDecisionUndo(
       return [`${c.subject}\0identity\0${c.other}`, c] as const;
     }),
   );
-  const compensateSlots = plan.insertedSlots.filter(
-    (s) => !distinctMap.has(`${s.subject}\0${s.channel}\0${s.slot}`),
-  );
+
+  // Compensate every slot where this receipt inserted Decisions (plus any
+  // rekeyNew slot whose winner was left behind by a stacked undone receipt).
+  const compMap = new Map<string, WriteReceiptSealedDecisionSlot>();
+  for (const s of plan.sealedSlots) {
+    if (!s.inserted) continue;
+    const key = slotKey(s);
+    if (!distinctMap.has(key)) compMap.set(key, s);
+  }
+  for (const s of plan.stackedRekeyNewSlots) {
+    const key = slotKey(s);
+    if (!distinctMap.has(key) && !compMap.has(key)) compMap.set(key, s);
+  }
+  const compensateSlots = [...compMap.values()];
+
   const distinctSlots = [...distinctMap.values()].sort(
     (a, b) =>
       a.subject.localeCompare(b.subject) || a.other.localeCompare(b.other),
   );
   const { actorKind, actorId } = actorFields(actor);
   let appendedDecisions = 0;
+  const undoDecisionLinks: WriteReceiptUndoDecisionLink[] = [];
 
   if (compensateSlots.length > 0) {
-    const res = await tx.execute(sql`
+    const compPayload = compensateSlots.map((s) => ({
+      subject: s.subject,
+      channel: s.channel,
+      slot: s.slot,
+      winnerId: s.sealedWinnerId,
+      priorId: s.priorDecisionId ?? null,
+      hasExplicitPrior: s.priorDecisionId !== undefined,
+    }));
+    const excludeInserted =
+      plan.allInsertedIds.length > 0 ? plan.allInsertedIds : [];
+    const res = await tx.execute<
+      DecisionSlotTuple & {
+        appendedId: string;
+        restoredId: string | null;
+      }
+    >(sql`
       WITH target_slots AS (
-        SELECT s.subject, s.channel, s.slot, s."winnerDecisionId"::uuid AS winner_id
-        FROM jsonb_to_recordset(${JSON.stringify(compensateSlots)}::jsonb)
-          AS s(subject text, channel text, slot text, "winnerDecisionId" text)
+        SELECT s.subject, s.channel, s.slot, s."winnerId"::uuid AS winner_id,
+          s."priorId"::uuid AS explicit_prior_id, s."hasExplicitPrior" AS has_explicit_prior
+        FROM jsonb_to_recordset(${JSON.stringify(compPayload)}::jsonb)
+          AS s(subject text, channel text, slot text, "winnerId" text, "priorId" text, "hasExplicitPrior" boolean)
       ),
       per_slot AS (
         SELECT ts.subject, ts.channel, ts.slot,
@@ -360,7 +805,7 @@ export async function applyDecisionUndo(
             SELECT max(d.at) FROM "Decision" d
             WHERE d.subject = ts.subject AND d.channel = ts.channel AND d.slot = ts.slot
           ), '-infinity'::timestamp) + interval '1 millisecond') AS next_at,
-          prior.field AS p_field, prior.kind AS p_kind, prior.value AS p_value,
+          prior.id AS p_id, prior.field AS p_field, prior.kind AS p_kind, prior.value AS p_value,
           prior.other AS p_other, prior."proposalHash" AS p_hash,
           prior."actorKind" AS p_actor_kind, prior."actorId" AS p_actor_id,
           (prior.id IS NOT NULL) AS has_prior,
@@ -370,26 +815,47 @@ export async function applyDecisionUndo(
         LEFT JOIN LATERAL (
           SELECT d.id, d.field, d.kind, d.value, d.other, d."proposalHash", d."actorKind", d."actorId"
           FROM "Decision" d
-          WHERE d.subject = ts.subject AND d.channel = ts.channel AND d.slot = ts.slot
-            AND d.id <> ALL(${uuidArrayParam(plan.allInsertedIds)})
+          WHERE (
+            ts.has_explicit_prior AND d.id = ts.explicit_prior_id
+          ) OR (
+            NOT ts.has_explicit_prior
+            AND d.subject = ts.subject AND d.channel = ts.channel AND d.slot = ts.slot
+            ${excludeInserted.length > 0 ? sql`AND d.id <> ALL(${uuidArrayParam(excludeInserted)})` : sql``}
+          )
           ORDER BY d.at DESC, d.id DESC LIMIT 1
         ) prior ON TRUE
+      ),
+      inserted AS (
+        INSERT INTO "Decision" (
+          channel, subject, slot, field, kind, value, other, "proposalHash", "actorKind", "actorId", at
+        )
+        SELECT channel, subject, slot,
+          CASE WHEN has_prior THEN p_field ELSE w_field END,
+          CASE WHEN has_prior THEN p_kind ELSE ${sqlEnumConstant(decisionKind, decisionKind.enum.release)} END,
+          CASE WHEN has_prior THEN p_value ELSE NULL END,
+          CASE WHEN has_prior THEN p_other ELSE w_other END,
+          CASE WHEN has_prior THEN p_hash ELSE NULL END,
+          CASE WHEN has_prior THEN p_actor_kind ELSE ${actorKind} END,
+          CASE WHEN has_prior THEN p_actor_id ELSE ${actorId} END,
+          next_at
+        FROM per_slot
+        RETURNING subject, channel, slot, id::text AS "appendedId"
       )
-      INSERT INTO "Decision" (
-        channel, subject, slot, field, kind, value, other, "proposalHash", "actorKind", "actorId", at
-      )
-      SELECT channel, subject, slot,
-        CASE WHEN has_prior THEN p_field ELSE w_field END,
-        CASE WHEN has_prior THEN p_kind ELSE ${sqlEnumConstant(decisionKind, decisionKind.enum.release)} END,
-        CASE WHEN has_prior THEN p_value ELSE NULL END,
-        CASE WHEN has_prior THEN p_other ELSE w_other END,
-        CASE WHEN has_prior THEN p_hash ELSE NULL END,
-        CASE WHEN has_prior THEN p_actor_kind ELSE ${actorKind} END,
-        CASE WHEN has_prior THEN p_actor_id ELSE ${actorId} END,
-        next_at
-      FROM per_slot
+      SELECT ins.subject, ins.channel, ins.slot, ins."appendedId", ps.p_id::text AS "restoredId"
+      FROM inserted ins
+      JOIN per_slot ps
+        ON ps.subject = ins.subject AND ps.channel = ins.channel AND ps.slot = ins.slot
     `);
-    appendedDecisions += affectedRows(res);
+    appendedDecisions += res.rows.length;
+    for (const row of res.rows) {
+      undoDecisionLinks.push({
+        subject: row.subject,
+        channel: row.channel,
+        slot: row.slot,
+        appendedDecisionId: row.appendedId,
+        restoredDecisionId: row.restoredId,
+      });
+    }
   }
 
   if (distinctSlots.length > 0) {
@@ -409,7 +875,7 @@ export async function applyDecisionUndo(
     appendedDecisions += affectedRows(res);
   }
 
-  return { restoredPhysical, appendedDecisions };
+  return { restoredPhysical, appendedDecisions, undoDecisionLinks };
 }
 
 /** Verify physically restored Decision rows match `first_before` natively in Postgres. */

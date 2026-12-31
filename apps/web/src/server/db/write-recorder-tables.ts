@@ -7,6 +7,7 @@ import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { drizzleSchema } from "~/server/db/drizzle-schema";
+import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 
 export type WriteRecorderTableClass =
   | "recorded"
@@ -250,10 +251,9 @@ const LOGICAL_PRIMARY_KEY_COLUMNS: Readonly<Record<string, readonly string[]>> =
     TransactionImportRecord: ["importId", "statementRowId"],
   };
 
-/** Routine freshness columns excluded from undo conflict checks and UPDATE restores. */
+/** Routine freshness columns excluded from row checks, UPDATE restores, and reference digests. */
 const FRESHNESS_COLUMNS_BY_TABLE: Readonly<Record<string, readonly string[]>> =
   {
-    BrowserOrderLocator: ["verifiedAt"],
     ShipmentTrackingLink: [
       "attemptCount",
       "lastCheckedAt",
@@ -264,6 +264,13 @@ const FRESHNESS_COLUMNS_BY_TABLE: Readonly<Record<string, readonly string[]>> =
     ShopOrder: ["lastSyncedAt"],
     SourceTransactionRecord: ["lastObservedAt"],
   };
+
+/** Freshness columns ignored ONLY in the reference digest (still checked & restored on recorded rows). */
+const DIGEST_ONLY_FRESHNESS_COLUMNS_BY_TABLE: Readonly<
+  Record<string, readonly string[]>
+> = {
+  BrowserOrderLocator: ["verifiedAt"],
+};
 
 type WriteRecorderColumnMeta = {
   readonly name: string;
@@ -283,9 +290,26 @@ export type RecordedWriteTable = {
   readonly fkInsertRank: number;
   readonly neverRestoreColumns: ReadonlySet<string>;
   readonly ignoredForCheck: ReadonlySet<string>;
+  readonly ignoredForDigest: ReadonlySet<string>;
   readonly hasUpdatedAt: boolean;
   readonly hasDeletedAt: boolean;
 };
+
+const entityKindToTable = new Map<string, string>();
+const tableToEntityKind = new Map<string, string>();
+for (const [kind, tbl] of Object.entries(SHORTCODE_TABLE)) {
+  const name = getTableConfig(tbl).name;
+  entityKindToTable.set(kind, name);
+  tableToEntityKind.set(name, kind);
+}
+
+export function tableNameForEntityKind(kind: string): string | null {
+  return entityKindToTable.get(kind) ?? null;
+}
+
+export function entityKindForTableName(tableName: string): string | null {
+  return tableToEntityKind.get(tableName) ?? null;
+}
 
 function schemaTables(): Map<string, PgTable> {
   const byName = new Map<string, PgTable>();
@@ -443,6 +467,17 @@ export function writeRecorderTableRoster(): ReadonlyMap<
     const hasUpdatedAt = columnsByName.has("updatedAt");
     const ignoredForCheck = new Set<string>(neverRestoreColumns);
     if (hasUpdatedAt) ignoredForCheck.add("updatedAt");
+    const ignoredForDigest = new Set<string>([
+      ...ignoredForCheck,
+      ...(DIGEST_ONLY_FRESHNESS_COLUMNS_BY_TABLE[name] ?? []),
+    ]);
+    for (const col of ignoredForDigest) {
+      if (!columnsByName.has(col)) {
+        throw new Error(
+          `Write recorder digest policy references unknown column "${name}"."${col}".`,
+        );
+      }
+    }
 
     roster.set(name, {
       table: name,
@@ -455,6 +490,7 @@ export function writeRecorderTableRoster(): ReadonlyMap<
       fkInsertRank: ranks.get(name) ?? 0,
       neverRestoreColumns,
       ignoredForCheck,
+      ignoredForDigest,
       hasUpdatedAt,
       hasDeletedAt: columnsByName.has("deletedAt"),
     });

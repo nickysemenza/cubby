@@ -10,7 +10,10 @@ CREATE TABLE "WriteReceipt" (
 	"entityKind" text,
 	"survivorId" uuid,
 	"donorIds" jsonb,
+	"entryCount" integer,
 	"referenceDigest" jsonb,
+	"sealedDecisions" jsonb,
+	"undoDecisionLinks" jsonb,
 	"actorKind" text,
 	"actorId" text
 );

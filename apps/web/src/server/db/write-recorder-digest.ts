@@ -97,13 +97,13 @@ function sqlRowDigestParts(spec: RecordedWriteTable) {
     spec.columnsByName.get("id")?.sqlType === "uuid"
       ? sql`t.id::text`
       : sql`NULL::text`;
-  const ignored = [...spec.ignoredForCheck].sort();
+  const ignored = [...spec.ignoredForDigest].sort();
   const stripped =
     ignored.length > 0
       ? sql`(to_jsonb(t) - ${textArrayParam(ignored)})`
       : sql`to_jsonb(t)`;
   const checkedJson = spec.jsonColumns.filter(
-    (c) => !spec.ignoredForCheck.has(c),
+    (c) => !spec.ignoredForDigest.has(c),
   );
   const payload =
     checkedJson.length > 0

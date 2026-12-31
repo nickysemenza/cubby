@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "46a07cdc-7f2d-4859-be26-e1c849efbabd",
+  "id": "5164ccfb-c78a-493b-a15d-4ff115d7afd4",
   "prevIds": [
     "abe144dd-24a0-4ac7-8458-2447cd23a53a"
   ],
@@ -361,7 +361,55 @@
       "row": {
         "schema": "public",
         "table": "WriteReceipt",
+        "name": "entryCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
         "name": "referenceDigest",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "sealedDecisions",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "undoDecisionLinks",
         "type": "jsonb",
         "typeSchema": null,
         "notNull": false,

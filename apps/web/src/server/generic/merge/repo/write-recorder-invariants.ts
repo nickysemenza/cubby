@@ -10,6 +10,10 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
+import {
+  type SearchableEntity,
+  searchableEntitySchema,
+} from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
@@ -24,6 +28,7 @@ import {
   type WriteRecorderTx,
   WriteReceiptUndoConflictError,
 } from "~/server/db/write-recorder";
+import { entityKindForTableName } from "~/server/db/write-recorder-tables";
 import {
   loadPurchaseOrderIdentityGuard,
   loadShipmentIdentityGuard,
@@ -109,13 +114,11 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
   Entity: {
     afterRestore: async ({ tx, summary }) => {
       const deltaByKind = new Map<string, number>();
-      const revivedIds: string[] = [];
       const categories = new Set<string>(["search", "relatedData", "problems"]);
       for (const c of summary.entityLiveChanges) {
         if (KIND_CATEGORIES.has(c.kind)) categories.add(c.kind);
         if (!c.wasLiveBeforeUndo && c.isLiveAfterUndo) {
           deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) + 1);
-          revivedIds.push(c.id);
         } else if (c.wasLiveBeforeUndo && !c.isLiveAfterUndo) {
           deltaByKind.set(c.kind, (deltaByKind.get(c.kind) ?? 0) - 1);
         }
@@ -126,12 +129,6 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
             sql`INSERT INTO "EntityKindCountDelta" ("kind", "delta") VALUES (${kind}, ${delta})`,
           );
         }
-      }
-      if (revivedIds.length > 0) {
-        await tx.execute(sql`
-          UPDATE "SearchDocument" SET "deletedAt" = NULL, "embeddedAt" = NULL
-          WHERE "entityId" = ANY(${uuidArrayParam(revivedIds)}) AND "deletedAt" IS NOT NULL
-        `);
       }
       await recordChange(tx, { kind: "source", categories: [...categories] });
     },
@@ -362,10 +359,108 @@ function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
           });
         }
       }
-      if (purchaseSnapshots.size > 0) {
-        const { refreshPurchaseReadSnapshots } =
-          await loadWriteRecorderInvariantHooks();
-        await refreshPurchaseReadSnapshots(tx, [...purchaseSnapshots]);
+
+      // Reconcile EmailPurchaseLink through its existing owner BEFORE refreshing
+      // PurchaseReadSnapshot so folded Purchase links move back cleanly.
+      const affectedEmailIds = new Set<string>(
+        summary.touchedIdsByTable.get("Email") ?? [],
+      );
+      const allPurchaseIds = [
+        ...new Set<string>([
+          ...(summary.touchedIdsByTable.get("Purchase") ?? []),
+          ...summary.preUndoPurchaseIds,
+          ...purchaseSnapshots,
+        ]),
+      ];
+      if (allPurchaseIds.length > 0) {
+        const linkEmails = await tx.execute<{ emailId: string }>(sql`
+          SELECT DISTINCT "emailId"::text AS "emailId"
+          FROM "EmailPurchaseLink"
+          WHERE "purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)})
+        `);
+        for (const r of linkEmails.rows) affectedEmailIds.add(r.emailId);
+        const obsEmails = await tx.execute<{ emailId: string }>(sql`
+          SELECT DISTINCT "emailId"::text AS "emailId"
+          FROM "SourceOrderObservation"
+          WHERE "purchaseId" = ANY(${uuidArrayParam(allPurchaseIds)}) AND "emailId" IS NOT NULL
+        `);
+        for (const r of obsEmails.rows) affectedEmailIds.add(r.emailId);
+      }
+      const touchedObsIds =
+        summary.touchedIdsByTable.get("SourceOrderObservation") ?? [];
+      if (touchedObsIds.length > 0) {
+        const obsEmails = await tx.execute<{ emailId: string }>(sql`
+          SELECT DISTINCT "emailId"::text AS "emailId"
+          FROM "SourceOrderObservation"
+          WHERE id = ANY(${uuidArrayParam(touchedObsIds)}) AND "emailId" IS NOT NULL
+        `);
+        for (const r of obsEmails.rows) affectedEmailIds.add(r.emailId);
+      }
+      const touchedOrderMailIds =
+        summary.touchedIdsByTable.get("OrderMail") ?? [];
+      if (touchedOrderMailIds.length > 0) {
+        const omEmails = await tx.execute<{ id: string }>(sql`
+          SELECT DISTINCT id::text AS id
+          FROM "Email"
+          WHERE "orderMailId" = ANY(${uuidArrayParam(touchedOrderMailIds)})
+        `);
+        for (const r of omEmails.rows) affectedEmailIds.add(r.id);
+      }
+
+      const hooks =
+        affectedEmailIds.size > 0 || purchaseSnapshots.size > 0
+          ? await loadWriteRecorderInvariantHooks()
+          : null;
+      if (affectedEmailIds.size > 0 && hooks) {
+        const txDb = databaseForTransaction(tx);
+        for (const emailId of [...affectedEmailIds].sort()) {
+          await hooks.reconcileEmail(txDb, emailId);
+        }
+      }
+      if (purchaseSnapshots.size > 0 && hooks) {
+        await hooks.refreshPurchaseReadSnapshots(tx, [...purchaseSnapshots]);
+      }
+
+      // Rebuild live SearchDocument projections through their owner instead of
+      // un-deleting tombstones (which collides on SearchDocument_live_entity_key).
+      const candidateSearchRefs = new Map<
+        string,
+        { entityKind: SearchableEntity; entityId: string }
+      >();
+      const addSearchRef = (kind: string, id: string) => {
+        const parsed = searchableEntitySchema.safeParse(kind);
+        if (parsed.success) {
+          candidateSearchRefs.set(`${parsed.data}\0${id}`, {
+            entityKind: parsed.data,
+            entityId: id,
+          });
+        }
+      };
+      for (const c of summary.entityLiveChanges) addSearchRef(c.kind, c.id);
+      for (const [tableName, ids] of summary.touchedIdsByTable) {
+        const kind = entityKindForTableName(tableName);
+        if (kind) {
+          for (const id of ids) addSearchRef(kind, id);
+        }
+      }
+      if (candidateSearchRefs.size > 0) {
+        const candidates = [...candidateSearchRefs.values()];
+        const existingRes = await tx.execute<{
+          entityKind: SearchableEntity;
+          entityId: string;
+        }>(sql`
+          SELECT DISTINCT sd."entityKind", sd."entityId"::text AS "entityId"
+          FROM "SearchDocument" sd
+          JOIN jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
+            AS c("entityKind" text, "entityId" uuid)
+            ON sd."entityKind" = c."entityKind" AND sd."entityId" = c."entityId"
+          ORDER BY sd."entityKind", "entityId"
+        `);
+        if (existingRes.rows.length > 0) {
+          const searchHooks =
+            hooks ?? (await loadWriteRecorderInvariantHooks());
+          await searchHooks.refreshSearchDocuments(tx, existingRes.rows);
+        }
       }
     },
     onUndoneAudit: async (tx, info) => {

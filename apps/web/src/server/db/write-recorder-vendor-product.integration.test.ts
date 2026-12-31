@@ -1,11 +1,12 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import {
   createInventoryEntry,
   insertInventoryEntry,
@@ -281,6 +282,7 @@ describe("write recorder: wired vendor and product merges", () => {
         cursor: { visited: [oldOrderKey], index: 1 },
       });
 
+    await reconcileEmail(ctx.db, mail.emailId);
     const preview = await previewVendorMerge(ctx.db, {
       keepId: keeper.output.id,
       mergeIds: [loser.output.id],
@@ -807,8 +809,14 @@ describe("write recorder: wired vendor and product merges", () => {
         catalogRevision: searchDocument.catalogRevision,
       })
       .from(searchDocument)
-      .where(eq(searchDocument.entityId, loser.entityId));
+      .where(
+        and(
+          eq(searchDocument.entityId, loser.entityId),
+          isNull(searchDocument.deletedAt),
+        ),
+      );
 
+    expect(afterUndoDoc).toBeDefined();
     expect(afterUndoDoc?.deletedAt).toBeNull();
     expect(Number(afterUndoDoc?.catalogRevision)).toBeGreaterThan(
       Number(afterMergeDoc?.catalogRevision),

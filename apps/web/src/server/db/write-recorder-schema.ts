@@ -53,6 +53,34 @@ export type WriteReceiptReferenceDigest = {
 };
 
 /**
+ * Seal-time effective winner for every `Decision` slot touched by a receipt:
+ * inserted slots, both old and new scopes of physically updated rows, undone
+ * identity pairs, and assignment slots for changed recorded entity columns.
+ */
+export type WriteReceiptSealedDecisionSlot = {
+  subject: string;
+  channel: string;
+  slot: string;
+  /** Seal-time `DecisionCurrentState.decisionId` (or `null` when no winner existed). */
+  sealedWinnerId: string | null;
+  /** For slots where this receipt inserted a Decision, the prior winner before those inserts. */
+  priorDecisionId?: string | null;
+  /** Whether this receipt inserted at least one Decision row on this slot. */
+  inserted?: boolean;
+  /** Whether this slot is the post-rekey destination scope of a physical Decision update. */
+  rekeyNew?: boolean;
+};
+
+/** Links a compensating Decision appended by undo back to the winner it restored. */
+export type WriteReceiptUndoDecisionLink = {
+  subject: string;
+  channel: string;
+  slot: string;
+  appendedDecisionId: string;
+  restoredDecisionId: string | null;
+};
+
+/**
  * One sealed transaction-scoped write receipt. Row images live privately in
  * `WriteReceiptEntry` and are never returned by ordinary audit-log reads; an
  * audit entry links to this row only by `id`.
@@ -75,8 +103,13 @@ export const writeReceipt = pgTable(
     entityKind: text("entityKind"),
     survivorId: uuid("survivorId"),
     donorIds: jsonb("donorIds").$type<string[]>(),
+    entryCount: integer("entryCount"),
     referenceDigest:
       jsonb("referenceDigest").$type<WriteReceiptReferenceDigest>(),
+    sealedDecisions:
+      jsonb("sealedDecisions").$type<WriteReceiptSealedDecisionSlot[]>(),
+    undoDecisionLinks:
+      jsonb("undoDecisionLinks").$type<WriteReceiptUndoDecisionLink[]>(),
     actorKind: text("actorKind"),
     actorId: text("actorId"),
   },

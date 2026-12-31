@@ -277,6 +277,11 @@ const runBeforeCommit = async (
 // without granting authority to the request pool or later transactions.
 const transactionParents = new WeakMap<object, Database>();
 
+/** Whether `db` has a managed `withTransaction` / savepoint before-commit queue. */
+export function hasBeforeCommitBoundary(db: object): boolean {
+  return beforeCommitQueues.has(db);
+}
+
 /**
  * Enroll a one-shot effect in the enclosing `withTransaction` before-commit
  * queue (promoting on savepoint release, discarded on rollback). Returns

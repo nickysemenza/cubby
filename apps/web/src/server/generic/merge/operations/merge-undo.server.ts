@@ -108,7 +108,7 @@ export async function runLatestUndoableMerge(
       receiptId: inspection.receiptId,
       createdAt: inspection.createdAt.toISOString(),
       undoneAt: inspection.undoneAt.toISOString(),
-      reason: `Latest merge receipt ${inspection.receiptId} for ${shortcode} has already been undone.`,
+      reason: `Latest merge for ${shortcode} has already been undone.`,
     };
   }
 
@@ -160,7 +160,7 @@ export async function runUndoMerge(
       entity,
       id: shortcode,
       receiptId: input.receiptId,
-      reason: `Merge receipt ${input.receiptId} was not found.`,
+      reason: "Merge receipt was not found.",
       changedRecords: [],
     };
   }
@@ -170,7 +170,7 @@ export async function runUndoMerge(
       entity,
       id: shortcode,
       receiptId: input.receiptId,
-      reason: `Merge receipt ${input.receiptId} does not belong to ${shortcode}.`,
+      reason: `Merge receipt does not belong to ${shortcode}.`,
       changedRecords: [],
     };
   }

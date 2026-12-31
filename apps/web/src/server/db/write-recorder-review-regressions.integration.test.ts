@@ -56,7 +56,6 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   currentWriteReceiptId,
   inspectWriteReceiptUndo,
-  resetWriteRecorderTriggerCache,
   undoWriteReceipt,
   withWriteReceipt,
   WriteReceiptUndoConflictError,
@@ -102,7 +101,6 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
     await getDb(ctx.db).execute(
       sql.raw(`DROP TRIGGER "Vendor_write_record" ON "Vendor";`),
     );
-    resetWriteRecorderTriggerCache();
     try {
       await expect(
         mergeVendors(
@@ -113,7 +111,6 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
       ).rejects.toThrow(/triggers do not match manifest/iu);
     } finally {
       await getDb(ctx.db).execute(sql.raw(writeRecorderTriggerDdl(vendorSpec)));
-      resetWriteRecorderTriggerCache();
     }
 
     // 2. Declared donor with zero recorded writes -> refuse sealing and roll back.
@@ -132,7 +129,7 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
           },
         );
       }),
-    ).rejects.toThrow(/no recorded write for 1 declared donor/iu);
+    ).rejects.toThrow(/missing recorded .* write for 1 declared donor/iu);
 
     // 3. Unknown recorderVersion -> refuse inspection and undo.
     await mergeVendors(
@@ -713,6 +710,9 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
                     .update(vendor)
                     .set({ notes: "touched inside receipt" })
                     .where(eq(vendor.id, loseV.entityId));
+                  await tx.execute(
+                    sql`UPDATE "Entity" SET "mergedIntoId" = ${keepV.entityId}::uuid, "deletedAt" = now() WHERE id = ${loseV.entityId}::uuid`,
+                  );
                 },
               );
             },
@@ -895,6 +895,9 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
             .update(vendor)
             .set({ notes: "merged" })
             .where(eq(vendor.id, lose.entityId));
+          await tx.execute(
+            sql`UPDATE "Entity" SET "mergedIntoId" = ${keep.entityId}::uuid, "deletedAt" = now() WHERE id = ${lose.entityId}::uuid`,
+          );
           await tx.insert(decision).values({
             channel: "assignment",
             subject,
@@ -1118,6 +1121,9 @@ describe("write recorder: review round 1 blocker & hardening regressions", () =>
             .update(vendor)
             .set({ notes: "touch donor" })
             .where(eq(vendor.id, lose.entityId));
+          await tx.execute(
+            sql`UPDATE "Entity" SET "mergedIntoId" = ${keep.entityId}::uuid, "deletedAt" = now() WHERE id = ${lose.entityId}::uuid`,
+          );
           await tx
             .delete(entityExternalId)
             .where(eq(entityExternalId.id, victimExt!.id));

@@ -14,9 +14,13 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   boundTransaction,
+  databaseForTransaction,
   getDb,
+  hasBeforeCommitBoundary,
   parentTransactionDatabase,
   tryEnrollBeforeCommitEffect,
+  validateSavepoint,
+  withTransaction,
 } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
@@ -24,6 +28,7 @@ import { readMoneyLockParent } from "~/server/db/money-lock-state";
 import {
   applyDecisionUndo,
   checkDecisionUndoPlan,
+  computeSealedDecisionSlots,
   loadDecisionUndoPlan,
   type UndoneMergePair,
   verifyRestoredDecisions,
@@ -38,10 +43,12 @@ import {
   type WriteReceiptDependentScope,
   type WriteReceiptReferenceDigest,
   type WriteReceiptReferenceDigestTarget,
+  type WriteReceiptSealedDecisionSlot,
 } from "~/server/db/write-recorder-schema";
 import {
   allTriggeredWriteTables,
   type RecordedWriteTable,
+  tableNameForEntityKind,
   writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
 
@@ -127,10 +134,14 @@ export type UndoConflictMismatch = {
     | "reference_changed"
     | "later_live_receipt"
     | "constraint_violation"
-    | "unsupported_version";
+    | "unsupported_version"
+    | "receipt_tampered"
+    | "unknown_table";
   detail?: string;
   blockingReceiptId?: string;
   changedColumns?: string[];
+  /** Internal decision slot metadata resolved to public shortcodes before output. */
+  decisionSlot?: { subject: string; channel: string; slot: string };
 };
 
 export class WriteReceiptUndoConflictError extends Error {
@@ -138,26 +149,41 @@ export class WriteReceiptUndoConflictError extends Error {
   readonly conflicts: readonly UndoConflictMismatch[];
 
   constructor(receiptId: string, conflicts: readonly UndoConflictMismatch[]) {
-    super(formatUndoRefusalMessage(receiptId, conflicts));
+    super(formatUndoRefusalMessage(conflicts));
     this.name = "WriteReceiptUndoConflictError";
     this.receiptId = receiptId;
     this.conflicts = conflicts;
   }
 }
 
+const UUID_INLINE_RE =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
+const RAW_SCOPE_INLINE_RE =
+  /\b(?:vendor|product|purchase|financialTransaction|purchaseEvent|email|expense|inventory|shipment):[^\s/,;)]+/giu;
+
+function sanitizePublicText(text: string): string {
+  return text
+    .replace(RAW_SCOPE_INLINE_RE, "record")
+    .replace(UUID_INLINE_RE, "record");
+}
+
 function formatUndoRefusalMessage(
-  receiptId: string,
   conflicts: readonly UndoConflictMismatch[],
 ): string {
   const parts = conflicts.slice(0, 6).map((c) => {
-    const target = c.label ?? c.tableName;
+    const target = sanitizePublicText(c.label ?? c.tableName);
+    const detail = c.detail ? sanitizePublicText(c.detail) : undefined;
     switch (c.reason) {
       case "later_live_receipt":
-        return `blocked by later merge receipt ${c.blockingReceiptId ?? "unknown"}${c.detail ? ` (${c.detail})` : ""}`;
+        return `blocked by a later merge${c.label ? ` on ${target}` : ""}${detail ? ` (${detail})` : ""}`;
       case "unsupported_version":
-        return c.detail ?? "unsupported recorder version";
+        return detail ?? "unsupported recorder version";
+      case "receipt_tampered":
+        return detail ?? "write receipt entry count mismatch";
+      case "unknown_table":
+        return detail ?? `unknown recorded table ${target}`;
       case "constraint_violation":
-        return `${target}: ${c.detail ?? "constraint conflict"}`;
+        return `${target}: ${detail ?? "constraint conflict"}`;
       case "reference_added":
         return `new referencing record ${target} added after merge`;
       case "reference_removed":
@@ -165,13 +191,13 @@ function formatUndoRefusalMessage(
       case "reference_changed":
         return `referencing record ${target} edited after merge`;
       case "decision_superseded":
-        return `decision ${c.detail ?? target} was superseded`;
+        return `${target} was superseded`;
       default:
         return `${target}: ${c.reason}${c.changedColumns?.length ? ` [${c.changedColumns.join(", ")}]` : ""}`;
     }
   });
   const more = conflicts.length > 6 ? ` (+${conflicts.length - 6} more)` : "";
-  return `Cannot undo merge receipt ${receiptId}: ${parts.join("; ")}${more}`;
+  return `Cannot undo merge: ${parts.join("; ")}${more}`;
 }
 
 export type WithWriteReceiptOptions = {
@@ -236,37 +262,47 @@ export type InspectWriteReceiptUndoResult =
       tablesTouched: string[];
     };
 
-// --- Trigger manifest verification (cached per isolate) ---
-
-let verifiedTriggerManifest = false;
-export function resetWriteRecorderTriggerCache(): void {
-  verifiedTriggerManifest = false;
-}
+// --- Trigger manifest verification (uncached; runs inside recording tx at section close) ---
 
 const pgArrayArg = (values: readonly string[]) =>
   `{${values.map((v) => `"${v}"`).join(",")}}`;
 
+const EXPECTED_TRIGGER_WHEN_RE =
+  /WHEN\s+\(\(?current_setting\('cubby\.write_receipt'(?:::text)?,\s*true\)\s*<>\s*''(?:::text)?\)?\)/u;
+
 async function ensureWriteRecorderTriggersInstalled(
   client: ExecutableTx,
 ): Promise<void> {
-  if (verifiedTriggerManifest) return;
-  const res = await client.execute<{
-    tableName: string;
-    triggerName: string;
-    enabled: string;
-    tgtype: number;
-    fnName: string;
-    triggerDef: string;
-  }>(sql`
-    SELECT c.relname AS "tableName", t.tgname AS "triggerName", t.tgenabled::text AS enabled,
-      t.tgtype::int AS tgtype, p.proname AS "fnName", pg_get_triggerdef(t.oid) AS "triggerDef"
-    FROM pg_trigger t
-    JOIN pg_class c ON c.oid = t.tgrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_proc p ON p.oid = t.tgfoid
-    WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgname LIKE '%\_write\_record' ESCAPE '\'
-  `);
-  const byTable = new Map(res.rows.map((r) => [r.tableName, r]));
+  const [roleRes, trigRes] = await Promise.all([
+    client.execute<{ role: string }>(
+      sql`SELECT current_setting('session_replication_role') AS role`,
+    ),
+    client.execute<{
+      tableName: string;
+      triggerName: string;
+      enabled: string;
+      tgtype: number;
+      fnName: string;
+      triggerDef: string;
+    }>(sql`
+      SELECT c.relname AS "tableName", t.tgname AS "triggerName", t.tgenabled::text AS enabled,
+        t.tgtype::int AS tgtype, p.proname AS "fnName", pg_get_triggerdef(t.oid) AS "triggerDef"
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_proc p ON p.oid = t.tgfoid
+      WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgname LIKE '%\_write\_record' ESCAPE '\'
+    `),
+  ]);
+
+  const role = roleRes.rows[0]?.role;
+  if (role !== "origin") {
+    throw new Error(
+      `Write recorder requires session_replication_role = 'origin' (current: '${role ?? "unknown"}').`,
+    );
+  }
+
+  const byTable = new Map(trigRes.rows.map((r) => [r.tableName, r]));
   const problems: string[] = [];
   for (const spec of allTriggeredWriteTables()) {
     const actual = byTable.get(spec.table);
@@ -281,6 +317,8 @@ async function ensureWriteRecorderTriggersInstalled(
       problems.push(`wrong trigger events on "${spec.table}"`);
     else if (actual.fnName !== "cubby_write_record")
       problems.push(`wrong trigger function on "${spec.table}"`);
+    else if (!EXPECTED_TRIGGER_WHEN_RE.test(actual.triggerDef))
+      problems.push(`missing or altered WHEN condition on "${spec.table}"`);
     else if (!actual.triggerDef.includes(expectedCall))
       problems.push(`mismatched trigger args on "${spec.table}"`);
   }
@@ -289,7 +327,6 @@ async function ensureWriteRecorderTriggersInstalled(
       `Write recorder triggers do not match manifest (${problems.length} issue(s)): ${problems.slice(0, 5).join("; ")}`,
     );
   }
-  verifiedTriggerManifest = true;
 }
 
 // --- Transaction-ancestry-scoped frames ---
@@ -299,10 +336,17 @@ type ActiveReceiptFrame = {
   readonly receiptId: string;
   readonly section: string | null;
   readonly rootTx: object;
+  activeJoined: number;
+  closed: boolean;
+};
+
+type ActiveReceiptAlsState = {
+  readonly frame: ActiveReceiptFrame;
+  readonly joinedDepth: number;
 };
 
 const activeFramesByRootTx = new WeakMap<object, ActiveReceiptFrame[]>();
-const activeReceiptAls = new AsyncLocalStorage<ActiveReceiptFrame>();
+const activeReceiptAls = new AsyncLocalStorage<ActiveReceiptAlsState>();
 
 export function currentWriteReceiptId(tx?: WriteRecorderTx): string | null {
   if (tx) {
@@ -313,7 +357,7 @@ export function currentWriteReceiptId(tx?: WriteRecorderTx): string | null {
       null
     );
   }
-  return activeReceiptAls.getStore()?.receiptId ?? null;
+  return activeReceiptAls.getStore()?.frame.receiptId ?? null;
 }
 
 function actorHeaderFields(actor?: ActorContext) {
@@ -343,22 +387,39 @@ export async function withWriteReceipt<T>(
     typeof optionsOrRun === "function" ? {} : optionsOrRun;
   const run = typeof optionsOrRun === "function" ? optionsOrRun : maybeRun!;
   const boundTx = asBoundTransaction(tx);
+  if (!hasBeforeCommitBoundary(tx) && !hasBeforeCommitBoundary(boundTx)) {
+    throw new Error(
+      "withWriteReceipt requires a transaction opened with withTransaction or a managed commit boundary.",
+    );
+  }
   const rootTx = rootTransaction(boundTx);
   const stack = activeFramesByRootTx.get(rootTx) ?? [];
   const topFrame = stack.at(-1);
-  const alsFrame = activeReceiptAls.getStore();
-  const matchingAls = alsFrame && alsFrame.rootTx === rootTx ? alsFrame : null;
+  const alsState = activeReceiptAls.getStore();
+  const matchingAls =
+    alsState && alsState.frame.rootTx === rootTx ? alsState : null;
 
-  if (topFrame && topFrame.frameId !== matchingAls?.frameId) {
+  if (topFrame && topFrame.frameId !== matchingAls?.frame.frameId) {
     throw new Error(
       "Overlapping write receipt sections on the same transaction are not allowed.",
     );
   }
   if (topFrame && !options.section) {
-    return {
-      receiptId: topFrame.receiptId,
-      value: await run(topFrame.receiptId),
-    };
+    topFrame.activeJoined += 1;
+    try {
+      const joinedValue = await activeReceiptAls.run(
+        { frame: topFrame, joinedDepth: (matchingAls?.joinedDepth ?? 0) + 1 },
+        () => run(topFrame.receiptId),
+      );
+      return { receiptId: topFrame.receiptId, value: joinedValue };
+    } finally {
+      topFrame.activeJoined -= 1;
+    }
+  }
+  if (topFrame && topFrame.activeJoined !== (matchingAls?.joinedDepth ?? 0)) {
+    throw new Error(
+      "Overlapping write receipt sections on the same transaction are not allowed.",
+    );
   }
 
   const receiptId = crypto.randomUUID();
@@ -367,6 +428,8 @@ export async function withWriteReceipt<T>(
     receiptId,
     section: options.section ?? null,
     rootTx,
+    activeJoined: 0,
+    closed: false,
   };
   stack.push(frame);
   activeFramesByRootTx.set(rootTx, stack);
@@ -375,7 +438,6 @@ export async function withWriteReceipt<T>(
   let succeeded = false;
   let gucSet = false;
   try {
-    await ensureWriteRecorderTriggersInstalled(boundTx);
     const { actorKind, actorId } = actorHeaderFields(options.actor);
     await boundTx.execute(sql`
       INSERT INTO "WriteReceipt" (
@@ -390,13 +452,31 @@ export async function withWriteReceipt<T>(
       sql`SELECT set_config('cubby.write_receipt', ${receiptId}, true)`,
     );
     gucSet = true;
-    value = await activeReceiptAls.run(frame, () => run(receiptId));
+    value = await activeReceiptAls.run({ frame, joinedDepth: 0 }, () =>
+      run(receiptId),
+    );
+    if (frame.closed) {
+      throw new Error(
+        "Write receipt frame closed because enclosing transaction ended.",
+      );
+    }
+    // Verify trigger manifest & replication role inside the recording tx at section
+    // close, when every written table is already locked against concurrent DDL.
+    await ensureWriteRecorderTriggersInstalled(boundTx);
     succeeded = true;
   } finally {
+    frame.closed = true;
     const idx = stack.lastIndexOf(frame);
-    if (idx !== -1) stack.splice(idx, 1);
+    if (idx !== -1) {
+      // If an outer frame exits while orphaned child frames remain, mark them
+      // closed so they never touch a released pooled connection later.
+      for (let i = idx + 1; i < stack.length; i++) stack[i]!.closed = true;
+      stack.splice(idx, 1);
+    }
+    const parentStillOpen =
+      !topFrame || (!topFrame.closed && stack.includes(topFrame));
     if (stack.length === 0) activeFramesByRootTx.delete(rootTx);
-    if (gucSet) {
+    if (gucSet && parentStillOpen) {
       try {
         await boundTx.execute(
           sql`SELECT set_config('cubby.write_receipt', ${topFrame?.receiptId ?? ""}, true)`,
@@ -410,18 +490,34 @@ export async function withWriteReceipt<T>(
   if (succeeded) {
     if (options.donorIds?.length) {
       const uniqueDonors = [...new Set(options.donorIds)].sort();
-      const res = await boundTx.execute<{ donorId: string }>(sql`
-        SELECT DISTINCT (pk ->> 'id') AS "donorId"
+      const donorTable = options.entityKind
+        ? tableNameForEntityKind(options.entityKind)
+        : null;
+      const requiredTables = donorTable ? ["Entity", donorTable] : ["Entity"];
+      const res = await boundTx.execute<{
+        tableName: string;
+        donorId: string;
+      }>(sql`
+        SELECT DISTINCT "tableName", (pk ->> 'id') AS "donorId"
         FROM "WriteReceiptEntry"
         WHERE "receiptId" = ${receiptId}::uuid
+          AND "tableName" = ANY(${textArrayParam(requiredTables)})
           AND (pk ->> 'id') = ANY(${textArrayParam(uniqueDonors)})
       `);
-      const recorded = new Set(res.rows.map((r) => r.donorId));
-      const missing = uniqueDonors.filter((id) => !recorded.has(id));
-      if (missing.length > 0) {
-        throw new Error(
-          `Refusing to seal merge receipt ${receiptId}: no recorded write for ${missing.length} declared donor(s).`,
-        );
+      const recordedByTable = new Map<string, Set<string>>();
+      for (const r of res.rows) {
+        const set = recordedByTable.get(r.tableName) ?? new Set<string>();
+        set.add(r.donorId);
+        recordedByTable.set(r.tableName, set);
+      }
+      for (const reqTable of requiredTables) {
+        const present = recordedByTable.get(reqTable);
+        const missing = uniqueDonors.filter((id) => !present?.has(id));
+        if (missing.length > 0) {
+          throw new Error(
+            `Refusing to seal merge receipt: missing recorded "${reqTable}" write for ${missing.length} declared donor(s).`,
+          );
+        }
       }
     }
     const sealEffect = (sealTx: DrizzleTransaction) =>
@@ -429,7 +525,11 @@ export async function withWriteReceipt<T>(
     const enrolled =
       tryEnrollBeforeCommitEffect(tx, "publication", sealEffect) ||
       tryEnrollBeforeCommitEffect(boundTx, "publication", sealEffect);
-    if (!enrolled) await sealEffect(boundTx);
+    if (!enrolled) {
+      throw new Error(
+        "withWriteReceipt requires a transaction opened with withTransaction or a managed commit boundary.",
+      );
+    }
   }
   return { receiptId, value: value! };
 }
@@ -483,15 +583,33 @@ async function sealWriteReceipt(
     }
   }
 
-  const digest = await computeReferenceDigest(
-    tx,
-    [...targets.values()],
-    dependentScopes,
-    { forUpdate: false },
-  );
+  const undonePairs: UndoneMergePair[] =
+    options.entityKind && options.survivorId && options.donorIds?.length
+      ? options.donorIds.map((donorId) => ({
+          entityKind: options.entityKind!,
+          survivorId: options.survivorId!,
+          donorId,
+        }))
+      : [];
+
+  const [digest, sealedDecisions, countRes] = await Promise.all([
+    computeReferenceDigest(tx, [...targets.values()], dependentScopes, {
+      forUpdate: false,
+    }),
+    computeSealedDecisionSlots(tx, receiptId, undonePairs),
+    tx.execute<{ cnt: number }>(sql`
+      SELECT count(*)::int AS cnt FROM "WriteReceiptEntry"
+      WHERE "receiptId" = ${receiptId}::uuid
+    `),
+  ]);
+  const entryCount = Number(countRes.rows[0]?.cnt ?? 0);
+
   await tx.execute(sql`
     UPDATE "WriteReceipt"
-    SET "sealedAt" = now(), "referenceDigest" = ${JSON.stringify(digest)}::jsonb
+    SET "sealedAt" = now(),
+      "entryCount" = ${entryCount},
+      "referenceDigest" = ${JSON.stringify(digest)}::jsonb,
+      "sealedDecisions" = ${JSON.stringify(sealedDecisions)}::jsonb
     WHERE id = ${receiptId}::uuid
   `);
 }
@@ -598,7 +716,9 @@ type ReceiptRow = {
   entityKind: string | null;
   survivorId: string | null;
   donorIds: string[] | null;
+  entryCount: number | null;
   referenceDigest: WriteReceiptReferenceDigest | null;
+  sealedDecisions: WriteReceiptSealedDecisionSlot[] | null;
 };
 
 const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
@@ -635,7 +755,8 @@ async function loadReceiptFull(
 ): Promise<ReceiptRow | null> {
   const res = await client.execute<ReceiptRow>(sql`
     SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
-      "entityKind", "survivorId"::text AS "survivorId", "donorIds", "referenceDigest"
+      "entityKind", "survivorId"::text AS "survivorId", "donorIds",
+      "entryCount", "referenceDigest", "sealedDecisions"
     FROM "WriteReceipt" WHERE id = ${receiptId}::uuid ${forUpdate ? sql`FOR UPDATE` : sql``}
   `);
   return res.rows[0] ?? null;
@@ -644,31 +765,99 @@ async function loadReceiptFull(
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+function extractUuids(text: string): string[] {
+  return [...text.matchAll(UUID_INLINE_RE)].map((m) => m[0]);
+}
+
+function formatDecisionSlotLabel(
+  slot: { subject: string; channel: string; slot: string },
+  byId: ReadonlyMap<string, { kind: string; shortcode: string | null }>,
+): string {
+  const resolveRef = (raw: string): string | null => {
+    const ids = extractUuids(raw);
+    const resolved = ids
+      .map((id) => byId.get(id)?.shortcode)
+      .filter((code): code is string => !!code);
+    return resolved.length > 0 ? resolved.join(", ") : null;
+  };
+  if (slot.channel === "identity") {
+    const left = resolveRef(slot.subject);
+    const right = resolveRef(slot.slot);
+    if (left && right) return `Decision on ${left} and ${right} (identity)`;
+    return "Decision (identity pair)";
+  }
+  const slotName = UUID_INLINE_RE.test(slot.slot)
+    ? (resolveRef(slot.slot) ?? "slot")
+    : sanitizePublicText(slot.slot);
+  if (slot.subject.startsWith("purchaseEvent:")) {
+    const target = resolveRef(slot.subject);
+    return target
+      ? `Decision on order scope for ${target} (${slotName})`
+      : `Decision on order scope (${slotName})`;
+  }
+  const target = resolveRef(slot.subject);
+  if (target) return `Decision on ${target} (${slotName})`;
+  return `Decision (${slot.channel} ${slotName})`;
+}
+
 async function enrichConflictLabels(
   client: ExecutableTx,
   conflicts: UndoConflictMismatch[],
 ): Promise<void> {
-  const ids = [
-    ...new Set(
-      conflicts
-        .map((c) => c.entityId)
-        .filter((id): id is string => !!id && UUID_RE.test(id)),
-    ),
-  ];
-  if (ids.length === 0) return;
-  const res = await client.execute<{
-    id: string;
-    kind: string;
-    shortcode: string | null;
-  }>(sql`
-    SELECT id::text AS id, kind, shortcode FROM "Entity" WHERE id = ANY(${uuidArrayParam(ids)})
-  `);
-  const byId = new Map(res.rows.map((r) => [r.id, r]));
+  const idSet = new Set<string>();
+  const addUuid = (v: string | null | undefined) => {
+    if (v && UUID_RE.test(v)) idSet.add(v);
+  };
   for (const c of conflicts) {
-    if (c.label || !c.entityId) continue;
-    const entity = byId.get(c.entityId);
-    if (entity?.shortcode) c.label = `${c.tableName} ${entity.shortcode}`;
-    else if (entity) c.label = `${c.tableName} (${entity.kind})`;
+    addUuid(c.entityId);
+    if (c.decisionSlot) {
+      for (const u of extractUuids(c.decisionSlot.subject)) idSet.add(u);
+      for (const u of extractUuids(c.decisionSlot.slot)) idSet.add(u);
+    }
+    if (!c.label && c.pkKey) {
+      for (const u of extractUuids(c.pkKey)) idSet.add(u);
+    }
+  }
+
+  const byId = new Map<string, { kind: string; shortcode: string | null }>();
+  if (idSet.size > 0) {
+    const res = await client.execute<{
+      id: string;
+      kind: string;
+      shortcode: string | null;
+    }>(sql`
+      SELECT id::text AS id, kind, shortcode FROM "Entity" WHERE id = ANY(${uuidArrayParam([...idSet])})
+    `);
+    for (const r of res.rows) {
+      byId.set(r.id, { kind: r.kind, shortcode: r.shortcode });
+    }
+  }
+
+  for (const c of conflicts) {
+    if (c.decisionSlot) {
+      c.label = formatDecisionSlotLabel(c.decisionSlot, byId);
+      c.detail = undefined;
+      continue;
+    }
+    if (!c.label) {
+      const entity = c.entityId ? byId.get(c.entityId) : undefined;
+      if (entity?.shortcode) {
+        c.label =
+          c.tableName === "WriteReceipt"
+            ? entity.shortcode
+            : `${c.tableName} ${entity.shortcode}`;
+      } else if (c.pkKey) {
+        const pkShortcode = extractUuids(c.pkKey)
+          .map((id) => byId.get(id)?.shortcode)
+          .find((code): code is string => !!code);
+        if (pkShortcode) c.label = `${c.tableName} on ${pkShortcode}`;
+      }
+      if (!c.label && entity) {
+        c.label = `${c.tableName} (${entity.kind})`;
+      }
+    }
+    if (c.label) c.label = sanitizePublicText(c.label);
+    if (c.detail) c.detail = sanitizePublicText(c.detail);
   }
 }
 
@@ -687,10 +876,45 @@ type TableCollapsePlan = {
   touchedIds: string[];
 };
 
+async function checkReceiptHeaderAndCount(
+  client: ExecutableTx,
+  receipt: ReceiptRow,
+): Promise<UndoConflictMismatch[]> {
+  if (Number(receipt.recorderVersion) !== WRITE_RECORDER_VERSION) {
+    return [
+      {
+        tableName: "WriteReceipt",
+        pkKey: "",
+        reason: "unsupported_version",
+        detail: `unsupported recorder version ${receipt.recorderVersion} (expected ${WRITE_RECORDER_VERSION})`,
+      },
+    ];
+  }
+  const countRes = await client.execute<{ cnt: number }>(sql`
+    SELECT count(*)::int AS cnt FROM "WriteReceiptEntry"
+    WHERE "receiptId" = ${receipt.id}::uuid
+  `);
+  const actualCount = Number(countRes.rows[0]?.cnt ?? 0);
+  if (
+    receipt.entryCount === null ||
+    Number(receipt.entryCount) !== actualCount
+  ) {
+    return [
+      {
+        tableName: "WriteReceipt",
+        pkKey: "",
+        reason: "receipt_tampered",
+        detail: `entry count mismatch (sealed ${receipt.entryCount ?? "none"}, found ${actualCount})`,
+      },
+    ];
+  }
+  return [];
+}
+
 async function loadRecordedCollapsePlans(
   client: ExecutableTx,
   receiptId: string,
-): Promise<TableCollapsePlan[]> {
+): Promise<{ plans: TableCollapsePlan[]; unknownTables: string[] }> {
   const roster = writeRecorderTableRoster();
   const tablesRes = await client.execute<{ tableName: string }>(sql`
     SELECT DISTINCT "tableName" FROM "WriteReceiptEntry"
@@ -699,9 +923,13 @@ async function loadRecordedCollapsePlans(
   `);
 
   const plans: TableCollapsePlan[] = [];
+  const unknownTables: string[] = [];
   for (const { tableName } of tablesRes.rows) {
     const spec = roster.get(tableName);
-    if (!spec || spec.mode !== "recorded") continue;
+    if (!spec || spec.mode !== "recorded") {
+      unknownTables.push(tableName);
+      continue;
+    }
     const opUpdate = "update";
     const phaseNone = "none";
     const phaseExpr = spec.hasDeletedAt
@@ -761,7 +989,7 @@ async function loadRecordedCollapsePlans(
       touchedIds,
     });
   }
-  return plans;
+  return { plans, unknownTables };
 }
 
 async function checkReceiptUndoState(
@@ -772,15 +1000,6 @@ async function checkReceiptUndoState(
   options: { forUpdate: boolean },
 ) {
   const conflicts: UndoConflictMismatch[] = [];
-  if (Number(receipt.recorderVersion) !== WRITE_RECORDER_VERSION) {
-    conflicts.push({
-      tableName: "WriteReceipt",
-      pkKey: JSON.stringify({ id: receipt.id }),
-      reason: "unsupported_version",
-      detail: `unsupported recorder version ${receipt.recorderVersion} (expected ${WRITE_RECORDER_VERSION})`,
-    });
-    return { conflicts, decisionPlan: null };
-  }
 
   // 1. Later live receipts ordered strictly by monotonic `WriteReceipt.seq`.
   const laterRes = await client.execute<{
@@ -895,12 +1114,17 @@ async function checkReceiptUndoState(
   const decisionPlan = await loadDecisionUndoPlan(
     client,
     receipt.id,
+    receipt.sealedDecisions,
     undonePairs,
   );
   conflicts.push(
-    ...(await checkDecisionUndoPlan(client, receipt.id, decisionPlan, {
-      forUpdate: options.forUpdate,
-    })),
+    ...(await checkDecisionUndoPlan(
+      client,
+      receipt.id,
+      Number(receipt.seq),
+      decisionPlan,
+      { forUpdate: options.forUpdate },
+    )),
   );
 
   // 4. Lock & check seal-time reference + column-dependent digest.
@@ -940,7 +1164,7 @@ export async function inspectWriteReceiptUndo(
     return {
       status: "not_found",
       receiptId,
-      reason: `Merge receipt ${receiptId} was not found.`,
+      reason: "Merge receipt was not found.",
     };
   }
   const donorIds = receipt.donorIds ?? [];
@@ -957,7 +1181,44 @@ export async function inspectWriteReceiptUndo(
     };
   }
 
-  const recordedPlans = await loadRecordedCollapsePlans(client, receipt.id);
+  // Check recorderVersion and sealed entryCount BEFORE planning collapse queries.
+  const preCheckConflicts = await checkReceiptHeaderAndCount(client, receipt);
+  if (preCheckConflicts.length > 0) {
+    return {
+      status: "blocked",
+      receiptId: receipt.id,
+      entityKind: receipt.entityKind,
+      survivorId: receipt.survivorId,
+      donorIds,
+      createdAt,
+      reason: formatUndoRefusalMessage(preCheckConflicts),
+      conflicts: preCheckConflicts,
+    };
+  }
+
+  const { plans: recordedPlans, unknownTables } =
+    await loadRecordedCollapsePlans(client, receipt.id);
+  if (unknownTables.length > 0) {
+    const unknownConflicts: UndoConflictMismatch[] = unknownTables.map(
+      (tableName) => ({
+        tableName,
+        pkKey: "",
+        reason: "unknown_table",
+        detail: `unknown or unrecorded table "${tableName}"`,
+      }),
+    );
+    return {
+      status: "blocked",
+      receiptId: receipt.id,
+      entityKind: receipt.entityKind,
+      survivorId: receipt.survivorId,
+      donorIds,
+      createdAt,
+      reason: formatUndoRefusalMessage(unknownConflicts),
+      conflicts: unknownConflicts,
+    };
+  }
+
   const undonePairs: UndoneMergePair[] =
     receipt.entityKind && receipt.survivorId
       ? donorIds.map((donorId) => ({
@@ -981,7 +1242,7 @@ export async function inspectWriteReceiptUndo(
       survivorId: receipt.survivorId,
       donorIds,
       createdAt,
-      reason: formatUndoRefusalMessage(receipt.id, conflicts),
+      reason: formatUndoRefusalMessage(conflicts),
       conflicts,
     };
   }
@@ -1268,15 +1529,24 @@ export async function undoWriteReceipt(
   actor?: ActorContext,
   hooks?: UndoWriteReceiptHooks,
 ): Promise<UndoWriteReceiptResult> {
-  if ("rollback" in db) {
-    await acquireMoneyLock(db);
-    return undoWriteReceiptLocked(db, receiptId, actor, hooks);
-  }
-  const openTx = boundTransaction(db);
-  if (openTx) {
+  const runInSavepoint = async (openTx: DrizzleTransaction) => {
     await acquireMoneyLock(openTx);
-    return undoWriteReceiptLocked(openTx, receiptId, actor, hooks);
-  }
+    // Always run undo inside its own savepoint when there is an enclosing
+    // transaction so a refused undo rolls back completely before returning.
+    return withTransaction(databaseForTransaction(openTx), async (spTx) => {
+      const result = await undoWriteReceiptLocked(
+        spTx,
+        receiptId,
+        actor,
+        hooks,
+      );
+      await validateSavepoint(databaseForTransaction(spTx));
+      return result;
+    });
+  };
+  if ("rollback" in db) return runInSavepoint(db);
+  const openTx = boundTransaction(db);
+  if (openTx) return runInSavepoint(openTx);
   return withMoneyLock(db, (txDb) =>
     undoWriteReceiptLocked(asBoundTransaction(txDb), receiptId, actor, hooks),
   );
@@ -1305,7 +1575,26 @@ async function undoWriteReceiptLocked(
     };
   }
 
-  const recordedPlans = await loadRecordedCollapsePlans(tx, receipt.id);
+  // Check recorderVersion and sealed entryCount BEFORE planning or locking.
+  const preCheckConflicts = await checkReceiptHeaderAndCount(tx, receipt);
+  if (preCheckConflicts.length > 0) {
+    throw new WriteReceiptUndoConflictError(receipt.id, preCheckConflicts);
+  }
+
+  const { plans: recordedPlans, unknownTables } =
+    await loadRecordedCollapsePlans(tx, receipt.id);
+  if (unknownTables.length > 0) {
+    throw new WriteReceiptUndoConflictError(
+      receipt.id,
+      unknownTables.map((tableName) => ({
+        tableName,
+        pkKey: "",
+        reason: "unknown_table",
+        detail: `unknown or unrecorded table "${tableName}"`,
+      })),
+    );
+  }
+
   const touchedIdsByTable = new Map<string, readonly string[]>(
     recordedPlans.map((p) => [p.tableName, p.touchedIds]),
   );
@@ -1378,7 +1667,7 @@ async function undoWriteReceiptLocked(
     await restoreRecordedTables(tx, receipt.id, recordedPlans);
   const decisionOutcome = decisionPlan
     ? await applyDecisionUndo(tx, receipt.id, decisionPlan, undonePairs, actor)
-    : { restoredPhysical: 0, appendedDecisions: 0 };
+    : { restoredPhysical: 0, appendedDecisions: 0, undoDecisionLinks: [] };
 
   await verifyRestoredRecordedTables(tx, receipt.id, recordedPlans);
   if (decisionPlan) await verifyRestoredDecisions(tx, receipt.id, decisionPlan);
@@ -1410,7 +1699,14 @@ async function undoWriteReceiptLocked(
   }
 
   await tx.execute(sql`
-    UPDATE "WriteReceipt" SET "undoneAt" = now() WHERE id = ${receipt.id}::uuid
+    UPDATE "WriteReceipt"
+    SET "undoneAt" = now(),
+      "undoDecisionLinks" = ${
+        decisionOutcome.undoDecisionLinks.length > 0
+          ? JSON.stringify(decisionOutcome.undoDecisionLinks)
+          : null
+      }::jsonb
+    WHERE id = ${receipt.id}::uuid
   `);
 
   if (
