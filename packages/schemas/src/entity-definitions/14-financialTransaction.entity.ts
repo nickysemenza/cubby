@@ -978,6 +978,13 @@ const { definition, readSchemas } = defineEntityModel(
         { on: ["accountId", "postedDate"], where: "{deletedAt} IS NULL" },
         { on: ["accountId", "transactionDate"], where: "{deletedAt} IS NULL" },
         { on: ["merchantVendorId"], where: "{merchantVendorId} IS NOT NULL" },
+        // Payment-wait lookups in `mail-import-run.ts` filter live rows by
+        // exact `amountMinor` plus a 14-day date window.
+        {
+          name: "FinancialTransaction_amountMinor_live_idx",
+          on: ["amount"],
+          where: "{deletedAt} IS NULL",
+        },
         // Bank-event candidates look up by absolute amount and effective
         // day across accounts. Day numbers keep the expression immutable.
         {

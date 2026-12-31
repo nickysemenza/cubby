@@ -4317,8 +4317,31 @@ describe("background overview and vendor account overview", () => {
         jsonb_build_object(
           'target', jsonb_build_object('entityKind', ${"email"}::text, 'entityId', e.id, 'state', ${"unresolved"}::text, 'targetFingerprint', e.checksum),
           'mailOutcome', jsonb_build_object('id', e.id, 'checksum', e.checksum, 'judgment', jsonb_build_object('kind', ${"unresolved"}::text, 'category', ${"missing_evidence"}::text,
-            'waitingOn', jsonb_build_object('kind', ${"order"}::text, 'orderId', 'WAIT-' || e.id::text))))
+            'waitingOn', CASE
+              WHEN right(e.shortcode, 1)::int % 2 = 0
+              THEN jsonb_build_object('kind', ${"payment"}::text, 'amountMinor', -999999, 'on', ${"2026-10-15"}::text)
+              ELSE jsonb_build_object('kind', ${"order"}::text, 'orderId', 'WAIT-' || e.id::text)
+            END)))
       FROM "Email" e WHERE e."runId" = ${endedRun.id}::uuid AND e."orderMailId" IS NOT NULL
+    `);
+    const benchFinAcct = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Bench Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.partyId,
+    });
+    await q.execute(sql`
+      WITH seeded AS (
+        SELECT g, gen_random_uuid() AS id, 'FTX-BN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 2000) g
+      ),
+      ent AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${"financialTransaction"}, shortcode FROM seeded RETURNING id
+      )
+      INSERT INTO "FinancialTransaction" (id, shortcode, "accountId", kind, status, "amountMinor", "transactionDate", "postedDate", merchant)
+      SELECT s.id, s.shortcode, ${benchFinAcct.id}::uuid, ${"purchase"}, ${"posted"}, -(s.g * 100)::bigint,
+        DATE '2026-10-01' + (s.g % 30), DATE '2026-10-01' + (s.g % 30), 'Bench Merchant ' || (s.g % 50)
+      FROM seeded s JOIN ent ON ent.id = s.id
     `);
     await q.execute(sql`
       WITH seeded AS (
@@ -4376,6 +4399,7 @@ describe("background overview and vendor account overview", () => {
     await q.execute(sql`ANALYZE "Vendor"`);
     await q.execute(sql`ANALYZE "VendorAccount"`);
     await q.execute(sql`ANALYZE "ShopOrder"`);
+    await q.execute(sql`ANALYZE "FinancialTransaction"`);
 
     const unlinkedStates = [
       emailLinkState.enum.none,
@@ -4416,6 +4440,7 @@ describe("background overview and vendor account overview", () => {
       expect.arrayContaining([
         "ShopOrder_display_name_order_hash_idx",
         "ShopOrder_shop_order_id_order_hash_idx",
+        "FinancialTransaction_amountMinor_live_idx",
       ]),
     );
     expect(
