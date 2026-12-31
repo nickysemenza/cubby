@@ -396,6 +396,17 @@ describe("duplicate detector core", () => {
         },
       },
       {
+        code: "unpaid_vs_paid_itemized_match",
+        weight: "weak",
+        facts: {
+          orderTotalMinor: 10_000n,
+          paidTotalMinor: 10_020n,
+          differenceMinor: 20n,
+          sameStore: true,
+          daysApart: 0,
+        },
+      },
+      {
         code: "same_store_near_total",
         weight: "strong",
         facts: {

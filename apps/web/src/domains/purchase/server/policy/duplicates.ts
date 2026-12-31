@@ -53,15 +53,12 @@ export const PURCHASE_SAME_ITEM_SAME_DAY_WINDOW_DAYS = 0;
 /** A shipping-email order stub with a number and no total arrives within 3 days of its full order. */
 export const PURCHASE_EMPTY_ORDER_NEAR_FULL_ORDER_WINDOW_DAYS = 3;
 
+/** Unpaid order vs already paid, itemized Purchase (same or different store, exact or foreign-priced) window. */
+export const PURCHASE_UNPAID_VS_PAID_ITEMIZED_WINDOW_DAYS = 1;
+
 export type PurchaseDuplicateItem = {
   readonly productId: string | null;
   readonly title: string | null;
-};
-
-export type PurchaseLinkedMail = {
-  readonly emailId: string;
-  readonly orderKeys: readonly string[];
-  readonly trackingNumbers?: readonly string[];
 };
 
 export type PurchaseDuplicateRecord = {
@@ -85,8 +82,8 @@ export type PurchaseDuplicateRecord = {
   readonly isBankOnly: boolean;
   /** Sum of recorded gift card or store credit (`stored_value`) payment evidence in USD minor units. */
   readonly storedValueMinor: bigint;
-  /** Emails linked to this Purchase with their extracted order keys. */
-  readonly linkedMails: readonly PurchaseLinkedMail[];
+  /** Normalized order keys extracted from Emails linked to this Purchase. */
+  readonly linkedMailOrderKeys: readonly string[];
   /** Normalized tracking numbers from Shipments or linked Emails on this Purchase. */
   readonly trackingNumbers: readonly string[];
   /** Item-level evidence (Product ids and item titles) for same-item comparison. */
@@ -136,6 +133,7 @@ export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
   | "cross_store_exact_total_close_date"
   | "cross_store_exact_total_near_date"
   | "cross_store_foreign_near_total"
+  | "unpaid_vs_paid_itemized_match"
   | "same_store_near_total"
   | "same_store_stored_value_gap"
   | "same_store_smaller_charge_unexplained"
@@ -184,37 +182,15 @@ const isEmptyNumberedOrder = (record: PurchaseDuplicateRecord): boolean => {
   return total === null || total === 0n;
 };
 
-const normalizedMailKeys = (
-  record: PurchaseDuplicateRecord,
-  excludeEmailIds?: ReadonlySet<string>,
-): Set<string> => {
-  const keys = new Set<string>();
-  for (const mail of record.linkedMails) {
-    if (excludeEmailIds?.has(mail.emailId)) continue;
-    for (const raw of mail.orderKeys) {
-      const normalized = normalizeOrderKey(raw);
-      if (normalized) keys.add(normalized);
-    }
-  }
-  return keys;
-};
+const normalizedMailKeys = (record: PurchaseDuplicateRecord): Set<string> =>
+  new Set(record.linkedMailOrderKeys.map(normalizeOrderKey).filter(Boolean));
 
 const normalizedTrackingNumbers = (
   record: PurchaseDuplicateRecord,
-  excludeEmailIds?: ReadonlySet<string>,
-): Set<string> => {
-  const numbers = new Set(
+): Set<string> =>
+  new Set(
     record.trackingNumbers.map(shipmentTrackingComparisonKey).filter(Boolean),
   );
-  for (const mail of record.linkedMails) {
-    if (excludeEmailIds?.has(mail.emailId)) continue;
-    for (const raw of mail.trackingNumbers ?? []) {
-      const key = shipmentTrackingComparisonKey(raw);
-      if (key) numbers.add(key);
-    }
-  }
-  return numbers;
-};
 
 function findSharedItem(
   left: PurchaseDuplicateRecord,
@@ -386,9 +362,6 @@ function evaluateOrderAndTrackingEvidence(
   const rightKey = ownOrderKey(right);
   const leftMail = normalizedMailKeys(left);
   const rightMail = normalizedMailKeys(right);
-  const differentOwnNumbers =
-    leftKey !== "" && rightKey !== "" && leftKey !== rightKey;
-  let sharedEmailIds: ReadonlySet<string> | undefined;
 
   if (leftKey !== "" && rightKey !== "") {
     if (leftKey === rightKey) {
@@ -421,44 +394,17 @@ function evaluateOrderAndTrackingEvidence(
           },
         });
       }
-    } else {
-      if (sameStore) {
-        items.push({
-          code: "different_own_order_numbers_same_store",
-          weight: "against",
-          facts: {
-            leftOrderNumber: leftKey,
-            rightOrderNumber: rightKey,
-          },
-        });
-      }
-      // Two Purchases with different own order numbers mentioned only in the
-      // same email are separate orders: ignore order keys and tracking refs
-      // that come only from shared emails.
-      const leftEmailIds = new Set(left.linkedMails.map((m) => m.emailId));
-      sharedEmailIds = new Set(
-        right.linkedMails
-          .filter((m) => leftEmailIds.has(m.emailId))
-          .map((m) => m.emailId),
-      );
-      const rightOwnMail = normalizedMailKeys(right, sharedEmailIds);
-      const leftOwnMail = normalizedMailKeys(left, sharedEmailIds);
-      const crossRefKey = rightOwnMail.has(leftKey)
-        ? leftKey
-        : leftOwnMail.has(rightKey)
-          ? rightKey
-          : null;
-      if (crossRefKey) {
-        items.push({
-          code: "shared_order_number_both_numbered",
-          weight: "weak",
-          facts: {
-            orderNumber: crossRefKey,
-            sameStore,
-            bothItemized: left.hasItemizedLines && right.hasItemizedLines,
-          },
-        });
-      }
+    } else if (sameStore) {
+      // Two Purchases with different own order numbers get no positive email
+      // evidence; at the same store they are evidence against being duplicates.
+      items.push({
+        code: "different_own_order_numbers_same_store",
+        weight: "against",
+        facts: {
+          leftOrderNumber: leftKey,
+          rightOrderNumber: rightKey,
+        },
+      });
     }
   } else if (leftKey !== "" || rightKey !== "") {
     const ownKey = leftKey !== "" ? leftKey : rightKey;
@@ -490,14 +436,8 @@ function evaluateOrderAndTrackingEvidence(
     }
   }
 
-  const leftTracking = normalizedTrackingNumbers(
-    left,
-    differentOwnNumbers ? sharedEmailIds : undefined,
-  );
-  const rightTracking = normalizedTrackingNumbers(
-    right,
-    differentOwnNumbers ? sharedEmailIds : undefined,
-  );
+  const leftTracking = normalizedTrackingNumbers(left);
+  const rightTracking = normalizedTrackingNumbers(right);
   const sharedTracking = [...leftTracking].find((num) =>
     rightTracking.has(num),
   );
@@ -679,18 +619,28 @@ function evaluateAmountAndDateEvidence(
       );
       if (bankMatch) items.push(bankMatch);
     } else if (
-      !sameStore &&
       paid.hasItemizedLines &&
       order.storedValueMinor < orderTotal &&
-      orderTotal === paidTotal &&
-      daysApart <= PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS &&
+      daysApart <= PURCHASE_UNPAID_VS_PAID_ITEMIZED_WINDOW_DAYS &&
       !(ownOrderKey(order) !== "" && ownOrderKey(paid) !== "")
     ) {
-      items.push({
-        code: "cross_store_exact_total_near_date",
-        weight: "weak",
-        facts: { amountMinor: orderTotal, daysApart },
-      });
+      const absDiff = absBigInt(orderTotal - paidTotal);
+      if (
+        absDiff === 0n ||
+        (order.isForeignPriced && isWithinForeignTolerance(absDiff, orderTotal))
+      ) {
+        items.push({
+          code: "unpaid_vs_paid_itemized_match",
+          weight: "weak",
+          facts: {
+            orderTotalMinor: orderTotal,
+            paidTotalMinor: paidTotal,
+            differenceMinor: absDiff,
+            sameStore,
+            daysApart,
+          },
+        });
+      }
     }
   }
 

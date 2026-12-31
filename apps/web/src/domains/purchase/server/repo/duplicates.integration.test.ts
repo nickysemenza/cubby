@@ -558,7 +558,7 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       amountMinor: 4_000n,
     });
 
-    // 4. Two Purchases with different own order numbers linked to the same email -> no match.
+    // 4. Two Purchases with different own order numbers linked to separate emails mentioning each other -> no match.
     const multiA = await insertFieldsFixture(ctx.db, "purchase", {
       vendorId: storeSharedMail.id,
       date: "2026-06-01",
@@ -566,25 +566,24 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       statedTotal: 3_100n,
     });
     const multiB = await insertFieldsFixture(ctx.db, "purchase", {
-      vendorId: storeSharedMail.id,
+      vendorId: storeCrossA.id,
       date: "2026-06-01",
       orderId: "DIFF-2",
       statedTotal: 4_100n,
     });
-    const sharedEmail = await insert(ctx.db, "email", {
+    const separateEmail = await insert(ctx.db, "email", {
       ledgerPartyId: party.id,
       mailboxId: "synthetic@example.test",
-      messageId: "msg-syn-multi-order",
+      messageId: "msg-syn-separate-order",
       checksum: "c".repeat(64),
       status: "completed",
-      orderKeys: ["DIFF-1", "DIFF-2"],
+      orderKeys: ["DIFF-1"],
     });
-    await getDb(ctx.db)
-      .insert(emailPurchaseLink)
-      .values([
-        { emailId: sharedEmail.id, purchaseId: multiA.id, kind: "linked" },
-        { emailId: sharedEmail.id, purchaseId: multiB.id, kind: "linked" },
-      ]);
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: separateEmail.id,
+      purchaseId: multiB.id,
+      kind: "linked",
+    });
 
     // 5. Same own order number across two stores with equal totals -> likely.
     const sameOrderCrossA = await insertFieldsFixture(ctx.db, "purchase", {
@@ -600,7 +599,7 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       statedTotal: 5_200n,
     });
 
-    // 6. Unpaid order vs already paid itemized Purchase across stores within 1 day (not both numbered) -> possible.
+    // 6a. Unpaid order vs already paid itemized Purchase across stores within 1 day (not both numbered) -> possible.
     const unpaidCross = await insertFieldsFixture(ctx.db, "purchase", {
       vendorId: storeCrossA.id,
       date: "2026-08-10",
@@ -632,6 +631,45 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       name: "Synthetic Item Line",
       cost: 6_300n,
       date: "2026-08-11",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    // 6b. Foreign-priced unpaid order vs paid itemized Purchase at same store, same day, 0.2% apart -> possible.
+    const unpaidFxItemized = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeFxA.id,
+      date: "2026-09-10",
+      orderId: "FX-ITEM-1",
+      sourceCurrency: "EUR",
+      statedTotal: 10_000n,
+    });
+    const paidFxItemized = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeFxA.id,
+      date: "2026-09-10",
+      orderId: null,
+      statedTotal: 10_020n,
+    });
+    const paidFxTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-10",
+      amount: 10_020n,
+      merchant: "Synthetic Foreign Shop",
+    });
+    await getDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: paidFxTx.id,
+      purchaseId: paidFxItemized.id,
+      amountMinor: 10_020n,
+      confirmsMerchant: true,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: paidFxItemized.id,
+      name: "Synthetic Typed Line",
+      cost: 10_020n,
+      date: "2026-09-10",
       costType: "materials",
       lineBasis: "item_line",
       lineKind: "principal",
@@ -687,6 +725,11 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     expect(
       byKey.get(
         canonicalPairKey("purchase", unpaidCross.id, paidItemizedCross.id),
+      ),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", unpaidFxItemized.id, paidFxItemized.id),
       ),
     ).toMatchObject({ rank: "possible" });
   });

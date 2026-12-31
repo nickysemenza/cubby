@@ -47,7 +47,7 @@ function makeRecord(
     hasItemizedLines: false,
     isBankOnly: false,
     storedValueMinor: 0n,
-    linkedMails: [],
+    linkedMailOrderKeys: [],
     trackingNumbers: [],
     items: [],
     ...overrides,
@@ -218,7 +218,7 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
           id: PUR_2,
           vendorId: VENDOR_B,
           orderId: null,
-          linkedMails: [{ emailId: "mail-1", orderKeys: ["Order #a-100"] }],
+          linkedMailOrderKeys: ["Order #a-100"],
         }),
       ),
     );
@@ -272,32 +272,7 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
     expect(diffTotals.codes).toContain("shared_order_number_both_numbered");
   });
 
-  it("caps shared order or tracking number at weak when both Purchases have their own numbers via separate emails", () => {
-    const sharedOrderCrossStore = evalRank(
-      pair(
-        makeRecord({
-          id: PUR_1,
-          vendorId: VENDOR_A,
-          orderId: "A-100",
-          statedTotalMinor: 3_500n,
-          expenseTotalMinor: 3_500n,
-          linkedMails: [{ emailId: "mail-a", orderKeys: ["A-100"] }],
-        }),
-        makeRecord({
-          id: PUR_2,
-          vendorId: VENDOR_B,
-          orderId: "P-900",
-          statedTotalMinor: 4_500n,
-          expenseTotalMinor: 4_500n,
-          linkedMails: [{ emailId: "mail-b", orderKeys: ["A-100"] }],
-        }),
-      ),
-    );
-    expect(sharedOrderCrossStore.rank).toBe("possible");
-    expect(sharedOrderCrossStore.codes).toContain(
-      "shared_order_number_both_numbered",
-    );
-
+  it("caps shared tracking number at weak when both Purchases have their own numbers", () => {
     const sharedTrackingCrossStore = evalRank(
       pair(
         makeRecord({
@@ -318,12 +293,7 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
     expect(sharedTrackingCrossStore.codes).toContain("shared_tracking_number");
   });
 
-  it("emits no positive evidence when two Purchases with different own order numbers are only mentioned in the same email (keeps against at same store)", () => {
-    const sharedMail = {
-      emailId: "mail-shared",
-      orderKeys: ["ORD-1", "ORD-2"],
-      trackingNumbers: ["1Z999AA101"],
-    };
+  it("emits no positive email evidence when two Purchases have different own order numbers (any email, any store; keeps against at same store)", () => {
     const sameStore = evalRank(
       pair(
         makeRecord({
@@ -331,14 +301,14 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
           vendorId: VENDOR_A,
           orderId: "ORD-1",
           statedTotalMinor: 3_000n,
-          linkedMails: [sharedMail],
+          linkedMailOrderKeys: ["ORD-1", "ORD-2"],
         }),
         makeRecord({
           id: PUR_2,
           vendorId: VENDOR_A,
           orderId: "ORD-2",
           statedTotalMinor: 4_000n,
-          linkedMails: [sharedMail],
+          linkedMailOrderKeys: ["ORD-1"],
         }),
       ),
     );
@@ -352,14 +322,14 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
           vendorId: VENDOR_A,
           orderId: "ORD-1",
           statedTotalMinor: 3_000n,
-          linkedMails: [sharedMail],
+          linkedMailOrderKeys: ["ORD-1"],
         }),
         makeRecord({
           id: PUR_2,
           vendorId: VENDOR_B,
           orderId: "ORD-2",
           statedTotalMinor: 4_000n,
-          linkedMails: [sharedMail],
+          linkedMailOrderKeys: ["ORD-1"],
         }),
       ),
     );
@@ -751,32 +721,104 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     ).toBe("none");
   });
 
-  it("matches unpaid order vs already paid itemized Purchase across stores within 1 day as weak unless both have own order numbers", () => {
+  it("matches unpaid order vs already paid itemized Purchase (same or different store, exact or foreign-priced <=1%) within 1 day as weak unless both have own order numbers", () => {
     const unpaid = makeRecord({
       id: PUR_1,
       vendorId: VENDOR_A,
       date: "2026-03-10",
       orderId: "ORD-1",
-      statedTotalMinor: 7_500n,
-      expenseTotalMinor: 7_500n,
+      statedTotalMinor: 10_000n,
+      expenseTotalMinor: 10_000n,
     });
     const paidItemized = makeRecord({
       id: PUR_2,
       vendorId: VENDOR_B,
       date: "2026-03-11",
       orderId: null,
-      statedTotalMinor: 7_500n,
-      expenseTotalMinor: 7_500n,
-      bankAllocationTotalMinor: 7_500n,
+      statedTotalMinor: 10_000n,
+      expenseTotalMinor: 10_000n,
+      bankAllocationTotalMinor: 10_000n,
       allocationCount: 1,
       hasItemizedLines: true,
       isBankOnly: false,
     });
 
+    // Cross-store exact within 1 day -> weak.
     expect(evalRank(pair(unpaid, paidItemized))).toMatchObject({
       rank: "possible",
-      codes: ["cross_store_exact_total_near_date"],
+      codes: ["unpaid_vs_paid_itemized_match"],
     });
+    // Same-store exact within 1 day -> weak.
+    expect(
+      evalRank(pair(unpaid, { ...paidItemized, vendorId: VENDOR_A })),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["unpaid_vs_paid_itemized_match"],
+    });
+    // Same-store foreign-priced unpaid order vs typed-in paid itemized Purchase 0.2% apart, same day -> weak.
+    expect(
+      evalRank(
+        pair(
+          { ...unpaid, isForeignPriced: true },
+          {
+            ...paidItemized,
+            vendorId: VENDOR_A,
+            date: "2026-03-10",
+            statedTotalMinor: 10_020n,
+            expenseTotalMinor: 10_020n,
+            bankAllocationTotalMinor: 10_020n,
+          },
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["unpaid_vs_paid_itemized_match"],
+    });
+    // Cross-store foreign-priced unpaid order within 1% and 1 day -> weak.
+    expect(
+      evalRank(
+        pair(
+          { ...unpaid, isForeignPriced: true },
+          {
+            ...paidItemized,
+            statedTotalMinor: 10_100n,
+            expenseTotalMinor: 10_100n,
+            bankAllocationTotalMinor: 10_100n,
+          },
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["unpaid_vs_paid_itemized_match"],
+    });
+    // Foreign-priced > 1% -> none; non-foreign 0.2% -> none.
+    expect(
+      evalRank(
+        pair(
+          { ...unpaid, isForeignPriced: true },
+          {
+            ...paidItemized,
+            vendorId: VENDOR_A,
+            date: "2026-03-10",
+            statedTotalMinor: 10_101n,
+            expenseTotalMinor: 10_101n,
+            bankAllocationTotalMinor: 10_101n,
+          },
+        ),
+      ).rank,
+    ).toBe("none");
+    expect(
+      evalRank(
+        pair(unpaid, {
+          ...paidItemized,
+          vendorId: VENDOR_A,
+          date: "2026-03-10",
+          statedTotalMinor: 10_020n,
+          expenseTotalMinor: 10_020n,
+          bankAllocationTotalMinor: 10_020n,
+        }),
+      ).rank,
+    ).toBe("none");
     // 2 days apart -> none.
     expect(
       evalRank(pair(unpaid, { ...paidItemized, date: "2026-03-12" })).rank,
@@ -785,13 +827,9 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     expect(
       evalRank(pair(unpaid, { ...paidItemized, orderId: "ORD-2" })).rank,
     ).toBe("none");
-    // Same store -> none.
-    expect(
-      evalRank(pair(unpaid, { ...paidItemized, vendorId: VENDOR_A })).rank,
-    ).toBe("none");
     // Order fully covered by store credit -> none.
     expect(
-      evalRank(pair({ ...unpaid, storedValueMinor: 7_500n }, paidItemized))
+      evalRank(pair({ ...unpaid, storedValueMinor: 10_000n }, paidItemized))
         .rank,
     ).toBe("none");
   });
@@ -1083,13 +1121,12 @@ describe("Issue #6325 examples and acceptance criteria", () => {
       orderId: "P-900",
       date: "2026-03-10",
       statedTotalMinor: 3_500n,
-      linkedMails: [{ emailId: "mail-ship", orderKeys: ["A-100"] }],
+      linkedMailOrderKeys: ["A-100"],
       items: [{ productId: PROD_1, title: "Linen Napkin Set" }],
     });
     const bothNumbered = evalRank(pair(marketplace, numberedOlder));
     expect(bothNumbered.rank).toBe("likely");
-    expect(bothNumbered.codes).toContain("shared_order_number_both_numbered");
-    expect(bothNumbered.codes).toContain("same_item_same_total_same_day");
+    expect(bothNumbered.codes).toEqual(["same_item_same_total_same_day"]);
 
     const unnumberedOlder = makeRecord({
       ...numberedOlder,

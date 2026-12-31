@@ -30,7 +30,6 @@ import {
   type PurchaseDuplicateEvidence,
   type PurchaseDuplicateItem,
   type PurchaseDuplicateRecord,
-  type PurchaseLinkedMail,
   type PurchasePairCandidate,
   type PurchaseSplitGroupCandidate,
 } from "~/domains/purchase/server/policy/duplicates";
@@ -602,7 +601,6 @@ async function hydratePurchaseRecords(
       ),
     q.execute<{
       purchase_id: string;
-      email_id: string;
       ledger_party_id: string;
       order_keys: string[] | null;
       tracking_numbers: string[] | null;
@@ -620,7 +618,6 @@ async function hydratePurchaseRecords(
       )
       SELECT
         l.purchase_id::text AS purchase_id,
-        e.id::text AS email_id,
         e."ledgerPartyId"::text AS ledger_party_id,
         CASE WHEN jsonb_typeof(e."orderKeys") = 'array'
           THEN ARRAY(SELECT jsonb_array_elements_text(e."orderKeys"))
@@ -715,30 +712,22 @@ async function hydratePurchaseRecords(
     );
   }
 
-  const linkedMailsByPurchase = new Map<string, PurchaseLinkedMail[]>();
+  const mailOrderKeysByPurchase = new Map<string, Set<string>>();
   const trackingByPurchase = new Map<string, Set<string>>();
   const mailPartiesByPurchase = new Map<string, Set<string>>();
 
   for (const row of linkedEmailRows.rows) {
     addToMapSet(mailPartiesByPurchase, row.purchase_id, row.ledger_party_id);
-    const normalizedKeys = [
-      ...new Set((row.order_keys ?? []).map(normalizeOrderKey).filter(Boolean)),
-    ].sort();
-    const normalizedTracking = [
-      ...new Set(
-        (row.tracking_numbers ?? [])
-          .map(shipmentTrackingComparisonKey)
-          .filter(Boolean),
-      ),
-    ].sort();
-    const list = linkedMailsByPurchase.get(row.purchase_id);
-    const entry: PurchaseLinkedMail = {
-      emailId: row.email_id,
-      orderKeys: normalizedKeys,
-      trackingNumbers: normalizedTracking,
-    };
-    if (list) list.push(entry);
-    else linkedMailsByPurchase.set(row.purchase_id, [entry]);
+    for (const rawKey of row.order_keys ?? []) {
+      const normalized = normalizeOrderKey(rawKey);
+      if (normalized) {
+        addToMapSet(mailOrderKeysByPurchase, row.purchase_id, normalized);
+      }
+    }
+    for (const num of row.tracking_numbers ?? []) {
+      const key = shipmentTrackingComparisonKey(num);
+      if (key) addToMapSet(trackingByPurchase, row.purchase_id, key);
+    }
   }
 
   for (const row of shipmentRows) {
@@ -783,10 +772,12 @@ async function hydratePurchaseRecords(
 
     const alloc = allocationsByPurchase.get(row.id) ?? { count: 0, total: 0n };
     const obs = observationByPurchase.get(row.id);
-    const linkedMails = linkedMailsByPurchase.get(row.id) ?? [];
+    const linkedMailOrderKeys = [
+      ...(mailOrderKeysByPurchase.get(row.id) ?? []),
+    ].sort();
     const hasOrderEvidence =
       normalizeOrderKey(row.orderId ?? "") !== "" ||
-      linkedMails.some((mail) => mail.orderKeys.length > 0) ||
+      linkedMailOrderKeys.length > 0 ||
       obs !== undefined;
     const mailParties = mailPartiesByPurchase.get(row.id);
     const soleMailParty =
@@ -826,7 +817,7 @@ async function hydratePurchaseRecords(
       hasItemizedLines,
       isBankOnly: alloc.count > 0 && !hasItemizedLines && !hasOrderEvidence,
       storedValueMinor: storedValueByPurchase.get(row.id) ?? 0n,
-      linkedMails,
+      linkedMailOrderKeys,
       trackingNumbers: [...(trackingByPurchase.get(row.id) ?? [])].sort(),
       items,
     });

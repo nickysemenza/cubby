@@ -61,6 +61,13 @@ export type DuplicateEvidenceFactsByCode = {
     readonly differenceMinor: bigint;
     readonly daysApart: number;
   };
+  readonly unpaid_vs_paid_itemized_match: {
+    readonly orderTotalMinor: bigint;
+    readonly paidTotalMinor: bigint;
+    readonly differenceMinor: bigint;
+    readonly sameStore: boolean;
+    readonly daysApart: number;
+  };
   readonly same_store_near_total: {
     readonly orderTotalMinor: bigint;
     readonly chargeTotalMinor: bigint;
@@ -186,6 +193,17 @@ export const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
     `Exact total ${formatUsdMinor(amountMinor)} across stores (${formatDaysApart(daysApart)})`,
   cross_store_foreign_near_total: ({ differenceMinor, daysApart }) =>
     `Foreign-priced total within ${formatUsdMinor(differenceMinor)} across stores (${formatDaysApart(daysApart)})`,
+  unpaid_vs_paid_itemized_match: ({
+    orderTotalMinor,
+    differenceMinor,
+    sameStore,
+    daysApart,
+  }) => {
+    const storeScope = sameStore ? "same store" : "across stores";
+    return differenceMinor === 0n
+      ? `Exact total ${formatUsdMinor(orderTotalMinor)} against a paid itemized purchase (${storeScope}, ${formatDaysApart(daysApart)})`
+      : `Foreign-priced total within ${formatUsdMinor(differenceMinor)} of a paid itemized purchase (${storeScope}, ${formatDaysApart(daysApart)})`;
+  },
   same_store_near_total: ({ differenceMinor, daysApart }) =>
     `Same store within ${formatUsdMinor(differenceMinor)} (${formatDaysApart(daysApart)})`,
   same_store_stored_value_gap: ({ storedValueMinor, daysApart }) =>
