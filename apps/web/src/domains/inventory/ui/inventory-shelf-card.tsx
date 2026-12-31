@@ -73,7 +73,7 @@ export function InventoryPriceDisplay({
     return (
       <span
         className="inline-flex items-baseline gap-1 font-mono font-medium text-muted-foreground tabular-nums"
-        title="Saved product price (no recorded purchase valuation)"
+        title="Product valuation price per item (paid average, else best saved Price); this stock entry has no valuation"
       >
         <span className="font-sans text-2xs font-medium tracking-[0.02em] text-muted-foreground">
           List

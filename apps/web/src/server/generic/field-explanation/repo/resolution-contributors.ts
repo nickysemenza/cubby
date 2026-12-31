@@ -787,7 +787,7 @@ async function productPriceEvidence(
   const savedPrice = resolution.fallbackSource ?? null;
   const steps: Step[] = [
     {
-      title: "Expense-derived unit price",
+      title: "Average paid per item",
       ref: null,
       value: savedPrice ? null : resolution.fallbackValue,
       assigned: !savedPrice && resolution.fallbackValue !== null,
@@ -830,7 +830,7 @@ async function productPriceEvidence(
               {
                 text:
                   row.productQuantity === null
-                    ? "Excluded from the unit-price numerator and denominator"
+                    ? "Excluded from the average paid per item"
                     : row.productQuantity === 0
                       ? "Cost contributes without additional units."
                       : row.depth === 0

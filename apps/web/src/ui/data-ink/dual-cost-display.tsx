@@ -6,6 +6,13 @@ import { isMeaningfulCostDelta } from "~/lib/quantity-presentation-core";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
+ * Checkout minus used. Both cover the same amount left to buy, so either sign
+ * can come from this package's price as well as from leftovers.
+ */
+const signedDifference = (delta: number) =>
+  `${delta < 0 ? "-" : "+"}${formatCurrency(Math.abs(delta))}`;
+
+/**
  * Shared dual-cost readout used across Shopping List, Meal detail, and Recipe
  * detail: shows both fractional consumption cost ("used") AND whole-package
  * checkout cost ("to buy", including leftover package overages), plus honest
@@ -27,7 +34,7 @@ export function DualCostSummaryInline({
       ? "Unknown"
       : `~${formatCurrency(summary.usedTotal)}${summary.usedUnknownCount > 0 ? " (partial)" : ""}`;
   const checkoutText = `~${formatCurrency(summary.checkoutTotal)}`;
-  const overageText = `${summary.overageDelta >= 0 ? "+" : "-"}${formatCurrency(Math.abs(summary.overageDelta))}`;
+  const difference = signedDifference(summary.overageDelta);
 
   // A partial checkout total is shown beside the used total, with what it omits.
   const anyCheckout = summary.checkoutUnknownCount < summary.pricedCount;
@@ -85,7 +92,7 @@ export function DualCostSummaryInline({
       content={
         <div className="space-y-1 py-0.5 text-left">
           <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
-            <span className="text-muted-foreground">Used in recipes</span>
+            <span className="text-background/75">Used in recipes</span>
             <span className="text-right font-mono tabular-nums">
               {usedText}
             </span>
@@ -93,21 +100,22 @@ export function DualCostSummaryInline({
             summary.usedUnknownCount === 0 &&
             summary.checkoutUnknownCount === 0 ? (
               <>
-                <span className="text-muted-foreground">
+                <span className="text-background/75">
                   Whole packages at checkout
                 </span>
                 <span className="text-right font-mono font-medium tabular-nums">
                   {checkoutText}
                 </span>
-                <span className="text-muted-foreground">Package overage</span>
-                <span className="text-right font-mono text-muted-foreground tabular-nums">
-                  {overageText}
+
+                <span className="text-background/75">Difference</span>
+                <span className="text-right font-mono text-background/75 tabular-nums">
+                  {difference}
                 </span>
               </>
             ) : null}
           </div>
           {summary.unpricedCount > 0 ? (
-            <div className="border-t border-border/60 pt-1 text-2xs text-muted-foreground">
+            <div className="border-t border-background/20 pt-1 text-2xs text-background/75">
               {summary.pricedCount} of {summary.totalCount} items priced
             </div>
           ) : null}
@@ -121,9 +129,9 @@ export function DualCostSummaryInline({
 
 /**
  * Compact per-row dual-cost cell for tables: renders fractional used cost and,
- * when whole-package checkout cost differs meaningfully (by >= $0.05), shows
- * the checkout cost beside it cleanly. An unknown checkout is never filled in
- * with the used cost: the cell shows what it has, labelled "used".
+ * when whole-package checkout cost differs meaningfully, shows both figures
+ * cleanly. An unknown checkout is never filled in with the used cost: the cell
+ * shows what it has, labelled "used".
  */
 export function DualCostCell({
   usedCost,
@@ -162,20 +170,15 @@ export function DualCostCell({
     );
   }
 
-  // One known figure shows alone, with no overage to compare.
+  // One known figure shows alone, with no difference to compare.
   const effectiveUsed = usedCost ?? knownCost;
   const effectiveCheckout = checkoutCost ?? effectiveUsed;
   const delta = effectiveCheckout - effectiveUsed;
-  // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
-  // stock meaningfully reduces checkout below used cost (more than the 5%
-  // package-count slack tolerance).
-  const hasOverage =
-    isMeaningfulCostDelta(
-      delta,
-      Math.max(Math.abs(effectiveUsed), Math.abs(effectiveCheckout)),
-    ) &&
-    (delta > 0 ||
-      (effectiveUsed > 0 && effectiveCheckout <= effectiveUsed * 0.94));
+  const hasMaterialDifference = isMeaningfulCostDelta(
+    delta,
+    Math.max(Math.abs(effectiveUsed), Math.abs(effectiveCheckout)),
+  );
+  const difference = signedDifference(delta);
 
   const primary = emphasize === "checkout" ? effectiveCheckout : effectiveUsed;
   const secondary =
@@ -185,12 +188,12 @@ export function DualCostCell({
     <span
       className={cn(
         "inline-flex items-baseline gap-1 font-mono tabular-nums",
-        hasOverage && "cursor-help",
+        hasMaterialDifference && "cursor-help",
         className,
       )}
     >
       <span>~{formatCurrency(primary)}</span>
-      {hasOverage ? (
+      {hasMaterialDifference ? (
         <span className="text-2xs text-muted-foreground">
           ({emphasize === "checkout" ? "used" : "buy"} ~
           {formatCurrency(secondary)})
@@ -199,24 +202,24 @@ export function DualCostCell({
     </span>
   );
 
-  if (!hasOverage) return content;
+  if (!hasMaterialDifference) return content;
 
   return (
     <LazyTooltip
       content={
         <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 py-0.5 text-xs">
-          <span className="text-muted-foreground">Used</span>
+          <span className="text-background/75">Used</span>
           <span className="text-right font-mono tabular-nums">
             ~{formatCurrency(effectiveUsed)}
           </span>
-          <span className="text-muted-foreground">Buy whole pkg</span>
+          <span className="text-background/75">Buy whole pkg</span>
           <span className="text-right font-mono font-medium tabular-nums">
             ~{formatCurrency(effectiveCheckout)}
           </span>
-          <span className="text-muted-foreground">Overage</span>
-          <span className="text-right font-mono text-muted-foreground tabular-nums">
-            {delta >= 0 ? "+" : "-"}
-            {formatCurrency(Math.abs(delta))}
+
+          <span className="text-background/75">Difference</span>
+          <span className="text-right font-mono text-background/75 tabular-nums">
+            {difference}
           </span>
         </div>
       }

@@ -7,11 +7,18 @@ import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { computeDualCost } from "~/lib/quantity-presentation";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
+import { Section } from "~/ui/surfaces/section";
 
 import { ShoppingCard } from "./shopping-card";
 import { ShoppingMatrix } from "./shopping-matrix";
-import { buildShoppingColumns, buildShoppingRows } from "./shopping-model";
+import {
+  buildShoppingColumns,
+  buildShoppingRows,
+  shoppingCostInputs,
+} from "./shopping-model";
 import { ShoppingTable } from "./shopping-table";
 
 const items = [
@@ -271,3 +278,101 @@ it("auto-expands category headers when toggling into category grouping", async (
   expect(await within(table).findByText("Grains & pasta")).toBeVisible();
   expect(within(table).getByText("Synthetic lentils")).toBeVisible();
 });
+
+const averageExceedsCheckoutItems = [
+  shoppingListItem.parse({
+    ...items[0],
+    ingredientId: "ING-5A2B",
+    name: "Synthetic heirloom tomatoes",
+    categoryName: "Produce",
+    basisUnit: "lb",
+    needValue: 2,
+    haveValue: null,
+    shortfall: 2,
+    status: "missing",
+    estimatedCost: 12,
+    checkoutCost: 9.5,
+  }),
+  shoppingListItem.parse({
+    ...items[0],
+    ingredientId: "ING-5A2C",
+    name: "Synthetic rolled oats",
+    categoryName: "Grains & pasta",
+    basisUnit: "g",
+    needValue: 500,
+    haveValue: null,
+    shortfall: 500,
+    status: "missing",
+    estimatedCost: 3.5,
+    checkoutCost: 4,
+  }),
+];
+
+it.each([1440, 375])(
+  "renders the shopping summary clearly when used exceeds checkout without pantry stock at %spx",
+  async (width) => {
+    await page.viewport(width, 900);
+    const rows = buildShoppingRows(averageExceedsCheckoutItems, excluded);
+    const summary = computeDualCost(shoppingCostInputs(rows));
+    render(
+      <div className="p-6">
+        <Section
+          title="To buy"
+          headingAs="h2"
+          count={rows.length}
+          caption={
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+              <span>
+                {rows.length} of {rows.length} left
+              </span>
+              <span>·</span>
+              <DualCostSummaryInline summary={summary} />
+            </span>
+          }
+        >
+          {width < 640 ? (
+            <div className="grid gap-2">
+              {rows.map((row) => (
+                <ShoppingCard
+                  key={row.key}
+                  row={row}
+                  excluded={excluded}
+                  onToggleCheck={() => {}}
+                />
+              ))}
+            </div>
+          ) : (
+            <ShoppingTable
+              rows={rows}
+              excluded={excluded}
+              onToggleCheck={() => {}}
+            />
+          )}
+        </Section>
+      </div>,
+      { wrapper: harness.wrapper },
+    );
+
+    const summaryEl = await screen.findByText(/to buy/);
+    await userEvent.hover(summaryEl);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Used in recipes");
+    expect(tooltip).toHaveTextContent("Whole packages at checkout");
+    expect(tooltip).toHaveTextContent("Difference");
+    expect(tooltip).toHaveTextContent("-$2");
+    expect(tooltip.textContent).not.toMatch(/overage/i);
+    expect(tooltip.textContent).not.toMatch(/pantry/i);
+
+    const captureDir = import.meta.env.VITE_SHOPPING_CAPTURE_DIR as
+      | string
+      | undefined;
+    const captureTag =
+      (import.meta.env.VITE_SHOPPING_CAPTURE_TAG as string | undefined) ??
+      "shot";
+    if (captureDir) {
+      await page.screenshot({
+        path: `${captureDir}/shopping-summary-${captureTag}-${width}.png`,
+      });
+    }
+  },
+);

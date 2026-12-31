@@ -231,11 +231,12 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         provenance: {
           kind: "derived",
-          sources: [{ label: "Product" }],
+          sources: [{ label: "Product saved Prices" }],
         },
         explanation: {
           ruleId: "wishlistItem.price",
-          description: "The linked Product's price in dollars.",
+          description:
+            "The linked Product's best saved Price per each (real Prices beat estimates; past purchases are not used).",
         },
         display: { preview: true, columnGroup: "Product", format: "currency" },
         validation: readOnly(z.number().nullable()),

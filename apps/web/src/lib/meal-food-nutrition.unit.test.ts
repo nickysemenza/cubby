@@ -10,7 +10,13 @@ import {
   productServingGrams,
 } from "./meal-food-nutrition";
 import { aggregateTotals } from "./nutrition-estimates";
-import { makeProduct } from "./recipe-costing.fixtures";
+import { computeRecipeCosting } from "./recipe-costing";
+import {
+  getName,
+  makeEntry,
+  makeProduct,
+  makeRootRecipe,
+} from "./recipe-costing.fixtures";
 
 describe("food logging amounts", () => {
   it("attributes verified gaps per nutrient through a serving and a meal", () => {
@@ -363,5 +369,80 @@ describe("food logging amounts", () => {
         nutrients: { kcal: 0 },
       }).success,
     ).toBe(true);
+  });
+
+  it("costs a directly logged Product from pricing.averagePrices ($4 paid + $6 saved -> $5)", () => {
+    const product = makeProduct("Synthetic cheese block", { price: 4 });
+    product.pricing.averagePrices = [
+      { unit: "each", price: 5, count: 2, estimated: false },
+    ];
+    const { totals } = calculateFoodAmount(
+      { value: 1, unit: "each" },
+      { kind: "product", product },
+    );
+    expect(totals.cost).toMatchObject({ status: "complete", lower: 5 });
+  });
+
+  it("costs a Product priced only per lb when logged directly", () => {
+    const product = makeProduct("Synthetic bulk squash", { price: null });
+    product.pricing.averagePrices = [
+      { unit: "lb", price: 8, count: 1, estimated: false },
+    ];
+    const { totals } = calculateFoodAmount(
+      { value: 8, unit: "oz" },
+      { kind: "product", product },
+    );
+    expect(totals.cost).toMatchObject({ status: "complete", lower: 4 });
+  });
+
+  it("costs one loose Product the same logged directly, through its Ingredient, and in a recipe", () => {
+    const onion = makeProduct("Synthetic Yellow Onion, 1 Each", { price: 4 });
+    onion.packageForm = null;
+    onion.pricing.averagePrices = [
+      { unit: "each", price: 5, count: 2, estimated: false },
+    ];
+    const direct = calculateFoodAmount(
+      { value: 1, unit: "whole" },
+      { kind: "product", product: onion },
+    );
+    const viaIngredient = calculateFoodAmount(
+      { value: 1, unit: "whole" },
+      {
+        kind: "ingredient",
+        ingredient: { naKinds: [], product: [onion] },
+      },
+    );
+    const entry = makeEntry("ING-ONIN", "Synthetic onion", [
+      { value: 1, unit: "whole" },
+    ]);
+    const root = makeRootRecipe([entry]);
+    const ingredientId = entry.ingredient!.id;
+    const recipeCosting = computeRecipeCosting(
+      [root],
+      {
+        [ingredientId]: {
+          id: ingredientId,
+          name: "Synthetic onion",
+          naKinds: [],
+          product: [
+            {
+              ...onion,
+              averagePrices: onion.pricing.averagePrices,
+            },
+          ],
+        },
+      },
+      getName,
+    ).get(root.id);
+
+    expect(direct.totals.cost).toMatchObject({ status: "complete", lower: 5 });
+    expect(viaIngredient.totals.cost).toMatchObject({
+      status: "complete",
+      lower: 5,
+    });
+    expect(recipeCosting?.totals.estimates.cost).toMatchObject({
+      status: "complete",
+      lower: 5,
+    });
   });
 });

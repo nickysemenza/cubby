@@ -279,7 +279,7 @@ describe("Product valuation price resolution on canonical reads", () => {
       storedValue: null,
       value: 5,
       fallbackValue: 5,
-      source: "expense-derived unit price",
+      source: "average paid per item",
       sourceEntity: null,
       fallbackSource: null,
       matchesFallback: false,
@@ -574,7 +574,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(boughtRead?.fieldResolutions?.price).toMatchObject({
       value: 12,
       fallbackValue: 12,
-      source: "expense-derived unit price",
+      source: "average paid per item",
       sourceEntity: null,
       fallbackSource: null,
     });

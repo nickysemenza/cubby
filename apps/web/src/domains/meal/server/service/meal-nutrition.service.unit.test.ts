@@ -21,6 +21,7 @@ import * as ingredientWithFood from "~/domains/ingredient/server/repo/ingredient
 import { dailyIntake } from "~/domains/meal/server/operations.server";
 import * as foodRepo from "~/domains/meal/server/repo/food";
 import { productScaffold } from "~/domains/product/server/repo/crud";
+import * as productPricing from "~/domains/product/server/repo/pricing";
 import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
 import { createIntakeClock, mealTargetTime } from "~/lib/meal-intake";
 import { mock } from "~/lib/test/mock-schema";
@@ -669,6 +670,9 @@ describe("meal nutrition intake unification", () => {
         started.push("products");
         return productGate.promise as never;
       });
+    const priceSpy = vi
+      .spyOn(productPricing, "loadStoredCostingPrices")
+      .mockResolvedValue(new Map());
     const ingredientSpy = vi
       .spyOn(ingredientWithFood, "getCostingIngredientsByIDs")
       .mockImplementation(() => {
@@ -856,6 +860,7 @@ describe("meal nutrition intake unification", () => {
     } finally {
       envelopeSpy.mockRestore();
       productSpy.mockRestore();
+      priceSpy.mockRestore();
       ingredientSpy.mockRestore();
     }
   });

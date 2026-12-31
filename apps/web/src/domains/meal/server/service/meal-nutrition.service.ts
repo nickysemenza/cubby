@@ -38,6 +38,7 @@ import {
 } from "~/domains/meal/server/repo/portions";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
+import { loadStoredCostingPrices } from "~/domains/product/server/repo/pricing";
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import {
   batchEnrichWithFood,
@@ -68,10 +69,10 @@ import {
 
 const nutritionProduct = rawProductDetail.pick({
   id: true,
+  name: true,
+  packageForm: true,
   brandName: true,
   price: true,
-  // Costing prefers the retained effective price over the manual assignment.
-  pricing: true,
   unitMappings: true,
   labelNutrition: true,
   primaryGtin: true,
@@ -96,19 +97,23 @@ async function loadFoodSources(
   const ingredientIds = [...new Set(wanted.ingredientIds)];
   const [products, ingredients] = await Promise.all([
     productCodes.length
-      ? productScaffold
-          .get(
+      ? Promise.all([
+          productScaffold.get(
             db,
             productCodes.map((code) => code.toUpperCase()),
             Object.keys(nutritionProduct.shape),
-          )
-          .then(({ data }) =>
-            batchEnrichWithFood(
-              data.map((row) => nutritionProduct.parse(row)),
-              foodLookupParamFromProduct,
-              usdaClient,
-            ),
-          )
+          ),
+          loadStoredCostingPrices(db, productCodes),
+        ]).then(([{ data }, prices]) => {
+          return batchEnrichWithFood(
+            data.map((row) => {
+              const parsed = nutritionProduct.parse(row);
+              return { ...parsed, ...prices.get(parsed.id) };
+            }),
+            foodLookupParamFromProduct,
+            usdaClient,
+          );
+        })
       : Promise.resolve([]),
     (async () => {
       const initialIngredients = ingredientIds.length

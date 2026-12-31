@@ -167,6 +167,10 @@ describe("inventory-shelf-card", () => {
     );
     expect(screen.getByText("List")).toBeVisible();
     expect(screen.getByText("$195")).toBeVisible();
+    expect(screen.getByText("List").parentElement).toHaveAttribute(
+      "title",
+      "Product valuation price per item (paid average, else best saved Price); this stock entry has no valuation",
+    );
 
     rerender(
       <InventoryPriceDisplay

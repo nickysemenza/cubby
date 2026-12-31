@@ -125,7 +125,7 @@ describe("computeDualCost", () => {
     expect(summary.hasOverages).toBe(false);
   });
 
-  it("retains dual cost when pantry stock reduces checkout meaningfully below used cost", () => {
+  it("retains dual cost when checkout is materially lower than used", () => {
     const summary = computeDualCost([
       { estimatedCost: 10.0, checkoutCost: 5.0 },
     ]);

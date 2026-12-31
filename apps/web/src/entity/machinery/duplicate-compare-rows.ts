@@ -797,7 +797,7 @@ export function buildProductCompareRows(
     ),
     makeRow(
       "price",
-      "Price",
+      "Valuation price",
       map((record) => currencyCell(fieldValueOf(record.fields.price))),
     ),
     makeRow(

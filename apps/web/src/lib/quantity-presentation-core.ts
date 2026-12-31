@@ -566,8 +566,9 @@ export function computeDualCost(
     usedTotal,
     checkoutTotal,
     overageDelta,
-    // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
-    // stock meaningfully reduces checkout below used cost.
+    // Show dual cost whenever whole-package checkout differs from used cost by
+    // at least $0.05 in either direction: leftovers make it higher, and a
+    // package cheaper than the average price makes it lower.
     hasOverages: isMeaningfulCostDelta(overageDelta, comparisonScale),
     pricedCount,
     totalCount,

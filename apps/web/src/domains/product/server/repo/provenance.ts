@@ -714,7 +714,7 @@ function buildProductPriceFact(
   }
   return makeFactRow({
     id: "unit-price",
-    label: "Unit price & spend",
+    label: "Price & spend",
     effectiveValue: candidates.find((c) => c.status === "won")?.value ?? null,
     // The valuation `price` field: its check (`product_price`) is placed there.
     whyField: "price",
@@ -726,7 +726,7 @@ function buildProductPriceFact(
               idSeed: `${code}:price:unset`,
               layerKey: "order",
               sourceLabel: "Pricing",
-              value: "No purchase or reference price recorded",
+              value: "No purchase or saved Price recorded",
               status: "unset",
             }),
           ],
