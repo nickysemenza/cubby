@@ -264,26 +264,3 @@
   border-top: 1px solid var(--border);
   font-weight: 600;
 }
-
-.section-frame:not([hidden]) ~ .purchase-receipt-fulfillment:not([hidden]),
-.purchase-receipt-fulfillment
-  > .section-frame:not([hidden])
-  + div:not([hidden]) {
-  border-top: 1px solid var(--hairline-soft);
-}
-
-@container record (min-width: 63rem) {
-  .purchase-receipt-fulfillment:not([hidden]):has(
-      > .section-frame:not([hidden]) + div:not([hidden])
-    ) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .purchase-receipt-fulfillment
-    > .section-frame:not([hidden])
-    + div:not([hidden]) {
-    border-top: 0;
-    border-inline-start: 1px solid var(--hairline-soft);
-  }
-}
