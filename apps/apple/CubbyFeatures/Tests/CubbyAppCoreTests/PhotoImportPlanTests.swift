@@ -136,6 +136,24 @@ struct PhotoImportPlanTests {
         #expect(manifest.planGroups.map(\.photoIDs) == [["z"], ["a"]])
     }
 
+    @Test func aLaterSittingNeverJoinsAMealAlreadyAssigned() throws {
+        let manifest = try manifest(
+            [item("a", 11, 0), item("b", 11, 50), item("c", 12, 40)], meals: .loaded([]))
+        #expect(manifest.planGroups.count == 1)
+        let assigned = manifest.assignments["a"]?.createDraft?.id
+        manifest.handedOffPhotoIDs = ["a"]
+        manifest.typeScopes["b"] = .type(.expense)
+        manifest.placeMeals()
+        #expect(manifest.assignments["c"]?.createDraft != nil)
+        #expect(manifest.assignments["c"]?.createDraft?.id != assigned)
+
+        // Taken minutes after the assigned one, so it is still that meal.
+        manifest.typeScopes["b"] = nil
+        manifest.typeScopes["c"] = .type(.expense)
+        manifest.placeMeals()
+        #expect(manifest.assignments["b"]?.createDraft?.id == assigned)
+    }
+
     @Test func aMealTheMemberJoinedKeepsItsSlotWhenAnEarlierPhotoArrives() throws {
         let manifest = try manifest(
             [item("early", 11, 0), item("noon", 11, 55), item("late", 12, 50), item("stray", 20)],

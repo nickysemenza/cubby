@@ -112,6 +112,8 @@ package final class PhotoImportManifest {
 
     package func selectPhotos(_ ids: [String]) {
         guard !isCommitting else { return }
+        // A lookup still running was asked about the photos selected before.
+        assignmentRevision += 1
         selectedIDs = editable(Set(ids).intersection(items.map(\.id)))
         focusedItemID = items.first(where: { selectedIDs.contains($0.id) })?.id
     }

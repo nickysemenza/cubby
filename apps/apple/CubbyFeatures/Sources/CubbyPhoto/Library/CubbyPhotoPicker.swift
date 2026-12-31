@@ -636,19 +636,36 @@ private struct PhotoPickerPresentations: ViewModifier {
     let onCamera: (Data) -> Void
     let onFiles: ([URL]) -> Void
     let onOpenRecord: (String) -> Void
+    /// Photos only this view still holds, waiting for the open sheet to close.
+    @State private var returned: [PhotoSelectionItem] = []
 
     /// Photos that came back uncommitted. The grid can select its own again; a camera shot or an
-    /// imported file lives nowhere else, so its sheet reopens unless it never closed.
+    /// imported file lives nowhere else, so its sheet reopens, after whatever is open now.
     private func restore(_ items: [PhotoSelectionItem]) {
         guard items.allSatisfy({ appModel.photoLibrary.asset(for: $0.id) != nil }) else {
-            if assignBatch == nil { assignBatch = PhotoSelectionBatch(items: items, appModel: appModel) }
+            // Its own sheet is still open and has them back already.
+            let open = Set(assignBatch?.manifest.items.map(\.id) ?? [])
+            returned += items.filter { !open.contains($0.id) }
+            reopenReturned()
             return
         }
         model.restoreSelection(items.map(\.id))
     }
 
+    private func reopenReturned() {
+        guard !returned.isEmpty, !isPresenting else { return }
+        assignBatch = PhotoSelectionBatch(items: returned, appModel: appModel)
+        returned = []
+    }
+
+    private var isPresenting: Bool {
+        preview != nil || inspecting != nil || assignBatch != nil || pendingRun != nil || runBatch != nil
+            || showsCamera || showsCameraDenied || showsFiles
+    }
+
     func body(content: Content) -> some View {
         content
+            .onChange(of: isPresenting) { _, _ in reopenReturned() }
             .photoPreviewPresentation(item: $preview) { target in
                 PhotoPickerPreview(
                     start: target.id, ids: model.actions.orderedIDs, model: model, onOpenRecord: onOpenRecord)

@@ -328,7 +328,7 @@ extension PhotoImportManifest {
                 }
             },
             isComplete: { if case .loaded = mealWindow { true } else { false } }())
-        let newMealKeys = draftKeys(for: plan)
+        let newMealKeys = draftKeys(for: plan, option: create)
 
         for photo in photos {
             if typeScopes[photo.id] == nil { suggestedSourceTypes[photo.id] = .meal }
@@ -362,14 +362,18 @@ extension PhotoImportManifest {
 
     /// One draft key per sitting, by the sitting's first photo. A sitting keeps the key any of its
     /// photos had before, so a photo the member already moved into it still shares its new meal.
-    private func draftKeys(for plan: [String: PhotoMealPlanner.Placement]) -> [String: String] {
+    private func draftKeys(
+        for plan: [String: PhotoMealPlanner.Placement], option: PhotoDestinationOption
+    ) -> [String: String] {
         var sittings: [String: [String]] = [:]
         for (id, placement) in plan {
             if case .new(_, _, let sitting) = placement { sittings[sitting, default: []].append(id) }
         }
         // When a sitting splits, the part with the photo the key is named after keeps it.
         let claims = sittings.map { sitting, ids in
-            let known = Set(ids.compactMap { newMealKeys[$0] }).sorted()
+            let known = Set(ids.compactMap { newMealKeys[$0] }).sorted().filter {
+                !isSavedElsewhere(newMealDraftID(option, key: "\(planID):\($0)"), from: ids)
+            }
             return (sitting: sitting, own: known.first(where: ids.contains), known: known)
         }.sorted { ($0.own == nil ? 1 : 0, $0.sitting) < ($1.own == nil ? 1 : 0, $1.sitting) }
         var taken: Set<String> = []
@@ -377,10 +381,28 @@ extension PhotoImportManifest {
             var key =
                 ([claim.own].compactMap(\.self) + claim.known + [claim.sitting])
                 .first { !taken.contains($0) } ?? claim.sitting
-            while taken.contains(key) { key += "+" }
+            while taken.contains(key)
+                || isSavedElsewhere(
+                    newMealDraftID(option, key: "\(planID):\(key)"), from: sittings[claim.sitting] ?? [])
+            { key += "+" }
             taken.insert(key)
             keys[claim.sitting] = key
         }
+    }
+
+    /// Whether already assigned photos are making this draft's meal and none was taken close enough
+    /// to `photoIDs` to be the same sitting.
+    private func isSavedElsewhere(_ draftID: String, from photoIDs: [String]) -> Bool {
+        let dates = items.filter { photoIDs.contains($0.id) }.compactMap(\.capturedAt)
+        let holders = items.filter { isLocked($0.id) && assignments[$0.id]?.createDraft?.id == draftID }
+        return !holders.isEmpty
+            && !holders.compactMap(\.capturedAt).contains { held in
+                dates.contains { abs($0.timeIntervalSince(held)) <= PhotoMealPlanner.sittingGap }
+            }
+    }
+
+    private func newMealDraftID(_ option: PhotoDestinationOption, key: String) -> String {
+        "\(option.id):new:\(key)"
     }
 
     /// The assignment other photos already hold for the same new record, if any.
@@ -402,7 +424,7 @@ extension PhotoImportManifest {
             title: "New \(label.lowercased())", replaceConfirmed: false,
             evidence: "No meal recorded then",
             createDraft: PhotoCreateDraft(
-                id: "\(option.id):new:\(key)", route: option.route, source: nil, body: body,
+                id: newMealDraftID(option, key: key), route: option.route, source: nil, body: body,
                 title: "New \(label.lowercased())", captureDate: capturedAt),
             decision: decision)
     }

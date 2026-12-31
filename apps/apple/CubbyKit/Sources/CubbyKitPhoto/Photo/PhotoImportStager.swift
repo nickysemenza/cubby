@@ -404,6 +404,9 @@ public actor PhotoStagingSession {
                         onUpload?(.finished(result.id))
                         await self.record(
                             PhotoStagedImage(imageID: result.imageID, reusedExisting: false), for: result.id)
+                    } else {
+                        // Whoever waits for this photo can retry it now.
+                        await self.settle(result.id)
                     }
                     onFileDone()
                 })

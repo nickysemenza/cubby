@@ -43,7 +43,7 @@ package enum PhotoMealPlanner {
 
     /// Photos this far apart can still be one sitting, so a meal that runs past a slot's cutoff
     /// starts one new meal, not two.
-    private static let sittingGap: TimeInterval = 60 * 60
+    static let sittingGap: TimeInterval = 60 * 60
 
     /// Photos missing from the result have no place yet. Pass `isComplete: false` while any meal
     /// in the window may be missing: a new meal is only proposed once none was found.
