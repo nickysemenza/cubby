@@ -22,6 +22,7 @@ type AdvisoryLockNamespace =
   | "health-member"
   | "health-archive-object"
   | "email-reconcile"
+  | "vendor-sender-question"
   | "purchase-gap"
   | "source-reminder"
   | "product-rating"

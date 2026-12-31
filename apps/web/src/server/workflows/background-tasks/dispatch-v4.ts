@@ -275,6 +275,10 @@ const admitRetainedMailClassification = lazyJob(
     import("~/domains/purchase-import/server/service/gmail/retained-classification-admission"),
   "admitRetainedMailClassification",
 );
+const syncVendorSenderNeedsYouForEmailPostCommit = lazyJob(
+  () => import("~/domains/purchase-import/server/repo/vendor-sender-question"),
+  "syncVendorSenderNeedsYouForEmailPostCommit",
+);
 const registerShipmentWithParcel = lazyJob(
   () => import("~/domains/shipment/server/operations/parcel-sync"),
   "registerShipmentWithParcel",
@@ -1987,6 +1991,12 @@ async function runBackgroundJobV4(
       return;
     case "message_intake_process":
       await processMessageIntakeJob(db, message.receiptId);
+      return;
+    case "vendor_sender_question_sync":
+      await syncVendorSenderNeedsYouForEmailPostCommit(db, {
+        emailId: parseEntityId("email", message.emailId),
+        sender: message.sender,
+      });
       return;
     default: {
       const unreachable: never = message;

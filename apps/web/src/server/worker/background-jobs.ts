@@ -208,6 +208,19 @@ const messageIntakeProcessJobSchema = z.strictObject({
   receiptId: z.uuid(),
 });
 
+/**
+ * Durable retry for the post-commit `vendor_sender` Needs You sync. The
+ * synchronous hook in `scheduleVendorSenderNeedsYouSyncForEmail` enqueues one
+ * of these on a transient failure so the question converges on a later
+ * delivery without rejecting the already-committed outer write.
+ */
+const vendorSenderQuestionSyncJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("vendor_sender_question_sync"),
+  emailId: z.uuid(),
+  sender: z.string().nullable(),
+});
+
 export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
@@ -255,6 +268,7 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   parcelBurstSyncJobSchema,
   parcelRegisterShipmentJobSchema,
   messageIntakeProcessJobSchema,
+  vendorSenderQuestionSyncJobSchema,
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;

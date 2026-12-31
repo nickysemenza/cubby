@@ -1,8 +1,13 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
-import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type EmailId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import type { MailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import {
   vendorEmailSender,
@@ -14,20 +19,30 @@ import type { z } from "zod";
 
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
 import { isLessSpecificSiblingSender } from "~/domains/purchase-import/server/repo/sender-attribution";
-import { readSenderAttributionContext } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import {
+  readSenderAttributionContext,
+  type SenderAttributionVendorRow,
+} from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import {
   printsName,
-  senderProofVendor,
+  senderProofVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import {
   broadcastSender,
   distinctSenderDomain,
   senderAddress,
 } from "~/lib/vendor/domains";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAfterCommit,
+  repositoryMoneyLockEntry,
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   email,
   emailPurchaseLink,
@@ -35,14 +50,22 @@ import {
   runOperation,
   vendor,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
+import { reportServerError } from "~/server/errors/report-error";
+import { createLogger } from "~/server/observability/log";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 export const VENDOR_SENDER_CLUSTER_KEY = "vendor_sender";
+
+const vendorSenderQuestionLog = createLogger("vendor-sender-question");
 
 const VENDOR_SENDER_SEARCHES = [
   "vendor_order_email_senders",
@@ -144,138 +167,286 @@ function browserDomainMatches(
   );
 }
 
+const normalizeNameWords = (value: string): string =>
+  value
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+type ResolveCandidateInput = {
+  sender: string | null;
+  subject: string | null;
+  address: string;
+  domain: string;
+  explicitVendorId?: string | null;
+  waitingOnVendorId?: string | null;
+  attributedVendorId?: string | null;
+};
+
 /**
- * Resolves a single unambiguous live Vendor candidate for an unmapped sender.
- * Never guesses when zero or multiple Vendors match a signal tier.
+ * Pass-scoped in-memory snapshot of all live Vendors loaded in a single SQL
+ * query. Serves attribution preloading, website-domain sender proof, direct
+ * ref lookup, and Tier 1/2/3 candidate matching without repeating Vendor scans.
  */
-async function resolveVendorSenderCandidate(
-  db: Database,
-  input: {
-    sender: string | null;
-    subject: string | null;
-    address: string;
-    domain: string;
-    explicitVendorId?: string | null;
-    waitingOnVendorId?: string | null;
-    attributedVendorId?: string | null;
-  },
-): Promise<CandidateVendorRow | null> {
-  const q = repositoryQueries(db);
+class VendorCatalog {
+  readonly vendors: readonly CandidateVendorRow[];
+  private readonly byId = new Map<string, CandidateVendorRow>();
+  private readonly byShortcode = new Map<string, CandidateVendorRow>();
+  private readonly attributionVendorsByAddress = new Map<
+    string,
+    SenderAttributionVendorRow[]
+  >();
+  private readonly byBrowserDomainCache = new Map<
+    string,
+    CandidateVendorRow[]
+  >();
+  private byBrandNameKey: Map<string, CandidateVendorRow[]> | null = null;
+  private subjectByFirstWord: Map<
+    string,
+    Array<{ vendor: CandidateVendorRow; label: string }>
+  > | null = null;
+  private readonly subjectMatchCache = new Map<
+    string,
+    CandidateVendorRow | null
+  >();
 
-  const directRef =
-    input.explicitVendorId ??
-    input.waitingOnVendorId ??
-    input.attributedVendorId ??
-    null;
-  if (directRef) {
-    const isShortcode = directRef.startsWith("VEN-");
-    const [direct] = await q
-      .select(candidateVendorColumns)
-      .from(vendor)
-      .where(
-        and(
-          isShortcode
-            ? eq(vendor.shortcode, directRef)
-            : eq(vendor.id, parseEntityId("vendor", directRef)),
-          notDeleted(vendor),
-        ),
-      )
-      .limit(1);
-    return direct && isCandidateVendorEligible(direct, input.address)
-      ? direct
-      : null;
-  }
+  constructor(vendors: readonly CandidateVendorRow[]) {
+    this.vendors = vendors;
+    for (const row of vendors) {
+      this.byId.set(row.id, row);
+      this.byShortcode.set(row.shortcode, row);
 
-  const liveVendors = await q
-    .select(candidateVendorColumns)
-    .from(vendor)
-    .where(notDeleted(vendor));
-
-  // Tier 1: exact registrable domain match against `Vendor.browserDomains`.
-  const byBrowserDomain = liveVendors.filter((row) =>
-    browserDomainMatches(row.browserDomains, input.domain),
-  );
-  if (byBrowserDomain.length === 1) {
-    return isCandidateVendorEligible(byBrowserDomain[0]!, input.address)
-      ? byBrowserDomain[0]!
-      : null;
-  }
-  if (byBrowserDomain.length > 1) return null;
-
-  // Tier 2: exact normalized display-name match against Vendor name or aliases.
-  const displayName = extractSenderDisplayName(input.sender);
-  const displayKey = displayName ? brandNameKey(displayName) : "";
-  if (displayKey.length >= MIN_DISPLAY_NAME_LENGTH) {
-    const byDisplayName = liveVendors.filter((row) =>
-      [row.name, ...row.aliases].some(
-        (label) => brandNameKey(label) === displayKey,
-      ),
-    );
-    if (byDisplayName.length === 1) {
-      return isCandidateVendorEligible(byDisplayName[0]!, input.address)
-        ? byDisplayName[0]!
-        : null;
-    }
-    if (byDisplayName.length > 1) return null;
-  }
-
-  // Tier 3: whole-word Vendor name/alias match in Email subject.
-  const subject = input.subject?.trim() ?? "";
-  if (subject.length > 0) {
-    const bySubject = liveVendors.filter((row) =>
-      [row.name, ...row.aliases].some((label) => {
-        const key = brandNameKey(label);
-        return (
-          key.length >= MIN_SUBJECT_VENDOR_NAME_LENGTH &&
-          printsName(subject, label)
-        );
-      }),
-    );
-    if (bySubject.length === 1) {
-      return isCandidateVendorEligible(bySubject[0]!, input.address)
-        ? bySubject[0]!
-        : null;
+      const matchedAddresses = new Set<string>();
+      for (const raw of row.orderEmailSenders) {
+        const addr = senderAddress(raw);
+        if (addr) matchedAddresses.add(addr);
+      }
+      if (
+        row.orderEmailSenderPolicies !== null &&
+        typeof row.orderEmailSenderPolicies === "object"
+      ) {
+        for (const rawKey of Object.keys(row.orderEmailSenderPolicies)) {
+          const addr = senderAddress(rawKey);
+          if (addr) matchedAddresses.add(addr);
+        }
+      }
+      if (matchedAddresses.size > 0) {
+        const attributionRow: SenderAttributionVendorRow = {
+          code: row.shortcode,
+          name: row.name,
+          senders: row.orderEmailSenders,
+          policies: row.orderEmailSenderPolicies,
+        };
+        for (const addr of matchedAddresses) {
+          const list = this.attributionVendorsByAddress.get(addr);
+          if (list) list.push(attributionRow);
+          else this.attributionVendorsByAddress.set(addr, [attributionRow]);
+        }
+      }
     }
   }
 
-  return null;
+  attributionVendorsFor(
+    address: string,
+  ): readonly SenderAttributionVendorRow[] {
+    return this.attributionVendorsByAddress.get(address) ?? [];
+  }
+
+  private getByBrowserDomain(domain: string): readonly CandidateVendorRow[] {
+    let matches = this.byBrowserDomainCache.get(domain);
+    if (!matches) {
+      matches = this.vendors.filter((row) =>
+        browserDomainMatches(row.browserDomains, domain),
+      );
+      this.byBrowserDomainCache.set(domain, matches);
+    }
+    return matches;
+  }
+
+  private getByBrandNameKey(key: string): readonly CandidateVendorRow[] {
+    if (!this.byBrandNameKey) {
+      const index = new Map<string, CandidateVendorRow[]>();
+      for (const row of this.vendors) {
+        const keys = new Set<string>();
+        for (const label of [row.name, ...row.aliases]) {
+          const normalized = brandNameKey(label);
+          if (normalized.length >= MIN_DISPLAY_NAME_LENGTH) {
+            keys.add(normalized);
+          }
+        }
+        for (const k of keys) {
+          const list = index.get(k);
+          if (list) list.push(row);
+          else index.set(k, [row]);
+        }
+      }
+      this.byBrandNameKey = index;
+    }
+    return this.byBrandNameKey.get(key) ?? [];
+  }
+
+  private matchSingleVendorInSubject(
+    subject: string,
+  ): CandidateVendorRow | null {
+    if (this.subjectMatchCache.has(subject)) {
+      return this.subjectMatchCache.get(subject) ?? null;
+    }
+    if (!this.subjectByFirstWord) {
+      const index = new Map<
+        string,
+        Array<{ vendor: CandidateVendorRow; label: string }>
+      >();
+      for (const row of this.vendors) {
+        for (const label of [row.name, ...row.aliases]) {
+          if (brandNameKey(label).length < MIN_SUBJECT_VENDOR_NAME_LENGTH) {
+            continue;
+          }
+          const normalized = normalizeNameWords(label);
+          if (!normalized) continue;
+          const firstWord = normalized.split(" ")[0]!;
+          const list = index.get(firstWord);
+          if (list) list.push({ vendor: row, label });
+          else index.set(firstWord, [{ vendor: row, label }]);
+        }
+      }
+      this.subjectByFirstWord = index;
+    }
+
+    const read = subject
+      .split(/\s+/u)
+      .filter((word) => !/[/@]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(word));
+    const normalizedSubject = normalizeNameWords(read.join(" "));
+    if (!normalizedSubject) {
+      this.subjectMatchCache.set(subject, null);
+      return null;
+    }
+
+    const subjectWords = new Set(normalizedSubject.split(" "));
+    const matched = new Set<CandidateVendorRow>();
+    for (const word of subjectWords) {
+      const candidates = this.subjectByFirstWord.get(word);
+      if (!candidates) continue;
+      for (const entry of candidates) {
+        if (matched.has(entry.vendor)) continue;
+        if (printsName(subject, entry.label)) {
+          matched.add(entry.vendor);
+          if (matched.size > 1) {
+            this.subjectMatchCache.set(subject, null);
+            return null;
+          }
+        }
+      }
+    }
+
+    const resolved = matched.size === 1 ? [...matched][0]! : null;
+    this.subjectMatchCache.set(subject, resolved);
+    return resolved;
+  }
+
+  /**
+   * Resolves a single unambiguous live Vendor candidate for an unmapped sender.
+   * Never guesses when zero or multiple Vendors match a signal tier.
+   */
+  resolveCandidate(input: ResolveCandidateInput): CandidateVendorRow | null {
+    const directRef =
+      input.explicitVendorId ??
+      input.waitingOnVendorId ??
+      input.attributedVendorId ??
+      null;
+    if (directRef) {
+      const direct = directRef.startsWith("VEN-")
+        ? this.byShortcode.get(directRef)
+        : this.byId.get(parseEntityId("vendor", directRef));
+      return direct && isCandidateVendorEligible(direct, input.address)
+        ? direct
+        : null;
+    }
+
+    // Tier 1: exact registrable domain match against `Vendor.browserDomains`.
+    const byBrowserDomain = this.getByBrowserDomain(input.domain);
+    if (byBrowserDomain.length === 1) {
+      return isCandidateVendorEligible(byBrowserDomain[0]!, input.address)
+        ? byBrowserDomain[0]!
+        : null;
+    }
+    if (byBrowserDomain.length > 1) return null;
+
+    // Tier 2: exact normalized display-name match against Vendor name or aliases.
+    const displayName = extractSenderDisplayName(input.sender);
+    const displayKey = displayName ? brandNameKey(displayName) : "";
+    if (displayKey.length >= MIN_DISPLAY_NAME_LENGTH) {
+      const byDisplayName = this.getByBrandNameKey(displayKey);
+      if (byDisplayName.length === 1) {
+        return isCandidateVendorEligible(byDisplayName[0]!, input.address)
+          ? byDisplayName[0]!
+          : null;
+      }
+      if (byDisplayName.length > 1) return null;
+    }
+
+    // Tier 3: whole-word Vendor name/alias match in Email subject.
+    const subject = input.subject?.trim() ?? "";
+    if (subject.length > 0) {
+      const matched = this.matchSingleVendorInSubject(subject);
+      if (matched) {
+        return isCandidateVendorEligible(matched, input.address)
+          ? matched
+          : null;
+      }
+    }
+
+    return null;
+  }
 }
 
 /**
- * True when the Email's latest completed `claim_next_work` for its current
- * checksum already had a non-null `known.senderVendor` (e.g. `linkOnly`
- * order-number evidence or a proven seller), meaning the Email was NOT held
- * for a missing sender attribution.
+ * Locks every open `vendor_sender` Needs You question for one normalized sender
+ * address `FOR UPDATE` in deterministic `ORDER BY id ASC` order. Shared across
+ * reconciliation, confirmation, and sender-level dismissal so concurrent calls
+ * for the same sender acquire row locks in the same order and never deadlock
+ * when two open questions exist (for example Vendor A and Vendor B from the
+ * same sender).
+ *
+ * The caller may extend the locked set to a specific primary email id or
+ * question id so `reconcilePrimaryVendorSenderQuestion` and
+ * `validateConfirmVendorSenderBeforeAnswer` still lock the row they care about
+ * even if its `metadata.senderAddress` does not match (for example, when the
+ * sender address is unknown or has drifted).
  */
-async function hasProvenSenderClaimForChecksum(
+export async function lockOpenVendorSenderQuestionsForSender(
   db: Database,
-  row: Pick<
-    typeof email.$inferSelect,
-    "ledgerPartyId" | "mailboxId" | "messageId" | "checksum"
-  >,
-): Promise<boolean> {
-  if (!row.checksum) return false;
-  const [claim] = await repositoryQueries(db)
-    .select({
-      hasSenderVendor: sql<boolean>`(${runOperation.result} #> '{known,senderVendor}') IS NOT NULL AND jsonb_typeof(${runOperation.result} #> '{known,senderVendor}') = 'object'`,
-    })
-    .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
+  input: {
+    senderAddress?: string | null;
+    includePrimaryEmailId?: string | null;
+    includeQuestionId?: string | null;
+  },
+): Promise<NeedsYouQuestionRow[]> {
+  const matchers = [
+    input.senderAddress
+      ? sql`${needsYouQuestion.metadata}->>'senderAddress' = ${input.senderAddress}`
+      : null,
+    input.includePrimaryEmailId
+      ? eq(needsYouQuestion.primaryEntityId, input.includePrimaryEmailId)
+      : null,
+    input.includeQuestionId
+      ? eq(needsYouQuestion.id, input.includeQuestionId)
+      : null,
+  ].filter((clause): clause is NonNullable<typeof clause> => clause !== null);
+  if (matchers.length === 0) return [];
+  return await repositoryQueries(db)
+    .select()
+    .from(needsYouQuestion)
     .where(
       and(
-        eq(run.ledgerPartyId, row.ledgerPartyId),
-        eq(run.purpose, runPurpose.enum.mail_import),
-        notDeleted(run),
-        eq(runOperation.kind, "claim_next_work"),
-        eq(runOperation.state, runStatus.enum.completed),
-        sql`${runOperation.result} #>> '{email,mailboxId}' = ${row.mailboxId}`,
-        sql`${runOperation.result} #>> '{email,messageId}' = ${row.messageId}`,
-        sql`${runOperation.result} #>> '{email,checksum}' = ${row.checksum}`,
+        eq(needsYouQuestion.kind, "vendor_sender"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        matchers.length === 1 ? matchers[0] : or(...matchers),
       ),
     )
-    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
-    .limit(1);
-  return Boolean(claim?.hasSenderVendor);
+    .orderBy(asc(needsYouQuestion.id))
+    .for("update");
 }
 
 /**
@@ -290,6 +461,13 @@ export async function dismissOpenVendorSenderQuestionsForSender(
   const parsed = vendorEmailSender.safeParse(senderAddress(sender) ?? sender);
   if (!parsed.success) return 0;
   const normalized = parsed.data;
+  // Lock the complete open question set for this sender in `ORDER BY id ASC`
+  // first so concurrent confirmation/reconciliation callers for the same sender
+  // acquire row locks in the same deterministic order and never deadlock on the
+  // UPDATE below (Postgres cannot sort row locks inside a bare UPDATE).
+  await lockOpenVendorSenderQuestionsForSender(db, {
+    senderAddress: normalized,
+  });
   const rows = await repositoryQueries(db)
     .update(needsYouQuestion)
     .set({
@@ -334,6 +512,17 @@ type VendorSenderEligibilityEmailRow = Pick<
   | "status"
 >;
 
+type VendorSenderContextEmailRow = Pick<
+  typeof email.$inferSelect,
+  | "id"
+  | "checksum"
+  | "status"
+  | "classification"
+  | "attributedVendorId"
+  | "funnelAccepted"
+  | "funnelLinked"
+>;
+
 export type VendorSenderEligibilityFailureReason =
   | "email_missing"
   | "email_checksum_mismatch"
@@ -347,7 +536,19 @@ export type VendorSenderEligibilityFailureReason =
   | "sender_already_verified"
   | "sender_domain_proven"
   | "claim_has_proven_sender"
-  | "candidate_mismatch_or_ambiguous";
+  | "candidate_mismatch_or_ambiguous"
+  | "vendor_invalid";
+
+type SenderBlockedReason =
+  | "sender_excluded"
+  | "sender_shared"
+  | "sender_disputed"
+  | "sender_already_verified"
+  | "sender_domain_proven";
+
+type SenderLevelCheckResult =
+  | { ok: true }
+  | { ok: false; reason: SenderBlockedReason };
 
 type VendorSenderEligibilityResult =
   | {
@@ -362,152 +563,458 @@ type VendorSenderEligibilityResult =
       address?: string;
     };
 
-/**
- * Loads an Email's live link state and checksum-bound outcome judgment for the
- * shared `vendor_sender` eligibility predicate.
- */
-async function loadVendorSenderEmailContext(
-  db: Database,
-  row: Pick<
-    typeof email.$inferSelect,
-    | "id"
-    | "checksum"
-    | "status"
-    | "classification"
-    | "attributedVendorId"
-    | "funnelAccepted"
-    | "funnelLinked"
-  >,
-  explicitVendorId?: string | null,
-): Promise<SyncVendorSenderContext> {
-  const q = repositoryQueries(db);
-  const links = await q
-    .select({ kind: emailPurchaseLink.kind })
-    .from(emailPurchaseLink)
-    .where(eq(emailPurchaseLink.emailId, row.id));
-  const accepted =
-    Boolean(row.funnelAccepted) ||
-    links.some((link) => link.kind === emailLinkEvidenceKind.enum.accepted);
-  const linked =
-    Boolean(row.funnelLinked) ||
-    links.some((link) => link.kind === emailLinkEvidenceKind.enum.linked);
-  const hasSuggestedLink = links.some(
-    (link) => link.kind === emailLinkEvidenceKind.enum.suggested,
+function isMissingSenderHoldCandidate(
+  row: Pick<VendorSenderEligibilityEmailRow, "status">,
+  context: SyncVendorSenderContext,
+): boolean {
+  return (
+    row.status === "unsettled" &&
+    !context.settled &&
+    context.classification === "related" &&
+    !context.linked &&
+    !context.accepted &&
+    !context.hasSuggestedLink &&
+    context.judgment?.kind === "unresolved" &&
+    context.judgment.category === "identity_ambiguity" &&
+    !context.judgment.question
   );
-  const settled =
-    row.status === "completed" ||
-    row.status === "excluded" ||
-    row.status === "deleted" ||
-    linked;
-
-  let recordedJudgment: MailOutcomeJudgment | undefined;
-  let recordedAt: Date | null = null;
-  if (row.checksum) {
-    const [latestOutcomeRow] = await q
-      .select({
-        completedAt: runOperation.completedAt,
-        result: runOperation.result,
-      })
-      .from(runOperation)
-      .where(
-        and(
-          eq(runOperation.kind, "target_outcome"),
-          eq(runOperation.state, runStatus.enum.completed),
-          eq(runOperation.targetEntityKind, "email"),
-          eq(runOperation.targetEntityId, row.id),
-          sql`${runOperation.result} #>> '{mailOutcome,checksum}' = ${row.checksum}`,
-        ),
-      )
-      .orderBy(
-        sql`${runOperation.completedAt} DESC NULLS LAST`,
-        desc(runOperation.id),
-      )
-      .limit(1);
-
-    const parsedOutcomeJudgment =
-      latestOutcomeRow?.result &&
-      typeof latestOutcomeRow.result === "object" &&
-      "mailOutcome" in latestOutcomeRow.result &&
-      typeof latestOutcomeRow.result.mailOutcome === "object" &&
-      latestOutcomeRow.result.mailOutcome !== null &&
-      "judgment" in latestOutcomeRow.result.mailOutcome
-        ? mailImportOutcome.safeParse(
-            latestOutcomeRow.result.mailOutcome.judgment,
-          )
-        : null;
-    if (parsedOutcomeJudgment?.success) {
-      recordedJudgment = parsedOutcomeJudgment.data;
-      recordedAt = latestOutcomeRow?.completedAt ?? null;
-    }
-  }
-
-  // Respect a newer member outcome decision for this checksum (matching `currentMailJudgment`).
-  const outcomeSlots = row.checksum
-    ? [`outcome:${row.checksum}`, "outcome"]
-    : ["outcome"];
-  const decisionRows = await q
-    .select({
-      slot: decision.slot,
-      kind: decision.kind,
-      value: decision.value,
-      at: decision.at,
-    })
-    .from(decision)
-    .where(
-      and(
-        eq(decision.subject, `email:${row.id}`),
-        eq(decision.channel, "assignment"),
-        inArray(decision.slot, outcomeSlots),
-      ),
-    )
-    .orderBy(desc(decision.at), desc(decision.id));
-  const latestBySlot = new Map<string, (typeof decisionRows)[number]>();
-  for (const entry of decisionRows) {
-    if (!latestBySlot.has(entry.slot)) latestBySlot.set(entry.slot, entry);
-  }
-  const checksumDecision = row.checksum
-    ? latestBySlot.get(`outcome:${row.checksum}`)
-    : undefined;
-  const chosenDecision = checksumDecision ?? latestBySlot.get("outcome");
-  let judgment = recordedJudgment;
-  if (
-    chosenDecision?.kind === "set" &&
-    !(checksumDecision && recordedAt && chosenDecision.at < recordedAt)
-  ) {
-    const parsedDecision = mailImportOutcome.safeParse(chosenDecision.value);
-    if (parsedDecision.success) {
-      judgment = parsedDecision.data;
-    }
-  }
-
-  return {
-    settled,
-    classification: row.classification,
-    linked,
-    accepted,
-    hasSuggestedLink,
-    judgment,
-    attributedVendorId: row.attributedVendorId,
-    explicitVendorId,
-  };
 }
 
 /**
- * Single full eligibility predicate shared across:
+ * Batch-loads live link state and checksum-bound outcome judgment for any
+ * number of Emails in a fixed 3 SQL queries (independent of `rows.length`).
+ */
+async function loadVendorSenderEmailContextsBatch(
+  db: Database,
+  rows: readonly VendorSenderContextEmailRow[],
+  explicitVendorIdByEmailId?: ReadonlyMap<string, string | null>,
+): Promise<Map<EmailId, SyncVendorSenderContext>> {
+  const result = new Map<EmailId, SyncVendorSenderContext>();
+  if (rows.length === 0) return result;
+
+  const q = repositoryQueries(db);
+  const emailIds = rows.map((row) => row.id);
+  const checksumByEmailId = new Map<EmailId, string>();
+  const distinctChecksums = new Set<string>();
+  const subjects: string[] = [];
+  const outcomeSlots = new Set<string>(["outcome"]);
+  for (const row of rows) {
+    subjects.push(`email:${row.id}`);
+    if (row.checksum) {
+      checksumByEmailId.set(row.id, row.checksum);
+      distinctChecksums.add(row.checksum);
+      outcomeSlots.add(`outcome:${row.checksum}`);
+    }
+  }
+  const idsWithChecksum = [...checksumByEmailId.keys()];
+  const checksumArray = [...distinctChecksums];
+
+  const [linkRows, outcomeRows, decisionRows] = await Promise.all([
+    q
+      .select({
+        emailId: emailPurchaseLink.emailId,
+        kind: emailPurchaseLink.kind,
+      })
+      .from(emailPurchaseLink)
+      // Match `email-purchase-links.ts` owner-scoped semantics: a wrong-owner
+      // link (ownerEligible = false) must not suppress a valid vendor_sender
+      // question for a cross-member sibling.
+      .where(
+        and(
+          inArray(emailPurchaseLink.emailId, emailIds),
+          eq(emailPurchaseLink.ownerEligible, true),
+        ),
+      ),
+    idsWithChecksum.length > 0
+      ? q
+          .select({
+            targetEntityId: runOperation.targetEntityId,
+            completedAt: runOperation.completedAt,
+            result: runOperation.result,
+          })
+          .from(runOperation)
+          .where(
+            and(
+              eq(runOperation.kind, "target_outcome"),
+              eq(runOperation.state, runStatus.enum.completed),
+              eq(runOperation.targetEntityKind, "email"),
+              inArray(runOperation.targetEntityId, idsWithChecksum),
+              sql`(${runOperation.result} #>> '{mailOutcome,checksum}') = ANY(${textArrayParam(checksumArray)})`,
+            ),
+          )
+          .orderBy(
+            sql`${runOperation.completedAt} DESC NULLS LAST`,
+            desc(runOperation.id),
+          )
+      : Promise.resolve([]),
+    q
+      .select({
+        subject: decisionCurrentState.subject,
+        slot: decisionCurrentState.slot,
+        kind: decisionCurrentState.kind,
+        value: decisionCurrentState.value,
+        at: decisionCurrentState.at,
+      })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          inArray(decisionCurrentState.subject, subjects),
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(decisionCurrentState.slot, [...outcomeSlots]),
+        ),
+      ),
+  ]);
+
+  const linkKindsByEmailId = new Map<EmailId, Set<string>>();
+  for (const link of linkRows) {
+    let set = linkKindsByEmailId.get(link.emailId);
+    if (!set) {
+      set = new Set<string>();
+      linkKindsByEmailId.set(link.emailId, set);
+    }
+    set.add(link.kind);
+  }
+
+  const latestOutcomeByEmailId = new Map<
+    EmailId,
+    { completedAt: Date | null; result: unknown }
+  >();
+  for (const op of outcomeRows) {
+    const emailId = op.targetEntityId as EmailId | null;
+    if (!emailId || latestOutcomeByEmailId.has(emailId)) continue;
+    const expectedChecksum = checksumByEmailId.get(emailId);
+    if (!expectedChecksum) continue;
+    const mailOutcome =
+      op.result &&
+      typeof op.result === "object" &&
+      "mailOutcome" in op.result &&
+      typeof op.result.mailOutcome === "object" &&
+      op.result.mailOutcome !== null
+        ? (op.result.mailOutcome as Record<string, unknown>)
+        : null;
+    if (mailOutcome?.checksum !== expectedChecksum) continue;
+    latestOutcomeByEmailId.set(emailId, {
+      completedAt: op.completedAt,
+      result: op.result,
+    });
+  }
+
+  const decisionBySubjectAndSlot = new Map<
+    string,
+    (typeof decisionRows)[number]
+  >();
+  for (const entry of decisionRows) {
+    decisionBySubjectAndSlot.set(`${entry.subject}\0${entry.slot}`, entry);
+  }
+
+  for (const row of rows) {
+    const kinds = linkKindsByEmailId.get(row.id);
+    const accepted =
+      Boolean(row.funnelAccepted) ||
+      Boolean(kinds?.has(emailLinkEvidenceKind.enum.accepted));
+    const linked =
+      Boolean(row.funnelLinked) ||
+      Boolean(kinds?.has(emailLinkEvidenceKind.enum.linked));
+    const hasSuggestedLink = Boolean(
+      kinds?.has(emailLinkEvidenceKind.enum.suggested),
+    );
+    const settled =
+      row.status === "completed" ||
+      row.status === "excluded" ||
+      row.status === "deleted" ||
+      linked;
+
+    let recordedJudgment: MailOutcomeJudgment | undefined;
+    let recordedAt: Date | null = null;
+    const latestOutcomeRow = latestOutcomeByEmailId.get(row.id);
+    if (latestOutcomeRow) {
+      const parsedOutcomeJudgment =
+        latestOutcomeRow.result &&
+        typeof latestOutcomeRow.result === "object" &&
+        "mailOutcome" in latestOutcomeRow.result &&
+        typeof latestOutcomeRow.result.mailOutcome === "object" &&
+        latestOutcomeRow.result.mailOutcome !== null &&
+        "judgment" in latestOutcomeRow.result.mailOutcome
+          ? mailImportOutcome.safeParse(
+              latestOutcomeRow.result.mailOutcome.judgment,
+            )
+          : null;
+      if (parsedOutcomeJudgment?.success) {
+        recordedJudgment = parsedOutcomeJudgment.data;
+        recordedAt = latestOutcomeRow.completedAt ?? null;
+      }
+    }
+
+    // Respect a newer member outcome decision for this checksum (matching `currentMailJudgment`).
+    const subject = `email:${row.id}`;
+    const checksumDecision = row.checksum
+      ? decisionBySubjectAndSlot.get(`${subject}\0outcome:${row.checksum}`)
+      : undefined;
+    const chosenDecision =
+      checksumDecision ?? decisionBySubjectAndSlot.get(`${subject}\0outcome`);
+    let judgment = recordedJudgment;
+    if (
+      chosenDecision?.kind === "set" &&
+      !(checksumDecision && recordedAt && chosenDecision.at < recordedAt)
+    ) {
+      const parsedDecision = mailImportOutcome.safeParse(chosenDecision.value);
+      if (parsedDecision.success) {
+        judgment = parsedDecision.data;
+      }
+    }
+
+    result.set(row.id, {
+      settled,
+      classification: row.classification,
+      linked,
+      accepted,
+      hasSuggestedLink,
+      judgment,
+      attributedVendorId: row.attributedVendorId,
+      explicitVendorId: explicitVendorIdByEmailId?.get(row.id),
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Batch-loads which Email ids currently have an open `ambiguous_purchaser`
+ * Needs You question in a single SQL query.
+ */
+async function loadOpenPurchaserHoldEmailIds(
+  db: Database,
+  emailIds: readonly EmailId[],
+): Promise<Set<string>> {
+  const result = new Set<string>();
+  if (emailIds.length === 0) return result;
+  const rows = await repositoryQueries(db)
+    .select({ primaryEntityId: needsYouQuestion.primaryEntityId })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.kind, "ambiguous_purchaser"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        eq(needsYouQuestion.primaryEntity, "email"),
+        inArray(needsYouQuestion.primaryEntityId, [...emailIds]),
+      ),
+    );
+  for (const row of rows) {
+    result.add(row.primaryEntityId);
+  }
+  return result;
+}
+
+/**
+ * Batch-loads which Emails' latest completed `claim_next_work` for their
+ * current checksum already had a non-null `known.senderVendor` (e.g. `linkOnly`
+ * order-number evidence or a proven seller), in a single SQL query.
+ */
+async function loadProvenSenderClaimEmailIds(
+  db: Database,
+  rows: readonly Pick<
+    typeof email.$inferSelect,
+    "id" | "ledgerPartyId" | "mailboxId" | "messageId" | "checksum"
+  >[],
+): Promise<Set<string>> {
+  const result = new Set<string>();
+  const rowsWithChecksum = rows.filter((row) => Boolean(row.checksum));
+  if (rowsWithChecksum.length === 0) return result;
+
+  const messageIds = [...new Set(rowsWithChecksum.map((row) => row.messageId))];
+  const claimRows = await repositoryQueries(db)
+    .select({
+      ledgerPartyId: run.ledgerPartyId,
+      mailboxId: sql<string>`${runOperation.result} #>> '{email,mailboxId}'`,
+      messageId: sql<string>`${runOperation.result} #>> '{email,messageId}'`,
+      checksum: sql<string>`${runOperation.result} #>> '{email,checksum}'`,
+      hasSenderVendor: sql<boolean>`(${runOperation.result} #> '{known,senderVendor}') IS NOT NULL AND jsonb_typeof(${runOperation.result} #> '{known,senderVendor}') = 'object'`,
+    })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.purpose, runPurpose.enum.mail_import),
+        notDeleted(run),
+        eq(runOperation.kind, "claim_next_work"),
+        eq(runOperation.state, runStatus.enum.completed),
+        sql`(${runOperation.result} #>> '{email,messageId}') = ANY(${textArrayParam(messageIds)})`,
+      ),
+    )
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id));
+
+  const latestClaimHasSenderVendor = new Map<string, boolean>();
+  for (const claim of claimRows) {
+    const key = `${claim.ledgerPartyId}\0${claim.mailboxId}\0${claim.messageId}\0${claim.checksum}`;
+    if (!latestClaimHasSenderVendor.has(key)) {
+      latestClaimHasSenderVendor.set(key, Boolean(claim.hasSenderVendor));
+    }
+  }
+
+  for (const row of rowsWithChecksum) {
+    const key = `${row.ledgerPartyId}\0${row.mailboxId}\0${row.messageId}\0${row.checksum}`;
+    if (latestClaimHasSenderVendor.get(key)) {
+      result.add(row.id);
+    }
+  }
+
+  return result;
+}
+
+type SenderCandidateBatch = {
+  emails: readonly (typeof email.$inferSelect)[];
+  contextByEmailId: ReadonlyMap<EmailId, SyncVendorSenderContext>;
+  purchaserHoldEmailIds: ReadonlySet<string>;
+  provenClaimEmailIds: ReadonlySet<string>;
+};
+
+/**
+ * Pass-scoped cache ensuring one Vendor catalog query, one sender attribution
+ * + proof check per sender address, and one batched per-Email dependency load
+ * per sender across an entire sync/reconciliation pass.
+ */
+class SenderEvaluationCache {
+  private catalogPromise: Promise<VendorCatalog> | null = null;
+  private readonly senderStatusByAddress = new Map<
+    string,
+    Promise<SenderLevelCheckResult>
+  >();
+  private readonly candidateBatchBySender = new Map<
+    string,
+    Promise<SenderCandidateBatch>
+  >();
+
+  getCatalog(db: Database): Promise<VendorCatalog> {
+    if (!this.catalogPromise) {
+      this.catalogPromise = repositoryQueries(db)
+        .select(candidateVendorColumns)
+        .from(vendor)
+        .where(notDeleted(vendor))
+        .then((rows) => new VendorCatalog(rows));
+    }
+    return this.catalogPromise;
+  }
+
+  getSenderStatus(
+    db: Database,
+    address: string,
+  ): Promise<SenderLevelCheckResult> {
+    let pending = this.senderStatusByAddress.get(address);
+    if (!pending) {
+      pending = (async (): Promise<SenderLevelCheckResult> => {
+        const catalog = await this.getCatalog(db);
+        const { attributions } = await readSenderAttributionContext(
+          db,
+          [address],
+          { preloadedVendors: catalog.attributionVendorsFor(address) },
+        );
+        const [attribution] = attributions;
+        if (attribution?.state === "excluded") {
+          return { ok: false, reason: "sender_excluded" };
+        }
+        if (attribution?.state === "shared") {
+          return { ok: false, reason: "sender_shared" };
+        }
+        if (attribution?.state === "disputed") {
+          return { ok: false, reason: "sender_disputed" };
+        }
+        if (attribution?.state === "verified") {
+          return { ok: false, reason: "sender_already_verified" };
+        }
+
+        const proofs = await senderProofVendors(
+          db,
+          [address],
+          attributions,
+          undefined,
+          { preloadedVendors: catalog.vendors },
+        );
+        if (proofs.has(address)) {
+          return { ok: false, reason: "sender_domain_proven" };
+        }
+
+        return { ok: true };
+      })();
+      this.senderStatusByAddress.set(address, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * Loads all unsettled related Emails for `normalizedSender` plus their
+   * batched per-Email dependencies in a fixed number of SQL queries.
+   * Optional `extraRow` is merged into the batched purchaser-hold and
+   * proven-claim queries when not already present in the sender query results.
+   */
+  getCandidateBatchForSender(
+    db: Database,
+    normalizedSender: string,
+    extraRow?: VendorSenderEligibilityEmailRow,
+  ): Promise<SenderCandidateBatch> {
+    let pending = this.candidateBatchBySender.get(normalizedSender);
+    if (!pending) {
+      pending = (async (): Promise<SenderCandidateBatch> => {
+        const emails = await repositoryQueries(db)
+          .select()
+          .from(email)
+          .where(
+            and(
+              notDeleted(email),
+              eq(email.classification, "related"),
+              eq(email.status, "unsettled"),
+              sql`${senderAddressSql(email.sender)} = ${normalizedSender}`,
+            ),
+          )
+          .orderBy(asc(email.createdAt), asc(email.id));
+
+        const allCheckRows: VendorSenderEligibilityEmailRow[] =
+          extraRow && !emails.some((entry) => entry.id === extraRow.id)
+            ? [...emails, extraRow]
+            : emails;
+        const allCheckIds = allCheckRows.map((entry) => entry.id);
+
+        const [contextByEmailId, purchaserHoldEmailIds, provenClaimEmailIds] =
+          await Promise.all([
+            loadVendorSenderEmailContextsBatch(db, emails),
+            loadOpenPurchaserHoldEmailIds(db, allCheckIds),
+            loadProvenSenderClaimEmailIds(db, allCheckRows),
+          ]);
+
+        return {
+          emails,
+          contextByEmailId,
+          purchaserHoldEmailIds,
+          provenClaimEmailIds,
+        };
+      })();
+      this.candidateBatchBySender.set(normalizedSender, pending);
+    }
+    return pending;
+  }
+}
+
+/**
+ * Pure shared `vendor_sender` eligibility predicate given pre-loaded sender
+ * status, Vendor catalog, and per-Email hold/claim flags. Shared across:
  * 1. `vendor_sender` question creation (`syncVendorSenderNeedsYouForEmail`),
  * 2. replacement-email selection when a primary Email settles or changes, and
  * 3. `confirm_vendor_sender` confirmation in `answer-needs-you.ts`.
  */
-async function evaluateVendorSenderEmailEligibility(
-  db: Database,
+function evaluateEligibilityFromLoadedData(
   row: VendorSenderEligibilityEmailRow,
   context: SyncVendorSenderContext,
+  loaded: {
+    hasPurchaserHold: boolean;
+    hasProvenSenderClaim: boolean;
+    senderStatus: SenderLevelCheckResult;
+    catalog: VendorCatalog;
+  },
   options?: {
     expectedChecksum?: string | null;
     expectedSender?: string | null;
     expectedVendorId?: VendorId | null;
   },
-): Promise<VendorSenderEligibilityResult> {
+): VendorSenderEligibilityResult {
   if (options?.expectedChecksum !== undefined) {
     if (
       !options.expectedChecksum ||
@@ -518,34 +1025,11 @@ async function evaluateVendorSenderEmailEligibility(
     }
   }
 
-  const isMissingSenderHoldCandidate =
-    row.status === "unsettled" &&
-    !context.settled &&
-    context.classification === "related" &&
-    !context.linked &&
-    !context.accepted &&
-    !context.hasSuggestedLink &&
-    context.judgment?.kind === "unresolved" &&
-    context.judgment.category === "identity_ambiguity" &&
-    !context.judgment.question;
-
-  if (!isMissingSenderHoldCandidate) {
+  if (!isMissingSenderHoldCandidate(row, context)) {
     return { eligible: false, reason: "email_not_missing_sender_hold" };
   }
 
-  const [purchaserHold] = await repositoryQueries(db)
-    .select({ id: needsYouQuestion.id })
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.kind, "ambiguous_purchaser"),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        eq(needsYouQuestion.primaryEntity, "email"),
-        eq(needsYouQuestion.primaryEntityId, row.id),
-      ),
-    )
-    .limit(1);
-  if (purchaserHold) {
+  if (loaded.hasPurchaserHold) {
     return { eligible: false, reason: "email_has_purchaser_hold" };
   }
 
@@ -558,27 +1042,11 @@ async function evaluateVendorSenderEmailEligibility(
     return { eligible: false, reason: "sender_mismatch", address };
   }
 
-  const { attributions } = await readSenderAttributionContext(db, [address]);
-  const [attribution] = attributions;
-  if (attribution?.state === "excluded") {
-    return { eligible: false, reason: "sender_excluded", address };
-  }
-  if (attribution?.state === "shared") {
-    return { eligible: false, reason: "sender_shared", address };
-  }
-  if (attribution?.state === "disputed") {
-    return { eligible: false, reason: "sender_disputed", address };
-  }
-  if (attribution?.state === "verified") {
-    return { eligible: false, reason: "sender_already_verified", address };
+  if (!loaded.senderStatus.ok) {
+    return { eligible: false, reason: loaded.senderStatus.reason, address };
   }
 
-  const proven = await senderProofVendor(db, row.sender);
-  if (proven) {
-    return { eligible: false, reason: "sender_domain_proven", address };
-  }
-
-  if (await hasProvenSenderClaimForChecksum(db, row)) {
+  if (loaded.hasProvenSenderClaim) {
     return { eligible: false, reason: "claim_has_proven_sender", address };
   }
 
@@ -588,7 +1056,7 @@ async function evaluateVendorSenderEmailEligibility(
       ? context.judgment.waitingOn.vendorId
       : null;
 
-  const candidate = await resolveVendorSenderCandidate(db, {
+  const candidate = loaded.catalog.resolveCandidate({
     sender: row.sender,
     subject: row.subject,
     address,
@@ -618,8 +1086,8 @@ async function evaluateVendorSenderEmailEligibility(
 /**
  * Finds all other unsettled related Emails from the same sender, in any
  * member's mailbox, that independently satisfy the full `vendor_sender`
- * eligibility predicate for the exact candidate Vendor. The question is the
- * household's, so one member's mail settling never closes it for another.
+ * eligibility predicate for the exact candidate Vendor. Runs in a fixed O(1)
+ * number of SQL queries independent of how many waiting Emails exist.
  */
 async function findEligibleWaitingEmailsForVendorSender(
   db: Database,
@@ -628,31 +1096,46 @@ async function findEligibleWaitingEmailsForVendorSender(
     senderAddress: string;
     vendorId: VendorId;
   },
+  cache: SenderEvaluationCache,
 ): Promise<(typeof email.$inferSelect)[]> {
-  const candidates = await repositoryQueries(db)
-    .select()
-    .from(email)
-    .where(
-      and(
-        notDeleted(email),
-        eq(email.classification, "related"),
-        eq(email.status, "unsettled"),
-        ne(email.id, input.excludeEmailId),
-        sql`${senderAddressSql(email.sender)} = ${input.senderAddress}`,
-      ),
-    )
-    .orderBy(asc(email.createdAt), asc(email.id));
+  const batch = await cache.getCandidateBatchForSender(db, input.senderAddress);
+
+  // Filter cheaply on already-batched per-Email state before loading Vendors.
+  const preFiltered: Array<{
+    row: typeof email.$inferSelect;
+    context: SyncVendorSenderContext;
+  }> = [];
+  for (const candidateRow of batch.emails) {
+    if (candidateRow.id === input.excludeEmailId) continue;
+    const candidateContext = batch.contextByEmailId.get(candidateRow.id);
+    if (!candidateContext) continue;
+    if (!isMissingSenderHoldCandidate(candidateRow, candidateContext)) continue;
+    if (batch.purchaserHoldEmailIds.has(candidateRow.id)) continue;
+    if (batch.provenClaimEmailIds.has(candidateRow.id)) continue;
+    const validated = validateVendorSenderAddress(candidateRow.sender);
+    if (!validated || validated.address !== input.senderAddress) continue;
+    preFiltered.push({ row: candidateRow, context: candidateContext });
+  }
+
+  if (preFiltered.length === 0) return [];
+
+  const [catalog, senderStatus] = await Promise.all([
+    cache.getCatalog(db),
+    cache.getSenderStatus(db, input.senderAddress),
+  ]);
+  if (!senderStatus.ok) return [];
 
   const eligible: (typeof email.$inferSelect)[] = [];
-  for (const candidateRow of candidates) {
-    const candidateContext = await loadVendorSenderEmailContext(
-      db,
-      candidateRow,
-    );
-    const result = await evaluateVendorSenderEmailEligibility(
-      db,
+  for (const { row: candidateRow, context: candidateContext } of preFiltered) {
+    const result = evaluateEligibilityFromLoadedData(
       candidateRow,
       candidateContext,
+      {
+        hasPurchaserHold: false,
+        hasProvenSenderClaim: false,
+        senderStatus,
+        catalog,
+      },
       {
         expectedSender: input.senderAddress,
         expectedVendorId: input.vendorId,
@@ -671,33 +1154,26 @@ async function findEligibleWaitingEmailsForVendorSender(
  * Email that independently passes the full eligibility predicate for the same
  * candidate Vendor, or auto-dismiss it when none remain.
  */
-async function reconcilePrimaryVendorSenderQuestion(
+export async function reconcilePrimaryVendorSenderQuestion(
   db: Database,
   row: Pick<typeof email.$inferSelect, "id" | "sender">,
+  cache: SenderEvaluationCache = new SenderEvaluationCache(),
 ): Promise<void> {
   const q = repositoryQueries(db);
   const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
-  const openForEmail = await q
-    .select({
-      id: needsYouQuestion.id,
-      primaryEntityId: needsYouQuestion.primaryEntityId,
-      secondaryEntityId: needsYouQuestion.secondaryEntityId,
-      metadata: needsYouQuestion.metadata,
-    })
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.kind, "vendor_sender"),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        eq(needsYouQuestion.primaryEntity, "email"),
-        fallbackSender
-          ? or(
-              eq(needsYouQuestion.primaryEntityId, row.id),
-              sql`${needsYouQuestion.metadata}->>'senderAddress' = ${fallbackSender}`,
-            )
-          : eq(needsYouQuestion.primaryEntityId, row.id),
-      ),
-    );
+  // Lock the open `NeedsYouQuestion` rows `FOR UPDATE` in `ORDER BY id ASC` so
+  // a concurrent `validateConfirmVendorSenderBeforeAnswer` (which may skip the
+  // per-sender advisory lock inside `cubby:money`) and
+  // `dismissOpenVendorSenderQuestionsForSender` all acquire the same rows in
+  // the same order and never deadlock when two open questions exist for one
+  // sender (Vendor A and Vendor B).
+  // `reconcilePrimaryVendorSenderQuestion` never acquires `sender-attribution`,
+  // `cubby:money`, or `Vendor FOR UPDATE`, so there is no deadlock cycle.
+  const lockedRows = await lockOpenVendorSenderQuestionsForSender(db, {
+    senderAddress: fallbackSender,
+    includePrimaryEmailId: row.id,
+  });
+  const openForEmail = lockedRows.filter((r) => r.primaryEntity === "email");
   if (openForEmail.length === 0) return;
 
   for (const existing of openForEmail) {
@@ -729,11 +1205,15 @@ async function reconcilePrimaryVendorSenderQuestion(
       continue;
     }
 
-    const replacements = await findEligibleWaitingEmailsForVendorSender(db, {
-      excludeEmailId: row.id,
-      senderAddress: expectedSender,
-      vendorId: expectedVendorId,
-    });
+    const replacements = await findEligibleWaitingEmailsForVendorSender(
+      db,
+      {
+        excludeEmailId: row.id,
+        senderAddress: expectedSender,
+        vendorId: expectedVendorId,
+      },
+      cache,
+    );
 
     if (replacements.length === 0) {
       await q
@@ -837,7 +1317,7 @@ export async function validateVendorSenderQuestionForConfirmation(
   if (!row.secondaryEntityId || row.secondaryEntity !== "vendor") {
     return {
       eligible: false,
-      reason: "candidate_mismatch_or_ambiguous",
+      reason: "vendor_invalid",
       address: input.sender,
     };
   }
@@ -855,7 +1335,7 @@ export async function validateVendorSenderQuestionForConfirmation(
   ) {
     return {
       eligible: false,
-      reason: "candidate_mismatch_or_ambiguous",
+      reason: "vendor_invalid",
       address: input.sender,
     };
   }
@@ -879,62 +1359,65 @@ export async function validateVendorSenderQuestionForConfirmation(
     row.metadata.emailChecksum.length > 0
       ? row.metadata.emailChecksum
       : null;
-
-  const context = await loadVendorSenderEmailContext(db, emailRow);
-  return evaluateVendorSenderEmailEligibility(db, emailRow, context, {
-    expectedChecksum,
-    expectedSender: input.sender,
-    expectedVendorId: targetVendor.id,
-  });
-}
-
-/**
- * Trustworthy producer for typed `vendor_sender` Needs You questions.
- *
- * Opens or refreshes a question ONLY when:
- * - the Email is an unsettled, related, unlinked, non-link-only `identity_ambiguity`
- *   hold (not `purchaser` or `purchase_link`),
- * - the sender is a valid, distinct, non-broadcast, non-free-mail, unmapped address
- *   with no website-domain sender proof, and
- * - a single live, eligible `Vendor` candidate is validated.
- *
- * Respects `NeedsYouQuestion_dedupeKey_uidx`: never duplicates an open proposal
- * and never re-opens a member-answered or dismissed proposal.
- */
-export async function syncVendorSenderNeedsYouForEmail(
-  db: Database,
-  row: VendorSenderEligibilityEmailRow,
-  context: SyncVendorSenderContext,
-): Promise<NeedsYouQuestionRow | null> {
-  const eligibility = await evaluateVendorSenderEmailEligibility(
-    db,
-    row,
-    context,
-  );
-  if (!eligibility.eligible) {
-    if (
-      eligibility.address &&
-      (eligibility.reason === "sender_excluded" ||
-        eligibility.reason === "sender_shared" ||
-        eligibility.reason === "sender_disputed" ||
-        eligibility.reason === "sender_already_verified" ||
-        eligibility.reason === "sender_domain_proven")
-    ) {
-      await dismissOpenVendorSenderQuestionsForSender(db, eligibility.address);
-    } else {
-      await reconcilePrimaryVendorSenderQuestion(db, row);
-    }
-    return null;
+  if (
+    !expectedChecksum ||
+    !emailRow.checksum ||
+    emailRow.checksum !== expectedChecksum
+  ) {
+    return { eligible: false, reason: "email_checksum_mismatch" };
   }
 
-  const { address, candidate } = eligibility;
-  const otherEligible = await findEligibleWaitingEmailsForVendorSender(db, {
-    excludeEmailId: row.id,
-    senderAddress: address,
-    vendorId: candidate.id,
-  });
-  const unblocksCount = 1 + otherEligible.length;
+  const contexts = await loadVendorSenderEmailContextsBatch(db, [emailRow]);
+  const context = contexts.get(emailRow.id)!;
+  if (!isMissingSenderHoldCandidate(emailRow, context)) {
+    return { eligible: false, reason: "email_not_missing_sender_hold" };
+  }
 
+  const validated = validateVendorSenderAddress(emailRow.sender);
+  if (!validated) {
+    return { eligible: false, reason: "invalid_sender_address" };
+  }
+  if (validated.address !== input.sender) {
+    return {
+      eligible: false,
+      reason: "sender_mismatch",
+      address: validated.address,
+    };
+  }
+
+  const cache = new SenderEvaluationCache();
+  const [purchaserHoldIds, provenClaimIds, catalog, senderStatus] =
+    await Promise.all([
+      loadOpenPurchaserHoldEmailIds(db, [emailRow.id]),
+      loadProvenSenderClaimEmailIds(db, [emailRow]),
+      cache.getCatalog(db),
+      cache.getSenderStatus(db, validated.address),
+    ]);
+
+  return evaluateEligibilityFromLoadedData(
+    emailRow,
+    context,
+    {
+      hasPurchaserHold: purchaserHoldIds.has(emailRow.id),
+      hasProvenSenderClaim: provenClaimIds.has(emailRow.id),
+      senderStatus,
+      catalog,
+    },
+    {
+      expectedChecksum,
+      expectedSender: input.sender,
+      expectedVendorId: targetVendor.id,
+    },
+  );
+}
+
+async function upsertVendorSenderNeedsYouQuestion(
+  db: Database,
+  row: VendorSenderEligibilityEmailRow,
+  address: string,
+  candidate: CandidateVendorRow,
+  unblocksCount: number,
+): Promise<NeedsYouQuestionRow | null> {
   return upsertNeedsYouQuestion(db, {
     dedupeKey: vendorSenderDedupeKey(address, candidate.id),
     kind: "vendor_sender",
@@ -989,6 +1472,291 @@ export async function syncVendorSenderNeedsYouForEmail(
   });
 }
 
+async function syncVendorSenderWithLoadedContext(
+  db: Database,
+  row: VendorSenderEligibilityEmailRow,
+  context: SyncVendorSenderContext,
+  cache: SenderEvaluationCache,
+): Promise<NeedsYouQuestionRow | null> {
+  if (!isMissingSenderHoldCandidate(row, context)) {
+    await reconcilePrimaryVendorSenderQuestion(db, row, cache);
+    return null;
+  }
+
+  const validated = validateVendorSenderAddress(row.sender);
+  if (!validated) {
+    await reconcilePrimaryVendorSenderQuestion(db, row, cache);
+    return null;
+  }
+  const { address } = validated;
+
+  const batch = await cache.getCandidateBatchForSender(db, address, row);
+  if (batch.purchaserHoldEmailIds.has(row.id)) {
+    await reconcilePrimaryVendorSenderQuestion(db, row, cache);
+    return null;
+  }
+
+  const senderStatus = await cache.getSenderStatus(db, address);
+  if (!senderStatus.ok) {
+    await dismissOpenVendorSenderQuestionsForSender(db, address);
+    return null;
+  }
+
+  const catalog = await cache.getCatalog(db);
+  const eligibility = evaluateEligibilityFromLoadedData(row, context, {
+    hasPurchaserHold: false,
+    hasProvenSenderClaim: batch.provenClaimEmailIds.has(row.id),
+    senderStatus,
+    catalog,
+  });
+
+  if (!eligibility.eligible) {
+    await reconcilePrimaryVendorSenderQuestion(db, row, cache);
+    return null;
+  }
+
+  const otherEligible = await findEligibleWaitingEmailsForVendorSender(
+    db,
+    {
+      excludeEmailId: row.id,
+      senderAddress: eligibility.address,
+      vendorId: eligibility.candidate.id,
+    },
+    cache,
+  );
+  const unblocksCount = 1 + otherEligible.length;
+
+  return upsertVendorSenderNeedsYouQuestion(
+    db,
+    row,
+    eligibility.address,
+    eligibility.candidate,
+    unblocksCount,
+  );
+}
+
+/**
+ * Trustworthy producer for typed `vendor_sender` Needs You questions.
+ *
+ * Opens or refreshes a question ONLY when:
+ * - the Email is an unsettled, related, unlinked, non-link-only `identity_ambiguity`
+ *   hold (not `purchaser` or `purchase_link`),
+ * - the sender is a valid, distinct, non-broadcast, non-free-mail, unmapped address
+ *   with no website-domain sender proof, and
+ * - a single live, eligible `Vendor` candidate is validated.
+ *
+ * Respects `NeedsYouQuestion_dedupeKey_uidx`: never duplicates an open proposal
+ * and never re-opens a member-answered or dismissed proposal.
+ */
+export async function syncVendorSenderNeedsYouForEmail(
+  db: Database,
+  row: VendorSenderEligibilityEmailRow,
+  context: SyncVendorSenderContext,
+): Promise<NeedsYouQuestionRow | null> {
+  return syncVendorSenderWithLoadedContext(
+    db,
+    row,
+    context,
+    new SenderEvaluationCache(),
+  );
+}
+
+/**
+ * Synchronizes `vendor_sender` Needs You state for an unsettled, related Email
+ * that was freshly re-read after commit, loading its context and all sibling
+ * waiting Emails from the same sender in a single O(1) batched pass.
+ */
+async function syncVendorSenderForFreshUnsettledEmail(
+  db: Database,
+  freshRow: typeof email.$inferSelect,
+  address: string,
+): Promise<NeedsYouQuestionRow | null> {
+  const cache = new SenderEvaluationCache();
+  const batch = await cache.getCandidateBatchForSender(db, address, freshRow);
+
+  let context = batch.contextByEmailId.get(freshRow.id);
+  if (!context) {
+    const single = await loadVendorSenderEmailContextsBatch(db, [freshRow]);
+    context = single.get(freshRow.id)!;
+  }
+
+  return syncVendorSenderWithLoadedContext(db, freshRow, context, cache);
+}
+
+export async function syncVendorSenderNeedsYouForEmailPostCommit(
+  committedDb: Database,
+  input: {
+    emailId: EmailId;
+    sender: string | null;
+  },
+): Promise<void> {
+  const validated = validateVendorSenderAddress(input.sender);
+  if (!validated) {
+    const openForEmail = await repositoryQueries(committedDb)
+      .select({
+        metadata: needsYouQuestion.metadata,
+      })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+          eq(needsYouQuestion.primaryEntity, "email"),
+          eq(needsYouQuestion.primaryEntityId, input.emailId),
+        ),
+      );
+    if (openForEmail.length === 0) return;
+
+    const lockKeys = [
+      ...new Set(
+        openForEmail.map((row) => {
+          const parsed =
+            typeof row.metadata?.senderAddress === "string"
+              ? vendorEmailSender.safeParse(row.metadata.senderAddress)
+              : null;
+          return parsed?.success ? parsed.data : `email:${input.emailId}`;
+        }),
+      ),
+    ].sort();
+    for (const lockKey of lockKeys) {
+      await repositoryTransactionDatabase(committedDb, async (txDb) => {
+        await advisoryXactLock(
+          repositoryQueries(txDb),
+          "vendor-sender-question",
+          lockKey,
+        );
+        await reconcilePrimaryVendorSenderQuestion(txDb, {
+          id: input.emailId,
+          sender: input.sender,
+        });
+      });
+    }
+    return;
+  }
+
+  const followUpSender = await repositoryTransactionDatabase(
+    committedDb,
+    async (txDb) => {
+      const q = repositoryQueries(txDb);
+      // Lock order: `"vendor-sender-question"` is acquired ONLY in its own
+      // post-commit transaction outside `cubby:money` and never acquires
+      // `cubby:money` or `"email-reconcile"`.
+      await advisoryXactLock(q, "vendor-sender-question", validated.address);
+
+      const [freshRow] = await q
+        .select()
+        .from(email)
+        .where(and(eq(email.id, input.emailId), notDeleted(email)))
+        .limit(1);
+
+      if (!freshRow) {
+        await reconcilePrimaryVendorSenderQuestion(txDb, {
+          id: input.emailId,
+          sender: input.sender,
+        });
+        return null;
+      }
+
+      const freshValidated = validateVendorSenderAddress(freshRow.sender);
+      if (freshValidated?.address !== validated.address) {
+        await reconcilePrimaryVendorSenderQuestion(txDb, {
+          id: freshRow.id,
+          sender: input.sender,
+        });
+        return freshValidated ? freshRow.sender : null;
+      }
+
+      if (
+        freshRow.status !== "unsettled" ||
+        freshRow.classification !== "related" ||
+        freshRow.funnelLinked ||
+        freshRow.funnelAccepted
+      ) {
+        await reconcilePrimaryVendorSenderQuestion(txDb, freshRow);
+        return null;
+      }
+
+      await syncVendorSenderForFreshUnsettledEmail(
+        txDb,
+        freshRow,
+        validated.address,
+      );
+      return null;
+    },
+  );
+
+  if (followUpSender) {
+    await syncVendorSenderNeedsYouForEmailPostCommit(committedDb, {
+      emailId: input.emailId,
+      sender: followUpSender,
+    });
+  }
+}
+
+/**
+ * Schedules household-wide `vendor_sender` Needs You reconciliation to run
+ * after the enclosing transaction commits (outside `cubby:money`), serialized
+ * per normalized sender address so concurrent settles re-read fresh committed
+ * state without holding `cubby:money` or racing on replacement selection.
+ *
+ * Transient failures in the post-commit sync MUST NOT reject the already
+ * committed outer write (e.g. `reconcileEmail` / `mail.resolve`) — any error
+ * thrown here propagates out of `flushAfterCommit` after the transaction has
+ * committed and surfaces as a post-commit effect failure to the caller,
+ * which in `mail.resolve` would reject the write even though its data was
+ * durably written. We swallow + log + report the error and enqueue a
+ * dedicated durable retry (`vendor_sender_question_sync`) so a later queue
+ * delivery converges the question for this exact Email without relying on
+ * another `reconcileEmail` event firing first.
+ */
+export async function scheduleVendorSenderNeedsYouSyncForEmail(
+  db: Database,
+  input: {
+    emailId: EmailId;
+    sender: string | null;
+  },
+): Promise<void> {
+  await repositoryAfterCommit(db, async (committedDb) => {
+    try {
+      await syncVendorSenderNeedsYouForEmailPostCommit(committedDb, input);
+    } catch (error) {
+      vendorSenderQuestionLog.error("vendor_sender_post_commit_sync_failed", {
+        emailId: input.emailId,
+        sender: input.sender,
+        error: getErrorMessage(error),
+      });
+      reportServerError(error, {
+        operation: "vendor_sender_post_commit_sync",
+        stage: input.emailId,
+      });
+      // Durable retry: idempotent `vendor_sender_question_sync` message runs
+      // the same post-commit sync on a Cloudflare Queue delivery (with queue
+      // redelivery on failure). An enqueue failure must NEVER throw out of
+      // `repositoryAfterCommit`, so swallow + log that too.
+      try {
+        await enqueueBackgroundJob(
+          {
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "vendor_sender_question_sync",
+            emailId: input.emailId,
+            sender: input.sender,
+          },
+          { delaySeconds: 15 },
+        );
+      } catch (enqueueError) {
+        vendorSenderQuestionLog.error(
+          "vendor_sender_post_commit_sync_retry_enqueue_failed",
+          {
+            emailId: input.emailId,
+            sender: input.sender,
+            error: getErrorMessage(enqueueError),
+          },
+        );
+      }
+    }
+  });
+}
+
 /**
  * Explicit proposal entry point (e.g. from an agent or repair check) that
  * validates the Email's live hold state and optional candidate Vendor before
@@ -1001,19 +1769,52 @@ export async function proposeVendorSenderQuestion(
     candidateVendorId?: string | null;
   },
 ): Promise<NeedsYouQuestionRow | null> {
-  const q = repositoryQueries(db);
   const id = parseEntityId("email", input.emailId);
-  const [row] = await q
-    .select()
+  const runProposal = async (
+    targetDb: Database,
+  ): Promise<NeedsYouQuestionRow | null> => {
+    const q = repositoryQueries(targetDb);
+    const [row] = await q
+      .select()
+      .from(email)
+      .where(and(eq(email.id, id), notDeleted(email)))
+      .limit(1);
+    if (!row) return null;
+
+    const explicitMap =
+      input.candidateVendorId !== undefined
+        ? new Map<string, string | null>([[row.id, input.candidateVendorId]])
+        : undefined;
+    const contexts = await loadVendorSenderEmailContextsBatch(
+      targetDb,
+      [row],
+      explicitMap,
+    );
+    const context = contexts.get(row.id)!;
+    return syncVendorSenderNeedsYouForEmail(targetDb, row, context);
+  };
+
+  // Never acquire `"vendor-sender-question"` inside `cubby:money`.
+  if (repositoryMoneyLockEntry(db)) {
+    return runProposal(db);
+  }
+
+  const [peek] = await repositoryQueries(db)
+    .select({ sender: email.sender })
     .from(email)
     .where(and(eq(email.id, id), notDeleted(email)))
     .limit(1);
-  if (!row) return null;
+  const validated = peek ? validateVendorSenderAddress(peek.sender) : null;
+  if (!validated) {
+    return runProposal(db);
+  }
 
-  const context = await loadVendorSenderEmailContext(
-    db,
-    row,
-    input.candidateVendorId,
-  );
-  return syncVendorSenderNeedsYouForEmail(db, row, context);
+  return repositoryTransactionDatabase(db, async (txDb) => {
+    await advisoryXactLock(
+      repositoryQueries(txDb),
+      "vendor-sender-question",
+      validated.address,
+    );
+    return runProposal(txDb);
+  });
 }

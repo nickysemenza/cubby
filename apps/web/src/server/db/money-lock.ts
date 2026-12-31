@@ -316,6 +316,7 @@ async function withMoneyHold<T>(
   }
   let requestedAt: number | undefined;
   let lockedAt: number | undefined;
+  let unlockAt: number | undefined;
   const hold: MoneyLockHold =
     request.mode === "exclusive"
       ? request
@@ -349,7 +350,14 @@ async function withMoneyHold<T>(
       }
       moneyLockBoundaries.add(q);
       lockedAt = performance.now();
-      return fn(tx);
+      try {
+        return await fn(tx);
+      } finally {
+        // Stop measuring hold at the end of `fn` — `pg_advisory_xact_lock`
+        // releases at COMMIT, and any `flushAfterCommit` effects run outside
+        // the lock. Including them in `holdMs` would overstate contention.
+        unlockAt = performance.now();
+      }
     });
     // Savepoint-release promotion into the parent transaction is owned once by
     // `withTransaction` / instrumented native `.transaction` (`money-lock-state.ts`).
@@ -360,7 +368,12 @@ async function withMoneyHold<T>(
         lockedAt === undefined
           ? elapsedMs(requestedAt)
           : Math.max(0, Math.round((lockedAt - requestedAt) * 1000) / 1000);
-      const holdMs = lockedAt === undefined ? 0 : elapsedMs(lockedAt);
+      const holdMs =
+        lockedAt === undefined
+          ? 0
+          : unlockAt === undefined
+            ? elapsedMs(lockedAt)
+            : Math.max(0, Math.round((unlockAt - lockedAt) * 1000) / 1000);
       if (
         waitMs >= SLOW_MONEY_LOCK_WAIT_MS ||
         holdMs >= SLOW_MONEY_LOCK_HOLD_MS
