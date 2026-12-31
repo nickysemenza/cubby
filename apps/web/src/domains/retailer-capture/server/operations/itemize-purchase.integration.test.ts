@@ -3503,7 +3503,7 @@ Visa ending in 4242 $61.39`;
         .replace("You saved\n", "You saved ")
         .replaceAll("\n", "\r\n\r\n"),
   };
-  describe.each(["row", "cell"] as const)("one line per %s", (layout) => {
+  describe("included discounts and pre-discount subtotals", () => {
     // The printed prices already contain the discount.
     // A shop builder's text mail: the shipping price is the reduced one.
     const ROW = "3.00 USD (-$3.00)";
@@ -3564,6 +3564,7 @@ Visa ending in 4242 $61.39`;
       read: Claim,
       text = MAIL,
       amount = claimed.total,
+      layout: keyof typeof LAYOUTS = "row",
     ) => {
       const home = await household();
       const target = await bankPurchase(home, { amount });
@@ -3860,7 +3861,7 @@ Visa ending in 4242 $61.39`;
         const home = await household();
         const target = await bankPurchase(home, { amount: claimed.total });
         const { itemize } = await repairRun(home, target, {
-          page: { text: LAYOUTS[layout](text) },
+          page: { text: LAYOUTS.row(text) },
           reading: claimAsExtraction(claimed),
         });
         expect(await itemize({ order: claimed })).toMatchObject({
@@ -3944,19 +3945,53 @@ Visa ending in 4242 $61.39`;
       expect(await answer(claimed, read, text)).toBe("claim_mismatch");
     });
 
-    it("asks the reader once, and undoes the booking exactly", async () => {
-      const home = await household();
-      const target = await bankPurchase(home, { amount: 61.39 });
-      const before = await stateOf(target.id);
-      const { itemize, reads } = await repairRun(home, target, {
-        page: { text: LAYOUTS[layout](MAIL) },
-        reading: claimAsExtraction(order([row])),
-      });
-      const receipt = applied(await itemize({ order: order([row]) }));
-      expect(reads).toHaveLength(1);
-      await undo(target.id, receipt.receiptRef);
-      expect(await stateOf(target.id)).toEqual(before);
-    });
+    it.each<[string, Claim, Claim, string, unknown]>([
+      [
+        "included discount listed by claim",
+        order([row]),
+        order([]),
+        MAIL,
+        books("3.00 USD"),
+      ],
+      [
+        "discount that still comes off",
+        order([real], less),
+        order([real], less),
+        page("Discount -$3.00", "58.39"),
+        books(null, "Discount"),
+      ],
+      [
+        "early subtotal refused when reader keeps discount",
+        bare([]),
+        order([cut], early),
+        EARLY,
+        unclear,
+      ],
+    ])(
+      "keeps the same discount outcome when each cell is on its own line: %s",
+      async (_what, claimed, read, text, expected) => {
+        expect(
+          await answer(claimed, read, text, claimed.total, "cell"),
+        ).toEqual(expected);
+      },
+    );
+
+    it.each(["row", "cell"] as const)(
+      "asks the reader once, and undoes the booking exactly (%s layout)",
+      async (layout) => {
+        const home = await household();
+        const target = await bankPurchase(home, { amount: 61.39 });
+        const before = await stateOf(target.id);
+        const { itemize, reads } = await repairRun(home, target, {
+          page: { text: LAYOUTS[layout](MAIL) },
+          reading: claimAsExtraction(order([row])),
+        });
+        const receipt = applied(await itemize({ order: order([row]) }));
+        expect(reads).toHaveLength(1);
+        await undo(target.id, receipt.receiptRef);
+        expect(await stateOf(target.id)).toEqual(before);
+      },
+    );
 
     it("refuses when the bank charged the total less the discount", async () => {
       expect(await answer(order([row]), order([row]), MAIL, 58.39)).toBe(

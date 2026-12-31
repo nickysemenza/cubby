@@ -9,17 +9,17 @@ Read [features/README.md](features/README.md) and follow the matching journey.
 
 ## Quick UI iteration
 
-Start with synthetic component tests. Neither needs a server.
+Start with targeted watchers (no server). Pass an exact `--project` (`unit`, `ui`, `packages`, `scripts`, `preview`) and keep it open across edits (`r` reruns, `q` quits).
 
-- Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits (`r` reruns all, `q` quits); relaunching pays Chromium and Vite startup again.
-- Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm verify:local` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
-- SwiftUI: `swift test -j 2 --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` checks marks and wrapping (use `pnpm apple test` for locked package runs). Verify gestures, appearance and accessibility on device.
+- Web: `pnpm --dir apps/web exec vp test --watch --project unit <file>` (`ui`/`preview` too).
+- Capability specs: `pnpm test` skips `requiredCapabilityTests`; run `pnpm --dir apps/web exec vp test run --project capability` after layout/rendering edits.
+- SwiftUI: `swift test -j 2 --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` (`pnpm apple test` for locked runs).
 
-Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
+Run affected journeys for cross-screen, write, permission, persistence or platform changes.
 
 ## Type-check loop
 
-In a fresh checkout, run `pnpm install` and `node tools/ensure.ts web`; new machines also need `pnpm --filter @cubby/web exec playwright install chromium`. Check web edits with `pnpm --dir apps/web typecheck` (or `tsconfig.{browser,server,tooling}.json`). Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints only files changed from `origin/main` (`node tools/lint.ts web --full` for all). A `[queue]` line means another worktree is busy; wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
+Fresh checkout: `pnpm install && node tools/ensure.ts web` (new machines: `pnpm --filter @cubby/web exec playwright install chromium`). Check with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.browser.json` (or `server`/`tooling`, `pnpm --dir apps/web typecheck`). Clear stale `.tsbuildinfo` after large rebases: `node tools/tsc.ts -b --clean apps/web tsconfig.json packages/schemas apps/chrome`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints `origin/main` changes (`node tools/lint.ts web --full` for all); wait on `[queue]`. Skip bare `vp check`; run `pnpm check` once on integration.
 
 ## Launch
 
@@ -133,6 +133,10 @@ Every proof must meet four rules:
 - Verify dry-runs (`activity_read.dry_run_reparse`, `activity_read.dry_run_prune_aliases`, `pnpm apple clean`) changed zero rows or files.
 
 Report any skipped or unreachable entry point with its attempted command and unmet precondition. Never mark a skipped path verified through a different route.
+
+## Trusted local proof
+
+For same-repo PRs (and pushes/rebases), verify clean `HEAD` with `scripts` and relevant tests, then post `cubby/local-proof` per [ADR 0037](../../../docs/adr/0037-vite-task.md#trusted-local-proof).
 
 ## Cleanup
 

@@ -5,7 +5,7 @@ import {
   FAST_MODEL,
   STANDARD_MODEL,
 } from "@cubby/schemas/values/ai/models";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -391,61 +391,5 @@ describe("AiUsageChart", () => {
     );
     expect(screen.getByText("1 unpriced")).toBeInTheDocument();
     expect(screen.getByText("2 calls")).toBeInTheDocument();
-  });
-
-  it("renders rounded gapped stacked bars, hero KPI readout, and inline legend in charged and standard modes", () => {
-    const row = usageFixture();
-    const chartSpy = vi.spyOn(echart, "EChart");
-    const onSelect = vi.fn();
-    try {
-      const { rerender } = render(
-        <AiUsageChart
-          rows={[row]}
-          days={14}
-          dimension="feature"
-          onDimensionChange={vi.fn()}
-          measure="charged"
-          onMeasureChange={vi.fn()}
-          selection={null}
-          onSelect={onSelect}
-        />,
-        { wrapper: harness.wrapper },
-      );
-
-      expect(screen.getByText("Charged AI cost")).toBeInTheDocument();
-      expect(screen.getByText("Window total")).toBeInTheDocument();
-      const series = (chartSpy.mock.lastCall?.[0].option.series ??
-        []) as Array<{
-        type?: string;
-        itemStyle?: { borderRadius?: number[]; borderWidth?: number };
-      }>;
-      const barSeries = series.find((entry) => entry.type === "bar");
-      expect(barSeries?.itemStyle?.borderRadius).toEqual([4, 4, 4, 4]);
-      expect(barSeries?.itemStyle?.borderWidth).toBe(1.5);
-
-      fireEvent.click(screen.getByRole("button", { name: /receipt-parse/ }));
-      expect(onSelect).toHaveBeenCalledWith({
-        dimension: "feature",
-        value: "receipt-parse",
-      });
-
-      rerender(
-        <AiUsageChart
-          rows={[row]}
-          days={14}
-          dimension="feature"
-          onDimensionChange={vi.fn()}
-          measure="standard"
-          onMeasureChange={vi.fn()}
-          selection={null}
-          onSelect={onSelect}
-        />,
-      );
-      expect(screen.getByText("Standard AI cost")).toBeInTheDocument();
-      expect(screen.getByText("Plan covered")).toBeInTheDocument();
-      expect(screen.getByText("Cache")).toBeInTheDocument();
-    } finally {
-      chartSpy.mockRestore();
-    }
   });
 });

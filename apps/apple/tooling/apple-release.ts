@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Decides whether Apple TestFlight publishes current main, and guards an
-// upload against an out-of-order run. Read-only: it inspects git and the
-// GitHub API and prints its decision. No installed dependencies, so the macOS
-// release jobs run `guard` without installing dependencies.
+// Validates and plans manual main-only Apple TestFlight releases, guards an
+// upload against an out-of-order run, and validates/hashes generated Apple
+// inputs for CI and TestFlight. No installed dependencies, so the Linux
+// preflight and macOS release jobs run `plan` and `guard` before installing
+// dependencies.
 //
-//   node apps/apple/tooling/apple-release.ts plan    decide; write GITHUB_OUTPUT
-//   node apps/apple/tooling/apple-release.ts guard   fail if a newer run already began
-//
-// Locally: GITHUB_TOKEN="$(gh auth token)" GITHUB_REPOSITORY=<owner/repo>
-// node apps/apple/tooling/apple-release.ts plan (inspected as a nightly run).
-import { createHash } from "node:crypto";
+//   node apps/apple/tooling/apple-release.ts plan               validate & write GITHUB_OUTPUT
+//   node apps/apple/tooling/apple-release.ts guard              fail if unsafe or a newer run began
+//   node apps/apple/tooling/apple-release.ts hash-generated     verify & hash generated Apple dirs
+//   node apps/apple/tooling/apple-release.ts generated-outputs  emit hash and paths for GITHUB_OUTPUT
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -25,17 +25,7 @@ import {
 // retired `<commit count>.<attempt>` scheme) when this numbering began.
 export const BUILD_NUMBER_OFFSET = 10000;
 const WORKFLOW_PATH = ".github/workflows/apple-testflight.yaml";
-const CHECKPOINT_TAG_PREFIX = "testflight/";
-const REFRESH_DAYS = 30;
 const PAGE = 100;
-
-export type Checkpoint = {
-  sha: string;
-  version: string;
-  build: number;
-  uploadedAt: string;
-  appleGenHash?: string;
-};
 
 /** The 4 generated Apple directories uploaded between Linux plan and macOS jobs. */
 export const APPLE_GENERATED_DIRS = [
@@ -45,7 +35,7 @@ export const APPLE_GENERATED_DIRS = [
   "apps/apple/CubbyKit/Sources/CubbyAPI/Models",
 ] as const;
 
-/** CI and TestFlight compare every generated file by path and content. */
+/** CI and TestFlight verify and hash every generated file by path and content. */
 export function hashAppleGeneratedArtifacts(cwd: string) {
   const files: string[] = [];
   const walk = (relDir: string) => {
@@ -71,13 +61,11 @@ export function hashAppleGeneratedArtifacts(cwd: string) {
   }
   return full.digest("hex");
 }
+
 export type GitHub = {
   // Resolves to the documented GitHub REST response shape for `route`.
   get: <T>(route: string) => Promise<T>;
 };
-type Decision =
-  | { action: "publish" | "skip"; reason: string }
-  | { action: "compare"; base: string };
 
 const versionPattern = /^\d+\.\d+\.\d+$/u;
 
@@ -89,7 +77,41 @@ export function isOlderVersion(version: string, than: string) {
   return false;
 }
 
-export function refuseUnsafeRun(run: { ref: string; runAttempt: number }) {
+export function validateReleaseVersions(versions: {
+  marketingVersion: string;
+  minimumVersion: string;
+}) {
+  for (const [name, value] of Object.entries({
+    APPLE_CLIENT_MINIMUM_VERSION: versions.minimumVersion,
+    APPLE_MARKETING_VERSION: versions.marketingVersion,
+  }))
+    if (!versionPattern.test(value))
+      throw new Error(
+        `${name} must have three numeric components; got ${value}.`,
+      );
+  if (isOlderVersion(versions.marketingVersion, versions.minimumVersion))
+    throw new Error(
+      `APPLE_MARKETING_VERSION ${versions.marketingVersion} is older than APPLE_CLIENT_MINIMUM_VERSION ${versions.minimumVersion}; the server would refuse the build's writes.`,
+    );
+}
+
+export function buildNumberForRun(runNumber: number) {
+  if (!Number.isSafeInteger(runNumber) || runNumber <= 0)
+    throw new Error(
+      `GITHUB_RUN_NUMBER must be a positive integer; got ${runNumber}.`,
+    );
+  return BUILD_NUMBER_OFFSET + runNumber;
+}
+
+export function refuseUnsafeRun(run: {
+  event: string;
+  ref: string;
+  runAttempt: number;
+}) {
+  if (run.event !== "workflow_dispatch")
+    throw new Error(
+      `Apple releases run only from manual workflow_dispatch; this run was triggered by ${run.event}.`,
+    );
   if (run.ref !== "refs/heads/main")
     throw new Error(
       `Apple releases run only from main; this run is on ${run.ref}.`,
@@ -101,40 +123,6 @@ export function refuseUnsafeRun(run: { ref: string; runAttempt: number }) {
     );
 }
 
-export function decide(facts: {
-  event: string;
-  previousVersion?: string | null;
-  pushedVersion?: string | null;
-  sha: string;
-  version: string;
-  checkpoint: Checkpoint | null;
-  baselineAvailable: boolean;
-  now: Date;
-}): Decision {
-  const { checkpoint } = facts;
-  if (facts.event === "workflow_dispatch")
-    return { action: "publish", reason: "manual request" };
-  if (facts.event === "push") {
-    if (facts.previousVersion === undefined || !facts.pushedVersion)
-      throw new Error("A push requires its before and after minimum versions.");
-    // Older builds lose writes once the minimum moves; ship a compatible one now.
-    return facts.pushedVersion !== facts.previousVersion
-      ? { action: "publish", reason: "minimum version bump" }
-      : { action: "skip", reason: "minimum version unchanged" };
-  }
-  if (checkpoint === null || !facts.baselineAvailable)
-    return { action: "publish", reason: "missing upload checkpoint" };
-  if (facts.version !== checkpoint.version)
-    return { action: "publish", reason: "marketing version change" };
-  const age = facts.now.getTime() - Date.parse(checkpoint.uploadedAt);
-  if (age >= REFRESH_DAYS * 86_400_000)
-    return { action: "publish", reason: "30-day refresh" };
-  if (facts.sha === checkpoint.sha)
-    return { action: "skip", reason: "main is the uploaded commit" };
-  // apple-testflight.yaml classifies the diff with its full/apple filters.
-  return { action: "compare", base: checkpoint.sha };
-}
-
 async function* paged<T>(github: GitHub, route: string, key: string) {
   for (let page = 1; ; page += 1) {
     const body = await github.get<Partial<Record<string, T[]>>>(
@@ -144,74 +132,6 @@ async function* paged<T>(github: GitHub, route: string, key: string) {
     yield* items;
     if (items.length < PAGE) return;
   }
-}
-
-const parseCheckpoint = (tag: string, text: string): Checkpoint => {
-  const malformed = new Error(
-    `Upload checkpoint tag ${tag} is malformed: ${text}`,
-  );
-  let fields;
-  try {
-    fields = JSON.parse(text) ?? {};
-  } catch {
-    throw malformed;
-  }
-  const rawGenHash =
-    typeof fields.appleGenHash === "string" && fields.appleGenHash.length > 0
-      ? fields.appleGenHash
-      : undefined;
-  if (rawGenHash !== undefined && !/^[0-9a-f]{64}$/u.test(rawGenHash))
-    throw malformed;
-  const checkpoint: Checkpoint = {
-    sha: String(fields.sha),
-    version: String(fields.version),
-    build: Number.isSafeInteger(fields.build) ? fields.build : Number.NaN,
-    uploadedAt: String(fields.uploadedAt),
-    ...(rawGenHash !== undefined ? { appleGenHash: rawGenHash } : {}),
-  };
-  if (
-    /^[0-9a-f]{40}$/u.test(checkpoint.sha) &&
-    versionPattern.test(checkpoint.version) &&
-    Number.isSafeInteger(checkpoint.build) &&
-    /^\d{4}-\d{2}-\d{2}T/u.test(checkpoint.uploadedAt) &&
-    !Number.isNaN(Date.parse(checkpoint.uploadedAt)) &&
-    tag === checkpointTag(checkpoint)
-  )
-    return checkpoint;
-  throw malformed;
-};
-
-export const checkpointTag = (upload: { version: string; build: number }) =>
-  `${CHECKPOINT_TAG_PREFIX}${upload.version}-${upload.build}`;
-
-/**
- * The highest-build upload checkpoint in the checkout, or null when no
- * `testflight/*` tag exists (never uploaded). The checkpoint job writes one
- * immutable annotated tag per complete upload, its message the checkpoint
- * JSON. Malformed evidence throws: it may not be mistaken for missing history.
- */
-export function readCheckpoint(cwd: string): Checkpoint | null {
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
-  const tags = git("tag", "--list", `${CHECKPOINT_TAG_PREFIX}*`)
-    .split("\n")
-    .filter(Boolean);
-  const build = (tag: string) =>
-    Number(/-(\d+)$/u.exec(tag)?.[1] ?? Number.NaN);
-  const malformed = tags.find((tag) => Number.isNaN(build(tag)));
-  if (malformed !== undefined)
-    throw new Error(`Upload checkpoint tag ${malformed} names no build`);
-  const tag = tags.sort((a, b) => build(b) - build(a))[0];
-  if (tag === undefined) return null;
-  if (git("cat-file", "-t", `refs/tags/${tag}`) !== "tag")
-    throw new Error(`Upload checkpoint tag ${tag} is not annotated`);
-  const checkpoint = parseCheckpoint(
-    tag,
-    git("tag", "--list", "--format=%(contents)", tag),
-  );
-  if (git("rev-parse", `refs/tags/${tag}^{commit}`) !== checkpoint.sha)
-    throw new Error(`Upload checkpoint tag ${tag} points away from its SHA`);
-  return checkpoint;
 }
 
 /**
@@ -241,17 +161,6 @@ export async function newerRunThatBegan(
   return null;
 }
 
-export const commitExists = (cwd: string, sha: string) => {
-  try {
-    execFileSync("git", ["-C", cwd, "cat-file", "-e", `${sha}^{commit}`], {
-      stdio: "ignore",
-    });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 const restGitHub = (repository: string, token: string): GitHub => ({
   get: async (route) => {
     const url = `https://api.github.com/repos/${repository}${route}`;
@@ -276,34 +185,6 @@ const required = (name: string) => {
   return value;
 };
 
-export const versionAtCommit = (cwd: string, before: string): string | null => {
-  if (!/^[0-9a-f]{40}$/u.test(before))
-    throw new Error(`Invalid push base: ${before}`);
-  if (before !== "0".repeat(40)) {
-    const manifest = JSON.parse(
-      execFileSync("git", ["-C", cwd, "show", `${before}:package.json`], {
-        encoding: "utf8",
-      }),
-    );
-    const versionPath = manifest.exports?.["./native/client-version"];
-    if (typeof versionPath === "string") {
-      const source = execFileSync(
-        "git",
-        ["-C", cwd, "show", `${before}:${versionPath.replace(/^\.\//u, "")}`],
-        { encoding: "utf8" },
-      );
-      // Commits before the split name the minimum APPLE_CLIENT_COMPATIBILITY_VERSION.
-      const match =
-        /export const APPLE_CLIENT_(?:MINIMUM|COMPATIBILITY)_VERSION = "(\d+\.\d+\.\d+)";/u.exec(
-          source,
-        );
-      if (!match) throw new Error(`Cannot read minimum version at ${before}`);
-      return match[1]!;
-    }
-  }
-  return null;
-};
-
 async function main(command: string | undefined) {
   if (command === "generated-outputs") {
     console.log(`hash=${hashAppleGeneratedArtifacts(process.cwd())}`);
@@ -318,71 +199,49 @@ async function main(command: string | undefined) {
     throw new Error(
       "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated|generated-outputs",
     );
-  const local = !process.env.GITHUB_ACTIONS;
-  const github = restGitHub(
-    required("GITHUB_REPOSITORY"),
-    process.env.GITHUB_TOKEN || required("GH_TOKEN"),
-  );
-  const workflow = await github.get<{ id: number }>(
-    `/actions/workflows/${path.basename(WORKFLOW_PATH)}`,
-  );
-  const runNumber = local ? null : Number(required("GITHUB_RUN_NUMBER"));
-  if (!local)
+
+  const local = process.env.GITHUB_ACTIONS !== "true";
+  if (local && command === "guard")
+    throw new Error("TestFlight uploads require GitHub Actions.");
+  let build = "";
+  if (!local) {
     refuseUnsafeRun({
+      event: required("GITHUB_EVENT_NAME"),
       ref: required("GITHUB_REF"),
       runAttempt: Number(required("GITHUB_RUN_ATTEMPT")),
     });
-  if (runNumber !== null) {
+    const runNumber = Number(required("GITHUB_RUN_NUMBER"));
+    const buildNumber = buildNumberForRun(runNumber);
+    build = String(buildNumber);
+    const github = restGitHub(
+      required("GITHUB_REPOSITORY"),
+      process.env.GITHUB_TOKEN || required("GH_TOKEN"),
+    );
+    const workflow = await github.get<{ id: number }>(
+      `/actions/workflows/${path.basename(WORKFLOW_PATH)}`,
+    );
     const newer = await newerRunThatBegan(github, workflow.id, runNumber);
     if (newer !== null)
       throw new Error(
-        `Run ${newer} already began, so build ${BUILD_NUMBER_OFFSET + runNumber} may be stale; dispatch a fresh run of current main.`,
+        `Run ${newer} already began, so build ${buildNumber} may be stale; dispatch a fresh run of current main.`,
       );
   }
   if (command === "guard") return;
 
-  for (const [name, value] of Object.entries({
-    APPLE_CLIENT_MINIMUM_VERSION,
-    APPLE_MARKETING_VERSION,
-  }))
-    if (!versionPattern.test(value))
-      throw new Error(
-        `${name} must have three numeric components; got ${value}.`,
-      );
-  if (isOlderVersion(APPLE_MARKETING_VERSION, APPLE_CLIENT_MINIMUM_VERSION))
-    throw new Error(
-      `APPLE_MARKETING_VERSION ${APPLE_MARKETING_VERSION} is older than APPLE_CLIENT_MINIMUM_VERSION ${APPLE_CLIENT_MINIMUM_VERSION}; the server would refuse the build's writes.`,
-    );
+  validateReleaseVersions({
+    marketingVersion: APPLE_MARKETING_VERSION,
+    minimumVersion: APPLE_CLIENT_MINIMUM_VERSION,
+  });
   const cwd = process.cwd();
   const sha = execFileSync("git", ["-C", cwd, "rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
-  const event = local ? "schedule" : required("GITHUB_EVENT_NAME");
-  const previousVersion =
-    event === "push" ? versionAtCommit(cwd, required("PUSH_BEFORE")) : null;
-  const pushedVersion =
-    event === "push" ? versionAtCommit(cwd, required("PUSH_AFTER")) : null;
-  const checkpoint = readCheckpoint(cwd);
-  const decision = decide({
-    event,
-    previousVersion,
-    pushedVersion,
-    sha,
-    version: APPLE_MARKETING_VERSION,
-    checkpoint,
-    baselineAvailable: checkpoint !== null && commitExists(cwd, checkpoint.sha),
-    now: new Date(),
-  });
   const outputs = {
     sha,
     version: APPLE_MARKETING_VERSION,
-    build: runNumber === null ? "" : String(BUILD_NUMBER_OFFSET + runNumber),
-    action: decision.action,
-    reason: decision.action === "compare" ? "native changes" : decision.reason,
-    base: decision.action === "compare" ? decision.base : "",
-    base_gen_hash: checkpoint?.appleGenHash ?? "",
+    build,
   };
-  console.log(JSON.stringify({ checkpoint, ...outputs }, null, 2));
+  console.log(JSON.stringify(outputs, null, 2));
   if (process.env.GITHUB_OUTPUT)
     appendFileSync(
       process.env.GITHUB_OUTPUT,

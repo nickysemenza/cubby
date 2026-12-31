@@ -61,9 +61,17 @@ async function runTarget(name: string, force = false) {
 
 export async function prepareWebArtifacts(
   marker?: "CUBBY_VITE_ENSURED" | "CUBBY_VITEST_ENSURED",
+  target: "prepare-web" | "contracts" = "prepare-web",
 ) {
-  if (marker && process.env[marker] !== undefined) return;
-  if ((await runTarget("prepare-web")) && marker) process.env[marker] = "1";
+  const current = marker ? process.env[marker] : undefined;
+  if (
+    current !== undefined &&
+    (target === "contracts" || current !== "contracts")
+  )
+    return;
+  if ((await runTarget(target)) && marker) {
+    process.env[marker] = target === "contracts" ? "contracts" : "1";
+  }
 }
 
 function writeAtomicIfChanged(path: string, content: string) {

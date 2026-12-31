@@ -10,12 +10,12 @@
 - Apple: one builder per checkout; `pnpm apple` locks builds. Test targets. Report gaps.
 - Break contracts alongside generated clients and callers.
 - Shared rules have [one owner](docs/adr/0040-where-shared-rules-live.md).
-- Synthetic tests only for high-risk logic or requests.
+- Synthetic tests only for distinct risks, critical journeys or requests.
 - Issues only for deferred code (`kind` + `area:*`). Keep household cleanup private.
 - Public content/commits: synthetic only; omit household amounts, counts, merchants, names, accounts or shortcodes.
 - Use bounded `rg`/reads, absolute paths, `git -C`, `pnpm --dir`; never `cd`.
 - Writers report via `<entity>.operator` in `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
 - Schema/contract edits need `pnpm generate`, `pnpm check`, targeted `vp test run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint`). Skip bare `vp check`; run `pnpm check` once on integration.
 - CI notifications only. Verify deploys for requests, failures, risks or runbooks.
-- Run `apple-testflight.yaml` on `main` only after user-facing Apple merges. Verify bundle IDs/provisioning before iOS extensions; run `simslim` and `device_close` before CI/deploy waits (`verify-cubby`).
+- TestFlight only on request from `main`. Verify bundle IDs/provisioning before iOS extensions; run `simslim` and `device_close` before CI/deploy waits (`verify-cubby`).
 - Render shortcodes as `<EntityRefLink />` pills (`cubby/no-raw-entity-shortcode`).

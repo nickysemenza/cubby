@@ -9,19 +9,6 @@ import { hangReporter } from "./tooling/test/hang-reporter.ts";
 import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 import { WeightedShardSequencer } from "./tooling/test/weighted-shard-sequencer.ts";
 
-// Direct Vitest runs (including editor tests) and Knip load this config
-// independently. Prepare generated files and the @cubby/recipebridge WASM
-// before any test imports. Tasks (root vite.config.ts) declare these inputs
-// as prerequisites. Vitest can evaluate this file more than once per run.
-try {
-  await prepareWebArtifacts("CUBBY_VITEST_ENSURED");
-} catch (error) {
-  console.error(error);
-  // Knip would continue past a thrown error
-  // and report importers of the missing output as unused.
-  process.exit(1);
-}
-
 /**
  * Exact `--project`/`-p` names of a direct Vitest CLI run. Vitest builds every
  * defined project's plugins before it applies `--project`, so a run that names
@@ -43,6 +30,29 @@ const cliProjects = ((): ReadonlySet<string> | undefined => {
     return undefined;
   }
 })();
+
+// `packages` and `scripts` read generated contracts (schemas and table
+// definitions) but never load `@cubby/recipebridge` WASM modules.
+const contractsOnlyProjects = new Set(["packages", "scripts"]);
+const webTarget =
+  cliProjects !== undefined &&
+  [...cliProjects].every((name) => contractsOnlyProjects.has(name))
+    ? "contracts"
+    : "prepare-web";
+
+// Direct Vitest runs (including editor tests) and Knip load this config
+// independently. Prepare generated files and (for web projects) the
+// `@cubby/recipebridge` WASM before any test imports. Tasks (root
+// vite.config.ts) declare these inputs as prerequisites. Vitest can evaluate
+// this file more than once per run.
+try {
+  await prepareWebArtifacts("CUBBY_VITEST_ENSURED", webTarget);
+} catch (error) {
+  console.error(error);
+  // Knip would continue past a thrown error
+  // and report importers of the missing output as unused.
+  process.exit(1);
+}
 
 /** Whether this run defines a project; `byDefault` covers runs without exact names. */
 function definesProject(name: string, byDefault = true): boolean {
