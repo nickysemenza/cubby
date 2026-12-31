@@ -83,8 +83,8 @@ enum PurchaseReceipt {
         {
             return allocations.map {
                 Category(
-                    name: $0.spendingCategoryName ?? "Uncategorized", suggested: $0.suggested == true,
-                    amount: $0.amount, incomplete: $0.incomplete)
+                    name: $0.spendingCategoryName ?? SharedCopy.Spending.uncategorized,
+                    suggested: $0.suggested == true, amount: $0.amount, incomplete: $0.incomplete)
             }
         }
         let descriptor = EntityCatalog[.expense]

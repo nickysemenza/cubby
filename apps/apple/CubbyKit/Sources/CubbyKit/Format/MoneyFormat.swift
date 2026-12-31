@@ -11,6 +11,8 @@ extension Double {
 }
 
 extension Decimal {
+    /// A signed change in dollars: `+$12.00` in, `−$3.50` out.
+    public var usdChange: String { (self > 0 ? "+" : "") + usdColumn }
     public var usd: String { ValueFormat.currency(NSDecimalNumber(decimal: self).doubleValue) }
     public var usdColumn: String { ValueFormat.columnCurrency(NSDecimalNumber(decimal: self).doubleValue) }
 }

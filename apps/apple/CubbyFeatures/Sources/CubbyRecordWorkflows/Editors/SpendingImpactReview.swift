@@ -56,7 +56,7 @@ package struct SpendingImpactReview: View {
             case .editable = field.controls, field.unsupportedKinds.isEmpty,
             expense.raw.recordValue("lineKind")?.stringValue == "principal"
         {
-            DisclosureGroup("Review spending category", isExpanded: $open) {
+            DisclosureGroup(SharedCopy.Spending.reviewCategory, isExpanded: $open) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     if let purchase {
                         Toggle("Set the purchase default", isOn: $upstream)
@@ -239,16 +239,7 @@ package struct SpendingImpactReview: View {
                 rows(overrides)
             }
         }
-        ForEach(result.categoryDeltas.filter { $0.deltaCents != "0" }, id: \.spendingCategoryId) { delta in
-            if let before = Decimal(string: delta.beforeCents), let after = Decimal(string: delta.afterCents)
-            {
-                LabeledContent(
-                    delta.spendingCategoryName ?? "Unclassified",
-                    value: (before / 100).usdColumn + " → " + (after / 100).usdColumn
-                )
-                .monospacedDigit()
-            }
-        }
+        SpendingCategoryDeltas(result)
     }
 
     private func rows(_ records: [SpendingClassificationReviewPreviewRecordsItem]) -> some View {
@@ -258,8 +249,8 @@ package struct SpendingImpactReview: View {
                 RecordReferenceLink(
                     ref: RecordReference(entity: .expense, id: record.expenseId, title: record.name),
                     hasMenu: false)
-                let before = record.before.map { $0 ?? "Unclassified" }.joined(separator: ", ")
-                let after = record.after.map { $0 ?? "Unclassified" }.joined(separator: ", ")
+                let before = SpendingCategoryDeltas.names(record.before)
+                let after = SpendingCategoryDeltas.names(record.after)
                 Text(before == after ? before : before + " → " + after).font(.caption)
             }
         }

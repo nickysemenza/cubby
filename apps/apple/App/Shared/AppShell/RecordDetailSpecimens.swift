@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
+import CubbyFinance
 import CubbyKit
 import CubbyRecordUI
 import CubbyRecordWorkflows
@@ -58,6 +59,16 @@ enum RecordDetailSpecimens {
                 files: ["CubbyRecords/Entity/Detail/PurchaseReceipt.swift"],
                 summary: "Stated and recorded figures for fully priced, partly priced, and empty receipts."
             ) { _ in ReceiptTotalsSpecimen() },
+            .rendered(
+                "spendingDeltas", layer: .entityChrome, title: "Spending category changes",
+                files: ["CubbyRecordWorkflows/Editors/SpendingCategoryDeltas.swift"],
+                summary: "Each category's total before and after a review, with the signed change."
+            ) { _ in SpendingDeltasSpecimen() },
+            .rendered(
+                "projectShares", layer: .entityChrome, title: "Expense project shares",
+                files: ["CubbyFinance/ExpenseProjectField.swift"],
+                summary: "A cost split between projects, with an unassigned and an unpriced share."
+            ) { _ in ProjectSharesSpecimen() },
             .rendered(
                 "runWallTime", layer: .entityChrome, title: "Run wall time",
                 files: ["CubbyRecords/Run/RunFieldRenderers.swift"],
@@ -388,6 +399,39 @@ private struct ReceiptTotalsSpecimen: View {
     private func totals(raw: JSONValue) -> some View {
         PurchaseReceiptTotals(
             row: EntityRow(id: "PUR-4K7M", title: "Sample tea order", subtitle: nil, imageURL: nil, raw: raw))
+    }
+}
+
+private struct SpendingDeltasSpecimen: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            SpendingCategoryDeltas(rows: [
+                .init(id: "a", name: "Garden supplies", before: 40, after: 52.5, change: 12.5),
+                .init(id: "b", name: "Household", before: 20, after: 11, change: -9),
+                .init(id: "c", name: nil, before: 3.5, after: 0, change: -3.5),
+            ])
+        }
+    }
+}
+
+private struct ProjectSharesSpecimen: View {
+    var body: some View {
+        ExpenseProjectField(
+            row: EntityRow(
+                id: "EXP-4K7M", title: "Sample lumber order", subtitle: nil, imageURL: nil,
+                raw: [
+                    "projectAllocations": [
+                        [
+                            "projectId": "PRJ-4K7M", "projectName": "Sample potting bench", "amount": 42.5,
+                            "incomplete": false,
+                        ],
+                        [
+                            "projectId": "PRJ-9X2Q", "projectName": "Sample cedar planter", "amount": nil,
+                            "incomplete": true,
+                        ],
+                        ["projectId": nil, "projectName": nil, "amount": 8, "incomplete": false],
+                    ]
+                ]))
     }
 }
 

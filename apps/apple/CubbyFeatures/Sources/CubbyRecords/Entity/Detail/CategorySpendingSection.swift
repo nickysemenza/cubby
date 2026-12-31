@@ -341,20 +341,7 @@ struct CategorySpendingReviewSheet: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
 
-            let deltas = preview.categoryDeltas.filter { $0.deltaCents != "0" }
-            if !deltas.isEmpty {
-                ForEach(deltas, id: \.spendingCategoryId) { delta in
-                    if let before = Decimal(string: delta.beforeCents),
-                        let after = Decimal(string: delta.afterCents)
-                    {
-                        LabeledContent(
-                            delta.spendingCategoryName ?? "Unclassified",
-                            value: (before / 100).usdColumn + " → " + (after / 100).usdColumn
-                        )
-                        .font(.caption.monospacedDigit())
-                    }
-                }
-            }
+            SpendingCategoryDeltas(preview).font(.caption)
 
             let records = preview.records ?? []
             let changed = records.filter { $0.outcome == .changed }
@@ -391,8 +378,8 @@ struct CategorySpendingReviewSheet: View {
                         RecordReferenceLink(
                             ref: RecordReference(entity: .expense, id: item.expenseId, title: item.name),
                             hasMenu: false)
-                        let before = item.before.map { $0 ?? "Unclassified" }.joined(separator: ", ")
-                        let after = item.after.map { $0 ?? "Unclassified" }.joined(separator: ", ")
+                        let before = SpendingCategoryDeltas.names(item.before)
+                        let after = SpendingCategoryDeltas.names(item.after)
                         Text(before == after ? before : "\(before) → \(after)")
                             .font(.caption)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)

@@ -16,6 +16,7 @@ import type {
   SpendingClassificationReviewPreview,
 } from "@cubby/schemas/spending-classification-review";
 import { spendingClassificationReviewResult } from "@cubby/schemas/spending-classification-review";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMutation, useMutationState } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -91,7 +92,9 @@ type ImpactRecord = NonNullable<
 function ImpactRows({ rows }: { rows: ImpactRecord[] }) {
   const [count, setCount] = useState(10);
   const names = (items: ImpactRecord["before"]) =>
-    items.map((name) => name ?? "Uncategorized").join(", ") || "No allocation";
+    items
+      .map((name) => name ?? SHARED_COPY.spending.uncategorized)
+      .join(", ") || "No allocation";
   return (
     <div className="divide-y divide-border text-xs">
       {rows.slice(0, count).map((row) => (
@@ -190,6 +193,9 @@ export function CategoryDeltas({
     return <Description>No category dollar totals change.</Description>;
   const dollars = (cents: string) =>
     formatCurrency(Number(cents) / 100, 2, { fixedCents: true });
+  // Spending that moves in prints `+`, and spending that moves out `−`.
+  const signed = (cents: string) =>
+    Number(cents) > 0 ? `+${dollars(cents)}` : dollars(cents);
   return (
     <StaticTable
       rows={moved}
@@ -203,14 +209,16 @@ export function CategoryDeltas({
               name={row.spendingCategoryName}
             />
           ) : (
-            <span className="text-muted-foreground">Uncategorized</span>
+            <span className="text-muted-foreground">
+              {SHARED_COPY.spending.uncategorized}
+            </span>
           ),
         ),
         col.text("Before", (row) => dollars(row.beforeCents), {
           headClassName: "text-right",
           cellClassName: "text-right tabular-nums",
         }),
-        col.text("Change", (row) => dollars(row.deltaCents), {
+        col.text(SHARED_COPY.spending.change, (row) => signed(row.deltaCents), {
           headClassName: "text-right",
           cellClassName: "text-right tabular-nums",
         }),

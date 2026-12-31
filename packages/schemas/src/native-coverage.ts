@@ -320,7 +320,6 @@ export const nativeCoverage = {
     // vendor-inference`). The richer web cell
     // (filter link, pill, thumbnails) stays web-only; the fact it carries does not.
     ...generic([
-      "expense-project",
       "ownerLedgerPartyId",
       "product-category",
       "product-color",
@@ -349,6 +348,7 @@ export const nativeCoverage = {
     ...generic(SHARED_DETAIL_RENDERERS),
     ...implemented([
       "recipe-source",
+      "expense-project",
       "expense-spending-category",
       "spending-category-summary",
     ]),

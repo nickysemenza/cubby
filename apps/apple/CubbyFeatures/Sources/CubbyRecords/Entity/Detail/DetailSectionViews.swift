@@ -639,6 +639,7 @@ struct FieldsSectionView: View {
     private func isCompact(_ field: FieldDescriptor) -> Bool {
         field.itemsPath == nil && field.controlKind != .textarea
             && field.detailRenderer != .expenseSpendingCategory
+            && !ExpenseProjectField.applies(to: row, field: field)
             && field.detailRenderer != .spendingCategorySummary
             && field.detailRenderer != .recipeSource
     }
@@ -821,7 +822,8 @@ struct FieldsSectionView: View {
             if missingFieldChecks[field.key] != nil { return true }
             if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
             if NativePresentationCoverage.detailHandoff(field) != nil { return true }
-            if field.detailRenderer == .expenseSpendingCategory
+            if ExpenseProjectField.applies(to: row, field: field)
+                || field.detailRenderer == .expenseSpendingCategory
                 || field.detailRenderer == .spendingCategorySummary
             {
                 return true
@@ -912,6 +914,13 @@ struct FieldsSectionView: View {
                         AttributeLabel(field.label, icon: field.icon)
                     }
                 }
+            }
+        } else if ExpenseProjectField.applies(to: row, field: field) {
+            LabeledContent {
+                ExpenseProjectField(row: row)
+            } label: {
+                FieldExplanationLabel(
+                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
             }
         } else if field.detailRenderer == .expenseSpendingCategory {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
