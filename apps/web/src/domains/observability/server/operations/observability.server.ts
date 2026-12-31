@@ -220,7 +220,7 @@ export const observabilityHandlers = implementOperationDomain(
             return {
               data: snap.data,
               computedAt: snap.meta.computedAt,
-              stale: snap.meta.stale,
+              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
           readQuality: async () => {
@@ -236,7 +236,7 @@ export const observabilityHandlers = implementOperationDomain(
             return {
               data: snap.data,
               computedAt: snap.meta.computedAt,
-              stale: snap.meta.stale,
+              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
           readPulse: async () => {
@@ -244,7 +244,7 @@ export const observabilityHandlers = implementOperationDomain(
             return {
               data: snap.data,
               computedAt: snap.meta.computedAt,
-              stale: snap.meta.stale,
+              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
           readMailSearches: async () => {
@@ -260,7 +260,7 @@ export const observabilityHandlers = implementOperationDomain(
             return {
               data: snap.data,
               computedAt: snap.meta.computedAt,
-              stale: snap.meta.stale,
+              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
             };
           },
           resolveParty: () => ctx.currentParty(),

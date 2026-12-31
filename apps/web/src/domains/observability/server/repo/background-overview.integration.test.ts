@@ -4472,14 +4472,15 @@ describe("background overview and vendor account overview", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(DAYTIME_NOW);
     const q = getDb(ctx.db);
-    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
-      activeSlots: {},
-      activeSlotHolders: {},
-      jobs: [],
-      gates: [],
-      quietHoursActive: false,
-      quietHoursUntilMs: null,
-    });
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue(
+      fromPartial({
+        activeSlots: {},
+        activeSlotHolders: {},
+        jobs: [],
+        gates: [],
+        quietHoursUntilMs: null,
+      }),
+    );
 
     const memberA = await seedMember(
       ctx.db,
@@ -4500,10 +4501,6 @@ describe("background overview and vendor account overview", () => {
     const accountA = await insertFieldsFixture(ctx.db, "vendorAccount", {
       vendorId: vendor.id,
       ledgerPartyId: memberA.partyId,
-    });
-    const accountB = await insertFieldsFixture(ctx.db, "vendorAccount", {
-      vendorId: vendor.id,
-      ledgerPartyId: memberB.partyId,
     });
     const finAcct = await insertFieldsFixture(ctx.db, "financialAccount", {
       name: "Synthetic Cache Card",
@@ -4566,7 +4563,7 @@ describe("background overview and vendor account overview", () => {
       ledgerPartyId: memberA.partyId,
       vendorId: vendor.id,
       vendorAccountId: accountA.id,
-      input: { productId: product.id },
+      input: fromPartial({ productId: product.id }),
       startedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
       endedAt: new Date(DAYTIME_NOW.getTime() - 19 * 60_000),
     });
@@ -4587,11 +4584,12 @@ describe("background overview and vendor account overview", () => {
     });
 
     const sourcesData = await readSourcesOverview(ctx.db, {
-      shopGate: async () => ({
-        retryAt: null,
-        upstream429Count: 0,
-        localDeferralCount: 0,
-      }),
+      shopGate: async () =>
+        fromPartial({
+          retryAt: null,
+          upstream429Count: 0,
+          localDeferralCount: 0,
+        }),
       parcelAccount: async () => null,
       readProviderGates: async () => [],
     });
@@ -4676,7 +4674,9 @@ describe("background overview and vendor account overview", () => {
       primaryEntityId: purchase.id,
       primaryShortcode: purchase.shortcode,
       prompt: "Synthetic live prompt",
-      actions: [{ id: "dismiss", label: "Dismiss" }],
+      actions: [
+        { id: "dismiss", label: "Dismiss", kind: "dismiss", payload: {} },
+      ],
       memberPartyId: memberA.partyId,
     });
 
@@ -4889,6 +4889,5 @@ describe("background overview and vendor account overview", () => {
       .where(eq(observabilitySnapshot.key, PAYMENT_MATCH_SNAPSHOT_KEY));
     expect(persistedRows).toHaveLength(0);
     failingRefreshSpy.mockRestore();
-    accountB;
   });
 });

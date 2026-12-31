@@ -205,7 +205,7 @@ async function readSavedCount<T>(
     return {
       data: snap.data,
       computedAt: snap.meta.computedAt,
-      stale: Boolean(snap.meta.stale),
+      stale: Boolean("stale" in snap.meta && snap.meta.stale),
     };
   } catch (error) {
     log.warn("Overview input unavailable", { input: name, error });
