@@ -179,11 +179,11 @@ class PassPageBudgetError extends Error {
   }
 }
 
+const passDeadlineMs = ({ deadline }: PassDeadline): number =>
+  deadline instanceof Date ? deadline.getTime() : deadline;
+
 function passPageTimeLeft(claim?: PassDeadline): boolean {
-  if (!claim) return true;
-  const deadlineMs =
-    claim.deadline instanceof Date ? claim.deadline.getTime() : claim.deadline;
-  return Date.now() < deadlineMs;
+  return !claim || Date.now() < passDeadlineMs(claim);
 }
 
 function checkPassPageTime(claim?: PassDeadline): void {
@@ -2632,6 +2632,204 @@ export async function hasEmailReadyForMailImport(
   return row !== undefined;
 }
 
+/** Sender mappings to try, as rows. `priority` orders the front-of-queue pass. */
+type SenderRecheckIdentity = {
+  sender: string;
+  vendorId: string;
+  revision: string;
+  priority?: number;
+};
+const senderIdentityRows = (identities: readonly SenderRecheckIdentity[]) =>
+  sql`jsonb_to_recordset(${JSON.stringify(identities)}::jsonb) AS sender_identity(sender text, "vendorId" text, revision text, priority int)`;
+
+/**
+ * The Email's normalized sender, computed once. As a join filter it ran for
+ * every Email × identity pair.
+ */
+const emailSenderOnce = () =>
+  sql`LATERAL (SELECT ${senderAddressSql(emailTable.sender)} AS sender OFFSET 0) email_sender`;
+
+/**
+ * An Email an ended Mail import left unsettled, with no purchase evidence
+ * since. Needs `run` joined on `Email.runId`. The retained sender recheck and
+ * the front-of-queue pass both read it, so they never disagree.
+ */
+const senderRecheckable = () =>
+  and(
+    heldUnsettledSql(),
+    eq(emailTable.classification, "related"),
+    or(
+      isNull(emailTable.classificationVersion),
+      ne(
+        emailTable.classificationVersion,
+        HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
+      ),
+    ),
+    eq(run.purpose, "mail_import"),
+    inArray(run.status, ENDED_RUN_STATUSES),
+    notDeleted(run),
+    notDeleted(emailTable),
+    retainedEmailImportContentCondition(),
+    untouchedAutomaticUnresolved(false, undefined, false),
+    sql`NOT ${recentlyUnreadable}`,
+    sql`NOT EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`,
+  );
+
+/** The joined `sender_identity` alone is new evidence for the Email. */
+const newSenderMapping = () =>
+  sql<boolean>`(${unattemptedSenderMapping(sql`sender_identity.revision`)} AND coalesce(${run.input}->>'evidenceRevision', '') <> sender_identity.revision AND NOT ${memberStoppedHolder} AND NOT ${claimedWithSenderVendor(sql`sender_identity."vendorId"`)})`;
+
+/** How recently a Vendor changed for its senders to go to the front of the queue. */
+const PRIORITY_SENDER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const PRIORITY_VENDOR_LIMIT = 25;
+
+/** Senders of recently changed Vendors, the newest change first. */
+async function recentSenderMappings(
+  db: Database,
+  updatedSince = new Date(Date.now() - PRIORITY_SENDER_WINDOW_MS),
+) {
+  const vendors = await getDb(db)
+    .select({ vendorId: vendor.shortcode, senders: vendor.orderEmailSenders })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        sql`cardinality(${vendor.orderEmailSenders}) > 0`,
+        gte(vendor.updatedAt, updatedSince),
+      ),
+    )
+    .orderBy(desc(vendor.updatedAt), asc(vendor.id))
+    .limit(PRIORITY_VENDOR_LIMIT);
+  const vendorOf = new Map<string, string>();
+  for (const { vendorId, senders } of vendors)
+    for (const value of senders) {
+      const sender = senderAddress(value);
+      if (sender && !broadcastSender(sender) && !vendorOf.has(sender))
+        vendorOf.set(sender, vendorId);
+    }
+  return Promise.all(
+    [...vendorOf].map(async ([sender, vendorId], priority) => ({
+      sender,
+      vendorId,
+      priority,
+      revision: await senderRecheckRevision({ sender, vendorId }),
+    })),
+  );
+}
+
+/**
+ * Emails a recent sender mapping unblocks, the newest mapping first. Senders
+ * are attributed only once they have such an Email: attribution reads every
+ * accepted source, and most pages have none waiting.
+ */
+async function readPrioritySenderRechecks(
+  tx: Database,
+  mappings: Awaited<ReturnType<typeof recentSenderMappings>>,
+  limit: number,
+  claim?: PassDeadline,
+) {
+  const read = (
+    identities: typeof mappings,
+    rows: number,
+    mailboxes?: readonly OpenMailbox[],
+  ) =>
+    getDb(tx)
+      .select({
+        id: orderMail.id,
+        ledgerPartyId: emailTable.ledgerPartyId,
+        mailboxId: emailTable.mailboxId,
+        sender: sql<string>`sender_identity.sender`,
+        vendorId: sql<string>`sender_identity."vendorId"`,
+        revision: sql<string>`sender_identity.revision`,
+      })
+      .from(emailTable)
+      .innerJoin(orderMail, readyOrderMailJoin)
+      .innerJoin(run, eq(run.id, emailTable.runId))
+      .innerJoin(emailSenderOnce(), sql`true`)
+      .innerJoin(
+        senderIdentityRows(identities),
+        sql`email_sender.sender = sender_identity.sender`,
+      )
+      .where(
+        and(
+          // Reads `Email_sender_address_idx`.
+          sql`${senderAddressSql(emailTable.sender)} = ANY(${textArrayParam(identities.map(({ sender }) => sender))})`,
+          mailboxes
+            ? sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam(mailboxes.map(mailboxKey))})`
+            : undefined,
+          senderRecheckable(),
+          newSenderMapping(),
+        ),
+      )
+      .orderBy(
+        sql`sender_identity.priority`,
+        sql`${emailTable.receivedAt} DESC NULLS LAST`,
+        asc(emailTable.id),
+      )
+      .limit(rows);
+  if (!mappings.length || !(await read(mappings, 1)).length) return [];
+  const mailboxes = await openMemberMailboxes(tx, claim);
+  if (!mailboxes.length) return [];
+  const mailboxOf = new Map(
+    mailboxes.map((mailbox) => [mailboxKey(mailbox), mailbox]),
+  );
+  const verified = new Map<string, string | null>();
+  let identities = mappings;
+  while (identities.length) {
+    checkPassPageTime(claim);
+    const rows = await read(identities, limit, mailboxes);
+    const unread = [
+      ...new Set(
+        rows.flatMap(({ sender }) => (verified.has(sender) ? [] : [sender])),
+      ),
+    ];
+    if (unread.length) {
+      checkPassPageTime(claim);
+      const attributions = new Map(
+        (await readSenderAttributions(tx, unread)).map((row) => [
+          row.sender,
+          row.state === "verified" ? row.vendorId : null,
+        ]),
+      );
+      for (const sender of unread)
+        verified.set(sender, attributions.get(sender) ?? null);
+    }
+    const disputed = new Set(
+      rows.flatMap(({ sender, vendorId }) =>
+        verified.get(sender) === vendorId ? [] : [sender],
+      ),
+    );
+    if (!disputed.size)
+      return rows.flatMap((row) => {
+        const mailbox = mailboxOf.get(mailboxKey(row));
+        return mailbox ? [{ ...row, mailbox }] : [];
+      });
+    // A disputed sender's Emails must not fill the page ahead of a proven one's.
+    identities = identities.filter(({ sender }) => !disputed.has(sender));
+  }
+  return [];
+}
+
+/**
+ * Whether a sender mapping changed since `updatedSince` (by default, in the
+ * whole priority window) unblocks an Email the front-of-queue pass can admit.
+ */
+export async function hasPrioritySenderRecheckCandidates(
+  db: Database,
+  updatedSince?: Date,
+): Promise<boolean> {
+  const mappings = await recentSenderMappings(db, updatedSince);
+  if (!mappings.length) return false;
+  const rows = await withPassPageTransaction(
+    db,
+    (tx) => readPrioritySenderRechecks(tx, mappings, 1),
+    undefined,
+    RETAINED_STATEMENT_MS,
+    RETAINED_PAGE_TRANSACTION_MS,
+  );
+  return rows.length > 0;
+}
+
 /**
  * The Mail import queue as the newest-first pass sees it: Emails ready for
  * first admission with their received-time span, live Run slots, and per-member
@@ -2779,6 +2977,48 @@ const afterPendingPosition = (cursor: PendingAdmissionCursor) => {
   );
 };
 
+const mailboxKey = (row: { ledgerPartyId: string; mailboxId: string | null }) =>
+  `${row.ledgerPartyId}:${row.mailboxId ?? ""}`;
+
+type OpenMailbox = {
+  ledgerPartyId: LedgerPartyId;
+  mailboxId: string;
+  userId: string;
+};
+
+/** Member mailboxes that automatic admission may take Emails from now. */
+async function openMemberMailboxes(
+  tx: Database,
+  claim: PassDeadline | undefined,
+): Promise<OpenMailbox[]> {
+  const open: OpenMailbox[] = [];
+  for (const {
+    userId: actorId,
+    ledgerPartyId,
+    mailboxId,
+  } of await listMemberMailboxes(tx)) {
+    if (!actorId) continue;
+    checkPassPageTime(claim);
+    if (!(await mailImportEnabled(tx, mailboxId))) continue;
+    checkPassPageTime(claim);
+    if (await mailImportHeldBack(tx, ledgerPartyId)) continue;
+    open.push({ ledgerPartyId, mailboxId, userId: actorId });
+  }
+  return open;
+}
+
+/** Admits one recheck batch, unless the page is out of time or slots. */
+async function admitRecheck(
+  db: Database,
+  input: MailImportAdmission,
+  claim: PassDeadline | undefined,
+) {
+  checkPassPageTime(claim);
+  if (!(await hasMailImportRunCapacity(db)))
+    throw new MailImportCapacityReachedError();
+  return admitMailImport(db, input, claim);
+}
+
 /**
  * Admits never-imported `pending` Emails newest first, ahead of the UUID
  * recheck sweep, so fresh mail never waits behind old unsettled backlog. It
@@ -2793,36 +3033,14 @@ async function admitNewestPendingEmails(
   claim: PassDeadline | undefined,
   errors: unknown[],
 ): Promise<void> {
-  const targets = await transaction(async (tx) => {
-    const open: {
-      ledgerPartyId: LedgerPartyId;
-      mailboxId: string;
-      userId: string;
-    }[] = [];
-    for (const target of await listMemberMailboxes(tx)) {
-      const actorId = target.userId;
-      if (!actorId) continue;
-      checkPassPageTime(claim);
-      if (!(await mailImportEnabled(tx, target.mailboxId))) continue;
-      checkPassPageTime(claim);
-      if (await mailImportHeldBack(tx, target.ledgerPartyId)) continue;
-      open.push({
-        ledgerPartyId: target.ledgerPartyId,
-        mailboxId: target.mailboxId,
-        userId: actorId,
-      });
-    }
-    return open;
-  });
+  const targets = await transaction((tx) => openMemberMailboxes(tx, claim));
   const drained = { receivedAt: null, afterId: null, skipped: [], done: true };
   if (!targets.length) {
     progress.cursor = drained;
     return;
   }
-  const targetKey = (row: { ledgerPartyId: string; mailboxId: string }) =>
-    `${row.ledgerPartyId}:${row.mailboxId}`;
   const targetOf = new Map(
-    targets.map((target) => [targetKey(target), target]),
+    targets.map((target) => [mailboxKey(target), target]),
   );
   const skipped = new Set(progress.cursor.skipped);
   for (;;) {
@@ -2848,7 +3066,7 @@ async function admitNewestPendingEmails(
         .leftJoin(run, eq(run.id, emailTable.runId))
         .where(
           and(
-            sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam(targets.map(targetKey))})`,
+            sql`(${emailTable.ledgerPartyId}::text || ':' || ${emailTable.mailboxId}) = ANY(${textArrayParam(targets.map(mailboxKey))})`,
             readyForMailImport(),
             afterPendingPosition(position),
             skipped.size
@@ -2865,10 +3083,7 @@ async function admitNewestPendingEmails(
     // Newest first within each mailbox; mailboxes in order of their newest Email.
     const byTarget = new Map<string, typeof page>();
     for (const row of page) {
-      const key = targetKey({
-        ledgerPartyId: row.ledgerPartyId,
-        mailboxId: row.mailboxId ?? "",
-      });
+      const key = mailboxKey(row);
       byTarget.set(key, [...(byTarget.get(key) ?? []), row]);
     }
     for (const [key, rows] of byTarget) {
@@ -2942,10 +3157,160 @@ async function admitNewestPendingEmails(
   }
 }
 
+/** What one page's batches share: what they finished, and what failed. */
+function batchAdmission({
+  finished,
+  timedOut,
+  errors,
+}: {
+  finished: Set<string>;
+  timedOut: Set<string>;
+  errors: unknown[];
+}) {
+  const recordItemError = (id: string, error: unknown) => {
+    errors.push(error);
+    const code = findPgError(error)?.code;
+    if (code === "57014" || code === "57P05" || code === "25P04")
+      timedOut.add(id);
+  };
+  /**
+   * Admits rows in batches. Rows of one group share a batch whenever the
+   * group fits, and a failed batch retries group by group, then row by row.
+   */
+  return async <Row extends { id: string }>(
+    rows: readonly Row[],
+    admitItems: (items: readonly Row[]) => Promise<object>,
+    revision = "",
+    groupOf: (row: Row) => string = (row) => row.id,
+  ) => {
+    const key = (row: Row) => `${revision}:${row.id}`;
+    const remaining = rows.filter(
+      (row) => !timedOut.has(row.id) && !finished.has(key(row)),
+    );
+    const groupsOf = (items: readonly Row[]) => {
+      const groups = new Map<string, Row[]>();
+      for (const row of items)
+        groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
+      return [...groups.values()];
+    };
+    // A resumed page keeps its frozen boundary. Its individual publications
+    // can still shrink without losing the unprocessed suffix.
+    const batches = packAdmissionBatches(
+      groupsOf(remaining),
+      MAIL_IMPORT_SOURCE_CAP,
+    );
+    const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
+      try {
+        await admitItems(items);
+        for (const row of items) finished.add(key(row));
+      } catch (error) {
+        if (error instanceof MailImportCapacityReachedError) throw error;
+        rethrowPassPageControl(error);
+        if (items.length === 1) {
+          recordItemError(items[0]!.id, error);
+          finished.add(key(items[0]!));
+          return;
+        }
+        const groups = groupsOf(items);
+        for (const part of groups.length > 1
+          ? groups
+          : items.map((row) => [row]))
+          await admitOrSplit(part);
+      }
+    };
+    for (const items of batches) await admitOrSplit(items);
+  };
+}
+
+/** Half of what is left of the page. */
+const halfPassPage = (claim: PassDeadline): PassDeadline => {
+  const now = Date.now();
+  return { deadline: now + (passDeadlineMs(claim) - now) / 2 };
+};
+
+/**
+ * Admits the Emails that a recent sender mapping unblocks, ahead of the UUID
+ * recheck sweep, so a confirmed sender never waits behind an importer
+ * revision's backlog. `done` is false while admissible Emails are left. An
+ * Email that admission refuses stays with the sweep's own sender recheck, so
+ * a page that only met refusals is done.
+ */
+async function admitPrioritySenderRechecks(
+  db: Database,
+  claim: PassDeadline | undefined,
+  errors: unknown[],
+  /** Leave the sweep half the page, so refusals cannot keep it from moving. */
+  sharesPage: boolean,
+): Promise<{ done: boolean; capacityReached: boolean }> {
+  let attempted = false;
+  let admitted = false;
+  try {
+    const mappings = await recentSenderMappings(db);
+    if (!mappings.length) return { done: true, capacityReached: false };
+    const passClaim = claim && sharesPage ? halfPassPage(claim) : claim;
+    const rows = await withPassPageTransaction(
+      db,
+      (tx) =>
+        readPrioritySenderRechecks(
+          tx,
+          mappings,
+          MAIL_IMPORT_SOURCE_CAP,
+          passClaim,
+        ),
+      passClaim,
+      RETAINED_STATEMENT_MS,
+      RETAINED_PAGE_TRANSACTION_MS,
+    );
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = `${row.revision}:${mailboxKey(row)}`;
+      groups.set(key, [...(groups.get(key) ?? []), row]);
+    }
+    const admitBatch = batchAdmission({
+      finished: new Set(),
+      timedOut: new Set(),
+      errors,
+    });
+    for (const group of groups.values()) {
+      const { mailbox, sender, vendorId } = group[0]!;
+      await admitBatch(group, async (items) => {
+        checkPassPageTime(passClaim);
+        attempted = true;
+        const runs = await admitRecheck(
+          db,
+          {
+            ...mailbox,
+            automatic: true,
+            messageIds: items.map(({ id }) => id),
+            senderRecheck: { sender, vendorId },
+          },
+          passClaim,
+        );
+        admitted ||= runs.some(({ created }) => created);
+        return runs;
+      });
+    }
+    return {
+      done: rows.length < MAIL_IMPORT_SOURCE_CAP || !admitted,
+      capacityReached: false,
+    };
+  } catch (error) {
+    if (error instanceof MailImportCapacityReachedError)
+      return { done: false, capacityReached: true };
+    if (error instanceof PassPageBudgetError)
+      return { done: attempted && !admitted, capacityReached: false };
+    // An extra pass never ends the sweep, whose recheck covers these Emails.
+    errors.push(error);
+    return { done: true, capacityReached: false };
+  }
+}
+
 /**
  * One discovery page of Mail import admission: first the newest-first pass
- * over never-imported `pending` Emails, then (once it drains) one page of
- * the UUID-ordered sweep that also rechecks unsettled Emails.
+ * over never-imported `pending` Emails, then (once it drains) the Emails a
+ * recent sender mapping unblocks, then one page of the UUID-ordered sweep
+ * that also rechecks unsettled Emails. The first two are the front of the
+ * queue, finished once `pending.done` and `prioritySendersDone`.
  */
 export async function importPendingEmails(
   db: Database,
@@ -2954,7 +3319,7 @@ export async function importPendingEmails(
     learnSenders?: boolean;
     resume?: z.infer<typeof retainedAdmissionCursor> | null;
     pending?: PendingAdmissionCursor | null;
-    /** Run the newest-first pass alone. */
+    /** Run the front of the queue alone, without the recheck sweep. */
     newestOnly?: boolean;
     claim?: PassDeadline;
   } = {},
@@ -2966,6 +3331,7 @@ export async function importPendingEmails(
       after: options.after ?? null,
       resume: options.resume ?? null,
       pending: pendingStart,
+      prioritySendersDone: false,
       capacityReached: true,
     };
   }
@@ -2999,18 +3365,27 @@ export async function importPendingEmails(
         after: options.after ?? null,
         resume: options.resume ?? null,
         pending: progress.cursor,
+        prioritySendersDone: false,
         capacityReached: error instanceof MailImportCapacityReachedError,
       };
     }
   }
   const pending = progress.cursor;
-  if (options.newestOnly)
+  const { done: prioritySendersDone, capacityReached } =
+    await admitPrioritySenderRechecks(
+      db,
+      options.claim,
+      errors,
+      !options.newestOnly,
+    );
+  if (options.newestOnly || !prioritySendersDone)
     return {
       errors,
-      after: null,
-      resume: null,
+      after: options.newestOnly ? null : (options.after ?? null),
+      resume: options.newestOnly ? null : (options.resume ?? null),
       pending,
-      capacityReached: false,
+      prioritySendersDone,
+      capacityReached,
     };
   const size = MAIL_IMPORT_SOURCE_CAP;
   // Walk only live related emails with retained content that can still be
@@ -3067,72 +3442,23 @@ export async function importPendingEmails(
     options.resume?.through ?? (page.length === size ? page.at(-1)!.id : null);
   const last = page.at(-1);
   if (!last)
-    return { errors, after, resume: null, pending, capacityReached: false };
+    return {
+      errors,
+      after,
+      resume: null,
+      pending,
+      prioritySendersDone,
+      capacityReached: false,
+    };
   const checkpoint = options.resume
     ? { ...options.resume }
     : { through: last.id, mailbox: null, stage: 0, finished: [], timedOut: [] };
   const finished = new Set(checkpoint.finished);
   const timedOut = new Set(checkpoint.timedOut);
   const pageIds = sql`${emailTable.id} = ANY(${uuidArrayParam(page.map(({ id }) => id))})`;
-  const admit = async (input: MailImportAdmission) => {
-    checkPassPageTime(options.claim);
-    if (!(await hasMailImportRunCapacity(db)))
-      throw new MailImportCapacityReachedError();
-    return admitMailImport(db, input, options.claim);
-  };
-  const recordItemError = (id: string, error: unknown) => {
-    errors.push(error);
-    const code = findPgError(error)?.code;
-    if (code === "57014" || code === "57P05" || code === "25P04")
-      timedOut.add(id);
-  };
-  /**
-   * Admits rows in batches. Rows of one group share a batch whenever the
-   * group fits, and a failed batch retries group by group, then row by row.
-   */
-  const admitBatch = async <Row extends { id: string }>(
-    rows: readonly Row[],
-    admitItems: (items: readonly Row[]) => Promise<object>,
-    revision = "",
-    groupOf: (row: Row) => string = (row) => row.id,
-  ) => {
-    const key = (row: Row) => `${revision}:${row.id}`;
-    const remaining = rows.filter(
-      (row) => !timedOut.has(row.id) && !finished.has(key(row)),
-    );
-    const groupsOf = (items: readonly Row[]) => {
-      const groups = new Map<string, Row[]>();
-      for (const row of items)
-        groups.set(groupOf(row), [...(groups.get(groupOf(row)) ?? []), row]);
-      return [...groups.values()];
-    };
-    // A resumed page keeps its frozen boundary. Its individual publications
-    // can still shrink without losing the unprocessed suffix.
-    const batches = packAdmissionBatches(
-      groupsOf(remaining),
-      MAIL_IMPORT_SOURCE_CAP,
-    );
-    const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
-      try {
-        await admitItems(items);
-        for (const row of items) finished.add(key(row));
-      } catch (error) {
-        if (error instanceof MailImportCapacityReachedError) throw error;
-        rethrowPassPageControl(error);
-        if (items.length === 1) {
-          recordItemError(items[0]!.id, error);
-          finished.add(key(items[0]!));
-          return;
-        }
-        const groups = groupsOf(items);
-        for (const part of groups.length > 1
-          ? groups
-          : items.map((row) => [row]))
-          await admitOrSplit(part);
-      }
-    };
-    for (const items of batches) await admitOrSplit(items);
-  };
+  const admit = (input: MailImportAdmission) =>
+    admitRecheck(db, input, options.claim);
+  const admitBatch = batchAdmission({ finished, timedOut, errors });
   let steps: RetainedPageStep[] = [];
   /** A checkpoint stage ends with its last step, so a resume repeats it whole. */
   const completeStep = () => {
@@ -3183,9 +3509,6 @@ export async function importPendingEmails(
     type MemberMailbox = Awaited<
       ReturnType<typeof listMemberMailboxes>
     >[number];
-    const mailboxKey = (
-      target: Pick<MemberMailbox, "ledgerPartyId" | "mailboxId">,
-    ) => `${target.ledgerPartyId}:${target.mailboxId}`;
     const mailboxSteps = (
       target: MemberMailbox,
       actorId: string,
@@ -3588,7 +3911,7 @@ export async function importPendingEmails(
               sender: sql<string>`sender_identity.sender`,
               vendorId: sql<string>`sender_identity."vendorId"`,
               revision: sql<string>`sender_identity.revision`,
-              senderEligible: sql<boolean>`${unattemptedSenderMapping(sql`sender_identity.revision`)} AND coalesce(${run.input}->>'evidenceRevision', '') <> sender_identity.revision AND NOT ${memberStoppedHolder} AND NOT ${claimedWithSenderVendor(sql`sender_identity."vendorId"`)}`,
+              senderEligible: newSenderMapping(),
               // An outcome-free attempt dates from its holder's end; evidence must
               // also postdate a member's cancel.
               outcomeAt:
@@ -3602,14 +3925,9 @@ export async function importPendingEmails(
             .from(emailTable)
             .innerJoin(orderMail, readyOrderMailJoin)
             .innerJoin(run, eq(run.id, emailTable.runId))
-            // Normalize each sender once. As a join filter it ran for every
-            // Email × identity pair.
+            .innerJoin(emailSenderOnce(), sql`true`)
             .innerJoin(
-              sql`LATERAL (SELECT ${senderAddressSql(emailTable.sender)} AS sender OFFSET 0) email_sender`,
-              sql`true`,
-            )
-            .innerJoin(
-              sql`jsonb_to_recordset(${JSON.stringify(recheckIdentities)}::jsonb) AS sender_identity(sender text, "vendorId" text, revision text)`,
+              senderIdentityRows(recheckIdentities),
               sql`email_sender.sender = sender_identity.sender`,
             )
             .where(
@@ -3617,23 +3935,7 @@ export async function importPendingEmails(
                 pageIds,
                 eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
-                heldUnsettledSql(),
-                eq(emailTable.classification, "related"),
-                or(
-                  isNull(emailTable.classificationVersion),
-                  ne(
-                    emailTable.classificationVersion,
-                    HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
-                  ),
-                ),
-                eq(run.purpose, "mail_import"),
-                inArray(run.status, ENDED_RUN_STATUSES),
-                notDeleted(run),
-                notDeleted(emailTable),
-                retainedEmailImportContentCondition(),
-                untouchedAutomaticUnresolved(false, undefined, false),
-                sql`NOT ${recentlyUnreadable}`,
-                sql`NOT EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql()}) evidence WHERE evidence.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked}))`,
+                senderRecheckable(),
               ),
             )
             .orderBy(asc(emailTable.id));
@@ -3811,8 +4113,16 @@ export async function importPendingEmails(
         timedOut: [...timedOut],
       },
       pending,
+      prioritySendersDone,
       capacityReached: error instanceof MailImportCapacityReachedError,
     };
   }
-  return { errors, after, resume: null, pending, capacityReached: false };
+  return {
+    errors,
+    after,
+    resume: null,
+    pending,
+    prioritySendersDone,
+    capacityReached: false,
+  };
 }

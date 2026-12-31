@@ -31,6 +31,7 @@ import { expireStaleRunsPage } from "~/domains/purchase-import/server/operations
 import { gmailOAuthConfigured } from "~/domains/purchase-import/server/repo/gmail/provider";
 import {
   hasEmailReadyForMailImport,
+  hasPrioritySenderRecheckCandidates,
   importPendingEmails,
   pendingAdmissionCursor,
   retainedAdmissionCursor,
@@ -617,9 +618,20 @@ async function retryWhenSlotsFree(wake: "mail" | "repair"): Promise<void> {
     throw new Error("Could not queue the Mail import capacity retry.");
 }
 
+/** Whether the front of the Mail import queue has an Email to admit. */
+const hasFrontOfQueueMail = async (db: Database, since?: Date) =>
+  (await hasEmailReadyForMailImport(db, since)) ||
+  (await hasPrioritySenderRecheckCandidates(db, since));
+
+/** Whether a page emptied the front of the Mail import queue. */
+const frontOfQueueDone = (
+  mail: Awaited<ReturnType<typeof importPendingEmails>>,
+) => mail.pending.done && mail.prioritySendersDone;
+
 /**
- * One page of a fresh mail wake: the newest-first pass alone, waiting a while
- * for a free Mail import slot. Every other phase is left to a full sweep.
+ * One page of a fresh mail wake: the front of the queue alone (newest Emails,
+ * then those a confirmed sender unblocks), waiting a while for a free Mail
+ * import slot. Every other phase is left to a full sweep.
  */
 async function admitFreshMail(
   db: Database,
@@ -635,7 +647,7 @@ async function admitFreshMail(
     "purchase_discovery",
     "pending_emails",
     async (report) => {
-      if (!gmailOAuthConfigured() || !(await hasEmailReadyForMailImport(db))) {
+      if (!gmailOAuthConfigured() || !(await hasFrontOfQueueMail(db))) {
         report({ outcome: "skipped" });
         return null;
       }
@@ -648,14 +660,14 @@ async function admitFreshMail(
         claim,
       });
       if (mail.errors.length) report({ outcome: "error" });
-      else if (!mail.pending.done)
+      else if (!frontOfQueueDone(mail))
         report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
       return mail;
     },
   );
   if (!mail) return { next: null, errors: [] };
   const { errors, pending } = mail;
-  if (pending.done) return { next: null, errors };
+  if (frontOfQueueDone(mail)) return { next: null, errors };
   if (!mail.capacityReached)
     return { next: { ...cursor, pending, capacityWaits: 0 }, errors };
   if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS) {
@@ -735,7 +747,7 @@ export async function discoverPurchases(
             ? undefined
             : new Date(Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS);
         try {
-          if (!(await hasEmailReadyForMailImport(db, since))) {
+          if (!(await hasFrontOfQueueMail(db, since))) {
             sweep.mailWanted = false;
             report({ outcome: "skipped" });
             return;
@@ -748,11 +760,11 @@ export async function discoverPurchases(
           });
           errors.push(...mail.errors);
           if (mail.errors.length) report({ outcome: "error" });
-          else if (!mail.pending.done)
+          else if (!frontOfQueueDone(mail))
             report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
           // Without a free slot or enough time, a later page tries again.
-          sweep.mailWanted = !mail.pending.done;
-          if (mail.pending.done) sweep.mailPassAt = startedAt;
+          sweep.mailWanted = !frontOfQueueDone(mail);
+          if (!sweep.mailWanted) sweep.mailPassAt = startedAt;
           return mail;
         } catch (error) {
           // An extra pass never ends the sweep.
@@ -795,7 +807,7 @@ export async function discoverPurchases(
       if (fresh?.capacityReached)
         return waitForMailCapacity(position, position.capacityWaits);
       if (
-        (fresh && !fresh.pending.done) ||
+        (fresh && !frontOfQueueDone(fresh)) ||
         Date.now() >= claim.deadline.getTime()
       )
         return { kind: "return", next: position };
@@ -825,7 +837,7 @@ export async function discoverPurchases(
         });
         if (mail.errors.length) report({ outcome: "error" });
         else if (mail.capacityReached) report({ outcome: "waiting" });
-        else if (mail.resume || !mail.pending.done)
+        else if (mail.resume || !frontOfQueueDone(mail))
           report({ outcome: "deferred" });
         return mail;
       },
@@ -847,7 +859,7 @@ export async function discoverPurchases(
     };
     if (mail.capacityReached)
       return waitForMailCapacity(next, position.capacityWaits);
-    if (mail.after || mail.resume || !mail.pending.done)
+    if (mail.after || mail.resume || !frontOfQueueDone(mail))
       return { kind: "return", next };
     return { kind: "continue", next: startPhase("shipments", false, sweep) };
   };

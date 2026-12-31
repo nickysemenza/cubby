@@ -101,6 +101,7 @@ import { writeOutcomeReceipts } from "../service/run-outcome.fixtures";
 import { retainedControlledMailIds } from "./controlled-mail-import";
 import {
   admitMailImport,
+  hasPrioritySenderRecheckCandidates,
   importPendingEmails,
   startMailImport,
 } from "./mail-import-run";
@@ -3337,6 +3338,7 @@ describe("newest-first pending admission", () => {
     count: number,
     text: (index: number) => string = (index) =>
       `Synthetic pending receipt ${index}`,
+    sender?: (index: number) => string,
   ) {
     const mails = [];
     for (let index = 1; index <= count; index++) {
@@ -3345,6 +3347,7 @@ describe("newest-first pending admission", () => {
         mailboxId: mailbox,
         messageId: `synthetic-pending-${index}`,
         checksum: index.toString(16).padStart(64, "0"),
+        sender: sender?.(index),
         subject: text(index),
         bodyText: text(index),
         receivedAt: new Date(Date.UTC(2026, 8, 30 - index, 12)),
@@ -3725,6 +3728,231 @@ describe("newest-first pending admission", () => {
       expect((await importRuns()).flatMap((entry) => entry.sources)).toContain(
         arrived?.id,
       );
+    });
+  });
+
+  describe("with a confirmed sender behind an importer revision's backlog", () => {
+    const drained = {
+      receivedAt: null,
+      afterId: null,
+      skipped: [],
+      done: true,
+    };
+
+    /**
+     * Four unsettled Emails an older importer read. The one with the highest
+     * UUID waits for its seller; the recheck sweep reaches the rest first.
+     */
+    async function backlog() {
+      const party = await member();
+      const mails = (
+        await pendingMail(
+          party,
+          4,
+          undefined,
+          (index) => `receipts@shop-${index}.example`,
+        )
+      ).sort((a, b) => (a.emailId < b.emailId ? -1 : 1));
+      const waiting = mails.at(-1)!;
+      for (const mail of mails) {
+        const [started] = await startMailImport(ctx.db, {
+          ledgerPartyId: party.id,
+          userId: ctx.actor.userId,
+          mailboxId: mailbox,
+          messageIds: [mail.id],
+        });
+        await settle(mail, started!.runId, mail !== waiting);
+      }
+      const shop = await createRepoEntity(ctx, "vendor", {
+        name: "Synthetic confirmed shop",
+      });
+      return {
+        party,
+        waiting,
+        older: mails.slice(0, -1),
+        shop,
+        seller: waiting.sender!,
+      };
+    }
+
+    /** The Run ends without settling the Email. */
+    async function settle(
+      mail: Awaited<ReturnType<typeof pendingMail>>[number],
+      runId: Parameters<typeof settleMail>[1]["importRunId"] & string,
+      outdated: boolean,
+    ) {
+      await settleMail(ctx.db, {
+        mail,
+        importRunId: runId,
+        status: "unsettled",
+        detail: "Synthetic gap.",
+        judgment: {
+          kind: "unresolved",
+          reason: "Synthetic gap.",
+          category: outdated ? "missing_evidence" : "identity_ambiguity",
+        },
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          status: "completed",
+          endedAt: new Date(),
+          ...(outdated && { skillRevision: "synthetic-older-importer" }),
+        })
+        .where(eq(run.id, runId));
+    }
+
+    const confirm = ({
+      shop,
+      seller,
+    }: Pick<Awaited<ReturnType<typeof backlog>>, "shop" | "seller">) =>
+      withTransaction(ctx.db, (tx) =>
+        setSenderAttribution(
+          tx,
+          { sender: seller, vendorId: shop.output.id, expectedVendorIds: [] },
+          ctx.actor,
+        ),
+      );
+
+    const researching = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ id: emailTable.id })
+          .from(emailTable)
+          .where(eq(emailTable.status, "researching"))
+      ).map(({ id }) => id);
+
+    it.each([
+      [
+        "a sweep page",
+        () => importPendingEmails(ctx.db, { pending: drained }),
+        { capacityReached: true, prioritySendersDone: true },
+      ],
+      [
+        "a mail wake",
+        () => sweepPage({ phase: "pending_emails", mailOnly: true }),
+        { cursor: null, done: true },
+      ],
+      [
+        "a wake that joins a running sweep",
+        () =>
+          sweepPage({
+            phase: "unsettled_emails",
+            pending: drained,
+            mailWanted: true,
+            sweepStartedAt: new Date().toISOString(),
+          }),
+        { done: false, cursor: { mailWanted: false } },
+      ],
+    ])("admits its Email first on %s", async (_, page, expected) => {
+      const { party, waiting, older, shop, seller } = await backlog();
+      await holdSlots(party, 3);
+      expect(await hasPrioritySenderRecheckCandidates(ctx.db)).toBe(false);
+      await confirm({ shop, seller });
+      expect(await hasPrioritySenderRecheckCandidates(ctx.db)).toBe(true);
+      expect(await page()).toMatchObject(expected);
+      expect(await researching()).toEqual([waiting.emailId]);
+      expect(await hasPrioritySenderRecheckCandidates(ctx.db)).toBe(false);
+
+      // The mapping is spent once its Run ends without settling the Email.
+      const [held] = await getDb(ctx.db)
+        .select({ runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.id, waiting.emailId));
+      await settle(waiting, held!.runId!, false);
+      expect(await hasPrioritySenderRecheckCandidates(ctx.db)).toBe(false);
+      // The backlog follows.
+      await importPendingEmails(ctx.db, { pending: drained });
+      const next = await researching();
+      expect(next.length).toBeGreaterThan(0);
+      expect(older.map(({ emailId }) => emailId)).toEqual(
+        expect.arrayContaining(next),
+      );
+    });
+
+    it("keeps its Email first in line until a slot frees", async () => {
+      const { party, waiting, shop, seller } = await backlog();
+      const busy = await holdSlots(party, 4);
+      await confirm({ shop, seller });
+      const blocked = await sweepPage({
+        phase: "pending_emails",
+        mailOnly: true,
+      });
+      expect(blocked).toMatchObject({
+        done: false,
+        cursor: { mailOnly: true, capacityWaits: 1 },
+        availableAt: expect.any(Date),
+      });
+      expect(await researching()).toEqual([]);
+      const joined = await sweepPage({
+        phase: "refunds",
+        mailWanted: true,
+        sweepStartedAt: new Date().toISOString(),
+      });
+      expect(joined).toMatchObject({ done: true, mailWaits: true });
+
+      await freeSlots(busy.slice(0, 1));
+      expect(await sweepPage(blocked.cursor)).toMatchObject({ done: true });
+      expect(await researching()).toEqual([waiting.emailId]);
+    });
+
+    it("comes back when newest mail takes the last slot", async () => {
+      const { party, waiting, shop, seller } = await backlog();
+      const busy = await holdSlots(party, 3);
+      await confirm({ shop, seller });
+      const fresh = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: mailbox,
+        messageId: "synthetic-fresh",
+        checksum: "e".repeat(64),
+      });
+      const first = await sweepPage({
+        phase: "pending_emails",
+        mailOnly: true,
+      });
+      expect(first).toMatchObject({
+        done: false,
+        cursor: { pending: { done: true }, capacityWaits: 1 },
+      });
+      expect(await researching()).toEqual([fresh.emailId]);
+      await freeSlots(busy);
+      expect(await sweepPage(first.cursor)).toMatchObject({ done: true });
+      expect((await researching()).sort()).toEqual(
+        [fresh.emailId, waiting.emailId].sort(),
+      );
+    });
+
+    it("leaves out a sender two Vendors claim, a closed mailbox and an old mapping", async () => {
+      const { shop, seller } = await backlog();
+      await confirm({ shop, seller });
+      const has = () => hasPrioritySenderRecheckCandidates(ctx.db);
+      await setMailImport(ctx.db, { mailboxId: mailbox, enabled: false });
+      expect(await has()).toBe(false);
+      await setMailImport(ctx.db, { mailboxId: mailbox, enabled: true });
+      expect(await has()).toBe(true);
+      expect(
+        await hasPrioritySenderRecheckCandidates(
+          ctx.db,
+          new Date(Date.now() + 60_000),
+        ),
+      ).toBe(false);
+      const rival = await createRepoEntity(ctx, "vendor", {
+        name: "Synthetic rival shop",
+      });
+      const claim = (senders: string[]) =>
+        getDb(ctx.db)
+          .update(vendor)
+          .set({ orderEmailSenders: senders })
+          .where(eq(vendor.id, rival.entityId));
+      await claim([seller]);
+      expect(await has()).toBe(false);
+      await claim([]);
+      expect(await has()).toBe(true);
+      await getDb(ctx.db)
+        .update(vendor)
+        .set({ updatedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000) })
+        .where(eq(vendor.id, shop.entityId));
+      expect(await has()).toBe(false);
     });
   });
 
