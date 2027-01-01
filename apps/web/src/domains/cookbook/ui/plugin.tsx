@@ -15,7 +15,7 @@ export const plugin = defineEntityWebPlugin("cookbook")({
   ),
   entityActions: [
     defineEntityAction({
-      verb: "delete",
+      verb: "deleteCookbook",
       entities: ["cookbook"],
       arity: "single",
       surfaces: ["row", "selection", "inspector", "detail"],

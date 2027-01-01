@@ -59,7 +59,7 @@ type EntityFieldSave = (
 /**
  * The `onSaveField` a generic list or embedded relation table hands
  * `createEntityDisplayColumns`, or `undefined` when `entity` has no standard
- * update command (cookbook, image) so those columns stay read-only. The hook
+ * update command (such as image) so those columns stay read-only. The hook
  * count is constant: a non-CRUD entity binds the mutation to `"product"` and
  * never invokes it.
  */

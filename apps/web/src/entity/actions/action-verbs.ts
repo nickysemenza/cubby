@@ -158,6 +158,7 @@ export const actionVerbs = {
 
   // — removal ————————————————————————————————————————————————————————
   delete: { label: "Delete", icon: DeleteIcon, tone: "destructive" },
+  deleteCookbook: { label: "Delete", icon: DeleteIcon, tone: "destructive" },
   removeComponent: { label: "Remove component", icon: CloseIcon },
   removeFromKit: { label: "Remove from kit", icon: CloseIcon },
   removeFromPurchase: { label: "Remove from purchase", icon: CloseIcon },

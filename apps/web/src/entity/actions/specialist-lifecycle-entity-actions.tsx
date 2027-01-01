@@ -29,6 +29,7 @@ const productionOperations: SpecialistLifecycleOperations = {
 };
 
 interface StagedSpecialistDeleteConfig {
+  verb: "delete" | "deleteCookbook";
   entityLabel: string;
   description: string;
   stageRow: (row: EntityActionRow) => StagedDeleteRow;
@@ -39,6 +40,7 @@ interface StagedSpecialistDeleteConfig {
 }
 
 function useStagedSpecialistDelete({
+  verb,
   entityLabel,
   description,
   stageRow,
@@ -58,7 +60,7 @@ function useStagedSpecialistDelete({
     run: stage,
     rowMenuItem: (row) => (
       <VerbMenuItem
-        verb="delete"
+        verb={verb}
         disabled={isPending}
         disabledReason={
           isPending
@@ -135,6 +137,7 @@ export function useDeleteCookbookEntityAction(
     [mutation.mutateAsync, navigate],
   );
   const action = useStagedSpecialistDelete({
+    verb: "deleteCookbook",
     entityLabel: "Cookbook",
     description:
       "Deleting this cookbook also deletes every recipe it produced — including ones used as a sub-recipe elsewhere or currently planned into a meal, with no separate warning. This cannot be undone.",
@@ -179,6 +182,7 @@ export function useDeleteImageEntityAction(
   );
 
   return useStagedSpecialistDelete({
+    verb: "delete",
     entityLabel: "Image",
     description:
       "This will permanently remove this image and its stored file from your workspace. This action cannot be undone.",

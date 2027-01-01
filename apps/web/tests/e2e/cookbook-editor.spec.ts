@@ -193,20 +193,63 @@ test("edits an imported cookbook with audited readback and no generic create", a
     subjects: ["Synthetic Follow-up"],
   });
 
+  // The title write commits before the derived search document catches up.
+  await expect
+    .poll(
+      async () => {
+        const result = await operationCall(page.request, "search.find", {
+          query: id,
+          entityKinds: ["cookbook"],
+        });
+        expect(result.ok(), await result.text()).toBe(true);
+        return z
+          .array(z.object({ id: cookbookShortcode, title: z.string() }))
+          .parse(result.body)
+          .find((hit) => hit.id === id)?.title;
+      },
+      { message: "Search indexes the renamed cookbook" },
+    )
+    .toBe(renamed);
+
   await gotoAuthenticatedPage(
     page,
     `/cookbooks?searchQuery=${encodeURIComponent(renamed)}`,
   );
   const table = page.getByRole("table", { name: "Cookbooks table" });
-  await table.getByRole("link", { name: renamed, exact: true }).click();
+  const cookbookRow = table.getByRole("row").filter({
+    has: page.getByRole("link", { name: renamed, exact: true }),
+  });
+  const checkCascadeConfirmation = async () => {
+    const deleteAction = page.getByRole("menuitem", {
+      name: "Delete",
+      exact: true,
+    });
+    await expect(deleteAction).toBeEnabled();
+    await deleteAction.click();
+    const confirmation = page.getByRole("dialog", {
+      name: "Delete 1 Cookbook?",
+    });
+    await expect(confirmation).toContainText(renamed);
+    await expect(confirmation).toContainText(/also deletes every recipe/);
+    await confirmation
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    await expect(confirmation).toBeHidden();
+  };
+  await cookbookRow.getByRole("button", { name: "Row actions" }).click();
+  await checkCascadeConfirmation();
+
+  await cookbookRow.getByRole("link", { name: renamed, exact: true }).click();
   await page
     .getByRole("dialog", { name: "Cookbook peek" })
     .getByRole("button", { name: /^Expand sheet/ })
     .click();
-  await page
-    .getByRole("dialog", { name: `Cookbook ${id}` })
-    .getByRole("button", { name: "Edit record", exact: true })
+  const sheet = page.getByRole("dialog", { name: `Cookbook ${id}` });
+  await sheet
+    .getByRole("button", { name: "More actions", exact: true })
     .click();
+  await checkCascadeConfirmation();
+  await sheet.getByRole("button", { name: "Edit record", exact: true }).click();
   const inspector = page.getByRole("complementary", {
     name: "Cookbook inspector",
   });

@@ -81,9 +81,7 @@ function useDialogFieldRoster<E extends EditableEntity>({
   const showImageRemoval = updateFields.includes("removeImageIds");
   const showImageReorder = updateFields.includes("imageOrder");
   const showImagePurposes = intentFields.includes("pendingImagePurposes");
-  // SAFETY: `EditableEntity` (this dialog's `E`) excludes only
-  // image/usda-food/cookbook, and every entity with the standard
-  // create/update editing surface carries a shortcode prefix.
+  // SAFETY: every entity with a standard create or update editor has a shortcode.
   const suggestionEntity = request.entity as ShortcodeEntity;
   const activeFieldModels = useMemo(
     () =>

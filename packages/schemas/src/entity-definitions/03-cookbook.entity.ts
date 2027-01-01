@@ -145,8 +145,9 @@ const { definition, readSchemas } = defineEntityModel(
         ["relation:recipes", "field:recipeCount"],
         ["photos", "field:coverUrl"],
       ],
-      detail: {},
+      detail: { hero: { extraActions: ["deleteCookbook"] } },
       list: {
+        extraActions: ["deleteCookbook"],
         rail: [{ field: "recipeCount" }],
         links: [{ label: "Import", path: "/recipes/import" }],
       },
