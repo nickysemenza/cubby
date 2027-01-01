@@ -548,6 +548,11 @@ function SampleCellEditor({
     <div className="grid gap-2 p-2">
       <Input
         aria-label="Cell value"
+        onKeyDown={(event) => {
+          // This example has its own actions and no adjacent table cell.
+          if (event.key === "Tab") event.stopPropagation();
+          if (event.key === "Enter") onSave(draft);
+        }}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
       />
