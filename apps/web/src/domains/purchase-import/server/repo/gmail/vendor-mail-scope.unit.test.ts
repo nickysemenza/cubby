@@ -6,7 +6,11 @@ import { vendorId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import { vendorSearchGap, vendorSearchTerms } from "./vendor-identity";
-import { openMailSearchDefect, vendorMailQueries } from "./vendor-mail-scope";
+import {
+  genericSenderMailQueries,
+  openMailSearchDefect,
+  vendorMailQueries,
+} from "./vendor-mail-scope";
 
 const id = vendorId.parse("00000000-0000-4000-8000-00000000000a");
 
@@ -74,6 +78,27 @@ describe("vendor mail queries", () => {
         () => false,
       ),
     ).toMatchObject({ fix: "add_identity" });
+  });
+});
+
+describe("generic sender mail queries", () => {
+  it("requires the Vendor's name or alias beside the generic senders", () => {
+    const [search] = genericSenderMailQueries({
+      id,
+      name: 'Kettle "&" Co',
+      aliases: ["Kettle Press", "K."],
+    });
+    expect(search?.query).toMatch(
+      /^\{from:\S+(?: from:\S+)*\} \{"Kettle & Co" "Kettle Press"\}$/u,
+    );
+    expect(search?.query).toContain("from:no-reply@squarespace.info");
+    expect(openMailSearchDefect(search?.query ?? "")).toBe(null);
+  });
+
+  it("does not search all generic mail for a name without words", () => {
+    expect(
+      genericSenderMailQueries({ id, name: '"!"', aliases: ["..."] }),
+    ).toEqual([]);
   });
 });
 

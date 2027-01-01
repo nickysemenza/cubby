@@ -223,6 +223,11 @@ describe("controlled Mail import queue", () => {
       frozen.scopedQueries.length,
     );
     expect(shared).toHaveLength(1);
+    for (const vendor of [first, second])
+      expect(frozen.scopedQueries).toContainEqual({
+        key: expect.stringContaining(`vendor:${vendor.id}:generic-senders:`),
+        query: expect.stringContaining(`{"${vendor.name}"}`),
+      });
     expect(
       [
         ...(frozen.controlled?.queryVendors?.[shared[0]?.key ?? ""] ?? []),

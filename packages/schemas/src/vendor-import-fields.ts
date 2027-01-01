@@ -60,6 +60,7 @@ export const SENDER_ADDRESS_SQL = [
 
 /** Exact broadcast endpoints, not domain exclusions. */
 export const GENERIC_SENDER_ADDRESSES: ReadonlySet<string> = new Set([
+  "no-reply@squarespace.info",
   "noreply@order.online",
   "service@paypal.com",
 ]);
