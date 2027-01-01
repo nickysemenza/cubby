@@ -859,6 +859,7 @@ function workflowBlocks(
   const state = workflow.instance
     ? phaseLabel(workflow.instance.state).toLowerCase()
     : "status unavailable";
+  const error = workflow.instance?.error;
   const shown =
     progress.status === "running"
       ? "cancel"
@@ -883,7 +884,10 @@ function workflowBlocks(
       [
         row("workflow", {
           title: `Attempt ${workflow.attempt}`,
-          body: `Execution ${state}${workflow.instance?.error ? `: ${sanitizeRunErrorText(workflow.instance.error)}` : ""}`,
+          body: `Execution ${state}`,
+          lines: error
+            ? [line(sanitizeRunErrorText(error), "destructive")]
+            : [],
           actions,
         }),
       ],

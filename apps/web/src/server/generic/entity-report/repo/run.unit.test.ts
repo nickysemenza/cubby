@@ -10,8 +10,10 @@ import { describe, expect, it } from "vite-plus/test";
 import type { RunDetail } from "~/domains/run/run.contract";
 import {
   importPreparedOrdersBlocks,
+  liveProgressBlocks,
   runFindingBlocks,
 } from "~/domains/run/server/repo/report-run";
+import type { RunLiveProgress } from "~/domains/run/server/repo/run-report-types";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
 import { runsHealth, type OperatorRun } from "./operator-baseline";
@@ -54,6 +56,61 @@ describe("operator Run health", () => {
 
 const RUN_ID = shortcode("RUN-4K7M");
 const FINDING_ID = "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91";
+
+describe("Run live execution report", () => {
+  it.each([
+    {
+      status: "running",
+      state: "working",
+      error: null,
+      id: "cancel",
+      label: "End current work",
+      tone: "destructive",
+    },
+    {
+      status: "failed",
+      state: "cancelled",
+      error: "Provider returned HTTP 502",
+      id: "retry",
+      label: "Start another attempt",
+      tone: "primary",
+    },
+  ] as const)("publishes the $status execution and its command", (fixture) => {
+    const { status, state, error, id, label, tone } = fixture;
+    const progress: RunLiveProgress = {
+      status,
+      workProgress: null,
+      progress: [],
+      discovery: null,
+      workflow: {
+        purpose: "mail_discovery",
+        attempt: 1,
+        instanceId: "run:synthetic",
+        instance: { state, error },
+      },
+    };
+    const blocks = liveProgressBlocks(RUN_ID, progress, [
+      { id, label, tone, description: label, confirm: false, revision: "v1" },
+    ]);
+    const execution = blocks
+      .flatMap((block) => (block.kind === "records" ? block.rows : []))
+      .find((row) => row.key === "workflow");
+    expect(execution?.commands).toMatchObject([
+      {
+        id,
+        label,
+        request: {
+          kind: "operation",
+          operation: "run.command",
+          body: { runId: RUN_ID, command: id, revision: "v1" },
+        },
+      },
+    ]);
+    expect(
+      execution?.lines?.filter((line) => line.tone === "destructive"),
+    ).toEqual(error ? [{ text: error, tone: "destructive" }] : []);
+  });
+});
 
 const baseRun: RunDetail = {
   publicId: RUN_ID,

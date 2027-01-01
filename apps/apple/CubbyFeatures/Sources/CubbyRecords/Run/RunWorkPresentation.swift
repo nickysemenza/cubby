@@ -38,7 +38,7 @@ enum RunWorkPresentation {
         "failed", "dispatch_failed", "cancelled", "retried",
     ]
 
-    /// Matches web's `FAILURE_CODE_LABEL` in `run-workflow.tsx` with sentence-case wording.
+    /// Matches web's `failureCodeTitle` for record payloads that carry the code and raw diagnostic.
     private static let failureCodeLabels: [String: String] = [
         "agent_failed": "Agent stopped with an error",
         "agent_aborted": "Agent was interrupted",
@@ -59,11 +59,6 @@ enum RunWorkPresentation {
         "run completed",
         "run failed",
         "run cancelled",
-        "no retained import reviews.",
-        "waiting for the first progress update…",
-        "waiting for the first progress update...",
-        "no progress updates were recorded for this run.",
-        "no items",
     ]
 
     private static let unknownProgressFragments: Set<String> = [
@@ -283,51 +278,29 @@ enum RunWorkPresentation {
         return ordered
     }
 
-    /// Filters a Work report's blocks so only actual work renders:
-    /// - Drops `Changed by this Run` stats and `Execution` / raw `run:<uuid>` attempt rows.
-    /// - Drops any loose `Stop run` / `cancel` command rows (owned by header/More commands).
-    /// - Drops empty records blocks (`No retained import reviews.`, `Waiting for the first progress
-    ///   update…`, `No progress updates were recorded…`).
-    /// - Drops `0 / 0` progress bars on ended/failed runs.
-    /// - Cleans live progress detail into one concise line without unknown-ETA noise or stacked
-    ///   `Working…` / `Updating live` notes.
+    /// Keeps Work outcomes while suppressing execution metadata from live progress and results
+    /// owned by the Changes section. Ended runs omit empty progress and redundant status copy.
     static func filterWorkBlocks(
         slot: ReportSlot,
         blocks: [ReportPresentation.Block],
         isLive: Bool,
         isEnded: Bool
     ) -> [ReportPresentation.Block] {
+        guard slot != .runResults else { return [] }
         var result: [ReportPresentation.Block] = []
         var keptProgress = false
 
         for block in blocks {
             switch block {
             case .stats(let title, let figures):
-                if title?.localizedCaseInsensitiveCompare("Changed by this Run") == .orderedSame {
-                    continue
-                }
                 guard !figures.isEmpty else { continue }
                 result.append(.stats(title: title, figures: figures))
 
             case .records(var records):
-                if records.title?.localizedCaseInsensitiveCompare("Records changed") == .orderedSame {
-                    continue
-                }
-                if records.rows.allSatisfy({ $0.key == nil }),
-                    records.title?.localizedCaseInsensitiveCompare("Execution") == .orderedSame
-                {
-                    // Keep any Execution row that carries an error; drop routine attempt metadata.
-                    let errorRows = records.rows.filter { row in
-                        !isLooseStopRow(row) && carriesError(row)
-                    }
-                    guard !errorRows.isEmpty else { continue }
-                    records.rows = errorRows
-                    result.append(.records(records))
-                    continue
-                }
-                let keptRows = records.rows.filter { row in
-                    !isExecutionOrLooseStopRow(row)
-                }
+                let keptRows =
+                    slot == .runLiveProgress && !records.timeline
+                    ? records.rows.filter(keepsLiveProgressRow)
+                    : records.rows
                 guard !keptRows.isEmpty else { continue }
                 records.rows = keptRows
                 result.append(.records(records))
@@ -346,12 +319,14 @@ enum RunWorkPresentation {
             case .note(let text, let tone, let strong):
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
-                if redundantWorkNotes.contains(trimmed.lowercased()) {
-                    continue
-                }
-                if slot == .runLiveProgress && (isLive || isEnded) && keptProgress {
-                    // One concise status block on live/ended runs instead of stacking headline notes.
-                    continue
+                if slot == .runLiveProgress && tone == nil {
+                    if redundantWorkNotes.contains(trimmed.lowercased()) {
+                        continue
+                    }
+                    if (isLive || isEnded) && keptProgress {
+                        // One concise status block instead of stacking headline notes.
+                        continue
+                    }
                 }
                 result.append(.note(trimmed, tone: tone, strong: strong))
 
@@ -400,38 +375,18 @@ enum RunWorkPresentation {
         return nil
     }
 
-    private static func isExecutionOrLooseStopRow(_ row: ReportPresentation.RecordRow) -> Bool {
-        if row.key == "workflow" { return !carriesError(row) }
-        if isLooseStopRow(row) { return true }
-        guard row.key == nil else { return false }
-        let lowerTitle = row.title.lowercased()
-        if lowerTitle.contains("run:") || lowerTitle.hasPrefix("attempt ") {
-            return !carriesError(row)
-        }
-        return false
+    private static func keepsLiveProgressRow(_ row: ReportPresentation.RecordRow) -> Bool {
+        guard row.key == "workflow" else { return true }
+        return row.lines.contains { $0.tone == .destructive || $0.tone == .warning }
+            || row.badges.contains { $0.tone == .destructive || $0.tone == .warning }
+            || hasLegacyWorkflowError(row)
     }
 
-    private static func isLooseStopRow(_ row: ReportPresentation.RecordRow) -> Bool {
-        row.commands.contains { command in
-            if command.id == "cancel" { return true }
-            guard row.key == nil else { return false }
-            let label = command.label.lowercased()
-            return label == "stop run" || label == "cancel run"
-        }
-    }
-
-    private static func carriesError(_ row: ReportPresentation.RecordRow) -> Bool {
-        if row.lines.contains(where: { $0.tone == .destructive || $0.tone == .warning }) {
-            return true
-        }
-        if row.badges.contains(where: { $0.tone == .destructive || $0.tone == .warning }) {
-            return true
-        }
-        if let state = row.stateKind?.lowercased(), ["failed", "error", "stalled"].contains(state) {
-            return true
-        }
-        let haystack = ([row.title] + row.lines.map(\.text)).joined(separator: " ").lowercased()
-        return haystack.contains("error") || haystack.contains("failed")
+    private static func hasLegacyWorkflowError(_ row: ReportPresentation.RecordRow) -> Bool {
+        // Older producers joined the diagnostic to the first execution status line.
+        guard let firstLine = row.lines.first?.text else { return false }
+        return firstLine.contains(": ")
+            && (firstLine.hasPrefix("Execution ") || firstLine.hasPrefix("Workflow instance "))
     }
 
     private static func cleanProgressDetail(_ detail: String, isEnded: Bool) -> String {

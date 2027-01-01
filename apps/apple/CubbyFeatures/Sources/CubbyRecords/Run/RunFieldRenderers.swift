@@ -15,10 +15,6 @@ enum RunFieldPresentation {
         let nextStep: String?
     }
 
-    private static let terminalStatuses: Set<String> = [
-        "completed", "failed", "cancelled", "dispatch_failed", "retried",
-    ]
-
     private static let stallHeaderCommandIDs: Set<String> = [
         "restart", "retry", "retry_dispatch", "retry_failed_slice", "resume", "wake_now",
     ]
@@ -40,9 +36,7 @@ enum RunFieldPresentation {
     }
 
     static func isActive(in raw: JSONValue) -> Bool {
-        guard endedAtDate(in: raw) == nil, startedAtDate(in: raw) != nil else { return false }
-        let status = raw.recordValue("status")?.stringValue ?? ""
-        return !terminalStatuses.contains(status)
+        startedAtDate(in: raw) != nil && !RunWorkPresentation.isEnded(in: raw)
     }
 
     static func formatDuration(seconds: TimeInterval) -> String {
@@ -105,22 +99,17 @@ enum RunFieldPresentation {
     }
 
     static func stallNotice(in raw: JSONValue) -> StallNotice? {
-        let status = raw.recordValue("status")?.stringValue ?? ""
-        guard endedAtDate(in: raw) == nil, !terminalStatuses.contains(status) else {
-            return nil
-        }
+        guard !RunWorkPresentation.isEnded(in: raw) else { return nil }
         let stalled = raw.recordValue("stalled")?.boolValue == true
-        let waitingReason = raw.recordValue("waitingOn")?["reason"]?.stringValue
-        let waitingLabel: String? =
-            raw.recordValue("waitingOn")?["label"]?.stringValue
-            ?? raw.recordValue("waitingOn")?.stringValue
-        // `in_progress` ("Working") means the run is actively executing, not waiting or held.
-        let isActiveWorking =
-            waitingReason == "in_progress"
-            || (waitingReason == nil
-                && waitingLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    == "working")
-        let actionableWaitingLabel = isActiveWorking ? nil : waitingLabel
+        let waitingOn = raw.recordValue("waitingOn")
+        let waitingReason = waitingOn?["reason"]?.stringValue
+        // The rollup also describes active work. Only a structured wait can open this notice.
+        let actionableWaitingLabel: String? =
+            if let waitingReason, !waitingReason.isEmpty, waitingReason != "in_progress" {
+                waitingOn?["label"]?.stringValue
+            } else {
+                nil
+            }
         let stateReason = raw.recordValue("stateReason")?.stringValue
         guard stalled || (actionableWaitingLabel?.isEmpty == false) else { return nil }
 
