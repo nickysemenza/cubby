@@ -471,7 +471,7 @@ export const setCookbookProduct = async (
 };
 
 /**
- * Rename a cookbook or edit its author/subject lists (`cookbook.update`);
+ * Rename a cookbook or edit its author/subject lists through the entity kernel;
  * the caller's transaction (the kernel's) rolls back on a refused title.
  */
 export const updateCookbook = cookbookCrud.updateWriter(
