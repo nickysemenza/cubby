@@ -136,7 +136,6 @@ function useDialogFieldRoster<E extends EditableEntity>({
     extensions,
     intentFields,
     renderedFields,
-    presented,
     unsupported,
     needsSuggestions,
     suggestionEntity,

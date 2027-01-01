@@ -365,7 +365,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     fieldsInert,
     intentFields,
     renderedFields,
-    presented,
     unsupported,
     needsSuggestions,
     suggestionEntity,
@@ -506,7 +505,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           entity={request.entity}
           intent={request.intent}
           resolvedFieldIds={renderedFields}
-          presentedOrder={presented}
           mode={request.operation === "create" ? "create" : "edit"}
           record={record}
         />

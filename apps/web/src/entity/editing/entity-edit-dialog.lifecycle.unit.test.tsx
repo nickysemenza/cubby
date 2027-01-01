@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useState } from "react";
 import {
@@ -24,6 +25,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
 import { entityMetadata } from "~/entity/metadata";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
+import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { OperationError } from "~/lib/operation-error";
@@ -49,6 +51,76 @@ beforeEach(() => {
 afterEach(() => {
   onlineManager.setOnline(true);
   harness.dispose();
+});
+
+it("groups interleaved server fields in one Product Nutrition section", async () => {
+  await preloadEntityWebPlugin("product");
+  const product = {
+    ...mock(getEntityDetailOutputSchema("product"), {
+      seed: 11,
+      overrides: {
+        id: testShortcode("product", "nutrition-group"),
+        name: "Synthetic fixture",
+        labelNutrition: {
+          servingGrams: 30,
+          nutrients: { kcal: 90 },
+          source: null,
+        },
+        usdaUnavailable: false,
+      },
+    }),
+    presentation: {
+      version: 1 as const,
+      surface: "page" as const,
+      actions: ["edit"],
+      sections: [],
+      editor: {
+        intents: { full: ["labelNutrition", "name", "usdaUnavailable"] },
+      },
+    },
+  };
+  harness.queryClient.setQueryData(
+    entityDetailFor("product", "page").queryKey(product.id),
+    product,
+  );
+  await act(async () =>
+    render(
+      <EntityEditDialog
+        open
+        onOpenChange={vi.fn()}
+        request={{
+          entity: "product",
+          operation: "update",
+          intent: "full",
+          record: product,
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    ),
+  );
+
+  const dialog = within(
+    await screen.findByRole(
+      "dialog",
+      { name: /Edit product/i },
+      { timeout: 5000 },
+    ),
+  );
+  expect(dialog.getByRole("button", { name: "Nutrition" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  const nutrition = within(dialog.getByRole("region", { name: "Nutrition" }));
+  expect(nutrition.getByLabelText("Serving size, as printed (g)")).toHaveValue(
+    "30",
+  );
+  expect(
+    nutrition.getByRole("checkbox", { name: "USDA unavailable" }),
+  ).toBeVisible();
+  expect(dialog.getByRole("textbox", { name: "Name" })).toBeVisible();
+  expect(
+    dialog.queryByRole("region", { name: "Notes" }),
+  ).not.toBeInTheDocument();
 });
 
 it(
