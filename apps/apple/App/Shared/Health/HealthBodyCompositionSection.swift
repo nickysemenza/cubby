@@ -193,50 +193,43 @@ struct HealthBodyCompositionSection: View {
     var body: some View {
         let lanes = model.frame.map(HealthBodyCompositionModel.lanes) ?? []
         if !lanes.isEmpty || model.hasObservedData || model.failure != nil {
-            Section {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ChoiceStrip(
-                        "Range",
-                        selection: $model.range,
-                        options: HealthBodyCompositionRange.allCases.map { ($0, $0.label) }
-                    )
-
-                    if let frame = model.frame, let loadedRange = model.loadedRange, !lanes.isEmpty {
-                        VStack(spacing: CubbyTokens.Space.sm) {
-                            ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
-                                if index > 0 {
-                                    Rectangle()
-                                        .fill(CubbyTokens.hairline)
-                                        .frame(height: CubbyTokens.hairlineWidth)
-                                }
-                                BodyCompositionLaneRow(
-                                    lane: lane,
-                                    frame: frame,
-                                    spanLabel: loadedRange.spanLabel,
-                                    selection: $model.selection
-                                )
-                            }
-                        }
-                    } else if model.failure == nil && model.frame != nil {
-                        Text("No body composition readings in this window.")
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-                .sunroomRowOnPhone()
-
-                if let failure = model.failure {
-                    InlineLoadFailure(message: failure) {
-                        await model.load(member: member, client: appModel.client)
-                    }
-                    .sunroomRowOnPhone()
-                }
-            } header: {
-                Text("Body composition")
-            } footer: {
-                Text(
-                    "InBody readings take precedence when multiple sources log on the same day. Apple Health records lean body mass (fat-free mass); days without a direct sample derive weight × (1 − body fat %). Drag across any lane to read a period; tap to keep it."
+            HealthChartSection(
+                title: "Body composition",
+                footer: """
+                    InBody readings take precedence when multiple sources log on the same day. \
+                    Apple Health records lean body mass (fat-free mass); days without a direct sample \
+                    derive weight × (1 − body fat %). Drag across any lane to read a period; tap to keep it.
+                    """,
+                failure: model.failure,
+                retry: { await model.load(member: member, client: appModel.client) }
+            ) {
+                ChoiceStrip(
+                    "Range",
+                    selection: $model.range,
+                    options: HealthBodyCompositionRange.allCases.map { ($0, $0.label) }
                 )
+
+                if let frame = model.frame, let loadedRange = model.loadedRange, !lanes.isEmpty {
+                    VStack(spacing: CubbyTokens.Space.sm) {
+                        ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(CubbyTokens.hairline)
+                                    .frame(height: CubbyTokens.hairlineWidth)
+                            }
+                            BodyCompositionLaneRow(
+                                lane: lane,
+                                frame: frame,
+                                spanLabel: loadedRange.spanLabel,
+                                selection: $model.selection
+                            )
+                        }
+                    }
+                } else if model.failure == nil && model.frame != nil {
+                    Text("No body composition readings in this window.")
+                        .font(.callout)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
             }
             .accessibilityIdentifier("health.bodyComposition.section")
             .onChange(of: model.range) {

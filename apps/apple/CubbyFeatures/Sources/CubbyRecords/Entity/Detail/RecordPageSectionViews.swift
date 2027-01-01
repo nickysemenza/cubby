@@ -1090,6 +1090,43 @@ struct RecordPageSectionView: View {
 
     // MARK: Custom sections (small map from custom section id to view)
 
+    private func customSlotFrame<Actions: View, Content: View>(
+        @ViewBuilder actions: () -> Actions,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countText,
+            summaryLine: summaryLine,
+            isExpanded: isExpanded,
+            failureMessage: failureMessage,
+            onRetry: retryAction,
+            loadsItself: true,
+            actions: actions,
+            content: content
+        )
+    }
+
+    private func webHandoffFrame<Content: View>(
+        explains: String?, @ViewBuilder content: () -> Content
+    ) -> some View {
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            summaryLine: summaryLine,
+            isExpanded: isExpanded,
+            loadsItself: true
+        ) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                headerExplain(explains)
+                customAddButton
+            }
+        } content: {
+            content()
+        }
+    }
+
     @ViewBuilder
     private func customSection(customID: String, explains: String?) -> some View {
         switch customID {
@@ -1182,16 +1219,7 @@ struct RecordPageSectionView: View {
             runTraceSection
 
         case "run.changes":
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: countText,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction,
-                loadsItself: true
-            ) {
+            customSlotFrame {
                 EmptyView()
             } content: {
                 reportSlot(.runChanges)
@@ -1206,16 +1234,7 @@ struct RecordPageSectionView: View {
             }
 
         case "recipe.workflow":
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: countText,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction,
-                loadsItself: true
-            ) {
+            customSlotFrame {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     headerExplain(explains)
                     viewAllButton
@@ -1231,16 +1250,7 @@ struct RecordPageSectionView: View {
             }
 
         case "cookbook.toc":
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: countText,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction,
-                loadsItself: true
-            ) {
+            customSlotFrame {
                 headerExplain(explains)
             } content: {
                 CookbookContentsSlot(
@@ -1253,16 +1263,7 @@ struct RecordPageSectionView: View {
             }
 
         case "meal.composition":
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: countText,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction,
-                loadsItself: true
-            ) {
+            customSlotFrame {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     headerExplain(explains)
                     viewAllButton
@@ -1272,16 +1273,7 @@ struct RecordPageSectionView: View {
             }
 
         case "purchase.financial-settlement":
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: countText,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction,
-                loadsItself: true
-            ) {
+            customSlotFrame {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     headerExplain(explains)
                     viewAllButton
@@ -1296,19 +1288,7 @@ struct RecordPageSectionView: View {
 
         case "purchase.reconciliation":
             let handoff = DetailSlotRegistry.handoff(slot: customID, row: row)
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: nil,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                loadsItself: true
-            ) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    headerExplain(explains)
-                    customAddButton
-                }
-            } content: {
+            webHandoffFrame(explains: explains) {
                 if let handoff {
                     handoffRow(
                         label: handoff.label,
@@ -1327,19 +1307,7 @@ struct RecordPageSectionView: View {
             // includes reports used for figures/summaries), then mount any native slot from
             // `DetailSlotRegistry`, then a generic report slot, then a typed web handoff.
             if let handoff = DetailSlotRegistry.handoff(slot: customID, row: row) {
-                RecordPageSectionFrame(
-                    section: section,
-                    place: place,
-                    countText: nil,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    loadsItself: true
-                ) {
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        headerExplain(explains)
-                        customAddButton
-                    }
-                } content: {
+                webHandoffFrame(explains: explains) {
                     handoffRow(
                         label: handoff.label,
                         target: handoff.target(key: descriptor.key, id: row.id)
@@ -1348,16 +1316,7 @@ struct RecordPageSectionView: View {
             } else if let slotView = DetailSlotRegistry.view(
                 slot: customID, row: row, onChanged: onChanged)
             {
-                RecordPageSectionFrame(
-                    section: section,
-                    place: place,
-                    countText: countText,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    failureMessage: failureMessage,
-                    onRetry: retryAction,
-                    loadsItself: true
-                ) {
+                customSlotFrame {
                     HStack(spacing: CubbyTokens.Space.sm) {
                         headerExplain(explains)
                         customAddButton
@@ -1367,16 +1326,7 @@ struct RecordPageSectionView: View {
                     slotView
                 }
             } else if let slot = firstReportSlot {
-                RecordPageSectionFrame(
-                    section: section,
-                    place: place,
-                    countText: countText,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    failureMessage: failureMessage,
-                    onRetry: retryAction,
-                    loadsItself: true
-                ) {
+                customSlotFrame {
                     HStack(spacing: CubbyTokens.Space.sm) {
                         headerExplain(explains)
                         customAddButton
@@ -1387,19 +1337,7 @@ struct RecordPageSectionView: View {
                     reportSlot(slot, rowLimit: section.count == nil ? nil : section.rows)
                 }
             } else if let key = RecordSectionKey(entity: descriptor.key, rawValue: section.id) {
-                RecordPageSectionFrame(
-                    section: section,
-                    place: place,
-                    countText: nil,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    loadsItself: true
-                ) {
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        headerExplain(explains)
-                        customAddButton
-                    }
-                } content: {
+                webHandoffFrame(explains: explains) {
                     handoffRow(
                         label: "Open \(section.title.lowercased()) on web",
                         sectionKey: key

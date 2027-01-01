@@ -17,6 +17,15 @@ struct LocalCatalogStoreTests {
         schemaVersion: LocalCatalogStore.currentSchemaVersion
     )
 
+    @Test func catalogEntityKeysRoundTripOnlyKnownSyncKinds() throws {
+        for kind in CatalogSyncEntity.allCases {
+            let key = try #require(kind.entityKey)
+            #expect(key.catalogSyncEntity == kind)
+        }
+        #expect(EntityKey.purchase.catalogSyncEntity == nil)
+        #expect(CatalogSyncEntity.unrecognized("purchase").entityKey == nil)
+    }
+
     @Test func bootstrapPaginationAppliesAllPagesAndMarksStoreReady() async throws {
         let store = try LocalCatalogStore.make(scope: defaultScope, inMemory: true)
         #expect(!store.isReady)

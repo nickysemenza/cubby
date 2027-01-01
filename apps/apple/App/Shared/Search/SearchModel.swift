@@ -596,17 +596,11 @@ final class SearchModel {
         }
     }
 
-    /// Deterministically merges authoritative server groups with instant local catalog groups,
-    /// deduplicating by `(entityKey, shortcode)` across both primary hits and folded siblings.
-    static func merge(server: [ResultGroup], local: [ResultGroup]) -> [ResultGroup] {
-        guard !local.isEmpty else { return server }
-        guard !server.isEmpty else { return local }
+    private struct GroupedEntries {
+        private var entriesByKey: [EntityKey: [ResultEntry]] = [:]
+        private var seenIDsByKey: [EntityKey: Set<String>] = [:]
 
-        var entriesByKey: [EntityKey: [ResultEntry]] = [:]
-        var seenIDsByKey: [EntityKey: Set<String>] = [:]
-        var headingGroups: [ResultGroup] = []
-
-        func appendEntry(_ entry: ResultEntry, to key: EntityKey) {
+        mutating func append(_ entry: ResultEntry, to key: EntityKey) {
             guard seenIDsByKey[key, default: []].insert(entry.id).inserted else { return }
             let uniqueSiblings = entry.foldedSiblings.filter {
                 seenIDsByKey[key, default: []].insert($0.id).inserted
@@ -620,26 +614,39 @@ final class SearchModel {
             )
         }
 
+        var groups: [ResultGroup] {
+            EntityCatalog.intentExposed.compactMap { descriptor in
+                entriesByKey[descriptor.key].map { ResultGroup(key: descriptor.key, entries: $0) }
+            }
+        }
+    }
+
+    /// Deterministically merges authoritative server groups with instant local catalog groups,
+    /// deduplicating by `(entityKey, shortcode)` across both primary hits and folded siblings.
+    static func merge(server: [ResultGroup], local: [ResultGroup]) -> [ResultGroup] {
+        guard !local.isEmpty else { return server }
+        guard !server.isEmpty else { return local }
+
+        var groupedEntries = GroupedEntries()
+        var headingGroups: [ResultGroup] = []
+
         for group in server {
             if group.heading != nil {
                 headingGroups.append(group)
                 continue
             }
             for entry in group.entries {
-                appendEntry(entry, to: group.key)
+                groupedEntries.append(entry, to: group.key)
             }
         }
 
         for group in local {
             for entry in group.entries {
-                appendEntry(entry, to: group.key)
+                groupedEntries.append(entry, to: group.key)
             }
         }
 
-        let ordered = EntityCatalog.intentExposed.compactMap { descriptor in
-            entriesByKey[descriptor.key].map { ResultGroup(key: descriptor.key, entries: $0) }
-        }
-        return ordered + headingGroups
+        return groupedEntries.groups + headingGroups
     }
 
     private static func hit(from destination: SearchDestination, match: SearchHit) -> SearchHit {
@@ -661,21 +668,7 @@ final class SearchModel {
     }
 
     private static func group(_ rawGroups: [SearchResultGroup]) -> [ResultGroup] {
-        var entriesByKey: [EntityKey: [ResultEntry]] = [:]
-        var seenIDsByKey: [EntityKey: Set<String>] = [:]
-
-        func appendIfNew(key: EntityKey, entry: ResultEntry) {
-            guard seenIDsByKey[key, default: []].insert(entry.id).inserted else { return }
-            let uniqueSiblings = entry.foldedSiblings.filter {
-                seenIDsByKey[key, default: []].insert($0.id).inserted
-            }
-            entriesByKey[key, default: []].append(
-                ResultEntry(
-                    hit: entry.hit,
-                    foldedSiblings: uniqueSiblings,
-                    foldedKind: uniqueSiblings.isEmpty ? nil : entry.foldedKind
-                ))
-        }
+        var groupedEntries = GroupedEntries()
 
         for item in rawGroups {
             switch item {
@@ -686,7 +679,7 @@ final class SearchModel {
                     foldedSiblings: (entityGroup.foldedSiblings ?? []).map(FoldedSibling.init),
                     foldedKind: entityGroup.foldedKind
                 )
-                appendIfNew(key: key, entry: entry)
+                groupedEntries.append(entry, to: key)
             case .product(let productGroup):
                 let primaryHit = Self.hit(from: productGroup.primary, match: productGroup.bestMatch)
                 if let key = primaryHit.key {
@@ -695,22 +688,20 @@ final class SearchModel {
                         foldedSiblings: (productGroup.foldedSiblings ?? []).map(FoldedSibling.init),
                         foldedKind: productGroup.foldedKind
                     )
-                    appendIfNew(key: key, entry: entry)
+                    groupedEntries.append(entry, to: key)
                 }
                 // `search.grouped` moves matching activity hits (expenses, inventory, etc.) into
                 // `matchedActivity` on their Product group; surface them under their own entity
                 // kinds so Search, Mac selection, and Command Palette never lose hits.
                 for activityHit in productGroup.matchedActivity {
                     guard let activityKey = activityHit.key else { continue }
-                    appendIfNew(key: activityKey, entry: ResultEntry(hit: activityHit))
+                    groupedEntries.append(ResultEntry(hit: activityHit), to: activityKey)
                 }
             case .unrecognized:
                 continue
             }
         }
-        return EntityCatalog.intentExposed.compactMap { descriptor in
-            entriesByKey[descriptor.key].map { ResultGroup(key: descriptor.key, entries: $0) }
-        }
+        return groupedEntries.groups
     }
 
     private func loadRecents() async {
