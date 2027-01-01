@@ -52,7 +52,8 @@ attempt waits for a retry opportunity or new evidence.
 - **Move up** follows the outcome into later steps until it's verified or
   dismissed. Other checks on the same record keep their place.
 - **Snooze** stops new work just for this outcome. A shared visit can still
-  resolve it. Delivery checks and independent deadlines continue.
+  resolve it. Delivery checks and independent deadlines continue. If you
+  moved the outcome up, it regains that priority when the snooze ends.
 - **Pause source** shows which mail searches will stop. Check the scope
   before confirming. Undo uses the saved setting and checks for later edits.
 

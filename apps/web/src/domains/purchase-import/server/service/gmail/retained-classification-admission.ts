@@ -8,6 +8,7 @@ import {
 } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
 import {
   hasDailyRetainedClassificationRoster,
+  readSnoozedRetainedClassificationIds,
   retainedClassificationKeyPrefix,
   selectRetainedClassificationTargets,
 } from "~/domains/purchase-import/server/repo/gmail/retained-classification-admission";
@@ -36,23 +37,25 @@ export async function admitRetainedMailClassification(
     const { enabledMailboxes } = await readMailImportSettings(tx, true);
     const enabled = new Set(enabledMailboxes);
     const eligible = targets.filter(({ mailboxId }) => enabled.has(mailboxId));
-    const groups = groupBy(eligible, (item) =>
-      JSON.stringify([item.ledgerPartyId, item.mailboxId]),
-    );
     // Acquire all email-reconcile advisory locks in global sorted order before
     // any per-group Email row lock to preserve canonical lock ordering.
     await lockReclassifyTargetEmails(
       tx,
       eligible.map((item) => item.id),
     );
+    const groups = groupBy(eligible, (item) =>
+      JSON.stringify([item.ledgerPartyId, item.mailboxId]),
+    );
     for (const [mailbox, group] of Object.entries(groups)) {
-      const [first] = group;
+      const snoozed = await readSnoozedRetainedClassificationIds(tx, group);
+      const ready = group.filter(({ id }) => !snoozed.has(id));
+      const [first] = ready;
       if (!first) continue;
       await startReclassifyRun(
         tx,
         buildActorContext(userId.parse(first.actorUserId), "system"),
         "relevance",
-        group,
+        ready,
         `${retainedClassificationKeyPrefix}${day}:${mailbox}`,
         undefined,
         true,

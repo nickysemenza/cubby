@@ -64,6 +64,7 @@ export function WorkPriorityControls({
 
   function write(action: "boost" | "snooze" | "undo" | "dismiss") {
     if (!id || change.isPending) return;
+    if ((action === "boost" || action === "snooze") && !allowNew) return;
     onRetain();
     const hours =
       snoozeWindows.find((option) => option.value === duration)?.hours ?? 24;
@@ -132,37 +133,37 @@ export function WorkPriorityControls({
             )}
           </>
         ) : (
-          <>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={change.isPending}
-              aria-expanded={draft === "boost"}
-              onClick={() => {
-                onRetain();
-                change.reset();
-                setDraft(draft === "boost" ? undefined : "boost");
-              }}
-            >
-              Move up
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={change.isPending}
-              aria-expanded={draft === "snooze"}
-              onClick={() => {
-                onRetain();
-                change.reset();
-                setDraft(draft === "snooze" ? undefined : "snooze");
-              }}
-            >
-              Snooze
-            </Button>
-          </>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={change.isPending}
+            aria-expanded={draft === "boost"}
+            onClick={() => {
+              onRetain();
+              change.reset();
+              setDraft(draft === "boost" ? undefined : "boost");
+            }}
+          >
+            Move up
+          </Button>
+        )}
+        {allowNew && priority?.mode !== "snooze" && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={change.isPending}
+            aria-expanded={draft === "snooze"}
+            onClick={() => {
+              onRetain();
+              change.reset();
+              setDraft(draft === "snooze" ? undefined : "snooze");
+            }}
+          >
+            Snooze
+          </Button>
         )}
       </div>
-      {draft && (
+      {draft && allowNew && (
         <form
           className="grid gap-2 rounded-well border border-hairline-soft bg-fill-1 p-3"
           onSubmit={(event) => {
@@ -175,8 +176,8 @@ export function WorkPriorityControls({
             id={`${reasonId}-impact`}
           >
             {draft === "boost"
-              ? "Raises this outcome within its resource when eligible. Earlier deadlines, source limits and required evidence still apply."
-              : "Holds new work started solely for this outcome. Independent deadlines and delivery checks continue. A shared visit can still resolve it if it finds verified evidence."}
+              ? "Raises this outcome within its resource until verified or dismissed. Deadlines, source limits and evidence still apply."
+              : "Delays work on this outcome. Any boost resumes when the snooze ends if the check is still open. Independent deadlines and delivery checks continue. A shared visit can still verify the outcome."}
           </p>
           {draft === "snooze" && (
             <Picker

@@ -35,7 +35,9 @@ type Target = Parameters<typeof startReclassifyRun>[3][number] & {
   proofRetry: boolean | null;
 };
 
-const relevanceOutcome = ({ shortcode }: Target) => ({
+type PriorityTarget = Pick<Target, "id" | "ledgerPartyId" | "shortcode">;
+
+const relevanceOutcome = ({ shortcode }: PriorityTarget) => ({
   id: shortcode,
   check: "email_relevance_undecided",
 });
@@ -54,7 +56,7 @@ const stoppedClassification = (sourceRunId: SQL) => sql`EXISTS (
 
 export async function readRetainedClassificationQuestion(
   db: Database,
-  original: Pick<typeof email.$inferSelect, "id" | "checksum">,
+  original: PriorityTarget & Pick<typeof email.$inferSelect, "checksum">,
   inputHash: string,
 ) {
   const {
@@ -72,6 +74,14 @@ export async function readRetainedClassificationQuestion(
     WHERE ${email.id}=${original.id} AND ${email.checksum}=${original.checksum}
       AND ${retainedMailClassificationPending()}
   `);
+  // A snooze blocks a new request. A saved Answer can still be published.
+  if (
+    question?.mayRequest &&
+    (await readSnoozedRetainedClassificationIds(db, [original])).has(
+      original.id,
+    )
+  )
+    return { ...question, mayRequest: false };
   return question;
 }
 
@@ -111,8 +121,32 @@ const retainedClassificationCandidates = (
 
 const priorityFor = (
   priorities: ReadonlyMap<string, WorkPriority>,
-  row: Target,
+  row: PriorityTarget,
 ) => priorities.get(workOutcomeKey(relevanceOutcome(row)));
+
+export async function readSnoozedRetainedClassificationIds(
+  db: Database,
+  targets: readonly PriorityTarget[],
+  now = new Date(),
+) {
+  const snoozed = new Set<PriorityTarget["id"]>();
+  for (const group of Object.values(
+    groupBy(targets, (row) => row.ledgerPartyId),
+  )) {
+    const [first] = group;
+    if (!first) continue;
+    const priorities = await readWorkPriorities(
+      db,
+      first.ledgerPartyId,
+      group.map(relevanceOutcome),
+      { now },
+    );
+    for (const row of group) {
+      if (priorityFor(priorities, row)?.mode === "snooze") snoozed.add(row.id);
+    }
+  }
+  return snoozed;
+}
 
 /** This is a read-only forecast as well as the roster frozen by admission.
  * Moving a saved email up can use its owner's turn, never another member's. */
@@ -130,28 +164,8 @@ export async function selectRetainedClassificationTargets(db: Database) {
       ${retainedClassificationCandidates(enabledMailboxes)}
       LIMIT ${MODEL_REQUESTS_PER_DAY} OFFSET ${offset}
     `);
-    const priorities = new Map<string, Map<string, WorkPriority>>();
-    for (const group of Object.values(
-      groupBy(rows, (row) => row.ledgerPartyId),
-    )) {
-      const [first] = group;
-      if (!first) continue;
-      priorities.set(
-        first.ledgerPartyId,
-        await readWorkPriorities(
-          db,
-          first.ledgerPartyId,
-          group.map(relevanceOutcome),
-          { now },
-        ),
-      );
-    }
-    eligible.push(
-      ...rows.filter((row) => {
-        const priority = priorityFor(priorities.get(row.ledgerPartyId)!, row);
-        return priority?.mode !== "snooze";
-      }),
-    );
+    const snoozed = await readSnoozedRetainedClassificationIds(db, rows, now);
+    eligible.push(...rows.filter(({ id }) => !snoozed.has(id)));
     if (rows.length < MODEL_REQUESTS_PER_DAY) break;
   }
   const turns = eligible.slice(0, MODEL_REQUESTS_PER_DAY);

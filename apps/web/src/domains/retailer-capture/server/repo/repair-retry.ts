@@ -1,6 +1,7 @@
 import { browserCommandStatus } from "@cubby/schemas/browser-repair";
 import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { PURCHASE_REPAIR_RECENT_DAYS } from "@cubby/schemas/work-queue-policy";
 import { and, eq, gte, notInArray, sql, type SQL } from "drizzle-orm";
 
 import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
@@ -29,8 +30,8 @@ export const BROWSER_AWAY = "browser_away";
 /** The kind of the operation that keeps what a repair Run asked. */
 export const ASKED = "browser.repair_ask";
 
-const WINDOW_DAYS = 30;
-export const recentPurchase = sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`;
+const today = householdDaySql(sql`(now() AT TIME ZONE 'UTC')`);
+export const recentPurchase = sql`${purchase.date} >= ${today} - ${PURCHASE_REPAIR_RECENT_DAYS}::int`;
 export const historicalPick = sql`EXISTS (SELECT 1 FROM ${runOperation} pick
   WHERE pick."runId" = ${outer(run.id)} AND pick.kind = ${PURCHASE_REPAIR_PICK}
     AND pick.result @> '{"resource":"browser","historical":true}'::jsonb)`;
@@ -82,7 +83,6 @@ const lost = sql`coalesce(r."endedAt" IS NOT NULL AND r.status <> ${runStatus.en
   AND NOT EXISTS (SELECT 1 FROM ${runOperation} o
     WHERE o."runId" = r.id AND o.kind = ${ASKED}), false)`;
 
-const today = householdDaySql(sql`(now() AT TIME ZONE 'UTC')`);
 /** A repair that got only wrong or slow pages. It still ends `completed`, with
  * Pi's report of that. A sign-in stops its store instead, see `store-stops`. */
 const readNothing = sql`(EXISTS (SELECT 1 FROM ${browserAgentCommand} c
@@ -137,7 +137,7 @@ export const waitingForChromeFor = (
       AND cardinality(tried.browsers) < 2 AND NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} gone
         WHERE gone.id::text = ANY(tried.browsers) AND gone."revokedAt" IS NOT NULL)
     THEN 'Waiting for Chrome. It was away when Cubby went to read this order, so no items were saved. Cubby tries again by itself '
-      || CASE WHEN ${outer(purchase.date)} < current_date - ${WINDOW_DAYS}::int
+      || CASE WHEN ${outer(purchase.date)} < ${today} - ${PURCHASE_REPAIR_RECENT_DAYS}::int
         THEN 'when Chrome has a spare daily turn for an older purchase. '
         WHEN tried.due AND NOT ${repairsKeepStopping(sql`tried.member`)}
         THEN 'the next time Chrome is open between 7:00 and 22:45. '

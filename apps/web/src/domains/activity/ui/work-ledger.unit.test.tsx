@@ -69,19 +69,21 @@ afterEach(() => {
 function mount(
   initial: WorkLedgerSearch = {},
   initialPriority: typeof row.priority = null,
+  executor: typeof row.executor = row.executor,
 ) {
   harness = createBrowserTestHarness();
   const ledgerInputs: OperationWireValue[] = [];
   const priorityInputs: OperationWireValue[] = [];
   let priority = initialPriority;
+  const fixtureRow = { ...row, executor };
   const secondCheck = {
-    ...row,
+    ...fixtureRow,
     key: `${itemId}:product_package_size`,
     check: "product_package_size",
     reason: "The catalogue has no verified package size.",
   };
   const scopedItem = {
-    ...row,
+    ...fixtureRow,
     reason: "The retailer asked for sign-in before showing this listing.",
   };
   restore = overrideOperationDispatch(async (operation, input) => {
@@ -96,7 +98,7 @@ function mount(
               id === scopedId
                 ? [
                     {
-                      ...row,
+                      ...fixtureRow,
                       key: `${scopedId}:${check}`,
                       id: scopedId,
                       name: "Scoped lamp",
@@ -110,7 +112,7 @@ function mount(
                     ? []
                     : priority?.mode === "snooze"
                       ? [secondCheck]
-                      : [{ ...row, priority }],
+                      : [{ ...fixtureRow, priority }],
             nextCursor: null,
             observedAt: now,
             partial: [],
@@ -355,6 +357,60 @@ it("offers dismissal for inherited priority using its revision", async () => {
   );
 });
 
+it("can snooze a moved-up outcome using its boost revision", async () => {
+  const { priorityInputs } = mount(
+    { record: itemId },
+    {
+      mode: "boost",
+      reason: "Needed tomorrow",
+      until: null,
+      revision: "revision-2",
+    },
+  );
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  fireEvent.click(
+    await within(casebook).findByRole("button", { name: "Snooze" }),
+  );
+  expect(within(casebook).getByText(/Any boost resumes/u)).toBeVisible();
+  fireEvent.change(within(casebook).getByRole("textbox", { name: "Reason" }), {
+    target: { value: "Waiting for the source" },
+  });
+  fireEvent.click(
+    within(casebook).getByRole("button", { name: "Snooze outcome" }),
+  );
+  await waitFor(() =>
+    expect(priorityInputs).toEqual([
+      {
+        id: itemId,
+        check,
+        intent: "snooze",
+        revision: "revision-2",
+        reason: "Waiting for the source",
+        until: expect.any(String),
+      },
+    ]),
+  );
+  expect(
+    await within(casebook).findByRole("button", { name: "Undo snooze" }),
+  ).toBeVisible();
+});
+
+it("keeps a boosted human check ineligible for snooze", async () => {
+  mount(
+    {},
+    {
+      mode: "boost",
+      reason: "Needed tomorrow",
+      until: null,
+      revision: "revision-2",
+    },
+    "human",
+  );
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  expect(await within(casebook).findByText("Moved up")).toBeVisible();
+  expect(within(casebook).queryByRole("button", { name: "Snooze" })).toBeNull();
+});
+
 it("keeps a deep-linked check selected and undoable after snooze moves it off the main page", async () => {
   const { ledgerInputs, priorityInputs } = mount({ record: itemId });
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
@@ -411,7 +467,11 @@ it("reads a deep-linked record outside the current page and keeps the ranked wor
   expect(
     within(casebook).getByText("80/100 · 1 open check · 1 exempt"),
   ).toBeVisible();
-  expect(within(casebook).getByText("99/100")).toBeVisible();
+  const scoreAfter = within(casebook).getByText("99/100");
+  expect(scoreAfter).toBeVisible();
+  expect(scoreAfter.parentElement).toHaveTextContent(
+    "+19 if verified · 99/100",
+  );
   fireEvent.click(
     screen.getByRole("button", { name: /Synthetic parcel check/ }),
   );

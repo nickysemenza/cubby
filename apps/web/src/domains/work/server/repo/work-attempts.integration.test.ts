@@ -1,5 +1,7 @@
-import { userId } from "@cubby/schemas/identifiers";
+import { type EntityId, userId } from "@cubby/schemas/identifiers";
 import { CAPTURE_PRODUCT_KIND } from "@cubby/schemas/product-capture-research";
+import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   WORK_ATTEMPTS_LIMIT,
   workAttemptsOutput,
@@ -19,6 +21,8 @@ import {
   decision,
   purchase,
   run,
+  sourceOrderObservation,
+  vendorAccount,
 } from "~/server/db/schema";
 
 import { readWorkAttempts } from "./work-attempts";
@@ -80,6 +84,51 @@ describe("record casebook Run attempts", () => {
         workAttemptsOutput.parse(await readWorkAttempts(db, owner, code)),
       { accessMode: "read only" },
     );
+  }
+
+  async function observeLine(input: {
+    owner: FixtureMember;
+    order: { id: typeof purchase.$inferSelect.id; orderId: string | null };
+    vendorId: typeof sourceOrderObservation.$inferSelect.vendorId;
+    line?: { id: string; productId: EntityId<"product"> | null };
+    merchant?: string;
+    createdAt?: Date;
+  }) {
+    const { owner, order, vendorId, line, merchant, createdAt = now } = input;
+    const checksum = await sha256Hex(crypto.randomUUID());
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: owner.ledgerPartyId,
+        purchaseId: order.id,
+        vendorId,
+        orderKey: order.orderId!,
+        sourceKind: "browser_order",
+        checksum,
+        contentFingerprint: checksum,
+        createdAt,
+        extraction: importExtractionOutcome.parse({
+          status: "ready",
+          candidate: {
+            orderId: order.orderId,
+            orderedAt: "2026-12-30",
+            merchant: merchant ?? "Whole Foods Market",
+            currency: "USD",
+            printedGrandTotal: 3,
+            payments: [],
+            lines: [{ title: "Synthetic oats", amount: 3, quantity: 1 }],
+          },
+        }),
+        productBindings: line
+          ? [
+              {
+                lineIndex: 0,
+                productId: line.productId,
+                legacyExpenseId: line.id,
+              },
+            ]
+          : [],
+      });
   }
 
   it("attributes a shared visit using its pick and exact saved-order receipt", async () => {
@@ -308,7 +357,7 @@ describe("record casebook Run attempts", () => {
       date: "2026-12-30",
       statedTotal: 300n,
     });
-    await insert(ctx.db, "expense", {
+    const line = await insert(ctx.db, "expense", {
       purchaseId: order.id,
       productId: food.id,
       name: "Synthetic oats",
@@ -319,11 +368,14 @@ describe("record casebook Run attempts", () => {
       costType: "materials",
       trade: "other",
     });
+    await observeLine({ owner, order, vendorId: amazon.id, line });
 
     const before = await read(owner, food.shortcode);
     expect(before.items).toHaveLength(0);
     expect(before.wholeFoods).toEqual([
       expect.objectContaining({
+        purchaseShortcode: order.shortcode,
+        expenseShortcode: line.shortcode,
         status: "held",
         message: expect.stringContaining(
           "Link an Amazon account for this member",
@@ -331,6 +383,9 @@ describe("record casebook Run attempts", () => {
         missingProof: "A linked Amazon account for this member",
       }),
     ]);
+    expect((await read(owner, order.shortcode)).wholeFoods).toEqual(
+      before.wholeFoods,
+    );
     expect(JSON.stringify(before)).not.toContain(orderId);
     expect(await read(other, food.shortcode)).toEqual({
       items: [],
@@ -372,5 +427,119 @@ describe("record casebook Run attempts", () => {
       items: [],
       more: false,
     });
+  });
+
+  it("shows accepted proof per visible purchase line and leaves direct Whole Foods orders out", async () => {
+    const owner = await member();
+    const other = await anotherMember();
+    const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic Whole Foods Market",
+      website: "https://www.wholefoodsmarket.com",
+    });
+    const amazon = await insert(ctx.db, "vendor", {
+      name: "Synthetic Amazon",
+      website: "https://www.amazon.com",
+    });
+    await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: owner.ledgerPartyId,
+      vendorId: amazon.id,
+    });
+    const directAccount = await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: owner.ledgerPartyId,
+      vendorId: seller.id,
+    });
+    async function addOrder(
+      purchaser: FixtureMember,
+      orderId: string,
+      direct = false,
+    ) {
+      const order = await insert(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: direct ? directAccount.id : null,
+        purchaserOverrideId: purchaser.ledgerPartyId,
+        orderId,
+        date: "2026-12-30",
+        statedTotal: 300n,
+      });
+      const line = await insert(ctx.db, "expense", {
+        purchaseId: order.id,
+        productId: food.id,
+        name: "Synthetic oats",
+        date: "2026-12-30",
+        cost: 300n,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      await observeLine({
+        owner: purchaser,
+        order,
+        vendorId: direct ? seller.id : amazon.id,
+        line,
+      });
+      return { order, line };
+    }
+
+    const first = await addOrder(owner, "114-1234567-8901234");
+    const second = await addOrder(owner, "114-1234567-8901235");
+    const direct = await addOrder(owner, "114-1234567-8901236", true);
+    const hidden = await addOrder(other, "114-1234567-8901237");
+    await observeLine({
+      owner,
+      ...first,
+      vendorId: amazon.id,
+      merchant: "Amazon",
+      createdAt: new Date(now.getTime() - 1000),
+    });
+    await observeLine({
+      owner,
+      order: first.order,
+      vendorId: amazon.id,
+      merchant: "Amazon",
+      createdAt: new Date(now.getTime() + 1000),
+    });
+    await observeLine({
+      owner: other,
+      ...first,
+      vendorId: amazon.id,
+      merchant: "Amazon Fresh",
+      createdAt: new Date(now.getTime() + 2000),
+    });
+
+    const expectedProof = ({ order, line }: typeof first) =>
+      expect.objectContaining({
+        purchaseShortcode: order.shortcode,
+        expenseShortcode: line.shortcode,
+        status: "authorized",
+        missingProof: null,
+      });
+    const { wholeFoods } = await read(owner, food.shortcode);
+    expect(wholeFoods).toHaveLength(2);
+    expect(wholeFoods).toEqual(
+      expect.arrayContaining([expectedProof(first), expectedProof(second)]),
+    );
+    expect((await read(owner, first.order.shortcode)).wholeFoods).toEqual([
+      expectedProof(first),
+    ]);
+    for (const outside of [direct, hidden])
+      expect(
+        (await read(owner, outside.order.shortcode)).wholeFoods,
+      ).toBeUndefined();
+    expect(JSON.stringify(wholeFoods)).not.toMatch(/114-1234567|https:/);
+
+    await getDb(ctx.db)
+      .update(vendorAccount)
+      .set({ deletedAt: now })
+      .where(eq(vendorAccount.id, directAccount.id));
+    expect((await read(owner, direct.order.shortcode)).wholeFoods).toEqual([
+      expect.objectContaining({
+        purchaseShortcode: direct.order.shortcode,
+        expenseShortcode: direct.line.shortcode,
+        status: "held",
+        missingProof: "A live purchase account",
+      }),
+    ]);
   });
 });

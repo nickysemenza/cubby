@@ -19,9 +19,14 @@ import {
   workOutcomeKey,
   type WorkPriority,
 } from "@cubby/schemas/work-priority";
+import { sql } from "drizzle-orm";
 import { groupBy, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
+import { productResearchAcquisition } from "~/domains/product/server/repo/research-acquisition";
+import { PRODUCT_RESEARCH_CHECKS } from "~/domains/product/server/repo/unattended-product-research";
+import { hasHistoricalRepairTurn } from "~/domains/retailer-capture/server/repo/repair-retry";
+import { catalogEvidence } from "~/domains/work/server/repo/catalog-visibility";
 import { canShowResearchScore } from "~/domains/work/server/repo/quality-work";
 import {
   readWorkPriorities,
@@ -31,6 +36,7 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
+import { expense } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
@@ -50,17 +56,17 @@ import { workQueueComposition } from "./work-queue-composition";
 
 const pageSize = 24;
 const ledgerPosition = z.object({
-  tier: z.int().min(0).max(2),
+  tier: z.int().min(0).max(3),
   score: z.number(),
   key: z.string(),
 });
 const ledgerCursor = jsonCursor(
   z.object({
     scope: z.string(),
-    day: z.iso.date(),
+    rankedAt: z.iso.datetime(),
     after: ledgerPosition,
   }),
-  { prefix: "ledger.", invalid: "Invalid Work ledger cursor." },
+  { prefix: "ledger.v2.", invalid: "Invalid Work ledger cursor." },
 );
 
 const comparePosition = (
@@ -101,6 +107,7 @@ function presentCandidate(
   candidate: Candidate,
   key: string,
   priority: WorkPriority | null,
+  historicalTurnAvailable: boolean,
 ): WorkLedgerRow {
   const {
     item,
@@ -110,6 +117,10 @@ function presentCandidate(
     waitingDays,
     ageDays,
     fixableWeight,
+    historicalRepair,
+    productResearch,
+    itemizedDays,
+    rankAmount,
   } = candidate;
   const check = ownCheck({ entity: item.entity, check: candidate.check });
   const waiting = item.executor === "external";
@@ -117,11 +128,27 @@ function presentCandidate(
   const boosted = priority?.mode === "boost";
   const gaps = check ? [{ check, message: dataCheckMessage[check] }] : [];
   const factors = [
-    boosted ? "Moved up" : null,
+    productResearch ? "Product research estimate" : null,
+    historicalRepair
+      ? historicalTurnAvailable
+        ? "Spare Chrome turn after recent orders"
+        : "Today’s spare Chrome turn was used"
+      : null,
+    boosted
+      ? historicalRepair
+        ? "Moved up among older orders"
+        : "Moved up"
+      : null,
     ageDays !== null ? `Bought ${daysAgo(ageDays)}` : null,
-    createdDay !== null ? `Recorded ${daysAgo(waitingDays)}` : null,
-    item.amount !== null && item.amount !== 0
-      ? formatCurrency(item.amount)
+    itemizedDays !== null
+      ? `Itemized ${daysAgo(itemizedDays)}`
+      : createdDay !== null
+        ? `Recorded ${daysAgo(waitingDays)}`
+        : null,
+    rankAmount !== null && rankAmount !== 0
+      ? productResearch
+        ? `Highest visible line ${formatCurrency(rankAmount)}`
+        : formatCurrency(rankAmount)
       : null,
     fixableWeight && ageDays === null && createdDay === null
       ? "Open quality check"
@@ -132,7 +159,7 @@ function presentCandidate(
     rankReason = [`Due ${daysAgo(waitingDays)}`, boosted ? "Moved up" : null]
       .filter(Boolean)
       .join(" · ");
-  if (waiting)
+  if (waiting && !productResearch && !historicalRepair)
     rankReason = boosted
       ? "Waiting for evidence · Moved up"
       : "Waiting for evidence";
@@ -229,18 +256,33 @@ export async function readWorkLedgerWith(
       "INVALID_INPUT",
       "This cursor belongs to another Work ledger or filter.",
     );
-  const day = position?.day ?? householdLocalDate(now);
+  const rankedAt = position ? new Date(position.rankedAt) : now;
+  const visibility = catalogEvidence(memberPartyId);
   const { candidates, partial } = await readLedgerCandidatesWith(
     db,
     composition,
     {
       id,
       query,
-      day,
+      day: householdLocalDate(rankedAt),
       after: position?.after,
       limit: pageSize + 1,
       memberPartyId,
       priorities: workLedgerPrioritiesSql(memberPartyId, now),
+      productResearch: {
+        checks: PRODUCT_RESEARCH_CHECKS,
+        ctes: visibility.ctes,
+        acquisition: (productId) =>
+          productResearchAcquisition(
+            productId,
+            { ledgerPartyId: sql`${memberPartyId}::uuid` },
+            visibility.visiblePurchase.expense(
+              sql`${expense.purchaseId}`,
+              sql`${expense.bookingTransactionCode}`,
+            ),
+          ),
+        observedAt: rankedAt,
+      },
     },
   );
   const ranked = candidates
@@ -263,14 +305,24 @@ export async function readWorkLedgerWith(
     .sort(comparePosition);
   const unique = uniqBy(ranked, (entry) => entry.key);
   const page = unique.slice(0, pageSize);
-  const priorities = await readWorkPriorities(
-    db,
-    memberPartyId,
-    page.map(({ outcome }) => outcome),
-    { now },
-  );
+  const [priorities, historicalTurnAvailable] = await Promise.all([
+    readWorkPriorities(
+      db,
+      memberPartyId,
+      page.map(({ outcome }) => outcome),
+      { now },
+    ),
+    page.some(({ candidate }) => candidate.historicalRepair)
+      ? hasHistoricalRepairTurn(db, memberPartyId, now)
+      : true,
+  ]);
   const items = page.map(({ candidate, key }) =>
-    presentCandidate(candidate, key, priorities.get(key) ?? null),
+    presentCandidate(
+      candidate,
+      key,
+      priorities.get(key) ?? null,
+      historicalTurnAvailable,
+    ),
   );
   await attachVisibleQuality(db, items);
   const last = page.at(-1);
@@ -280,7 +332,7 @@ export async function readWorkLedgerWith(
       last && unique.length > pageSize
         ? ledgerCursor.encode({
             scope,
-            day,
+            rankedAt: rankedAt.toISOString(),
             after: { tier: last.tier, score: last.score, key: last.key },
           })
         : null,

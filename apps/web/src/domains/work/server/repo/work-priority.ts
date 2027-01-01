@@ -65,6 +65,7 @@ const WORK_PRIORITY_CHANNEL = decisionChannel.enum.assignment;
 const WORK_PRIORITY_FIELD = "workPriority";
 const WORK_PRIORITY_SUBJECT_PREFIX = "workPriority:";
 const INHERITED_REVISION_PREFIX = "inherited:";
+const RESUMED_REVISION_PREFIX = "resumed:";
 const INHERITABLE_PURCHASE_CHECK = dataCheck.enum.purchase_itemization;
 const MAX_SNOOZE_MS = 365 * 86_400_000;
 
@@ -84,6 +85,7 @@ const storedValue = z.object({
   reason: z.string().min(1).max(280),
   previous: storedSnapshot.nullable(),
   previousDecisionId: z.string().nullable(),
+  suspendedBoostDecisionId: z.string().nullable(),
 });
 type StoredValue = z.infer<typeof storedValue>;
 
@@ -125,16 +127,27 @@ const prioritySlot = sql`
 
 const purchaseItemization = sql`e.kind = ${entitySchema.enum.purchase} AND d.value->>'check' = ${INHERITABLE_PURCHASE_CHECK}`;
 
-function activePrioritySlot(now: Date) {
+// Snooze saves the underlying boost even when it replaces another snooze.
+const priorBoost = sql`
+  LEFT JOIN ${decision} prior_boost ON prior_boost.id = CASE
+    WHEN pg_input_is_valid(d.value->>'suspendedBoostDecisionId', 'uuid')
+    THEN (d.value->>'suspendedBoostDecisionId')::uuid END
+    AND prior_boost.subject = d.subject AND prior_boost.channel = d.channel AND prior_boost.slot = d.slot
+    AND prior_boost.kind = ${decisionKind.enum.set} AND prior_boost.value->>'mode' = ${workPriorityMode.enum.boost}
+`;
+
+function priorityMode(now: Date) {
   return sql`
-    d.kind = ${decisionKind.enum.set}
-    AND CASE d.value->>'mode'
-      WHEN ${workPriorityMode.enum.boost} THEN true
+    CASE d.value->>'mode'
+      WHEN ${workPriorityMode.enum.boost} THEN ${workPriorityMode.enum.boost}::text
       WHEN ${workPriorityMode.enum.snooze} THEN CASE
-        WHEN pg_input_is_valid(d.value->>'until', 'timestamp with time zone')
-        THEN (d.value->>'until')::timestamptz > ${now.toISOString()}::timestamptz
-        ELSE false END
-      ELSE false END
+        WHEN pg_input_is_valid(d.value->>'until', 'timestamp with time zone') THEN CASE
+          WHEN (d.value->>'until')::timestamptz > ${now.toISOString()}::timestamptz
+            THEN ${workPriorityMode.enum.snooze}
+          WHEN prior_boost.id IS NOT NULL THEN ${workPriorityMode.enum.boost}
+        END
+      END
+    END
   `;
 }
 
@@ -158,7 +171,7 @@ const qualityCheckOpen = sql`(
     WHERE exception."entityId" = e.id AND exception."check" = d.value->>'check'
       AND ${waitingQualitySql(sql`exception`)}
   ))
-  OR (${purchaseItemization} AND d.value->>'mode' = ${workPriorityMode.enum.boost} AND (
+  OR (${purchaseItemization} AND (d.value->>'mode' = ${workPriorityMode.enum.boost} OR prior_boost.id IS NOT NULL) AND (
     EXISTS (
       SELECT 1 FROM ${needsYouQuestion}
       WHERE ${needsYouQuestion.status} = ${needsYouQuestionStatus.enum.open}
@@ -196,13 +209,22 @@ function resolvedPrioritiesSql(
   const subject = workPrioritySubject(memberId);
   return sql`
     WITH exact_active AS MATERIALIZED (
-      SELECT e.id, e.shortcode, e.kind, d.value->>'check' AS "check", d.value->>'mode' AS mode,
-        d.value->>'reason' AS reason, d.at, d."decisionId"::text AS revision,
-        CASE WHEN d.value->>'mode' = ${workPriorityMode.enum.snooze} THEN d.value->>'until' END AS until
+      SELECT e.id, e.shortcode, e.kind, d.value->>'check' AS "check", active.mode,
+        CASE WHEN resumed THEN prior_boost.value->>'reason' ELSE d.value->>'reason' END AS reason,
+        CASE WHEN resumed THEN prior_boost.at ELSE d.at END AS at,
+        CASE WHEN resumed
+          THEN ${RESUMED_REVISION_PREFIX} || d."decisionId"::text || ':' || prior_boost.id::text
+          ELSE d."decisionId"::text END AS revision,
+        CASE WHEN active.mode = ${workPriorityMode.enum.snooze} THEN d.value->>'until' END AS until
       ${prioritySlots}
-      WHERE d.subject = ${subject} AND ${prioritySlot}
-        AND ${activePrioritySlot(now)} AND ${priorityCheckOpen}
-        ${shortcodes ? sql`AND (e.shortcode = ANY(${textArrayParam(shortcodes)}) OR (${purchaseItemization} AND d.value->>'mode' = ${workPriorityMode.enum.boost}))` : sql``}
+      ${priorBoost}
+      CROSS JOIN LATERAL (SELECT ${priorityMode(now)} AS mode) active
+      CROSS JOIN LATERAL (
+        SELECT active.mode = ${workPriorityMode.enum.boost} AND prior_boost.id IS NOT NULL AS resumed
+      ) state
+      WHERE d.subject = ${subject} AND ${prioritySlot} AND d.kind = ${decisionKind.enum.set}
+        AND active.mode IS NOT NULL AND ${priorityCheckOpen}
+        ${shortcodes ? sql`AND (e.shortcode = ANY(${textArrayParam(shortcodes)}) OR (${purchaseItemization} AND active.mode = ${workPriorityMode.enum.boost}))` : sql``}
     ), inherited AS (
       SELECT DISTINCT ON (child.shortcode) child.shortcode, parent.mode, parent.reason, parent.at,
         ${INHERITED_REVISION_PREFIX} || parent.revision AS revision
@@ -423,12 +445,14 @@ async function releaseVerifiedPrioritySlots(
     SELECT d.channel, d.subject, d.slot, d.field, ${decisionKind.enum.release},
       jsonb_build_object('v', 1, 'id', e.shortcode, 'check', d.value->>'check',
         'action', 'expire', 'mode', NULL, 'until', NULL,
-        'reason', 'Outcome check verified.', 'previous', NULL, 'previousDecisionId', NULL),
+        'reason', 'Outcome check verified.', 'previous', NULL, 'previousDecisionId', NULL,
+        'suspendedBoostDecisionId', NULL),
       ${decisionActorKind.enum.system}, 'work-priority-lifecycle',
       greatest(clock_timestamp(), d.at + interval '1 millisecond')
     ${prioritySlots}
     JOIN jsonb_to_recordset(${JSON.stringify(locked.map(({ subject, slot }) => ({ subject, slot })))}::jsonb)
       AS locked(subject text, slot text) USING (subject, slot)
+    ${priorBoost}
     WHERE ${scope} AND ${verified}
   `);
 }
@@ -548,6 +572,11 @@ export async function mutateWorkPriority(
     const direct = active?.revision.startsWith(INHERITED_REVISION_PREFIX)
       ? undefined
       : active;
+    // A resumed revision binds the current snooze and the boost it exposed.
+    // Undo and future history links follow the boost's saved predecessor.
+    const directDecisionId = direct?.revision.slice(
+      direct.revision.lastIndexOf(":") + 1,
+    );
 
     const value: StoredValue = {
       v: 1,
@@ -558,20 +587,28 @@ export async function mutateWorkPriority(
       reason: input.reason,
       previous: null,
       previousDecisionId: null,
+      suspendedBoostDecisionId: null,
     };
     if (input.intent === "undo") {
-      if (!direct) throw stalePriority();
+      if (!directDecisionId) throw stalePriority();
       Object.assign(
         value,
-        await restorePreviousPriority(q, direct.revision, now),
+        await restorePreviousPriority(q, directDecisionId, now),
       );
     } else if (input.intent !== "dismiss") {
       value.mode = input.intent;
       value.until = until;
       if (direct) {
-        const { mode, until, reason, revision } = direct;
+        const { mode, until, reason } = direct;
         value.previous = { mode, until, reason };
-        value.previousDecisionId = revision;
+        value.previousDecisionId = directDecisionId ?? null;
+        if (value.mode === "snooze" && directDecisionId) {
+          value.suspendedBoostDecisionId =
+            mode === "boost"
+              ? directDecisionId
+              : ((await readPriorityDecision(q, directDecisionId))
+                  ?.suspendedBoostDecisionId ?? null);
+        }
       }
     }
 
@@ -610,18 +647,26 @@ async function restorePreviousPriority(
 ) {
   const current = await readPriorityDecision(q, revision);
   const previous = current?.previous;
-  if (
-    !previous ||
-    (previous.mode === "snooze" &&
-      (!previous.until || Date.parse(previous.until) <= now.getTime()))
-  )
-    return {};
-  const prior =
-    current?.previousDecisionId &&
-    (await readPriorityDecision(q, current.previousDecisionId));
+  if (!previous) return {};
+  const expired =
+    previous.mode === "snooze" &&
+    (!previous.until || Date.parse(previous.until) <= now.getTime());
+  let prior = current.previousDecisionId
+    ? await readPriorityDecision(q, current.previousDecisionId)
+    : undefined;
+  if (expired) {
+    prior = prior?.suspendedBoostDecisionId
+      ? await readPriorityDecision(q, prior.suspendedBoostDecisionId)
+      : undefined;
+  }
+  const restored = expired ? prior : previous;
+  if (!restored?.mode) return {};
   return {
-    ...previous,
-    previous: prior ? prior.previous : null,
-    previousDecisionId: prior ? prior.previousDecisionId : null,
+    mode: restored.mode,
+    until: restored.until,
+    reason: restored.reason,
+    previous: prior?.previous ?? null,
+    previousDecisionId: prior?.previousDecisionId ?? null,
+    suspendedBoostDecisionId: prior?.suspendedBoostDecisionId ?? null,
   };
 }

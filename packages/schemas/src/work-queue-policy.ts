@@ -3,6 +3,7 @@ import { dataCheck, type DataCheck } from "./generated/data-quality-checks.gen";
 import { workQueueGapViews, type WorkQueueRow } from "./work-queue";
 
 export const MEMBER_RESEARCH_WAIT = "Left for a member research session";
+export const PURCHASE_REPAIR_RECENT_DAYS = 30;
 
 export const memberCanWork = (row: Pick<WorkQueueRow, "executor" | "reason">) =>
   row.executor === "agent" ||

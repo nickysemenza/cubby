@@ -1,10 +1,6 @@
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySchema } from "@cubby/schemas/entity";
 import {
-  expenseLineBasisSchema,
-  expenseLineKindSchema,
-} from "@cubby/schemas/expense-line-kind";
-import {
   GTIN_KIND,
   GTIN_SOURCE,
   externalIdKind,
@@ -29,7 +25,6 @@ import {
   type CaptureMember,
 } from "~/domains/retailer-capture/server/repo/grants";
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
-import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import {
   boostedWorkRecordIdsSql,
@@ -38,10 +33,6 @@ import {
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
-import {
-  actualExpense,
-  expenseAcquisitionSql,
-} from "~/server/db/computed/expense-aggregate-sql";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
 import {
   databaseForTransaction,
@@ -51,14 +42,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  expense,
-  inventoryEntry,
-  product,
-  purchase,
-  run,
-  vendor,
-} from "~/server/db/schema";
+import { inventoryEntry, product, run, vendor } from "~/server/db/schema";
 import {
   catalogResearchDoesNotApply,
   orderCatalogChecks,
@@ -77,6 +61,7 @@ import {
   trustedPublicCatalogBrand,
 } from "./public-product-listing-bindings";
 import { publicProductListingUrl } from "./public-product-listing-source";
+import { productResearchAcquisition } from "./research-acquisition";
 
 export const PRODUCT_RESEARCH_PREFIX = "product-research:";
 const RESEARCH_WRITE_PREFIX = "product-research-write:";
@@ -481,8 +466,8 @@ function candidateRows(
       ${recent} AS recent,
       ${product.createdAt} AS "createdAt",
       acquisition."latestItemization" AS "latestItemization",
-      acquisition."latestPurchaseDate" AS "latestPurchaseDate",
-      acquisition."maxCostMinor" AS "maxCostMinor",
+      acquisition."latestPurchaseDate"::text AS "latestPurchaseDate",
+      acquisition."maxCostMinor"::text AS "maxCostMinor",
       (${gapBrand}) AS "gapBrand",
       (${gapExternalId}) AS "gapExternalId",
       (${gapCategory}) AS "gapCategory",
@@ -493,21 +478,7 @@ function candidateRows(
     LEFT JOIN "QualitySnapshot" quality
       ON quality."entityId" = ${product.id} AND quality.kind = ${productKind}
       AND quality."rulesVersion" = ${storedEntryFor("product").rulesVersion}
-    CROSS JOIN LATERAL (
-      SELECT count(*) > 0 AS owned,
-        max(${expense.createdAt}) FILTER (
-          WHERE ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
-            AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
-        ) AS "latestItemization",
-        max(${purchase.date})::text AS "latestPurchaseDate",
-        max(${expense.cost})::text AS "maxCostMinor"
-      FROM ${expense}
-      JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId}
-      WHERE ${expense.productId} = ${product.id}
-        AND ${notDeleted(expense)} AND ${notDeleted(purchase)}
-        AND ${actualExpense()} AND ${sql.raw(expenseAcquisitionSql('"Expense"'))}
-        AND ${ownedByReceipt(member)}
-    ) acquisition
+    CROSS JOIN LATERAL (${productResearchAcquisition(sql`${product.id}`, member)}) acquisition
     WHERE ${notDeleted(product)}
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
       AND ${pageIds ? sql`${product.id} = ANY(${uuidArrayParam(pageIds)})` : sql`true`}
@@ -857,15 +828,23 @@ export async function* unattendedResearchCandidates(
   const seen = new Set<string>();
 
   const yieldBoosted = async function* (turn?: ResearchTurn) {
-    // Filter boosted shortcodes inside `candidateRows` so LIMIT applies after
-    // gap/ownership filters, `allowSpent` stays false, and cursors stay untouched.
-    const { rows } = await candidateRows(db, member, {
-      boosted: true,
-      lane,
-      turn,
-    });
-    if (!rows.length) return;
-    const eligible = await eligibleCandidates(db, member, rows, false, lane);
+    // A page of boosted Products can all lack Chrome capture plans.
+    // Walk the order lane's boosted candidates without moving its turn cursors.
+    const eligible: EligibleCandidate[] = [];
+    let after: string | undefined;
+    while (true) {
+      const { rows } = await candidateRows(db, member, {
+        boosted: true,
+        lane,
+        turn,
+        after,
+      });
+      eligible.push(
+        ...(await eligibleCandidates(db, member, rows, false, lane)),
+      );
+      if (lane === "public" || rows.length < PAGE_SIZE) break;
+      after = rows.at(-1)!.id;
+    }
     for (const candidate of await rankResearchCandidates(
       db,
       member,

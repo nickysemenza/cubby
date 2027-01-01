@@ -1473,21 +1473,31 @@ export function captureDepsForDatabase(
       };
       try {
         const now = new Date();
-        const admitBoosted = () => admitPurchaseGap(db, grant, now, "boosted");
+        let boostedGap: ReturnType<typeof admitPurchaseGap> | undefined;
+        let currentGap: ReturnType<typeof admitPurchaseGap> | undefined;
+        const admitBoosted = () =>
+          (boostedGap ??= admitPurchaseGap(db, grant, now, "boosted"));
+        const admitCurrent = () =>
+          (currentGap ??= admitPurchaseGap(db, grant, now, "current"));
         // Order-only Capture can claim its reserved turn before new boosted work.
         const orderFirst =
           productResearch && (await reserveCaptureForOrder(db, grant.member));
         if (productResearch && !orderFirst && (await admitBoosted()))
           return scan.next;
-        let purchaseGap: ReturnType<typeof admitPurchaseGap> | undefined;
-        const admitGap = () =>
-          (purchaseGap ??= (async () =>
-            (orderFirst ? await admitBoosted() : null) ??
-            admitPurchaseGap(db, grant, now, "current"))());
         const admitted =
           productResearch &&
-          (await admitProductCaptureResearch(db, grant, now, scan, admitGap));
-        if (!admitted && !(await admitGap()))
+          (await admitProductCaptureResearch(
+            db,
+            grant,
+            now,
+            scan,
+            orderFirst ? admitBoosted : admitCurrent,
+          ));
+        if (
+          !admitted &&
+          !(orderFirst && (await admitBoosted())) &&
+          !(await admitCurrent())
+        )
           await admitPurchaseGap(db, grant, now, "historical");
       } catch (error) {
         gapLog.warn("admission failed", { error });

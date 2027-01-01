@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  expenseShortcode,
   productShortcode,
   purchaseShortcode,
   runShortcode,
@@ -34,6 +35,8 @@ export const workAttemptsOutput = z.strictObject({
   wholeFoods: z
     .array(
       z.strictObject({
+        purchaseShortcode,
+        expenseShortcode,
         status: z.enum(["authorized", "held"]),
         message: z.string().max(180),
         missingProof: z.string().max(100).nullable(),

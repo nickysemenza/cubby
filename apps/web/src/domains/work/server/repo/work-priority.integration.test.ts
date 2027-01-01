@@ -432,19 +432,23 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     const rev2 = r2.priority!.revision;
     expect(rev2).not.toBe(rev1);
 
-    // Active before `until`, absent after `until` in both readWorkPriorities and workLedgerPrioritiesSql.
+    // Snooze delays the prior boost until the exact expiry boundary.
     expect(
       (
         await readWorkPriorities(ctx.db, memberA.id, [outcome], { now: t0 })
       ).get(key)?.mode,
     ).toBe("snooze");
-    expect(
-      (
-        await readWorkPriorities(ctx.db, memberA.id, [outcome], {
-          now: new Date("2027-01-04T00:00:00.000Z"),
-        })
-      ).size,
-    ).toBe(0);
+    const expiry = new Date(snoozeUntil);
+    const resumed = (
+      await readWorkPriorities(ctx.db, memberA.id, [outcome], { now: expiry })
+    ).get(key);
+    expect(resumed).toMatchObject({
+      mode: "boost",
+      until: null,
+      reason: "First move up",
+    });
+    expect(resumed?.revision).not.toBe(rev1);
+    expect(resumed?.revision).not.toBe(rev2);
     const activeSnoozeSql = await getDb(ctx.db).execute<{
       shortcode: string;
       check: string | null;
@@ -455,10 +459,24 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     ]);
     const expiredSnoozeSql = await getDb(ctx.db).execute<{
       shortcode: string;
-    }>(
-      sql`SELECT * FROM (${workLedgerPrioritiesSql(memberA.id, new Date("2027-01-04T00:00:00.000Z"))}) wp`,
-    );
-    expect(expiredSnoozeSql.rows).toHaveLength(0);
+      check: string | null;
+      mode: string;
+    }>(workLedgerPrioritiesSql(memberA.id, expiry));
+    expect(expiredSnoozeSql.rows).toEqual([
+      { shortcode: item.shortcode, check: "product_image", mode: "boost" },
+    ]);
+    expect(await priorityDecisions(memberA.id)).toHaveLength(2);
+    for (const revision of [rev1, rev2]) {
+      await expect(
+        mutateWorkPriority(
+          ctx.db,
+          actorA,
+          memberA.id,
+          { ...outcome, intent: "undo", reason: "Stale undo", revision },
+          { now: expiry },
+        ),
+      ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+    }
 
     // 3. First undo restores previous boost (fresh revision rev3).
     const r3 = await mutateWorkPriority(
@@ -519,6 +537,93 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
   });
 
+  it("retains the delayed boost through repeated snoozes and their Undo history", async () => {
+    const { memberA, actorA } = await setupMembers();
+    const item = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Lamp",
+    });
+    const outcome = { id: item.shortcode, check: "product_image" };
+    const now = new Date("2026-12-31T18:00:00.000Z");
+    const until = "2027-01-01T18:00:00.000Z";
+    const boost = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "boost",
+        reason: "Move up",
+        revision: null,
+      },
+      { now },
+    );
+    const snoozed = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "snooze",
+        reason: "Wait a day",
+        until,
+        revision: boost.priority!.revision,
+      },
+      { now },
+    );
+    const resnoozed = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "snooze",
+        reason: "Wait two days",
+        until: "2027-01-02T18:00:00.000Z",
+        revision: snoozed.priority!.revision,
+      },
+      { now },
+    );
+    const read = async (at: Date) =>
+      (
+        await readWorkPriorities(ctx.db, memberA.id, [outcome], { now: at })
+      ).get(workOutcomeKey(outcome));
+    expect(await read(new Date("2027-01-02T18:00:00.000Z"))).toMatchObject({
+      mode: "boost",
+      reason: "Move up",
+    });
+
+    const restored = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "undo",
+        reason: "Restore the first snooze",
+        revision: resnoozed.priority!.revision,
+      },
+      { now },
+    );
+    expect(restored.priority).toMatchObject({ mode: "snooze", until });
+    const expiry = new Date(until);
+    const resumed = await read(expiry);
+    expect(resumed).toMatchObject({ mode: "boost", reason: "Move up" });
+    const undone = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "undo",
+        reason: "Undo the resumed move up",
+        revision: resumed!.revision,
+      },
+      { now: expiry },
+    );
+    expect(undone.priority).toBeNull();
+    expect(await read(expiry)).toBeUndefined();
+  });
+
   it("keeps readWorkPriorities write-free and durably expires via verified writer or dismiss even if gap recurs", async () => {
     const { memberA, actorA } = await setupMembers();
     const item = await insertWithShortcode(ctx.db, "product", {
@@ -540,6 +645,21 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     expect(
       (await readWorkPriorities(ctx.db, memberA.id, [outcome])).get(key)?.mode,
     ).toBe("boost");
+    const now = new Date();
+    const expiry = new Date(now.getTime() + 60_000);
+    await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "snooze",
+        reason: "Hold while the name is checked",
+        until: expiry.toISOString(),
+        revision: boosted.priority!.revision,
+      },
+      { now },
+    );
 
     // Pure read omits passed snapshot WITHOUT writing any Decision row.
     await getDb(ctx.db)
@@ -550,8 +670,12 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     expect((await readWorkPriorities(ctx.db, memberA.id, [outcome])).size).toBe(
       0,
     );
+    expect(
+      (await readWorkPriorities(ctx.db, memberA.id, [outcome], { now: expiry }))
+        .size,
+    ).toBe(0);
     expect(await ledgerModes(memberA.id)).toEqual([]);
-    expect(await priorityDecisions(memberA.id)).toHaveLength(1);
+    expect(await priorityDecisions(memberA.id)).toHaveLength(2);
 
     // Publish a verified name and replay the same publication. Only one release is recorded.
     await getDb(ctx.db)
@@ -565,16 +689,17 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
     ).toEqual(
       expect.arrayContaining([expect.objectContaining({ action: "expire" })]),
     );
-    expect(await priorityDecisions(memberA.id)).toHaveLength(2);
+    expect(await priorityDecisions(memberA.id)).toHaveLength(3);
 
     await getDb(ctx.db)
       .update(product)
       .set({ name: "" })
       .where(eq(product.id, item.id));
     await publish("product", item.id);
-    expect((await readWorkPriorities(ctx.db, memberA.id, [outcome])).size).toBe(
-      0,
-    );
+    expect(
+      (await readWorkPriorities(ctx.db, memberA.id, [outcome], { now: expiry }))
+        .size,
+    ).toBe(0);
 
     // Dismiss expires durably without writing DataException.
     const boosted2 = await mutateWorkPriority(ctx.db, actorA, memberA.id, {
@@ -584,17 +709,37 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
       reason: "Temporary boost",
       revision: null,
     });
-    const dismissed = await mutateWorkPriority(ctx.db, actorA, memberA.id, {
-      id: item.shortcode,
-      check: "product_name",
-      intent: "dismiss",
-      reason: "Not needed anymore",
-      revision: boosted2.priority!.revision,
-    });
-    expect(dismissed.priority).toBeNull();
-    expect((await readWorkPriorities(ctx.db, memberA.id, [outcome])).size).toBe(
-      0,
+    const snoozed = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...outcome,
+        intent: "snooze",
+        reason: "Wait for another review",
+        until: expiry.toISOString(),
+        revision: boosted2.priority!.revision,
+      },
+      { now },
     );
+    const dismissed = await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        id: item.shortcode,
+        check: "product_name",
+        intent: "dismiss",
+        reason: "Not needed anymore",
+        revision: snoozed.priority!.revision,
+      },
+      { now },
+    );
+    expect(dismissed.priority).toBeNull();
+    expect(
+      (await readWorkPriorities(ctx.db, memberA.id, [outcome], { now: expiry }))
+        .size,
+    ).toBe(0);
     const exceptions = await getDb(ctx.db)
       .select()
       .from(dataExceptionRecord)
@@ -806,6 +951,48 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
       shortcode: linkedProduct.shortcode,
       check: productOutcome.check,
       mode: "dismiss",
+    });
+
+    // The published itemization is complete, but its repair question still
+    // holds the boost. Delaying the parent pauses inheritance for that window.
+    const expiry = new Date();
+    const beforeExpiry = new Date(expiry.getTime() - 1);
+    await mutateWorkPriority(
+      ctx.db,
+      actorA,
+      memberA.id,
+      {
+        ...purchaseOutcome,
+        intent: "snooze",
+        reason: "Delay the repair follow-up",
+        until: expiry.toISOString(),
+        revision: boosted.priority!.revision,
+      },
+      { now: beforeExpiry },
+    );
+    expect(
+      (
+        await readWorkPriorities(ctx.db, memberA.id, [shipmentOutcome], {
+          now: beforeExpiry,
+        })
+      ).size,
+    ).toBe(0);
+    const resumed = await readWorkPriorities(
+      ctx.db,
+      memberA.id,
+      [shipmentOutcome, productOutcome, siblingProductOutcome],
+      { now: expiry },
+    );
+    expect(resumed.get(workOutcomeKey(shipmentOutcome))?.mode).toBe("boost");
+    expect(resumed.get(workOutcomeKey(siblingProductOutcome))?.mode).toBe(
+      "boost",
+    );
+    expect(resumed.has(workOutcomeKey(productOutcome))).toBe(false);
+    const resumedCandidates = await getDb(ctx.db).execute<{
+      shortcode: string;
+    }>(boostedWorkRecordIdsSql(memberA.id, expiry));
+    expect(resumedCandidates.rows).toContainEqual({
+      shortcode: linkedShipment.shortcode,
     });
 
     const replacement = await withTransactionDatabase(ctx.db, async (tx) => {
@@ -1064,5 +1251,15 @@ describe("Work priority persistence, permissions, lifecycle and inheritance", ()
       second.order.shortcode,
     ]);
     expect(ranked[0]?.pick.score).toBeGreaterThan(ranked[1]!.pick.score);
+    expect(
+      (
+        await readWorkPriorities(
+          ctx.db,
+          memberA.id,
+          [{ id: third.order.shortcode, check: "purchase_itemization" }],
+          { now: new Date("2027-01-07T18:00:00.000Z") },
+        )
+      ).size,
+    ).toBe(0);
   });
 });

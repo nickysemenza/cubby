@@ -29,7 +29,21 @@ function RecordAttempts({
           </h4>
           <ul className="grid gap-1.5">
             {read.data.wholeFoods.map((proof) => (
-              <li key={proof.message}>
+              <li key={proof.expenseShortcode} className="grid gap-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <EntityRefLink
+                    entity="purchase"
+                    id={proof.purchaseShortcode}
+                    name="Purchase"
+                    qualifier={proof.purchaseShortcode}
+                  />
+                  <EntityRefLink
+                    entity="expense"
+                    id={proof.expenseShortcode}
+                    name="Item line"
+                    qualifier={proof.expenseShortcode}
+                  />
+                </div>
                 <p>{proof.message}</p>
                 {proof.missingProof && (
                   <p className="text-muted-foreground">

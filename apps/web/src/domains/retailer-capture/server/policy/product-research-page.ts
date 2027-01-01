@@ -27,7 +27,11 @@ import {
 } from "~/domains/product/server/policy/product-listing-evidence";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 
-import { foldTitle, orderItemEvidence } from "./order-item-evidence";
+import {
+  foldTitle,
+  orderItemEvidence,
+  stripNamedTitles,
+} from "./order-item-evidence";
 import { sameAddress } from "./unattended-repair";
 
 const factSource = {
@@ -220,25 +224,43 @@ export function orderedProductAxes(
 }
 
 const SUBSTITUTION_CUE =
-  /\b(?:substituted(?:\s+(?:with|for|item))?|substitutions?|substitute(?:\s+(?:for|with|item))?|replaced(?:\s+(?:with|by))?|replacement(?:\s+(?:item|for))?|item\s+substituted|unavailable\s+item|out\s+of\s+stock)\b/iu;
+  /\b(?:substituted(?:\s+(?:with|for|item))?|substitutions?|substitute(?:\s+(?:for|with|item))?|replaced(?:\s+(?:with|by))?|replacements?(?:\s+(?:item|for))?|item\s+substituted|unavailable\s+item|out\s+of\s+stock)\b/iu;
+
+const SUBSTITUTION_BOILERPLATE: readonly RegExp[] = [
+  // Customer preference, settings, and policy UI around substitutions/replacements.
+  /\b(?:substitutions?|replacements?)\s+(?:preferences?|settings?|options?|instructions?|polic(?:y|ies)|rules?|guidelines?)\b/giu,
+  /\b(?:about|how)[ \t]+(?:substitutions?|replacements?)\b/giu,
+  /\b(?:no[ \t]+(?:substitutions?|replacements?)(?:[ \t]+(?:allowed|requested|made|selected|needed))?(?![ \t]+(?:available|found)\b)|0[ \t]+(?:substitutions?|replacements?)|(?:substitutions?|replacements?)[ \t]*:[ \t]*(?:0|none|not[ \t]+allowed|allowed|disabled|enabled)|(?:do[ \t]+not|don['\u2019]t|never)[ \t]+substitute|allow(?:ed)?[ \t]+(?:shopper[ \t]+)?(?:substitutions?|replacements?))\b/giu,
+  /\bif[ \t]+(?:(?:(?:an?|this|the)[ \t]+)?items?(?:[ \t]+(?:is|are))?[ \t]+)?(?:out\s+of\s+stock|unavailable(?:\s+item)?)\b/giu,
+  // Post-order return, refund, exchange, and warranty replacement UI options.
+  /\b(?:returns?|refunds?|exchanges?)(?:\s*,\s*(?:(?:and|or|&)\s+)?|\s+(?:and|or|&)\s+|\s*[/&]\s*)replacements?(?!\s*[:#]|\s+(?:for|item)\b)(?:(?:\s*,?\s*(?:and|or|&)\s+|\s*[/&]\s*)(?:returns?|refunds?|exchanges?))?(?:\s+(?:options?|polic(?:y|ies)|eligib(?:le|ility)|window|period|items?))?\b/giu,
+  /\breplacements?(?:(?:\s*,\s*(?:returns?|refunds?|exchanges?))*\s*,?\s*(?:and|or|&)\s+|\s*[/&]\s*)(?:returns?|refunds?|exchanges?)(?:\s+(?:options?|polic(?:y|ies)|eligib(?:le|ility)|window|period))?\b/giu,
+  /\b(?:(?:eligible[ \t]+for|request|ask[ \t]+for|start|get|need)[ \t]+(?:a[ \t]+)?replacements?|replacements?[ \t]+(?:eligib(?:le|ility)|window|period|warrant(?:y|ies)|guarantees?|protection|coverage))\b/giu,
+];
+
+function scrubSubstitutionNoise(text: string, titles: readonly string[]) {
+  let scrubbed = stripNamedTitles(text, titles);
+  for (const pattern of SUBSTITUTION_BOILERPLATE)
+    scrubbed = scrubbed.replace(pattern, " | ");
+  return scrubbed;
+}
 
 /**
  * Whether the order page's section around this item shows a substitution or
  * unavailability notice (above, on, or below the item line). Holding
- * substituted lines avoids attributing another product's detail page.
+ * substituted lines avoids attributing another product's detail page while
+ * ignoring item titles that naturally contain those words and standard
+ * order-page preference or return/replacement boilerplate.
  */
 export function orderLineHasSubstitution(
   page: BrowserCommandObservation,
   title: string,
   otherTitles: readonly string[],
 ): boolean {
-  const evidence = orderItemEvidence(page, [page], title, otherTitles);
-  return [
-    ...evidence.own,
-    ...evidence.lines,
-    ...evidence.mine,
-    ...evidence.shared,
-  ].some((line) => SUBSTITUTION_CUE.test(line));
+  const titles = [title, ...otherTitles];
+  return orderItemEvidence(page, [page], title, otherTitles).context.some(
+    (block) => SUBSTITUTION_CUE.test(scrubSubstitutionNoise(block, titles)),
+  );
 }
 
 const ASIN_CODE = /^[A-Z0-9]{10}$/u;

@@ -38,6 +38,7 @@ import {
   type WorkResearchInput,
   type WorkResearchRow,
 } from "@cubby/schemas/work-queue";
+import { PURCHASE_REPAIR_RECENT_DAYS } from "@cubby/schemas/work-queue-policy";
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
@@ -201,6 +202,7 @@ async function candidateUnion(
   admitted: readonly WorkSource[],
   scope: WorkScope,
   preparationReads = PREPARATION_READS,
+  sharedCtes: readonly WorkCte[] = [],
 ) {
   const prepared = (
     await mapConcurrently(admitted, preparationReads, async (source) => {
@@ -208,7 +210,7 @@ async function candidateUnion(
       return candidates ? { ...candidates, declaration: source } : null;
     })
   ).filter((candidates) => candidates !== null);
-  const ctes = new Map<string, WorkCte>();
+  const ctes = new Map(sharedCtes.map((cte) => [cte.name, cte]));
   for (const candidates of prepared)
     for (const cte of candidates.ctes ?? []) ctes.set(cte.name, cte);
   const relations = [
@@ -1307,6 +1309,12 @@ type LedgerRead = Pick<WorkLedgerInput, "id" | "query"> & {
   day: string;
   limit: number;
   after?: { tier: number; score: number; key: string };
+  productResearch?: {
+    checks: readonly string[];
+    ctes: readonly WorkCte[];
+    acquisition: (productId: SQL) => SQL;
+    observedAt: Date;
+  };
 };
 
 const ledgerCandidateRow = causePageItem.extend({
@@ -1319,6 +1327,10 @@ const ledgerCandidateRow = causePageItem.extend({
   waitingDays: z.int().nonnegative(),
   ageDays: z.int().nonnegative().nullable(),
   fixableWeight: z.number().nonnegative(),
+  historicalRepair: z.boolean(),
+  productResearch: z.boolean(),
+  itemizedDays: z.int().nonnegative().nullable(),
+  rankAmount: z.number().nullable(),
 });
 
 const ledgerCheckWeights = JSON.stringify(
@@ -1359,21 +1371,33 @@ async function readLedgerBatch(
   scope: WorkScope,
   read: LedgerRead,
 ) {
-  const prepared = await candidateUnion(db, sources, scope, 1);
+  const productResearch = sources.some(({ entity }) => entity === "product")
+    ? read.productResearch
+    : undefined;
+  const prepared = await candidateUnion(
+    db,
+    sources,
+    scope,
+    1,
+    productResearch?.ctes,
+  );
   const bySource = new Map(sources.map((source) => [source.id, source]));
-  const relation = workRelation(prepared, {
-    filters: and(
-      sql`entity IS NOT NULL AND id IS NOT NULL`,
-      scope.record
-        ? sql`entity = ${scope.record.entity} AND id = ${scope.record.id}`
-        : undefined,
-      memberWorkFence(read.memberPartyId),
-      ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
-      read.query
-        ? sql`concat_ws(' ', name, reason, id, entity, array_to_string(reason_keys, ' ')) ILIKE ${ilikeContains(read.query)}`
-        : undefined,
-    ),
-  });
+  const relation = workRelation(
+    { ...prepared, withCtes: sql`` },
+    {
+      filters: and(
+        sql`entity IS NOT NULL AND id IS NOT NULL`,
+        scope.record
+          ? sql`entity = ${scope.record.entity} AND id = ${scope.record.id}`
+          : undefined,
+        memberWorkFence(read.memberPartyId),
+        ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
+        read.query
+          ? sql`concat_ws(' ', name, reason, id, entity, array_to_string(reason_keys, ' ')) ILIKE ${ilikeContains(read.query)}`
+          : undefined,
+      ),
+    },
+  );
   const aliases = Object.fromEntries(
     sources.flatMap((source) =>
       source.reasons.flatMap(({ key, check }) => {
@@ -1388,13 +1412,33 @@ async function readLedgerBatch(
   const seek = read.after
     ? sql`WHERE ${position} > (${read.after.tier}::int, ${-read.after.score}::float8, ${read.after.key}::text COLLATE "C")`
     : sql``;
+  const productResearchCheck = productResearch
+    ? sql`entity = ${entitySchema.enum.product} AND outcome_check = ANY(${textArrayParam(productResearch.checks)})`
+    : sql`false`;
+  const acquisitionCtes = productResearch
+    ? sql`
+      product_rank AS MATERIALIZED (
+        SELECT target.id, acquisition.*
+        FROM (SELECT DISTINCT id FROM outcomes WHERE product_research) target
+        JOIN "Entity" identity ON identity.shortcode = target.id
+        CROSS JOIN LATERAL (${productResearch.acquisition(sql`identity.id`)}) acquisition
+      ),`
+    : sql``;
+  const elapsedDays = (since: SQL) =>
+    productResearch
+      ? sql`greatest(0, floor(extract(epoch FROM (
+          (${productResearch.observedAt.toISOString()}::timestamptz AT TIME ZONE 'UTC') - ${since}
+        )) / 86400)::int)`
+      : sql`0`;
   // Each type returns enough results to fill the merged page. Apply the
-  // shared score and the same rank cursor before any per-type limit.
+  // shared score and the same rank cursor before any per-type limit. Candidate
+  // selection and Product scoring share the member visibility CTEs.
   const result = await getDb(db).execute(
-    sql`WITH ${membersCte}, records AS MATERIALIZED (${relation}),
+    sql`WITH ${membersCte}, ${prepared.withCtes} records AS MATERIALIZED (${relation}),
     priority_modes AS MATERIALIZED (${read.priorities}),
     outcomes AS (
-      SELECT DISTINCT ON (entity, id, outcome_check) *, source = ANY(${textArrayParam(ledgerDeadlineSources)}) AS urgent
+      SELECT DISTINCT ON (entity, id, outcome_check) *, source = ANY(${textArrayParam(ledgerDeadlineSources)}) AS urgent,
+        ${productResearchCheck} AS product_research
       FROM (
         SELECT records.*, coalesce(${JSON.stringify(aliases)}::jsonb ->> (source || ':' || reason_key), reason_key) AS outcome_check
         FROM records CROSS JOIN LATERAL unnest(reason_keys) AS keys(reason_key)
@@ -1403,31 +1447,56 @@ async function readLedgerBatch(
       ORDER BY entity, id, outcome_check,
         (executor = ${workExecutor.enum.external}), source, key
     ),
+    ${acquisitionCtes}
     signals AS (
       SELECT outcomes.*, ${householdDaySql(sql`record_identity."createdAt"`)} AS created_day,
-        coalesce(direct.mode, inherited.mode) AS priority_mode
+        coalesce(direct.mode, inherited.mode) AS priority_mode,
+        ${
+          productResearch
+            ? sql`acquisition."latestItemization" AS latest_itemization,
+          CASE WHEN product_research THEN coalesce(acquisition."latestItemization", record_identity."createdAt") END AS research_wait_since,
+          acquisition."latestPurchaseDate" AS latest_purchase_date,
+          acquisition."maxCostMinor"::float8 / 100 AS max_line_amount`
+            : sql`NULL::timestamp AS latest_itemization, NULL::timestamp AS research_wait_since,
+          NULL::date AS latest_purchase_date, NULL::float8 AS max_line_amount`
+        }
       FROM outcomes
       LEFT JOIN "Entity" record_identity ON record_identity.shortcode = outcomes.id
+      ${productResearch ? sql`LEFT JOIN product_rank acquisition ON acquisition.id = outcomes.id AND product_research` : sql``}
       LEFT JOIN priority_modes direct
         ON direct.shortcode = outcomes.id AND direct."check" = outcomes.outcome_check
       LEFT JOIN priority_modes inherited
         ON inherited.shortcode = outcomes.id AND inherited."check" IS NULL
     ),
-    components AS (
+    facts AS (
       SELECT signals.*,
-        greatest(0, ${read.day}::date - CASE WHEN urgent THEN date ELSE created_day END) AS waiting_days,
-        CASE WHEN entity = ${entitySchema.enum.purchase} AND date IS NOT NULL THEN greatest(0, ${read.day}::date - date) END AS age_days,
-        CASE WHEN priority_mode = ${workPriorityMode.enum.snooze} THEN 2 WHEN executor = ${workExecutor.enum.external} THEN 1 ELSE 0 END AS tier,
+        CASE WHEN product_research THEN ${elapsedDays(sql`research_wait_since`)}
+             ELSE greatest(0, ${read.day}::date - CASE WHEN urgent THEN date ELSE created_day END) END AS waiting_days,
+        CASE WHEN latest_itemization IS NOT NULL THEN ${elapsedDays(sql`latest_itemization`)} END AS itemized_days,
+        CASE WHEN product_research AND latest_purchase_date IS NOT NULL
+             THEN greatest(0, ${read.day}::date - latest_purchase_date)
+             WHEN entity = ${entitySchema.enum.purchase} AND date IS NOT NULL
+             THEN greatest(0, ${read.day}::date - date) END AS age_days,
+        CASE WHEN product_research THEN max_line_amount ELSE amount END AS rank_amount,
+        coalesce(entity = ${entitySchema.enum.purchase} AND outcome_check = ${dataCheck.enum.purchase_itemization}
+          AND date < ${read.day}::date - ${PURCHASE_REPAIR_RECENT_DAYS}::int, false) AS historical_repair
+      FROM signals
+    ),
+    components AS (
+      SELECT facts.*,
+        CASE WHEN priority_mode = ${workPriorityMode.enum.snooze} THEN 3
+             WHEN executor = ${workExecutor.enum.external} THEN 2
+             WHEN historical_repair THEN 1 ELSE 0 END AS tier,
         CASE WHEN priority_mode = ${workPriorityMode.enum.snooze} OR executor = ${workExecutor.enum.external} THEN 0
              ELSE coalesce((${ledgerCheckWeights}::jsonb ->> (entity || ':' || outcome_check))::int, 0)
         END AS fixable_weight
-      FROM signals
+      FROM facts
     ),
     scored AS (
       SELECT components.*, ${priorityScoreSql({
         waitingDays: sql`waiting_days`,
         ageDays: sql`age_days`,
-        amount: sql`amount`,
+        amount: sql`rank_amount`,
         fixableWeight: sql`fixable_weight`,
         urgent: sql`urgent`,
         boosted: sql`priority_mode = ${workPriorityMode.enum.boost}`,
@@ -1447,6 +1516,8 @@ async function readLedgerBatch(
         SELECT source, key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys",
           shared, amount, date::text, cause, urgent, created_day::text AS "createdDay",
           waiting_days AS "waitingDays", age_days AS "ageDays", fixable_weight AS "fixableWeight", tier, score,
+          historical_repair AS "historicalRepair", product_research AS "productResearch",
+          itemized_days AS "itemizedDays", rank_amount AS "rankAmount",
           outcome_check AS "check", ${ownerLabels("page")} AS owners
         FROM page
       ) selected), '[]'::jsonb) AS candidates`,
@@ -1470,6 +1541,10 @@ async function readLedgerBatch(
         waitingDays,
         ageDays,
         fixableWeight,
+        historicalRepair,
+        productResearch,
+        itemizedDays,
+        rankAmount,
         ...row
       }) => ({
         item: hydrateWorkRow(row, bySource.get(source)),
@@ -1481,6 +1556,10 @@ async function readLedgerBatch(
         waitingDays,
         ageDays,
         fixableWeight,
+        historicalRepair,
+        productResearch,
+        itemizedDays,
+        rankAmount,
         preserveReason: bySource.get(source)?.preserveReason ?? false,
       }),
     ),

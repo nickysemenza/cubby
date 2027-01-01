@@ -16,6 +16,8 @@ describe("WorkAttempts", () => {
         items: [],
         wholeFoods: [
           {
+            purchaseShortcode: "PUR-ABCD",
+            expenseShortcode: "EXP-ABCD",
             status: "held",
             message: "Multiple Amazon accounts exist for this member.",
             missingProof: "One Amazon account that placed this order",
@@ -26,6 +28,16 @@ describe("WorkAttempts", () => {
     try {
       render(<WorkAttempts id="PRD-ABCD" />, { wrapper: harness.wrapper });
       expect(await screen.findByText("Whole Foods via Amazon")).toBeVisible();
+      expect(screen.getByRole("link", { name: /Purchase/ })).toHaveAttribute(
+        "href",
+        expect.stringContaining("PUR-ABCD"),
+      );
+      expect(screen.getByRole("link", { name: /Item line/ })).toHaveAttribute(
+        "href",
+        expect.stringContaining("EXP-ABCD"),
+      );
+      expect(screen.getByText("PUR-ABCD")).toBeVisible();
+      expect(screen.getByText("EXP-ABCD")).toBeVisible();
       expect(
         screen.getByText("Multiple Amazon accounts exist for this member."),
       ).toBeVisible();

@@ -104,6 +104,10 @@ function CaseFact({ label, children }: { label: string; children: ReactNode }) {
 
 function WorkQuality({ row }: { row: WorkLedgerRow }) {
   const quality = qualitySummary(row);
+  const gain =
+    row.scoreAfter !== null && row.dataQuality?.score != null
+      ? row.scoreAfter - row.dataQuality.score
+      : 0;
   const settledChecks =
     row.assessments?.filter(
       (assessment) =>
@@ -117,9 +121,9 @@ function WorkQuality({ row }: { row: WorkLedgerRow }) {
   return (
     <CaseSection title="Quality">
       {quality && <p className="font-mono text-sm tabular-nums">{quality}</p>}
-      {row.scoreAfter !== null && (
+      {gain > 0 && (
         <p className="text-sm text-positive">
-          If verified{" "}
+          +{gain} if verified ·{" "}
           <span className="font-mono tabular-nums">{row.scoreAfter}/100</span>
         </p>
       )}

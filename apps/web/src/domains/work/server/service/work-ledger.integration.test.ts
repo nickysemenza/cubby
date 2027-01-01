@@ -3,15 +3,161 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { PURCHASE_REPAIR_PICK } from "~/domains/retailer-capture/server/repo/purchase-repair-priority";
+import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { decision, project } from "~/server/db/schema";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
-import { readMemberWorkLedger } from "./work-ledger";
+import { readMemberWorkLedger, readWorkLedgerWith } from "./work-ledger";
+import { workQueueComposition } from "./work-queue-composition";
 
 describe("member Work ledger", () => {
   const ctx = withTestDb();
+
+  it("forecasts recent itemization before a boosted historical order", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic ledger member",
+      userId: ctx.actor.userId,
+    });
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic ledger store",
+      itemizationExpectation: "required",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: store.id,
+      ledgerPartyId: member.id,
+    });
+    const historical = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      vendorAccountId: account.id,
+      date: "2026-06-14",
+      displayLabel: "Synthetic historical purchase",
+    });
+    const recent = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: store.id,
+      vendorAccountId: account.id,
+      date: "2026-12-29",
+      displayLabel: "Synthetic recent purchase",
+    });
+    const check = "purchase_itemization";
+    const now = new Date("2026-12-31T19:00:00Z");
+    await mutateWorkPriority(ctx.db, ctx.actor, member.id, {
+      id: historical.shortcode,
+      check,
+      intent: "boost",
+      reason: "Synthetic priority",
+      revision: null,
+    });
+    const composition = workQueueComposition();
+    const orders = async (at = now) =>
+      (
+        await readWorkLedgerWith(ctx.db, composition, member.id, {}, at)
+      ).items.filter((row) => row.check === check);
+    const before = await orders();
+    expect(before.map((row) => row.id)).toEqual([
+      recent.shortcode,
+      historical.shortcode,
+    ]);
+    expect(before[1]?.rankReason).toContain(
+      "Spare Chrome turn after recent orders · Moved up among older orders",
+    );
+
+    const used = await insertFieldsFixture(ctx.db, "run", {
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic member",
+      actorEmail: "",
+      ledgerPartyId: member.id,
+      actorLedgerPartyShortcode: member.shortcode,
+      purpose: "purchase_repair",
+      coordinatorModel: "synthetic-model",
+      status: "completed",
+      trigger: "scheduled",
+      createdAt: new Date("2026-12-31T08:00:00Z"),
+      endedAt: now,
+      input: {
+        kind: "purchase_repair",
+        mode: "repair",
+        purchaseId: historical.id,
+        purchaseShortcode: historical.shortcode,
+        initialUrl: "https://store.example/orders/synthetic",
+        allowedOrigins: ["https://store.example"],
+      },
+    });
+    await insertOperation(getDb(ctx.db), {
+      runId: used.id,
+      operationId: PURCHASE_REPAIR_PICK,
+      kind: PURCHASE_REPAIR_PICK,
+      inputFingerprint: "synthetic-fingerprint",
+      state: "completed",
+      result: { resource: "browser", historical: true },
+    });
+    expect((await orders())[1]?.rankReason).toContain(
+      "Today’s spare Chrome turn was used",
+    );
+    const nextDay = new Date("2027-01-01T08:01:00Z");
+    expect((await orders(nextDay))[1]?.rankReason).toContain(
+      "Spare Chrome turn after recent orders",
+    );
+  });
+
+  it("forecasts Product research using visible acquisition dates and line cost", async () => {
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic Product member",
+    });
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other Product member",
+    });
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Product store",
+    });
+    const item = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic camping kettle",
+      kind: "durable",
+    });
+    for (const [member, purchased, itemized, cost] of [
+      [owner, "2026-12-20", "2026-12-29T10:00:00Z", 1200n],
+      [owner, "2026-12-28", "2026-12-24T10:00:00Z", 200n],
+      [other, "2026-12-31", "2026-12-30T10:00:00Z", 4200n],
+    ] as const) {
+      const order = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: store.id,
+        purchaserOverrideId: member.id,
+        date: purchased,
+      });
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: item.name,
+        date: purchased,
+        purchaseId: order.id,
+        productId: item.id,
+        productQuantity: 1,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        cost,
+        costType: "materials",
+        trade: "other",
+        createdAt: new Date(itemized),
+      });
+    }
+    await publishQualityFixtures(ctx.db, "product");
+
+    const ledger = await readWorkLedgerWith(
+      ctx.db,
+      workQueueComposition(),
+      owner.id,
+      { id: item.shortcode },
+      new Date("2026-12-31T19:00:00Z"),
+    );
+    const check = ledger.items.find((row) => row.check === "product_category");
+    expect(check?.rankReason).toBe(
+      "Product research estimate · Bought 3 days ago · Itemized 2 days ago · Highest visible line $12",
+    );
+  });
 
   it("forecasts the exact visible check and reads stale priority state without writing to the database", async () => {
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
@@ -92,18 +238,27 @@ describe("member Work ledger", () => {
       const result = await readMemberWorkLedger(ctx.db, member.id, {});
       const elapsedMs = performance.now() - start;
       const dialect = new PgDialect();
-      const parameterCounts = execute.mock.calls.flatMap(([statement]) => {
+      const rankings = execute.mock.calls.flatMap(([statement]) => {
         if (typeof statement === "string") return [];
         const query = dialect.sqlToQuery(statement.getSQL());
-        return query.sql.includes("window_position")
-          ? [query.params.length]
-          : [];
+        return query.sql.includes("window_position") ? [query] : [];
       });
       expect(
         result.items.some((row) => row.check === "project-missed-end"),
       ).toBe(true);
-      expect(parameterCounts.length).toBeGreaterThan(1);
-      expect(Math.max(...parameterCounts)).toBeLessThan(3_000);
+      expect(rankings.length).toBeGreaterThan(1);
+      expect(
+        Math.max(...rankings.map(({ params }) => params.length)),
+      ).toBeLessThan(3_000);
+      const productRankings = rankings.filter(({ sql: query }) =>
+        query.includes("product_rank AS MATERIALIZED"),
+      );
+      expect(productRankings).toHaveLength(1);
+      expect(
+        productRankings[0]?.sql.match(
+          /"work_catalog_purchases" AS MATERIALIZED/gu,
+        ),
+      ).toHaveLength(1);
       // Leave ample room for cold, concurrent PostgreSQL test runners.
       expect(elapsedMs).toBeLessThan(10_000);
     } finally {

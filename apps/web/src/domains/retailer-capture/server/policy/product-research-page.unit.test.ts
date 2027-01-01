@@ -521,6 +521,35 @@ describe("Capture Product evidence", () => {
     });
     expect(orderLineHasSubstitution(cueAboveTitle, title, [])).toBe(true);
 
+    // Real positive indicators stay fail-closed: bare substitutions/replacement
+    // headings and multi-line phrases (including across the item line).
+    for (const text of [
+      `Substitutions\n${title}`,
+      `${title}\nSubstitutions (1)`,
+      `${title}\nReplacement\nRival Kettle`,
+      `Replacement\nfor ${title}`,
+      `${title}\nSubstituted\nwith Rival Kettle`,
+      `${title}\nReplaced\nby Rival Kettle`,
+      `${title}\nOut of\nstock`,
+      `Unavailable\nitem: ${title}`,
+      `${title} — out of\nstock`,
+      `${title}\nNo substitutions available`,
+      `${title}\nReturn\nReplacement: Rival Kettle`,
+      `Order No\nSubstitutions\n${title}`,
+      `Qty: 0\nSubstitutions\n${title}`,
+      `${title}\nReturn, replacement for ${title}`,
+      `${title}\nReturn, replacement: Rival Kettle`,
+      `${title}\nReplacements (1)`,
+    ]) {
+      expect(
+        orderLineHasSubstitution(
+          page(order, { kind: "order", text }),
+          title,
+          [],
+        ),
+      ).toBe(true);
+    }
+
     expect(
       orderListingAsinConflicts(
         "https://www.amazon.com/dp/B0SYNWFM02",
@@ -534,6 +563,120 @@ describe("Capture Product evidence", () => {
       ),
     ).toBe(false);
     expect(orderListingAsinConflicts(listing, "B0SYNWFM01")).toBe(false);
+  });
+
+  it("does not hold clean items whose titles contain substitute/replacement words or single-item boilerplate", () => {
+    for (const cleanTitle of [
+      "Synthetic Sugar Substitute",
+      "Synthetic Replacement Water Filter",
+    ]) {
+      const cleanOrder = page(order, {
+        kind: "order",
+        text: `Order #SYN-22\n${cleanTitle}\nQty: 1\n$9.99`,
+      });
+      expect(orderLineHasSubstitution(cleanOrder, cleanTitle, [])).toBe(false);
+
+      const cleanTableOrder = page(order, {
+        kind: "order",
+        text: "Order #SYN-22",
+        tables: [
+          {
+            rows: [
+              ["Item", "Qty"],
+              [cleanTitle, "1"],
+            ],
+          },
+        ],
+      });
+      expect(orderLineHasSubstitution(cleanTableOrder, cleanTitle, [])).toBe(
+        false,
+      );
+
+      // Clean page with empty text (item only linked) must not self-trigger.
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: "",
+            links: [
+              { ref: "1", label: cleanTitle, href: listing, kind: "product" },
+            ],
+          }),
+          cleanTitle,
+          [],
+        ),
+      ).toBe(false);
+
+      // Another item in the same order is not held when a sibling's title
+      // contains substitute/replacement words (even on a shared row).
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: `${title} | ${cleanTitle}`,
+          }),
+          title,
+          [cleanTitle],
+        ),
+      ).toBe(false);
+
+      // Real substitution cues on those titles still fail closed.
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: `${cleanTitle}\nSubstituted with Rival Brand`,
+          }),
+          cleanTitle,
+          [],
+        ),
+      ).toBe(true);
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: `Replacement for ${cleanTitle}`,
+          }),
+          cleanTitle,
+          [],
+        ),
+      ).toBe(true);
+    }
+
+    // Single-item order boilerplate (header/footer preferences and return options).
+    for (const boilerplate of [
+      "Substitution preferences",
+      "Substitution\npreferences",
+      "Edit substitution preferences",
+      "Return, replacement and refund options",
+      "Return, replacement\nand refund options",
+      "Return, refund, or replacement",
+      "Returns & replacements",
+      "Eligible for return or replacement through Sep 10",
+      "Request a replacement",
+      "No substitutions",
+      "Do not substitute",
+      "If out of stock, refund",
+    ]) {
+      const cleanSingleItem = page(order, {
+        kind: "order",
+        text: `Order #SYN-22\n${title}\nQty: 1\n${boilerplate}`,
+      });
+      expect(orderLineHasSubstitution(cleanSingleItem, title, [])).toBe(false);
+    }
+
+    // Boilerplate alongside a real substitution cue still fails closed.
+    const mixed = page(order, {
+      kind: "order",
+      text: [
+        "Order #SYN-22",
+        "Substitution preferences",
+        title,
+        "Substituted\nwith Rival Kettle",
+        "Return, replacement and refund options",
+      ].join("\n"),
+    });
+    expect(orderLineHasSubstitution(mixed, title, [])).toBe(true);
   });
 
   it("verifies package net weight and Amazon ASIN while protecting weighted items from size writes", () => {

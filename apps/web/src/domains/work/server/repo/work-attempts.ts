@@ -41,7 +41,7 @@ import {
   waitingForChromeFor,
 } from "~/domains/retailer-capture/server/repo/repair-retry";
 import {
-  explainWholeFoodsProductCaptureAuthority,
+  explainWholeFoodsCaptureAuthority,
   type WholeFoodsAmazonHoldReason,
 } from "~/domains/retailer-capture/server/repo/whole-foods-amazon";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
@@ -52,7 +52,6 @@ import { isoTimestampSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product, purchase, shipment } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const pickSteps = {
   order: "Read order",
@@ -170,6 +169,7 @@ const missingWholeFoodsProof = {
   missing_amazon_account: "A linked Amazon account for this member",
   ambiguous_amazon_account: "One Amazon account that placed this order",
   other_member_purchase_account: "A purchase account visible to this member",
+  unavailable_purchase_account: "A live purchase account",
   missing_order_number: "A verified order number",
   seller_conflict: "Whole Foods Market confirmed as the seller",
   missing_seller_proof: "Whole Foods Market confirmed as the seller",
@@ -180,34 +180,31 @@ const missingWholeFoodsProof = {
 async function readWholeFoodsProof(
   db: Database,
   member: CaptureMember,
-  productCode: string,
-) {
-  const id = await resolveLiveShortcode(db, productCode, "product");
-  if (!id) return [];
-  const lines = await explainWholeFoodsProductCaptureAuthority(db, member, id);
-  const explanations = new Map<
-    string,
-    NonNullable<WorkAttemptsOutput["wholeFoods"]>[number]
-  >();
-  for (const { decision } of lines) {
-    if (decision.kind === "held") {
-      explanations.set(decision.reason, {
-        status: "held",
-        message: decision.message,
-        missingProof: missingWholeFoodsProof[decision.reason],
-      });
-    } else if (decision.kind === "authorized") {
-      explanations.set(decision.proof, {
-        status: "authorized",
-        message:
-          decision.proof === "amazon_observation"
-            ? "Amazon order evidence confirms Whole Foods Market as the seller. Chrome still checks the account and exact product."
-            : "A verified Amazon order link is available. Chrome still checks the account, seller and exact product.",
-        missingProof: null,
-      });
-    }
-  }
-  return [...explanations.values()];
+  kind: "purchase" | "product",
+  shortcode: string,
+): Promise<NonNullable<WorkAttemptsOutput["wholeFoods"]>> {
+  const lines = await explainWholeFoodsCaptureAuthority(db, member, {
+    kind,
+    shortcode,
+  });
+  return lines.map(({ decision, ...line }) =>
+    decision.kind === "held"
+      ? {
+          ...line,
+          status: "held",
+          message: decision.message,
+          missingProof: missingWholeFoodsProof[decision.reason],
+        }
+      : {
+          ...line,
+          status: "authorized",
+          message:
+            decision.proof === "amazon_observation"
+              ? "Amazon order evidence confirms Whole Foods Market as the seller. Chrome still checks the account and exact product."
+              : "A verified Amazon order link is available. Chrome still checks the account, seller and exact product.",
+          missingProof: null,
+        },
+  );
 }
 
 type AttemptEntity = "purchase" | "product" | "shipment";
@@ -535,9 +532,9 @@ export async function readWorkAttempts(
       : null;
   const seenSteps = new Set<string>();
   const wholeFoods =
-    entity === "product"
-      ? await readWholeFoodsProof(db, member, shortcode)
-      : [];
+    entity === "shipment"
+      ? []
+      : await readWholeFoodsProof(db, member, entity, shortcode);
   return {
     items: attempts.map((row) => {
       const details = attemptDetails(entity, row);

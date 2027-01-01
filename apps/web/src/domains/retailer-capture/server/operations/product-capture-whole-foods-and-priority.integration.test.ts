@@ -1,5 +1,9 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ProductId,
+} from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -41,13 +45,17 @@ import {
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
+import * as captureGrants from "../repo/grants";
 import {
   currentPublicCapturePrior,
   peekProductCapturePlans,
   pendingProductCaptureResumes,
   productCapturePlans,
 } from "../repo/product-capture-target";
-import { explainWholeFoodsProductCaptureAuthority } from "../repo/whole-foods-amazon";
+import {
+  explainWholeFoodsCaptureAuthority,
+  wholeFoodsAmazonAuthorityReader,
+} from "../repo/whole-foods-amazon";
 import { ORIGIN, purchaseGapFixture } from "./admit-purchase-gap.fixtures";
 import {
   claimNextBrowserCommand,
@@ -145,6 +153,7 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     observationVendor?: "amazon" | "whole_foods";
     merchant?: string | null;
     amazonAccounts?: number;
+    productId?: ProductId;
     withLocator?: boolean;
     purchaseAccount?: "whole_foods" | "none";
     productSize?: string | null;
@@ -211,6 +220,7 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     });
     const onlyGap = options?.onlyGap ?? "product_package_size";
     const good = await insert(ctx.db, "product", {
+      id: options?.productId,
       name: "Synthetic Rolled Oats",
       categoryId: foodCategory.id,
       brandId: onlyGap === "product_brand" ? null : oatBrand.id,
@@ -347,7 +357,66 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     };
   }
 
-  it.each(["current", "switched", "deleted", "unlinked"] as const)(
+  async function completePublicResearch(
+    home: Awaited<ReturnType<typeof household>>,
+    grant: Pick<Awaited<ReturnType<typeof household>>["primary"], "grantId">,
+    item: Pick<typeof product.$inferSelect, "id" | "shortcode" | "name">,
+    endedAt: Date,
+  ) {
+    const generation = crypto.randomUUID();
+    const publicRun = await insert(ctx.db, "run", {
+      actorUserId: home.primary.member.userId,
+      actorName: home.primary.memberName,
+      actorEmail: "",
+      actorLedgerPartyShortcode: home.party.shortcode,
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      ledgerPartyId: home.party.id,
+      purpose: "purchase_repair",
+      trigger: "scheduled",
+      cause: "scheduled",
+      status: "completed",
+      dispatchEventId: generation,
+      clientKey: `${PRODUCT_RESEARCH_PREFIX}syn-pub-${item.id}`,
+      endedAt,
+      input: {
+        kind: "included_product_research",
+        targetKind: "product",
+        mode: "investigate",
+        productId: item.id,
+        productShortcode: parseShortcodeFor("product", item.shortcode),
+        productName: item.name,
+        publicResearch: true,
+        vendorId: null,
+        initialUrl: null,
+        allowedOrigins: [],
+        researchGrantId: grant.grantId,
+      },
+    });
+    await q()
+      .insert(runOperation)
+      .values({
+        runId: publicRun.id,
+        operationId: `public:${generation}`,
+        kind: "public_product_research",
+        state: "completed",
+        inputFingerprint: generation,
+        result: {
+          generation: generation,
+          productId: item.id,
+          revision: await sha256Hex("rev"),
+          result: { status: "unresolved", reason: "source_unverified" },
+        },
+      });
+    return publicRun;
+  }
+
+  it.each([
+    "current",
+    "switched",
+    "deleted",
+    "deleted_partner",
+    "unlinked",
+  ] as const)(
     "applies a Whole Foods package size from Amazon only with seller account authority (%s)",
     async (sellerAccount) => {
       const {
@@ -369,14 +438,14 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
         onlyGap: "product_package_size",
       });
 
-      const explanation = await explainWholeFoodsProductCaptureAuthority(
+      const explanation = await explainWholeFoodsCaptureAuthority(
         ctx.db,
         grant.member,
-        good.id,
+        { kind: "product", shortcode: good.shortcode },
       );
       expect(explanation).toEqual([
         expect.objectContaining({
-          orderNumber: AMAZON_ORDER_ID,
+          purchaseShortcode: wfmPurchase.shortcode,
           decision: expect.objectContaining({
             kind: "authorized",
             storefrontVendorId: amazon.id,
@@ -424,7 +493,7 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
 
       const { command: listingCommand } = await claim();
       expect(listingCommand?.url).toBe(AMAZON_LISTING_URL);
-      if (sellerAccount === "switched") {
+      if (sellerAccount === "switched" || sellerAccount === "deleted_partner") {
         const partner = await partnerOf({ vendor: wholeFoods });
         // A pinned purchaser still owns the Purchase, but cannot read another
         // member's seller account through Amazon.
@@ -435,6 +504,12 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
             purchaserOverrideId: home.party.id,
           })
           .where(eq(purchase.id, wfmPurchase.id));
+        if (sellerAccount === "deleted_partner") {
+          await q()
+            .update(vendorAccount)
+            .set({ deletedAt: new Date() })
+            .where(eq(vendorAccount.id, partner.account.id));
+        }
       } else if (sellerAccount === "deleted") {
         await q()
           .update(vendorAccount)
@@ -484,25 +559,27 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     },
   );
 
-  it("holds Whole Foods orders when only an Amazon-shaped order number exists, or when Amazon accounts are ambiguous", async () => {
+  it("requires Amazon storefront proof and a live Amazon account for Whole Foods capture through Amazon", async () => {
     const numberOnly = await setupWholeFoodsOrder({
       observationVendor: "whole_foods",
       withLocator: false,
     });
-    expect(
-      await explainWholeFoodsProductCaptureAuthority(
+    const authority = () =>
+      wholeFoodsAmazonAuthorityReader(
         ctx.db,
         numberOnly.grant.member,
-        numberOnly.good.id,
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        decision: expect.objectContaining({
-          kind: "held",
-          reason: "missing_amazon_storefront_proof",
-        }),
-      }),
-    ]);
+      )({
+        purchaseId: numberOnly.wfmPurchase.id,
+        sellerVendorId: numberOnly.wholeFoods.id,
+        purchaseAccountId: numberOnly.wholeFoodsAccount.id,
+        observationVendorId: numberOnly.wholeFoods.id,
+        merchant: "Whole Foods Market",
+        orderNumber: AMAZON_ORDER_ID,
+      });
+    expect(await authority()).toMatchObject({
+      kind: "held",
+      reason: "missing_amazon_storefront_proof",
+    });
     expect(
       await admitProductCaptureResearch(ctx.db, numberOnly.grant),
     ).toBeNull();
@@ -519,40 +596,20 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
         detailUrl: AMAZON_ORDER_URL,
         verifiedAt: new Date(),
       });
-    expect(
-      await explainWholeFoodsProductCaptureAuthority(
-        ctx.db,
-        numberOnly.grant.member,
-        numberOnly.good.id,
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        decision: expect.objectContaining({
-          kind: "authorized",
-          proof: "amazon_locator",
-        }),
-      }),
-    ]);
+    expect(await authority()).toMatchObject({
+      kind: "authorized",
+      proof: "amazon_locator",
+    });
 
     // Removing the member's Amazon account holds as missing_amazon_account
     await q()
       .update(vendorAccount)
       .set({ deletedAt: new Date() })
       .where(eq(vendorAccount.id, numberOnly.amazonAccounts[0]!.id));
-    expect(
-      await explainWholeFoodsProductCaptureAuthority(
-        ctx.db,
-        numberOnly.grant.member,
-        numberOnly.good.id,
-      ),
-    ).toEqual([
-      expect.objectContaining({
-        decision: expect.objectContaining({
-          kind: "held",
-          reason: "missing_amazon_account",
-        }),
-      }),
-    ]);
+    expect(await authority()).toMatchObject({
+      kind: "held",
+      reason: "missing_amazon_account",
+    });
     expect(
       await admitProductCaptureResearch(ctx.db, numberOnly.grant),
     ).toBeNull();
@@ -564,11 +621,10 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       merchant: "Amazon Fresh",
     });
     expect(
-      await explainWholeFoodsProductCaptureAuthority(
-        ctx.db,
-        fresh.grant.member,
-        fresh.good.id,
-      ),
+      await explainWholeFoodsCaptureAuthority(ctx.db, fresh.grant.member, {
+        kind: "product",
+        shortcode: fresh.good.shortcode,
+      }),
     ).toEqual([
       expect.objectContaining({
         decision: expect.objectContaining({
@@ -604,11 +660,10 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       })
       .where(eq(sourceOrderObservation.purchaseId, fresh.wfmPurchase.id));
     expect(
-      await explainWholeFoodsProductCaptureAuthority(
-        ctx.db,
-        fresh.grant.member,
-        fresh.good.id,
-      ),
+      await explainWholeFoodsCaptureAuthority(ctx.db, fresh.grant.member, {
+        kind: "product",
+        shortcode: fresh.good.shortcode,
+      }),
     ).toEqual([
       expect.objectContaining({
         decision: expect.objectContaining({
@@ -1125,50 +1180,12 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       "SYN-CAP-PUB",
       "Synthetic Trail Kettle",
     );
-    const publicGen = crypto.randomUUID();
-    const publicRun = await insert(ctx.db, "run", {
-      actorUserId: home.primary.member.userId,
-      actorName: home.primary.memberName,
-      actorEmail: "",
-      actorLedgerPartyShortcode: home.party.shortcode,
-      coordinatorModel: coordinatorModelFor("purchase_repair"),
-      ledgerPartyId: home.party.id,
-      purpose: "purchase_repair",
-      trigger: "scheduled",
-      cause: "scheduled",
-      status: "completed",
-      dispatchEventId: publicGen,
-      clientKey: `${PRODUCT_RESEARCH_PREFIX}syn-pub-${publicItem.prod.id}`,
-      endedAt: new Date(now.getTime() - 60_000),
-      input: {
-        kind: "included_product_research",
-        targetKind: "product",
-        mode: "investigate",
-        productId: publicItem.prod.id,
-        productShortcode: publicItem.prod.shortcode,
-        productName: publicItem.prod.name,
-        publicResearch: true,
-        vendorId: null,
-        initialUrl: null,
-        allowedOrigins: [],
-        researchGrantId: grant.grantId,
-      },
-    });
-    await q()
-      .insert(runOperation)
-      .values({
-        runId: publicRun.id,
-        operationId: `public:${publicGen}`,
-        kind: "public_product_research",
-        state: "completed",
-        inputFingerprint: publicGen,
-        result: {
-          generation: publicGen,
-          productId: publicItem.prod.id,
-          revision: await sha256Hex("rev"),
-          result: { status: "unresolved", reason: "source_unverified" },
-        },
-      });
+    await completePublicResearch(
+      home,
+      grant,
+      publicItem.prod,
+      new Date(now.getTime() - 60_000),
+    );
     await mutateWorkPriority(
       ctx.db,
       ctx.actor,
@@ -1211,156 +1228,49 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     expect(boostedDuringReserved.done).toBe(true);
   });
 
-  it("blocks Whole Foods storefront fallback on Amazon Fresh conflict and finds an older valid Whole Foods line behind 12 held lines", async () => {
-    const setup = await setupWholeFoodsOrder({
-      observationVendor: "whole_foods",
-      withLocator: false,
-    });
-    // Even if Whole Foods vendor has its own orderUrlTemplate, a Fresh conflict on the Purchase must block fallback!
-    await q()
-      .update(vendor)
-      .set({
-        orderUrlTemplate: "https://www.wholefoodsmarket.com/orders/{orderId}",
-      })
-      .where(eq(vendor.id, setup.wholeFoods.id));
-    const freshDigest = await sha256Hex("syn-fresh-conflict-obs");
-    await q()
-      .insert(sourceOrderObservation)
-      .values({
-        ledgerPartyId: setup.home.party.id,
-        purchaseId: setup.wfmPurchase.id,
-        vendorId: setup.amazon.id,
-        orderKey: `fresh-${AMAZON_ORDER_ID}`,
-        sourceKind: "mail_message",
-        checksum: freshDigest,
-        contentFingerprint: freshDigest,
-        extraction: importExtractionOutcome.parse({
-          status: "ready",
-          candidate: {
-            orderId: AMAZON_ORDER_ID,
-            orderedAt: setup.orderDate,
-            merchant: "Amazon Fresh",
-            currency: "USD",
-            printedGrandTotal: 20,
-            payments: [],
-            lines: [
-              {
-                title: "Synthetic Rolled Oats",
-                amount: 20,
-                quantity: 1,
-                costType: "materials",
-              },
-            ],
+  it.each([0, 1, 2])(
+    "blocks Whole Foods storefront fallback on Amazon Fresh evidence with %i Amazon accounts",
+    async (amazonAccounts) => {
+      const setup = await setupWholeFoodsOrder({
+        observationVendor: "whole_foods",
+        amazonAccounts: Math.min(amazonAccounts, 1),
+      });
+      if (amazonAccounts === 2) {
+        // The live account index enforces uniqueness. Exercise the defensive
+        // ambiguity check with a synthetic duplicate from the account reader.
+        const memberAccounts = captureGrants.memberAccounts;
+        vi.spyOn(captureGrants, "memberAccounts").mockImplementation(
+          async (db, member, filter) => {
+            const rows = await memberAccounts(db, member, filter);
+            return filter?.vendorIds?.includes(setup.amazon.id)
+              ? [...rows, ...rows]
+              : rows;
           },
-        }),
-        productBindings: [],
-      });
-    expect(await admitProductCaptureResearch(ctx.db, setup.grant)).toBeNull();
-
-    // Now test 12 newer held Whole Foods purchases crowding out an older valid Amazon-backed Whole Foods purchase
-    const olderPurchase = await insert(ctx.db, "purchase", {
-      vendorId: setup.wholeFoods.id,
-      vendorAccountId: setup.wholeFoodsAccount.id,
-      orderId: "114-0000001-0000001",
-      date: "2026-07-01",
-      statedTotal: 2000n,
-    });
-    const olderLine = await insert(ctx.db, "expense", {
-      purchaseId: olderPurchase.id,
-      productId: setup.good.id,
-      name: "Synthetic Rolled Oats",
-      date: "2026-07-01",
-      cost: 2000n,
-      lineBasis: "item_line",
-      lineKind: "principal",
-      costType: "materials",
-      trade: "other",
-    });
-    const olderDigest = await sha256Hex("syn-older-valid-wfm");
-    await q()
-      .insert(sourceOrderObservation)
-      .values({
-        ledgerPartyId: setup.home.party.id,
-        purchaseId: olderPurchase.id,
-        vendorId: setup.amazon.id,
-        orderKey: "114-0000001-0000001",
-        sourceKind: "browser_order",
-        checksum: olderDigest,
-        contentFingerprint: olderDigest,
-        createdAt: new Date("2026-07-01T10:00:00Z"),
-        extraction: importExtractionOutcome.parse({
-          status: "ready",
-          candidate: {
-            orderId: "114-0000001-0000001",
-            orderedAt: "2026-07-01",
-            merchant: "Whole Foods Market",
-            currency: "USD",
-            printedGrandTotal: 20,
-            payments: [],
-            lines: [
-              {
-                title: "Synthetic Rolled Oats",
-                amount: 20,
-                quantity: 1,
-                sku: "B0SYNWFM01",
-                costType: "materials",
-              },
-            ],
-          },
-        }),
-        productBindings: [
-          {
-            lineIndex: 0,
-            productId: setup.good.id,
-            legacyExpenseId: olderLine.id,
-          },
-        ],
-      });
-
-    // Reset Whole Foods orderUrlTemplate back to null so the 12 newer Whole Foods-only lines are held
-    await q()
-      .update(vendor)
-      .set({ orderUrlTemplate: null })
-      .where(eq(vendor.id, setup.wholeFoods.id));
-    for (let i = 0; i < 12; i++) {
-      const heldOrderId = `114-0000099-${String(i + 1).padStart(7, "0")}`;
-      const heldPurchase = await insert(ctx.db, "purchase", {
-        vendorId: setup.wholeFoods.id,
-        vendorAccountId: null,
-        purchaserOverrideId: setup.home.party.id,
-        orderId: heldOrderId,
-        date: "2026-08-05",
-        statedTotal: 2000n,
-      });
-      const heldExp = await insert(ctx.db, "expense", {
-        purchaseId: heldPurchase.id,
-        productId: setup.good.id,
-        name: "Synthetic Rolled Oats",
-        date: "2026-08-05",
-        cost: 2000n,
-        lineBasis: "item_line",
-        lineKind: "principal",
-        costType: "materials",
-        trade: "other",
-      });
-      const d = await sha256Hex(`syn-held-${i}`);
+        );
+      }
+      await q()
+        .update(vendor)
+        .set({
+          orderUrlTemplate: "https://www.wholefoodsmarket.com/orders/{orderId}",
+        })
+        .where(eq(vendor.id, setup.wholeFoods.id));
+      const freshDigest = await sha256Hex("syn-fresh-conflict-obs");
       await q()
         .insert(sourceOrderObservation)
         .values({
           ledgerPartyId: setup.home.party.id,
-          purchaseId: heldPurchase.id,
-          vendorId: setup.wholeFoods.id,
-          orderKey: heldOrderId,
-          sourceKind: "browser_order",
-          checksum: d,
-          contentFingerprint: d,
-          createdAt: new Date(Date.parse("2026-08-05T10:00:00Z") + i * 60_000),
+          purchaseId: setup.wfmPurchase.id,
+          vendorId: setup.amazon.id,
+          orderKey: `fresh-${AMAZON_ORDER_ID}`,
+          sourceKind: "mail_message",
+          checksum: freshDigest,
+          contentFingerprint: freshDigest,
           extraction: importExtractionOutcome.parse({
             status: "ready",
             candidate: {
-              orderId: heldOrderId,
-              orderedAt: "2026-08-05",
-              merchant: "Whole Foods Market",
+              orderId: AMAZON_ORDER_ID,
+              orderedAt: setup.orderDate,
+              merchant: "Amazon Fresh",
               currency: "USD",
               printedGrandTotal: 20,
               payments: [],
@@ -1374,19 +1284,223 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
               ],
             },
           }),
+          productBindings: [],
+        });
+      expect(await admitProductCaptureResearch(ctx.db, setup.grant)).toBeNull();
+    },
+  );
+
+  it.each([
+    { count: 12, hasAccount: true },
+    { count: 49, hasAccount: false },
+  ])(
+    "finds an older usable order behind $count newer orders with no plan (linked account: $hasAccount)",
+    async ({ count, hasAccount }) => {
+      const setup = await setupWholeFoodsOrder({
+        observationVendor: "whole_foods",
+      });
+      const olderPurchase = await insert(ctx.db, "purchase", {
+        vendorId: setup.wholeFoods.id,
+        vendorAccountId: setup.wholeFoodsAccount.id,
+        orderId: "114-0000001-0000001",
+        date: "2026-07-01",
+        statedTotal: 2000n,
+      });
+      const olderLine = await insert(ctx.db, "expense", {
+        purchaseId: olderPurchase.id,
+        productId: setup.good.id,
+        name: "Synthetic Rolled Oats",
+        date: "2026-07-01",
+        cost: 2000n,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      const olderDigest = await sha256Hex("syn-older-valid-wfm");
+      await q()
+        .insert(sourceOrderObservation)
+        .values({
+          ledgerPartyId: setup.home.party.id,
+          purchaseId: olderPurchase.id,
+          vendorId: setup.amazon.id,
+          orderKey: "114-0000001-0000001",
+          sourceKind: "browser_order",
+          checksum: olderDigest,
+          contentFingerprint: olderDigest,
+          createdAt: new Date("2026-07-01T10:00:00Z"),
+          extraction: importExtractionOutcome.parse({
+            status: "ready",
+            candidate: {
+              orderId: "114-0000001-0000001",
+              orderedAt: "2026-07-01",
+              merchant: "Whole Foods Market",
+              currency: "USD",
+              printedGrandTotal: 20,
+              payments: [],
+              lines: [
+                {
+                  title: "Synthetic Rolled Oats",
+                  amount: 20,
+                  quantity: 1,
+                  sku: "B0SYNWFM01",
+                  costType: "materials",
+                },
+              ],
+            },
+          }),
           productBindings: [
             {
               lineIndex: 0,
               productId: setup.good.id,
-              legacyExpenseId: heldExp.id,
+              legacyExpenseId: olderLine.id,
             },
           ],
         });
-    }
 
-    const plans = await peekProductCapturePlans(ctx.db, setup.grant);
-    expect(plans.some((p) => p.orderNumber === "114-0000001-0000001")).toBe(
-      true,
+      for (let i = 0; i < count; i++) {
+        const heldOrderId = `114-0000099-${String(i + 1).padStart(7, "0")}`;
+        const heldPurchase = await insert(ctx.db, "purchase", {
+          vendorId: setup.wholeFoods.id,
+          vendorAccountId: hasAccount ? setup.wholeFoodsAccount.id : null,
+          purchaserOverrideId: hasAccount ? null : setup.home.party.id,
+          orderId: heldOrderId,
+          date: "2026-08-05",
+          statedTotal: 2000n,
+        });
+        const heldExp = await insert(ctx.db, "expense", {
+          purchaseId: heldPurchase.id,
+          productId: setup.good.id,
+          name: "Synthetic Rolled Oats",
+          date: "2026-08-05",
+          cost: 2000n,
+          lineBasis: "item_line",
+          lineKind: "principal",
+          costType: "materials",
+          trade: "other",
+        });
+        const d = await sha256Hex(`syn-held-${i}`);
+        await q()
+          .insert(sourceOrderObservation)
+          .values({
+            ledgerPartyId: setup.home.party.id,
+            purchaseId: heldPurchase.id,
+            vendorId: setup.wholeFoods.id,
+            orderKey: heldOrderId,
+            sourceKind: "browser_order",
+            checksum: d,
+            contentFingerprint: d,
+            createdAt: new Date(
+              Date.parse("2026-08-05T10:00:00Z") + i * 60_000,
+            ),
+            extraction: importExtractionOutcome.parse({
+              status: "ready",
+              candidate: {
+                orderId: heldOrderId,
+                orderedAt: "2026-08-05",
+                merchant: "Whole Foods Market",
+                currency: "USD",
+                printedGrandTotal: 20,
+                payments: [],
+                lines: [
+                  {
+                    title: "Synthetic Rolled Oats",
+                    amount: 20,
+                    quantity: 1,
+                    costType: "materials",
+                  },
+                ],
+              },
+            }),
+            productBindings: [
+              {
+                lineIndex: 0,
+                productId: setup.good.id,
+                legacyExpenseId: heldExp.id,
+              },
+            ],
+          });
+      }
+
+      const plans = await peekProductCapturePlans(ctx.db, setup.grant);
+      expect(plans.some((p) => p.orderNumber === "114-0000001-0000001")).toBe(
+        true,
+      );
+    },
+  );
+  it("finds boosted order-only and proven captures after 32 boosted products with no accepted line", async () => {
+    const setup = await setupWholeFoodsOrder({
+      productId: parseEntityId(
+        "product",
+        "ffffffff-ffff-4fff-bfff-ffffffffffff",
+      ),
+    });
+    const now = new Date();
+    const boost = (shortcode: string) =>
+      mutateWorkPriority(
+        ctx.db,
+        ctx.actor,
+        setup.home.party.id,
+        {
+          id: parseShortcodeFor("product", shortcode),
+          check: "product_package_size",
+          intent: "boost",
+          reason: "Synthetic capture priority",
+          revision: null,
+        },
+        { now },
+      );
+
+    const decoys: Array<
+      Pick<typeof product.$inferSelect, "id" | "shortcode" | "name">
+    > = [];
+    for (let index = 0; index < 32; index++) {
+      const decoy = await insert(ctx.db, "product", {
+        name: `Synthetic Packaged Oats ${index}`,
+        categoryId: setup.good.categoryId,
+        brandId: setup.good.brandId,
+        ingredientId: setup.good.ingredientId,
+        size: null,
+      });
+      await insert(ctx.db, "expense", {
+        purchaseId: setup.wfmPurchase.id,
+        productId: decoy.id,
+        name: decoy.name,
+        date: setup.orderDate,
+        cost: 2000n,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      await publishChecks(decoy.id, { product_package_size: "gap" });
+      await boost(decoy.shortcode);
+      decoys.push(decoy);
+    }
+    await boost(setup.good.shortcode);
+
+    const boostedPlans = () =>
+      productCapturePlans(ctx.db, setup.grant, undefined, undefined, now, {
+        advanceCursor: false,
+        boostedOnly: true,
+      });
+    expect((await boostedPlans().next()).value?.line.productId).toBe(
+      setup.good.id,
     );
+
+    const publicRun = await completePublicResearch(
+      setup.home,
+      setup.grant,
+      setup.good,
+      new Date(now.getTime() - 60_000),
+    );
+    for (const decoy of decoys) {
+      await completePublicResearch(setup.home, setup.grant, decoy, now);
+    }
+    const publicRunIds: string[] = [];
+    for await (const plan of boostedPlans()) {
+      if (plan.publicRunId) publicRunIds.push(plan.publicRunId);
+    }
+    expect(publicRunIds).toEqual([publicRun.id]);
   });
 });

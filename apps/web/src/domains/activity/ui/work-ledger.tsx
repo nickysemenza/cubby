@@ -195,7 +195,7 @@ function WorkResources({
     <Picker
       mode="choose"
       label="Resource"
-      className="w-36 shrink-0 max-sm:w-28"
+      className="w-full shrink-0 sm:w-44"
       options={[{ value: "all", label: "All resources" }, ...options]}
       value={value ?? "all"}
       onValueChange={(next) =>
@@ -551,7 +551,7 @@ function LedgerToolbar({
             ),
           )}
         </div>
-        <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+        <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           <WorkResources
             resources={resources}
             value={search.resource}

@@ -1,7 +1,11 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { describe, expect, it } from "vite-plus/test";
 
-import { uncutTitle } from "./order-item-evidence";
+import {
+  orderItemEvidence,
+  stripNamedTitles,
+  uncutTitle,
+} from "./order-item-evidence";
 
 const page = (
   labels: string[],
@@ -51,5 +55,69 @@ describe("uncutTitle", () => {
     ["is of an item saved in full", "Pine mug r...", page([FULL]), [FULL]],
   ])("keeps a name that %s", (_, name, seen, others) => {
     expect(uncutTitle(seen, name, others ?? [])).toBe(name);
+  });
+});
+
+describe("orderItemEvidence context", () => {
+  it("preserves contiguous multi-line text across the item line without leaking non-adjacent items", () => {
+    const observed = {
+      ...page(
+        [],
+        [
+          "Order #SYN-22",
+          "First Item",
+          "Between first and second",
+          "Unavailable",
+          "item: Second Item",
+          "Between second and third",
+          "Third Item",
+          "Footer note",
+        ].join("\n"),
+      ),
+      finalUrl: "https://shop.example/orders/1",
+    };
+    expect(
+      orderItemEvidence(observed, [observed], "Second Item", [
+        "First Item",
+        "Third Item",
+      ]).context,
+    ).toEqual([
+      [
+        "Between first and second",
+        "Unavailable",
+        "item: Second Item",
+        "Between second and third",
+      ].join("\n"),
+    ]);
+  });
+
+  it("omits synthetic item title text when the page text is empty", () => {
+    const observed = {
+      ...page([], ""),
+      finalUrl: "https://shop.example/orders/1",
+    };
+    expect(
+      orderItemEvidence(observed, [observed], "Synthetic Sugar Substitute", [])
+        .context,
+    ).toEqual([]);
+  });
+});
+
+describe("stripNamedTitles", () => {
+  it("strips multi-word item titles (including weighed bases and apostrophe variants) while leaving surrounding cues", () => {
+    expect(
+      stripNamedTitles("Replacement for Synthetic Sugar Substitute", [
+        "Synthetic Sugar Substitute",
+      ]),
+    ).toBe("Replacement for  | ");
+    expect(
+      stripNamedTitles(
+        "Synthetic Baker's Sugar Substitute\nSubstituted with Honey",
+        ["Synthetic Bakers Sugar Substitute (0.53 lb)"],
+      ),
+    ).toBe(" | \nSubstituted with Honey");
+    expect(stripNamedTitles("Substitute: Rival Brand", ["Substitute"])).toBe(
+      "Substitute: Rival Brand",
+    );
   });
 });

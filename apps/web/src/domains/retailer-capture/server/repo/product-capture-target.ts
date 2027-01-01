@@ -94,7 +94,11 @@ import { recordedPayments } from "./recorded-payments";
 import { isAccountInRedirectBackoff } from "./redirect-backoff";
 import { resolveStoreVendor } from "./store-resolver";
 import { latestProductCaptureStoreStop, stoppedAccounts } from "./store-stops";
-import { resolveWholeFoodsAmazonAuthority } from "./whole-foods-amazon";
+import {
+  blocksDirectWholeFoodsCapture,
+  possibleWholeFoodsPurchaseSql,
+  wholeFoodsAmazonAuthorityReader,
+} from "./whole-foods-amazon";
 
 const CAPTURE_PRODUCT_KEY = "product-capture-research:";
 export const CAPTURE_PRODUCT_EVIDENCE = "product_capture_evidence";
@@ -171,45 +175,28 @@ type CaptureLine = Omit<
   accountId: string;
 };
 
-const wholeFoodsPurchaseSql = sql`EXISTS (
-  SELECT 1 FROM "Vendor" pv
-  WHERE pv.id = ${purchase.vendorId}
-    AND ${notDeleted("pv")}
-    AND (
-      lower(coalesce(pv.website, '')) LIKE '%wholefoodsmarket.com%'
-      OR EXISTS (
-        SELECT 1 FROM unnest(pv."browserDomains") d
-        WHERE lower(d) LIKE '%wholefoodsmarket.com%'
-      )
-    )
-)`;
-
 const CAPTURE_LINE_BATCH = 12;
-const CAPTURE_LINE_MAX_PAGES = 4;
 
-async function captureProductLines(
+async function* captureProductLineBatches(
   db: Database,
   member: CaptureMember,
   productId: ProductId,
   exact?: CaptureLineBinding,
-): Promise<CaptureLine[]> {
-  const lines: CaptureLine[] = [];
-  let cursor: {
-    createdAt: Date;
+): AsyncGenerator<CaptureLine[]> {
+  type Cursor = {
+    observationCreatedAt: string;
     observationId: string;
     lineKey: string;
-  } | null = null;
-  const maxPages = exact ? 1 : CAPTURE_LINE_MAX_PAGES;
-
-  type RawCaptureQueryRow = Record<string, unknown> & {
-    observationCreatedAt: Date | string;
   };
-  for (let page = 0; page < maxPages; page++) {
+  type RawCaptureQueryRow = Record<string, unknown> & Cursor;
+  let cursor: Cursor | null = null;
+  const wholeFoodsAuthority = wholeFoodsAmazonAuthorityReader(db, member);
+  while (true) {
     const batch: { rows: RawCaptureQueryRow[] } = await repositoryQueries(db)
       .execute<RawCaptureQueryRow>(sql`
       SELECT ${purchase.id} AS "purchaseId", ${expense.id} AS "expenseId",
         ${sourceOrderObservation.id} AS "observationId", ln."lineKey",
-        ${sourceOrderObservation.createdAt} AS "observationCreatedAt",
+        ${sourceOrderObservation.createdAt}::text AS "observationCreatedAt",
         ${product.id} AS "productId", ${product.shortcode} AS "productShortcode",
         ${purchase.shortcode} AS "purchaseShortcode",
         ${purchase.vendorId} AS "sellerVendorId",
@@ -253,7 +240,7 @@ async function captureProductLines(
         AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
         AND (
           (${sourceOrderObservation.vendorId} = ${purchase.vendorId} AND ${purchase.vendorAccountId} IS NOT NULL)
-          OR ${wholeFoodsPurchaseSql}
+          OR ${possibleWholeFoodsPurchaseSql}
         )
         AND (ln."productId" IS NULL OR ln."productId" = ${product.id})
         ${
@@ -262,9 +249,9 @@ async function captureProductLines(
           AND ${sourceOrderObservation.id} = ${exact.observationId} AND ln."lineKey" = ${exact.lineKey}`
             : cursor
               ? sql`AND (
-                  ${sourceOrderObservation.createdAt} < ${cursor.createdAt}
+                  ${sourceOrderObservation.createdAt} < ${cursor.observationCreatedAt}::timestamp
                   OR (
-                    ${sourceOrderObservation.createdAt} = ${cursor.createdAt}
+                    ${sourceOrderObservation.createdAt} = ${cursor.observationCreatedAt}::timestamp
                     AND (${sourceOrderObservation.id} > ${cursor.observationId}
                       OR (${sourceOrderObservation.id} = ${cursor.observationId} AND ln."lineKey" > ${cursor.lineKey}))
                   )
@@ -291,59 +278,40 @@ async function captureProductLines(
         return [];
       return [found];
     });
-    for (const row of parsed) {
-      const { purchaseAccountId, observationVendorId, merchant, ...base } = row;
-      const sameVendor =
-        observationVendorId === row.sellerVendorId &&
-        purchaseAccountId !== null;
-      const wfm = await resolveWholeFoodsAmazonAuthority(db, member, {
-        purchaseId: parseEntityId("purchase", row.purchaseId),
-        sellerVendorId: parseEntityId("vendor", row.sellerVendorId),
-        purchaseAccountId,
-        observationVendorId: parseEntityId("vendor", observationVendorId),
-        merchant,
-        orderNumber: row.orderNumber,
-      });
-      if (wfm.kind === "authorized") {
-        lines.push({
-          ...base,
-          vendorId: wfm.storefrontVendorId,
-          accountId: wfm.storefrontAccount.vendorAccountId,
-          savedUrl: wfm.detailUrl ?? base.savedUrl,
+    const lines = await Promise.all(
+      parsed.map(async (row): Promise<CaptureLine | null> => {
+        const { purchaseAccountId, observationVendorId, merchant, ...base } =
+          row;
+        const wfm = await wholeFoodsAuthority({
+          purchaseId: parseEntityId("purchase", row.purchaseId),
+          sellerVendorId: parseEntityId("vendor", row.sellerVendorId),
+          purchaseAccountId,
+          observationVendorId: parseEntityId("vendor", observationVendorId),
+          merchant,
+          orderNumber: row.orderNumber,
         });
-        continue;
-      }
-      // Never fall through to a direct Whole Foods storefront capture when an
-      // explicit Amazon Fresh seller conflict or other-member account exists.
-      if (
-        wfm.kind === "held" &&
-        (wfm.reason === "seller_conflict" ||
-          wfm.reason === "other_member_purchase_account")
-      ) {
-        continue;
-      }
-      if (sameVendor) {
-        lines.push({
-          ...base,
-          vendorId: row.sellerVendorId,
-          accountId: purchaseAccountId,
-        });
-      }
-    }
-
-    if (lines.length > 0 || rows.length < CAPTURE_LINE_BATCH) break;
-    const last = rows.at(-1)!;
-    const lastCreatedAt =
-      last.observationCreatedAt instanceof Date
-        ? last.observationCreatedAt
-        : new Date(String(last.observationCreatedAt));
-    cursor = {
-      createdAt: lastCreatedAt,
-      observationId: String(last.observationId),
-      lineKey: String(last.lineKey),
-    };
+        if (wfm.kind === "authorized") {
+          return {
+            ...base,
+            vendorId: wfm.storefrontVendorId,
+            accountId: wfm.storefrontAccount.vendorAccountId,
+            savedUrl: wfm.detailUrl ?? base.savedUrl,
+          };
+        }
+        if (blocksDirectWholeFoodsCapture(wfm)) return null;
+        return observationVendorId === row.sellerVendorId && purchaseAccountId
+          ? {
+              ...base,
+              vendorId: row.sellerVendorId,
+              accountId: purchaseAccountId,
+            }
+          : null;
+      }),
+    );
+    yield lines.filter((line) => line !== null);
+    if (exact || rows.length < CAPTURE_LINE_BATCH) return;
+    cursor = rows.at(-1)!;
   }
-  return lines;
 }
 
 export async function captureOrderTitles(db: Database, line: CaptureLine) {
@@ -566,8 +534,8 @@ export async function liveProductCaptureSource(
   },
 ) {
   const id = parseEntityId("product", scope.productId);
-  const [[line], [account], prior] = await Promise.all([
-    captureProductLines(db, member, id, scope.binding),
+  const [{ value: lines }, [account], prior] = await Promise.all([
+    captureProductLineBatches(db, member, id, scope.binding).next(),
     checks?.accounts(scope.accountId) ??
       memberAccounts(db, member, {
         vendorAccountIds: [parseEntityId("vendorAccount", scope.accountId)],
@@ -580,6 +548,7 @@ export async function liveProductCaptureSource(
       scope.revision,
     ),
   ]);
+  const line = lines?.[0];
   return line &&
     account &&
     prior &&
@@ -657,6 +626,7 @@ function templateHistoryUrl(template: string | null) {
 async function planLine(
   db: Database,
   line: CaptureLine,
+  account: AccountRow,
   { member, grantId }: { member: CaptureMember; grantId: string },
   publicRunId: RunId | null,
   options?: {
@@ -667,10 +637,11 @@ async function planLine(
   },
   now = new Date(),
 ): Promise<Plan | null> {
-  const [account] = await memberAccounts(db, member, {
-    vendorAccountIds: [parseEntityId("vendorAccount", line.accountId)],
-  });
-  if (!account || account.vendorId !== line.vendorId) return null;
+  if (
+    account.vendorId !== line.vendorId ||
+    !(account.historyBookmark || account.orderUrlTemplate || line.savedUrl)
+  )
+    return null;
   if (
     !options?.memberResume &&
     (await isAccountInRedirectBackoff(
@@ -887,6 +858,66 @@ async function rankCapturePlans(
   return ranked.map(({ plan }) => plan);
 }
 
+/** Keep paging past held lines, unusable storefronts and spent attempts.
+ * Stop after the first page with viable plans so ranking stays bounded. */
+async function capturePlansForProduct(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  productId: ProductId,
+  publicRunId: RunId | null,
+  only: CapturePlanRequest | undefined,
+  now: Date,
+  recent?: boolean,
+): Promise<Plan[]> {
+  const { member } = grant;
+  for await (const lines of captureProductLineBatches(
+    db,
+    member,
+    productId,
+    only?.binding,
+  )) {
+    const pending =
+      only || publicRunId
+        ? lines
+        : await unfinishedOrderLines(db, member, productId, lines);
+    if (!pending.length) continue;
+    const accounts = await memberAccounts(db, member, {
+      vendorAccountIds: [
+        ...new Set(
+          pending.map(({ accountId }) =>
+            parseEntityId("vendorAccount", accountId),
+          ),
+        ),
+      ],
+    });
+    const byId = new Map(
+      accounts.map((account) => [account.vendorAccountId, account]),
+    );
+    const plans: Plan[] = [];
+    for (const line of pending) {
+      const account = byId.get(line.accountId);
+      if (!account) continue;
+      const plan = await planLine(
+        db,
+        line,
+        account,
+        grant,
+        publicRunId,
+        { ...only, recent },
+        now,
+      );
+      if (
+        !plan ||
+        (!only && (await staleCaptureAlreadyTried(db, member, plan)))
+      )
+        continue;
+      plans.push(plan);
+    }
+    if (plans.length) return plans;
+  }
+  return [];
+}
+
 async function buildProvenPlans(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
@@ -894,20 +925,17 @@ async function buildProvenPlans(
   only: CapturePlanRequest | undefined,
   now: Date,
 ) {
-  const { member } = grant;
   const built: Array<{ plan: Plan; waitingSinceMs: number }> = [];
   for (const prior of rows) {
-    const productId = parseEntityId("product", prior.productId);
-    const lines = await captureProductLines(
+    const plans = await capturePlansForProduct(
       db,
-      member,
-      productId,
-      only?.binding,
+      grant,
+      parseEntityId("product", prior.productId),
+      prior.id,
+      only,
+      now,
     );
-    for (const line of lines) {
-      const plan = await planLine(db, line, grant, prior.id, only, now);
-      if (!plan) continue;
-      if (!only && (await staleCaptureAlreadyTried(db, member, plan))) continue;
+    for (const plan of plans) {
       built.push({
         plan,
         waitingSinceMs: prior.endedAt?.getTime() ?? now.getTime(),
@@ -986,20 +1014,33 @@ export async function* productCapturePlans(
     `${plan.publicRunId ?? "order"}:${plan.evidenceKey}`;
 
   const boostedProvenEntries = async () => {
-    const rows = await readProvenRuns(
-      db,
-      member,
-      [
-        uncapturedProvenWhere(member),
-        sql`${run.input}->>'productId' IN (
-          SELECT ${product.id}::text FROM ${product}
-          WHERE ${notDeleted(product)}
-            AND ${product.shortcode} IN (${boostedWorkRecordIdsSql(member.ledgerPartyId)})
-        )`,
-      ],
-      PAGE_SIZE,
-    );
-    return buildProvenPlans(db, grant, rows, undefined, now);
+    const entries: Awaited<ReturnType<typeof buildProvenPlans>> = [];
+    let after: RunId | undefined;
+    while (true) {
+      const rows = await readProvenRuns(
+        db,
+        member,
+        [
+          uncapturedProvenWhere(member),
+          after
+            ? sql`(${run.endedAt}, ${run.id}) < (
+                SELECT cursor."endedAt", cursor.id FROM "Run" cursor WHERE cursor.id = ${after}
+              )`
+            : undefined,
+          sql`${run.input}->>'productId' IN (
+            SELECT ${product.id}::text FROM ${product}
+            WHERE ${notDeleted(product)}
+              AND ${product.shortcode} IN (${boostedWorkRecordIdsSql(member.ledgerPartyId)})
+          )`,
+        ],
+        PAGE_SIZE,
+      );
+      entries.push(
+        ...(await buildProvenPlans(db, grant, rows, undefined, now)),
+      );
+      if (rows.length < PAGE_SIZE) return entries;
+      after = rows.at(-1)!.id;
+    }
   };
 
   const yieldProvenPage = async function* () {
@@ -1027,7 +1068,8 @@ export async function* productCapturePlans(
       const k = keyOf(plan);
       if (seen.has(k)) continue;
       seen.add(k);
-      yield plan;
+      // Give moved-up purchase repairs a chance when the reserved turn goes unused.
+      yield orderFirst ? { ...plan, tryPurchaseGapFirst: true as const } : plan;
     }
     if (scan && advanceCursor) {
       scan.next =
@@ -1195,34 +1237,15 @@ async function* orderOnlyCapturePlans(
           now,
         },
   )) {
-    const lines = await captureProductLines(
+    yield* await capturePlansForProduct(
       db,
-      grant.member,
+      grant,
       candidate.id,
-      only?.binding,
+      null,
+      only,
+      now,
+      candidate.recent,
     );
-    const pending = only
-      ? lines
-      : await unfinishedOrderLines(db, grant.member, candidate.id, lines);
-    for (const line of pending) {
-      const plan = await planLine(
-        db,
-        line,
-        grant,
-        null,
-        {
-          recent: candidate.recent,
-          recoveryOf: only?.recoveryOf,
-          retryOf: only?.retryOf,
-          ...(only?.memberResume && { memberResume: true as const }),
-        },
-        now,
-      );
-      if (!plan) continue;
-      if (!only && (await staleCaptureAlreadyTried(db, grant.member, plan)))
-        continue;
-      yield plan;
-    }
   }
 }
 
