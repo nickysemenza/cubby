@@ -1,7 +1,6 @@
 import { isEqual } from "es-toolkit";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect } from "react";
 import type { FieldValues, UseFormReturn } from "react-hook-form";
-import { toast } from "sonner";
 import { z } from "zod";
 
 import {
@@ -139,6 +138,15 @@ export function saveHostedDraft(
   }
 }
 
+export function discardHostedDraft(key: string | null) {
+  if (key === null) return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // SILENT: storage may be blocked by the browser.
+  }
+}
+
 // Editors nest (a picker can open a create dialog), so native hears only the
 // first one becoming dirty and the last one becoming clean.
 let dirtyEditors = 0;
@@ -150,23 +158,18 @@ export function useHostedDraft({
   dirty,
   request,
   form,
-  fieldLabel,
+  availableFields,
+  hold = false,
+  rebasedValues,
 }: {
   open: boolean;
   dirty: boolean;
   request: DraftRequest & { expectedRevision?: string };
   form: UseFormReturn<FieldValues>;
-  fieldLabel: (field: string) => string;
+  availableFields?: readonly string[];
+  hold?: boolean;
+  rebasedValues?: EntityEditValueBag;
 }) {
-  const warnOutdated = useEffectEvent((fields: string[]) => {
-    const updated = `${fields.map(fieldLabel).join(", ")} changed since you started this edit.`;
-    toast.warning(
-      request.expectedRevision === undefined
-        ? `${updated} Saving replaces the newer value.`
-        : `${updated} Cubby kept your draft.`,
-      { duration: Number.POSITIVE_INFINITY },
-    );
-  });
   const unsaved = open && dirty;
   useEffect(() => {
     if (!unsaved || !isHostedRecords()) return;
@@ -182,14 +185,24 @@ export function useHostedDraft({
   useEffect(() => {
     if (key === null) return;
     const baseline = form.formState.defaultValues ?? {};
-    const draft = readHostedDraft(key, baseline);
+    const draft = rebasedValues ? null : readHostedDraft(key, baseline);
     const outdated = draft?.outdated ?? new Map<string, StoredValue>();
-    for (const [field, value] of Object.entries(draft?.values ?? {}))
-      if (field in baseline) form.setValue(field, value, { shouldDirty: true });
-    // Both sides may have made the same edit, which leaves nothing to replace.
-    for (const field of outdated.keys())
-      if (!form.getFieldState(field).isDirty) outdated.delete(field);
-    if (outdated.size > 0) warnOutdated([...outdated.keys()]);
+    const draftFields = Object.entries(draft?.values ?? {});
+    const canRestore = (field: string) =>
+      Object.hasOwn(baseline, field) &&
+      (availableFields === undefined || availableFields.includes(field));
+    for (const [field, value] of draftFields)
+      if (canRestore(field)) form.setValue(field, value, { shouldDirty: true });
+    // Keep the whole stored draft while the record version or field roster
+    // needs review. Watching an incomplete form would write a partial draft.
+    if (
+      hold ||
+      (draft &&
+        (draft.revision === undefined ||
+          draft.revision !== request.expectedRevision)) ||
+      draftFields.some(([field]) => !canRestore(field))
+    )
+      return;
     // A save or confirmed discard resets the form, which empties the draft.
     // Mounting a structured control can normalize a value nobody edited, so
     // the form's own dirty state decides what is kept.
@@ -208,8 +221,15 @@ export function useHostedDraft({
         request.expectedRevision,
       );
     };
-    if (draft) persist(form.getValues());
+    if (draft || rebasedValues) persist(form.getValues());
     const subscription = form.watch(persist);
     return () => subscription.unsubscribe();
-  }, [key, form, request.expectedRevision]);
+  }, [
+    key,
+    form,
+    request.expectedRevision,
+    availableFields,
+    hold,
+    rebasedValues,
+  ]);
 }

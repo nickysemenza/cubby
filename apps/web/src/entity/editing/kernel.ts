@@ -196,12 +196,14 @@ export function initialEntityEditValues<E extends EditableEntity>(
 
 /**
  * Normalize and validate all selected semantic fields, then let the entity
- * intent build its server command. No UI code gets to hand-shape a patch.
+ * intent build its server command. A reviewed rebase can restrict which
+ * fields contribute patches while still validating against the entire form.
  */
 export async function buildEntityEdit<E extends EditableEntity>(
   resolved: ResolvedEntityEdit<E>,
   request: RuntimeEntityEditRequest<E>,
   values: EntityEditValueSource<E>,
+  patchFields?: ReadonlySet<string>,
 ): Promise<EntityEditBuildResult<E>> {
   const parsedValues = entityEditValueBagSchema.parse(values);
   const intent = resolved.intentDefinition;
@@ -286,6 +288,7 @@ export async function buildEntityEdit<E extends EditableEntity>(
   if (issues.length > 0) return { ok: false, issues };
 
   for (const field of resolved.fields) {
+    if (patchFields && !patchFields.has(field.id)) continue;
     const patch = field.toPatch({
       value: normalized[field.id],
       operation: request.operation,

@@ -23,7 +23,7 @@ import { z } from "zod";
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
-import type { UnparsedError } from "~/lib/error-utils";
+import { getAppErrorDetails, type UnparsedError } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { FormWrapper } from "~/ui/forms/form-utils";
@@ -41,6 +41,11 @@ import {
   warmLazyModule,
 } from "./dialog-lazy-loaders";
 import { useDockedEditorHost } from "./docked-editor-guard";
+import {
+  type DraftReview,
+  DraftReviewPanel,
+  readDraftReview,
+} from "./draft-review";
 import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
 import { dialogSessionRequest } from "./editor-requests";
@@ -52,14 +57,26 @@ import {
   unsupportedSpecializedFields,
 } from "./entity-primitive-fields-core";
 import { fieldEditConsequence } from "./field-edit-policy";
-import { useHostedDraft } from "./hosted-draft";
+import {
+  discardHostedDraft,
+  hostedDraftKey,
+  readHostedDraft,
+  useHostedDraft,
+} from "./hosted-draft";
 import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
-import type { EditableEntity, EntityEditRecord } from "./types";
+import type {
+  EditableEntity,
+  EntityEditRecord,
+  RuntimeEntityEditRequest,
+} from "./types";
 import {
   entityEditBannerIssues,
   useEntityEditSession,
 } from "./use-entity-edit-session";
-import { entityEditValueBagSchema } from "./value-schema";
+import {
+  entityEditValueBagSchema,
+  type EntityEditValueBag,
+} from "./value-schema";
 
 const NO_FIELDS: readonly string[] = [];
 
@@ -213,6 +230,13 @@ function EditChangeSummary({
 function recoverEditorFailureFocus(host: HTMLElement | null) {
   requestAnimationFrame(() => {
     if (!host) return;
+    const review = host.querySelector<HTMLElement>(
+      "[data-draft-review-action]",
+    );
+    if (review) {
+      review.focus();
+      return;
+    }
     const active = document.activeElement;
     if (active instanceof HTMLElement && host.contains(active)) return;
     const alert = host.querySelector<HTMLElement>(
@@ -326,24 +350,21 @@ function dialogDescription(identity: string, note: ReactNode): ReactNode {
 function useDialogFieldRoster<E extends EditableEntity>({
   queryClient,
   request,
-  record,
+  sessionRequest,
   mutationPort,
-  onSubmitOverride,
-  customFields,
-}: Pick<
-  EntityEditDialogProps<E>,
-  "request" | "mutationPort" | "onSubmitOverride"
-> & {
+  rebasedValues,
+  onlyDirtyFields,
+}: Pick<EntityEditDialogProps<E>, "request" | "mutationPort"> & {
   queryClient: QueryClient;
-  record?: EntityEditRecord;
-  customFields: boolean;
+  sessionRequest: RuntimeEntityEditRequest<E>;
+  rebasedValues?: EntityEditValueBag;
+  onlyDirtyFields?: boolean;
 }) {
-  const useNegotiated = !mutationPort && !onSubmitOverride && !customFields;
-  const sessionRequest = useMemo(
-    () => dialogSessionRequest(request, record, useNegotiated),
-    [request, record, useNegotiated],
-  );
-  const session = useEntityEditSession(sessionRequest, { mutationPort });
+  const session = useEntityEditSession(sessionRequest, {
+    mutationPort,
+    rebasedValues,
+    onlyDirtyFields,
+  });
   const resolved = useMemo(
     () => resolveEntityEdit(queryClient, sessionRequest),
     [queryClient, sessionRequest],
@@ -382,17 +403,24 @@ function useDialogFieldRoster<E extends EditableEntity>({
   );
   const extensions = useEntityFieldExtensions();
   const presented = sessionRequest.presentedIntents !== undefined;
-  const unsupported = presented
-    ? unsupportedSpecializedFields(
-        request.entity,
-        activeFieldModels,
-        extensions,
-      )
-    : NO_FIELDS;
-  const renderedFields =
-    unsupported.length === 0
-      ? intentFields
-      : intentFields.filter((id) => !unsupported.includes(id));
+  const unsupported = useMemo(
+    () =>
+      presented
+        ? unsupportedSpecializedFields(
+            request.entity,
+            activeFieldModels,
+            extensions,
+          )
+        : NO_FIELDS,
+    [presented, request.entity, activeFieldModels, extensions],
+  );
+  const renderedFields = useMemo(
+    () =>
+      unsupported.length === 0
+        ? intentFields
+        : intentFields.filter((id) => !unsupported.includes(id)),
+    [intentFields, unsupported],
+  );
   const needsSuggestions = useMemo(() => {
     if (
       suggestTargetsFor(queryClient, suggestionEntity, intentFields).targets
@@ -409,7 +437,7 @@ function useDialogFieldRoster<E extends EditableEntity>({
   if (showPendingImageUpload) warmLazyModule(loadEntityEditorImages);
   return {
     session,
-    sessionRequest,
+    extensions,
     intentFields,
     renderedFields,
     presented,
@@ -433,18 +461,40 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   onSubmitOverride,
   evidence,
   baseline,
+  baselineSurface,
   anchor,
   presentation: surfacePresentation = "dialog",
 }: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
   const queryClient = useQueryClient();
-  const record = baseline ?? request.record;
+  const openingRecord = baseline ?? request.record;
+  const draftKey = hostedDraftKey({ ...request, record: openingRecord });
+  const restoredDraft = useMemo(
+    () => (draftKey === null ? null : readHostedDraft(draftKey, {})),
+    [draftKey],
+  );
+  const [review, setReview] = useState<DraftReview | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [appliedReview, setAppliedReview] = useState<DraftReview | null>(null);
+  const record = appliedReview?.record ?? openingRecord;
   const presentation = useMemo(
     () => getEntityEditorPresentation<E>(queryClient, request),
     [queryClient, request],
   );
+  const useNegotiated =
+    !mutationPort && !onSubmitOverride && !presentation.Fields;
+  const sessionRequest = useMemo(
+    () =>
+      dialogSessionRequest(
+        appliedReview ? { ...request, seed: undefined } : request,
+        record,
+        useNegotiated,
+      ),
+    [appliedReview, request, record, useNegotiated],
+  );
   const {
     session,
-    sessionRequest,
+    extensions,
     intentFields,
     renderedFields,
     presented,
@@ -458,10 +508,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   } = useDialogFieldRoster<E>({
     queryClient,
     request,
-    record,
+    sessionRequest,
     mutationPort,
-    onSubmitOverride,
-    customFields: Boolean(presentation.Fields),
+    rebasedValues: appliedReview?.draft,
+    onlyDirtyFields: useNegotiated && Boolean(restoredDraft),
   });
   const resetSession = session.reset;
   const context = request.context ?? {};
@@ -503,6 +553,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     setShellError(null);
     setDiscarding(false);
     resetSession();
+    discardHostedDraft(draftKey);
     onOpenChange(false);
   };
 
@@ -516,17 +567,73 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const descriptionNote = presentation.description({ context, record });
   const [discarding, setDiscarding] = useState(false);
   const changedFields = Object.keys(session.form.formState.dirtyFields);
-  const dirty = changedFields.length > 0 || mediaPending;
+  const fieldLabel = (key: string) =>
+    entityMetadata(queryClient, request.entity).fields.fields.find(
+      (field) => field.key === key,
+    )?.label ?? key;
+  const heldDraft =
+    !appliedReview &&
+    restoredDraft &&
+    (restoredDraft.revision === undefined ||
+      restoredDraft.revision !== sessionRequest.expectedRevision ||
+      unsupported.length > 0 ||
+      Object.keys(restoredDraft.values).some(
+        (key) => !renderedFields.includes(key),
+      ))
+      ? restoredDraft
+      : null;
+  const canReview =
+    useNegotiated &&
+    request.operation === "update" &&
+    !request.fieldScope &&
+    !anchored &&
+    Boolean(record);
+  const needsReview =
+    Boolean(heldDraft) ||
+    (canReview &&
+      getAppErrorDetails(session.error).reason === "RECORD_EDIT_STALE");
+  const saveBlocked = mediaPending || unsupported.length > 0 || needsReview;
+  const dirty = changedFields.length > 0 || mediaPending || Boolean(heldDraft);
   useHostedDraft({
     open,
     dirty,
     request: sessionRequest,
     form: session.form,
-    fieldLabel: (key) =>
-      entityMetadata(queryClient, request.entity).fields.fields.find(
-        (field) => field.key === key,
-      )?.label ?? key,
+    availableFields: renderedFields,
+    hold: Boolean(heldDraft),
+    rebasedValues: appliedReview?.draft,
   });
+  const loadReview = async () => {
+    if (!record || reviewLoading || pending || mediaPending) return;
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const draft =
+        heldDraft?.values ??
+        entityEditValueBagSchema.parse(
+          Object.fromEntries(
+            changedFields.map((field) => [
+              field,
+              session.form.getValues(field),
+            ]),
+          ),
+        );
+      const next = await readDraftReview({
+        queryClient,
+        request,
+        record,
+        baselineSurface,
+        draft,
+        extensions,
+        fieldLabel,
+      });
+      if (mounted.current) setReview(next);
+    } catch (error) {
+      if (mounted.current) setReviewError(getErrorMessage(error));
+    } finally {
+      if (mounted.current) setReviewLoading(false);
+    }
+  };
   const changedFieldDetails =
     dirty && request.operation === "update"
       ? entityMetadata(queryClient, request.entity)
@@ -623,7 +730,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       hideActions={!anchored}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
-        if (mediaPending || unsupported.length > 0) return;
+        if (saveBlocked) return;
         if (!mutationPort && !onlineManager.isOnline()) {
           setShellError(
             new Error("Reconnect to save. Your draft is still here."),
@@ -690,24 +797,49 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       fieldLayout={ledger ? undefined : "ledger"}
     >
       {evidence}
-      {needsSuggestions ? (
-        <LazyDialogFieldSuggestionProvider
-          entity={suggestionEntity}
-          mode={request.operation === "create" ? "create" : "edit"}
-          fieldKeys={intentFields}
-          record={record}
-          scopeKey={JSON.stringify([
-            request.entity,
-            request.operation,
-            request.intent,
-            docked ? "docked" : "dialog",
-          ])}
-        >
-          {fieldsNode}
-        </LazyDialogFieldSuggestionProvider>
-      ) : (
-        fieldsNode
+      {needsReview && (
+        <DraftReviewPanel
+          review={review}
+          loading={reviewLoading}
+          error={reviewError}
+          canRead={canReview}
+          fieldLabel={fieldLabel}
+          onLoad={() => void loadReview()}
+          onApply={(accepted) => {
+            setAppliedReview(accepted);
+            setReview(null);
+            setShellError(null);
+            recoverFailureFocus();
+          }}
+          onCancel={() => {
+            setReview(null);
+            recoverFailureFocus();
+          }}
+        />
       )}
+      <div
+        inert={Boolean(heldDraft) || reviewLoading || Boolean(review)}
+        className="contents"
+      >
+        {needsSuggestions ? (
+          <LazyDialogFieldSuggestionProvider
+            entity={suggestionEntity}
+            mode={request.operation === "create" ? "create" : "edit"}
+            fieldKeys={intentFields}
+            record={record}
+            scopeKey={JSON.stringify([
+              request.entity,
+              request.operation,
+              request.intent,
+              docked ? "docked" : "dialog",
+            ])}
+          >
+            {fieldsNode}
+          </LazyDialogFieldSuggestionProvider>
+        ) : (
+          fieldsNode
+        )}
+      </div>
     </FormWrapper>
   );
   const discardDialog = (
@@ -730,6 +862,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pendingExternalDiscardRef.current = null;
         if (externalAction) {
           resetSession();
+          discardHostedDraft(draftKey);
           setDiscarding(false);
           externalAction();
         } else {
@@ -772,7 +905,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
-        mediaPending={mediaPending || unsupported.length > 0}
+        mediaPending={saveBlocked}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}
@@ -807,7 +940,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pending={pending}
         primary={{
           label: submitLabel,
-          disabled: mediaPending || unsupported.length > 0,
+          disabled: saveBlocked,
           pendingLabel,
           form: formId,
         }}

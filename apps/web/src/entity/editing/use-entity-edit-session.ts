@@ -20,7 +20,10 @@ import { get, useForm } from "react-hook-form";
 import { z } from "zod";
 
 import { displaysFieldError } from "~/entity/editing/displayed-errors";
-import type { EntityEditValue } from "~/entity/editing/value-schema";
+import type {
+  EntityEditValue,
+  EntityEditValueBag,
+} from "~/entity/editing/value-schema";
 import { useEntityMetadata } from "~/entity/metadata";
 import type { UnparsedError } from "~/lib/error-utils";
 
@@ -58,6 +61,10 @@ export interface EntityEditSession<E extends EditableEntity> {
 interface EntityEditSessionOptions {
   /** A browser-local command adapter for a surface whose remote transport is unavailable. */
   readonly mutationPort?: EntityMutationPort;
+  /** Values explicitly reviewed against this request's new record baseline. */
+  readonly rebasedValues?: EntityEditValueBag;
+  /** A restored draft carries edits only to the fields it changed. */
+  readonly onlyDirtyFields?: boolean;
 }
 
 /** A top-level draft key or a path inside one (`externalIds.0.kind`), so a
@@ -170,16 +177,21 @@ export function useEntityEditSession<E extends EditableEntity>(
   const previousScope = useRef<string | null>(null);
   const dirtyFields = useRef(form.formState.dirtyFields);
   dirtyFields.current = form.formState.dirtyFields;
+  const rebasedValues = options?.rebasedValues;
+  const onlyDirtyFields = options?.onlyDirtyFields || Boolean(rebasedValues);
   useEffect(() => {
     // An immediate field save refreshes the same record while sibling drafts
     // remain open. A different record/intent still starts a fresh editor.
     form.reset(initialValues, {
       keepDirtyValues:
+        !rebasedValues &&
         previousScope.current === scope &&
         Object.keys(dirtyFields.current).length > 0,
     });
+    for (const [field, value] of Object.entries(rebasedValues ?? {}))
+      form.setValue(field, value, { shouldDirty: true });
     previousScope.current = scope;
-  }, [form, initialValues, scope]);
+  }, [form, initialValues, scope, rebasedValues]);
 
   const access = isResolvedEntityEdit(resolved)
     ? resolved.intentDefinition.access({
@@ -203,7 +215,7 @@ export function useEntityEditSession<E extends EditableEntity>(
     setSubmitIssues(NO_ISSUES);
     setSubmitError(null);
     return invalidateAttempt;
-  }, [scope, invalidateAttempt]);
+  }, [scope, invalidateAttempt, rebasedValues]);
 
   const applyIssues = useCallback(
     (nextIssues: readonly EntityEditIssue[]) => {
@@ -252,8 +264,17 @@ export function useEntityEditSession<E extends EditableEntity>(
     let thrown: unknown = null;
     try {
       const values = entityEditValueBagSchema.parse(form.getValues());
+      // A recovery may carry defaults from a newer projection, but only the
+      // reviewed draft (and edits made after review) can contribute patches.
+      const patchFields = onlyDirtyFields
+        ? new Set(
+            resolved.fields
+              .filter(({ id }) => form.getFieldState(id).isDirty)
+              .map(({ id }) => id),
+          )
+        : undefined;
       result = await commands.commit(
-        await buildEntityEdit(resolved, stableRequest, values),
+        await buildEntityEdit(resolved, stableRequest, values, patchFields),
       );
     } catch (error) {
       thrown = error;
@@ -271,7 +292,7 @@ export function useEntityEditSession<E extends EditableEntity>(
       }
     }
     return result;
-  }, [applyIssues, commands, form, resolved, stableRequest]);
+  }, [applyIssues, commands, form, onlyDirtyFields, resolved, stableRequest]);
 
   return {
     form,

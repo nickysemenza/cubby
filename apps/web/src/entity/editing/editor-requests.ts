@@ -18,7 +18,6 @@ import { entityMetadata } from "~/entity/metadata";
 import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 
 import { readReferenceField } from "../entity-references";
-import { hostedDraftKey, readHostedDraft } from "./hosted-draft";
 import type { EntityEditDraft } from "./intent-types";
 import type {
   EditableEntity,
@@ -232,15 +231,10 @@ export function dialogSessionRequest<E extends EditableEntity>(
     useNegotiated && input.operation === "update"
       ? negotiatedDetail(record)
       : undefined;
-  const draftKey =
-    presentation?.revision && hostedDraftKey({ ...input, record });
-  const expectedRevision =
-    (draftKey ? readHostedDraft(draftKey, {})?.revision : undefined) ??
-    presentation?.revision;
   return {
     ...input,
     record,
-    expectedRevision,
+    expectedRevision: presentation?.revision,
     presentedIntents:
       presentation && !presentation.actions.includes("edit")
         ? {}
