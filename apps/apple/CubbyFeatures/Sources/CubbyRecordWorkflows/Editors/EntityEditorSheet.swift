@@ -340,7 +340,8 @@ package struct EntityEditorSheet: View {
                     }
                 }
                 EntityImageBlock(
-                    model: model, selections: $selections, uploadStatus: uploadStatus, disabled: isSaving)
+                    model: model, selections: Self.photoSelectionBinding($selections, model: model),
+                    uploadStatus: uploadStatus, disabled: isSaving)
             }
         }
         .formStyle(.grouped)
@@ -634,6 +635,34 @@ package struct EntityEditorSheet: View {
         allowsDismissal = true
     }
 
+    static func photoSelectionBinding(
+        _ selections: Binding<[PhotoSelectionItem]>, model: GenericEntityEditModel
+    ) -> Binding<[PhotoSelectionItem]> {
+        Binding(
+            get: { selections.wrappedValue },
+            set: { items in
+                selections.wrappedValue = items
+                var seen: Set<ImageCode> = []
+                model.pendingUploads = items.compactMap(\.existingImageID).filter { seen.insert($0).inserted }
+            })
+    }
+
+    static func uploadSelections(
+        _ selections: Binding<[PhotoSelectionItem]>,
+        upload: (PhotoSelectionItem, Int, Int) async throws -> ImageCode?
+    ) async throws {
+        for item in selections.wrappedValue where item.existingImageID == nil {
+            try Task.checkCancellation()
+            guard let index = selections.wrappedValue.firstIndex(where: { $0.id == item.id }),
+                let id = try await upload(item, index, selections.wrappedValue.count)
+            else { continue }
+            var current = selections.wrappedValue
+            guard let currentIndex = current.firstIndex(where: { $0.id == item.id }) else { continue }
+            current[currentIndex].existingImageID = id
+            selections.wrappedValue = current
+        }
+    }
+
     /// Notifies local caches for the saved entity and its dependents (including `.price`'s wider
     /// cost-and-stock dependents).
     package static func recordSavedMutation(for descriptor: EntityDescriptor, in appModel: AppModel) {
@@ -644,15 +673,12 @@ package struct EntityEditorSheet: View {
     /// the ids to the model as `pendingImageIds`.
     private func uploadSelections(into model: GenericEntityEditModel) async throws {
         let uploader = PendingImageUploader(entity: key, service: appModel.client)
-        for index in selections.indices where selections[index].existingImageID == nil {
-            try Task.checkCancellation()
-            uploadStatus = "Uploading photo \(index + 1) of \(selections.count)…"
-            let file = try await selections[index].materialize()
-            guard let id = try await uploader.upload([file]).first else { continue }
-            selections[index].existingImageID = id
+        try await Self.uploadSelections(Self.photoSelectionBinding($selections, model: model)) {
+            item, index, count in
+            uploadStatus = "Uploading photo \(index + 1) of \(count)…"
+            let file = try await item.materialize()
+            return try await uploader.upload([file]).first
         }
         uploadStatus = nil
-        var seen: Set<ImageCode> = []
-        model.pendingUploads = selections.compactMap(\.existingImageID).filter { seen.insert($0).inserted }
     }
 }
