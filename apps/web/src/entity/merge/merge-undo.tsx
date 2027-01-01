@@ -1,5 +1,6 @@
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useRef, useState } from "react";
@@ -18,6 +19,8 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
+
+import { PurchaseSeparation } from "./purchase-separation";
 
 export type MergeUndoTarget = {
   readonly entity: ShortcodeEntity;
@@ -50,10 +53,22 @@ export type MergeUndoOperations = {
   ) => Promise<LatestUndoableMergeOut>;
 };
 
+type UndoOptions = {
+  readonly notify?: boolean;
+  readonly dismissToastId?: string;
+  readonly expectedState?: string;
+};
+
+type UndoMerge = (
+  target: MergeUndoTarget,
+  options?: UndoOptions,
+) => Promise<UndoMergeOut | null>;
+
 type NotifyMergeSuccessParams = {
   readonly entity: ShortcodeEntity;
   readonly survivorId: string;
   readonly receiptId?: string | null;
+  readonly deletedIds?: readonly string[];
   readonly message: ReactNode;
   readonly toastId?: string;
 };
@@ -146,10 +161,16 @@ export function MergeUndoRefusalNotice({
 
 function MergeUndoToastContent({
   message,
-  onUndo,
+  target,
+  undo,
+  toastId,
+  onSeparationOpenChange,
 }: {
   readonly message: ReactNode;
-  readonly onUndo: () => void;
+  readonly target: MergeUndoTarget;
+  readonly undo: UndoMerge;
+  readonly toastId: string;
+  readonly onSeparationOpenChange: (open: boolean) => void;
 }) {
   const [clicked, setClicked] = useState(false);
   return (
@@ -158,19 +179,59 @@ function MergeUndoToastContent({
       className="flex min-w-0 items-center justify-between gap-3"
     >
       <span className="min-w-0 break-words">{message}</span>
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        disabled={clicked}
-        onClick={() => {
-          setClicked(true);
-          onUndo();
-        }}
-      >
-        {clicked ? "Undoing…" : "Undo"}
-      </Button>
+      {target.entity === "purchase" ? (
+        <PurchaseMergeSeparation
+          target={target}
+          undo={undo}
+          onOpenChange={onSeparationOpenChange}
+          onSeparated={() => toast.dismiss(toastId)}
+        />
+      ) : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={clicked}
+          onClick={() => {
+            setClicked(true);
+            void undo(target, { dismissToastId: toastId });
+          }}
+        >
+          {clicked ? "Undoing…" : "Undo"}
+        </Button>
+      )}
     </div>
+  );
+}
+
+function PurchaseMergeSeparation({
+  target,
+  undo,
+  ...props
+}: {
+  target: MergeUndoTarget;
+  undo: UndoMerge;
+  disabled?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onSeparated?: () => void;
+}) {
+  return (
+    <PurchaseSeparation
+      key={target.receiptId}
+      target={{
+        purchaseId: parseShortcodeFor("purchase", target.survivorId),
+        receiptId: target.receiptId,
+      }}
+      commit={async (expectedState) => {
+        const result = await undo(target, { expectedState, notify: false });
+        if (result?.status === "undone") return null;
+        if (result?.status === "refused") {
+          return <MergeUndoRefusalNotice refusal={result} />;
+        }
+        throw new Error(result?.reason ?? "Couldn’t confirm the separation.");
+      }}
+      {...props}
+    />
   );
 }
 
@@ -206,11 +267,9 @@ export function useMergeUndo(options?: {
     [],
   );
 
-  const undo = useCallback(
-    async (
-      target: MergeUndoTarget,
-      opts?: { readonly notify?: boolean; readonly dismissToastId?: string },
-    ): Promise<UndoMergeOut | null> => {
+  const undo = useCallback<UndoMerge>(
+    async (target, opts) => {
+      if (target.entity === "purchase" && !opts?.expectedState) return null;
       const notify = opts?.notify ?? true;
       setReceiptState(target.receiptId, { status: "pending" });
       if (opts?.dismissToastId) toast.dismiss(opts.dismissToastId);
@@ -220,6 +279,7 @@ export function useMergeUndo(options?: {
           entity: target.entity,
           id: target.survivorId,
           receiptId: target.receiptId,
+          ...(opts?.expectedState ? { expectedState: opts.expectedState } : {}),
         };
         const result = operationsRef.current?.undoMerge
           ? await operationsRef.current.undoMerge(input)
@@ -230,10 +290,12 @@ export function useMergeUndo(options?: {
             status: "undone",
             alreadyUndone: result.alreadyUndone,
           });
-          void invalidateOperationTags(
-            queryClient,
-            exactRippleTags([["auditLog"], [target.entity]]),
-          );
+          if (target.entity !== "purchase") {
+            void invalidateOperationTags(
+              queryClient,
+              exactRippleTags([["auditLog"], [target.entity]]),
+            );
+          }
           onUndoneRef.current?.(target, result);
           if (notify) {
             toast.success(
@@ -276,6 +338,7 @@ export function useMergeUndo(options?: {
         if (notify) {
           showErrorToast(error, "Couldn’t undo merge");
         }
+        if (target.entity === "purchase") throw error;
         return null;
       }
     },
@@ -285,7 +348,13 @@ export function useMergeUndo(options?: {
   const notifyMergeSuccess = useCallback(
     async (params: NotifyMergeSuccessParams) => {
       let receiptId = params.receiptId ?? null;
-      if (!receiptId && entityRoster[params.entity].mergeUndo) {
+      const isPurchase = params.entity === "purchase";
+      const deletedIds = params.deletedIds?.toSorted() ?? [];
+      if (
+        !receiptId &&
+        entityRoster[params.entity].mergeUndo &&
+        (!isPurchase || deletedIds.length > 0)
+      ) {
         try {
           const input: LatestUndoableMergeInput = {
             entity: params.entity,
@@ -294,7 +363,15 @@ export function useMergeUndo(options?: {
           const latest = operationsRef.current?.latestUndoableMerge
             ? await operationsRef.current.latestUndoableMerge(input)
             : await mergeUndo.latestUndoableMerge.call(input);
-          if (latest.status === "undoable") {
+          // The latest Purchase receipt can belong to another merge of the survivor.
+          if (
+            latest.status === "undoable" &&
+            (!isPurchase ||
+              (latest.donorIds.length === deletedIds.length &&
+                latest.donorIds
+                  .toSorted()
+                  .every((id, index) => id === deletedIds[index])))
+          ) {
             receiptId = latest.receiptId;
           }
         } catch {
@@ -317,13 +394,23 @@ export function useMergeUndo(options?: {
         receiptId,
       };
       const toastId = params.toastId ?? `merge-success:${receiptId}`;
-      toast.success(
+      const content = (
         <MergeUndoToastContent
           message={params.message}
-          onUndo={() => void undo(target, { dismissToastId: toastId })}
-        />,
-        { id: toastId, duration: 8_000 },
+          target={target}
+          undo={undo}
+          toastId={toastId}
+          onSeparationOpenChange={(open) => {
+            // Keep the dialog mounted while the member reviews the preview.
+            toast.success(content, {
+              id: toastId,
+              duration: open ? Infinity : 8_000,
+              dismissible: !open,
+            });
+          }}
+        />
       );
+      toast.success(content, { id: toastId, duration: 8_000 });
     },
     [undo],
   );
@@ -362,7 +449,7 @@ export function MergeUndoControl({
 }: {
   readonly target: MergeUndoTarget;
   readonly state?: MergeUndoState;
-  readonly onUndo?: (target: MergeUndoTarget) => void | Promise<unknown>;
+  readonly onUndo?: UndoMerge;
   readonly operations?: MergeUndoOperations;
   readonly initialUndone?: boolean;
   readonly disabled?: boolean;
@@ -387,22 +474,30 @@ export function MergeUndoControl({
         data-testid={`merge-undone-${target.receiptId}`}
         className={cn("text-xs text-muted-foreground", className)}
       >
-        Undone
+        {target.entity === "purchase" ? "Separated" : "Undone"}
       </span>
     );
   }
 
   return (
     <div className={cn("inline-flex flex-col items-end gap-1", className)}>
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        disabled={disabled || state.status === "pending"}
-        onClick={handleClick}
-      >
-        {state.status === "pending" ? "Undoing…" : "Undo"}
-      </Button>
+      {target.entity === "purchase" ? (
+        <PurchaseMergeSeparation
+          target={target}
+          undo={onUndo ?? internal.undo}
+          disabled={disabled || state.status === "pending"}
+        />
+      ) : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={disabled || state.status === "pending"}
+          onClick={handleClick}
+        >
+          {state.status === "pending" ? "Undoing…" : "Undo"}
+        </Button>
+      )}
       {inlineRefusal && state.status === "refused" ? (
         <MergeUndoRefusalNotice refusal={state.refusal} />
       ) : null}

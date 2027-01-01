@@ -26,6 +26,7 @@ import {
   type UndoConflictMismatch,
   WriteReceiptUndoConflictError,
 } from "~/server/db/write-recorder";
+import { loadPurchaseMergeSeparation } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import { undoMergeWriteReceipt } from "~/server/generic/merge/repo/write-recorder-invariants";
 import {
@@ -184,6 +185,7 @@ export async function runUndoMerge(
   db: Database,
   input: UndoMergeInput,
   actor: ActorContext,
+  requirePurchasePreview = false,
 ): Promise<UndoMergeOut> {
   const { entity, shortcode } = parseSubjectCode(input.id, input.entity);
   const roster = entityRoster[entity];
@@ -216,7 +218,21 @@ export async function runUndoMerge(
   }
 
   try {
-    const result = await undoMergeWriteReceipt(db, input.receiptId, actor);
+    const result =
+      requirePurchasePreview && entity === "purchase"
+        ? await (
+            await loadPurchaseMergeSeparation()
+          )(
+            db,
+            {
+              kind: "merge",
+              receiptId: header.id,
+              survivorPurchaseId: parseEntityRef("purchase", survivorId).id,
+            },
+            actor,
+            input.expectedState,
+          )
+        : await undoMergeWriteReceipt(db, input.receiptId, actor);
     return {
       status: "undone",
       ...base,
@@ -243,7 +259,7 @@ export async function runUndoMerge(
 
 export const mergeUndoHandlers = implementOperationDomain(mergeUndoContract, {
   undoMerge: (context, input) =>
-    runUndoMerge(context.db, input, context.actorContext),
+    runUndoMerge(context.db, input, context.actorContext, true),
   latestUndoableMerge: (context, input) =>
     runLatestUndoableMerge(context.db, input),
 });

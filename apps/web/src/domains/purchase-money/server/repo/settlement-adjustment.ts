@@ -4,7 +4,7 @@ import {
   type PurchaseId,
   parseEntityId,
 } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -22,31 +22,24 @@ import {
   repositoryTransaction,
 } from "~/server/db/repository-access.boundary";
 import { expense, purchase } from "~/server/db/retained-tables";
-import {
-  decision,
-  decisionCurrentState,
-} from "~/server/db/tables/field-provenance";
+import { decision } from "~/server/db/tables/field-provenance";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+
+import { readCurrentAssignmentValue } from "./current-assignment-value";
 
 /** Reads the Expense id owned by this Purchase's `settlement-adjustment` slot, if active. */
 export async function readSettlementAdjustmentExpenseId(
   tx: Database,
   purchaseId: PurchaseId,
 ): Promise<ExpenseId | null> {
-  const [row] = await repositoryQueries(tx)
-    .select({ value: decisionCurrentState.value })
-    .from(decisionCurrentState)
-    .where(
-      and(
-        eq(decisionCurrentState.channel, "assignment"),
-        eq(decisionCurrentState.subject, `purchase:${purchaseId}`),
-        eq(decisionCurrentState.slot, SETTLEMENT_ADJUSTMENT_FIELD),
-        eq(decisionCurrentState.kind, "set"),
-      ),
-    )
-    .limit(1);
-  const parsed = z.uuid().safeParse(row?.value);
+  const value = await readCurrentAssignmentValue(
+    tx,
+    `purchase:${purchaseId}`,
+    SETTLEMENT_ADJUSTMENT_FIELD,
+    "set",
+  );
+  const parsed = z.uuid().safeParse(value);
   return parsed.success ? parseEntityId("expense", parsed.data) : null;
 }
 

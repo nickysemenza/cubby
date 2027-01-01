@@ -58,6 +58,8 @@ export function describeToolError<T>(
       detail.reason = payload.reason;
       if (payload.blockers && context.authenticated)
         detail.blockers = payload.blockers;
+      if (payload.blockersIncomplete && context.authenticated)
+        detail.blockersIncomplete = true;
     }
     return detail;
   }

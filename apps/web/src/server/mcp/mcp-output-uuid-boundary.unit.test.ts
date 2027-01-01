@@ -44,6 +44,9 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "entity_read.items[].unitMappings[].id",
   // A split has no shortcode; finance.undo_split takes this exact handle.
   "finance.splitId",
+  // A fold has no shortcode. Preview and finance.undo_duplicate_fold take
+  // this receipt handle alongside the surviving Purchase's public shortcode.
+  "finance_read.reconcileId",
   // A WriteReceipt has no shortcode; entity.undo_merge takes `receiptId`
   // directly (and `blockingReceiptId` names the later live receipt blocking it).
   "entity.receiptId",

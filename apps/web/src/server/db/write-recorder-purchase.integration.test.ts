@@ -27,6 +27,7 @@ import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-
 import {
   reconcilePurchaseOrder,
   restoreFoldedPurchases,
+  undoOrderSettlementSetFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import {
@@ -50,6 +51,10 @@ import {
   purchasePaymentEvidence,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import {
+  readWriteReceiptHeader,
+  withWriteReceipt,
+} from "~/server/db/write-recorder";
 import {
   runLatestUndoableMerge,
   runUndoMerge,
@@ -1031,7 +1036,7 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
     expect(restoredLump?.deletedAt).toBeNull();
   });
 
-  it("7c. automatic multi-charge foldBankOrderSet inside an import creates a new order survivor and undoing the fold keeps the imported order while restoring both bank lumps", async () => {
+  async function seedMultiChargeFold() {
     const world = await seedWorld();
     await getDb(ctx.db)
       .insert(externalSource)
@@ -1149,41 +1154,114 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
       ctx.db,
       reconciled.purchaseShortcode,
     );
-    const undone = await runUndoMerge(
-      ctx.db,
-      { id: reconciled.purchaseShortcode, receiptId },
-      ctx.actor,
-    );
-    expect(undone).toMatchObject({ status: "undone" });
+    expect(reconciled.settlementFoldId).toBeTruthy();
+    const foldInput = {
+      purchaseId: reconciled.purchaseId,
+      foldId: reconciled.settlementFoldId!,
+    };
+    return { reconciled, lumpA, lumpB, foldInput, receiptId };
+  }
 
-    // The newly imported order Purchase and both its itemized lines remain intact!
-    const [keptImportedOrder] = await getDb(ctx.db)
+  async function multiChargeRecovery() {
+    const { reconciled, lumpA, lumpB, foldInput, receiptId } =
+      await seedMultiChargeFold();
+    const separate = () =>
+      runUndoMerge(
+        ctx.db,
+        { id: reconciled.purchaseShortcode, receiptId },
+        ctx.actor,
+      );
+    const reverseImport = () =>
+      undoOrderSettlementSetFold(ctx.db, foldInput, ctx.actor);
+    const snapshot = () =>
+      snapshotAllPublicTables(ctx.db, { includeReceipts: true });
+    const checkBooks = async (stage: "folded" | "separated" | "reversed") => {
+      const expenses = await getDb(ctx.db)
+        .select({
+          id: expense.id,
+          purchaseId: expense.purchaseId,
+          cost: expense.cost,
+        })
+        .from(expense)
+        .where(notDeleted(expense));
+      const allocations = await getDb(ctx.db)
+        .select({
+          transactionId: financialTransactionAllocation.transactionId,
+          purchaseId: financialTransactionAllocation.purchaseId,
+          amount: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(notDeleted(financialTransactionAllocation));
+      expect(expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
+        stage === "separated" ? 8000n : 4000n,
+      );
+      expect(allocations).toHaveLength(2);
+      for (const donor of [lumpA, lumpB]) {
+        expect(allocations).toContainEqual({
+          transactionId: donor.tx.id,
+          purchaseId:
+            stage === "folded" ? reconciled.purchaseId : donor.purchase.id,
+          amount: donor.tx.amount,
+        });
+        if (stage === "folded") continue;
+        expect(expenses).toContainEqual(
+          expect.objectContaining({
+            id: donor.lump.id,
+            purchaseId: donor.purchase.id,
+          }),
+        );
+        const [restored] = await getDb(ctx.db)
+          .select({ deletedAt: purchase.deletedAt })
+          .from(purchase)
+          .where(eq(purchase.id, donor.purchase.id));
+        expect(restored?.deletedAt).toBeNull();
+      }
+      expect(
+        expenses.filter((row) => row.purchaseId === reconciled.purchaseId),
+      ).toHaveLength(stage === "reversed" ? 0 : 2);
+    };
+    await checkBooks("folded");
+    const verify = async (stage: "separated" | "reversed") => {
+      await checkBooks(stage);
+      expect(
+        (await readWriteReceiptHeader(ctx.db, receiptId))?.undoneAt,
+      ).toBeInstanceOf(Date);
+    };
+    return { reconciled, separate, reverseImport, snapshot, verify };
+  }
+
+  it("7c. separation restores both bank purchases and keeps the imported order", async () => {
+    const { reconciled, separate, reverseImport, snapshot, verify } =
+      await multiChargeRecovery();
+    expect(await separate()).toMatchObject({
+      status: "undone",
+      alreadyUndone: false,
+    });
+    const [order] = await getDb(ctx.db)
       .select({ deletedAt: purchase.deletedAt, orderId: purchase.orderId })
       .from(purchase)
-      .where(
-        eq(
-          purchase.id,
-          reconciled.purchaseId as typeof purchase.$inferSelect.id,
-        ),
-      );
-    expect(keptImportedOrder).toEqual({
+      .where(eq(purchase.id, parseEntityId("purchase", reconciled.purchaseId)));
+    expect(order).toEqual({
       deletedAt: null,
       orderId: "SYN-SETFOLD-NEW-1",
     });
 
-    // Both split bank lumps and their placeholder Expenses are restored!
-    for (const donor of [lumpA, lumpB]) {
-      const [restoredP] = await getDb(ctx.db)
-        .select({ deletedAt: purchase.deletedAt })
-        .from(purchase)
-        .where(eq(purchase.id, donor.purchase.id));
-      const [restoredE] = await getDb(ctx.db)
-        .select({ deletedAt: expense.deletedAt })
-        .from(expense)
-        .where(eq(expense.id, donor.lump.id));
-      expect(restoredP?.deletedAt).toBeNull();
-      expect(restoredE?.deletedAt).toBeNull();
-    }
+    await verify("separated");
+    const before = await snapshot();
+    await expect(reverseImport()).rejects.toThrow(
+      /no live multi-charge settlement fold|changed after the fold/u,
+    );
+    expect(diffExactWholeDatabase(before, await snapshot())).toEqual([]);
+  });
+
+  it("7c. import reversal restores the bank purchases and removes the order", async () => {
+    const { separate, reverseImport, snapshot, verify } =
+      await multiChargeRecovery();
+    expect(await reverseImport()).toMatchObject({ replayed: false });
+    await verify("reversed");
+    const before = await snapshot();
+    await expect(separate()).rejects.toThrow(/Purchase not found.*deleted/u);
+    expect(diffExactWholeDatabase(before, await snapshot())).toEqual([]);
   });
 
   const matrixModes = [
@@ -1957,5 +2035,96 @@ describe("write recorder: Purchase merge and undo oracle suite", () => {
       .from(purchase)
       .where(eq(purchase.id, order.purchase.id));
     expect(survivor?.statedTotal).toBeNull();
+  });
+
+  it.each(["misbound audit", "later live receipt"] as const)(
+    "settlement import reversal refuses a %s atomically",
+    async (mode) => {
+      const { reconciled, foldInput, receiptId } = await seedMultiChargeFold();
+      const { receiptId: otherReceiptId } = await withTransactionDatabase(
+        ctx.db,
+        (tx) =>
+          withWriteReceipt(
+            tx,
+            {
+              section: "bank-order-set-fold",
+              entityKind: "purchase",
+              survivorId: reconciled.purchaseId,
+            },
+            async () => undefined,
+          ),
+      );
+      if (mode === "misbound audit") {
+        const db = getDb(ctx.db);
+        await db.execute(sql`
+          UPDATE "WriteReceipt" AS other SET "donorIds" = original."donorIds"
+          FROM "WriteReceipt" AS original
+          WHERE original.id = ${receiptId}::uuid AND other.id = ${otherReceiptId}::uuid
+        `);
+        await db
+          .update(auditLog)
+          .set({
+            changes: sql`jsonb_set(${auditLog.changes}, '{mergeReceiptId,to}', to_jsonb(${otherReceiptId}::text))`,
+          })
+          .where(
+            and(
+              eq(auditLog.entityId, reconciled.purchaseId),
+              sql`${auditLog.changes} #>> '{settlementSetConverged,to,foldId}' = ${foldInput.foldId}`,
+            ),
+          );
+      }
+
+      const before = await snapshotAllPublicTables(ctx.db, {
+        includeReceipts: true,
+      });
+      await expect(
+        undoOrderSettlementSetFold(ctx.db, foldInput, ctx.actor),
+      ).rejects.toMatchObject({
+        conflicts: expect.arrayContaining([
+          expect.objectContaining({
+            reason:
+              mode === "misbound audit"
+                ? "receipt_tampered"
+                : "later_live_receipt",
+          }),
+        ]),
+      });
+      const after = await snapshotAllPublicTables(ctx.db, {
+        includeReceipts: true,
+      });
+      expect(diffExactWholeDatabase(before, after)).toEqual([]);
+    },
+  );
+
+  it("does not close a recorded fold after its decision is superseded", async () => {
+    const { foldInput, receiptId } = await seedMultiChargeFold();
+    const db = getDb(ctx.db);
+    const [original] = await db
+      .select()
+      .from(decision)
+      .where(
+        and(
+          eq(decision.subject, `settlementSetFold:${foldInput.purchaseId}`),
+          sql`${decision.value} ->> 'foldId' = ${foldInput.foldId}`,
+        ),
+      );
+    if (!original) throw new Error("Expected the original fold decision");
+    const { id: _id, ...replacement } = original;
+    await db.insert(decision).values({
+      ...replacement,
+      at: new Date(original.at.getTime() + 1000),
+    });
+
+    await expect(
+      undoOrderSettlementSetFold(ctx.db, foldInput, ctx.actor),
+    ).rejects.toMatchObject({
+      receiptId,
+      conflicts: expect.arrayContaining([
+        expect.objectContaining({ reason: "receipt_tampered" }),
+      ]),
+    });
+    expect(
+      (await readWriteReceiptHeader(ctx.db, receiptId))?.undoneAt,
+    ).toBeNull();
   });
 });

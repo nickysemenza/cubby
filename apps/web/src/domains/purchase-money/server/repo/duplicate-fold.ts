@@ -3,8 +3,14 @@ import {
   duplicateFoldUndoResult,
   type DuplicateFoldUndoInput,
 } from "@cubby/schemas/financial-booking";
-import type { PurchaseId, PurchaseShortcode } from "@cubby/schemas/identifiers";
-import { and, desc, eq, sql } from "drizzle-orm";
+import {
+  parseEntityId,
+  type PurchaseId,
+  type PurchaseShortcode,
+} from "@cubby/schemas/identifiers";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { commitSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
@@ -17,24 +23,33 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { decisionCurrentState } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { needsYouCandidates } from "~/server/db/tables/needs-you";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import {
+  groupedReconcileUndoReceiptSchema,
+  readCurrentGroupedFold,
+} from "./grouped-separation";
 import { decisionActor, DUPLICATE_FOLD_FIELD } from "./itemization-undo";
+import { readLiveChargeWithAccount } from "./live-charge-account";
 import { joinedCharge, joinReceipt, keptApart } from "./open-order-charge";
 import {
+  bookSeparatedCharge,
   loadProtectedExpenseIds,
   reconcilePurchaseOrder,
   undoGroupedDuplicateSettlementReconcile,
 } from "./reconcile-purchase-order";
 
-/** The latest fold into this order that is not undone, for its Undo button. */
+/** Read a live fold into this order. Discovery can require an unambiguous receipt. */
 export async function readLiveDuplicateFold(
   db: Database,
   purchaseId: PurchaseShortcode,
+  { requireUnique = false }: { requireUnique?: boolean } = {},
 ): Promise<string | null> {
   const orderId = await resolveOrThrow(db, "purchase", purchaseId);
   // includes-deleted: grouped undo digest includes post-fold tombstoned itemization expenses,
@@ -44,7 +59,7 @@ export async function readLiveDuplicateFold(
     WHERE x."purchaseId" = ${orderId}
       AND x.id <> (${decisionCurrentState.value}->'donors'->0->>'expenseId')::uuid
       AND (${notDeleted("x")} OR x."createdAt" >= ${decisionCurrentState.at}))`;
-  const [fold] = await getDb(db)
+  const [fold, another] = await getDb(db)
     .select({
       reconcileId: sql<string>`${decisionCurrentState.value}->>'reconcileId'`,
     })
@@ -76,38 +91,153 @@ export async function readLiveDuplicateFold(
       ),
     )
     .orderBy(desc(decisionCurrentState.at))
-    .limit(1);
+    .limit(requireUnique ? 2 : 1);
+  if (another)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This Purchase has multiple live charge fold receipts. Identify the intended receipt before previewing separation.",
+    );
   return fold?.reconcileId ?? null;
 }
 
-/**
- * Take a charge that joined an open order off it: the order is empty again and
- * the charge unbooked. The pair is distinct from now on, so no later pass joins
- * them. Null when this receipt is no join.
- */
+const joinedFoldReceipt = joinReceipt.extend({
+  reconcileId: z.unknown().optional(),
+});
+
+const closedJoinReceipt = joinReceipt.extend({
+  restoredPurchaseIds:
+    duplicateFoldUndoResult.shape.restoredPurchaseIds.default([]),
+});
+
+const mismatchedJoinReceipt = () =>
+  createAppError(
+    "RECORD_WORK_STALE",
+    "This joined charge receipt does not match the selected fold.",
+  );
+
+function parseJoinedFoldReceipt(value: unknown, reconcileId: string) {
+  const receipt = joinedFoldReceipt.safeParse(value).data;
+  if (receipt && receipt.reconcileId !== reconcileId)
+    throw mismatchedJoinReceipt();
+  return receipt;
+}
+
+async function readJoinedChargeReceipt(
+  tx: Database,
+  purchaseId: PurchaseId,
+  reconcileId: string,
+) {
+  // Detect a joined receipt written into this slot with the wrong field so the
+  // writer refuses it before trying the grouped inverse.
+  const [latest] = await repositoryQueries(tx)
+    .select()
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(decisionCurrentState.channel, "assignment"),
+        eq(decisionCurrentState.subject, `purchase:${purchaseId}`),
+        eq(decisionCurrentState.slot, `${DUPLICATE_FOLD_FIELD}:${reconcileId}`),
+      ),
+    );
+  const receipt = parseJoinedFoldReceipt(latest?.value, reconcileId);
+  if (!latest || !receipt) return null;
+  if (latest.field !== DUPLICATE_FOLD_FIELD) throw mismatchedJoinReceipt();
+  return { latest, receipt };
+}
+
+const closedJoinError = () =>
+  createAppError(
+    "RECORD_WORK_STALE",
+    "This charge separation was already closed.",
+  );
+
+/** Scope a separation to the live fold receipt under the money lock. */
+export async function prepareDuplicateFoldSeparation(
+  tx: Database,
+  orderId: PurchaseId,
+  {
+    purchaseId,
+    reconcileId,
+  }: Pick<DuplicateFoldUndoInput, "purchaseId" | "reconcileId">,
+) {
+  const current = await readCurrentGroupedFold(tx, orderId, reconcileId);
+  const mismatched = () =>
+    createAppError(
+      "RECORD_WORK_STALE",
+      "This charge fold receipt does not match the selected purchase.",
+    );
+  if (!current) throw mismatched();
+  if (current.kind !== "set") throw closedJoinError();
+
+  const joined = parseJoinedFoldReceipt(current.value, reconcileId);
+  if (!joined) {
+    const receipt = groupedReconcileUndoReceiptSchema.safeParse(
+      current.value,
+    ).data;
+    if (
+      !receipt ||
+      receipt.reconcileId !== reconcileId ||
+      receipt.orderPurchaseId !== orderId ||
+      parseShortcode(receipt.orderShortcode)?.shortcode !== purchaseId
+    )
+      throw mismatched();
+    return {
+      donorPurchaseIds: receipt.donors.map(({ lumpId }) =>
+        parseEntityId("purchase", lumpId),
+      ),
+      revision: {
+        decisionId: current.id,
+        kind: current.kind,
+        value: current.value,
+      },
+    };
+  }
+
+  // A joined charge has no donor. Its standalone booking depends on the
+  // current source, account and booking decisions.
+  const q = repositoryQueries(tx);
+  const transactionId = joined.joinedTransactionId;
+  const [source, decisions] = await Promise.all([
+    readLiveChargeWithAccount(tx, transactionId),
+    q
+      .select({ id: decisionCurrentState.decisionId })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          inArray(decisionCurrentState.subject, [
+            `financialTransaction:${transactionId}`,
+            `purchaseEvent:${transactionId}`,
+          ]),
+          inArray(decisionCurrentState.channel, ["assignment", "identity"]),
+        ),
+      )
+      .orderBy(decisionCurrentState.decisionId),
+  ]);
+  return {
+    donorPurchaseIds: [],
+    revision: { receiptId: current.id, source, decisions },
+  };
+}
+
+/** Take a joined charge off its order and book it as a standalone Purchase. */
 async function removeJoinedCharge(
   tx: Database,
   actor: ActorContext,
   purchaseId: PurchaseId,
   reconcileId: string,
 ) {
-  const q = repositoryQueries(tx);
-  const subject = `purchase:${purchaseId}`;
-  const slot = `${DUPLICATE_FOLD_FIELD}:${reconcileId}`;
-  const [latest] = await q
-    .select()
-    .from(decisionCurrentState)
-    .where(
-      and(
-        eq(decisionCurrentState.channel, "assignment"),
-        eq(decisionCurrentState.subject, subject),
-        eq(decisionCurrentState.slot, slot),
-      ),
-    );
-  const receipt = joinReceipt.safeParse(latest?.value).data;
-  if (!latest || !receipt) return null;
+  const join = await readJoinedChargeReceipt(tx, purchaseId, reconcileId);
+  if (!join) return null;
+  const { latest, receipt } = join;
+  if (latest.kind === "none") {
+    // Older closing decisions did not record a result. Later allocations cannot
+    // establish which Purchase the separation originally returned.
+    const { restoredPurchaseIds } = closedJoinReceipt.parse(latest.value);
+    return { restoredBankPurchaseIds: restoredPurchaseIds, replayed: true };
+  }
+  if (latest.kind !== "set") throw closedJoinError();
+
   const transactionId = receipt.joinedTransactionId;
-  if (latest.kind !== "set") return { transactionId, replayed: true };
   const joined = await joinedCharge(tx, purchaseId);
   const edited = await loadProtectedExpenseIds(tx, [receipt.joinedExpenseId]);
   if (
@@ -121,20 +251,32 @@ async function removeJoinedCharge(
       "This charge cannot come off its order because the order or its spending changed afterward.",
     );
   await deleteExpensesWithPurchaseEffects(tx, [joined.shortcode], actor);
-  await commitSettlementAllocations(tx, [{ transactionId, next: [] }], actor);
-  await q.insert(decision).values([
-    { ...decisionActor(actor), ...keptApart(transactionId, purchaseId) },
-    {
-      ...decisionActor(actor),
-      channel: "assignment",
-      kind: "none",
-      subject,
-      slot,
-      field: DUPLICATE_FOLD_FIELD,
-      value: latest.value,
+  await commitSettlementAllocations(tx, [{ transactionId, next: [] }], actor, {
+    assertBefore: (allocations) => {
+      const current = allocations.get(transactionId);
+      if (current?.length !== 1 || current[0]?.purchaseId !== purchaseId)
+        throw createAppError(
+          "RECORD_WORK_STALE",
+          "This charge cannot be separated because its allocations changed afterward.",
+        );
     },
-  ]);
-  return { transactionId, replayed: false };
+  });
+  const q = repositoryQueries(tx);
+  await q.insert(decision).values({
+    ...decisionActor(actor),
+    ...keptApart(transactionId, purchaseId),
+  });
+  const standalone = await bookSeparatedCharge(tx, transactionId, actor);
+  await q.insert(decision).values({
+    ...decisionActor(actor),
+    channel: "assignment",
+    kind: "none",
+    subject: latest.subject,
+    slot: latest.slot,
+    field: DUPLICATE_FOLD_FIELD,
+    value: { ...receipt, reconcileId, restoredPurchaseIds: [standalone] },
+  });
+  return { restoredBankPurchaseIds: [standalone], replayed: false };
 }
 
 /** The caller holds the money lock and has already allocated the chosen purchase. */
@@ -181,24 +323,9 @@ export async function undoDuplicateFold(
   actor: ActorContext,
 ) {
   const orderPurchaseId = await resolveOrThrow(db, "purchase", purchaseId);
-  const separated = await withMoneyLock(db, async (tx) => {
-    const charge = await removeJoinedCharge(
-      tx,
-      actor,
-      orderPurchaseId,
-      reconcileId,
-    );
-    if (!charge) return null;
-    // Its spending stays in the books: the charge now books by itself, or asks.
-    const { transactionId, replayed } = charge;
-    const booked = await reconcilePurchaseOrder(
-      tx,
-      { kind: "transaction", transactionId },
-      { actor },
-    );
-    const own = "purchaseShortcode" in booked && booked.purchaseShortcode;
-    return { restoredBankPurchaseIds: own ? [own] : [], replayed };
-  });
+  const separated = await withMoneyLock(db, (tx) =>
+    removeJoinedCharge(tx, actor, orderPurchaseId, reconcileId),
+  );
   const undone =
     separated ??
     (await undoGroupedDuplicateSettlementReconcile(db, actor, {

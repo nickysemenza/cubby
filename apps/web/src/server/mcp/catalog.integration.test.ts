@@ -950,6 +950,7 @@ describe("MCP catalog", () => {
           actionId: "same",
         },
       ],
+      ["finance_read", "duplicate_fold_receipt", { purchaseId: "PUR-ABCD" }],
       [
         "finance",
         "undo_duplicate_fold",

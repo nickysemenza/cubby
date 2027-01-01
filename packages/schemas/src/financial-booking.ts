@@ -397,12 +397,57 @@ export const expenseSplitUndoResult = z.object({
   replayed: z.boolean(),
 });
 
+export const duplicateFoldReceiptInput = z.strictObject({
+  purchaseId: purchaseShortcode,
+});
+
+export const duplicateFoldReceipt = z.strictObject({
+  reconcileId: z.uuid().nullable(),
+});
+
+const reconcileReceiptId = z
+  .uuid()
+  .describe(
+    "The charge fold's reconcileId from finance_read.duplicate_fold_receipt.",
+  );
+
+export const purchaseSeparationPreviewInput = z.union([
+  z.strictObject({
+    purchaseId: purchaseShortcode,
+    receiptId: z.uuid().describe("The purchase merge's write receipt UUID."),
+  }),
+  z.strictObject({
+    purchaseId: purchaseShortcode,
+    reconcileId: reconcileReceiptId,
+  }),
+]);
+export type PurchaseSeparationPreviewInput = z.infer<
+  typeof purchaseSeparationPreviewInput
+>;
+
+export const purchaseSeparationExpectedState = z
+  .string()
+  .min(1)
+  .describe(
+    "Opaque state from preview_purchase_separation for this Purchase and receipt. Required when separating Purchases.",
+  );
+
+const signedMinorUnits = z.string().regex(/^-?\d+$/u);
+export const purchaseSeparationPreview = z.strictObject({
+  beforeMinor: signedMinorUnits.describe(
+    "Current signed Expense spend in USD cents.",
+  ),
+  afterMinor: signedMinorUnits.describe(
+    "Signed Expense spend in USD cents after separation.",
+  ),
+  expectedState: purchaseSeparationExpectedState,
+});
+
 /** One fold of duplicate bank bookings into their order, named by its receipt. */
 export const duplicateFoldUndoInput = z.strictObject({
   purchaseId: purchaseShortcode,
-  reconcileId: z
-    .uuid()
-    .describe("The fold, as named by reconcileId in the order's audit log."),
+  reconcileId: reconcileReceiptId,
+  expectedState: purchaseSeparationExpectedState.optional(),
 });
 export type DuplicateFoldUndoInput = z.infer<typeof duplicateFoldUndoInput>;
 

@@ -48,6 +48,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { writeReceipt } from "~/server/db/write-recorder-schema";
 import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
 const sha256 = (value: string) =>
@@ -2041,6 +2042,27 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     delete legacyReceipt.digestIncludesFx;
     delete legacyReceipt.survivorExpensesBefore;
     delete legacyReceipt.expenseDigestVersion;
+    // Model an original fold from before shared receipts and the FX digest.
+    const foldAudit = and(
+      eq(auditLog.entityKind, "purchase"),
+      eq(auditLog.entityId, survivorId),
+      sql`${auditLog.changes} #>> '{settlementSetConverged,to,foldId}' = ${folded.settlementFoldId}`,
+    );
+    const [audit] = await db
+      .select({
+        receiptId: sql<string>`${auditLog.changes} #>> '{mergeReceiptId,to}'`,
+      })
+      .from(auditLog)
+      .where(foldAudit);
+    if (!audit?.receiptId)
+      throw new Error("Expected a shared receipt to remove");
+    await db.delete(writeReceipt).where(eq(writeReceipt.id, audit.receiptId));
+    await db
+      .update(auditLog)
+      .set({
+        changes: sql`${auditLog.changes} - 'mergedFrom' - 'mergeReceiptId'`,
+      })
+      .where(foldAudit);
     await db.insert(decision).values({
       channel: receiptRow!.channel,
       subject: receiptRow!.subject,
@@ -2051,7 +2073,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       other: receiptRow!.other,
       actorKind: receiptRow!.actorKind,
       actorId: receiptRow!.actorId,
-      at: new Date(receiptRow!.at.getTime() + 1000),
+      at: new Date(receiptRow!.at.getTime() + ONE_HOUR_MS),
     });
 
     // Legacy pre-M1b receipt MUST still validate against the pre-M1b digest and undo cleanly.
@@ -2064,5 +2086,12 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     expect(undone.restoredLumpPurchaseIds).toEqual([lump1Id]);
     expect(undone.removedAllocationIds).toHaveLength(1);
     expect(await allocationDefects()).toEqual([]);
+    await expect(
+      undoOrderSettlementSetFold(
+        ctx.db,
+        { purchaseId: survivorId, foldId: folded.settlementFoldId },
+        ctx.actor,
+      ),
+    ).resolves.toEqual({ ...undone, replayed: true });
   });
 });

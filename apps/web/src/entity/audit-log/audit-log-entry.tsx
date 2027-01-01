@@ -668,7 +668,7 @@ export function AuditRecordRow({
               <MergeUndoControl
                 target={mergeTarget}
                 state={undoState}
-                onUndo={(target) => mergeUndo.undo(target)}
+                onUndo={mergeUndo.undo}
               />
             ) : null}
             {entry.provenance || changedCount > 0 ? (

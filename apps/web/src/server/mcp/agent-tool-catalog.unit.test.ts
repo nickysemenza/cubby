@@ -77,7 +77,11 @@ describe("agent tool catalog", () => {
       "propose_groups",
     ]);
     expect(actions("run", "mail_import")).toEqual(["command"]);
+    expect(actions("finance_read")).toContain("duplicate_fold_receipt");
     for (const purpose of ["mail_import", "photo_inventory"] as const) {
+      expect(actions("finance_read", purpose)).not.toContain(
+        "duplicate_fold_receipt",
+      );
       expect(actions("run_read", purpose)).not.toContain("repair_context");
       expect(actions("run_read", purpose)).not.toContain("browser_page");
       for (const tool of purchaseAgentToolCatalog(purpose)) {

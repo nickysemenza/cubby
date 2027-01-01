@@ -1339,7 +1339,9 @@ describe("recordTrace hops and fieldHops", () => {
         channel: "system",
         runId: sharedRun.id,
         changes: { notes: { from: null, to: "Audit note in same run" } },
-        createdAt: new Date("2027-01-01T00:00:00.000Z"),
+        // The receipt writer uses the PostgreSQL clock. Keep the audit after both receipts.
+        createdAt: sql`(SELECT max(${decision.at}) FROM ${decision}
+          WHERE ${decision.subject} = ${`repairWrite:${sharedRun.id}`}) + interval '1 millisecond'`,
       });
 
     const { hops, fieldHops } = await readRecordHops(

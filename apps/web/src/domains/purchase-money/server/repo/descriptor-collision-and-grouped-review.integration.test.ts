@@ -1785,7 +1785,12 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .where(eq(entityIdentity.id, lump.id));
     expect(donorEntity?.mergedIntoId).toBe(order.id);
 
-    // Clean undo restores donor Purchase, Expense, allocation, attachment, survivor notes, and clears redirect.
+    await db
+      .update(purchase)
+      .set({ displayLabel: "Updated order label", updatedAt: new Date() })
+      .where(eq(purchase.id, order.id));
+
+    // Undo restores the fold's changes and keeps the edited label.
     const undone = await undoGroupedDuplicateSettlementReconcile(
       ctx.db,
       ctx.actor,
@@ -1813,6 +1818,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .from(purchase)
       .where(eq(purchase.id, order.id));
     expect(restoredOrder!.notes).toBe("Order note before fold");
+    expect(restoredOrder!.displayLabel).toBe("Updated order label");
     // The points go back to the donor alone, so no total counts them twice.
     expect(restoredOrder).toMatchObject({
       pointsAccountId: null,
@@ -1863,16 +1869,40 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       );
     expect(donorDocsAfterUndo.map((d) => d.imageId)).toEqual([docImage.id]);
 
-    // Re-reconcile, then make a dependent edit on the survivor -> undo must refuse.
+    expect(
+      await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+        orderPurchaseId: order.id,
+      }),
+    ).toEqual([]);
+
+    const { order: editedOrder } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-EDIT-AFTER-FOLD",
+      date: "2026-12-11",
+      totalMinor: 6800n,
+    });
+    const { lump: newLump } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-12-12",
+      amountMinor: 6800n,
+    });
+    await db
+      .update(purchase)
+      .set({ notes: "Synthetic charge notes" })
+      .where(eq(purchase.id, newLump.id));
     const [groupAgain] = await findUnsettledOrdersWithBankDuplicatesDetailed(
       ctx.db,
-      { orderPurchaseId: order.id },
+      { orderPurchaseId: editedOrder.id },
     );
     const reconciledAgain = await applyGroupedDuplicateSettlementReconcile(
       ctx.db,
       ctx.actor,
       {
-        orderPurchaseId: order.id,
+        orderPurchaseId: editedOrder.id,
         candidateKey: groupAgain!.item.candidates[0]!.candidateKey,
         expectedReviewDigest: groupAgain!.item.reviewDigest,
       },
@@ -1880,13 +1910,13 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     await db
       .update(purchase)
       .set({ notes: "Edited after reconcile" })
-      .where(eq(purchase.id, order.id));
+      .where(eq(purchase.id, editedOrder.id));
     await expect(
       undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
-        orderPurchaseId: order.id,
+        orderPurchaseId: editedOrder.id,
         reconcileId: reconciledAgain.reconcileId,
       }),
-    ).rejects.toThrow(/changed afterward/u);
+    ).rejects.toThrow(/edited afterward/u);
 
     // Donor carrying an unsupported dependency (e.g. Shipment) is refused before fold.
     const { order: orderWithShipDonor } = await seedItemizedOrder({
@@ -2211,11 +2241,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       date: "2026-12-06",
       totalMinor: 7200n,
     });
-    const {
-      tx: donorTxA,
-      lump: donorLumpA,
-      allocExpense: donorExpA,
-    } = await seedBankLump({
+    const { lump: donorLumpA, allocExpense: donorExpA } = await seedBankLump({
       accountId: account.id,
       vendorId: vendor.id,
       memberId: member.id,
@@ -2312,15 +2338,30 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(redirectAfterUndo?.deletedAt).not.toBeNull();
 
     // (c1) Post-fold moved-transaction edit (status / updatedAt) MUST block undo cleanly.
+    const { order: transactionEditedOrder } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-UNDO-TX-EDIT",
+      date: "2026-12-06",
+      totalMinor: 7400n,
+    });
+    const { tx: editedTransaction } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-12-07",
+      amountMinor: 7400n,
+    });
     const [groupA2] = await findUnsettledOrdersWithBankDuplicatesDetailed(
       ctx.db,
-      { orderPurchaseId: orderA.id },
+      { orderPurchaseId: transactionEditedOrder.id },
     );
     const foldTxEdit = await applyGroupedDuplicateSettlementReconcile(
       ctx.db,
       ctx.actor,
       {
-        orderPurchaseId: orderA.id,
+        orderPurchaseId: transactionEditedOrder.id,
         candidateKey: groupA2!.item.candidates[0]!.candidateKey,
         expectedReviewDigest: groupA2!.item.reviewDigest,
       },
@@ -2328,10 +2369,10 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     await db
       .update(financialTransaction)
       .set({ status: "void", updatedAt: new Date(Date.now() + 5000) })
-      .where(eq(financialTransaction.id, donorTxA.id));
+      .where(eq(financialTransaction.id, editedTransaction.id));
     await expect(
       undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
-        orderPurchaseId: orderA.id,
+        orderPurchaseId: transactionEditedOrder.id,
         reconcileId: foldTxEdit.reconcileId,
       }),
     ).rejects.toThrow(/cannot be undone/u);
