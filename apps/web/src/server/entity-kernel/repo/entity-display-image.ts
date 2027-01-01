@@ -41,15 +41,7 @@ import type {
 import { productImagePurpose } from "@cubby/schemas/image-summary";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import {
-  and,
-  asc,
-  eq,
-  getTableColumns,
-  inArray,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -78,6 +70,7 @@ import {
 } from "~/server/generic/relatedness/repo/traversal";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { directAttachmentOrder } from "./direct-attachment-order";
 import { withRecordEmoji } from "./entity-emoji";
 
 const packagingPurpose = sqlEnumConstant(
@@ -1785,12 +1778,7 @@ const directAttachmentRows = (
         notDeleted(image),
       ),
     )
-    .orderBy(
-      asc(entityAttachment.entityId),
-      asc(entityAttachment.sortOrder),
-      asc(entityAttachment.createdAt),
-      asc(image.id),
-    );
+    .orderBy(...directAttachmentOrder);
 
 type DirectAttachmentRowInput = Parameters<typeof mapImages>[0] extends
   | Array<infer Row>

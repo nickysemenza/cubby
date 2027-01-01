@@ -163,7 +163,8 @@ package struct EntityEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { startSave() }
                         .disabled(
-                            !(model?.canSave ?? false) || !handoffRequiredFields.isEmpty
+                            !(model?.canSave(addingPhotos: !selections.isEmpty) ?? false)
+                                || !handoffRequiredFields.isEmpty
                                 || isSaving || !canSendEdits
                         )
                         .accessibilityIdentifier("editor.\(key.rawValue).save")
@@ -308,8 +309,11 @@ package struct EntityEditorSheet: View {
             }
             if let banner = saveFailure(model) {
                 Section {
-                    ActionFailureNotice(message: banner, canRetry: model.canSave && !isSaving && canSendEdits)
-                    {
+                    ActionFailureNotice(
+                        message: banner,
+                        canRetry: model.canSave(addingPhotos: !selections.isEmpty) && !isSaving
+                            && canSendEdits
+                    ) {
                         startSave()
                     }
                     EditorConflictReview(model: model)
@@ -324,8 +328,7 @@ package struct EntityEditorSheet: View {
                 sourceOptions(model).disabled(!model.canEditDraft)
             #endif
             if descriptor.acceptsImages, model.canEditDraft,
-                model.createFields?.contains("pendingImageIds") != false,
-                model.updateFields.map({ fields in Self.imageKeys.contains(where: fields.contains) }) ?? true
+                model.canAddImages || model.canRemoveImages || model.canReorderImages
             {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
@@ -580,7 +583,9 @@ package struct EntityEditorSheet: View {
             let label = descriptor.field(resolutionAction.field)?.label ?? resolutionAction.field
             resolutionNotice = "That choice is no longer available for \(label). Review the current value."
         }
-        loaded.stage(stagedValues)
+        if !stagedValues.isEmpty, !loaded.stage(stagedValues), resolutionNotice == nil {
+            resolutionNotice = "Review the current fields. This editor couldn’t apply the suggested values."
+        }
         seedPickedTitles(loaded)
     }
 
@@ -606,7 +611,9 @@ package struct EntityEditorSheet: View {
     }
 
     private func save() async {
-        guard let model, model.canSave, handoffRequiredFields.isEmpty, canSendEdits else { return }
+        guard let model, model.canSave(addingPhotos: !selections.isEmpty),
+            handoffRequiredFields.isEmpty, canSendEdits
+        else { return }
         if !selections.isEmpty {
             isUploading = true
             defer { isUploading = false }

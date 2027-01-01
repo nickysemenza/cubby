@@ -6,7 +6,7 @@ import { shortcodeSchema } from "./identifiers";
 export const ENTITY_BULK_MUTATION_MAX_IDS = 500;
 
 /** An opaque revision from the server's editor presentation. */
-export const editorRevisionSchema = z.string().min(1).max(128);
+export const editorRevisionSchema = z.string().min(1).max(160);
 
 /** Canonical saved scalars only; expanded records are a separate read. */
 export const entityMutationItem = z

@@ -15,12 +15,14 @@ import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 import type { EntityKernelEntity } from "./contracts";
 import { entityMetadataLoaders } from "./metadata/loaders";
 import { loadShipmentIdentityGuard } from "./plugins";
+import { readPurchaseAttachmentOrder } from "./repo/direct-attachment-order";
 import {
   lockMutationReceiptFields,
   readEditorReceiptFields,
 } from "./repo/mutation-receipt";
 
 const shipmentTrackingFields = ["trackingNumber", "extraTrackingNumbers"];
+const purchaseGalleryChanges = ["removeImageIds", "imageOrder"];
 const historicalReferences: Partial<
   Record<EntityKernelEntity, readonly string[]>
 > = {
@@ -52,6 +54,12 @@ async function editorFields(entity: EntityKernelEntity) {
     editIntents.update.flatMap((intent) => editIntents.fields[intent] ?? []),
   );
   const compare = [...editable];
+  // Gallery commands are inputs, not stored scalar fields. An append uses the
+  // current gallery. Removal and reorder also require its opening revision.
+  if (entity === "purchase") {
+    for (const key of ["pendingImageIds", ...purchaseGalleryChanges])
+      editable.add(key);
+  }
   if (historicalReferences[entity] === undefined) {
     const unsupported = compare.find((key) => !readsStoredField(entity, key));
     if (unsupported !== undefined)
@@ -79,9 +87,19 @@ const revisionIdentity = z.looseObject({
 export async function editorRevision(
   entity: EntityKernelEntity,
   detail: unknown,
+  native = false,
 ): Promise<string | undefined> {
   const fields = await editorFields(entity);
-  return fields && revisionDigest(entity, detail, fields.compare);
+  if (!fields) return undefined;
+  const scalar = await revisionDigest(entity, detail, fields.compare);
+  if (entity !== "purchase" || !native) return scalar;
+  const { attachments } = z
+    .object({
+      attachments: z.array(z.object({ id: z.string() })),
+    })
+    .parse(detail);
+  const gallery = await sha256CanonicalJson(attachments.map(({ id }) => id));
+  return `${scalar}.${gallery}`;
 }
 
 /** Call within the list's read snapshot so the tokens describe the shown rows. */
@@ -169,6 +187,21 @@ export async function prepareEditorRevisionCheck(
       "CONSTRAINT_VIOLATION",
       `The ${ENTITY_LABEL[entity]} editor revision only covers fields in its edit form.`,
     );
+  const galleryToken =
+    entity === "purchase"
+      ? /^(?<scalar>1\.[0-9a-f]{64})\.(?<gallery>[0-9a-f]{64})$/u.exec(
+          expectedRevision,
+        )?.groups
+      : undefined;
+  const { scalar = expectedRevision, gallery } = galleryToken ?? {};
+  const checksGallery =
+    entity === "purchase" &&
+    purchaseGalleryChanges.some((field) => submitted[field] !== undefined);
+  if (checksGallery && !gallery)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Open this Purchase again before removing or reordering its photos.",
+    );
   const shipment =
     entity === "shipment" ? await loadShipmentIdentityGuard() : undefined;
   return async (db: Database): Promise<void> => {
@@ -182,13 +215,18 @@ export async function prepareEditorRevisionCheck(
       [...compare, "updatedAt"],
       historicalReferences[entity],
     );
-    if (
-      !current ||
-      (await revisionDigest(entity, current, compare)) !== expectedRevision
-    )
+    if (!current || (await revisionDigest(entity, current, compare)) !== scalar)
       throw createAppError(
         "RECORD_EDIT_STALE",
         `${ENTITY_LABEL[entity]} changed or is no longer available. Reload it before saving.`,
       );
+    if (checksGallery) {
+      const attachmentIds = await readPurchaseAttachmentOrder(db, id);
+      if ((await sha256CanonicalJson(attachmentIds)) !== gallery)
+        throw createAppError(
+          "RECORD_EDIT_STALE",
+          "Purchase photos changed. Reload the record to review the current order before saving.",
+        );
+    }
   };
 }

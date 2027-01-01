@@ -179,7 +179,8 @@ struct NativeReadPresentationTests {
         #expect(!model.canEditDraft)
         await model.load()
         #expect(model.loadError == nil)
-        #expect(Set(model.visibleFields.map(\.key)) == ["locationId", "observedOn", "notes"])
+        #expect(model.visibleFields.map(\.key) == ["locationId", "observedOn", "notes"])
+        #expect(model.sections.flatMap(\.fields) == ["locationId", "observedOn", "notes"])
         #expect(!model.isDirty)
         #expect(model.stage(["notes": "Inspect the lower leaves"]))
         #expect(!model.stage(["kind": "note"]))
@@ -195,6 +196,153 @@ struct NativeReadPresentationTests {
             "locationId": "LOC-2345", "observedOn": "2026-12-30", "notes": "Inspect the lower leaves",
         ]
         #expect(data == [drafted, drafted])
+    }
+
+    @Test(arguments: [EntityKey.recipe, .purchase])
+    func ordinaryGalleryEditsSendPendingUploadsWithoutRewritingExistingPhotos(entity: EntityKey) async throws
+    {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let id = entity == .recipe ? "RCP-2345" : "PUR-2345"
+        let field = entity == .recipe ? "name" : "vendorId"
+        let value: JSONValue = entity == .recipe ? "Synthetic recipe" : "VND-2345"
+        let existing = ImageCode("IMG-2345")
+        let pending = ImageCode("IMG-3456")
+        let fields = [field, "pendingImageIds"]
+        let revision: String? = entity == .purchase ? "fresh" : nil
+        let (client, seen) = try client { wire in
+            if wire.path.hasSuffix("entity.mutate") {
+                return (200, ["action": wire.body["action"] ?? .null, "item": ["id": .string(id)]])
+            }
+            if wire.path.hasSuffix("entity.list") {
+                return (
+                    200,
+                    Self.listPage(
+                        plan: Self.listPlan(
+                            columns: [field], createFields: .array(fields.map(JSONValue.string))))
+                )
+            }
+            return (
+                200,
+                .object([
+                    "id": .string(id), field: value, "attachments": [["id": .string(existing.rawValue)]],
+                    "presentation": Self.detailPlan(fields: fields, revision: revision),
+                ])
+            )
+        }
+        let descriptor = EntityCatalog[entity]
+        let create = GenericEntityEditModel(
+            descriptor: descriptor, mode: .create(prefill: [field: value]), client: client,
+            nativePresentation: true)
+        await create.load()
+        #expect(create.canAddImages && !create.canRemoveImages && !create.canReorderImages)
+        create.pendingUploads = [pending]
+        #expect(await create.save())
+
+        let update = GenericEntityEditModel(
+            descriptor: descriptor, mode: .update(id: id), client: client, nativePresentation: true)
+        await update.load()
+        #expect(update.canAddImages && !update.canRemoveImages && !update.canReorderImages)
+        #expect(update.imageOrder == [existing])
+        #expect(!update.canSave)
+        #expect(update.canSave(addingPhotos: true))
+        update.removedImages = [existing]
+        update.imageOrder = []
+        #expect(!update.canSave)
+        #expect(await update.save() == false)
+        update.removedImages = []
+        update.imageOrder = [existing]
+        update.pendingUploads = [pending]
+        #expect(await update.save())
+
+        let writes = seen.requests.withLock { $0.filter { $0.path.hasSuffix("entity.mutate") }.map(\.body) }
+        #expect(
+            writes.map { $0["data"] } == [
+                .object([field: value, "pendingImageIds": ["IMG-3456"]]),
+                ["pendingImageIds": ["IMG-3456"]],
+            ])
+        #expect(writes.last?["expectedRevision"] == revision.map(JSONValue.string))
+    }
+
+    @Test func stalePurchaseGalleryRetainsTheOpeningRevisionAndPhotoEdits() async throws {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let openingPlan = Self.detailPlan(
+            fields: ["notes", "pendingImageIds", "removeImageIds", "imageOrder"],
+            revision: "1.scalar.gallery")
+        let (client, seen) = try client { wire in
+            if wire.path.hasSuffix("entity.mutate") {
+                return (
+                    409,
+                    [
+                        "code": "CONFLICT", "reason": "RECORD_EDIT_STALE", "message": "Photos changed.",
+                    ]
+                )
+            }
+            return (
+                200,
+                [
+                    "id": "PUR-2345", "notes": "Opening",
+                    "attachments": [["id": "IMG-2345"], ["id": "IMG-3456"], ["id": "IMG-4567"]],
+                    "presentation": openingPlan,
+                ]
+            )
+        }
+        let model = GenericEntityEditModel(
+            descriptor: EntityCatalog[.purchase], mode: .update(id: "PUR-2345"),
+            client: client, nativePresentation: true)
+        await model.load()
+        #expect(model.canAddImages && model.canRemoveImages && model.canReorderImages)
+        model.removedImages = [ImageCode("IMG-2345")]
+        model.imageOrder = [ImageCode("IMG-4567"), ImageCode("IMG-3456")]
+        #expect(model.canSave)
+        #expect(await model.save() == false)
+        #expect(model.editConflict && model.isDirty)
+        #expect(!model.canSave)
+        #expect(model.imageOrder == [ImageCode("IMG-4567"), ImageCode("IMG-3456")])
+        #expect(model.removedImages == [ImageCode("IMG-2345")])
+        let request = try #require(seen.requests.withLock { $0.last?.body })
+        #expect(request["expectedRevision"] == "1.scalar.gallery")
+        #expect(
+            request["data"] == [
+                "removeImageIds": ["IMG-2345"], "imageOrder": ["IMG-4567", "IMG-3456"],
+            ])
+    }
+
+    @Test func taskKeepsItsParentAndBlockersInOrdinaryDrafts() async throws {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let (client, _) = try client { wire in
+            if wire.path.hasSuffix("entity.list") {
+                return (
+                    200,
+                    Self.listPage(
+                        plan: Self.listPlan(
+                            columns: ["name"], createFields: ["name", "parentTaskId"]))
+                )
+            }
+            return (
+                200,
+                [
+                    "id": "TSK-2345", "name": "Synthetic task", "parentTaskId": "TSK-3456",
+                    "blockedByIds": [],
+                    "presentation": Self.detailPlan(fields: ["name", "parentTaskId", "blockedByIds"]),
+                ]
+            )
+        }
+        let descriptor = EntityCatalog[.task]
+        let create = GenericEntityEditModel(
+            descriptor: descriptor,
+            mode: .create(prefill: ["name": "Synthetic task", "parentTaskId": "TSK-3456"]),
+            client: client, nativePresentation: true)
+        await create.load()
+        #expect(create.sections.flatMap(\.fields) == ["name", "parentTaskId"])
+        #expect(create.createBody()["parentTaskId"] == "TSK-3456")
+        let update = GenericEntityEditModel(
+            descriptor: descriptor, mode: .update(id: "TSK-2345"), client: client, nativePresentation: true)
+        await update.load()
+        #expect(update.canEditDraft)
+        #expect(update.stage(["parentTaskId": .null, "blockedByIds": ["TSK-4567"]]))
+        let patch = try update.patch()
+        #expect(patch.cleared == ["parentTaskId"])
+        #expect(patch.values == ["blockedByIds": ["TSK-4567"]])
     }
 
     @Test func anUnknownCreateFieldBlocksSubmission() async throws {

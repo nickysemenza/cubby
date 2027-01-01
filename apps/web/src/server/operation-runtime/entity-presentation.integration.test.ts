@@ -5,6 +5,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { recordPrice } from "~/domains/price/server/repo/price";
 import {
   entityListMetaSchema,
@@ -25,6 +26,10 @@ import {
   callMcpTool,
   kernelRequestContext,
 } from "~/server/testing/mcp-test-utils";
+import {
+  ingredientRef,
+  insertEntityAttachments,
+} from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { createOperationDispatch } from "./operation-dispatch.server";
@@ -75,9 +80,9 @@ describe("negotiated HTTP entity presentation", () => {
         ),
     });
     return async (
-      operation: "entity.detail" | "entity.list",
+      operation: "entity.detail" | "entity.list" | "entity.mutate",
       input: object,
-      status = 200,
+      status: number | readonly number[] = 200,
     ) => {
       executedSql.length = 0;
       const started = performance.now();
@@ -87,21 +92,32 @@ describe("negotiated HTTP entity presentation", () => {
           headers: {
             "content-type": "application/json",
             ...(browser && { "x-cubby-surface": "browser" }),
+            ...(operation === "entity.mutate" && {
+              "idempotency-key": crypto.randomUUID(),
+            }),
           },
           body: JSON.stringify({ operation, input }),
         }),
       );
       const body = await response.text();
       const elapsed = performance.now() - started;
-      if (response.status !== status)
+      const allowedStatuses = typeof status === "number" ? [status] : status;
+      if (!allowedStatuses.includes(response.status))
         throw new Error(
-          `Expected HTTP ${status}, received ${response.status}: ${body}`,
+          `Expected HTTP ${allowedStatuses.join(" or ")}, received ${response.status}: ${body}`,
         );
       const queries = executedSql.length;
-      const data = response.ok
-        ? responseData.parse(JSON.parse(body)).data
-        : undefined;
-      return { data, bytes: Buffer.byteLength(body), queries, elapsed };
+      const payload: unknown = JSON.parse(body);
+      const data = response.ok ? responseData.parse(payload).data : undefined;
+      const reason = response.ok ? undefined : wireRecord.parse(payload).reason;
+      return {
+        data,
+        reason,
+        status: response.status,
+        bytes: Buffer.byteLength(body),
+        queries,
+        elapsed,
+      };
     };
   }
 
@@ -537,6 +553,248 @@ describe("negotiated HTTP entity presentation", () => {
         entity === "purchase",
       );
     }
+  });
+
+  async function openGalleryEditor(entity: "recipe" | "purchase") {
+    const makeImage = () =>
+      createUploadedImageRecord(ctx.db, {
+        key: `images/${crypto.randomUUID()}.jpg`,
+        filename: "synthetic.jpg",
+        contentType: "image/jpeg",
+        size: 100,
+      });
+    const [first, second, appended] = await Promise.all([
+      makeImage(),
+      makeImage(),
+      makeImage(),
+    ]);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic attachment vendor",
+    });
+    const ingredient = await insertWithShortcode(ctx.db, "ingredient", {
+      name: "Synthetic recipe ingredient",
+    });
+    const project = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic shared photo owner",
+    });
+    await insertEntityAttachments(ctx.db, {
+      entityId: project.id,
+      imageId: first.id,
+    });
+    const createData =
+      entity === "recipe"
+        ? {
+            name: "Synthetic recipe with photos",
+            sections: [
+              {
+                ingredients: [ingredientRef(ingredient.shortcode)],
+                instructions: [{ instruction: "Simmer" }],
+              },
+            ],
+          }
+        : { vendorId: vendor.shortcode, date: "2026-10-01" };
+    const http = httpSession("native");
+    const presentation = presentationFor("native");
+    const list = await http("entity.list", {
+      entity,
+      filters: {},
+      presentation,
+    });
+    expect(listPage.parse(list.data).meta.presentation?.createFields).toContain(
+      "pendingImageIds",
+    );
+    const created = await http("entity.mutate", {
+      action: "create",
+      entity,
+      data: {
+        ...createData,
+        pendingImageIds: [first.shortcode, second.shortcode],
+      },
+    });
+    const {
+      item: { id },
+    } = z.object({ item: z.object({ id: z.string() }) }).parse(created.data);
+    const { detailOutput } = await loadEntityDetailSchemas(entity);
+    const open = async () => {
+      const reply = await http("entity.detail", {
+        entity,
+        shortcode: id,
+        presentation,
+      });
+      return {
+        order: z
+          .object({
+            attachments: z.array(z.object({ id: z.string() })),
+          })
+          .parse(reply.data)
+          .attachments.map((item) => item.id),
+        plan: detailOutput.parse(reply.data).presentation,
+      };
+    };
+    const opened = await open();
+    expect(opened.order).toEqual([first.shortcode, second.shortcode]);
+    expect(opened.plan?.editor?.intents.full).toEqual(
+      expect.arrayContaining([
+        "pendingImageIds",
+        "removeImageIds",
+        "imageOrder",
+      ]),
+    );
+    return {
+      first: first.shortcode,
+      second: second.shortcode,
+      appended: appended.shortcode,
+      opened,
+      open,
+      http,
+      update: { action: "update", entity, id },
+    };
+  }
+
+  it("preserves native Recipe photo addition, reorder and removal", async () => {
+    const { first, second, appended, http, open, update } =
+      await openGalleryEditor("recipe");
+    await http("entity.mutate", {
+      ...update,
+      data: { pendingImageIds: [appended] },
+    });
+    expect((await open()).order).toEqual([first, second, appended]);
+    await http("entity.mutate", {
+      ...update,
+      data: { imageOrder: [appended, second], removeImageIds: [first] },
+    });
+    expect((await open()).order).toEqual([appended, second]);
+  });
+
+  it("serializes competing Purchase photo edits and appends without overwriting a newer order", async () => {
+    const { first, second, appended, http, open, opened, update } =
+      await openGalleryEditor("purchase");
+    const expectedRevision = z.string().parse(opened.plan?.revision);
+    await http("entity.mutate", {
+      ...update,
+      data: { imageOrder: [second, first] },
+    });
+    const current = await open();
+    expect(current.order).toEqual([second, first]);
+    // The gallery-only reorder advanced its revision without changing the scalar fingerprint.
+    const scalarRevision = (revision?: string) =>
+      revision?.split(".").slice(0, 2).join(".");
+    expect(scalarRevision(current.plan?.revision)).toBe(
+      scalarRevision(expectedRevision),
+    );
+    expect(current.plan?.revision).not.toBe(expectedRevision);
+    await http(
+      "entity.mutate",
+      {
+        ...update,
+        expectedRevision: scalarRevision(expectedRevision),
+        data: { removeImageIds: [first] },
+      },
+      400,
+    );
+    const stale = await http(
+      "entity.mutate",
+      { ...update, expectedRevision, data: { removeImageIds: [first] } },
+      409,
+    );
+    expect(stale.reason).toBe("RECORD_EDIT_STALE");
+    await http("entity.mutate", {
+      ...update,
+      expectedRevision,
+      data: { pendingImageIds: [appended] },
+    });
+    const added = await open();
+    expect(added.order).toEqual([second, first, appended]);
+
+    const removedOrder = [appended, second];
+    const remove = {
+      ...update,
+      expectedRevision: added.plan?.revision,
+      data: { imageOrder: removedOrder, removeImageIds: [first] },
+    };
+    const movedOrder = [first, appended, second];
+    const [removed, moved] = await Promise.all([
+      http("entity.mutate", remove, [200, 409]),
+      http(
+        "entity.mutate",
+        { ...remove, data: { imageOrder: movedOrder } },
+        [200, 409],
+      ),
+    ]);
+    expect([removed.status, moved.status].toSorted((a, b) => a - b)).toEqual([
+      200, 409,
+    ]);
+    expect(
+      [removed, moved].find((result) => result.status === 409)?.reason,
+    ).toBe("RECORD_EDIT_STALE");
+    const winner = await open();
+    expect(winner.order).toEqual(
+      removed.status === 200 ? removedOrder : movedOrder,
+    );
+    if (removed.status === 409) {
+      await http("entity.mutate", {
+        ...remove,
+        expectedRevision: winner.plan?.revision,
+      });
+    }
+    expect((await open()).order).toEqual(removedOrder);
+  });
+
+  it("projects Task's ordinary parent and blockers and accepts both through native writes", async () => {
+    const parent = await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic task parent",
+    });
+    const blocker = await insertWithShortcode(ctx.db, "task", {
+      name: "Synthetic task blocker",
+    });
+    const http = httpSession("native");
+    const entity = "task";
+    const presentation = presentationFor("native");
+    const listed = await http("entity.list", {
+      entity,
+      filters: {},
+      presentation,
+    });
+    const create = listPage.parse(listed.data).meta.presentation?.createFields;
+    expect(create).toContain("parentTaskId");
+    expect(create).not.toContain("blockedByIds");
+    expect(create).not.toContain("sortOrder");
+    const created = await http("entity.mutate", {
+      action: "create",
+      entity,
+      data: {
+        name: "Synthetic subtask",
+        parentTaskId: parent.shortcode,
+        trade: "planning",
+      },
+    });
+    const {
+      item: { id },
+    } = z.object({ item: z.object({ id: z.string() }) }).parse(created.data);
+    const { detailOutput } = await loadEntityDetailSchemas(entity);
+    const open = async () =>
+      detailOutput.parse(
+        (await http("entity.detail", { entity, shortcode: id, presentation }))
+          .data,
+      );
+    const opening = await open();
+    expect(readPathValue(opening, "parentTaskId")).toBe(parent.shortcode);
+    expect(opening.presentation?.editor?.intents.full).toEqual(
+      expect.arrayContaining(["parentTaskId", "blockedByIds"]),
+    );
+    expect(opening.presentation?.editor?.intents.full).not.toContain("notes");
+    expect(opening.presentation?.editor?.intents.full).not.toContain(
+      "sortOrder",
+    );
+    await http("entity.mutate", {
+      action: "update",
+      entity,
+      id,
+      data: { parentTaskId: null, blockedByIds: [blocker.shortcode] },
+    });
+    const saved = await open();
+    expect(readPathValue(saved, "parentTaskId")).toBeNull();
+    expect(readPathValue(saved, "blockedByIds")).toEqual([blocker.shortcode]);
   });
 
   it("offers the descendant filter on empty Project relations", async () => {

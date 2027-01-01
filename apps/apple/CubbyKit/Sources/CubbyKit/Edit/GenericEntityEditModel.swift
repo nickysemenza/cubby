@@ -40,7 +40,7 @@ public final class GenericEntityEditModel {
     public private(set) var isLoading = false
     /// The saved record's id: the created id, or the updated record's own.
     public private(set) var savedID: String?
-    public private(set) var createFields: Set<String>?
+    public private(set) var createFields: [String]?
 
     /// Uploaded-but-unattached image ids, attached by the save (`pendingImageIds`).
     public var pendingUploads: [ImageCode] = []
@@ -73,7 +73,7 @@ public final class GenericEntityEditModel {
         self.nativePresentation = nativePresentation
         self.updateField = updateField
         self.suppressDefaultKeys = suppressDefaultKeys
-        self.createFields = createFields.map(Set.init)
+        self.createFields = createFields
         self.draft = [:]
         switch mode {
         case .create(let prefill):
@@ -148,7 +148,7 @@ public final class GenericEntityEditModel {
             loadError = "Update Cubby or open the list on web to create this record."
             return
         }
-        createFields = Set(fields)
+        createFields = fields
         seedCreateDraft(prefill: prefill)
         initialDraft = draft
     }
@@ -252,7 +252,7 @@ public final class GenericEntityEditModel {
     }
 
     private func editableFields(in record: JSONValue) -> [FieldDescriptor] {
-        let roster = updateFields.map { $0.compactMap(descriptor.field) } ?? descriptor.fields
+        let roster = orderedKeys.map { $0.compactMap(descriptor.field) } ?? descriptor.fields
         let fields = roster.filter { field in
             field.controlKind != nil && participates(field)
                 && !(descriptor.key == .product && ProductColorOut.storedKeys.contains(field.key))
@@ -286,7 +286,7 @@ public final class GenericEntityEditModel {
     public var sections: [EditSection] {
         let visibleKeys = presentedFields.map(\.key)
         let sections = descriptor.presentation.editSections
-        guard updateFields != nil else {
+        guard orderedKeys != nil else {
             let visible = Set(visibleKeys)
             return sections.compactMap { section in
                 let fields = section.fields.filter(visible.contains)
@@ -308,6 +308,10 @@ public final class GenericEntityEditModel {
             }
         }
         return ordered
+    }
+
+    private var orderedKeys: [String]? {
+        isCreate && nativePresentation ? createFields : updateFields
     }
 
     /// A create field the server rejects absent (`requiredOnCreate`); update never requires.
@@ -396,6 +400,16 @@ public final class GenericEntityEditModel {
 
     public var hasImageChanges: Bool {
         !pendingUploads.isEmpty || !removedImages.isEmpty || imageOrderChanged
+    }
+
+    public var canAddImages: Bool { imageField("pendingImageIds") }
+    public var canRemoveImages: Bool { imageField("removeImageIds") }
+    public var canReorderImages: Bool { imageField("imageOrder") }
+
+    private var canApplyImageChanges: Bool {
+        (pendingUploads.isEmpty || canAddImages)
+            && (removedImages.isEmpty || canRemoveImages)
+            && (!imageOrderChanged || canReorderImages)
     }
 
     private var imageOrderChanged: Bool {
@@ -531,8 +545,11 @@ public final class GenericEntityEditModel {
         return errors
     }
 
-    public var canSave: Bool {
-        guard !isSaving, !isLoading else { return false }
+    public var canSave: Bool { canSave(addingPhotos: false) }
+
+    /// A selection counts before the sheet uploads its bytes and assigns upload ids.
+    public func canSave(addingPhotos: Bool) -> Bool {
+        guard !isSaving, !isLoading, canApplyImageChanges, !addingPhotos || canAddImages else { return false }
         switch mode {
         case .create:
             return canEditDraft && dateRangeErrors(for: draft).isEmpty && missingRequiredKeys.isEmpty
@@ -541,7 +558,7 @@ public final class GenericEntityEditModel {
             do {
                 let currentPatch = try patch()
                 guard dateRangeErrors(for: currentPatch.values).isEmpty else { return false }
-                return hasImageChanges || !currentPatch.isEmpty
+                return addingPhotos || hasImageChanges || !currentPatch.isEmpty
             } catch {
                 return true
             }
@@ -564,6 +581,10 @@ public final class GenericEntityEditModel {
     @discardableResult
     public func save() async -> Bool {
         guard !isSaving, !isLoading, isCreate ? canEditDraft : canSubmitUpdate else { return false }
+        guard canApplyImageChanges else {
+            bannerError = "This editor can’t save those photo changes."
+            return false
+        }
         isSaving = true
         fieldErrors = [:]
         nestedErrors = [:]

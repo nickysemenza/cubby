@@ -21,6 +21,8 @@ import { editorRevision } from "~/server/entity-kernel/editor-revision";
 import { entityMetadataLoaders } from "~/server/entity-kernel/metadata/loaders";
 import { isDirectMember } from "~/server/lib/member-actor";
 
+import { nativeEditorFields } from "./native-editor-fields.server";
+
 type Section = DetailPresentation["sections"][number];
 
 /** Project placement from the existing planner. Read state still belongs to each renderer. */
@@ -86,19 +88,19 @@ export async function entityDetailPresentation(
       : [],
   );
   const placement = detailPlacement(entity, request.surface, allowed);
-  const intents = placement.actions.includes("edit")
-    ? (await entityMetadataLoaders[entity]()).editIntents
-    : null;
+  const editor = placement.actions.includes("edit")
+    ? await detailEditor(entity, request.surface)
+    : undefined;
   return {
     ...request,
     ...placement,
-    ...(intents?.update.length && {
-      revision: await editorRevision(entity, detail),
-      editor: {
-        intents: Object.fromEntries(
-          intents.update.map((id) => [id, [...(intents.fields[id] ?? [])]]),
-        ),
-      },
+    ...(editor && {
+      revision: await editorRevision(
+        entity,
+        detail,
+        request.surface === "native",
+      ),
+      editor,
     }),
   };
 }
@@ -132,6 +134,23 @@ export const webListWorkflows: Readonly<
   shopOrder: { actions: receiptActions },
   task: { actions: ["createProjectFrom"] },
 };
+
+async function detailEditor(
+  entity: EntityKernelEntity,
+  surface: PresentationRequest["surface"],
+): Promise<DetailPresentation["editor"]> {
+  if (surface === "native") {
+    const fields = await nativeEditorFields(entity, "update");
+    return fields ? { intents: { full: fields } } : undefined;
+  }
+  const { editIntents } = await entityMetadataLoaders[entity]();
+  if (!editIntents?.update.length) return undefined;
+  return {
+    intents: Object.fromEntries(
+      editIntents.update.map((id) => [id, [...(editIntents.fields[id] ?? [])]]),
+    ),
+  };
+}
 
 export async function entityListPresentation(
   entity: Entity,
@@ -176,14 +195,10 @@ export async function entityListPresentation(
           ]),
         ]
       : [];
-  const intents =
+  const createFields =
     request.surface === "native" && actions.includes("create")
-      ? (await entityMetadataLoaders[entity]()).editIntents
-      : null;
-  const fullCreate = intents?.create.includes("full") ? "full" : "create";
-  const createFields = intents?.create.includes(fullCreate)
-    ? intents.fields[fullCreate]?.filter((key) => model.create.includes(key))
-    : undefined;
+      ? await nativeEditorFields(entity, "create")
+      : undefined;
   return {
     ...request,
     columns: embedded ? [...embedded] : columns.map(columnId),
