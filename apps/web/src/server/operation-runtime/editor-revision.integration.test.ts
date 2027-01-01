@@ -41,16 +41,18 @@ import { createOperationDispatch } from "./operation-dispatch.server";
 describe("HTTP editor revisions", () => {
   const ctx = withTestDb("web");
 
-  const seedPrice = async () => {
+  const seedPrice = async ({ withSeller = true } = {}) => {
     const product = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic priced item",
     });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic price seller",
-    });
+    const seller = withSeller
+      ? await insertFieldsFixture(ctx.db, "vendor", {
+          name: "Synthetic price seller",
+        })
+      : null;
     return insertFieldsFixture(ctx.db, "price", {
       productId: product.id,
-      vendorId: vendor.id,
+      vendorId: seller?.id ?? null,
       seenOn: "2026-04-10",
       price: 250n,
       amountValue: 2,
@@ -388,6 +390,47 @@ describe("HTTP editor revisions", () => {
     expect(await priceAudits(saved.id)).toEqual([
       { changes: { vendorId: { from: saved.vendorId, to: null } } },
     ]);
+  });
+
+  it("checks a Price seller created behind the lock without a new timestamp", async () => {
+    const saved = await seedPrice({ withSeller: false });
+    const opened = await detail(saved.shortcode);
+    const { winner: seller, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ markWinnerReady, releaseSignal }) =>
+        withTransactionDatabase(ctx.db, async (db) => {
+          const seller = await insertFieldsFixture(db, "vendor", {
+            name: "Synthetic new seller",
+          });
+          await getDb(db)
+            .update(price)
+            .set({ vendorId: seller.id, updatedAt: saved.updatedAt })
+            .where(eq(price.id, saved.id));
+          markWinnerReady();
+          await releaseSignal;
+          return seller;
+        }),
+      loser: () =>
+        request(
+          "entity.mutate",
+          {
+            action: "update",
+            entity: "price",
+            id: saved.shortcode,
+            expectedRevision: opened.presentation.revision,
+            data: { vendorId: null },
+          },
+          { attempt: null },
+        ),
+    });
+    expect(loser).toMatchObject({
+      status: 409,
+      json: { reason: "RECORD_EDIT_STALE" },
+    });
+    expect(await detail(saved.shortcode)).toMatchObject({
+      vendorId: seller.shortcode,
+      updatedAt: opened.updatedAt,
+    });
+    expect(await priceAudits(saved.id)).toEqual([]);
   });
 
   it("serializes two guarded HTTP saves and replays the winner's original attempt", async () => {
@@ -769,6 +812,7 @@ describe("HTTP editor revisions", () => {
   });
 
   it("adds no database queries to negotiated details", async () => {
+    const quote = await seedPrice();
     const seller = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic query-count seller",
     });
@@ -782,6 +826,7 @@ describe("HTTP editor revisions", () => {
     const wish = await seedWishlist();
     const phone = await seedDevice();
     for (const [entity, shortcode] of [
+      ["price", quote.shortcode],
       ["shipment", parcel.shortcode],
       ["purchase", receipt.shortcode],
       ["wishlistItem", wish.shortcode],

@@ -88,14 +88,18 @@ function receiptReferenceSql(
   field: string,
   policy: ReceiptOptions["referencePolicy"],
 ) {
-  const liveOnly = Array.isArray(policy) && !policy.includes(field);
-  const shortcode = sql`(SELECT ref.shortcode FROM ${target} ref WHERE ref.id=${uuid}
-    ${liveOnly ? sql`AND ${notDeleted("ref")}` : sql.empty()})`;
-  // After waiting for the owner row PostgreSQL can see its new FK, but the
-  // reference lookup still uses the statement's older snapshot.
-  return policy === "stored-identities"
-    ? sql`coalesce(${shortcode}, ${uuid}::text)`
-    : shortcode;
+  const lookup = (value: SQL) =>
+    sql`(SELECT ${value} FROM ${target} ref WHERE ref.id=${uuid})`;
+  if (policy === undefined) return lookup(sql`ref.shortcode`);
+
+  const hideRetired = Array.isArray(policy) && !policy.includes(field);
+  const referenceValue = hideRetired
+    ? sql`CASE WHEN ${notDeleted("ref")} THEN to_jsonb(ref.shortcode) ELSE 'null'::jsonb END`
+    : sql`to_jsonb(ref.shortcode)`;
+  // A known retired target can explicitly return JSON null to match detail.
+  // After waiting for the owner row, PostgreSQL can see a new FK whose target
+  // is missing from the statement's snapshot. Its UUID cannot match a picker.
+  return sql`coalesce(${lookup(referenceValue)}, to_jsonb(${uuid}::text))`;
 }
 
 /**
