@@ -374,6 +374,73 @@ describe("negotiated HTTP entity presentation", () => {
     }
   });
 
+  it("projects browser workflows and their row fields only for the member's ordinary page", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic shipment seller",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      date: "2026-10-01",
+      vendorId: vendor.id,
+    });
+    const shipment = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic incoming box",
+      purpose: "incoming",
+      purchaseId: purchase.id,
+    });
+    const input = {
+      entity: "shipment",
+      filters: { ids: [shipment.shortcode] },
+      fields: ["displayName"],
+    };
+    const browser = httpSession();
+    const pageRead = await browser("entity.list", {
+      ...input,
+      presentation: presentationFor("page"),
+    });
+    const page = listPage.parse(pageRead.data);
+    const workflows = ["findReceipt", "investigateOnly", "findPurchase"];
+    expect(page.meta.presentation?.actions).toEqual(
+      expect.arrayContaining(workflows),
+    );
+    expect(page.selectedFields).toEqual(input.fields);
+    expect(page.items[0]).toMatchObject({
+      actions: expect.arrayContaining(
+        workflows.map((id) => ({ id, enabled: true, reason: null })),
+      ),
+    });
+    expect(readPathValue(page.items[0], "purchaseId")).toBe(purchase.shortcode);
+
+    const legacy = await browser("entity.list", input);
+    const native = await httpSession("native")("entity.list", {
+      ...input,
+      presentation: presentationFor("native"),
+    });
+    const suppressed = await browser("entity.list", {
+      ...input,
+      includeActions: false,
+      presentation: presentationFor("page"),
+    });
+    const agent = await httpSession("agent")("entity.list", {
+      ...input,
+      presentation: presentationFor("page"),
+    });
+    const withPurchase = await browser("entity.list", {
+      ...input,
+      fields: [...input.fields, "purchaseId"],
+    });
+    expect(pageRead.queries).toBe(withPurchase.queries);
+    for (const read of [legacy, native, suppressed, agent]) {
+      const result = listPage.parse(read.data);
+      for (const action of workflows) {
+        expect(result.meta.presentation?.actions ?? []).not.toContain(action);
+        expect(result.items[0]?.actions ?? []).not.toContainEqual(
+          expect.objectContaining({ id: action }),
+        );
+      }
+      expect(readPathValue(result.items[0], "purchaseId")).toBeUndefined();
+    }
+  });
+
   it("preserves Shipment tracking and Purchase inspector links, editor intents and folded evidence", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic purchase vendor",

@@ -11,7 +11,10 @@ import {
   entityActionReadFields,
   withEntityActionStates,
 } from "~/server/generic/actions/entity-action-states";
-import { entityListPresentation } from "~/server/operation-runtime/entity-presentation.server";
+import {
+  entityListPresentation,
+  webListWorkflows,
+} from "~/server/operation-runtime/entity-presentation.server";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 /**
@@ -99,6 +102,11 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           includeActions,
         ),
       };
+      const workflow =
+        presentation?.surface === "page" &&
+        pagePresentation?.presentation.actions.length
+          ? webListWorkflows[input.entity]
+          : undefined;
       if (input.fields !== undefined) {
         if (
           !(schemas.listItem instanceof z.ZodObject) ||
@@ -123,7 +131,10 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           ...new Set([
             "id",
             ...input.fields,
-            ...(includeActions ? entityActionReadFields(input.entity) : []),
+            ...(includeActions
+              ? entityActionReadFields(input.entity, workflow?.actions)
+              : []),
+            ...(workflow?.readFields ?? []),
           ]),
         ]);
         // SAFETY: the envelope builder validated each row against its selected
@@ -131,7 +142,11 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         // server-computed action states are added.
         return {
           items: includeActions
-            ? withEntityActionStates(input.entity, [...result.items])
+            ? withEntityActionStates(
+                input.entity,
+                [...result.items],
+                workflow?.actions,
+              )
             : result.items,
           meta: { ...result.meta, ...pagePresentation },
           selectedFields: input.fields,
@@ -157,7 +172,11 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
       );
       // SAFETY: as above, the kernel list returns validated public envelopes.
       return {
-        items: withEntityActionStates(input.entity, [...result.items]),
+        items: withEntityActionStates(
+          input.entity,
+          [...result.items],
+          workflow?.actions,
+        ),
         meta: { ...result.meta, ...pagePresentation },
       } as z.output<typeof schemas.listOutput>;
     },

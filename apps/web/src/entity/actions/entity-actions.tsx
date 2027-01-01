@@ -26,7 +26,7 @@ import {
 } from "~/ui/primitives/popover";
 
 import { VerbButton, VerbMenuItem } from "./action-verb-ui";
-import type { ActionVerbId } from "./action-verbs";
+import { type ActionVerbId, verbDef } from "./action-verbs";
 import {
   bulkEditEntities,
   useBulkEditEntityAction,
@@ -253,6 +253,7 @@ function EntityActionButtonsContent({
   const visible: VisibleAction[] = actions.flatMap((action) => {
     if (
       presented !== undefined &&
+      !verbDef(action.verb).local &&
       !presented.includes(action.verb) &&
       !presented.includes(action.id)
     )

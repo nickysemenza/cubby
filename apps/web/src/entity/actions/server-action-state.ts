@@ -28,15 +28,18 @@ export function canEditListRow(
 }
 
 /**
- * Why the server refuses `verb` on any of these rows, or null. A row whose
- * read carries no answer is not refused: the command checks again itself.
+ * Why the server refuses `verb` on any of these rows, or null. Negotiated
+ * write actions also need an answer for the current row.
  */
 export function serverRefusal(
   rows: readonly unknown[],
   verb: string,
+  requireAnswer = false,
 ): string | null {
   for (const row of rows) {
     const state = serverActionState(row, verb);
+    if (requireAnswer && state === undefined)
+      return "This action has not been confirmed for this record.";
     if (state?.enabled === false)
       return state.reason ?? "Not available for this record.";
   }

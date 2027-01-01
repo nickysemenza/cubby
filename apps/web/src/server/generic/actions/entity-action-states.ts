@@ -21,10 +21,17 @@ import { readPathValue } from "~/entity/read-path";
  * (declared, `bulkEdit`, `merge`, `delete`). Capability gating already
  * happened in the manifest compiler, so every id here can apply.
  */
-const entityActionIds = (entity: Entity): readonly string[] => {
+const entityActionIds = (
+  entity: Entity,
+  additionalActions: readonly string[] = [],
+): readonly string[] => {
   const summary = entitySummary[entity];
   return [
-    ...new Set<string>([...summary.page.actions, ...summary.list.actions]),
+    ...new Set<string>([
+      ...summary.page.actions,
+      ...summary.list.actions,
+      ...additionalActions,
+    ]),
   ];
 };
 
@@ -58,9 +65,12 @@ const readsCommands = (entity: Entity) =>
  * The row fields the entity's availability rules read. A narrow
  * (`fields`) list read adds them so its rows evaluate the same as a full one.
  */
-export const entityActionReadFields = (entity: Entity): string[] => [
+export const entityActionReadFields = (
+  entity: Entity,
+  additionalActions?: readonly string[],
+): string[] => [
   ...new Set([
-    ...entityActionIds(entity).flatMap((id) => {
+    ...entityActionIds(entity, additionalActions).flatMap((id) => {
       const rule = actionAvailabilityRuleFor(id);
       return [rule?.requires?.path, rule?.unlessValue?.path].flatMap((path) =>
         path === undefined ? [] : [firstKey(path)],
@@ -131,9 +141,10 @@ export const recordPageActionStates = (
 export const entityActionStates = (
   entity: Entity,
   record: unknown,
+  additionalActions?: readonly string[],
 ): EntityActionState[] => {
   const ported = domainRefusals(entity, record);
-  return entityActionIds(entity).map((id) => {
+  return entityActionIds(entity, additionalActions).map((id) => {
     if (Object.hasOwn(ported, id)) {
       const reason = ported[id] ?? null;
       return { id, enabled: reason === null, reason };
@@ -147,5 +158,9 @@ export const entityActionStates = (
 export const withEntityActionStates = <Row extends object>(
   entity: Entity,
   rows: readonly Row[],
+  additionalActions?: readonly string[],
 ): Array<Row & { actions: EntityActionState[] }> =>
-  rows.map((row) => ({ ...row, actions: entityActionStates(entity, row) }));
+  rows.map((row) => ({
+    ...row,
+    actions: entityActionStates(entity, row, additionalActions),
+  }));

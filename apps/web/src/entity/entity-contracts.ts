@@ -1,4 +1,7 @@
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import {
+  entityKernelFacts,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import type { MutationSideEffects } from "@cubby/schemas/mutation-side-effects";
 import type { UseMutationOptions } from "@tanstack/react-query";
 import { z } from "zod";
@@ -193,3 +196,7 @@ export const isGeneratedBrowserCrudEntity = (
   entity: string,
 ): entity is StandardEntity =>
   generatedBrowserCrudEntities.some((candidate) => candidate === entity);
+
+export const browserKernelDeleteEntities = generatedBrowserCrudEntities.filter(
+  (entity) => entityKernelFacts[entity].kernelActions.includes("delete"),
+);

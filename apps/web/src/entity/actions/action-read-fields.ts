@@ -1,3 +1,9 @@
+/** Product action availability reads the inherited category family. */
+export const PRODUCT_CATEGORY_ACTION_READ_FIELDS = ["categoryFeature"] as const;
+
+/** A Shipment's receipt workflow depends on whether a Purchase is linked. */
+export const SHIPMENT_INVESTIGATION_READ_FIELDS = ["purchaseId"] as const;
+
 /** The discard dialog needs current shelf choices even when the Stock column is hidden. */
 export const PRODUCT_DISCARD_READ_FIELDS = ["name", "inventoryEntry"] as const;
 

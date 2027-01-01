@@ -140,7 +140,9 @@ function resolveCardTextOverride(
   if (isEmptyCardValue(rawValue, field.display.format) && !hasStandIn) {
     return { skip: true };
   }
-  if (field.kind === "number" && rawValue === 0) return { skip: true };
+  if (field.kind === "number" && rawValue === 0 && !cardFigureKind(field)) {
+    return { skip: true };
+  }
   if (field.kind === "json" && field.display.format === null) {
     if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
       return { skip: true };

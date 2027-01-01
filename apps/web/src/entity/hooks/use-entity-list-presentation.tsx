@@ -123,7 +123,12 @@ export function useEntityListActions<TData extends BaseListRow>({
   }, [selectionScopeKey, listBulkActions.state.clearSelection]);
   return {
     listBulkActions,
-    combinedExtraActions,
+    // The catalog owns this entity's Delete. Keep the legacy column fallback
+    // only when an unnegotiated list was configured to delete another entity.
+    combinedExtraActions:
+      listActions === undefined && deletable?.entity !== entity
+        ? combinedExtraActions
+        : undefined,
     deleteDialog,
   };
 }

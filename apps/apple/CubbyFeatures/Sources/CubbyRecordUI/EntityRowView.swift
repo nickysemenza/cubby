@@ -114,7 +114,7 @@ package struct EntityRowView: View {
     }
 
     /// One manifest projection feeds both visible lines and the complete spoken row label.
-    private struct Layout {
+    package struct Layout {
         let presentation: EntityRowPresentation
         let title: String
         let status: EntityRowPresentation.Status?
@@ -132,7 +132,7 @@ package struct EntityRowView: View {
         let provenanceFields: [FieldDescriptor]
     }
 
-    private var layout: Layout {
+    package var layout: Layout {
         let descriptor = EntityCatalog[key]
         let agreed = Set(
             (columns ?? []).compactMap { id in
@@ -168,10 +168,7 @@ package struct EntityRowView: View {
             switch role {
             case .list:
                 EntityRowPresentation.rail(descriptor: descriptor, row: row)
-                    .filter { cell in
-                        !contextFields.contains(cell.id)
-                            && (preferredTrailing.map { chosen in chosen.id == cell.id } ?? true)
-                    }
+                    .filter { !contextFields.contains($0.id) }
             case .related:
                 EntityRowPresentation.rail(descriptor: descriptor, row: row)
                     .filter { agreed.contains($0.id) && !contextFields.contains($0.id) }
