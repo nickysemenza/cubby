@@ -307,6 +307,87 @@ struct NativeReadPresentationTests {
             ])
     }
 
+    @Test(arguments: [false, true])
+    func purchaseConflictCanReviewGalleryEdits(galleryChanged: Bool) async throws {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let readCount = Mutex(0)
+        let writeCount = Mutex(0)
+        let opening = ["IMG-2345", "IMG-3456", "IMG-4567"]
+        let latest = galleryChanged ? ["IMG-4567", "IMG-3456", "IMG-2345"] : opening
+        let (client, seen) = try client { wire in
+            if wire.path.hasSuffix("entity.mutate") {
+                if writeCount.withLock({
+                    $0 += 1; return $0
+                }) == 1 {
+                    return (
+                        409,
+                        [
+                            "code": "CONFLICT", "reason": "RECORD_EDIT_STALE", "message": "Purchase changed.",
+                        ]
+                    )
+                }
+                return (200, ["action": "update", "item": ["id": "PUR-2345"]])
+            }
+            let first = readCount.withLock {
+                $0 += 1; return $0 == 1
+            }
+            return (
+                200,
+                [
+                    "id": "PUR-2345",
+                    "notes": first ? "Opening" : "Other note",
+                    "attachments": .array((first ? opening : latest).map { ["id": .string($0)] }),
+                    "presentation": Self.detailPlan(
+                        fields: ["notes", "pendingImageIds", "removeImageIds", "imageOrder"],
+                        revision: first ? "1.opening.gallery" : "1.reviewed.gallery"),
+                ]
+            )
+        }
+        let model = GenericEntityEditModel(
+            descriptor: EntityCatalog[.purchase], mode: .update(id: "PUR-2345"),
+            client: client, nativePresentation: true)
+        await model.load()
+        #expect(model.stage(["notes": "My notes"]))
+        model.pendingUploads = [ImageCode("IMG-5678")]
+        model.removedImages = [ImageCode("IMG-2345")]
+        model.imageOrder = [ImageCode("IMG-4567"), ImageCode("IMG-3456")]
+        #expect(await model.save() == false)
+        await model.readLatestAfterConflict()
+        #expect(model.canKeepEditsOnLatest == !galleryChanged)
+        #expect(model.canResetConflictingPhotoEdits == galleryChanged)
+        #expect(!model.canSave)
+        #expect(model.draft["notes"] == "My notes")
+        #expect(model.removedImages == [ImageCode("IMG-2345")])
+
+        if galleryChanged {
+            model.keepEditsOnLatest()
+            #expect(model.editConflict && !model.canSave)
+            model.resetConflictingPhotoEditsOnLatest()
+            #expect(model.imageOrder == latest.map { ImageCode($0) })
+            #expect(model.removedImages.isEmpty)
+        } else {
+            model.resetConflictingPhotoEditsOnLatest()
+            #expect(model.editConflict && !model.canSave)
+            model.keepEditsOnLatest()
+            #expect(model.imageOrder == [ImageCode("IMG-4567"), ImageCode("IMG-3456")])
+            #expect(model.removedImages == [ImageCode("IMG-2345")])
+        }
+
+        #expect(!model.editConflict && model.canSave)
+        #expect(model.draft["notes"] == "My notes")
+        #expect(model.pendingUploads == [ImageCode("IMG-5678")])
+        #expect(seen.requests.withLock { $0.filter { $0.path.hasSuffix("entity.mutate") }.count } == 1)
+        #expect(await model.save())
+        let writes = seen.requests.withLock { $0.filter { $0.path.hasSuffix("entity.mutate") }.map(\.body) }
+        #expect(writes.map { $0["expectedRevision"] } == ["1.opening.gallery", "1.reviewed.gallery"])
+        var expected: [String: JSONValue] = ["notes": "My notes", "pendingImageIds": ["IMG-5678"]]
+        if !galleryChanged {
+            expected["removeImageIds"] = ["IMG-2345"]
+            expected["imageOrder"] = ["IMG-4567", "IMG-3456"]
+        }
+        #expect(writes.last?["data"] == .object(expected))
+    }
+
     @Test func taskKeepsItsParentAndBlockersInOrdinaryDrafts() async throws {
         defer { PresentationStub.handler.withLock { $0 = nil } }
         let (client, _) = try client { wire in

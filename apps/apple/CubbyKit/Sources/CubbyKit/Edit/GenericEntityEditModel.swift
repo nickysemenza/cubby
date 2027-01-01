@@ -210,25 +210,62 @@ public final class GenericEntityEditModel {
         descriptor.fields.filter { changedValues[$0.key] != nil }
     }
 
-    public var canKeepEditsOnLatest: Bool {
-        guard editConflict, !hasImageChanges, !isReadingLatest, latestReadError == nil,
+    private var reviewedEditBaseline: EntityRow? {
+        guard editConflict, !isReadingLatest, latestReadError == nil,
             let latestRecord, policyError(for: latestRecord) == nil,
-            let revision = latestRecord.nativePresentation?.revision, !revision.isEmpty
-        else { return false }
-        return changedValues.keys.allSatisfy { latestRecord.allowsOrdinaryEdit(of: $0) }
+            let revision = latestRecord.nativePresentation?.revision, !revision.isEmpty,
+            changedValues.keys.allSatisfy({ latestRecord.allowsOrdinaryEdit(of: $0) }),
+            pendingUploads.isEmpty || latestRecord.allowsOrdinaryEdit(of: "pendingImageIds")
+        else { return nil }
+        return latestRecord
     }
 
-    /// Called only after the member reviews the current values and explicitly keeps their edits.
-    /// This starts a new edit baseline with just the member's changed fields reapplied.
+    private func canKeepExistingPhotoEdits(on latest: EntityRow) -> Bool {
+        guard hasExistingPhotoEdits else { return true }
+        // A missing or partial attachment projection cannot establish an identical gallery.
+        guard original?["attachments"]?.arrayValue?.count == originalImageOrder.count,
+            latest.raw["attachments"]?.arrayValue?.count == originalImageOrder.count,
+            latest.imageIDs == originalImageOrder
+        else { return false }
+        return (removedImages.isEmpty || latest.allowsOrdinaryEdit(of: "removeImageIds"))
+            && (!imageOrderChanged || latest.allowsOrdinaryEdit(of: "imageOrder"))
+    }
+
+    public var canKeepEditsOnLatest: Bool {
+        reviewedEditBaseline.map { canKeepExistingPhotoEdits(on: $0) } ?? false
+    }
+
+    public var canResetConflictingPhotoEdits: Bool {
+        reviewedEditBaseline.map { !canKeepExistingPhotoEdits(on: $0) } ?? false
+    }
+
+    /// Start from the reviewed revision and retain the draft. The member still chooses Save.
     public func keepEditsOnLatest() {
-        guard canKeepEditsOnLatest, let latestRecord else { return }
+        guard let latest = reviewedEditBaseline, canKeepExistingPhotoEdits(on: latest) else { return }
+        let draftOrder = imageOrder
+        let draftRemovals = removedImages
+        let keepPhotoEdits = hasExistingPhotoEdits
+        rebase(on: latest)
+        if keepPhotoEdits {
+            imageOrder = draftOrder
+            removedImages = draftRemovals
+        }
+    }
+
+    /// Accept the reviewed gallery while retaining the field edits and uploaded additions.
+    public func resetConflictingPhotoEditsOnLatest() {
+        guard let latest = reviewedEditBaseline, !canKeepExistingPhotoEdits(on: latest) else { return }
+        rebase(on: latest)
+    }
+
+    private func rebase(on latest: EntityRow) {
         let changes = changedValues
-        applyUpdatePolicy(latestRecord)
-        seed(original: latestRecord.raw)
+        applyUpdatePolicy(latest)
+        seed(original: latest.raw)
         draft.merge(changes) { _, edited in edited }
         bannerError = nil
         editConflict = false
-        self.latestRecord = nil
+        latestRecord = nil
     }
 
     // MARK: - Fields and sections
@@ -399,7 +436,11 @@ public final class GenericEntityEditModel {
     // MARK: - Body
 
     public var hasImageChanges: Bool {
-        !pendingUploads.isEmpty || !removedImages.isEmpty || imageOrderChanged
+        !pendingUploads.isEmpty || hasExistingPhotoEdits
+    }
+
+    private var hasExistingPhotoEdits: Bool {
+        !removedImages.isEmpty || imageOrderChanged
     }
 
     public var canAddImages: Bool { imageField("pendingImageIds") }

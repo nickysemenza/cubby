@@ -26,8 +26,19 @@ package struct EditorConflictReview: View {
                             .textSelection(.enabled)
                         }
                     }
-                    Button("Keep my edits on this version") { model.keepEditsOnLatest() }
-                        .disabled(!model.canKeepEditsOnLatest)
+                    if model.canResetConflictingPhotoEdits {
+                        Text(
+                            "Use the current photo order and clear your removals. Your new photos and other edits stay in the draft."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Button("Use current photos and keep editing") {
+                            model.resetConflictingPhotoEditsOnLatest()
+                        }
+                    } else {
+                        Button("Keep my edits on this version") { model.keepEditsOnLatest() }
+                            .disabled(!model.canKeepEditsOnLatest)
+                    }
                 }
                 if let error = model.latestReadError {
                     Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
