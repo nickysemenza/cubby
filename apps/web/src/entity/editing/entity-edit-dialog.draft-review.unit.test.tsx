@@ -1,4 +1,5 @@
 import { vendorDetailOut } from "@cubby/schemas/entities/vendor";
+import { testShortcode } from "@cubby/schemas/testing";
 import {
   act,
   fireEvent,
@@ -7,12 +8,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
@@ -115,10 +117,12 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function enableHostedDrafts() {
+function enableHostedDrafts(
+  request: Parameters<typeof hostedDraftKey>[0] = vendorRecord(opening),
+) {
   document.documentElement.setAttribute("data-hosted-records", "");
   setMutationAttemptActorScope("synthetic-editor");
-  const key = hostedDraftKey(vendorRecord(opening));
+  const key = hostedDraftKey(request);
   if (key === null) throw new Error("Missing hosted draft key");
   return key;
 }
@@ -333,5 +337,225 @@ it.each([
     expect(await screen.findByRole("textbox", { name: "Notes" })).toHaveValue(
       "Draft notes",
     );
+  },
+);
+
+it("preserves a narrowed unversioned Product draft and restores it on a compatible editor", async () => {
+  const product = {
+    ...mock(getEntityDetailOutputSchema("product"), {
+      seed: 27,
+      overrides: { name: "Opening product", notes: "Opening note" },
+    }),
+    presentation: {
+      version: 1 as const,
+      surface: "page" as const,
+      actions: ["edit"],
+      sections: [],
+      editor: { intents: { full: ["name", "notes"] } },
+    },
+  };
+  const request = {
+    entity: "product",
+    operation: "update",
+    intent: "full",
+    record: product,
+  } as const;
+  const key = enableHostedDrafts(request);
+  saveHostedDraft(key, { notes: "Draft note" }, { notes: product.notes });
+  const saved = localStorage.getItem(key);
+  const write = vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      action: "update",
+      entity: "product",
+      item: { id: product.id, name: product.name },
+      appliedFields: ["notes"],
+      sideEffects: {},
+    },
+  });
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "entity.mutate") return await write(input);
+    throw new Error(`Unexpected operation: ${operation}`);
+  });
+  const queryKey = entityDetailFor("product").queryKey(product.id);
+  async function mountProduct(record: typeof product) {
+    harness.queryClient.setQueryData(queryKey, record);
+    return await act(async () =>
+      render(
+        <EntityEditDialog
+          open
+          onOpenChange={() => undefined}
+          request={{ ...request, record }}
+        />,
+        { wrapper: harness.wrapper },
+      ),
+    );
+  }
+
+  const narrowed = await mountProduct({
+    ...product,
+    presentation: {
+      ...product.presentation,
+      editor: { intents: { full: ["name"] } },
+    },
+  });
+  expect(save()).toBeDisabled();
+  expect(localStorage.getItem(key)).toBe(saved);
+  narrowed.unmount();
+
+  const current = { ...product, notes: "Current product note" };
+  await mountProduct(current);
+  const notes = await screen.findByRole("textbox", { name: "Notes" });
+  expect(notes).toHaveValue("Draft note");
+  expect(screen.queryByRole("region", { name: "Review draft" })).toBeNull();
+  fireEvent.change(notes, { target: { value: "Edited draft note" } });
+  expect(readHostedDraft(key, { notes: current.notes })).toMatchObject({
+    revision: undefined,
+    values: { notes: "Edited draft note" },
+    outdated: new Map([["notes", { json: product.notes }]]),
+  });
+  fireEvent.click(save());
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      action: "update",
+      entity: "product",
+      id: product.id,
+      data: { notes: "Edited draft note" },
+    }),
+  );
+  await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+});
+
+const scopedPrice = {
+  ...mock(getEntityDetailOutputSchema("price"), {
+    seed: 15,
+    overrides: {
+      id: testShortcode("price", "scoped-draft"),
+      note: "Opening price note",
+      estimated: false,
+    },
+  }),
+  actions: [],
+  presentation: {
+    version: 1 as const,
+    surface: "page" as const,
+    actions: ["edit"],
+    sections: [],
+    editor: { intents: { full: ["note", "estimated"] } },
+    revision: "opening-price",
+  },
+};
+
+function ScopedPriceEditor({ anchored }: { anchored: boolean }) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" ref={buttonRef} onClick={() => setOpen(true)}>
+        Edit price note
+      </button>
+      <EntityEditDialog
+        open={open}
+        onOpenChange={setOpen}
+        anchor={anchored ? buttonRef.current : undefined}
+        request={{
+          entity: "price",
+          operation: "update",
+          intent: "full",
+          fieldScope: "note",
+          record: scopedPrice,
+        }}
+      />
+    </>
+  );
+}
+
+it.each([true, false])(
+  "reviews a stale scoped Price edit with anchored=%s",
+  async (anchored) => {
+    const freshPrice = {
+      ...scopedPrice,
+      note: "Current price note",
+      estimated: true,
+      presentation: { ...scopedPrice.presentation, revision: "fresh-price" },
+    };
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          ...freshPrice,
+          presentation: {
+            ...freshPrice.presentation,
+            editor: { intents: { full: ["estimated"] } },
+          },
+        },
+      })
+      .mockResolvedValueOnce({ ok: true, data: freshPrice });
+    const write = vi
+      .fn()
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          action: "update",
+          entity: "price",
+          item: { id: scopedPrice.id, note: "Draft price note" },
+          appliedFields: ["note"],
+          sideEffects: {},
+        },
+      });
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "entity.detail") return await read(input);
+      if (operation === "entity.mutate") return await write(input);
+      throw new Error(`Unexpected operation: ${operation}`);
+    });
+    await act(async () => {
+      render(<ScopedPriceEditor anchored={anchored} />, {
+        wrapper: harness.wrapper,
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit price note" }));
+    const note = await screen.findByRole("textbox", { name: "Note" });
+    fireEvent.change(note, { target: { value: "Draft price note" } });
+    fireEvent.click(save());
+    fireEvent.click(await load());
+    await screen.findByText(/does not expose note/);
+    expect(note).toHaveValue("Draft price note");
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      action: "update",
+      entity: "price",
+      id: scopedPrice.id,
+      data: { note: "Draft price note" },
+      expectedRevision: "opening-price",
+    });
+
+    fireEvent.click(await load());
+    const table = await comparison();
+    expect(within(table).getByText("Current price note")).toBeVisible();
+    expect(within(table).getByText("Draft price note")).toBeVisible();
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    const blockedSave = screen.queryByRole("button", { name: "Save changes" });
+    expect(blockedSave?.hasAttribute("disabled") ?? null).toBe(
+      anchored ? null : true,
+    );
+    fireEvent.click(apply());
+    expect(note).toHaveValue("Draft price note");
+    expect(write).toHaveBeenCalledTimes(1);
+    fireEvent.click(save());
+    expect(
+      await screen.findByRole("button", { name: "Edit price note" }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "Note" })).toBeNull(),
+    );
+    expect(write).toHaveBeenNthCalledWith(2, {
+      action: "update",
+      entity: "price",
+      id: scopedPrice.id,
+      data: { note: "Draft price note" },
+      expectedRevision: "fresh-price",
+    });
+    expect(read).toHaveBeenCalledTimes(2);
   },
 );

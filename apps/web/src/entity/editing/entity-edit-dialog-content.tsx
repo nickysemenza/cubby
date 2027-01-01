@@ -375,7 +375,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     mutationPort,
     onSubmitOverride,
     customFields: Boolean(presentation.Fields),
-    anchored,
     open,
     mediaPending,
     isSubmitting,
@@ -515,7 +514,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     <FormWrapper
       form={session.form}
       id={formId}
-      hideActions={!anchored}
+      hideActions={!anchored || Boolean(reviewPanel)}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
         if (saveBlocked) return;
@@ -654,6 +653,17 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             <div ref={formHostRef} className="space-y-2">
               {changes}
               {form}
+              {reviewPanel && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => requestOpenChange(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              )}
             </div>
           </PopoverContent>
         </Popover>

@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useMemo, useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
+import { hasEditorRevision } from "~/entity/model/read-presentation";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import { getAppErrorDetails } from "~/lib/error-utils";
 
@@ -149,7 +150,6 @@ export function useDialogEditDraft<E extends EditableEntity>({
   mutationPort,
   onSubmitOverride,
   customFields,
-  anchored,
   open,
   mediaPending,
   isSubmitting,
@@ -163,7 +163,6 @@ export function useDialogEditDraft<E extends EditableEntity>({
   queryClient: QueryClient;
   baseline?: EntityEditRecord;
   customFields: boolean;
-  anchored: boolean;
   mediaPending: boolean;
   isSubmitting: boolean;
   mounted: RefObject<boolean>;
@@ -212,23 +211,21 @@ export function useDialogEditDraft<E extends EditableEntity>({
     entityMetadata(queryClient, request.entity).fields.fields.find(
       (field) => field.key === key,
     )?.label ?? key;
+  const canReview =
+    useNegotiated && request.operation === "update" && Boolean(record);
+  const requiresRevision = canReview && hasEditorRevision(request.entity);
+  const revision = sessionRequest.expectedRevision;
   const heldDraft =
     !appliedReview &&
     restoredDraft &&
-    (restoredDraft.revision === undefined ||
-      restoredDraft.revision !== sessionRequest.expectedRevision ||
+    (restoredDraft.revision !== revision ||
+      (revision === undefined && requiresRevision) ||
       unsupported.length > 0 ||
       Object.keys(restoredDraft.values).some(
         (key) => !renderedFields.includes(key),
       ))
       ? restoredDraft
       : null;
-  const canReview =
-    useNegotiated &&
-    request.operation === "update" &&
-    !request.fieldScope &&
-    !anchored &&
-    Boolean(record);
   const needsReview =
     Boolean(heldDraft) ||
     (canReview &&
@@ -241,6 +238,7 @@ export function useDialogEditDraft<E extends EditableEntity>({
     request: sessionRequest,
     form: session.form,
     availableFields: renderedFields,
+    fieldLabel,
     hold: Boolean(heldDraft),
     rebasedValues: appliedReview?.draft,
   });

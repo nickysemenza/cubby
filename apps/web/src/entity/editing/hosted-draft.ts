@@ -1,6 +1,7 @@
 import { isEqual } from "es-toolkit";
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import type { FieldValues, UseFormReturn } from "react-hook-form";
+import { toast } from "sonner";
 import { z } from "zod";
 
 import {
@@ -159,6 +160,7 @@ export function useHostedDraft({
   request,
   form,
   availableFields,
+  fieldLabel = (field) => field,
   hold = false,
   rebasedValues,
 }: {
@@ -167,9 +169,16 @@ export function useHostedDraft({
   request: DraftRequest & { expectedRevision?: string };
   form: UseFormReturn<FieldValues>;
   availableFields?: readonly string[];
+  fieldLabel?: (field: string) => string;
   hold?: boolean;
   rebasedValues?: EntityEditValueBag;
 }) {
+  const warnOutdated = useEffectEvent((fields: string[]) => {
+    toast.warning(
+      `${fields.map(fieldLabel).join(", ")} changed since you started this edit. Saving replaces the newer value.`,
+      { duration: Number.POSITIVE_INFINITY },
+    );
+  });
   const unsaved = open && dirty;
   useEffect(() => {
     if (!unsaved || !isHostedRecords()) return;
@@ -197,9 +206,7 @@ export function useHostedDraft({
     // needs review. Watching an incomplete form would write a partial draft.
     if (
       hold ||
-      (draft &&
-        (draft.revision === undefined ||
-          draft.revision !== request.expectedRevision)) ||
+      (draft && draft.revision !== request.expectedRevision) ||
       draftFields.some(([field]) => !canRestore(field))
     )
       return;
@@ -222,6 +229,8 @@ export function useHostedDraft({
       );
     };
     if (draft || rebasedValues) persist(form.getValues());
+    if (request.expectedRevision === undefined && outdated.size > 0)
+      warnOutdated([...outdated.keys()]);
     const subscription = form.watch(persist);
     return () => subscription.unsubscribe();
   }, [
