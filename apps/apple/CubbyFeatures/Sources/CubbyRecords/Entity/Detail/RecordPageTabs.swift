@@ -24,7 +24,9 @@ enum RecordPageTabs {
     ) -> String {
         if tab == all { return tab }
         if (plan.tabs + plan.moreTabs).contains(where: { $0.id == tab }) { return tab }
-        if let page, page.sections.contains(where: { $0.id == tab }) { return tab }
+        if let page, plan.linkTargets[tab] != nil, page.sections.contains(where: { $0.id == tab }) {
+            return tab
+        }
         return overview
     }
 
@@ -77,11 +79,13 @@ enum RecordPageTabs {
 
     /// The tab to be on for `section` to be drawn, staying on `tab` where that already draws it.
     /// A hidden section is drawn wherever it goes once revealed.
-    static func tab(showing section: RecordPageSection, from tab: String) -> String {
+    static func tab(
+        showing section: RecordPageSection, from tab: String, place: DetailPagePlanner.LinkTarget.Place? = nil
+    ) -> String {
         if tab == all || tab == section.id { return tab }
-        if section.tab { return section.id }
+        if place.map({ $0 == .tab }) ?? section.tab { return section.id }
         // The side column stands beside every tab.
-        return section.weight == .reference ? tab : overview
+        return (place.map { $0 == .side } ?? (section.weight == .reference)) ? tab : overview
     }
 }
 

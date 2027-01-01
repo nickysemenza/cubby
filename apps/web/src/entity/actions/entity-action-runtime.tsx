@@ -25,7 +25,7 @@ import type {
   EntityActionPlacement,
   EntityActionSurface,
 } from "./entity-action-definition";
-import { serverRefusal } from "./server-action-state";
+import { serverActionState, serverRefusal } from "./server-action-state";
 
 /**
  * The minimum a row must carry for a registered action to act on it.
@@ -303,6 +303,7 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
   entity: Entity,
   registry: readonly EntityActionDefinition[],
   additionalDefinitions: readonly EntityActionDefinition[] = NO_ADDITIONAL_ACTIONS,
+  listActions?: readonly string[],
 ): UseEntityActionsReturn<TRow> {
   const metadata = useEntityMetadata(entity);
   const firstEntityRef = useRef(entity);
@@ -355,6 +356,11 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
     return refusal === null ? own : { status: "disabled", reason: refusal };
   };
 
+  const listRank = (definition: EntityActionDefinition) =>
+    listActions?.findIndex(
+      (id) => id === definition.verb || id === definition.id,
+    ) ?? 0;
+
   const actionMetadata = (
     definition: EntityActionDefinition,
     surface: EntityActionSurface,
@@ -366,6 +372,7 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
 
   const selectionActionItems = resolved
     .flatMap(({ definition, handles }) => {
+      if (listRank(definition) < 0) return [];
       if (!appliesToEntityAction(definition, entity, "selection")) return [];
       // Single actions require explicit selection placement and cap at one row.
       if (
@@ -393,7 +400,13 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
         selectionAction.maxSelection = maxSelection;
       return [selectionAction];
     })
-    .sort(compareEntityActions);
+    .sort((left, right) => {
+      const rank = (action: ResolvedEntityAction<TRow>) =>
+        listActions?.findIndex(
+          (id) => id === action.id || id === action.verb,
+        ) ?? 0;
+      return rank(left) - rank(right) || compareEntityActions(left, right);
+    });
 
   const selectionActions = selectionActionItems.map(entityActionBulkAction);
 
@@ -406,12 +419,14 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
   const rowCapable = resolved
     .filter(
       ({ definition }) =>
+        listRank(definition) >= 0 &&
         definition.arity !== "multi" &&
         appliesToEntityAction(definition, entity, "row"),
     )
-    .sort(
-      (left, right) =>
-        quickRank(left.definition.verb) - quickRank(right.definition.verb),
+    .sort((left, right) =>
+      listActions
+        ? listRank(left.definition) - listRank(right.definition)
+        : quickRank(left.definition.verb) - quickRank(right.definition.verb),
     );
   const rowMenuItems = (row: EntityActionRow) =>
     rowCapable.map(({ definition, handles }) => (
@@ -428,6 +443,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
       for (const { definition, handles } of rowCapable) {
         const { run } = handles;
         if (definition.verb !== verb || !run) continue;
+        if (
+          listActions &&
+          verb === "edit" &&
+          serverActionState(row, verb)?.enabled !== true
+        )
+          continue;
         if (
           actionAvailability(definition, handles, "row", [row]).status !==
           "available"

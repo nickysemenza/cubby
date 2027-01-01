@@ -26,15 +26,18 @@ public struct EntityRow: Identifiable, Sendable, Hashable {
     public let subtitle: String?
     public let imageURL: URL?
     public let raw: JSONValue
+    public let nativePresentation: NativeDetailPresentation?
 
     public init(
-        id: String, title: String, subtitle: String?, imageURL: URL?, raw: JSONValue
+        id: String, title: String, subtitle: String?, imageURL: URL?, raw: JSONValue,
+        nativePresentation: NativeDetailPresentation? = nil
     ) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.imageURL = imageURL
         self.raw = raw
+        self.nativePresentation = nativePresentation
     }
 
     /// The row's `raw` payload as a typed alias (`row.decode(ProductDetail.self)`), for a slot
@@ -117,6 +120,10 @@ extension EntityDescriptor {
     /// Projects a raw list/detail row into an `EntityRow`. `nil` when the object carries no `id` —
     /// the one field every entity is guaranteed to have.
     public func row(from object: JSONValue) -> EntityRow? {
+        row(from: object, nativePresentation: nil)
+    }
+
+    func row(from object: JSONValue, nativePresentation: NativeDetailPresentation?) -> EntityRow? {
         guard let id = object["id"]?.stringValue else { return nil }
 
         let title: String
@@ -170,7 +177,7 @@ extension EntityDescriptor {
             title: title,
             subtitle: subtitle,
             imageURL: object.displayCoverURL,
-            raw: object
+            raw: object, nativePresentation: nativePresentation
         )
     }
 }

@@ -4,13 +4,14 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ComponentType, type ReactNode, useState } from "react";
+import { type ComponentType, type ReactNode, useMemo, useState } from "react";
 
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import {
   GenericEntityList,
   type GenericEntityListProps,
 } from "~/entity/entity-list/generic-entity-list";
+import { ListCreationContext } from "~/entity/entity-list/list-creation";
 import {
   ListDisplaySections,
   ListViewSwitcher,
@@ -131,7 +132,7 @@ export function listPage({
   readProjection,
 }: EntityListPageOptions) {
   const { singular, plural } = entityRoster[entity];
-  return listChromePage({
+  const Shell = listChromePage({
     entity,
     title: plural ?? singular,
     page: () => (
@@ -147,6 +148,21 @@ export function listPage({
     },
     actions: () => <DeclaredListActions entity={entity} actions={actions} />,
   });
+  return function EntityListPage() {
+    const [allowed, report] = useState(false);
+    const { search } = useListSearch();
+    const { view } = resolveListView(useQueryClient(), entity, search);
+    const canCreate = typeof view !== "string" || allowed;
+    const creation = useMemo(
+      () => ({ allowed: canCreate, report }),
+      [canCreate],
+    );
+    return (
+      <ListCreationContext.Provider value={creation}>
+        <Shell />
+      </ListCreationContext.Provider>
+    );
+  };
 }
 
 function DeclaredListActions({

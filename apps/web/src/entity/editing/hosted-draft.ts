@@ -27,6 +27,7 @@ type StoredValue = z.infer<typeof storedValue>;
 /** `base` is what the record held when the edit began. */
 const storedDraft = z.object({
   savedAt: z.number(),
+  revision: z.string().optional(),
   values: z.record(
     z.string(),
     z.object({ value: storedValue, base: storedValue }),
@@ -68,6 +69,7 @@ export function hostedDraftKey(request: DraftRequest): string | null {
 
 type HostedDraft = {
   values: EntityEditValueBag;
+  revision?: string;
   /** What each edit was based on, where the record has since changed. */
   outdated: Map<string, StoredValue>;
 };
@@ -86,6 +88,7 @@ export function readHostedDraft(
     }
     const fields = Object.entries(draft.data.values);
     return {
+      revision: draft.data.revision,
       values: Object.fromEntries(
         fields.map(([field, { value }]) => [
           field,
@@ -111,6 +114,7 @@ export function saveHostedDraft(
   values: FieldValues,
   baseline: FieldValues,
   outdated?: HostedDraft["outdated"],
+  revision?: string,
 ) {
   const dirty = Object.entries(values).flatMap(([field, value]) => {
     if (isEqual(value, baseline[field])) return [];
@@ -126,6 +130,7 @@ export function saveHostedDraft(
         key,
         JSON.stringify({
           savedAt: Date.now(),
+          revision,
           values: Object.fromEntries(dirty),
         }),
       );
@@ -149,13 +154,16 @@ export function useHostedDraft({
 }: {
   open: boolean;
   dirty: boolean;
-  request: DraftRequest;
+  request: DraftRequest & { expectedRevision?: string };
   form: UseFormReturn<FieldValues>;
   fieldLabel: (field: string) => string;
 }) {
   const warnOutdated = useEffectEvent((fields: string[]) => {
+    const updated = `${fields.map(fieldLabel).join(", ")} changed since you started this edit.`;
     toast.warning(
-      `${fields.map(fieldLabel).join(", ")} changed since you started this edit. Saving replaces the newer value.`,
+      request.expectedRevision === undefined
+        ? `${updated} Saving replaces the newer value.`
+        : `${updated} Cubby kept your draft.`,
       { duration: Number.POSITIVE_INFINITY },
     );
   });
@@ -197,10 +205,11 @@ export function useHostedDraft({
         ),
         form.formState.defaultValues ?? {},
         outdated,
+        request.expectedRevision,
       );
     };
     if (draft) persist(form.getValues());
     const subscription = form.watch(persist);
     return () => subscription.unsubscribe();
-  }, [key, form]);
+  }, [key, form, request.expectedRevision]);
 }

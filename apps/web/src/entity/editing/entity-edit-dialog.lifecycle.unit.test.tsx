@@ -1,4 +1,6 @@
 import { vendorOut } from "@cubby/schemas/entities/vendor";
+import { testShortcode } from "@cubby/schemas/testing";
+import { onlineManager } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -19,7 +21,9 @@ import {
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
+import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { OperationError } from "~/lib/operation-error";
 import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
@@ -39,8 +43,97 @@ beforeEach(() => {
   harness = createBrowserTestHarness();
 });
 afterEach(() => {
+  onlineManager.setOnline(true);
   harness.dispose();
 });
+
+it(
+  "keeps the Price draft and its opening revision through a disconnect and a newer record",
+  { timeout: 15_000 },
+  async () => {
+    const price = {
+      ...mock(getEntityDetailOutputSchema("price"), {
+        seed: 11,
+        overrides: {
+          id: testShortcode("price", "negotiated-edit"),
+          note: "Shelf label",
+        },
+      }),
+      presentation: {
+        version: 1 as const,
+        surface: "page" as const,
+        actions: ["edit", "future-verb"],
+        sections: [],
+        editor: { intents: { full: ["note"] } },
+        revision: "opening-revision",
+      },
+    };
+    const send = vi.fn((operation: string, _input: unknown) => {
+      if (operation !== "entity.mutate")
+        throw new Error(`Unexpected read: ${operation}`);
+      return {
+        ok: false as const,
+        error: {
+          code: "CONFLICT",
+          reason: "RECORD_EDIT_STALE",
+          message: "Price changed. Reload it before saving.",
+        },
+      };
+    });
+    const restore = overrideOperationDispatch(async (operation, input) =>
+      send(operation, input),
+    );
+    const editor = (record: typeof price) => (
+      <EntityEditDialog
+        open
+        onOpenChange={vi.fn()}
+        request={{
+          entity: "price",
+          operation: "update",
+          intent: "full",
+          record,
+        }}
+      />
+    );
+    try {
+      const mounted = await act(async () =>
+        render(editor(price), { wrapper: harness.wrapper }),
+      );
+      const note = await screen.findByRole(
+        "textbox",
+        { name: "Note" },
+        { timeout: 10_000 },
+      );
+      expect(screen.queryByText("Seen")).not.toBeInTheDocument();
+      fireEvent.change(note, { target: { value: "Draft shelf label" } });
+      mounted.rerender(
+        editor({
+          ...price,
+          note: "Updated by another member",
+          presentation: { ...price.presentation, revision: "newer-revision" },
+        }),
+      );
+      act(() => onlineManager.setOnline(false));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await screen.findByText("Reconnect to save. Your draft is still here.");
+      expect(send).not.toHaveBeenCalled();
+      act(() => onlineManager.setOnline(true));
+      fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await screen.findByText("Price changed. Reload it before saving.");
+      expect(send).toHaveBeenCalledExactlyOnceWith("entity.mutate", {
+        action: "update",
+        entity: "price",
+        id: price.id,
+        data: { note: "Draft shelf label" },
+        expectedRevision: "opening-revision",
+      });
+      expect(note).toHaveValue("Draft shelf label");
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  },
+);
 
 function editorPort(beforeWrite: () => Promise<void> = async () => undefined) {
   const transport = vi.fn(async () => {

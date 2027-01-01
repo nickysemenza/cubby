@@ -4,6 +4,7 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyPhotoServices
 import CubbyRecordUI
+import Network
 import SwiftUI
 
 /// Generic create/update fields follow the catalog's editor sections. Native structured controls
@@ -27,7 +28,7 @@ package struct EntityEditorSheet: View {
     package let mode: GenericEntityEditModel.Mode
     /// Compiled create-intent roster for a scoped relation action.
     package var createFields: [String]? = nil
-    /// The loaded record for an update editor opened from a detail screen (skips the fetch).
+    /// Initial values for a detail-originated editor while it reads the edit baseline.
     package var original: JSONValue? = nil
     private let initialField: String?
     /// A detail assignment action (Use inherited, Keep this value, Set to …) staged for review;
@@ -43,6 +44,8 @@ package struct EntityEditorSheet: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @State private var model: GenericEntityEditModel?
+    @State private var networkAvailable: Bool?
+    @State private var openedSession: Int?
     @State private var initializedIdentity: EditorIdentity?
     @State private var selections: [PhotoSelectionItem] = []
     @State private var pickedTitles: [String: String] = [:]
@@ -99,8 +102,17 @@ package struct EntityEditorSheet: View {
             let participates =
                 isCreate
                 ? field.inCreate && (createFields?.contains(field.key) ?? true)
-                : field.inUpdate
+                : field.inUpdate && (model?.updateFields?.contains(field.key) ?? true)
             return participates && NativePresentationCoverage.controlHandoff(field, entity: key) != nil
+        }
+    }
+
+    private var plannedWebFields: [String] {
+        (model?.updateFields ?? []).compactMap { key in
+            guard let field = descriptor.field(key), !Self.imageKeys.contains(key),
+                !renders(field) || field.controlKind == nil
+            else { return nil }
+            return field.label
         }
     }
 
@@ -117,7 +129,10 @@ package struct EntityEditorSheet: View {
     package var body: some View {
         NavigationStack {
             Group {
-                if let model, let failure = loadFailure(model) {
+                if isCreate, model == nil, networkAvailable == false {
+                    ContentUnavailableView(
+                        "Connect to create a record", systemImage: CubbyIcon.offline.systemName)
+                } else if let model, let failure = loadFailure(model) {
                     // A failed update read is not a refused save: offer a load retry.
                     LoadFailureView(title: descriptor.singular, message: failure) {
                         await retryLoad(model)
@@ -143,7 +158,8 @@ package struct EntityEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { startSave() }
                         .disabled(
-                            !(model?.canSave ?? false) || !handoffRequiredFields.isEmpty || isSaving
+                            !(model?.canSave ?? false) || !handoffRequiredFields.isEmpty
+                                || isSaving || !canSendEdits
                         )
                         .accessibilityIdentifier("editor.\(key.rawValue).save")
                 }
@@ -162,6 +178,12 @@ package struct EntityEditorSheet: View {
             saveTask?.cancel()
         }
         .task(id: editorIdentity) { await setup() }
+        .task {
+            for await path in NWPathMonitor() {
+                networkAvailable = path.status == .satisfied
+                if isCreate, networkAvailable == true, model == nil { await setup() }
+            }
+        }
     }
 
     /// The update read failed. A supplied detail projection may still seed the form, but it is
@@ -176,6 +198,10 @@ package struct EntityEditorSheet: View {
         case .create: return "New \(descriptor.singular)"
         case .update: return "Edit \(descriptor.singular)"
         }
+    }
+
+    private var canSendEdits: Bool {
+        appModel.phase == .signedIn && openedSession == appModel.sessionGeneration && networkAvailable == true
     }
 
     private var isSaving: Bool {
@@ -259,22 +285,43 @@ package struct EntityEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if let policy = model.updatePolicyError {
+                Section {
+                    Text(policy).foregroundStyle(.secondary)
+                    if let id = model.recordID {
+                        OpenOnWebButton(target: .record(key: key, id: id), label: "Open on web")
+                    }
+                }
+            }
+            if let id = model.recordID, !plannedWebFields.isEmpty, model.updatePolicyError == nil {
+                Section {
+                    Text(plannedWebFields.joined(separator: ", ")).foregroundStyle(.secondary)
+                    OpenOnWebButton(target: .record(key: key, id: id), label: "Edit these fields on web")
+                }
+            }
+            if !canSendEdits && networkAvailable == false {
+                Section { Text("Connect to Cubby to save your edits.").foregroundStyle(.secondary) }
+            }
             if let banner = saveFailure(model) {
                 Section {
-                    ActionFailureNotice(message: banner, canRetry: model.canSave && !isSaving) {
+                    ActionFailureNotice(message: banner, canRetry: model.canSave && !isSaving && canSendEdits)
+                    {
                         startSave()
                     }
+                    EditorConflictReview(model: model)
                 }
                 .id(Self.saveFailureID)
             }
             if model.isLoading {
                 LoadingIndicator(label: "Loading \(descriptor.singular)")
             }
-            catalogFields(model)
+            catalogFields(model).disabled(!model.canEditDraft)
             #if os(iOS)
                 sourceOptions(model)
             #endif
-            if descriptor.acceptsImages {
+            if descriptor.acceptsImages,
+                model.updateFields.map({ fields in Self.imageKeys.contains(where: fields.contains) }) ?? true
+            {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
                         // display-format-ok: camera time
@@ -494,6 +541,8 @@ package struct EntityEditorSheet: View {
 
     private func setup() async {
         if initializedIdentity == editorIdentity, model != nil { return }
+        guard appModel.phase == .signedIn, !isCreate || networkAvailable == true else { return }
+        openedSession = appModel.sessionGeneration
         initializedIdentity = editorIdentity
         selections = []
         revealedSections.removeAll()
@@ -503,7 +552,7 @@ package struct EntityEditorSheet: View {
         let identity = editorIdentity
         let created = GenericEntityEditModel(
             descriptor: descriptor, mode: mode, client: appModel.client, original: original,
-            createFields: createFields)
+            createFields: createFields, nativePresentation: true)
         model = created
         await created.load()
         finishLoad(created, identity: identity)
@@ -553,7 +602,7 @@ package struct EntityEditorSheet: View {
     }
 
     private func save() async {
-        guard let model, model.canSave, handoffRequiredFields.isEmpty else { return }
+        guard let model, model.canSave, handoffRequiredFields.isEmpty, canSendEdits else { return }
         if !selections.isEmpty {
             isUploading = true
             defer { isUploading = false }
@@ -567,7 +616,7 @@ package struct EntityEditorSheet: View {
                 return
             }
         }
-        guard !Task.isCancelled, await model.save(), let id = model.savedID else { return }
+        guard !Task.isCancelled, canSendEdits, await model.save(), let id = model.savedID else { return }
         Self.recordSavedMutation(for: descriptor, in: appModel)
         onSaved(id)
         guard !Task.isCancelled else { return }

@@ -1,7 +1,11 @@
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  onlineManager,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   lazy,
   type ReactNode,
@@ -41,9 +45,11 @@ import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
 import { dialogSessionRequest } from "./editor-requests";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
+import { useEntityFieldExtensions } from "./entity-field-extensions";
 import {
   EntityEditFieldScopeProvider,
   EntityIntentFieldsCore as EntityIntentFields,
+  unsupportedSpecializedFields,
 } from "./entity-primitive-fields-core";
 import { fieldEditConsequence } from "./field-edit-policy";
 import { useHostedDraft } from "./hosted-draft";
@@ -316,32 +322,28 @@ function dialogDescription(identity: string, note: ReactNode): ReactNode {
   );
 }
 
-export function EntityEditDialogContent<E extends EditableEntity>({
-  open,
-  onOpenChange,
+/** Resolve the form roster and preload the controls this editor will mount. */
+function useDialogFieldRoster<E extends EditableEntity>({
+  queryClient,
   request,
-  onSuccess,
-  onSubmitted,
+  record,
   mutationPort,
   onSubmitOverride,
-  evidence,
-  baseline,
-  anchor,
-  presentation: surfacePresentation = "dialog",
-}: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
-  const queryClient = useQueryClient();
-  const record = baseline ?? request.record;
+  customFields,
+}: Pick<
+  EntityEditDialogProps<E>,
+  "request" | "mutationPort" | "onSubmitOverride"
+> & {
+  queryClient: QueryClient;
+  record?: EntityEditRecord;
+  customFields: boolean;
+}) {
+  const useNegotiated = !mutationPort && !onSubmitOverride && !customFields;
   const sessionRequest = useMemo(
-    () => dialogSessionRequest(request, record),
-    [request, record],
+    () => dialogSessionRequest(request, record, useNegotiated),
+    [request, record, useNegotiated],
   );
   const session = useEntityEditSession(sessionRequest, { mutationPort });
-  const resetSession = session.reset;
-  const presentation = useMemo(
-    () => getEntityEditorPresentation<E>(queryClient, request),
-    [queryClient, request],
-  );
-  const context = request.context ?? {};
   const resolved = useMemo(
     () => resolveEntityEdit(queryClient, sessionRequest),
     [queryClient, sessionRequest],
@@ -378,6 +380,19 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       ),
     [queryClient, request.entity, intentFields],
   );
+  const extensions = useEntityFieldExtensions();
+  const presented = sessionRequest.presentedIntents !== undefined;
+  const unsupported = presented
+    ? unsupportedSpecializedFields(
+        request.entity,
+        activeFieldModels,
+        extensions,
+      )
+    : NO_FIELDS;
+  const renderedFields =
+    unsupported.length === 0
+      ? intentFields
+      : intentFields.filter((id) => !unsupported.includes(id));
   const needsSuggestions = useMemo(() => {
     if (
       suggestTargetsFor(queryClient, suggestionEntity, intentFields).targets
@@ -392,6 +407,64 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   preloadEntityFieldExtensions(activeFieldModels);
   if (needsSuggestions) warmLazyModule(loadDialogFieldSuggestionProvider);
   if (showPendingImageUpload) warmLazyModule(loadEntityEditorImages);
+  return {
+    session,
+    sessionRequest,
+    intentFields,
+    renderedFields,
+    presented,
+    unsupported,
+    needsSuggestions,
+    suggestionEntity,
+    showPendingImageUpload,
+    showImageRemoval,
+    showImageReorder,
+    showImagePurposes,
+  };
+}
+
+export function EntityEditDialogContent<E extends EditableEntity>({
+  open,
+  onOpenChange,
+  request,
+  onSuccess,
+  onSubmitted,
+  mutationPort,
+  onSubmitOverride,
+  evidence,
+  baseline,
+  anchor,
+  presentation: surfacePresentation = "dialog",
+}: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
+  const queryClient = useQueryClient();
+  const record = baseline ?? request.record;
+  const presentation = useMemo(
+    () => getEntityEditorPresentation<E>(queryClient, request),
+    [queryClient, request],
+  );
+  const {
+    session,
+    sessionRequest,
+    intentFields,
+    renderedFields,
+    presented,
+    unsupported,
+    needsSuggestions,
+    suggestionEntity,
+    showPendingImageUpload,
+    showImageRemoval,
+    showImageReorder,
+    showImagePurposes,
+  } = useDialogFieldRoster<E>({
+    queryClient,
+    request,
+    record,
+    mutationPort,
+    onSubmitOverride,
+    customFields: Boolean(presentation.Fields),
+  });
+  const resetSession = session.reset;
+  const context = request.context ?? {};
   const formId = useId();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [imagesPending, setImagesPending] = useState(false);
@@ -401,6 +474,11 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const [shellError, setShellError] = useState<unknown>(null);
   const error = [
     ...entityEditBannerIssues(session.form.control, session.issues),
+    ...(unsupported.length > 0
+      ? [
+          `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
+        ]
+      : []),
     ...(shellError != null ? [getErrorMessage(shellError)] : []),
   ];
   const errorCause = shellError ?? session.error;
@@ -523,7 +601,8 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           columns={ledger ? { spread, media } : undefined}
           entity={request.entity}
           intent={request.intent}
-          resolvedFieldIds={intentFields}
+          resolvedFieldIds={renderedFields}
+          presentedOrder={presented}
           mode={request.operation === "create" ? "create" : "edit"}
           record={record}
         />
@@ -544,7 +623,14 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       hideActions={!anchored}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
-        if (mediaPending) return;
+        if (mediaPending || unsupported.length > 0) return;
+        if (!mutationPort && !onlineManager.isOnline()) {
+          setShellError(
+            new Error("Reconnect to save. Your draft is still here."),
+          );
+          recoverFailureFocus();
+          return;
+        }
         setShellError(null);
         if (onSubmitOverride) {
           try {
@@ -686,7 +772,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
-        mediaPending={mediaPending}
+        mediaPending={mediaPending || unsupported.length > 0}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}
@@ -721,7 +807,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pending={pending}
         primary={{
           label: submitLabel,
-          disabled: mediaPending,
+          disabled: mediaPending || unsupported.length > 0,
           pendingLabel,
           form: formId,
         }}

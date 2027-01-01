@@ -24,6 +24,7 @@ import type {
   ShelfCardOverride,
 } from "~/entity/list-columns/types";
 import { useEntityMetadata } from "~/entity/metadata";
+import type { ListPresentation } from "~/entity/model/read-presentation";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import type { ViewDefinition } from "~/entity/model/view-manifest";
 import { readPathValue } from "~/entity/read-path";
@@ -117,8 +118,10 @@ export function EntityShelf<TRow extends ShelfRow>({
   currentRowId,
   onRetry,
   emptyState,
+  mobilePresentation,
 }: {
   emptyState?: ReactNode;
+  mobilePresentation?: ListPresentation["mobile"];
   entity: BrowserRoutedEntity;
   items: TRow[];
   isLoading?: boolean;
@@ -141,7 +144,14 @@ export function EntityShelf<TRow extends ShelfRow>({
   onRetry?: () => void;
 }) {
   const queryClient = useQueryClient();
-  useEntityMetadata(entity);
+  const { fields } = useEntityMetadata(entity);
+  const fieldKeys = mobilePresentation
+    ? new Map(
+        fields.fields.map(({ key, display }) => [display.columnId ?? key, key]),
+      )
+    : undefined;
+  const keysFor = (ids: readonly string[]) =>
+    ids.flatMap((id) => fieldKeys?.get(id) ?? []);
   const [imageFit, setImageFit] = useState<"fit" | "fill">("fit");
   const contactSheetCovers = contactSheet
     ? new Map(items.map((record) => [record.id, shelfCover(entity, record)]))
@@ -192,7 +202,15 @@ export function EntityShelf<TRow extends ShelfRow>({
         renderCard={(record) => {
           const cover =
             contactSheetCovers?.get(record.id) ?? shelfCover(entity, record);
-          const title = shelfTitle(entity, record);
+          const mobileTitle =
+            mobilePresentation &&
+            keysFor(mobilePresentation.title)
+              .map((key) => readPathValue(record, key))
+              .find(
+                (value): value is string =>
+                  typeof value === "string" && value.length > 0,
+              );
+          const title = mobileTitle || shelfTitle(entity, record);
           const params = browserEntityDetailParams(entity, record.id);
           if (contactSheet) {
             if (!cover.url) return null;
@@ -266,7 +284,30 @@ export function EntityShelf<TRow extends ShelfRow>({
           });
           const cardMeta = override
             ? null
-            : recordCardMetadata(queryClient, entity, record, compact ? 1 : 5);
+            : recordCardMetadata(
+                queryClient,
+                entity,
+                record,
+                compact ? 1 : 5,
+                mobilePresentation
+                  ? keysFor([
+                      ...mobilePresentation.subtitle,
+                      ...mobilePresentation.meta,
+                    ])
+                  : undefined,
+              );
+          const trailing =
+            mobilePresentation && !override
+              ? recordCardMetadata(
+                  queryClient,
+                  entity,
+                  record,
+                  1,
+                  keysFor(mobilePresentation.trailing),
+                )
+              : null;
+          const figure =
+            trailing?.figure ?? trailing?.facts[0] ?? cardMeta?.figure;
           const showQualityBadge =
             cardMeta?.quality != null && cardMeta.quality.missing > 0;
           const resolvedTitle = override?.title ?? title;
@@ -279,7 +320,7 @@ export function EntityShelf<TRow extends ShelfRow>({
               image={cover.url ?? undefined}
               extraCount={cover.count - 1}
               title={resolvedTitle}
-              figure={override ? override.figure : cardMeta?.figure?.node}
+              figure={override ? override.figure : figure?.node}
               specStrip={override?.specStrip}
               facts={override ? override.facts : cardMeta?.facts}
               metaBadge={

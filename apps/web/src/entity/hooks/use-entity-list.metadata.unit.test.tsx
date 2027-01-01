@@ -14,6 +14,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
@@ -33,10 +34,83 @@ import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 import { useEntityList } from "./use-entity-list";
 
+it("uses the Price list layout from page metadata while keeping the member's visibility choices", async () => {
+  const harness = createBrowserTestHarness();
+  const helper = createCubbyColumnHelper<{
+    id: string;
+    price: number;
+    note: string;
+  }>();
+  const columns = createCubbyColumnCollection<{
+    id: string;
+    price: number;
+    note: string;
+  }>((add) => {
+    add(helper.accessor("note", { header: "Note" }));
+    add(helper.accessor("price", { header: "Price" }));
+  });
+  const execute = vi.fn(async () => ({
+    items: [{ id: "PRC-4K7M", price: 0, note: "Shelf label" }],
+    meta: {
+      hasNextPage: false,
+      pageIndex: 0,
+      pageSize: 25,
+      presentation: {
+        version: 1 as const,
+        surface: "page" as const,
+        columns: ["price", "note"],
+        hiddenColumns: ["note"],
+        actions: ["create", "future-verb"],
+        mobile: { title: [], subtitle: [], meta: [], trailing: ["price"] },
+      },
+    },
+  }));
+  const plan = () => ({ queryKey: ["negotiated-price-list"], execute });
+  function PriceTable() {
+    const {
+      workbench: { table },
+    } = useEntityList({
+      entity: "price",
+      columns,
+      queryOptions: plan,
+    });
+    const shown = table.getVisibleLeafColumns().map(({ id }) => id);
+    return (
+      <>
+        <output aria-label="Visible price columns">{shown.join(",")}</output>
+        <button
+          type="button"
+          onClick={() =>
+            table.setColumnVisibility((current) => ({ ...current, note: true }))
+          }
+        >
+          Show note
+        </button>
+      </>
+    );
+  }
+  try {
+    render(<PriceTable />, { wrapper: harness.wrapper });
+    const shown = await screen.findByRole("status", {
+      name: "Visible price columns",
+    });
+    await waitFor(() => expect(shown).not.toHaveTextContent("note"));
+    expect(shown).toHaveTextContent("price");
+    fireEvent.click(screen.getByRole("button", { name: "Show note" }));
+    await waitFor(() => expect(shown).toHaveTextContent("price,note"));
+    expect(execute).toHaveBeenCalledTimes(1);
+  } finally {
+    harness.dispose();
+  }
+});
+
 // This isolated renderer bypasses the authenticated route that installs features.
 installFeatures();
 beforeAll(async () => {
-  await preloadEntityActions("product");
+  await Promise.all([
+    preloadEntityActions("product"),
+    preloadEntityActions("price"),
+  ]);
 });
 
 interface MetadataRow {

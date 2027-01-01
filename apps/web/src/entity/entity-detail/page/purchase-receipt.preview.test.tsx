@@ -5,6 +5,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import { entityMetadata } from "~/entity/metadata";
+import type { DetailPresentation } from "~/entity/model/read-presentation";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { Page } from "~/entity/page/page";
@@ -135,6 +138,39 @@ const purchaseRecord = (
       },
     },
   });
+
+function wirePage(
+  harness: ReturnType<typeof createEditorBrowserTestHarness>,
+): DetailPresentation {
+  const input = {
+    page: entityMetadata(harness.queryClient, "purchase").summary.page,
+    surface: "page" as const,
+    can: (id: string) => id === "edit",
+  };
+  const pending = planDetailPage({ ...input, loadOf: () => undefined });
+  const empty = planDetailPage({
+    ...input,
+    loadOf: () => ({ state: "empty" }),
+  });
+  const sections = (["main", "side", "tab"] as const).flatMap((place) =>
+    (place === "tab"
+      ? [...pending.tabs, ...pending.moreTabs]
+      : pending[place]
+    ).map(({ id, folded, emptyActions }) => ({
+      id,
+      place,
+      folded,
+      keepWhenEmpty: empty.linkTargets[id]?.place === place,
+      emptyActions: [...emptyActions],
+    })),
+  );
+  return {
+    version: 1,
+    surface: "page",
+    actions: ["edit", "future-verb"],
+    sections,
+  };
+}
 
 const expenseName =
   "Brass couplings, pack of two, 3/4 inch × 1/2 inch with lead-free compression fittings";
@@ -373,7 +409,7 @@ it.each([
           >
             <RecordPageBody
               entity="purchase"
-              record={record}
+              record={{ ...record, presentation: wirePage(harness) }}
               onEdit={() => {}}
               surface="page"
             />

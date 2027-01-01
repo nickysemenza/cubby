@@ -761,6 +761,20 @@ function specializedRendererFor(
   return undefined;
 }
 
+export function unsupportedSpecializedFields(
+  entity: Entity,
+  fields: readonly PrimitiveFieldModel[],
+  extensions: EntityFieldExtensions,
+): string[] {
+  return fields.flatMap(({ key, control }) =>
+    control?.kind === "specialized" &&
+    specializedRendererFor(entity, control.renderer ?? "", extensions) ===
+      undefined
+      ? [key]
+      : [],
+  );
+}
+
 /** Looks up one named field on `entity`'s model — the runtime lookup
  * `renderIntentField` callers outside this module need before they can pass a
  * `PrimitiveFieldModel` to it. Throws if the runtime metadata cache does not
@@ -1013,7 +1027,41 @@ type FieldGroup = Readonly<{
 function buildFieldGroups(
   sections: readonly CompiledEditSection[],
   fields: readonly PrimitiveFieldModel[],
+  presentedOrder = false,
 ): FieldGroup[] {
+  if (presentedOrder) {
+    const owners = new Map(
+      sections.flatMap((section) =>
+        section.fields.map((key) => [key, section] as const),
+      ),
+    );
+    const fallback = sections.find(({ id }) => id === "main") ?? {
+      id: "main",
+      title: null,
+    };
+    const groups: FieldGroup[] = [];
+    let previousOwner: string | undefined;
+    for (const field of fields) {
+      const owner = owners.get(field.key) ?? fallback;
+      const previous = groups.at(-1);
+      if (previous && owner.id === previousOwner) {
+        groups[groups.length - 1] = {
+          ...previous,
+          fields: [...previous.fields, field],
+        };
+      } else {
+        groups.push({
+          id: groups.some(({ id }) => id === owner.id)
+            ? `${owner.id}:${field.key}`
+            : owner.id,
+          title: owner.title,
+          fields: [field],
+        });
+      }
+      previousOwner = owner.id;
+    }
+    return groups;
+  }
   const byKey = new Map<string, PrimitiveFieldModel>(
     fields.map((field) => [field.key, field]),
   );
@@ -1150,6 +1198,7 @@ export function EntityIntentFieldsCore({
   entity,
   intent,
   resolvedFieldIds,
+  presentedOrder = false,
   mode = "create",
   record,
   columns,
@@ -1157,6 +1206,7 @@ export function EntityIntentFieldsCore({
   entity: Entity;
   intent: string;
   resolvedFieldIds?: readonly string[];
+  presentedOrder?: boolean;
   mode?: EditMode;
   record?: EntityEditRecord | undefined;
   /** The record editor's own columns (`entity-editor.css`): `media` closes the
@@ -1294,7 +1344,15 @@ export function EntityIntentFieldsCore({
     Object.entries(declaredIntents?.required ?? {}).find(
       ([key]) => key === intent,
     )?.[1] ?? [];
-  const groups = buildFieldGroups(declaredSections, fields);
+  const groups = buildFieldGroups(
+    declaredSections,
+    presentedOrder
+      ? intentFieldKeys.flatMap(
+          (key) => fields.find((field) => field.key === key) ?? [],
+        )
+      : fields,
+    presentedOrder,
+  );
 
   const [secondStart] = useState(() => {
     if (!columns?.spread) return undefined;

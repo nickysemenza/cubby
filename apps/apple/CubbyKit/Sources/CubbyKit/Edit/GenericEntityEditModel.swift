@@ -30,6 +30,12 @@ public final class GenericEntityEditModel {
     /// detail projection still seeds the form, but it is never an edit baseline, so a failed
     /// read blocks saving until a retried read succeeds.
     public private(set) var loadError: String?
+    public private(set) var editConflict = false
+    public private(set) var latestRecord: EntityRow?
+    public private(set) var latestReadError: String?
+    public private(set) var isReadingLatest = false
+    public private(set) var updateFields: [String]?
+    public private(set) var updatePolicyError: String?
     public private(set) var isSaving = false
     public private(set) var isLoading = false
     /// The saved record's id: the created id, or the updated record's own.
@@ -44,6 +50,10 @@ public final class GenericEntityEditModel {
     public private(set) var originalImageOrder: [ImageCode] = []
 
     private let client: CubbyClient
+    private let nativePresentation: Bool
+    private let updateField: String?
+    private var hasUpdateBaseline = false
+    private var expectedRevision: String?
     private var initialDraft: [String: JSONValue] = [:]
     /// Create-mode keys to leave unseeded even when `FieldDescriptor.initial` names a default —
     /// a caller that supplies its own binding for a key (e.g. a photo's capture date) needs the
@@ -54,11 +64,14 @@ public final class GenericEntityEditModel {
 
     public init(
         descriptor: EntityDescriptor, mode: Mode, client: CubbyClient, original: JSONValue? = nil,
-        suppressDefaultKeys: Set<String> = [], createFields: [String]? = nil
+        suppressDefaultKeys: Set<String> = [], createFields: [String]? = nil,
+        nativePresentation: Bool = false, updateField: String? = nil
     ) {
         self.descriptor = descriptor
         self.mode = mode
         self.client = client
+        self.nativePresentation = nativePresentation
+        self.updateField = updateField
         self.suppressDefaultKeys = suppressDefaultKeys
         self.createFields = createFields.map(Set.init)
         self.draft = [:]
@@ -90,19 +103,98 @@ public final class GenericEntityEditModel {
     /// Fetches the current update record. A supplied detail projection may predate a save's
     /// asynchronous refresh, so it is only an initial presentation, never the edit baseline.
     public func load() async {
-        guard case .update(let id) = mode, !isLoading else { return }
+        guard case .update(let id) = mode, !isLoading,
+            !nativePresentation || !hasUpdateBaseline
+        else { return }
         isLoading = true
         loadError = nil
         defer { isLoading = false }
         do {
-            guard let row = try await client.row(descriptor, id: id) else {
+            guard let row = try await client.row(descriptor, id: id, nativePresentation: nativePresentation)
+            else {
                 loadError = "No \(descriptor.singular) called \(id)"
                 return
             }
+            try Task.checkCancellation()
+            if nativePresentation { applyUpdatePolicy(row) }
             seed(original: row.raw)
+            hasUpdateBaseline = true
+        } catch  where Task.isCancelled || error.isCancellation {
+            return
         } catch {
             loadError = error.userMessage
         }
+    }
+
+    private func applyUpdatePolicy(_ row: EntityRow) {
+        expectedRevision = row.nativePresentation?.revision
+        updateFields = row.nativePresentation?.updateFields
+        updatePolicyError = policyError(for: row)
+    }
+
+    private func policyError(for row: EntityRow) -> String? {
+        let plan = row.nativePresentation
+        guard row.allowsOrdinaryEdit else { return "Editing is unavailable for this record." }
+        if plan?.editor != nil, plan?.updateFields == nil {
+            return "Open on web to use this record’s editor."
+        }
+        if plan?.updateFields?.contains(where: { descriptor.field($0)?.inUpdate != true }) == true {
+            return "Update Cubby or open the record on web to edit these fields."
+        }
+        if let updateField, !row.allowsOrdinaryEdit(of: updateField) {
+            return "Editing is unavailable for this field."
+        }
+        if descriptor.key == .price, plan?.revision?.isEmpty != false {
+            return "Cubby couldn’t verify this price’s revision. Open the record again to retry."
+        }
+        return nil
+    }
+
+    /// A separate read for conflict review. It never changes the draft or its revision.
+    public func readLatestAfterConflict() async {
+        guard editConflict, !isReadingLatest, let recordID else { return }
+        isReadingLatest = true
+        latestReadError = nil
+        defer { isReadingLatest = false }
+        do {
+            let row = try await client.row(descriptor, id: recordID, nativePresentation: true)
+            try Task.checkCancellation()
+            latestRecord = row
+            if row == nil { latestReadError = "This record is no longer available." }
+        } catch  where Task.isCancelled || error.isCancellation {
+            return
+        } catch {
+            latestReadError = error.userMessage
+        }
+    }
+
+    private var changedValues: [String: JSONValue] {
+        draft.filter { $0.value != initialDraft[$0.key] }
+    }
+
+    public var changedFields: [FieldDescriptor] {
+        descriptor.fields.filter { changedValues[$0.key] != nil }
+    }
+
+    public var canKeepEditsOnLatest: Bool {
+        guard editConflict, !hasImageChanges, !isReadingLatest, latestReadError == nil,
+            let latestRecord, policyError(for: latestRecord) == nil,
+            let revision = latestRecord.nativePresentation?.revision, !revision.isEmpty
+        else { return false }
+        return changedValues.keys.allSatisfy { latestRecord.allowsOrdinaryEdit(of: $0) }
+    }
+
+    /// Called only after the member reviews the current values and explicitly keeps their edits.
+    /// This starts a new edit baseline with just the member's changed fields reapplied.
+    public func keepEditsOnLatest() {
+        guard canKeepEditsOnLatest, let latestRecord else { return }
+        let changes = changedValues
+        applyUpdatePolicy(latestRecord)
+        seed(original: latestRecord.raw)
+        draft.merge(changes) { _, edited in edited }
+        bannerError = nil
+        editConflict = false
+        self.latestRecord = nil
     }
 
     // MARK: - Fields and sections
@@ -126,7 +218,8 @@ public final class GenericEntityEditModel {
     }
 
     private func editableFields(in record: JSONValue) -> [FieldDescriptor] {
-        let fields = descriptor.fields.filter { field in
+        let roster = updateFields.map { $0.compactMap(descriptor.field) } ?? descriptor.fields
+        let fields = roster.filter { field in
             field.controlKind != nil && participates(field)
                 && !(descriptor.key == .product && ProductColorOut.storedKeys.contains(field.key))
                 && field.applicabilityRefusal(in: record) == nil
@@ -157,14 +250,30 @@ public final class GenericEntityEditModel {
     /// The compiled editor sections (every controlled field placed once; `main` untitled), each
     /// listing only its fields that are visible in this mode.
     public var sections: [EditSection] {
-        let visibleKeys = Set(presentedFields.map(\.key))
-        return descriptor.presentation.editSections.compactMap { section in
-            let fields = section.fields.filter { visibleKeys.contains($0) }
-            return fields.isEmpty
-                ? nil
-                : EditSection(
-                    id: section.id, title: section.title, fields: fields)
+        let visibleKeys = presentedFields.map(\.key)
+        let sections = descriptor.presentation.editSections
+        guard updateFields != nil else {
+            let visible = Set(visibleKeys)
+            return sections.compactMap { section in
+                let fields = section.fields.filter(visible.contains)
+                return fields.isEmpty
+                    ? nil : EditSection(id: section.id, title: section.title, fields: fields)
+            }
         }
+        // Match server field order while retaining a native section's title and control groups.
+        var ordered: [EditSection] = []
+        for field in visibleKeys {
+            let section = sections.first { $0.fields.contains(field) }
+            let id = section?.id ?? "main"
+            if let last = ordered.last, last.id == id || last.id.hasPrefix("\(id).") {
+                ordered[ordered.count - 1] = EditSection(
+                    id: last.id, title: last.title, fields: last.fields + [field])
+            } else {
+                let sectionID = ordered.contains { $0.id == id } ? "\(id).\(field)" : id
+                ordered.append(EditSection(id: sectionID, title: section?.title, fields: [field]))
+            }
+        }
+        return ordered
     }
 
     /// A create field the server rejects absent (`requiredOnCreate`); update never requires.
@@ -303,7 +412,12 @@ public final class GenericEntityEditModel {
     private func wireDraft() -> [String: JSONValue] {
         let record = applicabilityRecord
         return draft.reduce(into: [:]) { wire, entry in
-            if descriptor.field(entry.key)?.applicabilityRefusal(in: record) != nil { return }
+            if let field = descriptor.field(entry.key) {
+                if !isCreate && nativePresentation && !participates(field) { return }
+                if field.applicabilityRefusal(in: record) != nil { return }
+            } else if !isCreate && nativePresentation {
+                return
+            }
             if let state = CollectionEdit.decode(entry.value), let field = descriptor.field(entry.key),
                 let collection = field.collection
             {
@@ -389,7 +503,7 @@ public final class GenericEntityEditModel {
         case .create:
             return dateRangeErrors(for: draft).isEmpty && missingRequiredKeys.isEmpty
         case .update:
-            guard original != nil, loadError == nil else { return false }
+            guard canSubmitUpdate else { return false }
             do {
                 let currentPatch = try patch()
                 guard dateRangeErrors(for: currentPatch.values).isEmpty else { return false }
@@ -400,13 +514,21 @@ public final class GenericEntityEditModel {
         }
     }
 
+    public var canEditDraft: Bool {
+        isCreate || !nativePresentation || (hasUpdateBaseline && updatePolicyError == nil)
+    }
+
+    private var canSubmitUpdate: Bool {
+        canEditDraft && original != nil && loadError == nil && !editConflict
+    }
+
     // MARK: - Save
 
     /// Sends the draft. On success `savedID` is set and `true` returned; on a rejection the
     /// errors are set, the draft is kept, and `false` returned.
     @discardableResult
     public func save() async -> Bool {
-        guard !isSaving else { return false }
+        guard !isSaving, !isLoading, isCreate || canSubmitUpdate else { return false }
         isSaving = true
         fieldErrors = [:]
         nestedErrors = [:]
@@ -428,13 +550,15 @@ public final class GenericEntityEditModel {
                 }
                 savedID = try await client.create(descriptor, body: createBody())
             case .update(let id):
+                guard canSubmitUpdate else { return false }
                 let currentPatch = try patch()
                 let rangeErrors = dateRangeErrors(for: currentPatch.values)
                 guard rangeErrors.isEmpty else {
                     fieldErrors = rangeErrors
                     return false
                 }
-                try await client.update(descriptor, id: id, patch: currentPatch)
+                try await client.update(
+                    descriptor, id: id, patch: currentPatch, expectedRevision: expectedRevision)
                 savedID = id
             }
             return true
@@ -450,6 +574,11 @@ public final class GenericEntityEditModel {
     }
 
     private func apply(_ error: any Error) {
+        if let apiError = error as? CubbyAPIError,
+            apiError.status == 409, apiError.reason == "RECORD_EDIT_STALE"
+        {
+            editConflict = true
+        }
         if let apiError = error as? CubbyAPIError, let issues = apiError.detail?.validationIssues,
             !issues.isEmpty
         {
@@ -581,7 +710,8 @@ public final class GenericEntityEditModel {
     private func participates(_ field: FieldDescriptor) -> Bool {
         isCreate
             ? field.inCreate && (createFields?.contains(field.key) ?? true)
-            : field.inUpdate
+            : field.inUpdate && (updateFields?.contains(field.key) ?? true)
+
     }
 
     private func imageField(_ key: String) -> Bool {

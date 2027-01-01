@@ -31,14 +31,16 @@ public final class GenericEntityDetailModel {
     public private(set) var fetchedAt: Date?
 
     private let client: CubbyClient
+    private let nativePresentation: Bool
     private var loadedID: String?
     private var activeID: String?
     private var requestGeneration = 0
     private var requestTask: Task<EntityRow?, Error>?
 
-    public init(descriptor: EntityDescriptor, client: CubbyClient) {
+    public init(descriptor: EntityDescriptor, client: CubbyClient, nativePresentation: Bool = false) {
         self.descriptor = descriptor
         self.client = client
+        self.nativePresentation = nativePresentation
     }
 
     /// Starts loaded with `row`, as if it had just been read; the screen's first `loadInitial`
@@ -106,7 +108,7 @@ public final class GenericEntityDetailModel {
         let descriptor = descriptor
         let task = Task {
             try Task.checkCancellation()
-            return try await client.row(descriptor, id: id)
+            return try await client.row(descriptor, id: id, nativePresentation: nativePresentation)
         }
         requestTask = task
 

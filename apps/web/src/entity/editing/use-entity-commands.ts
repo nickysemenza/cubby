@@ -102,6 +102,9 @@ const executeMutation = async <E extends EditableEntity>(
             entity: command.entity,
             id: command.id,
             data: command.data,
+            ...(command.expectedRevision === undefined
+              ? {}
+              : { expectedRevision: command.expectedRevision }),
           }
         : {
             action: command.operation,

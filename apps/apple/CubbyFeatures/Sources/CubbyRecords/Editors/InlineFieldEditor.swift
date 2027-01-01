@@ -3,6 +3,7 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
 import CubbyRecordWorkflows
+import Network
 import SwiftUI
 
 extension FieldDescriptor {
@@ -45,12 +46,15 @@ extension EnvironmentValues {
 final class InlineEditSession: Identifiable {
     let field: FieldDescriptor
     let model: GenericEntityEditModel
+    let sessionGeneration: Int
     var id: String { field.key }
 
-    init(field: FieldDescriptor, row: EntityRow, descriptor: EntityDescriptor, client: CubbyClient) {
+    init(field: FieldDescriptor, row: EntityRow, descriptor: EntityDescriptor, appModel: AppModel) {
         self.field = field
+        sessionGeneration = appModel.sessionGeneration
         model = GenericEntityEditModel(
-            descriptor: descriptor, mode: .update(id: row.id), client: client, original: row.raw)
+            descriptor: descriptor, mode: .update(id: row.id), client: appModel.client, original: row.raw,
+            nativePresentation: true, updateField: field.key)
     }
 }
 
@@ -63,9 +67,14 @@ struct InlineFieldEditor: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var pickedTitles: [String: String] = [:]
+    @State private var networkAvailable = false
     @State private var saveTask: Task<Void, Never>?
 
     private var model: GenericEntityEditModel { session.model }
+    private var canSendEdits: Bool {
+        networkAvailable && appModel.phase == .signedIn
+            && session.sessionGeneration == appModel.sessionGeneration
+    }
     private var accessibilityID: String {
         "detail.\(model.descriptor.key.rawValue).\(session.field.key).inline"
     }
@@ -73,9 +82,9 @@ struct InlineFieldEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             EntityFieldControl(field: session.field, model: model, pickedTitles: $pickedTitles)
-                .disabled(model.isLoading || model.isSaving)
+                .disabled(model.isLoading || model.isSaving || !model.canEditDraft)
                 .onSubmit { save() }
-            if let message = model.loadError ?? model.bannerError {
+            if let message = model.loadError ?? model.updatePolicyError ?? model.bannerError {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.destructive)
@@ -83,6 +92,11 @@ struct InlineFieldEditor: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(accessibilityID).error")
             }
+            if model.loadError != nil {
+                Button("Retry loading") { Task { await model.load() } }
+                    .disabled(!canSendEdits || model.isLoading)
+            }
+            EditorConflictReview(model: model)
             if !inSheet {
                 HStack(spacing: CubbyTokens.Space.md) {
                     Spacer(minLength: 0)
@@ -106,6 +120,9 @@ struct InlineFieldEditor: View {
         .accessibilityIdentifier(accessibilityID)
         // A detail read is only the first presentation; the edit baseline is a fresh read.
         .task(id: session.id) { await model.load() }
+        .task {
+            for await path in NWPathMonitor() { networkAvailable = path.status == .satisfied }
+        }
     }
 
     private var saveButton: some View {
@@ -115,7 +132,7 @@ struct InlineFieldEditor: View {
             if model.isSaving { ProgressView { Text("Saving…") } } else { Text("Save") }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(!model.canSave)
+        .disabled(!model.canSave || !canSendEdits)
         .accessibilityIdentifier("\(accessibilityID).save")
     }
 
@@ -124,7 +141,7 @@ struct InlineFieldEditor: View {
     /// A dispatched write is never cancelled: Cancel and dismissal wait for it, and a row that
     /// leaves the screen still announces a committed mutation so other screens refresh.
     private func save() {
-        guard saveTask == nil, model.canSave else { return }
+        guard saveTask == nil, model.canSave, canSendEdits else { return }
         saveTask = Task {
             defer { saveTask = nil }
             guard await model.save() else { return }

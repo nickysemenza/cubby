@@ -198,6 +198,7 @@ export interface ServerTotals {
 }
 
 export interface CubbyTableMeta {
+  listActions?: readonly string[];
   /** Server-admitted sorts, including fields without a rendered column. */
   sortFields?: readonly {
     key: string;

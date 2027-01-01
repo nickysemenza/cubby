@@ -17,6 +17,7 @@ import { flexRender } from "@tanstack/react-table";
 import { type ReactNode } from "react";
 import { z } from "zod";
 
+import { canEditListRow } from "~/entity/actions/server-action-state";
 import { EntityFilterLink } from "~/entity/components/entity-ref-link";
 import {
   allowGroupOnlyReferenceField,
@@ -1339,6 +1340,23 @@ export function createEntityDisplayColumns<TRecord extends object>(
             ) : (
               <NotApplicableField reason={refusal} />
             );
+          if (
+            meta.editsValue &&
+            !canEditListRow(
+              context.table.options.meta?.listActions,
+              context.row.original,
+            )
+          ) {
+            return renderCompactFieldValue(
+              queryClient,
+              entity,
+              context.row.original,
+              field,
+              {
+                singleLine: true,
+              },
+            );
+          }
           return flexRender(renderCell, context);
         };
         addColumn(decorated);
@@ -1365,6 +1383,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
               meta: {
                 entityColumnRole: "fact",
                 className: "w-80",
+                editsValue: save !== undefined,
               },
               renderValue: (row) => renderDateRangeValue(row, field),
               renderEditable: (row) =>

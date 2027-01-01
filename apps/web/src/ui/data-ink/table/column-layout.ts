@@ -388,12 +388,13 @@ export function usePhotoGalleryPinning<TItem extends RowData>(
 }
 
 /**
- * Replaces the live layout wholesale: Restore default, or a saved view's
- * declared layout (`DataTableViews`).
+ * Applies an order on its own, or a complete layout for a saved view or reset.
  */
 export function applyColumnLayout<TData extends RowData>(
   table: CubbyTable<TData>,
-  layout: CubbyDefaultTableLayout,
+  layout:
+    | CubbyDefaultTableLayout
+    | Pick<CubbyDefaultTableLayout, "columnOrder">,
 ) {
   const groupFor = (id: string) =>
     table.getColumn(id)?.columnDef.meta?.columnGroup;
@@ -406,8 +407,9 @@ export function applyColumnLayout<TData extends RowData>(
     ],
     groupFor,
   );
-  const start = layout.columnPinning.start ?? [];
-  const end = layout.columnPinning.end ?? [];
+  const pinning = "columnPinning" in layout ? layout.columnPinning : undefined;
+  const start = pinning?.start ?? [];
+  const end = pinning?.end ?? [];
   // The first pinned member chooses the region for its whole group.
   const startGroups = new Set(start.map(groupFor).filter(Boolean));
   const endGroups = new Set(
@@ -431,6 +433,7 @@ export function applyColumnLayout<TData extends RowData>(
     );
   // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column order changes.
   table.setColumnOrder(withLockedEndLast(table, order));
+  if (!("columnPinning" in layout)) return;
   // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column pinning changes.
   table.setColumnPinning({
     start: pinned(start, startGroups),
@@ -446,6 +449,21 @@ export function applyColumnLayout<TData extends RowData>(
   if (member) member.replace(layout.columnVisibility);
   else table.setColumnVisibility(layout.columnVisibility);
   table.setColumnSizing(layout.columnSizing);
+}
+
+/** Adopt a freshly loaded default while the current order still follows the old one. */
+export function followDefaultColumnOrder<TData extends RowData>(
+  table: CubbyTable<TData>,
+  previous: readonly string[],
+  next: string[],
+) {
+  const current = table.atoms.columnOrder.get();
+  if (
+    current?.length === previous.length &&
+    current.every((id, index) => id === previous[index])
+  ) {
+    applyColumnLayout(table, { columnOrder: next });
+  }
 }
 
 function columnIdHash(id: string) {

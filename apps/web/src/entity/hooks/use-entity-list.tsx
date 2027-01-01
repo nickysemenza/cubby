@@ -18,6 +18,7 @@ import type {
 } from "@cubby/schemas/pagination";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
+import type { ColumnVisibilityState } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
@@ -76,6 +77,7 @@ import {
   listGroupingMenuKey,
 } from "~/entity/metadata";
 import { listEntities } from "~/entity/model/list-contracts";
+import type { ListPresentation } from "~/entity/model/read-presentation";
 import {
   activeSavedViewFor,
   viewsForEntity,
@@ -120,7 +122,10 @@ import {
 } from "./use-deletable-config";
 import {
   useEntityListPresentation,
-  useEntityListPresentationState,
+  useEntityListActions,
+  useEntityListTableState,
+  listPagePlan,
+  useNegotiatedListColumns,
   useEntityListColumnVisibility,
 } from "./use-entity-list-presentation";
 import {
@@ -364,6 +369,7 @@ export interface UseEntityListReturn<
   TRow = TData,
 > {
   workbench: ServerListWorkbenchModel<TData>;
+  listPresentation?: ListPresentation;
   currentFilters: TFilters;
   data: TRow[];
   /** Loaded member rows from any expanded folded Product groups. */
@@ -650,6 +656,74 @@ function useDrawnRows<TRow>(
   };
 }
 
+function useListReadProjection<TFilters, TRow extends BaseListRow>({
+  queryClient,
+  entity,
+  visibility,
+  readProjection,
+  queryOptions,
+  selectedQueryOptions,
+}: {
+  queryClient: QueryClient;
+  entity: BrowserRoutedEntity;
+  visibility: ColumnVisibilityState;
+  readProjection?: ListReadProjection;
+  queryOptions: ListQueryOptionsFn<TFilters, TRow>;
+  selectedQueryOptions?: ListQueryOptionsFn<TFilters, TRow>;
+}) {
+  const listVisibility = useMemo(
+    () => listReadVisibility(visibility),
+    [visibility],
+  );
+  const requestedFields = useMemo(
+    () => readProjection?.(queryClient, entity, listVisibility),
+    [entity, queryClient, readProjection, listVisibility],
+  );
+  const pageQueryOptions = useMemo(
+    (): ListQueryOptionsFn<TFilters, TRow> =>
+      requestedFields && selectedQueryOptions
+        ? (params) =>
+            selectedQueryOptions({ ...params, fields: requestedFields })
+        : queryOptions,
+    [queryOptions, requestedFields, selectedQueryOptions],
+  );
+  return { listVisibility, pageQueryOptions };
+}
+
+/** Scope the first list page and its subsequent reads to the same inputs. */
+function listReadScope(
+  queryClient: QueryClient,
+  {
+    entity,
+    groupBy,
+    serverTree,
+    summaryOnly,
+    scopeFilters,
+    primarySearchKey,
+    columnFilters,
+  }: {
+    entity: BrowserRoutedEntity;
+    groupBy: readonly ListGroupBy[] | undefined;
+    serverTree: boolean;
+    summaryOnly?: boolean;
+    scopeFilters: object | undefined;
+    primarySearchKey: string | undefined;
+    columnFilters: TableStateReturn["columnFilters"];
+  },
+) {
+  const hasActiveFilter = listReadNeedsCount(
+    primarySearchKey,
+    columnFilters.map(({ id }) => id),
+  );
+  return {
+    nesting: serverTree
+      ? listRootsScope(queryClient, entity, groupBy ?? [])
+      : undefined,
+    // The footer needs an exact count for summaries and filtered rosters.
+    includeCount: summaryOnly || Boolean(scopeFilters || hasActiveFilter),
+  };
+}
+
 export function useEntityList<
   TData extends BaseListRow,
   TFilters extends object,
@@ -821,21 +895,11 @@ export function useEntityList<
     [tableStateOptions],
   );
 
-  const presentationState = useEntityListPresentationState<TData>({
+  const { tableState, urlSync } = useEntityListTableState({
     entity,
     tableStateOptions: serverTableStateOptions,
-    deletable: effectiveDeletable,
-    bulkActions,
-    onInspectRow: effectiveOnInspectRow,
-    includeCatalogActions,
-    selectable,
-    selectionScope: effectiveBuildFilters,
   });
-  const { tableState } = presentationState;
-
-  // SAFETY: presentation state receives `effectiveBuildFilters`, whose return
-  // contract is TFilters, and returns that same selection scope.
-  const currentFilters = presentationState.currentSelectionScope as TFilters;
+  const currentFilters = effectiveBuildFilters(tableState);
 
   const worklistKey = z
     .string()
@@ -848,12 +912,7 @@ export function useEntityList<
     tableState.sorting,
   );
   useDocumentTitle(
-    entityListDocumentTitle(
-      queryClient,
-      entity,
-      routeSearch,
-      presentationState.urlSync,
-    ),
+    entityListDocumentTitle(queryClient, entity, routeSearch, urlSync),
   );
 
   const worklistColumns = worklistColumnPresentation(worklist);
@@ -885,29 +944,16 @@ export function useEntityList<
     initialColumnVisibility,
     ...viewColumns,
   });
-  const listVisibility = useMemo(
-    () => listReadVisibility(visibility.columnVisibility),
-    [visibility.columnVisibility],
-  );
-  const requestedFields = useMemo(
-    () => readProjection?.(queryClient, entity, listVisibility),
-    [entity, queryClient, readProjection, listVisibility],
-  );
-  const pageQueryOptions = useMemo(
-    (): ListQueryOptionsFn<TFilters, TRow> =>
-      requestedFields && selectedQueryOptions
-        ? (params) =>
-            selectedQueryOptions({ ...params, fields: requestedFields })
-        : queryOptions,
-    [queryOptions, requestedFields, selectedQueryOptions],
-  );
+  const { listVisibility, pageQueryOptions } = useListReadProjection({
+    queryClient,
+    entity,
+    visibility: visibility.columnVisibility,
+    readProjection,
+    queryOptions,
+    selectedQueryOptions,
+  });
   const [resultMembership, setResultMembership] =
     useState<ListResultMembership>("known");
-  const primarySearchKey = metadata.summary.primarySearch?.key;
-  const hasActiveFilter = listReadNeedsCount(
-    primarySearchKey,
-    tableState.columnFilters.map((filter) => filter.id),
-  );
   // Folding turns off whenever the list is grouped by a dimension.
   const effectiveFoldGroups = foldsGroups(foldGroups, groupBy);
   const infiniteResult = useInfiniteTableList<TFilters, TRow>({
@@ -915,16 +961,18 @@ export function useEntityList<
     buildFilters: effectiveBuildFilters,
     tableState,
     groupBy,
-    nesting: serverTree
-      ? listRootsScope(queryClient, entity, groupBy ?? [])
-      : undefined,
+    ...listReadScope(queryClient, {
+      entity,
+      groupBy,
+      serverTree,
+      summaryOnly,
+      scopeFilters,
+      primarySearchKey: metadata.summary.primarySearch?.key,
+      columnFilters: tableState.columnFilters,
+    }),
     foldGroups: effectiveFoldGroups,
     resultMembership,
     summaryOnly,
-    // A counted page reports its unresolved membership, and only a result filter
-    // has any. Counting filtered lists makes the footer's state exact: a number
-    // when one applies, nothing otherwise. Unfiltered pages still defer the scan.
-    includeCount: summaryOnly || Boolean(scopeFilters || hasActiveFilter),
   });
 
   const {
@@ -938,6 +986,24 @@ export function useEntityList<
     timing,
     refreshControls,
   } = infiniteResult;
+  const listPresentation = listPagePlan(infiniteResult.presentation);
+  const { presentedDefaults, displayedColumns, setDisplayedColumns } =
+    useNegotiatedListColumns(
+      visibility,
+      listVisibility,
+      listPresentation,
+      viewColumns.transientColumnVisibility,
+    );
+  const presentationState = useEntityListActions<TData>({
+    entity,
+    deletable: effectiveDeletable,
+    bulkActions,
+    onInspectRow: effectiveOnInspectRow,
+    includeCatalogActions,
+    selectable,
+    selectionScope: currentFilters,
+    listActions: listPresentation?.actions,
+  });
   const { data, heldRows } = useDrawnRows(
     loadedRows,
     infiniteResult,
@@ -1261,7 +1327,7 @@ export function useEntityList<
     subject: subject ? stableSubject : undefined,
     rowActionGuard: rowActionsGuard,
   });
-  const { allColumns, setColumnVisibility } = presentation;
+  const { allColumns } = presentation;
 
   // A declared filter no column hosts (a relation scope such as expenses'
   // `productId`) still gets a Filters-menu field. A scope the caller fixes
@@ -1473,10 +1539,13 @@ export function useEntityList<
       presentationState.listBulkActions.onRowSelectionChange,
     // The declared roster is the default layout: a column hidden by default is
     // not a customization, and Restore default returns to it.
-    initialColumnVisibility: visibility.initialColumnVisibility,
-    columnVisibility: listVisibility,
-    onColumnVisibilityChange: setColumnVisibility,
-    columnPriority,
+    initialColumnVisibility: presentedDefaults,
+    columnVisibility: displayedColumns,
+    onColumnVisibilityChange: setDisplayedColumns,
+    columnPriority: listPresentation?.columns ?? columnPriority,
+    followColumnDefaults: listPresentation !== undefined,
+    listActions: listPresentation?.actions,
+    rowContentVersion: listPresentation?.actions,
     autoHiddenColumns,
     scrollRestorationId: entity,
     serverTotals,
@@ -1622,6 +1691,7 @@ export function useEntityList<
   ) : null;
 
   return {
+    listPresentation,
     workbench: {
       entity,
       table,

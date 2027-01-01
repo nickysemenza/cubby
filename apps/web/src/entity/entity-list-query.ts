@@ -17,6 +17,12 @@ import {
   type ListEntity,
   parseEntityListInput,
 } from "./model/list-contracts";
+import type { PresentationRequest } from "./model/read-presentation";
+
+export const listPagePresentation = {
+  version: 1,
+  surface: "page",
+} as const satisfies PresentationRequest;
 
 export type EntityListParams<E extends ListEntity> =
   EntityListParamsByEntity[E];
@@ -30,12 +36,14 @@ export function entityListFor<E extends ListEntity>(
   entity: E,
   /** Test seam: a `withTransport` twin of the production list operation. */
   listOperation: typeof entityList.list = entityList.list,
+  presentation?: PresentationRequest,
 ) {
   const operation = listOperation.forEntity(entity);
   const wireInputFor = (input: EntityListParams<E>) =>
     entityListInputFor(entity, {
       ...input,
       includeCount: input.includeCount ?? true,
+      ...(presentation === undefined ? {} : { presentation }),
     });
   const queryKeyFor = (
     input: EntityListInputByEntity[E],

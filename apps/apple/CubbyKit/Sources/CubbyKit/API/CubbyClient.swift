@@ -128,21 +128,30 @@ public actor CubbyClient {
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
         nesting: ListNestingRequest? = nil, fields: [String]? = nil,
         foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
-        includeTotals: Bool = false
+        includeTotals: Bool = false, nativePresentation: Bool = false
     ) async throws -> ListPage<EntityRow> {
         switch descriptor.key.nativeReadKind {
         case .usdaFood:
             return try await usdaFoodPage(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters)
         case .kernel:
-            let result = try await descriptor.listPage(
-                client: self, page: page, pageSize: pageSize, sort: sort, filters: filters,
-                groupBy: groupBy, resultMembership: resultMembership, nesting: nesting, fields: fields,
-                foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId,
-                includeTotals: includeTotals)
-            return ListPage(
-                items: result.items.compactMap(descriptor.row(from:)), meta: result.meta,
-                rawMeta: result.rawMeta)
+            let body = try descriptor.listInput(
+                page: page, pageSize: pageSize, sort: sort, filters: filters,
+                groupBy: groupBy, resultMembership: resultMembership,
+                options: .init(
+                    nesting: nesting, fields: fields, foldGroups: foldGroups,
+                    foldGroupLeaderId: foldGroupLeaderId, includeTotals: includeTotals,
+                    nativePresentation: nativePresentation))
+            let response = try await native_entity_list(body: .object(body))
+            guard let meta = response["meta"] else {
+                throw EntityOperationError.unsupported(descriptor.key, .list)
+            }
+            if nativePresentation {
+                let _: NativeListPresentation? = try NativePresentationRequest.decode(meta["presentation"])
+            }
+            return try ListPage(
+                items: (response["items"]?.arrayValue ?? []).compactMap(descriptor.row(from:)), wireMeta: meta
+            )
         case .unavailable:
             throw EntityOperationError.unsupported(descriptor.key, .list)
         }
@@ -166,11 +175,14 @@ public actor CubbyClient {
 
     /// `entity.mutate` update from an editor's patch: changed values and the cleared keys as
     /// `null` (an omitted field means "leave as is"). An empty patch sends nothing.
-    public func update(_ descriptor: EntityDescriptor, id: String, patch: EntityPatch) async throws {
+    public func update(
+        _ descriptor: EntityDescriptor, id: String, patch: EntityPatch, expectedRevision: String? = nil
+    ) async throws {
         guard !patch.isEmpty else { return }
         var body = patch.values
         for key in patch.cleared { body[key] = .null }
-        return try await descriptor.update(.object(body), id: id, client: self)
+        return try await descriptor.update(
+            .object(body), id: id, client: self, expectedRevision: expectedRevision)
     }
 
     /// Applies one atomic catalog bulk update. Explicit nulls clear fields; omitted fields stay unchanged.
@@ -221,7 +233,9 @@ public actor CubbyClient {
     }
 
     /// One row by id, or `nil` when the server does not have it.
-    public func row(_ descriptor: EntityDescriptor, id: String) async throws -> EntityRow? {
+    public func row(
+        _ descriptor: EntityDescriptor, id: String, nativePresentation: Bool = false
+    ) async throws -> EntityRow? {
         switch descriptor.key.nativeReadKind {
         case .usdaFood:
             guard let fdcID = Int(id) else {
@@ -235,8 +249,13 @@ public actor CubbyClient {
             let raw = try usdaFoodJSON(food)
             return descriptor.row(from: raw)
         case .kernel:
-            guard let raw = try await descriptor.getRow(client: self, id: id) else { return nil }
-            return descriptor.row(from: raw)
+            guard
+                let raw = try await descriptor.getRow(
+                    client: self, id: id, nativePresentation: nativePresentation)
+            else { return nil }
+            let plan: NativeDetailPresentation? =
+                nativePresentation ? try NativePresentationRequest.decode(raw["presentation"]) : nil
+            return descriptor.row(from: raw, nativePresentation: plan)
         case .unavailable:
             throw EntityOperationError.unsupported(descriptor.key, .get)
         }

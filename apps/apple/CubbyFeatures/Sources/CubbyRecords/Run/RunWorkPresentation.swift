@@ -313,7 +313,9 @@ enum RunWorkPresentation {
                 if records.title?.localizedCaseInsensitiveCompare("Records changed") == .orderedSame {
                     continue
                 }
-                if records.title?.localizedCaseInsensitiveCompare("Execution") == .orderedSame {
+                if records.rows.allSatisfy({ $0.key == nil }),
+                    records.title?.localizedCaseInsensitiveCompare("Execution") == .orderedSame
+                {
                     // Keep any Execution row that carries an error; drop routine attempt metadata.
                     let errorRows = records.rows.filter { row in
                         !isLooseStopRow(row) && carriesError(row)
@@ -399,7 +401,9 @@ enum RunWorkPresentation {
     }
 
     private static func isExecutionOrLooseStopRow(_ row: ReportPresentation.RecordRow) -> Bool {
+        if row.key == "workflow" { return !carriesError(row) }
         if isLooseStopRow(row) { return true }
+        guard row.key == nil else { return false }
         let lowerTitle = row.title.lowercased()
         if lowerTitle.contains("run:") || lowerTitle.hasPrefix("attempt ") {
             return !carriesError(row)
@@ -409,8 +413,10 @@ enum RunWorkPresentation {
 
     private static func isLooseStopRow(_ row: ReportPresentation.RecordRow) -> Bool {
         row.commands.contains { command in
+            if command.id == "cancel" { return true }
+            guard row.key == nil else { return false }
             let label = command.label.lowercased()
-            return label == "stop run" || label == "cancel run" || command.id == "cancel"
+            return label == "stop run" || label == "cancel run"
         }
     }
 

@@ -78,9 +78,32 @@ export function resolveEntityEdit<E extends EditableEntity>(
     };
   }
 
-  const scopedFields = request.fieldScope
-    ? intentDefinition.fields.filter((field) => field === request.fieldScope)
+  const presented = request.presentedIntents;
+  const intentFields = presented
+    ? Object.hasOwn(presented, intent)
+      ? presented[intent]
+      : undefined
     : intentDefinition.fields;
+  if (!intentFields) {
+    return {
+      issues: [issue("This edit is unavailable for the current record.")],
+    };
+  }
+  const unsupported = presented
+    ? intentFields.filter((field) => !intentDefinition.fields.includes(field))
+    : [];
+  if (unsupported.length > 0) {
+    return {
+      issues: [
+        issue(
+          `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
+        ),
+      ],
+    };
+  }
+  const scopedFields = request.fieldScope
+    ? intentFields.filter((field) => field === request.fieldScope)
+    : intentFields;
   const fieldModel = entityMetadata(queryClient, request.entity).fields;
   const byId = new Map(definition.fields.map((field) => [field.id, field]));
   const modelFieldsByKey = new Map(
@@ -289,9 +312,23 @@ export async function buildEntityEdit<E extends EditableEntity>(
   }
 
   const patch = Object.assign({}, ...patches);
-  return intent.build({
+  const result = await intent.build({
     record: request.record,
     patch,
     context: resolved.context,
   });
+  if (
+    result.ok &&
+    result.command.operation === "update" &&
+    request.expectedRevision !== undefined
+  ) {
+    return {
+      ...result,
+      command: {
+        ...result.command,
+        expectedRevision: request.expectedRevision,
+      },
+    };
+  }
+  return result;
 }

@@ -22,7 +22,8 @@ export function entityPreviewQueryOptions(entity: Entity, id: string) {
   if (entity === "usda-food") {
     return usdaFood.detail.queryOptions({ id: fdcIdFromParam(id) });
   }
-  if (isDetailEntity(entity)) return entityDetailFor(entity).queryOptions(id);
+  if (isDetailEntity(entity))
+    return entityDetailFor(entity, "inspector").queryOptions(id);
   throw new Error(`Entity ${String(entity)} has no browser detail transport`);
 }
 
@@ -50,7 +51,9 @@ export function prefetchEntityPreview(
   }
   if (isDetailEntity(entity)) {
     return queryClient.prefetchQuery(
-      speculativeQueryOptions(entityDetailFor(entity).queryOptions(id)),
+      speculativeQueryOptions(
+        entityDetailFor(entity, "inspector").queryOptions(id),
+      ),
     );
   }
   throw new Error(`Entity ${String(entity)} has no browser detail transport`);

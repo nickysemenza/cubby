@@ -2,9 +2,11 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
+import { useContext } from "react";
 
 import { createActionFor } from "~/entity/actions/action-items";
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
+import { ListCreationContext } from "~/entity/entity-list/list-creation";
 import { useEntityMetadata } from "~/entity/metadata";
 import type { CubbyTable as Table } from "~/ui/data-ink/table/table-features";
 import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
@@ -32,6 +34,7 @@ export function EntityEmptyState({
   onClearFilters,
 }: EntityEmptyStateProps) {
   const config = useEntityMetadata(entity).summary.emptyState;
+  const canCreate = useContext(ListCreationContext)?.allowed ?? true;
   const actionLabel = "actionLabel" in config ? config.actionLabel : undefined;
   if (isFiltered) {
     return <FilteredEmptyState onClearFilters={onClearFilters} />;
@@ -53,7 +56,7 @@ export function EntityEmptyState({
       icon={entityDef.icon}
       description={config.description}
       action={
-        actionLabel && createTarget ? (
+        canCreate && actionLabel && createTarget ? (
           <Link
             to={createTarget.to}
             search={createTarget.search}

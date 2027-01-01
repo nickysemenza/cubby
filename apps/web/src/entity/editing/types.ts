@@ -144,6 +144,7 @@ export type EntityEditCommand<
         intent: RuntimeEntityEditIntent;
         id: string;
         data: EntityEditMutationData<E, "update">;
+        expectedRevision?: string;
       }
     : {
         entity: E;
@@ -270,6 +271,8 @@ export interface RuntimeEntityEditRequest<E extends EditableEntity> {
   record?: EntityEditRecord;
   context?: EntityEditContext;
   seed?: Readonly<EntityEditValueBag>;
+  presentedIntents?: Readonly<Record<string, readonly string[]>>;
+  expectedRevision?: string;
 }
 
 export type EntityEditResult<E extends EditableEntity> =

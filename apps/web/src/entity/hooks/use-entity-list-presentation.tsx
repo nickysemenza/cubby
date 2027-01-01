@@ -8,6 +8,7 @@ import type { UnitMappingsCellValue } from "~/domains/units/ui/unit-mappings-col
 import { DEFAULT_LIST_COLUMN_VISIBILITY } from "~/entity/entity-list/list-read-demand";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityMetadata } from "~/entity/metadata";
+import type { ListPresentation } from "~/entity/model/read-presentation";
 import {
   defaultSortDirectionFor,
   defaultSortFor,
@@ -16,7 +17,6 @@ import type { RowLinkResolver } from "~/entity/table/column-helpers";
 import {
   overlayTableStateOptions,
   type TableStateOptions,
-  type TableStateReturn,
   useTableState,
 } from "~/entity/table/use-table-state";
 import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
@@ -40,35 +40,59 @@ import {
 import { type FilterInput, useStandardColumns } from "./use-standard-columns";
 
 const NO_FILTERS: FilterInput[] = [];
-type SelectionScope = object;
 type ListTreeNode = {
   id: string;
   subRows?: readonly ListTreeNode[];
 };
 
-/** Shared state/action half: it must run before a server adapter fetches rows. */
-export function useEntityListPresentationState<TData extends BaseListRow>({
+/** The list query and the workbench share this input state. */
+export function useEntityListTableState({
   entity,
   tableStateOptions,
+}: {
+  entity: BrowserRoutedEntity;
+  tableStateOptions?: Partial<TableStateOptions>;
+}) {
+  const queryClient = useQueryClient();
+  const metadata = useEntityMetadata(entity);
+  const merged = useMemo(() => {
+    const options = overlayTableStateOptions(
+      {
+        initialSort: defaultSortFor(queryClient, entity),
+        initialSortDesc: defaultSortDirectionFor(queryClient, entity) !== "asc",
+        urlSync: true,
+        filterSpecs: getEntityFilters(queryClient, entity),
+        primarySearch: metadata.summary.primarySearch,
+      },
+      tableStateOptions,
+    );
+    return options.urlSync
+      ? { initialFilter: metadata.summary.list.initialFilter, ...options }
+      : options;
+  }, [entity, metadata, queryClient, tableStateOptions]);
+  return { tableState: useTableState(merged), urlSync: merged.urlSync };
+}
+
+export function useEntityListActions<TData extends BaseListRow>({
+  entity,
   deletable,
   bulkActions,
   onInspectRow,
   includeCatalogActions,
   selectable,
   selectionScope,
+  listActions,
 }: {
   entity: BrowserRoutedEntity;
-  tableStateOptions?: Partial<TableStateOptions>;
   deletable?: DeletableConfig;
   bulkActions?: BulkActionsConfig<TData>;
   onInspectRow?: (row: { id?: string; original: TData }) => void;
   includeCatalogActions?: boolean;
   /** See `useListBulkActions`: no checkbox column or bulk bar, row menu kept. */
   selectable?: boolean;
-  selectionScope: (tableState: TableStateReturn) => SelectionScope;
+  selectionScope: object;
+  listActions?: readonly string[];
 }) {
-  const queryClient = useQueryClient();
-  const metadata = useEntityMetadata(entity);
   const { combinedExtraActions, deleteActionDefinition, deleteDialog } =
     useOptimisticDelete<TData>({
       deletable,
@@ -84,44 +108,11 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
     onInspectRow,
     includeCatalogActions,
     selectable,
+    listActions,
   });
-  const defaultSort = defaultSortFor(queryClient, entity);
-  // The manifest declares direction alongside the field, so a name-sorted
-  // roster opens A→Z instead of the table's blanket descending default.
-  const defaultSortDesc =
-    defaultSortDirectionFor(queryClient, entity) !== "asc";
-  const mergedTableStateOptions = useMemo(() => {
-    const options = overlayTableStateOptions(
-      {
-        initialSort: defaultSort,
-        initialSortDesc: defaultSortDesc,
-        urlSync: true,
-        filterSpecs: getEntityFilters(queryClient, entity),
-        primarySearch: metadata.summary.primarySearch,
-      },
-      tableStateOptions,
-    );
-    // The declared default filter belongs to the route's own list; a table
-    // embedded beside it (no URL sync) shows what its scope names.
-    return options.urlSync
-      ? {
-          initialFilter: metadata.summary.list.initialFilter,
-          ...options,
-        }
-      : options;
-  }, [
-    defaultSort,
-    defaultSortDesc,
-    entity,
-    metadata,
-    queryClient,
-    tableStateOptions,
-  ]);
-  const tableState = useTableState(mergedTableStateOptions);
-  const currentSelectionScope = selectionScope(tableState);
   const selectionScopeKey = useMemo(
-    () => JSON.stringify(currentSelectionScope),
-    [currentSelectionScope],
+    () => JSON.stringify(selectionScope),
+    [selectionScope],
   );
   const previousSelectionScopeKeyRef = useRef(selectionScopeKey);
   useEffect(() => {
@@ -131,12 +122,9 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
     // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
   }, [selectionScopeKey, listBulkActions.state.clearSelection]);
   return {
-    tableState,
-    currentSelectionScope,
     listBulkActions,
     combinedExtraActions,
     deleteDialog,
-    urlSync: mergedTableStateOptions.urlSync,
   };
 }
 
@@ -162,7 +150,7 @@ export function useEntityListColumnVisibility({
       ),
     [relatedViews],
   );
-  const mergedInitialColumnVisibility = useMemo(
+  const mergedInitialColumnVisibility = useMemo<ColumnVisibilityState>(
     () => ({
       ...DEFAULT_LIST_COLUMN_VISIBILITY,
       ...relatedInitialVisibility,
@@ -183,6 +171,74 @@ export function useEntityListColumnVisibility({
     setColumnVisibility,
     initialColumnVisibility: mergedInitialColumnVisibility,
   };
+}
+
+export function listPagePlan(presentation: ListPresentation | undefined) {
+  if (presentation?.version === 1 && presentation.surface === "page")
+    return presentation;
+}
+
+/** Negotiation changes what the table draws. Only member choices affect the read projection. */
+export function useNegotiatedListColumns(
+  visibility: ReturnType<typeof useEntityListColumnVisibility>,
+  listVisibility: ColumnVisibilityState,
+  listPresentation: ListPresentation | undefined,
+  transientVisibility: ColumnVisibilityState | undefined,
+) {
+  const [negotiatedChoices, setNegotiatedChoices] = useState<
+    Record<string, boolean>
+  >({});
+  const presentedDefaults = useMemo(() => {
+    const defaults = { ...visibility.initialColumnVisibility };
+    for (const id of listPresentation?.columns ?? [])
+      defaults[id] = !listPresentation?.hiddenColumns.includes(id);
+    return { ...defaults, ...transientVisibility };
+  }, [
+    listPresentation,
+    transientVisibility,
+    visibility.initialColumnVisibility,
+  ]);
+  const displayedColumns = useMemo<ColumnVisibilityState>(() => {
+    if (!listPresentation) return listVisibility;
+    const localChanges = Object.entries(listVisibility).filter(
+      ([id, visible]) =>
+        visible !== (visibility.initialColumnVisibility[id] !== false),
+    );
+    return {
+      ...presentedDefaults,
+      ...Object.fromEntries(localChanges),
+      ...negotiatedChoices,
+    };
+  }, [
+    listPresentation,
+    listVisibility,
+    presentedDefaults,
+    visibility.initialColumnVisibility,
+    negotiatedChoices,
+  ]);
+  const { setColumnVisibility } = visibility;
+  const setDisplayedColumns: typeof setColumnVisibility = (change) => {
+    if (!listPresentation) {
+      setColumnVisibility(change);
+      return;
+    }
+    const next =
+      typeof change === "function" ? change(displayedColumns) : change;
+    const changes = Object.fromEntries(
+      [
+        ...new Set([...Object.keys(displayedColumns), ...Object.keys(next)]),
+      ].flatMap((id) => {
+        const visible = next[id] !== false;
+        return visible === (displayedColumns[id] !== false)
+          ? []
+          : [[id, visible]];
+      }),
+    );
+    setNegotiatedChoices((current) => ({ ...current, ...changes }));
+    setColumnVisibility((current) => ({ ...current, ...changes }));
+  };
+
+  return { presentedDefaults, displayedColumns, setDisplayedColumns };
 }
 
 /**
@@ -218,7 +274,7 @@ export function useEntityListPresentation<TData extends BaseListRow>({
   filters?: FilterInput[];
   filterOptions?: RuntimeFilterOptions;
   visibility: ReturnType<typeof useEntityListColumnVisibility>;
-  state: ReturnType<typeof useEntityListPresentationState<TData>>;
+  state: ReturnType<typeof useEntityListActions<TData>>;
   supportsServerSorting: boolean;
   mappingsMap?: Record<string, UnitMappingsCellValue> | null;
   hasUnitMappings?: boolean;

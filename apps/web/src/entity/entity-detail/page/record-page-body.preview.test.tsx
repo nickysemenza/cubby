@@ -432,6 +432,73 @@ const selected = () =>
 const visible = (id: string) =>
   (document.getElementById(id)?.getClientRects().length ?? 0) > 0;
 
+it("uses negotiated placement for Shipment while the tracking slot loads its report", async () => {
+  let finish = () => {};
+  const loaded = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const report = async (input: unknown) => {
+    await loaded;
+    return {
+      reports: (input as { slots: string[] }).slots.map((slot) => ({
+        slot,
+        report: {
+          blocks: [{ kind: "note", text: "Synthetic carrier scan received." }],
+        },
+      })),
+    };
+  };
+  answers["entityReport.getMany"] = report;
+  const record = mock(getEntityDetailOutputSchema("shipment"), {
+    seed: 19,
+    overrides: { id: testShortcode("shipment", "negotiated-placement") },
+  });
+  render(
+    <RecordPageBody
+      entity="shipment"
+      record={{
+        ...record,
+        presentation: {
+          version: 1,
+          surface: "page",
+          actions: ["future-verb"],
+          sections: [
+            {
+              id: "tracking",
+              place: "side",
+              folded: false,
+              keepWhenEmpty: true,
+              emptyActions: ["future-verb"],
+            },
+            {
+              id: "future-section",
+              place: "main",
+              folded: false,
+              keepWhenEmpty: true,
+              emptyActions: [],
+            },
+          ],
+        },
+      }}
+      surface="page"
+      onEdit={() => {}}
+    />,
+    { wrapper: harness.wrapper },
+  );
+  const tracking = await screen.findByText("Loading tracking…");
+  expect(tracking).toBeVisible();
+  expect(section("tracking")).toHaveAttribute("data-place", "side");
+  expect(document.getElementById("future-section")).toBeNull();
+  expect(document.getElementById("package")).toBeNull();
+  finish();
+  expect(
+    await screen.findByText("Synthetic carrier scan received."),
+  ).toBeVisible();
+  expect(
+    calls.filter(({ operation }) => operation === "entityReport.getMany"),
+  ).toHaveLength(1);
+});
+
 it("places a full category's content beside its figures, facts and links", async () => {
   open(fullCategory());
   // The first test also loads the catalog's own chunk.

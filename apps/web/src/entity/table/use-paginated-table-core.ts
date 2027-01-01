@@ -8,11 +8,16 @@ import type { QueryKey, QueryMeta } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { z } from "zod";
 
+import type { ListPresentation } from "~/entity/model/read-presentation";
+
 import type { TableStateReturn } from "./use-table-state";
 
 export interface ListQueryResponse<TData> {
   items: TData[];
-  meta: z.output<typeof paginatedMetaSchema> & { nextCursor?: string | null };
+  meta: z.output<typeof paginatedMetaSchema> & {
+    nextCursor?: string | null;
+    presentation?: ListPresentation;
+  };
   /** Present only when canonical rows intentionally omit other envelopes. */
   selectedFields?: readonly string[];
 }

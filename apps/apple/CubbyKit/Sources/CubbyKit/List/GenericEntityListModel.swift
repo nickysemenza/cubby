@@ -123,6 +123,7 @@ public final class GenericEntityListModel {
     public private(set) var rows: [EntityRow] = [] {
         didSet { sectionsRevision &+= 1 }
     }
+    private var nativePresentation: NativeListPresentation?
     public private(set) var meta: ListPageMeta? {
         didSet { sectionsRevision &+= 1 }
     }
@@ -201,6 +202,10 @@ public final class GenericEntityListModel {
     public private(set) var searchModel: EntityListSearchModel?
 
     public var isSearching: Bool { !(searchModel?.query.isEmpty ?? true) }
+
+    public var visiblePresentation: NativeListPresentation? {
+        isSearching ? searchModel?.nativePresentation : (view == .table ? nativePresentation : nil)
+    }
 
     public var hasMore: Bool {
         guard let meta else { return false }
@@ -547,6 +552,7 @@ public final class GenericEntityListModel {
     }
 
     private let client: CubbyClient
+    private let requestsNativePresentation: Bool
     private let pageSize: Int
     private let searchDebounceNanoseconds: UInt64
     private var source: EntityListPageSource? {
@@ -577,10 +583,12 @@ public final class GenericEntityListModel {
         groupDimensions: [ListGroupDimension]? = nil,
         nested: Bool? = nil,
         searchLoader: EntityListSearchModel.PageLoader? = nil,
+        nativePresentation: Bool = false,
         searchDebounceNanoseconds: UInt64 = EntityListSearchModel.defaultDebounceNanoseconds
     ) {
         self.descriptor = descriptor
         self.client = client
+        self.requestsNativePresentation = nativePresentation
         self.pageSize = pageSize
         self.sort = sort
         self.searchDebounceNanoseconds = searchDebounceNanoseconds
@@ -606,7 +614,8 @@ public final class GenericEntityListModel {
                     debounceNanoseconds: searchDebounceNanoseconds,
                     loader: Self.searchLoader(
                         descriptor: descriptor, client: client, filters: filters,
-                        pageSize: pageSize, sort: sort, resultMembership: resultMembership))
+                        pageSize: pageSize, sort: sort, resultMembership: resultMembership,
+                        nativePresentation: requestsNativePresentation))
             }
         bindChanges()
     }
@@ -622,6 +631,7 @@ public final class GenericEntityListModel {
     ) {
         self.descriptor = descriptor
         self.client = client
+        self.requestsNativePresentation = false
         self.pageSize = 50
         self.sort = nil
         self.searchDebounceNanoseconds = searchDebounceNanoseconds
@@ -674,6 +684,7 @@ public final class GenericEntityListModel {
         cancelRequest()
         rows = []
         meta = nil
+        nativePresentation = nil
         page = 1
         hasLoaded = false
         // A timeline describes the declared filters, never an injected scope: drop a loaded one
@@ -769,6 +780,7 @@ public final class GenericEntityListModel {
         resetFoldedGroups()
         rows = []
         meta = nil
+        nativePresentation = nil
         page = 1
         hasLoaded = false
         phase = .idle
@@ -782,7 +794,8 @@ public final class GenericEntityListModel {
         searchModel?.setLoader(
             Self.searchLoader(
                 descriptor: descriptor, client: client, filters: filters,
-                pageSize: pageSize, sort: sort, resultMembership: resultMembership),
+                pageSize: pageSize, sort: sort, resultMembership: resultMembership,
+                nativePresentation: requestsNativePresentation),
             discardingRows: true)
         return true
     }
@@ -965,6 +978,7 @@ public final class GenericEntityListModel {
         if discardingScope {
             cancelRequest()
             rows = []
+            nativePresentation = nil
             memberships = []
             rootBatches = []
             expandedNodes = []
@@ -982,7 +996,8 @@ public final class GenericEntityListModel {
             searchModel?.setLoader(
                 Self.searchLoader(
                     descriptor: descriptor, client: client, filters: filters,
-                    pageSize: pageSize, sort: sort, resultMembership: resultMembership),
+                    pageSize: pageSize, sort: sort, resultMembership: resultMembership,
+                    nativePresentation: requestsNativePresentation),
                 discardingRows: discardingScope)
         }
         await refresh()
@@ -1127,6 +1142,9 @@ public final class GenericEntityListModel {
                 memberships.append(
                     contentsOf: pages.flatMap { $0.meta.memberships ?? [] }
                         .map { (id: $0.id, path: $0.path) })
+                if replacing || nativePresentation == nil {
+                    nativePresentation = first.nativePresentation
+                }
                 meta = last.meta.preservingTotals(from: replacing ? first.meta : meta)
                 phase = .loaded
             } catch is CancellationError {
@@ -1177,11 +1195,12 @@ public final class GenericEntityListModel {
         let dimensions = view != .timeline ? groupDimensions : []
         let nesting: ListNestingRequest? = listNests ? .roots(batches: foldsBatches) : nil
         let foldGroups = listFoldsProductGroups
+        let nativePresentation = requestsNativePresentation
         return { page in
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters,
                 groupBy: dimensions, resultMembership: resultMembership, nesting: nesting,
-                foldGroups: foldGroups, includeTotals: page == 1)
+                foldGroups: foldGroups, includeTotals: page == 1, nativePresentation: nativePresentation)
         }
     }
 
@@ -1214,7 +1233,7 @@ public final class GenericEntityListModel {
 
     private static func searchLoader(
         descriptor: EntityDescriptor, client: CubbyClient, filters: EntityFilterState, pageSize: Int,
-        sort: String?, resultMembership: ListResultMembership = .known
+        sort: String?, resultMembership: ListResultMembership = .known, nativePresentation: Bool = false
     ) -> EntityListSearchModel.PageLoader {
         { query, page in
             guard let primarySearch = descriptor.primarySearch else {
@@ -1224,7 +1243,8 @@ public final class GenericEntityListModel {
             scopedFilters.set([query], for: primarySearch.key)
             return try await client.list(
                 descriptor, page: page, pageSize: pageSize, sort: sort, filters: scopedFilters,
-                resultMembership: resultMembership, includeTotals: page == 1)
+                resultMembership: resultMembership, includeTotals: page == 1,
+                nativePresentation: nativePresentation)
         }
     }
 }

@@ -26,6 +26,7 @@ import {
   EntityActionRowMenuItems,
   type EntityActionSubject,
 } from "~/entity/actions/entity-action-runtime";
+import { canEditListRow } from "~/entity/actions/server-action-state";
 import {
   EntityRefLink,
   EntityRouteLink,
@@ -435,7 +436,10 @@ export function createNameColumn<T extends BaseRow>(
         );
       };
 
-      if (editable) {
+      if (
+        editable &&
+        canEditListRow(info.table.options.meta?.listActions, row.original)
+      ) {
         const editValue = editable.getValue
           ? editable.getValue(info.row.original)
           : stored;

@@ -47,6 +47,7 @@ export function useListBulkActions<TData extends { id: string }>({
   onInspectRow,
   includeCatalogActions = true,
   selectable = true,
+  listActions,
 }: {
   entity: Entity;
   bulkActions?: BulkActionsConfig<TData>;
@@ -62,6 +63,7 @@ export function useListBulkActions<TData extends { id: string }>({
    * registry, so the row menu loses Edit/Copy/Delete with it.
    */
   selectable?: boolean;
+  listActions?: readonly string[];
 }) {
   const inspectAction = useMemo<BulkAction<TData> | null>(
     () =>
@@ -84,6 +86,7 @@ export function useListBulkActions<TData extends { id: string }>({
     entity,
     includeCatalogActions ? undefined : NO_ENTITY_ACTION_DEFINITIONS,
     additionalActions,
+    listActions,
   );
   const registeredActions = registered.selectionActions;
   const editableEntity = generatedBrowserCrudEntities.find(
