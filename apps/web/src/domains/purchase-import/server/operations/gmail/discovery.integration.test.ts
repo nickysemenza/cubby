@@ -5,6 +5,7 @@
  * targeted search falls through to whole-mailbox history or searches a Vendor
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
@@ -18,6 +19,7 @@ import {
   setHistoricalMailImport,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
 import * as runProgress from "~/domains/run/server/repo/run-progress";
 import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { householdLocalDate } from "~/lib/household-date";
@@ -760,26 +762,55 @@ describe("scheduled Gmail discovery", () => {
           ),
         );
         const row = await readRun(params.runId);
+        const wakeups = queue.runSteps(params.runId);
+        const continuations = outcomes.filter(
+          ({ status }) => status === "continued",
+        ).length;
+        expect(wakeups).toHaveLength(continuations);
+        for (const wakeup of wakeups)
+          expect(wakeup).toMatchObject({
+            purpose: "mail_discovery",
+            reason: "next_page",
+          });
         if (row.status === "completed") break;
         expect(row.status).toBe("running");
-        expect(outcomes.some((outcome) => outcome.status === "continued")).toBe(
-          true,
-        );
+        expect(continuations).toBeGreaterThan(0);
         const progress = mailboxDiscoveryProgress.parse(row.progress);
         // Every save keeps the checkpoint the next delivery starts from.
         expect(progress.discoveryStepCursor).toBeTruthy();
+        const seq = progress.discoveryStepSeq ?? 0;
+        // A delivery can read the next checkpoint while its twin is finishing.
+        expect(seq - (seen.at(-1)?.seq ?? 0)).toBe(continuations);
         seen.push({
-          seq: progress.discoveryStepSeq ?? 0,
+          seq,
           pagesDone: progress.pagesDone,
           offset: progress.page?.messageOffset ?? 0,
           attempt: progress.attempt,
         });
-        expect(queue.runStep(params.runId)).toMatchObject({
-          reason: "next_page",
-        });
       }
-      expect((await readRun(params.runId)).status).toBe("completed");
-      expect(seen.some(({ offset }) => offset === 5)).toBe(true);
+      const completed = await readRun(params.runId);
+      const expectedIds = pages.flat().sort();
+      expect(completed).toMatchObject({
+        status: "completed",
+        progress: {
+          pagesDone: pages.length,
+          attempt: params.attempt,
+          saved: expectedIds.length,
+        },
+      });
+      const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+      expect(cursor?.coverage?.scoped[0]).toMatchObject({
+        completed: true,
+        emailCount: expectedIds.length,
+      });
+      expect(completed.progressEventIds).toEqual([
+        ...pages.map((_, index) => `gmail:${params.attempt}:page:${index}`),
+        `gmail:${params.attempt}:completed`,
+      ]);
+      // Two deliveries can finish both batches before we observe the first page.
+      const firstBatch = seen.filter(({ seq }) => seq === 2);
+      expect(firstBatch.length).toBeGreaterThanOrEqual(copies === 1 ? 1 : 0);
+      for (const checkpoint of firstBatch) expect(checkpoint.offset).toBe(5);
       expect(seen.some(({ pagesDone }) => pagesDone === 1)).toBe(true);
       expect(new Set(seen.map(({ attempt }) => attempt))).toEqual(
         new Set([params.attempt]),
@@ -787,7 +818,6 @@ describe("scheduled Gmail discovery", () => {
       for (const [index, now] of seen.entries()) {
         const before = seen[index - 1];
         if (!before) continue;
-        expect(now.seq).toBeGreaterThan(before.seq);
         expect(now.pagesDone * 100 + now.offset).toBeGreaterThanOrEqual(
           before.pagesDone * 100 + before.offset,
         );
@@ -796,10 +826,116 @@ describe("scheduled Gmail discovery", () => {
         .select({ messageId: emailTable.messageId })
         .from(emailTable);
       expect(saved.map(({ messageId }) => messageId).sort()).toEqual(
-        pages.flat().sort(),
+        expectedIds,
       );
+      expect(
+        await getDb(ctx.db).select({ id: orderMail.id }).from(orderMail),
+      ).toHaveLength(expectedIds.length);
     },
   );
+
+  it("credits an original published by a sibling delivery before the batch checkpoint", async () => {
+    const { params } = await seed();
+    const provider = gmail();
+    const twinReading = Promise.withResolvers<void>();
+    const originalRetained = Promise.withResolvers<void>();
+    const releasePublisher = Promise.withResolvers<void>();
+    await listMailDiscovery(ctx.db, params, ports(provider));
+
+    const publisher = saveMailDiscoveryBatch(ctx.db, params, 0, {
+      ...ports(
+        gmail({
+          getMessage: async (id) => {
+            await twinReading.promise;
+            return provider.getMessage(id);
+          },
+        }),
+      ),
+      research: async () => {
+        originalRetained.resolve();
+        await releasePublisher.promise;
+        return [];
+      },
+    }).finally(() => originalRetained.resolve());
+    const twin = saveMailDiscoveryBatch(
+      ctx.db,
+      params,
+      0,
+      ports(
+        gmail({
+          getMessage: async (id) => {
+            twinReading.resolve();
+            await originalRetained.promise;
+            return provider.getMessage(id);
+          },
+        }),
+      ),
+    );
+
+    try {
+      expect(await twin).toEqual({ kind: "done" });
+    } finally {
+      twinReading.resolve();
+      releasePublisher.resolve();
+      await publisher;
+    }
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(await readRun(params.runId)).toMatchObject({
+      progress: { pagesDone: 1, saved: 1 },
+    });
+    expect(cursor?.coverage?.scoped[0]).toMatchObject({
+      pageToken: "page-two",
+      emailCount: 1,
+    });
+    expect(
+      await getDb(ctx.db).select({ id: orderMail.id }).from(orderMail),
+    ).toHaveLength(1);
+  });
+
+  it("does not credit the same original when a different Run published it", async () => {
+    const { party, params } = await seed();
+    const other = await insertWithShortcode(ctx.db, "run", {
+      purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      trigger: "manual",
+      status: "running",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: party.name,
+      actorEmail: "other@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+    });
+    const provider = gmail();
+    const publish = ports(provider);
+    const seam = ports(
+      gmail({
+        getMessage: async (messageId) => {
+          const outcome = await ingestGmailMessages(ctx.db, provider, {
+            ledgerPartyId: party.id,
+            mailboxId: "synthetic-google-subject",
+            messageIds: [messageId],
+            runId: other.id,
+            isolatedDiscovery: true,
+            triage: publish.triage,
+            relevance: publish.relevance,
+            storage: publish.storage,
+          });
+          expect(outcome.saved).toEqual([messageId]);
+          return provider.getMessage(messageId);
+        },
+      }),
+    );
+    await listMailDiscovery(ctx.db, params, seam);
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+      kind: "done",
+    });
+    expect(await readRun(params.runId)).toMatchObject({
+      progress: { pagesDone: 1, saved: 0 },
+    });
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(cursor?.coverage?.scoped[0]).toMatchObject({ emailCount: 0 });
+  });
+
   it("keeps recovery metadata through batch saves and refuses a save whose offset moved", async () => {
     const { params } = await seed();
     const ids = Array.from({ length: 11 }, (_, index) => `kept-${index}`);

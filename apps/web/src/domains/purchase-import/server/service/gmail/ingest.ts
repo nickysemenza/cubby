@@ -93,6 +93,7 @@ import {
   retainedAttachmentParts,
   clearUnrelatedOriginal,
   dateFromInternalDate,
+  readDiscoveryPublishedOriginal,
   readEmail,
   readExistingGmailMessageIds,
   readMailboxMessage,
@@ -632,7 +633,10 @@ async function stageGmailAttachments(
 function recordUnsavedOutcome(
   outcome: GmailIngestOutcome,
   messageId: string,
-  result: Exclude<GmailAcquisitionOutcome, { kind: "saved" | "restored" }>,
+  result: Exclude<
+    GmailAcquisitionOutcome,
+    { kind: "saved" | "restored" | "replayed_save" }
+  >,
 ) {
   if (result.kind === "kept")
     outcome.kept.push({ messageId, reason: result.reason });
@@ -651,6 +655,7 @@ type GmailAcquisitionOutcome =
       isolated?: true;
     }
   | { kind: "restored"; orderMailId: string }
+  | { kind: "replayed_save"; orderMailId: string | null }
   | { kind: "kept"; reason: ReclassifyKeptReason }
   | { kind: "declined"; reason: "removed" | "frozen" | "changed" }
   | {
@@ -1291,7 +1296,29 @@ async function publishAcquiredOriginal(
         },
       );
     const value = await serialize(publishCurrent);
-    outcome = { kind: "success", value };
+    // Discovery checkpoints the batch after per-Email publication. Its twin
+    // can win a message's publication even when this delivery wins the batch.
+    const sibling =
+      input.discoveryBatch &&
+      input.runId &&
+      value.kind === "declined" &&
+      value.reason === "changed" &&
+      (!prior?.orderMailId || prior.checksum !== checksum)
+        ? await readDiscoveryPublishedOriginal(db, {
+            ...identity,
+            runId: input.runId,
+            checksum,
+          })
+        : null;
+    outcome = {
+      kind: "success",
+      value: sibling
+        ? {
+            kind: "replayed_save",
+            orderMailId: sibling.status === "completed" ? null : sibling.id,
+          }
+        : value,
+    };
   } catch (error) {
     outcome = { kind: "failed", error };
   }
@@ -1668,6 +1695,8 @@ export async function ingestGmailMessages(
     messageIds: readonly string[];
     triage?: MailTriage;
     isolatedDiscovery?: true;
+    /** Let a discovery checkpoint count an original its sibling published. */
+    discoveryBatch?: true;
     historyAcquisition?: boolean;
     historyFallback?: boolean;
     sessionClassification?: {
@@ -1933,9 +1962,9 @@ export async function ingestGmailMessages(
         (emailId) => publishedEmailIds.add(emailId),
         isolated,
       );
-      if (result.kind === "restored") {
+      if (result.kind === "restored" || result.kind === "replayed_save") {
         outcome.saved.push(messageId);
-        outcome.orderMailIds.push(result.orderMailId);
+        if (result.orderMailId) outcome.orderMailIds.push(result.orderMailId);
       } else if (result.kind === "saved") {
         const settled = await settleSavedMail(
           db,

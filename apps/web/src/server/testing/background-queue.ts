@@ -51,16 +51,19 @@ export function captureBackgroundQueue() {
       DB_FRESHNESS: freshness.namespace,
     }),
   );
+  const runSteps = (runId: string) =>
+    messages
+      .map(parseBackgroundJobMessage)
+      .filter(
+        (message) => message?.kind === "run_step" && message.runId === runId,
+      );
   return {
     messages,
     fieldFills,
     freshness,
+    runSteps,
     runStep(runId: string) {
-      const steps = messages
-        .map(parseBackgroundJobMessage)
-        .filter(
-          (message) => message?.kind === "run_step" && message.runId === runId,
-        );
+      const steps = runSteps(runId);
       const [step] = steps;
       if (steps.length !== 1 || step?.kind !== "run_step")
         throw new Error(

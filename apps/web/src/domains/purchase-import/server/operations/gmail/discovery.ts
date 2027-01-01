@@ -1388,6 +1388,7 @@ export async function saveMailDiscoveryBatch(
       messageIds: messageIds.filter((id) => !removed.has(id)),
       runId: claimed.row.id,
       isolatedDiscovery: true,
+      discoveryBatch: true,
       historyAcquisition: page.broad,
       triage: ports.triage,
       relevance: ports.relevance,

@@ -1,5 +1,5 @@
 import type { EmailExecutionPolicy } from "@cubby/schemas/email-fields";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   mailboxCoverage,
   retainedMailContent,
@@ -82,6 +82,7 @@ import {
   mailboxCursor,
   mailboxMessage,
   email as emailTable,
+  emailClassificationObservation,
   orderMail,
   orderMailAttachment,
   orderMailEvent,
@@ -477,6 +478,39 @@ export async function readEmail(
     .limit(1);
   return row ?? null;
 }
+
+/** The exact retained original published by this discovery Run. */
+export async function readDiscoveryPublishedOriginal(
+  db: Database,
+  input: Parameters<typeof readEmail>[1] & { runId: RunId; checksum: string },
+) {
+  const [original] = await getDb(db)
+    .select({ id: orderMail.id, status: emailTable.status })
+    .from(emailTable)
+    .innerJoin(orderMail, retainedMailJoin)
+    .innerJoin(
+      emailClassificationObservation,
+      and(
+        eq(emailClassificationObservation.emailId, emailTable.id),
+        eq(emailClassificationObservation.runId, input.runId),
+        eq(emailClassificationObservation.checksum, input.checksum),
+        eq(emailClassificationObservation.application, "applied"),
+      ),
+    )
+    .where(
+      and(
+        messageWhere(input),
+        notDeleted(emailTable),
+        notDeleted(orderMail),
+        ne(emailTable.status, "deleted"),
+        ne(emailTable.status, "excluded"),
+        eq(orderMail.rawChecksum, input.checksum),
+      ),
+    )
+    .limit(1);
+  return original ?? null;
+}
+
 export async function saveEmail(
   db: Database,
   input: {
