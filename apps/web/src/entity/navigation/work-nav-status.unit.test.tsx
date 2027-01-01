@@ -6,7 +6,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { subscribeDatabaseChanges } from "~/integrations/tanstack-query/database-changes";
-import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
+import { evictActorOperationQueries } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
 import {
@@ -300,16 +300,26 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     );
     expect(countsCalls).toBe(1);
     viewA.unmount();
+    const live = [
+      "operation",
+      "machinery.backgroundWork",
+      { input: { includeItems: true, limit: 50, readOnly: true } },
+    ];
+    const ledger = ["operation", "workQueue.ledger", "infinite", { input: {} }];
+    retainedClient.setQueryData(live, "private live row");
+    retainedClient.setQueryData(ledger, "private ledger page");
 
     // Sign out unbinds actor scope and evicts retained in-memory badge queries.
     if (setShellBadgeActorScope(null)) {
-      evictShellBadgeQueries(retainedClient);
+      evictActorOperationQueries(retainedClient);
     }
 
     // Session B mounts against the exact same retained QueryClient: must NOT
     // render A's count (41) and must issue a fresh fetch returning B's count (9).
     currentUser = "user-b";
     setShellBadgeActorScope("user-b");
+    expect(retainedClient.getQueryData(live)).toBeUndefined();
+    expect(retainedClient.getQueryData(ledger)).toBeUndefined();
     const viewB = render(
       <QueryClientProvider client={retainedClient}>
         <PurchaseCountObserver label="session-b" />
@@ -357,7 +367,7 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     // dropped and B fetches its own count (13) instead of re-seeding 77.
     await act(async () => {
       if (setShellBadgeActorScope("user-b")) {
-        evictShellBadgeQueries(retainedClient);
+        evictActorOperationQueries(retainedClient);
       }
     });
 

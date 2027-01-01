@@ -14,7 +14,7 @@ import { MainNav } from "~/domains/shell/ui/main-nav";
 import { BottomNav } from "~/entity/navigation/bottom-nav";
 import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider";
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
-import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
+import { evictActorOperationQueries } from "~/integrations/tanstack-query/operation-cache";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { authClient } from "~/lib/auth-client";
@@ -105,7 +105,7 @@ function RootShell() {
     if (previousActor !== activeUserId) {
       notifyShellBadgeActorScope();
       if (previousActor !== null) {
-        evictShellBadgeQueries(queryClient);
+        evictActorOperationQueries(queryClient);
       }
     }
   }, [queryClient, activeUserId]);
