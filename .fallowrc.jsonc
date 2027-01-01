@@ -22,7 +22,12 @@
     "apps/web/src/start.ts",
   ],
   // Non-JS Apple tree, WASM outputs, and CSS/JSON design tokens have no workspace package.json.
-  "ignoreWorkspaces": ["apps/apple", "packages/wasm", "packages/design-tokens"],
+  "ignoreWorkspaces": [
+    "apps/apple",
+    "apps/switchblade",
+    "packages/wasm",
+    "packages/design-tokens",
+  ],
   "ignoreDependencies": ["cf"],
   "rules": {
     "duplicate-export": "off",
