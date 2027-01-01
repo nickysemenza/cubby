@@ -3,12 +3,24 @@ import {
   financialTransactionStatus,
   parseBankDescriptor,
 } from "@cubby/schemas/financial-transaction-fields";
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
-import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
+import {
+  scopedPositionKey,
+  type MailboxScopedQuery,
+  type MailSearchPriority,
+} from "@cubby/schemas/mailbox-research";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { minorToMoney } from "@cubby/schemas/values/money";
+import {
+  priorityScore,
+  workOutcomeKey,
+  type WorkOutcome,
+} from "@cubby/schemas/work-priority";
 import {
   and,
   eq,
+  inArray,
   isNotNull,
   isNull,
   or,
@@ -17,10 +29,15 @@ import {
   gt,
   between,
 } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { purchaseMissingItemizationSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { loadPurchasePurchasers } from "~/domains/purchase/server/repo/purchase-purchaser";
+import {
+  readWorkPriorities,
+  workPrioritySubjectSql,
+} from "~/domains/work/server/repo/work-priority";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import { account } from "~/server/db/auth.schema";
@@ -29,6 +46,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   purchase,
+  decisionCurrentState,
   vendorAccount,
   ledgerParty,
   email,
@@ -48,14 +66,25 @@ export type GmailSyncTarget = {
   mailboxId: string;
   scopedQueries: MailboxScopedQuery[];
   recentChargeKeys?: string[];
+  searchPriorities?: MailSearchPriority;
 };
+
+const hasMemberWorkPriority = () => sql<boolean>`exists (
+  select 1 from ${decisionCurrentState}
+  where ${decisionCurrentState.subject} = ${workPrioritySubjectSql(ledgerParty.id)}
+    and ${decisionCurrentState.channel} = ${"assignment"}
+    and ${decisionCurrentState.kind} = ${"set"}
+)`;
 
 /**
  * Members whose login has connected Google, one row per mailbox: the
  * mailboxes a scheduled discovery pass reads. A member who never connected
  * Gmail gets no pass (and no failing Run) until they do.
  */
-export const listMemberMailboxes = (db: Database) =>
+export const listMemberMailboxes = (
+  db: Database,
+  includeWorkPriority = false,
+) =>
   getDb(db)
     .selectDistinct({
       ledgerPartyId: ledgerParty.id,
@@ -63,6 +92,9 @@ export const listMemberMailboxes = (db: Database) =>
       name: ledgerParty.name,
       userId: ledgerParty.userId,
       mailboxId: account.accountId,
+      hasWorkPriority: includeWorkPriority
+        ? hasMemberWorkPriority()
+        : sql<boolean>`false`,
     })
     .from(ledgerParty)
     .innerJoin(
@@ -79,9 +111,11 @@ export const listMemberMailboxes = (db: Database) =>
  * Transactions with no Purchase allocation. Unmatched-charge mail searches and
  * Mail coverage's charge counts read these same rows.
  */
-const listUnallocatedCharges = (db: Database) =>
+const listUnallocatedCharges = (db: Database, memberIds?: LedgerPartyId[]) =>
   getDb(db)
     .select({
+      shortcode: financialTransaction.shortcode,
+      createdAt: financialTransaction.createdAt,
       merchant: financialTransaction.merchant,
       rawDescription: financialTransaction.rawDescription,
       ledgerPartyId: financialAccount.ledgerPartyId,
@@ -112,6 +146,9 @@ const listUnallocatedCharges = (db: Database) =>
     .where(
       and(
         notDeleted(financialTransaction),
+        memberIds
+          ? inArray(financialAccount.ledgerPartyId, memberIds)
+          : undefined,
         isNull(financialTransactionAllocation.id),
         or(
           isNotNull(financialTransaction.merchant),
@@ -119,9 +156,13 @@ const listUnallocatedCharges = (db: Database) =>
         ),
       ),
     );
-export type UnallocatedCharge = Awaited<
+type ChargeSearchLead = Awaited<
   ReturnType<typeof listUnallocatedCharges>
 >[number];
+export type UnallocatedCharge = Omit<
+  ChargeSearchLead,
+  "shortcode" | "createdAt"
+>;
 
 export type UnallocatedChargeSummary = {
   ledgerPartyId: UnallocatedCharge["ledgerPartyId"];
@@ -258,12 +299,20 @@ export function recentChargeSearchKeys(
 // An allocation settles money, but the purchase may still need its receipt.
 // Only rank already authorized vendor queries. Never turn a linked descriptor
 // into another search or count it again in unmatched charges.
-async function recentReceiptGaps(db: Database, today = householdLocalDate()) {
+async function recentReceiptGaps(
+  db: Database,
+  today = householdLocalDate(),
+  memberId?: LedgerPartyId,
+) {
   const day = sql<string>`coalesce(${financialTransaction.transactionDate},${financialTransaction.postedDate})`;
   const since = shiftPlainDate(today, -29);
   return getDb(db)
     .select({
       id: purchase.id,
+      shortcode: purchase.shortcode,
+      date: purchase.date,
+      createdAt: purchase.createdAt,
+      amount: financialTransactionAllocation.amountMinor,
       vendorId: purchase.vendorId,
       member: financialAccount.ledgerPartyId,
     })
@@ -290,6 +339,7 @@ async function recentReceiptGaps(db: Database, today = householdLocalDate()) {
     .where(
       and(
         notDeleted(financialAccount),
+        memberId ? eq(financialAccount.ledgerPartyId, memberId) : undefined,
         notDeleted(financialTransaction),
         notDeleted(financialTransactionAllocation),
         notDeleted(purchase),
@@ -345,6 +395,155 @@ type GmailSyncTargetPreload = {
   today?: string;
 };
 
+type ReceiptSearchLead = Awaited<ReturnType<typeof recentReceiptGaps>>[number];
+type SearchLeadFacts = { createdAt: Date; date: string | null; amount: bigint };
+type SearchLead = {
+  query: MailboxScopedQuery;
+  outcomes: { outcome: WorkOutcome; row: SearchLeadFacts }[];
+};
+const DAY_MS = 86_400_000;
+
+function mailSearchScore(row: SearchLeadFacts, today: string) {
+  return priorityScore({
+    urgent: false,
+    waitingDays: (Date.parse(today) - row.createdAt.getTime()) / DAY_MS,
+    ageDays: row.date
+      ? (Date.parse(today) - Date.parse(row.date)) / DAY_MS
+      : null,
+    amount: minorToMoney(row.amount),
+    fixableWeight: 1,
+    boosted: true,
+  });
+}
+
+function groupSearchLeads<T>(
+  rows: readonly T[],
+  keyOf: (row: T) => string | null,
+) {
+  const groups = groupBy(rows, (row) => keyOf(row) ?? "");
+  delete groups[""];
+  return new Map(Object.entries(groups));
+}
+
+/** Give a shared search the highest boost among its eligible outcomes. */
+async function mailSearchPriorities(
+  db: Database,
+  memberId: LedgerPartyId,
+  queries: readonly MailboxScopedQuery[],
+  charges: readonly ChargeSearchLead[],
+  gaps: readonly ReceiptSearchLead[],
+  today: string,
+): Promise<MailSearchPriority> {
+  const chargesByKey = groupSearchLeads(charges, chargeSearchKey);
+  const gapsByVendor = groupSearchLeads(gaps, (gap) => gap.vendorId);
+  const leads = queries.flatMap<SearchLead>((query) => {
+    const matchingCharges = chargesByKey.get(query.key);
+    if (
+      matchingCharges &&
+      query.query === quotedSearch(query.key.slice(query.key.indexOf(":") + 1))
+    ) {
+      return [
+        {
+          query,
+          outcomes: matchingCharges
+            .filter(
+              (charge) =>
+                charge.kind === "purchase" &&
+                (charge.status === "posted" || charge.status === "pending") &&
+                charge.amount > 0n,
+            )
+            .map((charge) => ({
+              outcome: {
+                id: charge.shortcode,
+                check: "financial_transaction_allocation",
+              },
+              row: {
+                ...charge,
+                date: charge.transactionDate ?? charge.postedDate,
+              },
+            })),
+        },
+      ];
+    }
+    const vendorId = query.key.startsWith("vendor:")
+      ? query.key.split(":")[1]
+      : undefined;
+    const gaps = vendorId ? gapsByVendor.get(vendorId) : undefined;
+    return gaps
+      ? [
+          {
+            query,
+            outcomes: gaps.map((gap) => ({
+              outcome: { id: gap.shortcode, check: "purchase_itemization" },
+              row: gap,
+            })),
+          },
+        ]
+      : [];
+  });
+  const outcomes = new Map<string, WorkOutcome>();
+  for (const lead of leads)
+    for (const { outcome } of lead.outcomes)
+      outcomes.set(workOutcomeKey(outcome), outcome);
+  if (!outcomes.size) return new Map();
+  const priorities = await readWorkPriorities(db, memberId, [
+    ...outcomes.values(),
+  ]);
+  const result = new Map<string, number>();
+  for (const { query, outcomes } of leads) {
+    let score = 0;
+    for (const { outcome, row } of outcomes) {
+      if (priorities.has(workOutcomeKey(outcome)))
+        score = Math.max(score, mailSearchScore(row, today));
+    }
+    if (score) result.set(scopedPositionKey(query.key, query.query), score);
+  }
+  return result;
+}
+
+const quotedSearch = (value: string) => `"${value.replaceAll('"', " ")}"`;
+
+/** Recheck current evidence for existing cursor positions without rebuilding the roster. */
+export async function readMailboxSearchPriorities(
+  db: Database,
+  memberId: LedgerPartyId,
+  queries: readonly MailboxScopedQuery[],
+  today = householdLocalDate(),
+): Promise<MailSearchPriority> {
+  const needsCharges = queries.some(
+    ({ key }) => key.startsWith("merchant:") || key.startsWith("descriptor:"),
+  );
+  const needsVendors = queries.some(({ key }) => key.startsWith("vendor:"));
+  if (!needsCharges && !needsVendors) return new Map();
+  const [member] = await getDb(db)
+    .select({ shortcode: ledgerParty.shortcode })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.id, memberId),
+        notDeleted(ledgerParty),
+        hasMemberWorkPriority(),
+      ),
+    );
+  if (!member) return new Map();
+  const charges = needsCharges
+    ? await listUnallocatedCharges(db, [memberId])
+    : [];
+  const gaps = needsVendors ? await recentReceiptGaps(db, today, memberId) : [];
+  const owned = await loadPurchasePurchasers(
+    db,
+    gaps.map(({ id }) => id),
+  );
+  return mailSearchPriorities(
+    db,
+    memberId,
+    queries,
+    charges,
+    gaps.filter(({ id }) => owned.get(id) === member.shortcode),
+    today,
+  );
+}
+
 function recentChargeSearchKeysFromSummaries(
   summaries: readonly UnallocatedChargeSummary[],
   memberId: string,
@@ -369,7 +568,7 @@ export async function listGmailSyncTargets(
   knownCharges?: readonly UnallocatedCharge[],
   preloaded?: GmailSyncTargetPreload,
 ): Promise<GmailSyncTarget[]> {
-  const members = preloaded?.members ?? (await listMemberMailboxes(db));
+  const members = preloaded?.members ?? (await listMemberMailboxes(db, true));
   const vendors =
     preloaded?.vendors ??
     (await getDb(db)
@@ -383,9 +582,16 @@ export async function listGmailSyncTargets(
       .where(and(notDeleted(vendor), isNull(vendor.systemKey)))
       .orderBy(vendor.id));
   const chargeSummaries = preloaded?.chargeSummaries;
-  const charges = chargeSummaries
-    ? undefined
-    : (knownCharges ?? (await listUnallocatedCharges(db)));
+  const priorityMemberIds = members
+    .filter((row) => row.hasWorkPriority)
+    .map((row) => row.ledgerPartyId);
+  const chargeLeads =
+    !chargeSummaries && !knownCharges
+      ? await listUnallocatedCharges(db)
+      : priorityMemberIds.length
+        ? await listUnallocatedCharges(db, priorityMemberIds)
+        : [];
+  const charges = chargeSummaries ?? knownCharges ?? chargeLeads;
   const receiptSenders =
     preloaded?.receiptSenders ??
     (await getDb(db)
@@ -404,7 +610,6 @@ export async function listGmailSyncTargets(
   const trustedSenders = new Map(
     attributions.map((row) => [row.sender, row.vendorId]),
   );
-  const quote = (value: string) => `"${value.replaceAll('"', " ")}"`;
   const merchantQueries = (
     rows: readonly { merchant: string | null; rawDescription: string | null }[],
   ) =>
@@ -417,7 +622,7 @@ export async function listGmailSyncTargets(
       ),
     ].map((key) => ({
       key,
-      query: quote(key.slice(key.indexOf(":") + 1)),
+      query: quotedSearch(key.slice(key.indexOf(":") + 1)),
     }));
   // A Vendor without a verified sender or website domain waits for research.
   const byVendor = new Map(
@@ -447,65 +652,77 @@ export async function listGmailSyncTargets(
     db,
     gaps.map((gap) => gap.id),
   );
-  return members.flatMap((row) =>
-    row.userId && row.mailboxId
-      ? [
-          {
-            ledgerPartyId: row.ledgerPartyId,
-            userId: row.userId,
-            mailboxId: row.mailboxId,
-            recentChargeKeys: [
-              ...(chargeSummaries
-                ? recentChargeSearchKeysFromSummaries(
-                    chargeSummaries,
-                    row.ledgerPartyId,
-                  )
-                : recentChargeSearchKeys(
-                    charges ?? [],
-                    row.ledgerPartyId,
-                    preloaded?.today,
-                  )),
-              ...new Set(
-                gaps.flatMap((gap) =>
-                  gap.member === row.ledgerPartyId &&
-                  purchasers.get(gap.id) === row.memberShortcode &&
-                  gap.vendorId
-                    ? (byVendor.get(gap.vendorId)?.map((q) => q.key) ?? [])
-                    : [],
-                ),
-              ),
-            ],
-            scopedQueries: [
-              ...vendorQueries,
-              ...[
-                ...new Set(
-                  receiptSenders
-                    .filter(
-                      (sender) =>
-                        sender.mailboxId === row.mailboxId &&
-                        sender.ledgerPartyId === row.ledgerPartyId,
-                    )
-                    .flatMap(({ sender }) => {
-                      const address = senderAddress(sender);
-                      return address && !distinctSenderDomain(address)
-                        ? [address]
-                        : [];
-                    }),
-                ),
-              ]
-                .sort()
-                .map((address) => ({
-                  key: `sender:${address}`,
-                  query: `from:${quote(address)}`,
-                })),
-              ...merchantQueries(
-                (chargeSummaries ?? charges ?? []).filter(
-                  (charge) => charge.ledgerPartyId === row.ledgerPartyId,
-                ),
-              ),
-            ],
-          },
-        ]
-      : [],
-  );
+  const targets: GmailSyncTarget[] = [];
+  for (const row of members) {
+    if (!row.userId || !row.mailboxId) continue;
+    const ownedGaps = gaps.filter(
+      (gap) =>
+        gap.member === row.ledgerPartyId &&
+        purchasers.get(gap.id) === row.memberShortcode,
+    );
+    const ownedChargeLeads = chargeLeads.filter(
+      (charge) => charge.ledgerPartyId === row.ledgerPartyId,
+    );
+    const scopedQueries = [
+      ...vendorQueries,
+      ...[
+        ...new Set(
+          receiptSenders
+            .filter(
+              (sender) =>
+                sender.mailboxId === row.mailboxId &&
+                sender.ledgerPartyId === row.ledgerPartyId,
+            )
+            .flatMap(({ sender }) => {
+              const address = senderAddress(sender);
+              return address && !distinctSenderDomain(address) ? [address] : [];
+            }),
+        ),
+      ]
+        .sort()
+        .map((address) => ({
+          key: `sender:${address}`,
+          query: `from:${quotedSearch(address)}`,
+        })),
+      ...merchantQueries(
+        charges.filter((charge) => charge.ledgerPartyId === row.ledgerPartyId),
+      ),
+    ];
+    targets.push({
+      ledgerPartyId: row.ledgerPartyId,
+      userId: row.userId,
+      mailboxId: row.mailboxId,
+      recentChargeKeys: [
+        ...(chargeSummaries
+          ? recentChargeSearchKeysFromSummaries(
+              chargeSummaries,
+              row.ledgerPartyId,
+            )
+          : recentChargeSearchKeys(
+              knownCharges ?? chargeLeads,
+              row.ledgerPartyId,
+              preloaded?.today,
+            )),
+        ...new Set(
+          ownedGaps.flatMap((gap) =>
+            gap.vendorId
+              ? (byVendor.get(gap.vendorId)?.map((q) => q.key) ?? [])
+              : [],
+          ),
+        ),
+      ],
+      scopedQueries,
+      searchPriorities: !row.hasWorkPriority
+        ? undefined
+        : await mailSearchPriorities(
+            db,
+            row.ledgerPartyId,
+            scopedQueries,
+            ownedChargeLeads,
+            ownedGaps,
+            preloaded?.today ?? householdLocalDate(),
+          ),
+    });
+  }
+  return targets;
 }

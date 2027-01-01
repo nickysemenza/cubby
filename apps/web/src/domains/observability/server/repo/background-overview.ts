@@ -311,11 +311,16 @@ export async function readBackgroundOverview(
   db: Database,
   viewer: ActorContext,
   ports: BackgroundOverviewPorts,
-  options: { accountLimit?: number; forceRefresh?: boolean; now?: Date } = {},
+  options: {
+    accountLimit?: number;
+    forceRefresh?: boolean;
+    readOnly?: boolean;
+    now?: Date;
+  } = {},
 ): Promise<BackgroundOverview> {
   const now = options.now ?? new Date();
   const accountLimit = options.accountLimit ?? DEFAULT_ACCOUNT_LIMIT;
-  const forceRefresh = options.forceRefresh ?? false;
+  const { forceRefresh, readOnly } = options;
   const gateRead = readCronGate();
   let staleInputs = false;
   // Stale inputs refresh one at a time after the response, so a visit never
@@ -336,12 +341,15 @@ export async function readBackgroundOverview(
           now,
           {
             forceRefresh,
+            readOnly,
             onStaleInput: () => {
               staleInputs = true;
             },
-            scheduleRefresh: async (run) => {
-              refreshes.push(run);
-            },
+            scheduleRefresh: readOnly
+              ? undefined
+              : async (run) => {
+                  refreshes.push(run);
+                },
           },
         );
       } finally {
@@ -351,7 +359,7 @@ export async function readBackgroundOverview(
           });
       }
     },
-    forceRefresh ? { minWriteIntervalMs: 0 } : undefined,
+    { minWriteIntervalMs: forceRefresh ? 0 : undefined, readOnly },
   );
 
   // During quiet hours, fall back to any pre-existing per-limit retained key
@@ -371,6 +379,7 @@ export async function readBackgroundOverview(
         async () => {
           throw new Error("Quiet-hours fallback must not query Postgres");
         },
+        { readOnly },
       );
       if (legacy.data) {
         snapshot = legacy;

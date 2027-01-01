@@ -948,6 +948,12 @@ export async function loadProductQualityPublicationHooks() {
   return { wakeCatalogOnQualityPublication };
 }
 
+export async function loadWorkQualityPublicationHooks() {
+  const { reconcilePublishedWorkPriorities } =
+    await import("~/domains/work/server/repo/work-priority");
+  return { reconcilePublishedWorkPriorities };
+}
+
 export async function loadRunQualityCheckHooks() {
   const { acceptedOrderLinesForObservationsSql } =
     await import("~/domains/purchase-money/server/repo/accepted-order-read");

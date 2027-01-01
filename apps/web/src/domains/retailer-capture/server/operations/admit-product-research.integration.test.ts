@@ -1,4 +1,5 @@
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -13,6 +14,7 @@ import {
 } from "vite-plus/test";
 
 import { publicProductResearchHost } from "~/domains/product/server/repo/public-product-research";
+import * as research from "~/domains/product/server/repo/unattended-product-research";
 import {
   nextUnattendedProductResearch,
   recordProductResearchEvidenceKey,
@@ -26,6 +28,7 @@ import {
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { recordProductEvidence } from "~/domains/retailer-capture/server/repo/product-evidence";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import {
@@ -55,6 +58,7 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import { purchaseGapFixture } from "./admit-purchase-gap.fixtures";
+import { captureDepsForDatabase } from "./capture-routes";
 
 const daytime = "2026-08-11T18:00:00Z";
 const householdClock = Symbol.for("cubby.test.admission-clock-offset");
@@ -80,6 +84,7 @@ describe("unattended public Product research", () => {
     );
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     Reflect.deleteProperty(globalThis, householdClock);
     setCfEnv(undefined);
   });
@@ -197,6 +202,46 @@ describe("unattended public Product research", () => {
       await expect(
         assertCoordinatorSend(ctx.db, started.id, "included_search"),
       ).resolves.toBeUndefined();
+    },
+  );
+
+  it.each([0, 3])(
+    "schedules moved-up public Product research before an ordinary purchase after %i priority turns",
+    async (starts) => {
+      const { home, good, stock } = await inventoryItem();
+      await stock({
+        ownershipMode: "explicit",
+        ownerLedgerPartyId: home.party.id,
+      });
+      await home.order("SYN-PRIORITY-ORDER");
+      await home.payAll();
+      expect(
+        await admitPurchaseGap(ctx.db, home.primary, undefined, "boosted"),
+      ).toBeNull();
+      await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+        id: parseShortcodeFor("product", good.shortcode),
+        check: "product_category",
+        intent: "boost",
+        reason: "Synthetic priority",
+        revision: null,
+      });
+      for (let i = 0; i < starts; i++)
+        await research.recordProductResearchTurn(
+          ctx.db,
+          home.primary.member,
+          "capture",
+          true,
+        );
+
+      await captureDepsForDatabase(ctx.db).admitPurchaseGap?.(
+        home.primary,
+        true,
+      );
+      const [admitted] = await q().select({ input: run.input }).from(run);
+      expect(admitted?.input).toMatchObject({
+        kind: "included_product_research",
+        productId: good.id,
+      });
     },
   );
 

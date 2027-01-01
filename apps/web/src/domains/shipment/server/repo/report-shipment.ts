@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import type {
   ReportBlock,
   ReportRecordRow,
@@ -15,6 +16,7 @@ import {
 import { inArray } from "drizzle-orm";
 import { uniqBy } from "es-toolkit";
 
+import { readParcelBrowserChecks } from "~/domains/retailer-capture/server/repo/browser-evidence";
 import { readShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import { formatCalendarDay, formatTimestamp } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
@@ -22,6 +24,7 @@ import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { email } from "~/server/db/schema";
+import type { ReportViewer } from "~/server/generic/entity-report/repo/records";
 
 import { type EtaCandidate, resolveDeliveryEstimate } from "./delivery-state";
 import { formatDeliveryEstimateBounds } from "./estimate";
@@ -418,8 +421,21 @@ function deliveryForecastBlock(
 export async function shipmentTrackingReport(
   db: Database,
   code: string,
+  viewer?: ReportViewer,
+  actor?: ActorContext,
 ): Promise<ReportBlock[]> {
-  const report = await readShipmentTimeline(db, code);
+  const [report, party] = await Promise.all([
+    readShipmentTimeline(db, code),
+    actor && viewer ? viewer() : null,
+  ]);
+  const browserCheck =
+    actor && party
+      ? await readParcelBrowserChecks(
+          db,
+          { userId: actor.userId, ledgerPartyId: party.id },
+          code,
+        )
+      : null;
   const emailCodes = [
     ...new Set(
       report.observations.flatMap((row) =>
@@ -529,6 +545,7 @@ export async function shipmentTrackingReport(
         }),
       ),
     },
+    ...(browserCheck ? [browserChecksBlock(browserCheck)] : []),
     ...(digestMentions.length > 0
       ? [
           {
@@ -578,4 +595,65 @@ export async function shipmentTrackingReport(
       })),
     },
   ];
+}
+
+function browserChecksBlock(
+  check: NonNullable<Awaited<ReturnType<typeof readParcelBrowserChecks>>>,
+): ReportBlock {
+  const { latest, lastSuccess, nextAt } = check;
+  const result = latest.result;
+  const reason = result?.kind === "refused" ? result.reason : null;
+  const available = nextAt
+    ? `Earliest next Chrome check ${formatTimestamp(nextAt.toISOString())}.`
+    : result?.kind === "carrier_tracking" && result.status === "delivered"
+      ? "Automatic Chrome checks ended after delivery was verified."
+      : !check.eligible
+        ? "The parcel is closed or outside the automatic tracking window."
+        : null;
+  const wait =
+    reason === "challenge"
+      ? "Clear carrier verification in Chrome and resume package checks."
+      : reason === "permission"
+        ? "Restore carrier site access in Chrome and resume package checks."
+        : check.quietHours
+          ? "Automatic checks wait until quiet hours end."
+          : nextAt
+            ? "An available Chrome browser needs tracking and carrier site access."
+            : null;
+  return {
+    kind: "records",
+    title: "Chrome tracking checks",
+    empty: "No Chrome checks recorded.",
+    rows: [
+      {
+        entity: "run",
+        id: latest.run,
+        trailing: null,
+        title:
+          result?.kind === "carrier_tracking"
+            ? `Checked · ${SHIPMENT_STATUS_LABELS[result.status]}`
+            : reason
+              ? `Check stopped · ${reason.replaceAll("_", " ")}`
+              : check.pending
+                ? "Check approved"
+                : "Check ended",
+        time: { kind: "instant", value: latest.at.toISOString() },
+        lines: [available, wait].flatMap((text) => (text ? [{ text }] : [])),
+      },
+      ...(lastSuccess && lastSuccess.run !== latest.run
+        ? [
+            {
+              entity: "run" as const,
+              id: lastSuccess.run,
+              trailing: null,
+              title: `Last successful check · ${SHIPMENT_STATUS_LABELS[lastSuccess.status]}`,
+              time: {
+                kind: "instant" as const,
+                value: lastSuccess.at.toISOString(),
+              },
+            },
+          ]
+        : []),
+    ],
+  };
 }

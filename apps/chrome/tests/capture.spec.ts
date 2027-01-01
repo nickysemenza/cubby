@@ -20,6 +20,7 @@ import {
   FIRST_ORDER,
   launch,
   LIST_URL,
+  pageIndependent,
   openOptions,
   orderPage,
   orderUrl,
@@ -389,20 +390,7 @@ test("an order list never opens background tabs or calls the server passively", 
     expect(harness.mock.clips).toHaveLength(0);
     const unexpectedCalls = harness.mock.calls
       .slice(callsBefore)
-      .filter((call) => {
-        if (call.path !== "/api/capture/commands/next") return true;
-        expect(call).toEqual({
-          path: "/api/capture/commands/next",
-          method: "POST",
-          body: {
-            evidence: { version: 1, action: "claim" },
-            skipImages: true,
-            productResearch: true,
-            researchHandoff: true,
-          },
-        });
-        return false;
-      });
+      .filter((call) => !pageIndependent(call));
     expect(unexpectedCalls).toEqual([]);
     // Only the page this test opened itself.
     expect(opened).toHaveLength(1);

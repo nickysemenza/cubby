@@ -1,0 +1,453 @@
+import { testShortcode } from "@cubby/schemas/testing";
+import { workLedgerRow } from "@cubby/schemas/work-ledger";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, expect, it } from "vite-plus/test";
+
+import { hubTabForPath } from "~/entity/navigation/hubs";
+import { hubRowVisibility } from "~/entity/navigation/nav-items";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import type { OperationWireValue } from "~/lib/operation-result";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import { WorkLedger } from "./work-ledger";
+import {
+  matchesWork,
+  workEntries,
+  type WorkLedgerSearch,
+} from "./work-ledger-model";
+
+const now = "2026-12-30T17:00:00.000Z";
+const itemId = testShortcode("product", "work-ledger-row");
+const scopedId = testShortcode("product", "work-scoped-row");
+const check = "product_image";
+const row = workLedgerRow.parse({
+  key: `${itemId}:${check}`,
+  entity: "product",
+  id: itemId,
+  name: "Synthetic lamp",
+  family: "research",
+  executor: "agent",
+  reason: "The catalogue has no verified image.",
+  reasonKeys: [check],
+  owners: [],
+  shared: true,
+  gaps: [{ check, message: "Verify the image source." }],
+  dataQuality: {
+    status: "needs_data",
+    score: 80,
+    passed: 4,
+    missing: 1,
+    exempt: 1,
+    gaps: [],
+  },
+  amount: null,
+  date: null,
+  link: { kind: "record" },
+  actions: [],
+  displayImages: [],
+  check,
+  priority: null,
+  rankReason: "Ranked by the check this step could resolve.",
+  resource: "Agent",
+  scoreAfter: 99,
+});
+
+let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
+let restore: (() => void) | undefined;
+afterEach(() => {
+  restore?.();
+  harness?.dispose();
+});
+
+function mount(
+  initial: WorkLedgerSearch = {},
+  initialPriority: typeof row.priority = null,
+  executor: typeof row.executor = row.executor,
+) {
+  harness = createBrowserTestHarness();
+  const ledgerInputs: OperationWireValue[] = [];
+  const priorityInputs: OperationWireValue[] = [];
+  let priority = initialPriority;
+  const fixtureRow = { ...row, executor };
+  const secondCheck = {
+    ...fixtureRow,
+    key: `${itemId}:product_package_size`,
+    check: "product_package_size",
+    reason: "The catalogue has no verified package size.",
+  };
+  const scopedItem = {
+    ...fixtureRow,
+    reason: "The retailer asked for sign-in before showing this listing.",
+  };
+  restore = overrideOperationDispatch(async (operation, input) => {
+    switch (operation) {
+      case "workQueue.ledger": {
+        ledgerInputs.push(input);
+        const { id, query } = input as WorkLedgerSearch & { id?: string };
+        return {
+          ok: true,
+          data: {
+            items:
+              id === scopedId
+                ? [
+                    {
+                      ...fixtureRow,
+                      key: `${scopedId}:${check}`,
+                      id: scopedId,
+                      name: "Scoped lamp",
+                    },
+                  ]
+                : id === itemId
+                  ? [{ ...scopedItem, priority }, secondCheck]
+                  : query && query !== "lamp"
+                    ? []
+                    : [{ ...fixtureRow, priority }],
+            nextCursor: null,
+            observedAt: now,
+            partial: [],
+          },
+        };
+      }
+      case "workQueue.priority": {
+        priorityInputs.push(input);
+        const { intent, reason } = input as {
+          intent: string;
+          reason: string;
+        };
+        priority =
+          intent === "boost"
+            ? { mode: "boost", reason, revision: "revision-2" }
+            : null;
+        return { ok: true, data: { priority } };
+      }
+      case "workQueue.attempts":
+        return { ok: true, data: { items: [], more: false } };
+      case "machinery.backgroundWork":
+        return {
+          ok: true,
+          data: {
+            groups: [],
+            items: [
+              {
+                id: "a".repeat(32),
+                kind: "pass",
+                workClass: "routine",
+                label: "Synthetic parcel check",
+                actor: null,
+                state: "waiting",
+                reason: "Waiting for carrier evidence.",
+                record: null,
+                run: null,
+                eligibleAt: now,
+                canRunNow: false,
+              },
+            ],
+            observedAt: now,
+            nextCursor: null,
+            nextRelevantAt: null,
+          },
+        };
+      case "observability.backgroundOverview":
+        return {
+          ok: true,
+          data: {
+            meta: {
+              computedAt: now,
+              fromCache: true,
+              nightMode: false,
+              quietHoursActive: false,
+              quietHoursUntil: null,
+            },
+            data: null,
+          },
+        };
+      case "machinery.scheduledJobs":
+        return {
+          ok: true,
+          data: {
+            observedAt: now,
+            schedulerAvailable: true,
+            runsAvailable: true,
+            timeZone: "America/Los_Angeles",
+            quietHours: {
+              startHour: 23,
+              endHour: 7,
+              active: false,
+              endsAt: null,
+            },
+            lastMailCheck: null,
+            nextTickAt: now,
+            maintenance: null,
+            jobs: [],
+          },
+        };
+      case "machinery.needsYou": {
+        const paged = initial.state === "decision";
+        const secondPage = (input as { offset?: number }).offset === 50;
+        return {
+          ok: true,
+          data: {
+            totalCount: paged ? 51 : 0,
+            alertCount: 0,
+            missingFactCount: paged ? 51 : 0,
+            clusterCount: paged ? 51 : 0,
+            items: paged
+              ? [
+                  {
+                    id: `00000000-0000-4000-8000-00000000000${secondPage ? "2" : "1"}`,
+                    clusterKey: secondPage
+                      ? "lamp-label"
+                      : "lamp-classification",
+                    clusterCount: 1,
+                    prompt: secondPage
+                      ? "Confirm the lamp label"
+                      : "Classify this lamp",
+                    kind: "triage_decision",
+                    primaryRef: {
+                      entity: "product",
+                      id: itemId,
+                      label: "Synthetic lamp",
+                    },
+                    secondaryRef: null,
+                    urgency: "missing_fact",
+                    createdAt: now,
+                    actions: [
+                      {
+                        id: "confirm",
+                        kind: "classify_kind",
+                        label: "Confirm",
+                      },
+                    ],
+                  },
+                ]
+              : [],
+            groups: [],
+          },
+        };
+      }
+      default:
+        throw new Error(`Unexpected operation ${operation}`);
+    }
+  });
+  function StatefulLedger() {
+    const [search, setSearch] = useState(initial);
+    return (
+      <WorkLedger
+        search={search}
+        onSearch={(patch) =>
+          setSearch((previous) => ({ ...previous, ...patch }))
+        }
+      />
+    );
+  }
+  render(<StatefulLedger />, { wrapper: harness.wrapper });
+  return { ledgerInputs, priorityInputs };
+}
+
+it("uses the scoped reason for the selected check even when ranked rows include it", async () => {
+  const { ledgerInputs } = mount({ record: itemId });
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  expect(
+    await within(casebook).findByText(/The retailer asked for sign-in/),
+  ).toBeVisible();
+  expect(
+    ledgerInputs.filter((input) => (input as { id?: string }).id === itemId),
+  ).toHaveLength(1);
+});
+
+it("keeps legacy member links in Decide and opens the ranked ledger by default", () => {
+  expect(hubRowVisibility("/work")).toBe("always");
+  expect(hubTabForPath("/work")?.tab.label).toBe("Ledger");
+  expect(hubTabForPath("/work", { record: scopedId })?.tab.label).toBe(
+    "Ledger",
+  );
+  for (const search of [
+    { tab: "decide" },
+    { domain: "finance" },
+    { question: "question" },
+    { cluster: "duplicates" },
+    { piRecord: scopedId },
+  ]) {
+    expect(hubTabForPath("/work", search)?.tab.label).toBe("Decide");
+  }
+});
+
+it("preserves forecast positions and order when a resource is selected", () => {
+  const filtered = workEntries({
+    rows: [
+      { ...row, key: "one", resource: "Mail" },
+      { ...row, key: "two" },
+      { ...row, key: "three", resource: "Mail" },
+    ],
+    scopedRows: [],
+    live: [],
+    goals: [],
+    jobs: [],
+    questions: [],
+    ranked: true,
+  }).filter((entry) => matchesWork(entry, { resource: "Mail" }));
+  expect(
+    filtered.map((entry) => (entry.kind === "record" ? entry.rank : null)),
+  ).toEqual([1, 3]);
+});
+
+it("pages member decisions in the ledger with their selected details", async () => {
+  mount({ state: "decision" });
+  expect(
+    await screen.findByRole("button", { name: /Classify this lamp/u }),
+  ).toBeVisible();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Load more decisions" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Confirm the lamp label/u }),
+  );
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  expect(
+    within(casebook).getByRole("heading", { name: "Confirm the lamp label" }),
+  ).toBeVisible();
+  expect(
+    within(casebook).getByRole("link", { name: "Classify this lamp" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Load more decisions" }),
+  ).toBeNull();
+});
+
+it("offers dismissal for inherited priority using its revision", async () => {
+  const { priorityInputs } = mount(
+    {},
+    {
+      mode: "boost",
+      reason: "Work inherited from the original order.",
+      revision: "inherited:original-revision",
+    },
+  );
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  expect(await within(casebook).findByText("Inherited boost")).toBeVisible();
+  expect(
+    within(casebook).queryByRole("button", { name: "Undo move up" }),
+  ).toBeNull();
+  fireEvent.click(
+    within(casebook).getByRole("button", { name: "Dismiss boost" }),
+  );
+  await waitFor(() =>
+    expect(priorityInputs).toContainEqual({
+      id: itemId,
+      check,
+      intent: "dismiss",
+      revision: "inherited:original-revision",
+      reason: "Dismiss priority change",
+    }),
+  );
+});
+
+it("keeps a human check ineligible for move up", async () => {
+  mount({}, null, "human");
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  expect(
+    await within(casebook).findByRole("heading", { name: "Synthetic lamp" }),
+  ).toBeVisible();
+  expect(
+    within(casebook).queryByRole("button", { name: "Move up" }),
+  ).toBeNull();
+});
+
+it("reads a deep-linked record outside the current page and keeps the ranked work available", async () => {
+  const { ledgerInputs, priorityInputs } = mount({ record: scopedId });
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  expect(
+    await within(casebook).findByRole("heading", { name: "Scoped lamp" }),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: /Synthetic lamp/ })).toBeVisible();
+  expect(ledgerInputs).toContainEqual({ id: scopedId });
+  expect(priorityInputs).toEqual([]);
+  expect(
+    within(casebook).getByText("80/100 · 1 open check · 1 exempt"),
+  ).toBeVisible();
+  const scoreAfter = within(casebook).getByText("99/100");
+  expect(scoreAfter).toBeVisible();
+  expect(scoreAfter.parentElement).toHaveTextContent(
+    "+19 if verified · 99/100",
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: /Synthetic parcel check/ }),
+  );
+  expect(
+    within(casebook).getByText("Waiting for carrier evidence."),
+  ).toBeVisible();
+  expect(within(casebook).getByText(/^Earliest opportunity /u)).toBeVisible();
+});
+
+it("requires a reason to move an outcome up and passes the returned revision to undo", async () => {
+  const { priorityInputs } = mount();
+  const casebook = screen.getByRole("complementary", { name: "Casebook" });
+  fireEvent.click(
+    await within(casebook).findByRole("button", { name: "Move up" }),
+  );
+  const save = within(casebook).getByRole("button", { name: "Save priority" });
+  expect(save).toBeDisabled();
+  fireEvent.change(within(casebook).getByRole("textbox", { name: "Reason" }), {
+    target: { value: "Needed tomorrow" },
+  });
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(priorityInputs).toEqual([
+      {
+        id: itemId,
+        check,
+        intent: "boost",
+        revision: null,
+        reason: "Needed tomorrow",
+      },
+    ]),
+  );
+  const undo = await within(casebook).findByRole("button", {
+    name: "Undo move up",
+  });
+  await waitFor(() => expect(undo).toBeEnabled());
+  fireEvent.click(undo);
+  await waitFor(() =>
+    expect(priorityInputs).toContainEqual({
+      id: itemId,
+      check,
+      intent: "undo",
+      revision: "revision-2",
+      reason: "Undo priority change",
+    }),
+  );
+  expect(
+    await within(casebook).findByRole("button", { name: "Move up" }),
+  ).toBeVisible();
+});
+
+it("sends record search to the ledger operation and filters the live observations", async () => {
+  const { ledgerInputs } = mount();
+  expect(
+    await screen.findByRole("button", { name: /Synthetic parcel check/ }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Waiting" }));
+  expect(
+    screen.getByRole("button", { name: /Synthetic parcel check/ }),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "All work" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Search outcomes" }), {
+    target: { value: "lamp" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await waitFor(() => expect(ledgerInputs).toContainEqual({ query: "lamp" }));
+  expect(
+    await screen.findByRole("button", { name: /Synthetic lamp/ }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: /Synthetic parcel check/ }),
+  ).toBeNull();
+});

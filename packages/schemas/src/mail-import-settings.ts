@@ -7,6 +7,21 @@ import { CREDIT_SOURCE_IDS, FUNDING_SOURCE_IDS } from "./values/ai/funding";
 import { mapRecord } from "./values/record";
 
 const mailboxId = z.string().min(1);
+const pauseReason = z.string().trim().min(1).max(280);
+const mailControlRevision = z.string().regex(/^mail_[a-f0-9]{32}$/);
+const mailSourceControl = z.strictObject({
+  revision: mailControlRevision,
+  pauseReason: pauseReason.nullable(),
+});
+const mailSourceChange = z.discriminatedUnion("intent", [
+  z.strictObject({
+    intent: z.literal("pause"),
+    revision: mailControlRevision.nullable(),
+    reason: pauseReason,
+  }),
+  z.strictObject({ intent: z.literal("undo"), revision: mailControlRevision }),
+]);
+export type MailSourceChange = z.infer<typeof mailSourceChange>;
 
 /** Stored switch: automatic Mail import runs only for listed mailboxes. */
 export const mailImportSettings = z
@@ -34,7 +49,21 @@ export const mailImportSettings = z
         : enabledMailboxes,
     };
   });
-export type MailImportSettings = z.infer<typeof mailImportSettings>;
+
+/** Pause controls stored alongside the switch, tied to its current row version. */
+export const mailImportControlsMetadata = z
+  .strictObject({
+    settingsRevision: z.string(),
+    mailboxControls: z.record(mailboxId, mailSourceControl).optional(),
+    historyControl: mailSourceControl
+      .extend({ previousEnabledAt: z.iso.datetime().nullable() })
+      .optional(),
+  })
+  .transform(
+    ({ settingsRevision: _settingsRevision, ...controls }) => controls,
+  );
+export type MailImportSettings = z.infer<typeof mailImportSettings> &
+  z.infer<typeof mailImportControlsMetadata>;
 
 /** A funding source's spend in the current window; no source has a window budget. */
 const sourceUse = z.strictObject({ spentUsd: z.number().nonnegative() });
@@ -130,15 +159,18 @@ export type AiFundingStatus = z.infer<typeof aiFundingStatus>;
 
 export const historicalMailImportInput = z.strictObject({
   enabled: z.boolean(),
+  sourceControl: mailSourceChange.optional(),
 });
 
 export const mailImportStatus = z.strictObject({
   historicalEnabled: z.boolean(),
+  historyControl: mailSourceControl.optional(),
   mailboxes: z.array(
     z.strictObject({
       mailboxId,
       label: z.string(),
       enabled: z.boolean(),
+      control: mailSourceControl.optional(),
       householdReceiptLookup: z.boolean(),
       searches: mailSearchProgress,
       /** Targeted searches finished per household day, and the latest finish. */
@@ -155,8 +187,13 @@ export const setMailImportInput = z.strictObject({
   mailboxId,
   enabled: z.boolean(),
   member: ledgerPartyShortcode.optional(),
+  sourceControl: mailSourceChange.optional(),
 });
 export type SetMailImportInput = z.infer<typeof setMailImportInput>;
+export type SetHouseholdReceiptLookupInput = Omit<
+  SetMailImportInput,
+  "sourceControl"
+>;
 
 /** Maximum pending vendor or charge searches one backfill step advances. */
 export const MAIL_BACKFILL_MAX_QUERIES = 5;

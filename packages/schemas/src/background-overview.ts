@@ -313,6 +313,7 @@ export const backgroundOverviewInput = z
   .strictObject({
     forceRefresh: z.boolean().optional(),
     accountLimit: z.int().min(1).max(BACKGROUND_ACCOUNT_LIMIT_MAX).optional(),
+    readOnly: z.boolean().optional(),
   })
   .optional();
 

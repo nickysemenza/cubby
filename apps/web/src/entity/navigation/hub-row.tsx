@@ -105,7 +105,7 @@ function tabsFor(hub: Hub): RouteTab[] {
     label: tab.label,
     icon: tab.icon,
     adornment:
-      tab.to === "/work" ? (
+      tab.to === "/work" && tab.search?.tab === "decide" ? (
         <WorkTabStatus />
       ) : tab.to === "/system/background" ? (
         <StuckTabStatus />

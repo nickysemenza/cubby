@@ -6,7 +6,6 @@ import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { failedQuoteProofSql } from "~/domains/email/server/repo/email-sql";
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
@@ -35,7 +34,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
 
 import { mailReadContent } from "./gmail/read-content";
-import { retainedClassificationRoster } from "./gmail/retained-classification-admission";
+import { selectRetainedClassificationTargets } from "./gmail/retained-classification-admission";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import { readEmailMailKeys } from "./mail-rule-evidence";
 import { applyRecognizedCarriers } from "./recognized-carriers";
@@ -235,12 +234,9 @@ export async function requeueRecentUnsettled(
 }
 
 export async function countProofRetryEligible(db: Database) {
-  const { rows } = await getDb(db).execute<{ total: number }>(sql`
-    SELECT count(*)::int AS total FROM (${retainedClassificationRoster()}) roster
-    WHERE roster.classification = ${"uncertain"}
-      AND ${failedQuoteProofSql(sql`roster."classificationReason"`)}
-  `);
-  return rows[0]?.total ?? 0;
+  return (await selectRetainedClassificationTargets(db)).filter(
+    ({ proofRetry }) => proofRetry,
+  ).length;
 }
 
 const shopParcelRow = z.object({

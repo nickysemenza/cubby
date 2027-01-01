@@ -25,6 +25,7 @@ import {
   type SourcesOverview,
 } from "@cubby/schemas/observability";
 import {
+  CAPTURE_PRODUCT_KIND,
   captureStopCode,
   captureStopExplanation,
 } from "@cubby/schemas/product-capture-research";
@@ -189,24 +190,33 @@ async function readOptionalPort<T>(
   }
 }
 
+type OverviewCacheOptions = {
+  readonly forceRefresh?: boolean;
+  readonly readOnly?: boolean;
+  readonly scheduleRefresh?: ScheduleRefresh;
+};
+
 async function readSavedCount<T>(
   name: string,
   key: string,
   schema: z.ZodType<T>,
   compute: () => Promise<T>,
-  forceRefresh: boolean,
   db: Database,
-  scheduleRefresh?: ScheduleRefresh,
+  options?: OverviewCacheOptions,
 ): Promise<SnapshotPortResult<T>> {
   try {
     const snap = await readWithNightSnapshot(
       key,
       schema,
       compute,
-      forceRefresh,
+      options?.forceRefresh,
       true,
       db,
-      { nightForceRefresh: false, scheduleRefresh, keepLastGood: true },
+      {
+        scheduleRefresh: options?.scheduleRefresh,
+        readOnly: options?.readOnly,
+        keepLastGood: true,
+      },
     );
     return {
       data: snap.data,
@@ -1386,15 +1396,12 @@ export async function loadBackgroundOverviewSnapshot(
   gate: CronGateStatus | null | Promise<CronGateStatus | null>,
   accountLimit: number,
   now: Date,
-  options?: {
-    readonly forceRefresh?: boolean;
+  options?: OverviewCacheOptions & {
     readonly onStaleInput?: () => void;
-    readonly scheduleRefresh?: ScheduleRefresh;
   },
 ): Promise<BackgroundOverviewSnapshot> {
   const q = repositoryQueries(db);
   const direct = isDirectMember(viewer);
-  const forceRefresh = options?.forceRefresh ?? false;
   const scheduleRefresh = options?.scheduleRefresh;
   const recentCutoff = new Date(
     now.getTime() - RECENT_WINDOW_DAYS * 86_400_000,
@@ -1493,6 +1500,8 @@ export async function loadBackgroundOverviewSnapshot(
     let failedBrowserReads: FailedBrowserReadRow[] = [];
     let latestProductBrowserSuccessAt: string | null = null;
     if (direct && viewerParty) {
+      // Product capture also settles evidence gaps as failed commands. When
+      // it copies that warning to a completed Run, the Run supplies the event.
       const failedRes = await q.execute<FailedBrowserReadRow>(sql`
         SELECT cmd.id::text AS "commandId", cmd."expectedHost", cmd."errorCode", cmd."errorMessage",
           ${isoTimestampSql(sql`coalesce(cmd."completedAt", cmd."updatedAt", cmd."createdAt")`)} AS at,
@@ -1502,6 +1511,13 @@ export async function loadBackgroundOverviewSnapshot(
         JOIN "Run" r ON r.id = cmd."runId" AND ${notDeleted("r")} ${OVERVIEW_RUN_PHRASE_JOINS_SQL}
         WHERE cmd."ledgerPartyId" = ${viewerParty.id}::uuid AND cmd.status = ${"failed"} AND cmd."expiresAt" >= ${recentCutoff}::timestamp
           AND r."actorUserId" = ${viewer.userId} AND r."ledgerPartyId" = ${viewerParty.id}::uuid AND ${workRunVisibleTo(sql`r`, viewer.userId)}
+          AND NOT (
+            r.status = ${runStatus.enum.completed}
+            AND r.input->>'kind' IS NOT DISTINCT FROM ${CAPTURE_PRODUCT_KIND}
+            AND cmd."errorCode" IS NULL
+            AND cmd."errorMessage" IS NOT NULL
+            AND cmd."errorMessage" IS NOT DISTINCT FROM r."dispatchError"
+          )
         ORDER BY coalesce(cmd."completedAt", cmd."updatedAt", cmd."createdAt") DESC, cmd.id DESC LIMIT ${RECENT_FAILED_CHROME_LIMIT}`);
       failedBrowserReads = failedRes.rows;
       latestProductBrowserSuccessAt =
@@ -1766,9 +1782,8 @@ export async function loadBackgroundOverviewSnapshot(
       ITEMIZATION_ACCOUNTS_SNAPSHOT_KEY,
       itemizationAccountsSnapshotSchema,
       computeItemizationAccounts,
-      forceRefresh,
       db,
-      scheduleRefresh,
+      options,
     ),
   );
   const failedRepairAccountsPromise = (async () => {
@@ -1783,9 +1798,8 @@ export async function loadBackgroundOverviewSnapshot(
         productAccountsSnapshotKey(viewer.userId, direct, vp?.id ?? null),
         productAccountsSnapshotSchema,
         () => computeProductAccounts(vp),
-        forceRefresh,
         db,
-        scheduleRefresh,
+        options,
       ),
     );
   })();
@@ -1795,9 +1809,8 @@ export async function loadBackgroundOverviewSnapshot(
       MAIL_ACCOUNTS_SNAPSHOT_KEY,
       mailAccountsSnapshotSchema,
       computeMailAccounts,
-      forceRefresh,
       db,
-      scheduleRefresh,
+      options,
     ),
   );
   const browserReadsPromise = (async () => {
@@ -1848,9 +1861,8 @@ export async function loadBackgroundOverviewSnapshot(
       ACTIVE_PARCELS_SNAPSHOT_KEY,
       activeParcelsSnapshotSchema,
       () => computeActiveParcelsCount(db, now),
-      forceRefresh,
       db,
-      scheduleRefresh,
+      options,
     ),
   );
   const paymentMatchPromise = read(() =>
@@ -1859,9 +1871,8 @@ export async function loadBackgroundOverviewSnapshot(
       PAYMENT_MATCH_SNAPSHOT_KEY,
       paymentMatchSnapshotSchema,
       () => readPaymentMatchSummary(db, BACKGROUND_ACCOUNT_LIMIT_MAX),
-      forceRefresh,
       db,
-      scheduleRefresh,
+      options,
     ),
   );
   const runsByHourPromise = read(() =>

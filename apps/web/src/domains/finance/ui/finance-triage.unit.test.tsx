@@ -106,7 +106,7 @@ describe("FinanceTriagePage", () => {
     // Direct links to filtered Work and Assumed bookings.
     expect(
       screen.getByRole("link", { name: "Open Finance questions in Work" }),
-    ).toHaveAttribute("href", "/work?domain=finance");
+    ).toHaveAttribute("href", "/work?tab=decide&domain=finance");
     expect(
       screen.getByRole("link", { name: "Review Assumed bookings" }),
     ).toHaveAttribute("href", "/financial-transactions?proofTier=assumed");

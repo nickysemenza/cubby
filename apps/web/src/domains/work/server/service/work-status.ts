@@ -34,6 +34,7 @@ export async function readWorkStatusSnapshot(
     directMember: boolean;
     resolveParty: () => Promise<{ id: LedgerPartyId } | null>;
     now?: Date;
+    readOnly?: boolean;
   },
 ): Promise<WorkStatus> {
   const now = options.now ?? new Date();
@@ -61,6 +62,7 @@ export async function readWorkStatusSnapshot(
           needsYouCount: needsYou?.totalCount ?? null,
         };
       },
+      { readOnly: options.readOnly },
     ),
   ]);
   const observedAt = snapshot.meta.fromCache

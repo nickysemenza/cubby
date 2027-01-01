@@ -19,11 +19,15 @@ import {
 } from "vite-plus/test";
 
 import { lockProductResearchTarget } from "~/domains/product/server/repo/product-research-facts";
-import { PRODUCT_RESEARCH_PREFIX } from "~/domains/product/server/repo/unattended-product-research";
+import {
+  PRODUCT_RESEARCH_PREFIX,
+  recordProductResearchTurn,
+} from "~/domains/product/server/repo/unattended-product-research";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { listRunTargetOutcomes } from "~/domains/run/server/repo/run-target";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import { setCfEnv } from "~/server/cf-env";
@@ -1698,7 +1702,7 @@ describe("Capture Product research from a member’s accepted order", () => {
   });
 
   it.each(["recent", "backlog"] as const)(
-    "gives new public research a turn before serving reserved %s Capture work",
+    "gives public research three turns, then serves reserved %s Capture work ahead of a move up",
     async (age) => {
       const { grant, kettle, publicRun, item, itemOrder, otherProduct } =
         await setup(true);
@@ -1776,6 +1780,19 @@ describe("Capture Product research from a member’s accepted order", () => {
           .where(eq(run.id, started.id));
       }
       expect(recent.size).toBe(1);
+      const [remainingId] = recent;
+      const [remaining] = await q()
+        .select({ shortcode: product.shortcode })
+        .from(product)
+        .where(eq(product.id, parseEntityId("product", remainingId)));
+      if (!remaining) throw new Error("Expected one more public Product");
+      await mutateWorkPriority(ctx.db, ctx.actor, grant.member.ledgerPartyId, {
+        id: parseShortcodeFor("product", remaining.shortcode),
+        check: "product_category",
+        intent: "boost",
+        reason: "Synthetic priority",
+        revision: null,
+      });
       const reserved = await nextStart();
       expect(productCaptureInput.parse(reserved.input)).toMatchObject({
         publicRunId: null,
@@ -1784,6 +1801,33 @@ describe("Capture Product research from a member’s accepted order", () => {
       });
     },
   );
+
+  it("serves moved-up purchase repair before ordinary public-result Capture when the reserved turn is unused", async () => {
+    const { grant, home } = await setup();
+    const order = await home.order("SYN-MOVED-UP-REPAIR");
+    await pay(home, order);
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("purchase", order.shortcode),
+      check: "purchase_itemization",
+      intent: "boost",
+      reason: "Synthetic priority",
+      revision: null,
+    });
+    for (let index = 0; index < 3; index++)
+      await recordProductResearchTurn(ctx.db, grant.member, "capture", true);
+
+    await captureDepsForDatabase(ctx.db).admitPurchaseGap?.(grant, true);
+
+    const starts = await q()
+      .select({ clientKey: run.clientKey, input: run.input })
+      .from(run)
+      .where(and(eq(run.trigger, "scheduled"), eq(run.status, "running")));
+    expect(starts).toHaveLength(1);
+    expect(starts[0]?.clientKey?.startsWith(KEY_PREFIX)).toBe(true);
+    expect(starts[0]?.input).toMatchObject({
+      purchaseShortcode: order.shortcode,
+    });
+  });
 
   it("serves reserved order-only Capture after three browser purchase repairs", async () => {
     const { grant, home, kettle, publicRun, itemOrder } = await setup(true);

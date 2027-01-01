@@ -59,6 +59,11 @@ function referenceReceiptsToRead(
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
+      date: purchase.date,
+      createdMs: purchase.createdAt,
+      amount: sql<number | null>`(coalesce(${purchase.statedTotal},
+        (SELECT sum(a."amountMinor") FROM ${financialTransactionAllocation} a
+          WHERE a."purchaseId" = ${id} AND ${notDeleted("a")})) / 100.0)::float8`,
       mails: sql<string[] | null>`receipt.checksums`,
       paid: sql<
         string | null
@@ -104,7 +109,10 @@ function referenceReceiptsToRead(
         ),
       ),
     )
-    .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id));
+    .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id))
+    .then((rows) =>
+      rows.map((row) => ({ ...row, createdMs: row.createdMs.getTime() })),
+    );
 }
 
 describe("receiptsToRead equivalence with reference admission query", () => {

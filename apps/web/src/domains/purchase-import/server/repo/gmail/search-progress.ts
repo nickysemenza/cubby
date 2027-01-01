@@ -6,7 +6,10 @@ import {
 import type { SyncActivityDay } from "@cubby/schemas/sync-activity";
 
 import { loadGmailCursor } from "~/domains/purchase-import/server/repo/gmail/persistence";
-import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
+import {
+  listGmailSyncTargets,
+  listMemberMailboxes,
+} from "~/domains/purchase-import/server/repo/gmail/targets";
 import { householdLocalDate } from "~/lib/household-date";
 import { denseSyncDays } from "~/lib/sync-activity";
 import type { Database } from "~/server/db";
@@ -38,9 +41,12 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
     lastCheckedAt: string | null;
   })[]
 > {
-  const targets = (await listGmailSyncTargets(db)).filter(
-    (target) => target.ledgerPartyId === ledgerPartyId,
+  const members = (await listMemberMailboxes(db, true)).filter(
+    (member) => member.ledgerPartyId === ledgerPartyId,
   );
+  const targets = await listGmailSyncTargets(db, undefined, undefined, {
+    members,
+  });
   return Promise.all(
     mailboxes.map(async (mailbox) => {
       const { coverage, lastPolledAt } = await loadGmailCursor(db, {
@@ -61,6 +67,7 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
           coverage,
           target?.scopedQueries ?? [],
           target?.recentChargeKeys,
+          target?.searchPriorities,
         ),
       };
     }),

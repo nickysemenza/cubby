@@ -50,7 +50,10 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { loadProductQualityPublicationHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadProductQualityPublicationHooks,
+  loadWorkQualityPublicationHooks,
+} from "~/server/entity-kernel/plugins";
 import {
   isResearchOutcome,
   researchDuplicateReason,
@@ -856,6 +859,15 @@ export async function publishQualitySnapshots(
       ),
     );
   const changed = [...written, ...removed];
+  if (settled.length) {
+    const { reconcilePublishedWorkPriorities } =
+      await loadWorkQualityPublicationHooks();
+    await reconcilePublishedWorkPriorities(
+      unwrapDb(db),
+      kind,
+      settled.map(({ entityId }) => entityId),
+    );
+  }
   await wakeAfterProductQualityPublication(
     db,
     kind,

@@ -243,6 +243,34 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     }
   });
 
+  it("requests read-only Work status and background reads on the Work route", async () => {
+    harness = createBrowserTestHarness({
+      initialPath: "/work",
+      route: {
+        path: "/work",
+        component: () => <ShellWorkStatus variant="line" />,
+      },
+    });
+    const requests = vi.fn();
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      requests(operation, input);
+      return {
+        ok: true,
+        data: operation === "workQueue.status" ? idleStatus : idleWork,
+      };
+    });
+    render(null, { wrapper: harness.wrapper });
+    await waitFor(() => {
+      expect(requests).toHaveBeenCalledWith("workQueue.status", {
+        readOnly: true,
+      });
+      expect(requests).toHaveBeenCalledWith(
+        "machinery.backgroundWork",
+        expect.objectContaining({ readOnly: true }),
+      );
+    });
+  });
+
   it("evicts retained QueryClient shell badge queries across A -> signed out -> B transitions", async () => {
     const retainedClient = new QueryClient({
       defaultOptions: QUERY_CLIENT_DEFAULT_OPTIONS,

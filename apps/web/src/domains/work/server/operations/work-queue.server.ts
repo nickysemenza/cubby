@@ -8,9 +8,14 @@ import {
   readKernelDiagnosticsSnapshot,
   retryKernelWork,
 } from "~/domains/work/server/repo/kernel-diagnostics";
+import { readWorkAttempts } from "~/domains/work/server/repo/work-attempts";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
+import { readMemberWorkLedger } from "~/domains/work/server/service/work-ledger";
+import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import {
   readMemberRecordChecks,
   readMemberWorkCauses,
+  readRecordWorkQueue,
 } from "~/domains/work/server/service/work-queue-read";
 import { readWorkResearch } from "~/domains/work/server/service/work-research";
 import { readWorkStatusSnapshot } from "~/domains/work/server/service/work-status";
@@ -92,15 +97,98 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
       );
     return readMemberRecordChecks(context.db, member.id, input.id);
   },
+  attempts: async (context, input) => {
+    if (!isDirectMember(context.actorContext))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Work attempts require the member’s own session.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to see Work attempts.",
+      );
+    return readWorkAttempts(
+      context.db,
+      {
+        ledgerPartyId: member.id,
+        userId: context.actorContext.userId,
+      },
+      input.id,
+    );
+  },
   diagnostics: (context) =>
     readKernelDiagnosticsSnapshot(context.db, context.actorContext),
+  priority: async (context, input) => {
+    if (!isDirectMember(context.actorContext))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Work priority controls require the household member's own session.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to manage Work priority.",
+      );
+    return mutateWorkPriority(
+      context.db,
+      context.actorContext,
+      member.id,
+      input,
+      {
+        verifyActiveCheck: async ({ id, check }) => {
+          const composition = workQueueComposition();
+          const outcomeCheckByReason = new Map<string, Set<string>>();
+          for (const source of composition.sources) {
+            if (!source.outcomeCheck) continue;
+            for (const reason of source.reasons) {
+              const set =
+                outcomeCheckByReason.get(reason.key) ?? new Set<string>();
+              set.add(source.outcomeCheck);
+              outcomeCheckByReason.set(reason.key, set);
+            }
+          }
+          const work = await readRecordWorkQueue(context.db, {
+            id,
+            memberPartyId: member.id,
+            memberOnly: true,
+          });
+          for (const item of work.items) {
+            if (item.gaps.some((gap) => gap.check === check)) return true;
+            for (const key of item.reasonKeys) {
+              if (key === check || outcomeCheckByReason.get(key)?.has(check))
+                return true;
+            }
+          }
+          return false;
+        },
+      },
+    );
+  },
   retry: (_context, input) => retryKernelWork(input),
-  status: (context) =>
+  status: (context, input) =>
     readWorkStatusSnapshot(context.db, {
       userId: context.auth.userId,
       directMember: isDirectMember(context.actorContext),
       resolveParty: () => context.currentParty(),
+      readOnly: input.readOnly,
     }),
+  ledger: async (context, input) => {
+    if (!isDirectMember(context.actorContext))
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "The Work ledger requires the household member’s own session.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to see the Work ledger.",
+      );
+    return readMemberWorkLedger(context.db, member.id, input);
+  },
   forRecord: async (context, input) => {
     const record = await resolveShortcode(context.db, input.id);
     if (!record) return { items: [] };

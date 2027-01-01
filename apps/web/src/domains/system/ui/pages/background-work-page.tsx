@@ -40,7 +40,7 @@ const BACKGROUND_VIEWS = [
 
 const DRILL_DOWN_LINKS = [
   { label: "Retailer shortlist", to: "/work", search: { tab: "laptop" } },
-  { label: "Decide", to: "/work" },
+  { label: "Decide", to: "/work", search: { tab: "decide" } },
   { label: "Research", to: "/work/research" },
   { label: "Changes", to: "/work/handled" },
   { label: "Runs", to: "/system/runs" },

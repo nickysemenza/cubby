@@ -1,23 +1,40 @@
+import { priorityScore, workOutcomeKey } from "@cubby/schemas/work-priority";
 import { sql, type SQL } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
+import { failedQuoteProofSql } from "~/domains/email/server/repo/email-sql";
 import type { startReclassifyRun } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
 import {
   retainedMailClassificationAwaitingAnswer,
   retainedMailClassificationPending,
 } from "~/domains/purchase-import/server/repo/gmail/session-classification-read";
+import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import {
+  boostedWorkRecordIdsSql,
+  readWorkPriorities,
+} from "~/domains/work/server/repo/work-priority";
 import { newestAnswerHashSql } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { email, run } from "~/server/db/schema";
 
 const MODEL_REQUESTS_PER_DAY = 256;
-export const MAIL_SORT_NEXT_ITEM_RULE = `Newest undecided saved mail first (up to ${MODEL_REQUESTS_PER_DAY} classifier requests/day).`;
+export const MAIL_SORT_NEXT_ITEM_RULE = `Newest eligible saved mail from enabled mailboxes sets each member’s turns. Moved-up emails get that member’s first turns (up to ${MODEL_REQUESTS_PER_DAY} classifier requests/day).`;
 export const retainedClassificationKeyPrefix = "retained-mail-classification:";
 
 type Target = Parameters<typeof startReclassifyRun>[3][number] & {
   actorUserId: string;
+  shortcode: (typeof email.$inferSelect)["shortcode"];
+  receivedAt: Date | string | null;
+  proofRetry: boolean | null;
 };
+
+const relevanceOutcome = ({ shortcode }: Pick<Target, "shortcode">) => ({
+  id: shortcode,
+  check: "email_relevance_undecided",
+});
 
 /** A stop fences new classifier calls. */
 // includes-deleted: disposing a Run cannot restore its cancelled work.
@@ -71,22 +88,89 @@ export async function hasDailyRetainedClassificationRoster(
   return Boolean(saved);
 }
 
-export const retainedClassificationRoster = () => sql`
+const retainedClassificationCandidates = (
+  enabledMailboxes: readonly string[],
+  filter = sql`TRUE`,
+) => sql`
     SELECT "Email".id, "Email".shortcode, "Email"."ledgerPartyId", "Email"."mailboxId", "Email"."messageId",
       "Email".checksum, "Email"."runId", "Email"."receivedAt", owner."userId" AS "actorUserId",
-      "Email".classification, "Email"."classificationReason"
+      ("Email".classification=${"uncertain"} AND ${failedQuoteProofSql(sql`"Email"."classificationReason"`)}) AS "proofRetry"
     FROM "Email" JOIN "LedgerParty" owner ON owner.id="Email"."ledgerPartyId"
     WHERE ${retainedMailClassificationPending()} AND owner."userId" IS NOT NULL
+      AND "Email"."mailboxId" = ANY(${textArrayParam(enabledMailboxes)})
       AND "Email".checksum ~ '^[a-f0-9]{64}$'
       AND ${retainedMailClassificationAwaitingAnswer()}
       AND ("Email"."runId" IS NULL OR NOT ${stoppedClassification(sql`"Email"."runId"`)})
+      AND ${filter}
     ORDER BY "Email"."receivedAt" DESC NULLS LAST, "Email".shortcode DESC
-    LIMIT ${MODEL_REQUESTS_PER_DAY}
   `;
 
+/** This is a read-only forecast as well as the roster frozen by admission.
+ * Moving a saved email up can use its owner's turn, never another member's. */
 export async function selectRetainedClassificationTargets(db: Database) {
-  const { rows } = await getDb(db).execute<Target>(
-    retainedClassificationRoster(),
+  const { enabledMailboxes } = await readMailImportSettings(db);
+  if (!enabledMailboxes.length) return [];
+  const now = new Date();
+  const { rows: turns } = await getDb(db).execute<Target>(sql`
+    ${retainedClassificationCandidates(enabledMailboxes)}
+    LIMIT ${MODEL_REQUESTS_PER_DAY}
+  `);
+  const rankedByMember = new Map<string, Target[]>();
+  for (const memberTurns of Object.values(
+    groupBy(turns, (row) => row.ledgerPartyId),
+  )) {
+    const [first] = memberTurns;
+    if (!first) continue;
+    const memberId = first.ledgerPartyId;
+    // Read explicit boosts beyond the ordinary candidate window. The same
+    // eligibility, mailbox ownership and abandoned-source fences apply.
+    const { rows: movedUp } = await getDb(db).execute<Target>(
+      retainedClassificationCandidates(
+        enabledMailboxes,
+        sql`
+        "Email"."ledgerPartyId"=${memberId}
+        AND "Email".shortcode IN (${boostedWorkRecordIdsSql(memberId)})
+      `,
+      ),
+    );
+    const priorities = await readWorkPriorities(
+      db,
+      memberId,
+      movedUp.map(relevanceOutcome),
+    );
+    const boosted = movedUp
+      .flatMap((row) => {
+        if (!priorities.has(workOutcomeKey(relevanceOutcome(row)))) return [];
+        const age =
+          row.receivedAt === null
+            ? null
+            : (now.getTime() - new Date(row.receivedAt).getTime()) / 86_400_000;
+        return [
+          {
+            row,
+            score: priorityScore({
+              urgent: false,
+              waitingDays: age ?? 0,
+              ageDays: age,
+              amount: null,
+              fixableWeight: 1,
+              boosted: true,
+            }),
+          },
+        ];
+      })
+      .sort((a, b) => b.score - a.score)
+      .map(({ row }) => row);
+    const boosts = new Set(boosted.map(({ id }) => id));
+    rankedByMember.set(
+      memberId,
+      [
+        ...boosted,
+        ...memberTurns.filter(({ id }) => !boosts.has(id)),
+      ].reverse(),
+    );
+  }
+  return turns.map(({ ledgerPartyId }) =>
+    rankedByMember.get(ledgerPartyId)!.pop()!,
   );
-  return rows;
 }

@@ -5,7 +5,7 @@ import {
   isAuditableEntity,
 } from "@cubby/schemas/entity-manifest";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useLocation } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { z } from "zod";
@@ -477,7 +477,7 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
 }) {
   return (
     <div className="grid min-w-0 gap-4 pt-2">
-      <QualityTally />
+      {entity !== "product" ? <QualityTally /> : null}
       {entity === "purchase" ? (
         <p className="text-xs text-muted-foreground">
           Scores the checks on this purchase record only.
@@ -491,6 +491,13 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
         id={record.id}
         onSeeValues={onOpenTrace}
       />
+      <Link
+        to="/work"
+        search={{ record: record.id }}
+        className="w-fit rounded-sm text-xs text-muted-foreground outline-none hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring [[data-hosted-records]_&]:hidden"
+      >
+        View work for this record
+      </Link>
       <TechnicalFacts record={record} />
     </div>
   );

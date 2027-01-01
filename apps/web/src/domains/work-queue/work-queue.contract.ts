@@ -4,6 +4,15 @@ import {
   productResearchActionOut,
 } from "@cubby/schemas/product-capture-research";
 import {
+  workAttemptsInput,
+  workAttemptsOutput,
+} from "@cubby/schemas/work-attempts";
+import { workLedgerInput, workLedgerOutput } from "@cubby/schemas/work-ledger";
+import {
+  workPriorityInput,
+  workPriorityOutput,
+} from "@cubby/schemas/work-priority";
+import {
   workCauseQueueInput,
   workCauseQueueOutput,
   workQueueRecordInput,
@@ -76,10 +85,16 @@ export const workQueueContract = defineContract(
       exposure: "capability",
       description:
         "Household kernel health: stuck count, backlog lag, and last completion. Use Work diagnostics for individual failures.",
-      input: z.strictObject({}),
+      input: z.strictObject({ readOnly: z.boolean().optional() }),
       output: workStatus,
       // Not entity roots: a status mounted in the shell must not refetch on every write.
       cache: { tags: [["run"], ["workQueue"]] },
+    }),
+    attempts: query({
+      note: "Member casebook history for one visible purchase, shipment or product",
+      input: workAttemptsInput,
+      output: workAttemptsOutput,
+      cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
     }),
     diagnostics: query({
       exposure: "capability",
@@ -89,6 +104,15 @@ export const workQueueContract = defineContract(
       output: workDiagnostics,
       cache: { tags: [["workQueue"]], profile: "live-status" },
     }),
+    priority: mutation({
+      exposure: "capability",
+      native: { method: "priority" },
+      description:
+        "Move up a visible Work outcome for the current member, undo a move up, or dismiss a boost. A boost lasts through verification or dismissal. Requires the current revision and leaves checks and source authority intact.",
+      input: workPriorityInput,
+      output: workPriorityOutput,
+      invalidates: ["connections"],
+    }),
     retry: mutation({
       exposure: "capability",
       description:
@@ -96,6 +120,15 @@ export const workQueueContract = defineContract(
       input: workRetryTarget,
       output: z.object({ retried: z.boolean() }),
       invalidates: ["runOnly"],
+    }),
+    ledger: query({
+      exposure: "capability",
+      native: { method: "ledger" },
+      description:
+        "Read a ranked page of open record outcomes in your own member session. Filter by record or search, follow nextCursor until null, and retain any coverage warnings.",
+      input: workLedgerInput,
+      output: workLedgerOutput,
+      cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
     }),
     forRecord: query({
       native: true,

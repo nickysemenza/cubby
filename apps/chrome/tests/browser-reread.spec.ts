@@ -38,6 +38,88 @@ function queueRead(
   });
 }
 
+test("the exact Target tab identifies its browser step after the member takes it over", async () => {
+  const harness = await launch("consented");
+  try {
+    const url = "https://www.target.com/account/orders/private-fixture-order";
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      "<main><h1>Target order</h1><p>" +
+        "Example item for this order. ".repeat(20) +
+        "</p></main>",
+    );
+    const command = {
+      id: crypto.randomUUID(),
+      target: {
+        kind: "purchase" as const,
+        shortcode: "PUR-AAAA",
+        label: "Target purchase",
+      },
+    };
+    queueRead(harness.mock, url, "www.target.com", command);
+    harness.mock.runStatuses.set("RUN-AAAA", {
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      status: "running",
+      stage: null,
+      summary: null,
+      steps: [],
+      pendingIntervention: null,
+      runUrl: "/runs/RUN-AAAA",
+    });
+    const options = await connect(harness);
+    await expect.poll(() => harness.mock.results.length).toBe(1);
+    expect(harness.mock.results[0]?.outcome).toBe("completed");
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(async () => {
+          const { runner } = await chrome.storage.session.get("runner");
+          return (runner as { taskId?: string } | undefined)?.taskId;
+        }),
+      )
+      .toBe("between-turns");
+    const opened = harness.context
+      .pages()
+      .find((candidate) => candidate.url() === url);
+    expect(opened).toBeDefined();
+    await popupFor(options, opened!);
+    const trace = options.locator("#browser-work");
+    if (process.env.CUBBY_TAB_CAPTURE)
+      await options.screenshot({ path: process.env.CUBBY_TAB_CAPTURE });
+    await expect(trace).toContainText("Read page");
+    await expect(trace).toContainText("You control this tab");
+    await expect(trace.getByRole("link", { name: "Open Run" })).toHaveAttribute(
+      "href",
+      harness.mock.origin + "/runs/RUN-AAAA",
+    );
+    await expect(
+      trace.getByRole("link", { name: "Target purchase" }),
+    ).toHaveAttribute("href", harness.mock.origin + "/PUR-AAAA");
+    await expect(trace).not.toContainText("private-fixture-order");
+    await trace.getByText("Browser step ID").click();
+    await expect(trace).toContainText(command.id);
+    const metadata = await harness.worker.evaluate(
+      async () =>
+        Object.entries(await chrome.storage.session.get(null)).find(([key]) =>
+          key.startsWith("tabWork:"),
+        )?.[1],
+    );
+    expect(metadata).toMatchObject({ commandId: command.id, run: "RUN-AAAA" });
+    expect(JSON.stringify(metadata)).not.toContain("private-fixture-order");
+    const other = await visit(harness, url);
+    await popupFor(options, other);
+    await expect(trace).toBeHidden();
+    expect(opened!.isClosed()).toBe(false);
+    await opened!.reload();
+    await popupFor(options, opened!);
+    await expect(trace).toBeHidden();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a hidden, unusable or action link is never offered", async ({ page }) => {
   await page.route("https://fixture.test/**", (route) =>
     route.fulfill({

@@ -23,13 +23,10 @@ import { createMcpServer } from "./server";
 describe("Work causes MCP", () => {
   const ctx = withTestDb("mcp");
 
-  const read = (
-    input: {
-      reason?: string;
-      cause?: string;
-      cursor?: string;
-      pageSize?: number;
-    },
+  const callActivity = (
+    tool: "activity" | "activity_read",
+    action: string,
+    input: Record<string, unknown>,
     actor = buildActorContext(ctx.actor.userId, "mcp", {
       oauthClientId: "synthetic-client",
       agentId: "member-session:synthetic-client",
@@ -37,8 +34,8 @@ describe("Work causes MCP", () => {
   ) =>
     callMcpTool(
       createMcpServer(),
-      "activity_read",
-      { action: "causes", input },
+      tool,
+      { action, input },
       {
         ...requireActor(
           createTestRequestContext(ctx.db, {
@@ -48,6 +45,15 @@ describe("Work causes MCP", () => {
         actorContext: actor,
       },
     );
+  const read = (
+    input: {
+      reason?: string;
+      cause?: string;
+      cursor?: string;
+      pageSize?: number;
+    },
+    actor?: ReturnType<typeof buildActorContext>,
+  ) => callActivity("activity_read", "causes", input, actor);
   const output = workQueueContract.ops.causes.output;
 
   it("keeps parcel causes, photos and paged check sets within purchase authority", async () => {
@@ -209,7 +215,7 @@ describe("Work causes MCP", () => {
     ).toMatchObject([{ id: item.shortcode, date: sharedDay }]);
   });
 
-  it("pages the member's record checks and excludes them from another member's Work", async () => {
+  it("pages private record checks and lets the member boost and undo an outcome", async () => {
     const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Work owner",
       kind: "member",
@@ -318,6 +324,61 @@ describe("Work causes MCP", () => {
       output.parse((await read(page, other)).structuredContent).items,
     ).toEqual([]);
     expect((await read(continuation, other)).isError).toBe(true);
+
+    const id = accounts[0]!.shortcode;
+    const { ledger, priority } = workQueueContract.ops;
+    const readLedger = async (actor?: ReturnType<typeof buildActorContext>) =>
+      ledger.output.parse(
+        (await callActivity("activity_read", "ledger", { id }, actor))
+          .structuredContent,
+      ).items;
+    const initial = (await readLedger()).find(
+      (row) => row.check === filter.reason,
+    );
+    if (!initial)
+      throw new Error("Work ledger did not include the active check");
+    expect(initial).toMatchObject({ id, priority: null });
+
+    const update = {
+      id,
+      check: initial.check,
+      reason: "Synthetic Work priority",
+      revision: null,
+    };
+    const boost = { ...update, intent: "boost" };
+    const boosted = priority.output.parse(
+      (await callActivity("activity", "priority", boost)).structuredContent,
+    ).priority;
+    expect(boosted).toMatchObject({ mode: "boost", reason: update.reason });
+    expect(
+      (await readLedger()).find((row) => row.key === initial.key)?.priority,
+    ).toEqual(boosted);
+    expect(await readLedger(other)).toEqual([]);
+    expect(
+      await callActivity("activity", "priority", boost, other),
+    ).toMatchObject({
+      isError: true,
+      _meta: { "cubby/error": { reason: "CONSTRAINT_VIOLATION" } },
+    });
+    const undo = { ...update, intent: "undo" };
+    expect(await callActivity("activity", "priority", undo)).toMatchObject({
+      isError: true,
+      _meta: { "cubby/error": { reason: "RECORD_WORK_STALE" } },
+    });
+    expect(
+      priority.output.parse(
+        (
+          await callActivity("activity", "priority", {
+            ...undo,
+            revision: boosted!.revision,
+          })
+        ).structuredContent,
+      ),
+    ).toEqual({ priority: null });
+    expect(
+      (await readLedger()).find((row) => row.key === initial.key)?.priority,
+    ).toBeNull();
+
     for (const account of accounts)
       await getDb(ctx.db)
         .update(qualitySnapshot)

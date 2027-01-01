@@ -21,7 +21,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, expense, qualitySnapshot } from "~/server/db/schema";
+import { purchase, expense, qualitySnapshot, vendor } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   canWaitForEvidence,
@@ -162,6 +162,10 @@ function qualityRouting(entity: ScoredEntity, id: SQL) {
 function qualityRecordName(entity: ScoredEntity) {
   const columns = getTableColumns(storedEntryFor(entity).table);
   const label = entitySummary[entity].singular;
+  if (entity === "purchase")
+    return sql`coalesce(nullif(${purchase.displayLabel}, ''),
+      (SELECT ${vendor.name} FROM ${vendor}
+       WHERE ${vendor.id} = ${purchase.vendorId} AND ${notDeleted(vendor)}), ${label})`;
   const name =
     columns.name ??
     columns.title ??

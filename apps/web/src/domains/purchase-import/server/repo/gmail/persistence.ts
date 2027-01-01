@@ -1,8 +1,9 @@
 import type { EmailExecutionPolicy } from "@cubby/schemas/email-fields";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   mailboxCoverage,
   retainedMailContent,
+  discoveryEmailReceipt,
   MAILBOX_RESEARCH_VERSION,
   type MailboxCoverage,
   type MailboxClassification,
@@ -81,7 +82,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   mailboxCursor,
   mailboxMessage,
+  mailHandlingReceipt,
   email as emailTable,
+  emailClassificationObservation,
   orderMail,
   orderMailAttachment,
   orderMailEvent,
@@ -477,6 +480,88 @@ export async function readEmail(
     .limit(1);
   return row ?? null;
 }
+
+/** Reuse this Run's applied decision while its exact source is still current. */
+export async function readDiscoveryPublishedOriginal(
+  db: Database,
+  input: Parameters<typeof readEmail>[1] & { runId: RunId; checksum: string },
+) {
+  const [original] = await getDb(db)
+    .select({ orderMailId: orderMail.id })
+    .from(emailTable)
+    .leftJoin(
+      orderMail,
+      and(
+        retainedMailJoin,
+        notDeleted(orderMail),
+        eq(orderMail.rawChecksum, input.checksum),
+      ),
+    )
+    .innerJoin(
+      emailClassificationObservation,
+      and(
+        eq(emailClassificationObservation.emailId, emailTable.id),
+        eq(emailClassificationObservation.runId, input.runId),
+        eq(emailClassificationObservation.checksum, input.checksum),
+        eq(emailClassificationObservation.application, "applied"),
+      ),
+    )
+    .where(
+      and(
+        messageWhere(input),
+        notDeleted(emailTable),
+        ne(emailTable.status, "deleted"),
+        ne(emailTable.status, "excluded"),
+        or(
+          and(
+            isNull(emailTable.orderMailId),
+            eq(emailTable.status, "completed"),
+            eq(emailTable.checksum, input.checksum),
+            eq(emailClassificationObservation.classification, "unrelated"),
+          ),
+          and(
+            isNotNull(orderMail.id),
+            ne(emailClassificationObservation.classification, "unrelated"),
+            isNull(emailTable.contentClearedAt),
+          ),
+        ),
+      ),
+    )
+    .limit(1);
+  return original ?? null;
+}
+
+/** A provider removal already recorded by another delivery of this Run. */
+export async function hasDiscoveryRemoval(
+  db: Database,
+  input: Parameters<typeof readEmail>[1] & {
+    runId: RunId;
+    status: "deleted" | "excluded";
+  },
+) {
+  const [receipt] = await getDb(db)
+    .select({ id: mailHandlingReceipt.id })
+    .from(emailTable)
+    .innerJoin(
+      mailHandlingReceipt,
+      and(
+        eq(mailHandlingReceipt.emailId, emailTable.id),
+        eq(mailHandlingReceipt.runId, input.runId),
+        sql`${mailHandlingReceipt.receipt}->>'outcome' = ${discoveryEmailReceipt.shape.outcome.enum.removed}`,
+        sql`${mailHandlingReceipt.receipt}->>'sourceChecksum' IS NOT DISTINCT FROM ${emailTable.checksum}`,
+      ),
+    )
+    .where(
+      and(
+        messageWhere(input),
+        notDeleted(emailTable),
+        eq(emailTable.status, input.status),
+      ),
+    )
+    .limit(1);
+  return Boolean(receipt);
+}
+
 export async function saveEmail(
   db: Database,
   input: {

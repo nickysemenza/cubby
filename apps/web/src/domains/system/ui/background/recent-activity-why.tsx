@@ -26,7 +26,16 @@ function eventStatusBadge(event: BackgroundRecentEvent) {
     status === "error"
   ) {
     return (
-      <StateBadge option={{ label: "Failed", stage: "stuck" }} phase="needs" />
+      <StateBadge
+        option={{
+          label:
+            event.kind === "browser_read_failed"
+              ? "Browser read failed"
+              : "Failed",
+          stage: "stuck",
+        }}
+        phase="needs"
+      />
     );
   }
   if (status === "running" || status === "active") {
@@ -39,7 +48,10 @@ function eventStatusBadge(event: BackgroundRecentEvent) {
   }
   if (status === "completed" || status === "done" || status === "ok") {
     return (
-      <StateBadge option={{ label: "Done", stage: "done" }} phase="finished" />
+      <StateBadge
+        option={{ label: "Completed", stage: "done" }}
+        phase="finished"
+      />
     );
   }
   if (
@@ -70,6 +82,26 @@ function eventStatusBadge(event: BackgroundRecentEvent) {
   );
 }
 
+function eventRecordPills(event: BackgroundRecentEvent, runFirst = false) {
+  const run = ["run", event.runId] as const;
+  const related = [
+    event.vendorAccountId
+      ? (["vendorAccount", event.vendorAccountId] as const)
+      : (["vendor", event.vendorId] as const),
+    ["ledgerParty", event.memberShortcode],
+  ] as const;
+  const records = runFirst ? [run, ...related] : [...related, run];
+  return records.flatMap(([entity, id]) =>
+    id ? (
+      <div key={entity} className="flex max-w-full min-w-0 items-center">
+        <EntityRefLink entity={entity} id={id} />
+      </div>
+    ) : (
+      []
+    ),
+  );
+}
+
 /**
  * Structured "Why this ran" detail for one recent event, shared between the
  * desktop side-by-side panel and the mobile bottom-sheet inspector.
@@ -85,6 +117,8 @@ function WhyPanelBody({
   onInspectAccount: (accountId: VendorAccountShortcode) => void;
   showHeader?: boolean;
 }) {
+  const recordPills = eventRecordPills(event, true);
+  const hasWarning = event.kind === "run" && event.status === "completed";
   return (
     <div data-testid="why-panel" className="flex min-w-0 flex-col gap-3">
       {showHeader ? (
@@ -135,7 +169,15 @@ function WhyPanelBody({
             <dd className="mt-0.5 flex flex-col gap-1 text-foreground">
               {event.outcome ? <span>{event.outcome}</span> : null}
               {event.error && event.error !== event.outcome ? (
-                <span className="text-xs text-destructive">{event.error}</span>
+                <span
+                  className={cn(
+                    "text-xs",
+                    hasWarning ? "text-warning-ink" : "text-destructive",
+                  )}
+                >
+                  {hasWarning ? "Warning: " : null}
+                  {event.error}
+                </span>
               ) : null}
               {!event.outcome && !event.error ? (
                 <span className="text-muted-foreground">
@@ -176,38 +218,11 @@ function WhyPanelBody({
             </dd>
           </div>
 
-          {event.runId ||
-          event.vendorAccountId ||
-          event.vendorId ||
-          event.memberShortcode ? (
+          {recordPills.length > 0 ? (
             <div>
               <dt className="text-xs text-muted-foreground">Records</dt>
               <dd className="mt-1 flex flex-wrap items-center gap-2">
-                {event.runId ? (
-                  <div className="flex max-w-full min-w-0 items-center">
-                    <EntityRefLink entity="run" id={event.runId} />
-                  </div>
-                ) : null}
-                {event.vendorAccountId ? (
-                  <div className="flex max-w-full min-w-0 items-center">
-                    <EntityRefLink
-                      entity="vendorAccount"
-                      id={event.vendorAccountId}
-                    />
-                  </div>
-                ) : event.vendorId ? (
-                  <div className="flex max-w-full min-w-0 items-center">
-                    <EntityRefLink entity="vendor" id={event.vendorId} />
-                  </div>
-                ) : null}
-                {event.memberShortcode ? (
-                  <div className="flex max-w-full min-w-0 items-center">
-                    <EntityRefLink
-                      entity="ledgerParty"
-                      id={event.memberShortcode}
-                    />
-                  </div>
-                ) : null}
+                {recordPills}
               </dd>
             </div>
           ) : null}
@@ -337,12 +352,7 @@ export function RecentActivitySection({
                 const pressed = isPhone
                   ? selectedEventId === event.id
                   : desktopSelected?.id === event.id;
-                const hasPills = Boolean(
-                  event.vendorAccountId ||
-                  event.vendorId ||
-                  event.memberShortcode ||
-                  event.runId,
-                );
+                const recordPills = eventRecordPills(event);
                 return (
                   <li
                     key={event.id}
@@ -370,36 +380,14 @@ export function RecentActivitySection({
                         {event.goalLabel}
                         {event.reason ? ` · ${event.reason}` : ""}
                       </span>
-                      {hasPills ? (
+                      {event.outcome ? (
+                        <span className="text-xs leading-4 text-foreground-secondary">
+                          {event.outcome}
+                        </span>
+                      ) : null}
+                      {recordPills.length > 0 ? (
                         <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5">
-                          {event.vendorAccountId ? (
-                            <div className="flex max-w-full min-w-0 items-center">
-                              <EntityRefLink
-                                entity="vendorAccount"
-                                id={event.vendorAccountId}
-                              />
-                            </div>
-                          ) : event.vendorId ? (
-                            <div className="flex max-w-full min-w-0 items-center">
-                              <EntityRefLink
-                                entity="vendor"
-                                id={event.vendorId}
-                              />
-                            </div>
-                          ) : null}
-                          {event.memberShortcode ? (
-                            <div className="flex max-w-full min-w-0 items-center">
-                              <EntityRefLink
-                                entity="ledgerParty"
-                                id={event.memberShortcode}
-                              />
-                            </div>
-                          ) : null}
-                          {event.runId ? (
-                            <div className="flex max-w-full min-w-0 items-center">
-                              <EntityRefLink entity="run" id={event.runId} />
-                            </div>
-                          ) : null}
+                          {recordPills}
                         </div>
                       ) : null}
                     </div>

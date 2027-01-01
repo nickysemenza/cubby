@@ -1,7 +1,7 @@
 import { backgroundWork } from "@cubby/schemas/background-work";
 import { workStatus } from "@cubby/schemas/work-status";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -20,6 +20,9 @@ import { Badge } from "~/ui/primitives/badge";
 
 import { BadgeCount, BadgeLink, type BadgeLinkProps } from "./badge-link";
 
+const isWorkLocation = ({ pathname }: { pathname: string }) =>
+  pathname === "/work" || pathname.startsWith("/work/");
+
 /**
  * A missed publication or refresh failure preserves the last count.
  * It never polls; this read must not keep a scale-to-zero database awake.
@@ -33,7 +36,10 @@ function useWorkNavStatus(useSessionSnapshot = false) {
     getShellBadgeActorScope,
     () => null,
   );
-  const statusOptions = workQueue.status.queryOptions({});
+  const readOnly = useLocation({ select: isWorkLocation });
+  const statusOptions = workQueue.status.queryOptions(
+    readOnly ? { readOnly } : {},
+  );
   const snapshot = useMemo(
     () =>
       useSessionSnapshot && actorScope
@@ -102,6 +108,7 @@ type ShellWork = {
  */
 function useShellWork(): ShellWork {
   const hydrated = useHydrated();
+  const readOnly = useLocation({ select: isWorkLocation });
   const actorScope = useSyncExternalStore(
     subscribeShellBadgeActorScope,
     getShellBadgeActorScope,
@@ -123,7 +130,7 @@ function useShellWork(): ShellWork {
     [actorScope],
   );
   const work = useQuery({
-    ...machinery.backgroundWork.queryOptions({}),
+    ...machinery.backgroundWork.queryOptions(readOnly ? { readOnly } : {}),
     enabled: hydrated,
     ...(snapshot
       ? {

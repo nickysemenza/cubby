@@ -2,7 +2,9 @@ import { ledgerPartyId } from "@cubby/schemas/identifiers";
 import {
   mergeMailboxQueries,
   orderedMailSearches,
+  scopedPositionKey,
   summarizeMailSearchProgress,
+  type MailSearchPriority,
 } from "@cubby/schemas/mailbox-research";
 /** Plausible failures: gather-all blocks progress; scoped completion skips archives;
  * history advances before the last page; expired history silently authorizes a scan;
@@ -364,6 +366,34 @@ describe("durable Gmail page acquisition", () => {
         (x) => x.query,
       ),
     ).toEqual([targets[0]]);
+  });
+
+  it("forecasts boosted Gmail searches after existing continuations", async () => {
+    const target = (key: string) => ({
+      key: `merchant:${key}`,
+      query: `"${key}"`,
+    });
+    const continuing = target("continuing");
+    const ordinary = target("ordinary");
+    const boosted = target("boosted");
+    const targets = [ordinary, continuing, boosted];
+    const cursor = await initializeMailboxCoverage(gmail(), targets);
+    cursor.scoped[1]!.pageToken = "next-page";
+    const priorities: MailSearchPriority = new Map([
+      [scopedPositionKey(boosted.key, boosted.query), 240],
+    ]);
+    const pending = orderedMailSearches(cursor, targets, [], priorities)
+      .filter(({ state }) => state !== "done")
+      .map(({ query }) => query);
+    expect(pending).toEqual([continuing, boosted, ordinary]);
+    expect(
+      summarizeMailSearchProgress(cursor, targets, [], priorities),
+    ).toMatchObject({
+      charges: { completed: 0, total: 3 },
+      inProgress: continuing,
+      nextPending: [boosted, ordinary],
+    });
+    expect(mergeMailboxQueries(cursor, targets)).toEqual(cursor);
   });
 
   it("adds new scoped objectives while preserving broad and existing scoped checkpoints", async () => {

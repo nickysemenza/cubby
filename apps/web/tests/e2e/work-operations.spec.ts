@@ -8,6 +8,34 @@ import { expect, test } from "./support/e2e-test";
 
 const createdIdentity = z.object({ item: z.object({ id: z.string() }) });
 
+test("open the Work ledger and follow a record's Work link", async ({
+  page,
+}) => {
+  const product = await entityApi(page.request).create(
+    "product",
+    buildEntity("product", {
+      name: `Synthetic Work ledger product ${Date.now()}`,
+    }),
+  );
+  expect(product.status(), await product.text()).toBe(200);
+  const productId = createdIdentity.parse(product.parsedBody).item.id;
+  await gotoAuthenticatedPage(page, "/work");
+  await expect(
+    page.getByRole("heading", { name: "Work", level: 1 }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Needs you", level: 2 }),
+  ).toHaveCount(0);
+
+  await gotoAuthenticatedPage(page, `/products/${productId}`);
+  await page.getByRole("button", { name: "How Cubby knows this" }).click();
+  await page.getByRole("link", { name: "View work for this record" }).click();
+  await expect(page).toHaveURL(new RegExp(`/work\\?record=${productId}$`));
+  await expect(
+    page.getByRole("heading", { name: "Work", level: 1 }),
+  ).toBeVisible();
+});
+
 test("understand maintenance, preview a manual recipe repair, and verify its stored outcome", async ({
   page,
 }) => {
@@ -49,7 +77,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
     (await api.get("recipe", recipeId)).parsedBody;
 
   await page.setViewportSize({ width: 1440, height: 1100 });
-  await gotoAuthenticatedPage(page, "/work");
+  await gotoAuthenticatedPage(page, "/work?tab=decide");
   await expect(
     page.getByRole("heading", { name: "Needs you", level: 2 }),
   ).toBeVisible();
@@ -71,7 +99,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   await expect(page).toHaveURL(/\/work\?from=jobs/);
   await expect(
     page.getByText(
-      "Jobs moved: each record now shows its own background work.",
+      "Jobs moved to Work. See Maintenance for recurring jobs and their last results.",
     ),
   ).toBeVisible();
 

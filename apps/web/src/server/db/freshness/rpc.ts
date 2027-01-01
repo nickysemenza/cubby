@@ -26,7 +26,10 @@ export type ObservabilitySnapshot = {
 
 /** What callers reach through the `DB_FRESHNESS` stub; the Durable Object implements it. */
 export interface DatabaseFreshnessRpc {
-  readObservabilitySnapshot(key: string): Promise<ObservabilitySnapshot | null>;
+  readObservabilitySnapshot(
+    key: string,
+    readOnly?: boolean,
+  ): Promise<ObservabilitySnapshot | null>;
   writeObservabilitySnapshot(
     key: string,
     version: number,

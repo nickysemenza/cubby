@@ -2187,5 +2187,16 @@ describe("quiet-hours zero-Postgres reads", () => {
     expect(forcedNight.meta.fromCache).toBe(true);
     expect(forcedNight.data).not.toBeNull();
     expect(forcedNight.data!.inputComputedAt.mailAccounts).toBe(cachedAt);
+    const workNight = unwrapOk(
+      await observabilityHandlers.operations.backgroundOverview({
+        data: {
+          forceRefresh: true,
+          accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+          readOnly: true,
+        },
+        request: req,
+      }),
+    );
+    expect(workNight).toEqual(forcedNight);
   });
 });

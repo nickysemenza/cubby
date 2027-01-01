@@ -10,7 +10,10 @@ import {
   type WorkSource,
 } from "./work-source";
 
-type RecordSource = Pick<WorkSource, "id" | "family" | "inputLabel"> & {
+type RecordSource = Pick<
+  WorkSource,
+  "id" | "family" | "inputLabel" | "outcomeCheck"
+> & {
   entity: NonNullable<WorkSource["entity"]>;
   executor: Exclude<WorkSource["executor"], "dynamic">;
   reason: string;

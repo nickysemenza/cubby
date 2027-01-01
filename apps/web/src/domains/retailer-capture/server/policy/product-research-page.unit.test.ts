@@ -6,6 +6,8 @@ import {
   exactListingFacts,
   exactProductHistoryOrder,
   observedProductHistoryViews,
+  orderLineHasSubstitution,
+  orderListingAsinConflicts,
   orderedProductListing,
   orderVariantHints,
 } from "./product-research-page";
@@ -473,5 +475,294 @@ describe("Capture Product evidence", () => {
     expect(
       exactListingFacts(blue, listing, expected, sku, {}, confirmed),
     ).toContainEqual(expect.objectContaining({ field: "identifier" }));
+  });
+
+  it("holds substituted order lines (including Substitution:, Replacement for, and cues above the title) and conflicting Amazon ASIN links", () => {
+    const substituted = page(order, {
+      kind: "order",
+      text: `${title}\nSubstituted with Rival Kettle\nSynthetic Mug\nCast Iron Pan`,
+    });
+    expect(
+      orderLineHasSubstitution(substituted, title, [
+        "Synthetic Mug",
+        "Cast Iron Pan",
+      ]),
+    ).toBe(true);
+    // Adjacent item sharing an ambiguous substitution line is held conservatively.
+    expect(
+      orderLineHasSubstitution(substituted, "Synthetic Mug", [
+        title,
+        "Cast Iron Pan",
+      ]),
+    ).toBe(true);
+    // Non-adjacent item in the same order is unaffected.
+    expect(
+      orderLineHasSubstitution(substituted, "Cast Iron Pan", [
+        title,
+        "Synthetic Mug",
+      ]),
+    ).toBe(false);
+
+    const colonSubstitution = page(order, {
+      kind: "order",
+      text: `${title}\nSubstitution: Rival Kettle`,
+    });
+    expect(orderLineHasSubstitution(colonSubstitution, title, [])).toBe(true);
+
+    const replacementFor = page(order, {
+      kind: "order",
+      text: `Replacement for ${title}`,
+    });
+    expect(orderLineHasSubstitution(replacementFor, title, [])).toBe(true);
+
+    const cueAboveTitle = page(order, {
+      kind: "order",
+      text: `Substituted item\n${title}`,
+    });
+    expect(orderLineHasSubstitution(cueAboveTitle, title, [])).toBe(true);
+
+    // Real positive indicators stay fail-closed: bare substitutions/replacement
+    // headings and multi-line phrases (including across the item line).
+    for (const text of [
+      `Substitutions\n${title}`,
+      `${title}\nSubstitutions (1)`,
+      `${title}\nReplacement\nRival Kettle`,
+      `Replacement\nfor ${title}`,
+      `${title}\nSubstituted\nwith Rival Kettle`,
+      `${title}\nReplaced\nby Rival Kettle`,
+      `${title}\nOut of\nstock`,
+      `Unavailable\nitem: ${title}`,
+      `${title} — out of\nstock`,
+      `${title}\nNo substitutions available`,
+      `${title}\nReturn\nReplacement: Rival Kettle`,
+      `Order No\nSubstitutions\n${title}`,
+      `Qty: 0\nSubstitutions\n${title}`,
+      `${title}\nReturn, replacement for ${title}`,
+      `${title}\nReturn, replacement: Rival Kettle`,
+      `${title}\nReplacements (1)`,
+    ]) {
+      expect(
+        orderLineHasSubstitution(
+          page(order, { kind: "order", text }),
+          title,
+          [],
+        ),
+      ).toBe(true);
+    }
+
+    expect(
+      orderListingAsinConflicts(
+        "https://www.amazon.com/dp/B0SYNWFM02",
+        "B0SYNWFM01",
+      ),
+    ).toBe(true);
+    expect(
+      orderListingAsinConflicts(
+        "https://www.amazon.com/dp/B0SYNWFM01",
+        "B0SYNWFM01",
+      ),
+    ).toBe(false);
+    expect(orderListingAsinConflicts(listing, "B0SYNWFM01")).toBe(false);
+  });
+
+  it("does not hold clean items whose titles contain substitute/replacement words or single-item boilerplate", () => {
+    for (const cleanTitle of [
+      "Synthetic Sugar Substitute",
+      "Synthetic Replacement Water Filter",
+    ]) {
+      const cleanOrder = page(order, {
+        kind: "order",
+        text: `Order #SYN-22\n${cleanTitle}\nQty: 1\n$9.99`,
+      });
+      expect(orderLineHasSubstitution(cleanOrder, cleanTitle, [])).toBe(false);
+
+      const cleanTableOrder = page(order, {
+        kind: "order",
+        text: "Order #SYN-22",
+        tables: [
+          {
+            rows: [
+              ["Item", "Qty"],
+              [cleanTitle, "1"],
+            ],
+          },
+        ],
+      });
+      expect(orderLineHasSubstitution(cleanTableOrder, cleanTitle, [])).toBe(
+        false,
+      );
+
+      // Clean page with empty text (item only linked) must not self-trigger.
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: "",
+            links: [
+              { ref: "1", label: cleanTitle, href: listing, kind: "product" },
+            ],
+          }),
+          cleanTitle,
+          [],
+        ),
+      ).toBe(false);
+
+      // Another item in the same order is not held when a sibling's title
+      // contains substitute/replacement words (even on a shared row).
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: `${title} | ${cleanTitle}`,
+          }),
+          title,
+          [cleanTitle],
+        ),
+      ).toBe(false);
+
+      // Real substitution cues on those titles still fail closed.
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: `${cleanTitle}\nSubstituted with Rival Brand`,
+          }),
+          cleanTitle,
+          [],
+        ),
+      ).toBe(true);
+      expect(
+        orderLineHasSubstitution(
+          page(order, {
+            kind: "order",
+            text: `Replacement for ${cleanTitle}`,
+          }),
+          cleanTitle,
+          [],
+        ),
+      ).toBe(true);
+    }
+
+    // Single-item order boilerplate (header/footer preferences and return options).
+    for (const boilerplate of [
+      "Substitution preferences",
+      "Substitution\npreferences",
+      "Edit substitution preferences",
+      "Return, replacement and refund options",
+      "Return, replacement\nand refund options",
+      "Return, refund, or replacement",
+      "Returns & replacements",
+      "Eligible for return or replacement through Sep 10",
+      "Request a replacement",
+      "No substitutions",
+      "Do not substitute",
+      "If out of stock, refund",
+    ]) {
+      const cleanSingleItem = page(order, {
+        kind: "order",
+        text: `Order #SYN-22\n${title}\nQty: 1\n${boilerplate}`,
+      });
+      expect(orderLineHasSubstitution(cleanSingleItem, title, [])).toBe(false);
+    }
+
+    // Boilerplate alongside a real substitution cue still fails closed.
+    const mixed = page(order, {
+      kind: "order",
+      text: [
+        "Order #SYN-22",
+        "Substitution preferences",
+        title,
+        "Substituted\nwith Rival Kettle",
+        "Return, replacement and refund options",
+      ].join("\n"),
+    });
+    expect(orderLineHasSubstitution(mixed, title, [])).toBe(true);
+  });
+
+  it("verifies package net weight and Amazon ASIN while protecting weighted items from size writes", () => {
+    const amazonListing = "https://www.amazon.com/dp/B0SYNWFM01";
+    const groceryNode = {
+      "@type": "Product",
+      name: "Synthetic Rolled Oats",
+      brand: { name: "Synthetic Harvest" },
+      sku: "B0SYNWFM01",
+      size: "32 oz",
+      gtin14: gtin,
+    };
+    const groceryPage = page(amazonListing, {
+      origin: "https://www.amazon.com",
+      title: "Synthetic Rolled Oats",
+      headings: ["Synthetic Rolled Oats"],
+      text: [
+        "Brand: Synthetic Harvest",
+        "Net Weight: 32 oz",
+        "ASIN: B0SYNWFM01",
+        "UPC: 036000291452",
+      ].join("\n"),
+      jsonLdSummary: JSON.stringify(groceryNode),
+    });
+    const packaged = exactListingFacts(
+      groceryPage,
+      amazonListing,
+      {
+        title: "Synthetic Rolled Oats",
+        color: null,
+        size: null,
+        sku: "B0SYNWFM01",
+        gtin: null,
+      },
+      { sku: "B0SYNWFM01" },
+    );
+    expect(packaged).toContainEqual(
+      expect.objectContaining({
+        field: "size",
+        value: "32 oz",
+        proof: "exact_variant",
+        excerpt: "Net Weight: 32 oz",
+      }),
+    );
+
+    const conflictingWeight = page(amazonListing, {
+      ...groceryPage,
+      text: groceryPage.text + "\nSize: 16 oz",
+    });
+    expect(
+      exactListingFacts(
+        conflictingWeight,
+        amazonListing,
+        {
+          title: "Synthetic Rolled Oats",
+          color: null,
+          size: null,
+          sku: "B0SYNWFM01",
+          gtin: null,
+        },
+        { sku: "B0SYNWFM01" },
+      ),
+    ).not.toContainEqual(expect.objectContaining({ field: "size" }));
+
+    const weighted = exactListingFacts(
+      groceryPage,
+      amazonListing,
+      {
+        title: "Synthetic Rolled Oats",
+        color: null,
+        size: null,
+        sku: "B0SYNWFM01",
+        gtin: null,
+        weighted: true,
+      },
+      { sku: "B0SYNWFM01" },
+    );
+    expect(weighted).not.toContainEqual(
+      expect.objectContaining({ field: "size" }),
+    );
+    expect(weighted).toContainEqual(
+      expect.objectContaining({
+        field: "brand",
+        value: "Synthetic Harvest",
+        proof: "exact_variant",
+      }),
+    );
   });
 });

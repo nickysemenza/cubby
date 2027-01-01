@@ -9,7 +9,7 @@ import {
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -24,6 +24,7 @@ import {
   resumeAuthorizedRuns,
 } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -41,6 +42,7 @@ import {
   image,
   purchase,
   run,
+  runOperation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -51,6 +53,7 @@ import { captureWasm } from "~/server/wasm-capture";
 import { signedInSince } from "../repo/browser-evidence";
 import { revokeMemberGrant } from "../repo/grants";
 import { reserveBrowserMedia } from "../repo/media-reservations";
+import { PURCHASE_REPAIR_PICK } from "../repo/purchase-repair-priority";
 import {
   purchaseGapFixture,
   pageOf,
@@ -148,6 +151,101 @@ describe("a repair Run that Cubby starts by itself", () => {
     await finish(code);
     expect(await home.admit()).toBeNull();
     expect(await repairs()).toBe(1);
+  });
+
+  it("uses at most one spare browser turn a day for older purchases", async () => {
+    const home = await household();
+    const recent = await home.order("SYN-1001");
+    const older = await home.order("SYN-1002", { daysAgo: 45 });
+    const oldest = await home.order("SYN-1003", { daysAgo: 60 });
+    await home.payAll();
+
+    const current = await home.admit();
+    expect((await orderOf(current)).id).toBe(recent.id);
+    await finish(current);
+
+    const starts = (await Promise.all([home.admit(), home.admit()])).filter(
+      (code) => code !== null,
+    );
+    expect(starts).toHaveLength(1);
+    const [historical] = starts;
+    const picked = await orderOf(historical!);
+    expect([older.id, oldest.id]).toContain(picked.id);
+    const stored = await load(historical!);
+    expect(
+      await q()
+        .select({ result: runOperation.result })
+        .from(runOperation)
+        .where(
+          and(
+            eq(runOperation.runId, stored.id),
+            eq(runOperation.kind, PURCHASE_REPAIR_PICK),
+          ),
+        ),
+    ).toContainEqual({
+      result: expect.objectContaining({
+        outcome: {
+          id: picked.id === older.id ? older.shortcode : oldest.shortcode,
+          check: "purchase_itemization",
+        },
+        historical: true,
+      }),
+    });
+    await visit(historical!, pageOf(picked.orderId!));
+    expect(await claimed(home.primary)).toMatchObject({
+      url: pageOf(picked.orderId!),
+    });
+    await finish(historical!);
+    expect(await home.admit()).toBeNull();
+  });
+
+  it("moves up an eligible purchase and then resumes normal ranking", async () => {
+    const home = await household();
+    const newest = await home.order("SYN-1001");
+    const displaced = await home.order("SYN-1002", { daysAgo: 5 });
+    const raised = await home.order("SYN-1003", { daysAgo: 10 });
+    await home.payAll();
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("purchase", raised.shortcode),
+      check: "purchase_itemization",
+      intent: "boost",
+      reason: "Synthetic priority",
+      revision: null,
+    });
+    const first = await home.admit();
+    expect((await orderOf(first)).id).toBe(raised.id);
+    await visit(first, pageOf("SYN-1003"));
+    expect(await claimed(home.primary)).toMatchObject({
+      url: pageOf("SYN-1003"),
+    });
+    await finish(first);
+    const second = await home.admit();
+    expect((await orderOf(second)).id).toBe(newest.id);
+    await finish(second);
+    const third = await home.admit();
+    expect((await orderOf(third)).id).toBe(displaced.id);
+    await finish(third);
+    expect(await home.admit()).toBeNull();
+  });
+
+  it("holds a failed older order until its amount evidence changes", async () => {
+    const home = await household();
+    const older = await home.order("SYN-1001", { daysAgo: 45 });
+    await home.payAll();
+    const first = await home.admit();
+    await finish(first, "failed");
+    const failed = await load(first);
+    await q()
+      .update(run)
+      .set({ createdAt: new Date(failed.createdAt.getTime() - 86_400_000) })
+      .where(eq(run.id, failed.id));
+
+    expect(await home.admit()).toBeNull();
+    await q()
+      .update(purchase)
+      .set({ statedTotal: 1400n })
+      .where(eq(purchase.id, older.id));
+    expect((await orderOf(await home.admit())).id).toBe(older.id);
   });
 
   it("starts once more for new money or a new start page, and for nothing else", async () => {

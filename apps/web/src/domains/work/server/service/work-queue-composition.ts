@@ -12,6 +12,7 @@ import { purchaseMissingItemsWorkSource } from "~/domains/purchase/server/repo/w
 import { recipeTotalsWorkSource } from "~/domains/recipe/server/repo/work-sources";
 import { runWorkSources } from "~/domains/run/server/repo/work-sources";
 import {
+  shipmentCarrierTrackingWorkSource,
   shipmentCarrierWorkSource,
   shipmentOrderWorkSource,
   shippedProductPhotoSource,
@@ -40,6 +41,7 @@ export const workQueueComposition = (): WorkQueueComposition => {
     transferWorkSource,
     purchaseMissingItemsWorkSource,
     scopePurchaseEvidence(shipmentCarrierWorkSource),
+    shipmentCarrierTrackingWorkSource,
     shipmentOrderWorkSource,
     scopePurchaseEvidence(shippedProductPhotoSource),
     recipeTotalsWorkSource,

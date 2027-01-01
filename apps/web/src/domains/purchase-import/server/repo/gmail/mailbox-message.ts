@@ -1,6 +1,10 @@
-import { parseEntityId, type EntityId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type EntityId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import type { MailboxClassification } from "@cubby/schemas/mailbox-research";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { senderAddress as extractSenderAddress } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -335,4 +339,30 @@ export async function readExistingGmailMessageIds(
       AND "messageId" = ANY(${textArrayParam(uniqueIds)})
   `);
   return new Set(rows.map((row) => row.messageId));
+}
+
+/** Broad discovery keeps unrelated originals as compact mailbox identities. */
+export async function readBroadDiscoveryUnrelatedIds(
+  db: Database,
+  input: Parameters<typeof readExistingGmailMessageIds>[1] & { runId: RunId },
+) {
+  const rows = await getDb(db)
+    .select({ messageId: mailboxMessage.messageId })
+    .from(mailboxMessage)
+    .where(
+      and(
+        eq(
+          mailboxMessage.ledgerPartyId,
+          parseEntityId("ledgerParty", input.ledgerPartyId),
+        ),
+        eq(mailboxMessage.provider, "gmail"),
+        eq(mailboxMessage.mailboxId, input.mailboxId),
+        eq(mailboxMessage.discoveryRunId, input.runId),
+        eq(mailboxMessage.classification, "unrelated"),
+        isNull(mailboxMessage.emailId),
+        isNull(mailboxMessage.providerRemovedAt),
+        inArray(mailboxMessage.messageId, input.messageIds),
+      ),
+    );
+  return rows.map(({ messageId }) => messageId);
 }

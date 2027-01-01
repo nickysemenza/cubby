@@ -414,7 +414,11 @@ export function QualityTally() {
       <span
         className={cn(
           "font-normal",
-          tally.asking ? "text-warning-ink" : "text-muted-foreground",
+          tally.quality?.status === "defect"
+            ? "text-destructive"
+            : tally.asking
+              ? "text-warning-ink"
+              : "text-muted-foreground",
         )}
       >
         {tally.quality && tally.quality.score !== null
@@ -451,6 +455,7 @@ export function QualityTally() {
         assessment.entity === "purchase" ? "Purchase quality" : "Quality checks"
       }
       trigger={label}
+      triggerClassName="flex min-h-7 min-w-0 items-center rounded-sm text-start text-xs hover:underline focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11"
       resolution={assessment.resolution}
       anchorFor={(key) => {
         const check = assessment.checks.find((item) => item.check === key);

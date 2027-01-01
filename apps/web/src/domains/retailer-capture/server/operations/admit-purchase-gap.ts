@@ -16,9 +16,11 @@ import {
 } from "~/domains/product/server/repo/unattended-product-research";
 import { createSenderProofCache } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
+import { boostedWorkRecordIdsSql } from "~/domains/work/server/repo/work-priority";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
@@ -37,10 +39,19 @@ import {
   offeredMails,
   type OrderConfirmation,
 } from "../repo/order-mail";
-import { soleCharge } from "../repo/recorded-payments";
-import { receiptsToRead, repairableOrders } from "../repo/repair-admission";
-import { openRun } from "../repo/repair-admission";
 import {
+  compareRepairPicks,
+  rankPurchaseRepairs,
+  type PurchaseRepairWindow,
+} from "../repo/purchase-repair-priority";
+import { soleCharge } from "../repo/recorded-payments";
+import {
+  openRun,
+  receiptsToRead,
+  repairableOrders,
+} from "../repo/repair-admission";
+import {
+  hasHistoricalRepairTurn,
   KEY_PREFIX,
   repairsKeepStopping,
   startedRepairs,
@@ -73,42 +84,115 @@ const nearQuietHours = (now: Date) =>
   [0, TURN_MS].some((ms) => quietHoursEndAt(now.getTime() + ms) !== null);
 
 /**
- * Start a private repair Run for the newest purchase that lacks its required
+ * Start a private repair Run for a ranked purchase that lacks its required
  * items. The Run saves nothing until the order page itself matches the
  * recorded payment or, before that, the store's own mail confirming the order.
  * Nothing else about the browser is taken as proof.
- * Failing that, start a search for the order numbers purchases still lack.
+ * An order history search can find an order number for a later repair.
  */
 export async function admitPurchaseGap(
   db: Database,
   grant: ActiveGrant,
   now = new Date(),
+  pass: "all" | "boosted" | "current" | "historical" = "all",
 ): Promise<RunShortcode | null> {
-  if (nearQuietHours(now) || (await closed(db, grant))) return null;
+  if (nearQuietHours(now)) return null;
+  if (pass === "boosted") {
+    const { rows } = await repositoryQueries(db).execute<{ hasBoost: boolean }>(
+      sql`SELECT EXISTS (${boostedWorkRecordIdsSql(grant.member.ledgerPartyId)}) AS "hasBoost"`,
+    );
+    if (!rows[0]?.hasBoost) return null;
+  }
+  if (await closed(db, grant)) return null;
+  const member = grant.member.ledgerPartyId;
+  if (
+    pass === "historical" &&
+    !(await hasHistoricalRepairTurn(db, member, now))
+  )
+    return null;
   // Its stored original is read here, outside the transaction.
   const sent = new Set<string>();
-  const candidate = await nextCandidate(db, grant, now, async (mail) => {
+  const rejected = new Set<string>();
+  const isSent = async (mail: OrderConfirmation) => {
+    if (sent.has(mail.digest)) return true;
+    if (rejected.has(mail.digest)) return false;
     if (await isSentByStore(mail)) sent.add(mail.digest);
+    else rejected.add(mail.digest);
     return sent.has(mail.digest);
-  });
-  if (candidate)
-    return start(db, grant, candidate, async (tx) =>
+  };
+  const recent = await nextCandidate(
+    db,
+    grant,
+    now,
+    isSent,
+    "recent",
+    pass === "boosted",
+  );
+  if (recent) {
+    if (pass === "historical") return null;
+    return start(db, grant, recent, async (tx) =>
       (await closed(tx, grant))
         ? null
-        : nextCandidate(tx, grant, now, ({ digest }) => sent.has(digest)),
+        : nextCandidate(
+            tx,
+            grant,
+            now,
+            ({ digest }) => sent.has(digest),
+            "recent",
+            pass === "boosted",
+          ),
     );
-  const research = await nextResearch(db, grant, now);
-  if (!research) return null;
-  return start(db, grant, research, (tx) =>
-    nextResearch(tx, grant, now, research.productId),
-  );
+  }
+  if (pass !== "historical") {
+    const boostedOnly = pass === "boosted";
+    const research = await nextResearch(db, grant, now, { boostedOnly });
+    if (research)
+      return start(db, grant, research, (tx) =>
+        nextResearch(tx, grant, now, {
+          only: boostedOnly ? undefined : research.productId,
+          boostedOnly,
+        }),
+      );
+    if (pass !== "all") return null;
+  }
+  if (
+    pass !== "historical" &&
+    !(await hasHistoricalRepairTurn(db, member, now))
+  )
+    return null;
+  const historical = await nextCandidate(db, grant, now, isSent, "historical");
+  if (!historical) return null;
+  return start(db, grant, historical, async (tx) => {
+    if (
+      (await closed(tx, grant)) ||
+      !(await hasHistoricalRepairTurn(tx, member, now)) ||
+      (await nextCandidate(
+        tx,
+        grant,
+        now,
+        ({ digest }) => !rejected.has(digest),
+        "recent",
+      ))
+    )
+      return null;
+    return nextCandidate(
+      tx,
+      grant,
+      now,
+      ({ digest }) => sent.has(digest),
+      "historical",
+    );
+  });
 }
 
 async function nextResearch(
   db: Database,
   grant: ActiveGrant,
   now: Date,
-  only?: Candidate["productId"],
+  {
+    only,
+    boostedOnly,
+  }: { only?: Candidate["productId"]; boostedOnly: boolean },
 ): Promise<Candidate | null> {
   if (
     nearQuietHours(now) ||
@@ -129,7 +213,11 @@ async function nextResearch(
     )
   )
     return null;
-  const target = await nextUnattendedProductResearch(db, grant.member, only);
+  const target = await nextUnattendedProductResearch(db, grant.member, only, {
+    boostedOnly,
+    advanceCursor: !boostedOnly,
+    now,
+  });
   if (!target || (await q.$count(run, eq(run.clientKey, target.clientKey))))
     return null;
   return {
@@ -146,7 +234,7 @@ async function nextResearch(
 }
 
 /**
- * Start a private repair Run for each member's newest purchase that a receipt in
+ * Start a private repair Run for each member's highest ranked purchase that a receipt in
  * their own mailbox may itemize, linked or not. It opens no page, so it needs no
  * browser and no order number. A member has one at a time. The same linked mails
  * and payment are tried once, and so is a payment without any. `afterFailure`,
@@ -160,7 +248,8 @@ export const admitReceipts = (db: Database, afterFailure = false) =>
   );
 
 async function startReceipts(db: Database, afterFailure: boolean) {
-  if (nearQuietHours(new Date())) return;
+  const now = new Date();
+  if (nearQuietHours(now)) return;
   const members = await repositoryQueries(db)
     .select({
       ledgerPartyId: ledgerParty.id,
@@ -178,11 +267,13 @@ async function startReceipts(db: Database, afterFailure: boolean) {
     if (!userId) continue;
     const member = { ledgerPartyId, userId };
     try {
-      const receipt = await nextReceipt(db, member, { afterFailure });
+      const receipt = await nextReceipt(db, member, { afterFailure, now });
       if (receipt)
         await start(db, { member, memberName }, receipt, async (tx) =>
           (await unattendedEnabled(tx, ledgerPartyId))
             ? nextReceipt(tx, member, {
+                afterFailure,
+                now,
                 only: {
                   clientKey: receipt.scheduled.clientKey,
                   purchaseId: receipt.purchaseId,
@@ -237,6 +328,7 @@ async function start(
           candidate.scheduled.search = locked.scheduled.search;
           // Saved as it was verified here, not as it was first read.
           candidate.scheduled.admission = locked.scheduled.admission;
+          candidate.scheduled.pick = locked.scheduled.pick;
           if (locked.recent !== undefined)
             await recordProductResearchTurn(
               tx,
@@ -245,7 +337,7 @@ async function start(
               locked.recent,
             );
           // Mailbox itemization doesn't compete for a browser discovery turn.
-          if ("grantId" in by)
+          if ("grantId" in by && !locked.scheduled.pick?.historical)
             await recordProductResearchTurn(tx, by.member, "capture", true);
         },
       },
@@ -265,7 +357,7 @@ const LOOKUPS_PER_SAVE = 10;
 /** So many in a row are no fault of the purchases. */
 const FAILED_LOOKUPS = 3;
 
-/** The newest purchase a member's mail may itemize, or the `only` one asked for,
+/** The highest ranked purchase a member's mail may itemize, or the `only` one asked for,
  * unless such a Run of theirs is under way. */
 async function nextReceipt(
   db: Database,
@@ -273,37 +365,43 @@ async function nextReceipt(
   {
     only,
     afterFailure,
+    now,
   }: {
     only?: { clientKey: string; purchaseId: PurchaseId };
     afterFailure?: boolean;
+    now: Date;
   },
 ): Promise<ReceiptCandidate | null> {
-  // A purchase can change hands, and its key stays spent for everyone.
-  const runs = await repositoryQueries(db)
-    .select({
-      key: run.clientKey,
-      ledgerPartyId: run.ledgerPartyId,
-      active: sql<boolean>`${inArray(run.status, [...ACTIVE_RUN_STATUSES])}
-        AND ${notDeleted(run)} AND ${isNull(run.retiredAt)}`,
-      status: run.status,
-    })
-    .from(run)
-    .where(sql`starts_with(${run.clientKey}, ${RECEIPT_PREFIX})`)
-    .orderBy(desc(run.createdAt));
-  const spent = new Set(runs.map(({ key }) => key));
-  const past = runs.filter(
-    ({ ledgerPartyId }) => ledgerPartyId === member.ledgerPartyId,
+  const q = repositoryQueries(db);
+  const memberReceipts = and(
+    eq(run.ledgerPartyId, member.ledgerPartyId),
+    sql`starts_with(${run.clientKey}, ${RECEIPT_PREFIX})`,
   );
-  if (past.some(({ active }) => active)) return null;
   if (
-    afterFailure &&
-    past[0]?.status === "failed" &&
-    past[1]?.status === "failed"
+    await q.$count(
+      run,
+      and(
+        memberReceipts,
+        inArray(run.status, [...ACTIVE_RUN_STATUSES]),
+        notDeleted(run),
+        isNull(run.retiredAt),
+      ),
+    )
   )
     return null;
+  if (afterFailure) {
+    const past = await q
+      .select({ status: run.status })
+      .from(run)
+      .where(memberReceipts)
+      .orderBy(desc(run.createdAt), desc(run.id))
+      .limit(2);
+    if (past[0]?.status === "failed" && past[1]?.status === "failed")
+      return null;
+  }
   // Every lookup takes several reads, so one that found nothing waits a day.
   const snapshot = `receipt-lookups:${member.ledgerPartyId}`;
-  const day = householdLocalDate();
+  const day = householdLocalDate(now);
   const stored = only
     ? undefined
     : (
@@ -331,13 +429,40 @@ async function nextReceipt(
     member,
     only ? { purchaseId: only.purchaseId } : undefined,
   );
-  for (const row of rows) {
-    if (row.taken || !row.paid) continue;
-    const evidence = [EVIDENCE_VERSION, row.id, row.mails, row.paid];
-    const clientKey =
-      RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
-    if (only && clientKey !== only.clientKey) continue;
-    if (spent.has(clientKey) || (!only && without.has(clientKey))) continue;
+  const ranked = await rankPurchaseRepairs(
+    db,
+    member,
+    rows.filter(({ taken, paid }) => !taken && paid),
+    "receipt",
+    "recent",
+    now,
+  );
+  const candidates = (
+    await Promise.all(
+      ranked.map(async ({ row, pick }) => {
+        const evidence = [EVIDENCE_VERSION, row.id, row.mails, row.paid];
+        const clientKey =
+          RECEIPT_PREFIX + (await sha256Hex(JSON.stringify(evidence)));
+        return { row, pick, clientKey };
+      }),
+    )
+  ).filter(({ clientKey }) =>
+    only ? clientKey === only.clientKey : !without.has(clientKey),
+  );
+  if (!candidates.length) return null;
+  // A purchase can change hands. Its key stays spent for everyone.
+  const spent = new Set(
+    (
+      await q
+        .select({ key: run.clientKey })
+        .from(run)
+        .where(
+          sql`${run.clientKey} = ANY(${textArrayParam(candidates.map(({ clientKey }) => clientKey))})`,
+        )
+    ).map(({ key }) => key),
+  );
+  for (const { row, pick, clientKey } of candidates) {
+    if (spent.has(clientKey)) continue;
     let isReadable = false;
     try {
       const charge = await soleCharge(db, row.id, member.ledgerPartyId);
@@ -363,7 +488,7 @@ async function nextReceipt(
     next = {
       purchaseId: row.id,
       target: { purchaseShortcode, mode: "repair", includedOnly: true },
-      scheduled: { clientKey },
+      scheduled: { clientKey, pick },
     };
     break;
   }
@@ -390,19 +515,26 @@ async function closed(db: Database, { member }: ActiveGrant) {
   return rows[0]?.stopping !== false;
 }
 
-/** The newest purchase this browser may repair now and has not yet tried on the
- * same evidence, or else an order history to search. */
+/** The highest ranked untried repair or history search this browser can start. */
 async function nextCandidate(
   db: Database,
   grant: ActiveGrant,
   now: Date,
   isSent: (mail: OrderConfirmation) => boolean | Promise<boolean>,
+  window: PurchaseRepairWindow,
+  boostedOnly = false,
 ): Promise<Candidate | null> {
-  for await (const order of repairableOrders(db, grant, undefined, now)) {
-    const { id, key, admission, url, money, askedAt, lost, confirmation } =
-      order;
-    // A member already had this repaired or looked at, or no browser came.
-    if (order.open || (lost === null ? askedAt : !lost)) continue;
+  let direct: Candidate | null = null;
+  for await (const order of repairableOrders(
+    db,
+    grant,
+    undefined,
+    now,
+    window,
+    boostedOnly,
+  )) {
+    const { id, key, admission, url, money, lost, confirmation, pick } = order;
+    if (!pick) continue;
     const evidence = [EVIDENCE_VERSION, id, key, admission.binding, url, money];
     // Each lost Run frees one more key.
     if (lost) evidence.push(lost);
@@ -413,15 +545,28 @@ async function nextCandidate(
       .where(eq(run.clientKey, clientKey));
     if (spent || (confirmation && !(await isSent(confirmation)))) continue;
     const purchaseShortcode = parseShortcodeFor("purchase", order.shortcode);
-    return {
+    direct = {
       target: { purchaseShortcode, mode: "repair", includedOnly: true, url },
-      scheduled: { clientKey, admission },
+      scheduled: { clientKey, admission, pick },
     };
+    break;
   }
   const today = householdDateTime(householdLocalDate(now));
-  const history = await nextOrderSearch(db, grant, today, now);
-  if (!history) return null;
-  const { vendorAccount: vendorAccountShortcode, url, search } = history;
+  const history = await nextOrderSearch(
+    db,
+    grant,
+    today,
+    now,
+    window,
+    boostedOnly,
+  );
+  if (
+    !history ||
+    (direct?.scheduled.pick &&
+      compareRepairPicks(direct.scheduled.pick, history.pick) <= 0)
+  )
+    return direct;
+  const { vendorAccount: vendorAccountShortcode, url, search, pick } = history;
   const given = [today, ...search.wanted.map(({ facts }) => facts)];
   const clientKey = KEY_PREFIX + (await sha256Hex(JSON.stringify(given)));
   return {
@@ -431,6 +576,6 @@ async function nextCandidate(
       includedOnly: true,
       url,
     },
-    scheduled: { clientKey, search },
+    scheduled: { clientKey, search, pick },
   };
 }

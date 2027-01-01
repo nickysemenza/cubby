@@ -21,6 +21,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { observabilityHandlers } from "~/domains/observability/server/operations/observability.server";
 import {
   commitPurchaseImport,
   preparePurchaseImport,
@@ -39,9 +40,11 @@ import {
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
+import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
+import { workQueueHandlers } from "~/domains/work/server/operations/work-queue.server";
 import * as readCronGateModule from "~/domains/work/server/repo/read-cron-gate";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { runWithExecutionCtx } from "~/server/cf-env";
+import { runWithExecutionCtx, withCfEnv } from "~/server/cf-env";
 import { account, user } from "~/server/db/auth.schema";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -64,11 +67,15 @@ import {
   vendorAccount as vendorAccountTable,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
+import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { readBackgroundOverview } from "./background-overview";
@@ -104,6 +111,7 @@ const DAYTIME_NOW = new Date("2026-12-04T19:25:00Z"); // 11:25 PT (daytime, non-
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function seedMember(
@@ -176,6 +184,145 @@ function collectPlanNodes(root: PlanNode): PlanNode[] {
 
 describe("background overview and vendor account overview", () => {
   const ctx = withTestDb();
+
+  it("reads Work from a cold daytime cache without persisting, scheduling, or inspecting Calendar", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+    const mailboxId = "read-only-mailbox";
+    const member = await seedMember(
+      ctx.db,
+      "work-read-only",
+      "Synthetic Member",
+      mailboxId,
+    );
+    const [cursor] = await q
+      .insert(mailboxCursor)
+      .values({
+        ledgerPartyId: member.partyId,
+        provider: "gmail",
+        mailboxId,
+        lastPolledAt: DAYTIME_NOW,
+      })
+      .returning();
+    const owner = new DatabaseFreshnessFake();
+    const readSnapshot = vi.spyOn(owner, "readObservabilitySnapshot");
+    const writeSnapshot = vi.spyOn(owner, "writeObservabilitySnapshot");
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+    const inspectCalendar = vi.fn(async () => null);
+    const enqueue = vi.fn();
+    const env = fromPartial<Env>({
+      DB_FRESHNESS: owner.namespace,
+      CALENDAR_FEED: { getByName: () => ({ inspect: inspectCalendar }) },
+      BACKGROUND_QUEUE: { send: enqueue },
+      EXTERNAL_ACCOUNT: {
+        getByName: () => ({
+          gateState: async () => ({
+            connected: false,
+            retryAt: null,
+            upstream429Count: 0,
+            localDeferralCount: 0,
+          }),
+          getAccountState: async () => ({
+            provider: "parcel",
+            connected: false,
+          }),
+          providerGateState: async () => null,
+        }),
+      },
+    });
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      sweeps: [],
+    });
+    const headers = new Headers({ origin: "https://cubby.example.test" });
+    const request = {
+      principal: systemPrincipal(
+        requireActor(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: member.userId },
+            headers,
+          }),
+        ),
+      ),
+      headers,
+      signal: new AbortController().signal,
+    };
+    const run = <T>(read: () => Promise<T>) =>
+      withCfEnv(env, () => runWithExecutionCtx({ waitUntil }, read));
+
+    const [overview, work, jobs, status] = await run(() =>
+      Promise.all([
+        observabilityHandlers.operations.backgroundOverview({
+          data: { accountLimit: 1, readOnly: true },
+          request,
+        }),
+        machineryHandlers.operations.backgroundWork({
+          data: { readOnly: true },
+          request,
+        }),
+        machineryHandlers.operations.scheduledJobs({
+          data: { readOnly: true },
+          request,
+        }),
+        workQueueHandlers.operations.status({
+          data: { readOnly: true },
+          request,
+        }),
+      ]),
+    );
+    expect(overview.ok).toBe(true);
+    if (!overview.ok) throw new Error(JSON.stringify(overview.error));
+    expect(overview.data.data?.goals.map((goal) => goal.id)).toEqual(
+      Object.keys(WORK_GOAL_LABEL),
+    );
+    expect(overview.data.data?.inputComputedAt).toMatchObject({
+      sources: DAYTIME_NOW.toISOString(),
+      mailSearches: DAYTIME_NOW.toISOString(),
+      mailAccounts: DAYTIME_NOW.toISOString(),
+    });
+    expect(work).toMatchObject({
+      ok: true,
+      data: { sources: { runsAvailable: true } },
+    });
+    expect(jobs).toMatchObject({ ok: true, data: { runsAvailable: true } });
+    expect(status).toMatchObject({
+      ok: true,
+      data: { sources: { runsAvailable: true } },
+    });
+    expect(readSnapshot.mock.calls).not.toHaveLength(0);
+    expect(readSnapshot.mock.calls.every(([, readOnly]) => readOnly)).toBe(
+      true,
+    );
+    expect(writeSnapshot).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(inspectCalendar).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(await q.select().from(observabilitySnapshot)).toEqual([]);
+    expect(
+      await q
+        .select()
+        .from(mailboxCursor)
+        .where(eq(mailboxCursor.ledgerPartyId, member.partyId)),
+    ).toEqual([cursor]);
+
+    const background = await run(() =>
+      observabilityHandlers.operations.backgroundOverview({
+        data: { accountLimit: 1 },
+        request,
+      }),
+    );
+    expect(background.ok).toBe(true);
+    expect(waitUntil).toHaveBeenCalled();
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    expect(inspectCalendar).toHaveBeenCalled();
+    expect(writeSnapshot).toHaveBeenCalled();
+    expect(await q.select().from(observabilitySnapshot)).not.toHaveLength(0);
+  });
 
   it("enforces privacy across members and delegated agents, removes pushes, respects attribution/frozen rosters/product stops, and computes true progress", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -496,11 +643,14 @@ describe("background overview and vendor account overview", () => {
     // Seed a product_enrichment Run with host_changed redirect back-off + failed Chrome command,
     // AND a product-only store stop (`result: "sign_in"`) that must pause research_products but NOT itemize_purchases.
     const placeholderUuid = "10000000-0000-4000-8000-000000000001";
+    const researchWarning =
+      "The history did not show the exact synthetic order.";
     const redirectRun = await insertFieldsFixture(ctx.db, "run", {
       purpose: "product_enrichment",
       trigger: "scheduled",
       cause: "scheduled",
       status: "completed",
+      dispatchError: researchWarning,
       actorUserId: memberA.userId,
       actorName: "Member Alpha",
       actorEmail: "ovma1@example.test",
@@ -561,6 +711,25 @@ describe("background overview and vendor account overview", () => {
       })
       .returning({ id: browserAgentCommand.id });
     if (!cmdRow) throw new Error("Failed to seed browserAgentCommand");
+    const [warningCommand] = await q
+      .insert(browserAgentCommand)
+      .values({
+        runId: redirectRun.id,
+        ledgerPartyId: memberA.partyId,
+        userId: memberA.userId,
+        generation: "gen-1",
+        piTaskId: "task-2",
+        kind: "read",
+        url: "https://alpha.example/orders",
+        expectedHost: "alpha.example",
+        status: "failed",
+        errorMessage: researchWarning,
+        expiresAt: new Date(DAYTIME_NOW.getTime() + 60_000),
+        completedAt: new Date(DAYTIME_NOW.getTime() - 19 * 60_000),
+      })
+      .returning({ id: browserAgentCommand.id });
+    if (!warningCommand)
+      throw new Error("Failed to seed browser command warning");
     await q
       .update(runTable)
       .set({
@@ -929,12 +1098,26 @@ describe("background overview and vendor account overview", () => {
         ?.measures,
     ).toMatchObject({ kind: "research", failed: 0 });
 
+    // A completed research Run keeps its warning and genuine browser failures.
+    expect(dataA.recentEvents).toContainEqual(
+      expect.objectContaining({
+        kind: "run",
+        runId: redirectRun.shortcode,
+        status: "completed",
+        outcome: "Nothing changed",
+        error: researchWarning,
+      }),
+    );
+    expect(dataA.recentEvents.map(({ id }) => id)).not.toContain(
+      `browser:${warningCommand.id}`,
+    );
     // Direct owner sees browser_read_failed, redirectOrigin, and browser_evidence Run details.
     expect(
       dataA.recentEvents.some(
         (e) =>
           e.kind === "browser_read_failed" &&
           e.runId === redirectRun.shortcode &&
+          e.status === "failed" &&
           e.redirectOrigin === "https://other-host.example",
       ),
     ).toBe(true);

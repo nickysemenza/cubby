@@ -5,6 +5,8 @@ import {
   singleParcelExcerpt,
   browserEvidenceDestination,
   browserEvidenceRunInput,
+  browserTrackingRefreshIntervalMs,
+  browserTrackingStatus,
   browserEvidenceRefusal,
   browserEvidenceUrlMatches,
   type BrowserEvidenceApproval,
@@ -22,10 +24,17 @@ import { and, asc, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
+  CARRIER_TRACKING_CHECK,
   carrierCandidates,
+  carrierTargetBinding,
   readBrowserCarrierTarget,
+  rankCarrierCandidates,
   savedCarrierLink,
 } from "~/domains/shipment/server/repo/browser-carrier-target";
+import {
+  readWorkPriorities,
+  verifyBrowserTrackingPriority,
+} from "~/domains/work/server/repo/work-priority";
 import type { Database } from "~/server/db";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -71,17 +80,21 @@ async function resolveTarget(
   db: Database,
   member: CaptureMember,
   approval: BrowserEvidenceApproval,
+  inspect?: true,
 ) {
   // Only parcels are checked. An order search from an older browser ends here.
   if (approval.kind !== "carrier_tracking") return null;
   const parcel = await readBrowserCarrierTarget(db, member, approval.shipment, {
     origin: approval.origin,
+    inspect,
   });
   return (
     parcel && {
       target: parcel.target,
+      eligible: parcel.eligible,
       shipment: approval.shipment,
-      binding: await sha256Hex(JSON.stringify(parcel.row)),
+      lastEventDay: parcel.lastEventDay,
+      binding: await carrierTargetBinding(parcel.row),
     }
   );
 }
@@ -104,7 +117,8 @@ async function authorizedTarget(
   if (!resolved || resolved.binding !== input.binding) return null;
   const destination = browserEvidenceDestination(resolved.target);
   if (!destination || isForbiddenBrowserHost(destination.hostname)) return null;
-  const { target, shipment } = resolved;
+  const { target, shipment, lastEventDay } = resolved;
+  const diagnostics = { shortcode: shipment, lastEventDay };
   if (savedLink) {
     const sourceUrl = await savedCarrierLink(
       db,
@@ -113,9 +127,12 @@ async function authorizedTarget(
       target.destinationUrl,
       target.trackingNumber,
     );
-    if (sourceUrl) return { ...target, sourceUrl };
+    if (sourceUrl) return { target: { ...target, sourceUrl }, diagnostics };
   }
-  return target as typeof target & { sourceUrl?: string };
+  return {
+    target: target as typeof target & { sourceUrl?: string },
+    diagnostics,
+  };
 }
 
 async function endAttempt(
@@ -135,28 +152,41 @@ async function endAttempt(
       updatedAt: now,
     })
     .where(eq(run.id, row.id));
+  if (
+    result.kind === "carrier_tracking" &&
+    result.status === browserTrackingStatus.enum.delivered &&
+    input.approval.kind === "carrier_tracking" &&
+    row.ledgerPartyId
+  ) {
+    await verifyBrowserTrackingPriority(
+      repositoryQueries(db),
+      row.ledgerPartyId,
+      input.approval.shipment,
+    );
+  }
 }
 
-async function parcelReviewDue(
+async function parcelReviewNextAt(
   db: Database,
   prior: RunRow,
   input: BrowserEvidenceRunInput,
-  grant: ActiveGrant,
+  grantId: string | undefined,
   now: Date,
 ) {
-  if (input.approval.kind !== "carrier_tracking") return false;
+  if (input.approval.kind !== "carrier_tracking") return null;
   const result = input.result;
   let hours: number;
   if (prior.status === "completed" && result?.kind === "carrier_tracking") {
-    if (result.status === "delivered") return false;
-    hours = result.status === "out_for_delivery" ? 1 : 4;
+    const interval = browserTrackingRefreshIntervalMs(result.status);
+    if (interval === null) return null;
+    hours = interval / HOUR_MS;
   } else if (prior.status === "failed" && result?.kind === "refused") {
     // Discovery has revalidated this exact binding. A new scan can make an
     // aged-out parcel current again without changing its tracking number.
-    if (result.reason === "scope_changed") return true;
+    if (result.reason === "scope_changed") return now;
     if (result.reason === "permission" || result.reason === "challenge") {
       // A freshly opted-in replacement browser can resume on its own grant.
-      if (input.grantId !== grant.grantId) return true;
+      if (grantId && input.grantId !== grantId) return now;
       hours = 24;
     } else if (
       result.reason === "timeout" ||
@@ -179,7 +209,7 @@ async function parcelReviewDue(
         : [];
       hours = previous ? 12 : 1;
     } else {
-      return false;
+      return null;
     }
   } else if (
     !result &&
@@ -189,10 +219,10 @@ async function parcelReviewDue(
     // Expiry or revocation can finish a Run without a carrier response.
     hours = 1;
   } else {
-    return false;
+    return null;
   }
   const finished = prior.endedAt?.getTime() ?? Date.parse(input.approvedUntil);
-  return finished + hours * HOUR_MS <= now.getTime();
+  return new Date(finished + hours * HOUR_MS);
 }
 
 async function approveBrowserEvidence(
@@ -200,12 +230,13 @@ async function approveBrowserEvidence(
   grant: ActiveGrant,
   approval: Extract<BrowserEvidenceApproval, { kind: "carrier_tracking" }>,
   now: Date,
-  resumeParcel?: ClaimRequest["resumeParcel"],
+  selection: { resumeParcel?: ClaimRequest["resumeParcel"]; reason: string },
 ): Promise<{
   run: BrowserEvidenceClaim["run"] | null;
   state: "waiting" | "already_covered" | "unavailable";
 }> {
   const version = BROWSER_EVIDENCE_VERSION;
+  const { resumeParcel, reason } = selection;
   const q = repositoryQueries(tx);
   const owner = and(
     eq(run.actorUserId, grant.member.userId),
@@ -240,11 +271,12 @@ async function approveBrowserEvidence(
       !input.data.leaseUntil &&
       input.data.approval.kind === "carrier_tracking" &&
       input.data.approval.origin !== approval.origin;
+    const nextAt =
+      !resumeParcel && !originChanged && sameParcel
+        ? await parcelReviewNextAt(tx, prior, input.data, grant.grantId, now)
+        : null;
     const repeatReview =
-      !!resumeParcel ||
-      originChanged ||
-      (sameParcel &&
-        (await parcelReviewDue(tx, prior, input.data, grant, now)));
+      !!resumeParcel || originChanged || (nextAt !== null && nextAt <= now);
     if (repeatReview) predecessorRunId = prior.id;
     if (!predecessorRunId && sameParcel)
       return { run: null, state: "already_covered" };
@@ -287,7 +319,7 @@ async function approveBrowserEvidence(
     routine: true,
     clientKey,
     predecessorRunId,
-    notes: "Browser carrier evidence",
+    notes: `Browser carrier evidence. ${reason}`,
     input: {
       kind: KIND,
       automatic: true,
@@ -383,6 +415,7 @@ async function claimBrowserEvidence(
   scope: SQL | undefined,
   now: Date,
   selection?: "parcel",
+  includeShipment?: true,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -420,19 +453,20 @@ async function claimBrowserEvidence(
     const parsed = browserEvidenceRunInput.safeParse(row.input);
     if (!parsed.success || !eligibleState(parsed.data, now)) continue;
     const input = parsed.data;
-    const target = await authorizedTarget(
+    const authorized = await authorizedTarget(
       tx,
       grant,
       input,
       input.attempts === 0,
     );
-    if (!target || input.attempts >= ATTEMPT_LIMIT) {
+    if (!authorized || input.attempts >= ATTEMPT_LIMIT) {
       await endAttempt(tx, row, input, now, {
         kind: "refused",
-        reason: target ? "timeout" : "scope_changed",
+        reason: authorized ? "timeout" : "scope_changed",
       });
       continue;
     }
+    const { target, diagnostics } = authorized;
     const lease = crypto.randomUUID();
     const expiresAt = isoAfter(now, BROWSER_EVIDENCE_LEASE_MS);
     await q
@@ -457,6 +491,7 @@ async function claimBrowserEvidence(
         lease,
         expiresAt,
         target,
+        ...(includeShipment && { shipment: diagnostics }),
       },
     };
   }
@@ -535,7 +570,7 @@ async function resumeParcelClaim(
       origin: resolved.origin,
     },
     now,
-    resumeParcel,
+    { resumeParcel, reason: "The member retried this parcel." },
   );
   if (resumed.state !== "waiting" || !resumed.run) return none;
   return claimBrowserEvidence(
@@ -544,6 +579,7 @@ async function resumeParcelClaim(
     and(owner, grantScope, eq(run.shortcode, resumed.run)),
     now,
     "parcel",
+    request.includeShipment,
   );
 }
 
@@ -580,7 +616,14 @@ async function discoverEvidence(
     grantScope,
     sql`${run.input}->'approval'->>'origin' in (select jsonb_array_elements_text(${JSON.stringify(trackingOrigins)}::jsonb))`,
   );
-  const pending = await claimBrowserEvidence(tx, grant, scope, now);
+  const pending = await claimBrowserEvidence(
+    tx,
+    grant,
+    scope,
+    now,
+    undefined,
+    request.includeShipment,
+  );
   if (pending.claim || request.pendingOnly || !trackingOrigins.length)
     return pending;
   const busyOrigins = await busyEvidenceOrigins(tx, grant, now);
@@ -588,14 +631,46 @@ async function discoverEvidence(
   const finishClaim = (result: typeof pending) =>
     skippedBusy && !result.claim ? { ...result, busy: true as const } : result;
   const claimNext = async () =>
-    finishClaim(await claimBrowserEvidence(tx, grant, scope, now));
-  const allowedOrigins = trackingOrigins.filter(
-    (origin) => !isForbiddenBrowserHost(new URL(origin).hostname),
-  );
+    finishClaim(
+      await claimBrowserEvidence(
+        tx,
+        grant,
+        scope,
+        now,
+        undefined,
+        request.includeShipment,
+      ),
+    );
+  // A verified browser check may be newer than the shipment's dated scans.
+  // Use only the current review's status to rank the parcel. Approval still
+  // checks the exact current binding, ownership and cooldown under this lock.
+  const deliveryReviews = await repositoryQueries(tx)
+    .select({ binding: sql<string>`${run.input}->>'binding'` })
+    .from(run)
+    .where(
+      and(
+        owner,
+        evidenceRuns,
+        eq(run.status, "completed"),
+        sql`${run.clientKey} is not null`,
+        sql`${run.input}->'approval'->>'kind' = 'carrier_tracking'`,
+        sql`${run.input}->'result'->>'status' = ${browserTrackingStatus.enum.out_for_delivery}`,
+      ),
+    );
   const candidates = await carrierCandidates(tx, grant.member, {
-    origins: allowedOrigins,
+    origins: trackingOrigins,
   });
-  for (const { code, origin } of candidates) {
+  const priorities = await readWorkPriorities(
+    tx,
+    grant.member.ledgerPartyId,
+    candidates.map(({ code }) => ({ id: code, check: CARRIER_TRACKING_CHECK })),
+  );
+  const ranked = rankCarrierCandidates(
+    candidates,
+    new Set(deliveryReviews.map(({ binding }) => binding)),
+    priorities,
+  );
+  for (const { code, origin, outForDelivery, dueEta, boosted } of ranked) {
     if (busyOrigins.has(origin)) {
       skippedBusy = true;
       continue;
@@ -609,10 +684,100 @@ async function discoverEvidence(
         shipment: parseShortcodeFor("shipment", code),
       },
       now,
+      {
+        reason: outForDelivery
+          ? "The parcel is out for delivery."
+          : dueEta
+            ? "The delivery estimate is due or overdue."
+            : boosted
+              ? "The member moved this check up."
+              : "The parcel is recent and still open.",
+      },
     );
     if (approved.state === "waiting") return claimNext();
   }
   return finishClaim(pending);
+}
+
+/** Read the actual check receipt and its server timing. Chrome-local settings
+ * and permission remain device-specific. This never creates or claims work. */
+export async function readParcelBrowserChecks(
+  db: Database,
+  member: CaptureMember,
+  code: string,
+  now = new Date(),
+) {
+  const q = repositoryQueries(db);
+  const scope = and(
+    evidenceRuns,
+    eq(run.actorUserId, member.userId),
+    eq(run.ledgerPartyId, member.ledgerPartyId),
+    sql`${run.input}->'approval'->>'kind' = 'carrier_tracking'`,
+    sql`${run.input}->'approval'->>'shipment' = ${code}`,
+  );
+  const [latest] = await q
+    .select()
+    .from(run)
+    .where(scope)
+    .orderBy(desc(run.createdAt), desc(run.id))
+    .limit(1);
+  const input = browserEvidenceRunInput.safeParse(latest?.input).data;
+  if (!latest || !input) return null;
+  const resolved = await resolveTarget(db, member, input.approval, true);
+  if (!resolved || resolved.binding !== input.binding) return null;
+  const result = input.result;
+  const [lastSuccess] =
+    result?.kind === "carrier_tracking"
+      ? [latest]
+      : await q
+          .select()
+          .from(run)
+          .where(
+            and(
+              scope,
+              eq(run.status, "completed"),
+              sql`${run.input}->>'binding' = ${input.binding}`,
+              sql`${run.input}->'result'->>'kind' = 'carrier_tracking'`,
+            ),
+          )
+          .orderBy(desc(run.endedAt), desc(run.id))
+          .limit(1);
+  const verified = browserEvidenceRunInput.safeParse(lastSuccess?.input).data
+    ?.result;
+  const pending =
+    latest.status === "paused_offline" && !elapsed(input.approvedUntil, now);
+  const dueAt = !resolved.eligible
+    ? null
+    : pending
+      ? new Date(
+          Math.max(
+            now.getTime(),
+            Date.parse(input.retryAfter ?? "") || 0,
+            Date.parse(input.leaseUntil ?? "") || 0,
+          ),
+        )
+      : await parcelReviewNextAt(db, latest, input, undefined, now);
+  const nextPollMs = dueAt ? Math.max(now.getTime(), dueAt.getTime()) : null;
+  const quietEnd = nextPollMs === null ? null : quietHoursEndAt(nextPollMs);
+  return {
+    latest: {
+      run: latest.shortcode,
+      at: latest.endedAt ?? latest.updatedAt,
+      result,
+    },
+    lastSuccess:
+      lastSuccess?.endedAt && verified?.kind === "carrier_tracking"
+        ? {
+            run: lastSuccess.shortcode,
+            at: lastSuccess.endedAt,
+            status: verified.status,
+          }
+        : null,
+    nextAt: nextPollMs === null ? null : new Date(quietEnd ?? nextPollMs),
+    quietHours: quietEnd !== null,
+    pending,
+    eligible: resolved.eligible,
+  };
 }
 
 /** Direct member authorization or the exact capability advertised by this worker.
@@ -732,7 +897,7 @@ async function transition(
         input.approval.kind !== "carrier_tracking")
     )
       return { action, version, accepted: false };
-    const target = await authorizedTarget(tx, grant, input, !direct);
+    const target = (await authorizedTarget(tx, grant, input, !direct))?.target;
     const binding =
       direct ??
       (target?.sourceUrl

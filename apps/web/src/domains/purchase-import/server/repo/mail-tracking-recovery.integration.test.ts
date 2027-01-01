@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import {
   retainedMailClassificationWait,
   UNCERTAIN_MAIL_PROMPT_VERSION,
@@ -18,11 +18,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { writeEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { getDb } from "~/server/db/helpers/core";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { account, user } from "~/server/db/auth.schema";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   email,
   emailClassificationObservation,
+  run,
   shipmentObservation,
 } from "~/server/db/schema";
 
@@ -34,6 +38,9 @@ import {
 } from "../operations/order-import.fixtures";
 import { recoverMailTracking } from "../operations/recover-mail-tracking";
 import { syntheticMailImportRun } from "../service/gmail/execution.fixtures";
+import { admitRetainedMailClassification } from "../service/gmail/retained-classification-admission";
+import { selectRetainedClassificationTargets } from "./gmail/retained-classification-admission";
+import { setMailImport } from "./mail-import-settings";
 import { readEmailMailKeys } from "./mail-rule-evidence";
 import { countProofRetryEligible } from "./mail-tracking-recovery";
 
@@ -196,6 +203,118 @@ describe("carrier-feed recovery", () => {
 // failure instead of only rows the daily retained classification roster selects.
 describe("proof-retry eligibility count", () => {
   const ctx = withTestDb();
+
+  it("moves up retained email using the owner's turns and leaves another mailbox in order", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const otherUserId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic member",
+      email: "retained-priority@example.test",
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic member",
+      userId: otherUserId,
+    });
+    await getDb(ctx.db)
+      .insert(account)
+      .values(
+        [
+          { userId: ctx.actor.userId, accountId: "synthetic-mailbox" },
+          { userId: otherUserId, accountId: "other-mailbox" },
+        ].map((mailbox) => ({
+          ...mailbox,
+          id: crypto.randomUUID(),
+          providerId: "google",
+          updatedAt: new Date(),
+        })),
+      );
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-mailbox",
+      enabled: true,
+    });
+    await setMailImport(ctx.db, { mailboxId: "other-mailbox", enabled: true });
+    const original = async (
+      messageId: string,
+      order: number,
+      otherMember = false,
+    ) => {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: otherMember ? other.id : party.id,
+        mailboxId: otherMember ? "other-mailbox" : "synthetic-mailbox",
+        messageId,
+        checksum: createHash("sha256").update(messageId).digest("hex"),
+        receivedAt: new Date(Date.now() - order * 60_000),
+      });
+      await writeEmailStateWhere(
+        ctx.db,
+        {
+          classification: "uncertain",
+          classificationStage: "model",
+          classificationReason: retainedMailClassificationWait.invalid_evidence,
+        },
+        eq(email.id, mail.emailId),
+      );
+      return mail;
+    };
+    const newer = await original("newer", 0);
+    const otherMail = await original("other-member", 1, true);
+    const older = await original("older", 2);
+    const boosted = await original("moved-up", 3);
+    expect(
+      (await selectRetainedClassificationTargets(ctx.db)).map(({ id }) => id),
+    ).toEqual([
+      newer.emailId,
+      otherMail.emailId,
+      older.emailId,
+      boosted.emailId,
+    ]);
+    const [row] = await getDb(ctx.db)
+      .select({ shortcode: email.shortcode })
+      .from(email)
+      .where(eq(email.id, boosted.emailId));
+    await mutateWorkPriority(ctx.db, ctx.actor, party.id, {
+      id: row!.shortcode,
+      check: "email_relevance_undecided",
+      intent: "boost",
+      reason: "Synthetic priority.",
+      revision: null,
+    });
+    expect(
+      (await selectRetainedClassificationTargets(ctx.db)).map(({ id }) => id),
+    ).toEqual([
+      boosted.emailId,
+      otherMail.emailId,
+      newer.emailId,
+      older.emailId,
+    ]);
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-mailbox",
+      enabled: false,
+    });
+    expect(
+      (await selectRetainedClassificationTargets(ctx.db)).map(({ id }) => id),
+    ).toEqual([otherMail.emailId]);
+
+    // This mailbox was eligible during selection, then disabled before admission.
+    let reachedAdmission = false;
+    await admitRetainedMailClassification(ctx.db, async (work) => {
+      reachedAdmission = true;
+      await setMailImport(ctx.db, {
+        mailboxId: "other-mailbox",
+        enabled: false,
+      });
+      return withTransactionDatabase(ctx.db, work);
+    });
+    expect(reachedAdmission).toBe(true);
+    expect(
+      await getDb(ctx.db)
+        .select({ id: run.id })
+        .from(run)
+        .where(eq(run.purpose, "mail_reclassify")),
+    ).toEqual([]);
+  });
 
   it("counts one valid retry and skips linked accepted evidence, exhausted retries, and held mail", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);

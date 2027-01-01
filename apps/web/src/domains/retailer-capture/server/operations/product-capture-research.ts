@@ -45,6 +45,7 @@ import {
   type PrivateCaptureContext,
   type PrivateCaptureDecision,
 } from "~/domains/purchase-agent/server/service/private-product-capture";
+import { inspectPageSellerSignals } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { defineFeature } from "~/server/ai/policy/feature-identity";
 import { runStructuredFeature } from "~/server/ai/run-feature";
@@ -74,6 +75,8 @@ import {
   exactListingFacts,
   exactProductHistoryOrder,
   observedProductHistoryViews,
+  orderLineHasSubstitution,
+  orderListingAsinConflicts,
   orderedProductAxes,
   orderedProductListing,
   orderVariantHints,
@@ -251,15 +254,22 @@ async function* captureAdmissionPlans(
   now: Date,
   scan?: AdmissionScan,
   resumeOnly?: true | string,
+  boostedOnly = false,
 ) {
   if (typeof resumeOnly === "string") {
     const resume = await findProductCaptureResume(db, grant, now, resumeOnly);
     if (resume) yield* productCapturePlans(db, grant, resume, undefined, now);
     return;
   }
-  for await (const resume of pendingProductCaptureResumes(db, grant, now))
-    yield* productCapturePlans(db, grant, resume, undefined, now);
-  if (!resumeOnly) yield* productCapturePlans(db, grant, undefined, scan, now);
+  if (!boostedOnly) {
+    for await (const resume of pendingProductCaptureResumes(db, grant, now))
+      yield* productCapturePlans(db, grant, resume, undefined, now);
+  }
+  if (!resumeOnly)
+    yield* productCapturePlans(db, grant, undefined, scan, now, {
+      boostedOnly,
+      advanceCursor: !boostedOnly,
+    });
 }
 
 export function admitProductCaptureResume(
@@ -287,6 +297,7 @@ export async function admitProductCaptureResearch(
   scan?: AdmissionScan,
   admitPurchaseGap?: () => Promise<RunShortcode | null>,
   resumeOnly?: true | string,
+  options?: { boostedOnly?: boolean },
 ) {
   if (
     !grant.unattended ||
@@ -302,6 +313,7 @@ export async function admitProductCaptureResearch(
     now,
     scan,
     resumeOnly,
+    options?.boostedOnly ?? false,
   )) {
     if (plan.tryPurchaseGapFirst && admitPurchaseGap) {
       // Purchase and hosted Product admission take their own write lock.
@@ -680,6 +692,7 @@ async function nextCapture(
         page,
         scope.historyUrl,
         line.acceptedDay,
+        line.sellerVendorId,
       );
     return stop("unresolved", "The store did not show the requested page.");
   }
@@ -709,6 +722,7 @@ async function nextCapture(
       page,
       visit.url,
       line.acceptedDay,
+      line.sellerVendorId,
     );
   if (visit.kind === "order")
     return await nextOrderListing(db, member, scope, { account, line }, page);
@@ -728,6 +742,7 @@ async function nextCapture(
         size: axes.size ?? line.size,
         sku: axes.sku ?? line.sku,
         gtin: axes.gtin ?? null,
+        weighted: line.weighted,
       },
       axes,
       scope.orderVariantHints,
@@ -743,6 +758,7 @@ async function nextCaptureHistory(
   page: BrowserCommandObservation,
   url: string,
   orderDate: string | null,
+  sellerVendorId?: string,
 ): Promise<NextCapture> {
   if (!scope.historyUrl)
     return stop("unresolved", "This order history has no approved address.");
@@ -759,6 +775,21 @@ async function nextCaptureHistory(
       history.errorMessage,
       history.errorCode,
     );
+  if (sellerVendorId && sellerVendorId !== scope.vendorId) {
+    const sellerHistory = await proveAccountHistoryPage(
+      db,
+      member,
+      sellerVendorId,
+      url,
+      page,
+    );
+    if (!sellerHistory.page)
+      return stop(
+        sellerHistory.errorCode === OTHER_LOGIN ? "identity" : "unresolved",
+        sellerHistory.errorMessage,
+        sellerHistory.errorCode,
+      );
+  }
   const exactOrder = exactProductHistoryOrder(
     history.page,
     scope.historyUrl,
@@ -873,6 +904,36 @@ async function nextOrderListing(
   if (login !== "proved")
     return stop("unresolved", "This order did not prove the member’s account.");
   const loginProvedBy = scope.loginProvedBy ?? visit.id;
+  if (line.sellerVendorId !== account.vendorId) {
+    const seller = inspectPageSellerSignals(
+      { pages: [proof.page], orderId: scope.orderNumber },
+      { website: account.website, browserDomains: account.browserDomains },
+    );
+    if (seller.sawFresh)
+      return {
+        ...stop(
+          "unresolved",
+          "The Amazon order page shows Amazon Fresh rather than Whole Foods Market.",
+        ),
+        loginProvedBy,
+      };
+    if (seller.siblingDomain !== "wholefoodsmarket.com")
+      return {
+        ...stop(
+          "unresolved",
+          "The Amazon order page did not prove Whole Foods Market as the seller.",
+        ),
+        loginProvedBy,
+      };
+  }
+  if (orderLineHasSubstitution(proof.page, line.title, others))
+    return {
+      ...stop(
+        "unresolved",
+        "The order line shows a substitution; Cubby held listing attribution.",
+      ),
+      loginProvedBy,
+    };
   const url = orderedProductListing(proof.page, line.title, others);
   const axes = orderedProductAxes(proof.page, line.title);
   const hints = orderVariantHints(proof.page);
@@ -894,6 +955,14 @@ async function nextOrderListing(
   if (!url)
     return {
       ...stop("unresolved", "The order did not link this item to one listing."),
+      loginProvedBy,
+    };
+  if (orderListingAsinConflicts(url, axes.sku ?? line.sku))
+    return {
+      ...stop(
+        "unresolved",
+        "The linked Amazon listing ASIN disagrees with the accepted receipt.",
+      ),
       loginProvedBy,
     };
   return {

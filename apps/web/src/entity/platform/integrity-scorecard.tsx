@@ -526,6 +526,7 @@ function RemediationCell({
       return (
         <Link
           to={remediation.to}
+          search={remediation.to === "/work" ? { tab: "decide" } : undefined}
           className="inline-flex items-center gap-1 text-xs text-link hover:underline"
         >
           {remediation.label}
@@ -758,29 +759,17 @@ export function IntegrityScorecard({
   const hygieneRows = buildRows(HYGIENE_KEYS);
   const coverageRows = buildRows(COVERAGE_KEYS);
 
-  const invariantTotal = invariantRows.reduce(
-    (sum, row) => sum + (row.timedOut || row.skipped ? 0 : row.count),
-    0,
-  );
-  const invariantFailing = invariantRows.filter(
-    (row) => !row.timedOut && !row.skipped && row.count > 0,
-  ).length;
-  const invariantHealthy = invariantRows.filter(
-    (row) => !row.timedOut && !row.skipped && row.count === 0,
-  ).length;
-
-  const hygieneTotal = hygieneRows.reduce(
-    (sum, row) => sum + (row.timedOut || row.skipped ? 0 : row.count),
-    0,
-  );
-  const hygieneClear = hygieneRows.filter(
-    (row) => !row.timedOut && !row.skipped && row.count === 0,
-  ).length;
-  const invariantTimedOut = invariantRows.some((row) => row.timedOut);
-  const hygieneTimedOut = hygieneRows.some((row) => row.timedOut);
-  const hygieneOpen = hygieneRows.filter(
-    (row) => !row.timedOut && !row.skipped && row.count > 0,
-  ).length;
+  const summarize = (rows: readonly ScorecardRow[]) => {
+    const counted = rows.filter((row) => !row.timedOut && !row.skipped);
+    return {
+      total: counted.reduce((sum, row) => sum + row.count, 0),
+      open: counted.filter((row) => row.count > 0).length,
+      clear: counted.filter((row) => row.count === 0).length,
+      timedOut: rows.some((row) => row.timedOut),
+    };
+  };
+  const invariants = summarize(invariantRows);
+  const hygiene = summarize(hygieneRows);
 
   const filterRows = (rows: readonly ScorecardRow[]) =>
     nonZeroOnly ? rows.filter((row) => row.count > 0 || row.timedOut) : rows;
@@ -840,28 +829,30 @@ export function IntegrityScorecard({
               {
                 id: "invariants",
                 label: "Hard invariants",
-                value: formatCount(invariantTotal),
+                value: formatCount(invariants.total),
                 tone:
-                  invariantTotal > 0
+                  invariants.total > 0
                     ? "destructive"
-                    : invariantTimedOut
+                    : invariants.timedOut
                       ? "warning"
                       : "positive",
                 context:
-                  invariantFailing > 0
-                    ? `${formatCount(invariantFailing)} of ${formatCount(invariantRows.length)} failing`
-                    : `${formatCount(invariantHealthy)}/${formatCount(invariantRows.length)} healthy`,
+                  invariants.open > 0
+                    ? `${formatCount(invariants.open)} of ${formatCount(invariantRows.length)} failing`
+                    : `${formatCount(invariants.clear)}/${formatCount(invariantRows.length)} healthy`,
               },
               {
                 id: "hygiene",
                 label: "Hygiene defects",
-                value: formatCount(hygieneTotal),
+                value: formatCount(hygiene.total),
                 tone:
-                  hygieneTotal > 0 || hygieneTimedOut ? "warning" : "positive",
+                  hygiene.total > 0 || hygiene.timedOut
+                    ? "warning"
+                    : "positive",
                 context:
-                  hygieneOpen > 0
-                    ? `${formatCount(hygieneOpen)} of ${formatCount(hygieneRows.length)} open`
-                    : `${formatCount(hygieneClear)}/${formatCount(hygieneRows.length)} clear`,
+                  hygiene.open > 0
+                    ? `${formatCount(hygiene.open)} of ${formatCount(hygieneRows.length)} open`
+                    : `${formatCount(hygiene.clear)}/${formatCount(hygieneRows.length)} clear`,
               },
               {
                 id: "coverage",
@@ -878,7 +869,7 @@ export function IntegrityScorecard({
                     ? incompleteSet.size > 0
                       ? "warning"
                       : "positive"
-                    : invariantTotal > 0
+                    : invariants.total > 0
                       ? "destructive"
                       : "warning",
                 context:
@@ -902,9 +893,9 @@ export function IntegrityScorecard({
             compact
             title="Hard integrity invariants"
             count={
-              invariantFailing > 0
-                ? `${formatCount(invariantTotal)} violations`
-                : `${formatCount(invariantHealthy)}/${formatCount(invariantRows.length)} healthy`
+              invariants.open > 0
+                ? `${formatCount(invariants.total)} violations`
+                : `${formatCount(invariants.clear)}/${formatCount(invariantRows.length)} healthy`
             }
             caption="Structural and financial invariants that must remain at zero."
           >
@@ -923,9 +914,9 @@ export function IntegrityScorecard({
             compact
             title="Data quality and hygiene"
             count={
-              hygieneOpen > 0
-                ? `${formatCount(hygieneTotal)} open`
-                : `${formatCount(hygieneClear)}/${formatCount(hygieneRows.length)} clear`
+              hygiene.open > 0
+                ? `${formatCount(hygiene.total)} open`
+                : `${formatCount(hygiene.clear)}/${formatCount(hygieneRows.length)} clear`
             }
             caption="Deduplication, orphan cleanup, fulfillment anomalies, and conversion gaps."
           >

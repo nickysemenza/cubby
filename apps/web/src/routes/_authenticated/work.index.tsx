@@ -5,16 +5,28 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { WorkRoutePage } from "#web/route-page/activity/ui/pages/work-route-pages";
+import { workDecisionsQuery } from "~/domains/activity/ui/work-decisions-query";
 import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
-import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
-import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { pageTitle } from "~/lib/page-title";
 
-const GROUPS_PER_PAGE = 50;
+const record = z
+  .string()
+  .max(40)
+  .transform((value) => parseShortcode(value)?.shortcode)
+  .optional()
+  .catch(undefined);
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
+    /** The record whose casebook is open in the ledger. */
+    record,
+    query: z.string().trim().min(1).max(200).optional().catch(undefined),
+    state: z
+      .enum(["active", "eligible", "open", "waiting", "off", "decision"])
+      .optional()
+      .catch(undefined),
+    resource: z.string().min(1).max(120).optional().catch(undefined),
     piRecord: z
       .string()
       .max(40)
@@ -43,7 +55,7 @@ export const Route = createFileRoute("/_authenticated/work/")({
     decide:
       !search.piRecord &&
       !search.piRun &&
-      (!search.tab || search.tab === "decide"),
+      (search.tab === "decide" || (!search.tab && Boolean(search.domain))),
   }),
   loader: ({ context, deps }) => {
     if (isLikelyDuplicatesCluster(deps.cluster)) {
@@ -51,24 +63,9 @@ export const Route = createFileRoute("/_authenticated/work/")({
       return;
     }
     if (deps.cluster || deps.question) return;
-    void context.queryClient.prefetchQuery(workQueue.status.queryOptions({}));
     if (deps.decide) {
       void context.queryClient.prefetchInfiniteQuery(
-        machinery.needsYou.infiniteQueryOptions(
-          {
-            limit: GROUPS_PER_PAGE,
-            ...(deps.domain ? { domain: deps.domain } : {}),
-          },
-          {
-            pageParamSchema: z.number().int().nonnegative(),
-            initialPageParam: 0,
-            page: (input, offset) => ({ ...input, offset }),
-            getNextPageParam: (last, _pages, offset) =>
-              offset + GROUPS_PER_PAGE < last.clusterCount
-                ? offset + GROUPS_PER_PAGE
-                : undefined,
-          },
-        ),
+        workDecisionsQuery({ domain: deps.domain }),
       );
     }
   },

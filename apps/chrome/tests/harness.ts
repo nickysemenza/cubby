@@ -12,7 +12,30 @@ import {
   type Worker,
 } from "@playwright/test";
 
-import { PNG, startMockCubby, type MockCubby } from "./mock-cubby.ts";
+import {
+  PNG,
+  startMockCubby,
+  type Call,
+  type MockCubby,
+} from "./mock-cubby.ts";
+
+// Config refresh also wakes the command pump. No page or profile data
+// may ride along on its capability announcement.
+export function pageIndependent(call: Call) {
+  if (call.path !== "/api/capture/commands/next") return false;
+  expect(call).toEqual({
+    path: "/api/capture/commands/next",
+    method: "POST",
+    body: {
+      evidence: { version: 1, action: "claim" },
+      evidenceShipment: true,
+      skipImages: true,
+      productResearch: true,
+      researchHandoff: true,
+    },
+  });
+  return true;
+}
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const dist = join(root, "dist");

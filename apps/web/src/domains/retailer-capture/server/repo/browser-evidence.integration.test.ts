@@ -14,7 +14,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { readRun } from "~/domains/run/server/repo/run";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
+import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
+import {
+  mutateWorkPriority,
+  readWorkPriorities,
+} from "~/domains/work/server/repo/work-priority";
+import { readMemberWorkLedger } from "~/domains/work/server/service/work-ledger";
 import {
   admissionClockOffset,
   householdLocalDate,
@@ -24,6 +31,7 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   aiUsage,
+  decisionCurrentState,
   expense,
   purchase,
   run,
@@ -41,6 +49,7 @@ import { captureDepsForDatabase } from "../operations/capture-routes";
 import {
   expireBrowserEvidenceApprovals,
   handleBrowserEvidence,
+  readParcelBrowserChecks,
 } from "./browser-evidence";
 import {
   GrantFenceError,
@@ -118,6 +127,7 @@ describe("browser evidence acquisition", () => {
       numbers: string[],
       delivered = false,
       day = shiftPlainDate(householdLocalDate(), -1),
+      estimateDay?: string,
     ) =>
       recordShipmentEvidence(
         db,
@@ -153,6 +163,18 @@ describe("browser evidence acquisition", () => {
                 carrierName: carrier.name,
                 trackingNumber: number,
               },
+              ...(estimateDay
+                ? [
+                    {
+                      ...datedDeliveryEstimate(estimateDay, estimateDay)!,
+                      rawStatus: "Synthetic delivery estimate",
+                      location: null,
+                      carrierId: null,
+                      carrierName: carrier.name,
+                      trackingNumber: number,
+                    },
+                  ]
+                : []),
             ],
           })),
         },
@@ -265,63 +287,96 @@ describe("browser evidence acquisition", () => {
     ).toEqual([{ status: "failed" }]);
   });
 
-  it("serves a parcel to the poll older browsers send", async () => {
-    const { db, actor, vendor, account, now } = await setup();
-    const installation = crypto.randomUUID();
-    const older = await resolveBrowserInstance(db, actor.userId, installation, {
-      autoRegister: true,
-    });
-    if (older.kind !== "active") throw new Error("No older browser");
-    const buy = await insert(db, "purchase", {
-      displayLabel: "Synthetic supplies",
-      date: householdLocalDate(),
-      vendorId: vendor.id,
-      vendorAccountId: account.id,
-    });
-    await parcelFixture(
-      db,
-      buy,
-      await carrierWith(UPS_TEMPLATE),
-    )(["1Z6666666666666666"]);
-    const { commandsNext } = createCaptureHandlers({
-      ...captureDepsForDatabase(
+  it.each([false, true])(
+    "serves compatible parcel claims when shipment details are requested (%s)",
+    async (includeShipment) => {
+      const { db, actor, vendor, account, now, party } = await setup();
+      const installation = crypto.randomUUID();
+      const older = await resolveBrowserInstance(
         db,
-        {},
-        { authenticateSession: async () => ({ userId: actor.userId }) },
-      ),
-      // Quiet hours would hold the parcel back.
-      browserEvidence: (grant, request) =>
-        handleBrowserEvidence(db, grant, request, now),
-    });
-    const response = await commandsNext.POST({
-      params: {},
-      request: new Request("https://cubby.example/api/capture/commands/next", {
-        method: "POST",
-        headers: {
-          origin: PINNED_CHROME_EXTENSION_ORIGIN,
-          "content-type": "application/json",
-          [BROWSER_INSTANCE_HEADER]: installation,
-          [BROWSER_GRANT_HEADER]: older.grant.id,
+        actor.userId,
+        installation,
+        {
+          autoRegister: true,
         },
-        // Exactly what the release before this one sends.
-        body: JSON.stringify({
-          parcelLinks: true,
-          parcelPaths: true,
-          parcelReview: true,
-          trackingOrigins: [UPS_ORIGIN],
-          evidence: { version, action: "claim" },
-          skipImages: true,
-        }),
-      }),
-    });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      command: null,
-      evidence: {
-        claim: { target: { trackingNumber: "1Z6666666666666666" } },
-      },
-    });
-  });
+      );
+      if (older.kind !== "active") throw new Error("No older browser");
+      const buy = await insert(db, "purchase", {
+        displayLabel: "Synthetic supplies",
+        date: householdLocalDate(),
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+      });
+      const scanDay = shiftPlainDate(householdLocalDate(), -1);
+      const etaDay = shiftPlainDate(householdLocalDate(), 4);
+      const recorded = await parcelFixture(
+        db,
+        buy,
+        await carrierWith(UPS_TEMPLATE),
+      )(["1Z6666666666666666"], false, scanDay, etaDay);
+      const code = recorded.shipmentIds[0]!;
+      expect(
+        await readMemberWorkLedger(db, party.id, { id: code }),
+      ).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            id: code,
+            check: "carrier_tracking",
+            executor: "external",
+          }),
+        ]),
+      });
+      expect(await repositoryQueries(db).select().from(run)).toHaveLength(0);
+      const { commandsNext } = createCaptureHandlers({
+        ...captureDepsForDatabase(
+          db,
+          {},
+          { authenticateSession: async () => ({ userId: actor.userId }) },
+        ),
+        // Quiet hours would hold the parcel back.
+        browserEvidence: (grant, request) =>
+          handleBrowserEvidence(db, grant, request, now),
+      });
+      const response = await commandsNext.POST({
+        params: {},
+        request: new Request(
+          "https://cubby.example/api/capture/commands/next",
+          {
+            method: "POST",
+            headers: {
+              origin: PINNED_CHROME_EXTENSION_ORIGIN,
+              "content-type": "application/json",
+              [BROWSER_INSTANCE_HEADER]: installation,
+              [BROWSER_GRANT_HEADER]: older.grant.id,
+            },
+            // The old release sends all of this except the top-level opt-in.
+            body: JSON.stringify({
+              parcelLinks: true,
+              parcelPaths: true,
+              parcelReview: true,
+              trackingOrigins: [UPS_ORIGIN],
+              evidence: { version, action: "claim" },
+              ...(includeShipment && { evidenceShipment: true }),
+              skipImages: true,
+            }),
+          },
+        ),
+      });
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).toMatchObject({
+        command: null,
+        evidence: {
+          claim: { target: { trackingNumber: "1Z6666666666666666" } },
+        },
+      });
+      expect(body.evidence.claim.shipment).toEqual(
+        includeShipment
+          ? { shortcode: code, lastEventDay: scanDay }
+          : undefined,
+      );
+    },
+  );
 
   it("ends an expired result-less legacy Run and keeps historical Run rows parseable", async () => {
     const { db, actor, party, vendor, account, primary, now } = await setup();
@@ -577,6 +632,38 @@ describe("browser evidence acquisition", () => {
         }),
       ),
     ).toMatchObject({ accepted: true, verifiedStatus: "in_transit" });
+    const [parcel] = await repositoryQueries(db)
+      .select({ code: shipment.shortcode })
+      .from(shipment);
+    if (!parcel) throw new Error("Missing fixture Shipment");
+    expect(
+      await readParcelBrowserChecks(db, primary.member, parcel.code, now),
+    ).toMatchObject({
+      lastSuccess: { at: now, status: "in_transit" },
+      nextAt: at("2026-12-15T22:00:00Z"),
+    });
+    expect(
+      await shipmentTrackingReport(
+        db,
+        parcel.code,
+        async () => ({ id: primary.member.ledgerPartyId }),
+        ctx.actor,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          title: "Chrome tracking checks",
+          rows: [
+            expect.objectContaining({
+              entity: "run",
+              id: first.claim.run,
+              title: "Checked · In transit",
+              time: { kind: "instant", value: now.toISOString() },
+            }),
+          ],
+        }),
+      ]),
+    );
 
     // Evidence Run reports coordinatorModel only from parcel-review aiUsage.
     expect(await loadRunDetail(db, first.claim.run)).toMatchObject({
@@ -666,6 +753,149 @@ describe("browser evidence acquisition", () => {
       claim: { target: { trackingNumber: number } },
     });
     expect(await repositoryQueries(db).select().from(shipment)).toHaveLength(1);
+  });
+
+  it.each(["Chrome", "shipment evidence"])(
+    "releases a tracking boost on verified delivery from %s",
+    async (source) => {
+      const { db, actor, party, vendor, account, primary, send, now } =
+        await setup();
+      const buy = await insert(db, "purchase", {
+        displayLabel: "Synthetic parcel order",
+        date: householdLocalDate(),
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+      });
+      const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
+      const number = "1Z0000000000000001";
+      const record = parcelFixture(db, buy, carrier);
+      await record([number]);
+      const [parcel] = await repositoryQueries(db)
+        .select({ code: shipment.shortcode })
+        .from(shipment)
+        .where(eq(shipment.purchaseId, buy.id));
+      const outcome = { id: parcel!.code, check: "carrier_tracking" };
+      await mutateWorkPriority(db, actor, party.id, {
+        ...outcome,
+        intent: "boost",
+        reason: "Track this parcel",
+        revision: null,
+      });
+      expect((await readWorkPriorities(db, party.id, [outcome])).size).toBe(1);
+
+      if (source === "Chrome") {
+        const claimed = await send({
+          action: "claim",
+          version,
+          trackingOrigins: [UPS_ORIGIN],
+        });
+        if (claimed.action !== "claim" || !claimed.claim)
+          throw new Error("Expected carrier check");
+        const retained = await handleBrowserEvidence(
+          db,
+          primary,
+          {
+            action: "report",
+            version,
+            run: claimed.claim.run,
+            lease: claimed.claim.lease,
+            result: {
+              kind: "parcel_page",
+              finalUrl: UPS_ORIGIN,
+              trackingNumber: number,
+              excerpt: `Parcel ${number}\nDelivered`,
+            },
+          },
+          now,
+          async () => ({
+            status: "delivered",
+            numberQuote: number,
+            statusQuote: "Delivered",
+          }),
+        );
+        if (
+          retained.action !== "report" ||
+          retained.verifiedStatus !== "delivered"
+        )
+          throw new Error("Expected a verified delivery");
+      } else {
+        await record([number], true);
+      }
+
+      expect((await readWorkPriorities(db, party.id, [outcome])).size).toBe(0);
+      const [release] = await repositoryQueries(db)
+        .select({ value: decisionCurrentState.value })
+        .from(decisionCurrentState)
+        .where(eq(decisionCurrentState.slot, `${outcome.id}:${outcome.check}`));
+      expect(release?.value).toMatchObject({ action: "expire" });
+    },
+  );
+
+  it("refreshes an out-for-delivery UPS parcel when due ahead of a newer purchase with a boost", async () => {
+    const { db, actor, party, vendor, account, primary, send, now } =
+      await setup();
+    const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
+    const today = householdLocalDate();
+    const makePurchase = (date: string) =>
+      insert(db, "purchase", {
+        displayLabel: "Fixture order",
+        date,
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+      });
+    const older = await makePurchase(shiftPlainDate(today, -5));
+    const number = "1Z0000000000000001";
+    await parcelFixture(db, older, carrier)([number]);
+    const poll: BrowserEvidenceRequest = {
+      action: "claim",
+      version,
+      trackingOrigins: [UPS_ORIGIN],
+    };
+    const claim = await send(poll);
+    if (claim.action !== "claim" || !claim.claim)
+      throw new Error("Expected the first UPS check");
+    expect(
+      await handleBrowserEvidence(
+        db,
+        primary,
+        {
+          action: "report",
+          version,
+          run: claim.claim.run,
+          lease: claim.claim.lease,
+          result: {
+            kind: "parcel_page",
+            finalUrl: UPS_ORIGIN,
+            trackingNumber: number,
+            excerpt: `Parcel ${number}\nOut for delivery`,
+          },
+        },
+        now,
+        async () => ({
+          numberQuote: number,
+          statusQuote: "Out for delivery",
+          status: "out_for_delivery",
+        }),
+      ),
+    ).toMatchObject({ verifiedStatus: "out_for_delivery" });
+    const newer = await makePurchase(today);
+    await parcelFixture(db, newer, carrier)(["1Z0000000000000002"]);
+    await mutateWorkPriority(db, actor, party.id, {
+      id: newer.shortcode,
+      check: "purchase_itemization",
+      intent: "boost",
+      revision: null,
+      reason: "Synthetic purchase boost",
+    });
+    const due = await send(poll, at("2026-12-15T19:00:00Z"));
+    if (due.action !== "claim" || !due.claim)
+      throw new Error("Expected the due UPS refresh");
+    expect(due.claim.target.trackingNumber).toBe(number);
+    const [successor] = await repositoryQueries(db)
+      .select({ notes: run.notes })
+      .from(run)
+      .where(eq(run.shortcode, due.claim.run));
+    expect(successor?.notes).toContain("out for delivery");
   });
 
   it("supports multiword carriers, caps long Vendor labels, validates FedEx 20-digit 92-prefix numbers, and supersedes origin-mismatched pending Runs", async () => {

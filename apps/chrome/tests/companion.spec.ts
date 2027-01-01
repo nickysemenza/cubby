@@ -8,6 +8,7 @@ import {
   LIST_URL,
   openSettings,
   ORDER_URL,
+  pageIndependent,
   PNG,
   popupFor,
   quiet,
@@ -15,7 +16,7 @@ import {
   type Harness,
   visit,
 } from "./harness.ts";
-import { shopAccount, type Call, type MockContext } from "./mock-cubby.ts";
+import { shopAccount, type MockContext } from "./mock-cubby.ts";
 
 /**
  * The companion on any store: config sync, one answer about the open page,
@@ -862,23 +863,6 @@ test("an unseen product saves to a chosen member wishlist with a note", async ()
     await harness.cleanup();
   }
 });
-
-// Config refresh also wakes the command pump. No page or profile data
-// may ride along on its capability announcement.
-function pageIndependent(call: Call) {
-  if (call.path !== "/api/capture/commands/next") return false;
-  expect(call).toEqual({
-    path: "/api/capture/commands/next",
-    method: "POST",
-    body: {
-      evidence: { version: 1, action: "claim" },
-      skipImages: true,
-      productResearch: true,
-      researchHandoff: true,
-    },
-  });
-  return true;
-}
 
 test("sign-in pages stay unread, and the checkout badge stays local", async () => {
   const harness = await launch("consented");

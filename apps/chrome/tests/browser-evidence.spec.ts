@@ -2010,7 +2010,15 @@ test("local check diagnostics distinguish missing site access from an address Ca
   }
 });
 
-test("scheduled poll drains multiple automatic parcels before recording lastTracking", async () => {
+test("scheduled poll drains verified parcels before recording lastTracking", async () => {
+  await assertScheduledPollDrain("delivered");
+});
+
+test("scheduled poll reaches UPS after an acknowledged unverified check", async () => {
+  await assertScheduledPollDrain(null);
+});
+
+async function assertScheduledPollDrain(firstStatus: "delivered" | null) {
   const harness = await launch("consented");
   try {
     harness.mock.doorbell.setRejectStatus(400);
@@ -2094,7 +2102,8 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
             action: "report",
             version: 1,
             accepted: true,
-            verifiedStatus: "delivered",
+            verifiedStatus:
+              request.run === "RUN-AAAA" ? firstStatus : "delivered",
           };
         }
         default:
@@ -2138,7 +2147,7 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
   } finally {
     await harness.cleanup();
   }
-});
+}
 
 async function enableTrackingForCooldownTest(
   harness: Harness,

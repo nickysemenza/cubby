@@ -1,6 +1,7 @@
 import type { ProductCatalogOut } from "@cubby/schemas/catalog-table";
 import type { ConnectedRecordsPreviewOutput } from "@cubby/schemas/connected-records";
 import type { EntityGraphOutput } from "@cubby/schemas/entity-graph";
+import { fieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import type {
   ResolvedRecordPage,
   ResolvedSection,
@@ -479,6 +480,114 @@ it("keeps a sparse category short and offers what it hides from More", async () 
   await expect
     .element(page.getByRole("menuitem", { name: /Add subcategor/iu }))
     .toBeVisible();
+});
+
+it("shows a Product's quality before opening details on a phone", async () => {
+  await page.viewport(390, 844);
+  const productId = testShortcode("product", "scored-product");
+  const assessment = {
+    status: "defect" as const,
+    score: 42,
+    passed: 2,
+    missing: 1,
+    exempt: 1,
+  };
+  const envelope = computed({
+    ...assessment,
+    gaps: [],
+    exceptions: [],
+    relatedGaps: [],
+    relatedExceptions: [],
+    facets: [],
+  });
+  const check = {
+    facet: "identity",
+    kind: "missing" as const,
+    weight: 2,
+    scoreCap: 100,
+    weightLabel: "Core",
+    exceptionReasons: [],
+  };
+  answers["fieldExplanation.explain"] = () =>
+    mock(fieldExplanationOutput, {
+      overrides: {
+        subject: { entityKind: "product", entityId: productId },
+        field: "dataQuality",
+        label: "Quality",
+        envelope,
+        sources: [],
+        qualityBreakdown: {
+          ...assessment,
+          weightedScore: 42,
+          scoreCap: null,
+          expectedWeight: 7,
+          satisfiedWeight: 3,
+          summary: "Brand is missing. The product has no retaining evidence.",
+          checks: [
+            {
+              ...check,
+              check: "product_brand",
+              label: "Brand",
+              state: "gap",
+              stateLabel: "Missing data",
+              description: "Brand is not recorded.",
+            },
+            {
+              ...check,
+              check: "product_food_ingredient",
+              label: "Ingredient",
+              state: "excepted",
+              stateLabel: "Exempt",
+              description: "No ingredient is recorded.",
+            },
+            {
+              ...check,
+              check: "product_orphaned",
+              label: "Unused product",
+              state: "gap",
+              stateLabel: "Problem",
+              kind: "defect",
+              weight: 0,
+              weightLabel: "Problem check",
+              description: "The product has no retaining evidence.",
+            },
+          ],
+        },
+      },
+    });
+  const record = mock(getEntityDetailOutputSchema("product"), {
+    seed: 7,
+    overrides: {
+      id: productId,
+      name: "Scored product",
+      fields: { dataQuality: envelope },
+    },
+  });
+  await act(async () => {
+    render(
+      <RecordPageBody
+        entity="product"
+        record={record}
+        onEdit={null}
+        surface="page"
+      />,
+      { wrapper: harness.wrapper },
+    );
+  });
+  expect(
+    await screen.findByRole("button", { name: "All details" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  const score = screen.getByRole("button", {
+    name: /quality 42\/100.*1 exempt.*problem/i,
+  });
+  expect(score).toBeVisible();
+  score.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("Problem: Unused product")).toBeVisible();
+  expect(screen.getByText("Missing data")).toBeVisible();
+  expect(
+    screen.getByText("Exempt", { ignore: '[aria-hidden="true"]' }),
+  ).toBeVisible();
 });
 
 it("names a missing fact in its row and not again in Gaps", async () => {

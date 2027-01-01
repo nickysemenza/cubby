@@ -3,19 +3,23 @@ import { createHash } from "node:crypto";
 import {
   dataCheck,
   dataCheckMessage,
+  dataCheckEntity,
+  dataCheckWeight,
   isWaitingQualityReason,
   type DataCheck,
   type DataQuality,
   scoredEntities,
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
-import { entityRefKey } from "@cubby/schemas/entity";
+import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { IncompleteWorkDiagnosticSource } from "@cubby/schemas/work-diagnostic-facts";
+import type { WorkLedgerInput } from "@cubby/schemas/work-ledger";
+import { workPriorityMode } from "@cubby/schemas/work-priority";
 import {
   workCause,
   workCauseQueueInput,
@@ -34,6 +38,7 @@ import {
   type WorkResearchInput,
   type WorkResearchRow,
 } from "@cubby/schemas/work-queue";
+import { PURCHASE_REPAIR_RECENT_DAYS } from "@cubby/schemas/work-queue-policy";
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
 
@@ -41,7 +46,8 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
+import { householdDaySql, textArrayParam } from "~/server/db/helpers/query";
+import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
@@ -64,6 +70,7 @@ import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode
 import { workReadFailure } from "~/server/generic/work-queue/repo/work-read";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
+import { priorityScoreSql } from "./priority-score-sql";
 import {
   emptyWorkCandidates,
   scopeAdmitsReasons,
@@ -194,14 +201,16 @@ async function candidateUnion(
   db: Database,
   admitted: readonly WorkSource[],
   scope: WorkScope,
+  preparationReads = PREPARATION_READS,
+  sharedCtes: readonly WorkCte[] = [],
 ) {
   const prepared = (
-    await mapConcurrently(admitted, PREPARATION_READS, async (source) => {
+    await mapConcurrently(admitted, preparationReads, async (source) => {
       const candidates = await source.candidates(db, scope);
       return candidates ? { ...candidates, declaration: source } : null;
     })
   ).filter((candidates) => candidates !== null);
-  const ctes = new Map<string, WorkCte>();
+  const ctes = new Map(sharedCtes.map((cte) => [cte.name, cte]));
   for (const candidates of prepared)
     for (const cte of candidates.ctes ?? []) ctes.set(cte.name, cte);
   const relations = [
@@ -487,9 +496,20 @@ export async function readRecordWorkQueueWith(
     id: string;
   },
 ) {
-  const parsed = parseShortcode(read.id);
-  if (!parsed)
-    throw new Error(`Work queue record ${read.id} is not a shortcode`);
+  return queryRecordWork(
+    db,
+    composition,
+    await resolveRecordRead(db, read.id),
+    read,
+  );
+}
+
+async function resolveRecordRead(
+  db: Database,
+  id: string,
+): Promise<RecordRead> {
+  const parsed = parseShortcode(id);
+  if (!parsed) throw new Error(`Work queue record ${id} is not a shortcode`);
   const record: RecordRead = { entity: parsed.type, id: parsed.shortcode };
   const entity = scoredEntities.find((kind) => kind === parsed.type);
   if (entity) {
@@ -503,7 +523,7 @@ export async function readRecordWorkQueueWith(
       ).get(entityId);
     }
   }
-  return queryRecordWork(db, composition, record, read);
+  return record;
 }
 
 type CauseRead = WorkQueueRead & {
@@ -1272,6 +1292,333 @@ function hydrateWorkRow(
       (action) => action.scope === "item",
     ),
   });
+}
+
+const ledgerSourcesPerBatch = 8;
+// Includes the interactive budget's one-second reserve for returning coverage.
+const ledgerCandidateReadBudgetMs = 4_000;
+const ledgerDeadlineSources = [
+  "task-overdue",
+  "project-missed-end",
+  "expense-past-due-plan",
+];
+
+type LedgerRead = Pick<WorkLedgerInput, "id" | "query"> & {
+  memberPartyId: LedgerPartyId;
+  priorities: SQL;
+  day: string;
+  limit: number;
+  after?: { tier: number; score: number; key: string };
+  productResearch?: {
+    checks: readonly string[];
+    ctes: readonly WorkCte[];
+    acquisition: (productId: SQL) => SQL;
+    observedAt: Date;
+  };
+};
+
+const ledgerCandidateRow = causePageItem.extend({
+  source: z.string(),
+  urgent: z.boolean(),
+  check: z.string(),
+  createdDay: z.string().nullable(),
+  tier: z.int(),
+  score: z.number(),
+  waitingDays: z.int().nonnegative(),
+  ageDays: z.int().nonnegative().nullable(),
+  fixableWeight: z.number().nonnegative(),
+  historicalRepair: z.boolean(),
+  productResearch: z.boolean(),
+  itemizedDays: z.int().nonnegative().nullable(),
+  rankAmount: z.number().nullable(),
+});
+
+const ledgerCheckWeights = JSON.stringify(
+  Object.fromEntries(
+    dataCheck.options.map((check) => [
+      `${dataCheckEntity[check]}:${check}`,
+      dataCheckWeight[check],
+    ]),
+  ),
+);
+
+function ledgerBatches(sources: readonly WorkSource[]) {
+  // Keep a record type's declarations together so a specialist and the
+  // corresponding quality or waiting row are deduplicated before paging.
+  const byEntity = new Map<WorkSource["entity"], WorkSource[]>();
+  for (const source of sources) {
+    const group = byEntity.get(source.entity) ?? [];
+    group.push(source);
+    byEntity.set(source.entity, group);
+  }
+  const batches: WorkSource[][] = [];
+  let batch: WorkSource[] = [];
+  for (const group of byEntity.values()) {
+    if (batch.length && batch.length + group.length > ledgerSourcesPerBatch) {
+      batches.push(batch);
+      batch = [];
+    }
+    batch.push(...group);
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+async function readLedgerBatch(
+  db: Database,
+  composition: WorkQueueComposition,
+  sources: readonly WorkSource[],
+  scope: WorkScope,
+  read: LedgerRead,
+) {
+  const productResearch = sources.some(({ entity }) => entity === "product")
+    ? read.productResearch
+    : undefined;
+  const prepared = await candidateUnion(
+    db,
+    sources,
+    scope,
+    1,
+    productResearch?.ctes,
+  );
+  const bySource = new Map(sources.map((source) => [source.id, source]));
+  const relation = workRelation(
+    { ...prepared, withCtes: sql`` },
+    {
+      filters: and(
+        sql`entity IS NOT NULL AND id IS NOT NULL`,
+        scope.record
+          ? sql`entity = ${scope.record.entity} AND id = ${scope.record.id}`
+          : undefined,
+        memberWorkFence(read.memberPartyId),
+        ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
+        read.query
+          ? sql`concat_ws(' ', name, reason, id, entity, array_to_string(reason_keys, ' ')) ILIKE ${ilikeContains(read.query)}`
+          : undefined,
+      ),
+    },
+  );
+  const aliases = Object.fromEntries(
+    sources.flatMap((source) =>
+      source.reasons.flatMap(({ key, check }) => {
+        const canonical = source.outcomeCheck ?? check;
+        return canonical && canonical !== key
+          ? [[source.id + ":" + key, canonical]]
+          : [];
+      }),
+    ),
+  );
+  const position = sql`(tier, -score, (id || ':' || outcome_check) COLLATE "C")`;
+  const seek = read.after
+    ? sql`WHERE ${position} > (${read.after.tier}::int, ${-read.after.score}::float8, ${read.after.key}::text COLLATE "C")`
+    : sql``;
+  const productResearchCheck = productResearch
+    ? sql`entity = ${entitySchema.enum.product} AND outcome_check = ANY(${textArrayParam(productResearch.checks)})`
+    : sql`false`;
+  const acquisitionCtes = productResearch
+    ? sql`
+      product_rank AS MATERIALIZED (
+        SELECT target.id, acquisition.*
+        FROM (SELECT DISTINCT id FROM outcomes WHERE product_research) target
+        JOIN "Entity" identity ON identity.shortcode = target.id
+        CROSS JOIN LATERAL (${productResearch.acquisition(sql`identity.id`)}) acquisition
+      ),`
+    : sql``;
+  const elapsedDays = (since: SQL) =>
+    productResearch
+      ? sql`greatest(0, floor(extract(epoch FROM (
+          (${productResearch.observedAt.toISOString()}::timestamptz AT TIME ZONE 'UTC') - ${since}
+        )) / 86400)::int)`
+      : sql`0`;
+  // Each type returns enough results to fill the merged page. Apply the
+  // shared score and the same rank cursor before any per-type limit. Candidate
+  // selection and Product scoring share the member visibility CTEs.
+  const result = await getDb(db).execute(
+    sql`WITH ${membersCte}, ${prepared.withCtes} records AS MATERIALIZED (${relation}),
+    priority_modes AS MATERIALIZED (${read.priorities}),
+    outcomes AS (
+      SELECT DISTINCT ON (entity, id, outcome_check) *, source = ANY(${textArrayParam(ledgerDeadlineSources)}) AS urgent,
+        ${productResearchCheck} AS product_research
+      FROM (
+        SELECT records.*, coalesce(${JSON.stringify(aliases)}::jsonb ->> (source || ':' || reason_key), reason_key) AS outcome_check
+        FROM records CROSS JOIN LATERAL unnest(reason_keys) AS keys(reason_key)
+        WHERE NOT input_incomplete
+      ) expanded
+      ORDER BY entity, id, outcome_check,
+        (executor = ${workExecutor.enum.external}), source, key
+    ),
+    ${acquisitionCtes}
+    signals AS (
+      SELECT outcomes.*, ${householdDaySql(sql`record_identity."createdAt"`)} AS created_day,
+        coalesce(direct.mode, inherited.mode) AS priority_mode,
+        ${
+          productResearch
+            ? sql`acquisition."latestItemization" AS latest_itemization,
+          CASE WHEN product_research THEN coalesce(acquisition."latestItemization", record_identity."createdAt") END AS research_wait_since,
+          acquisition."latestPurchaseDate" AS latest_purchase_date,
+          acquisition."maxCostMinor"::float8 / 100 AS max_line_amount`
+            : sql`NULL::timestamp AS latest_itemization, NULL::timestamp AS research_wait_since,
+          NULL::date AS latest_purchase_date, NULL::float8 AS max_line_amount`
+        }
+      FROM outcomes
+      LEFT JOIN "Entity" record_identity ON record_identity.shortcode = outcomes.id
+      ${productResearch ? sql`LEFT JOIN product_rank acquisition ON acquisition.id = outcomes.id AND product_research` : sql``}
+      LEFT JOIN priority_modes direct
+        ON direct.shortcode = outcomes.id AND direct."check" = outcomes.outcome_check
+      LEFT JOIN priority_modes inherited
+        ON inherited.shortcode = outcomes.id AND inherited."check" IS NULL
+    ),
+    facts AS (
+      SELECT signals.*,
+        CASE WHEN product_research THEN ${elapsedDays(sql`research_wait_since`)}
+             ELSE greatest(0, ${read.day}::date - CASE WHEN urgent THEN date ELSE created_day END) END AS waiting_days,
+        CASE WHEN latest_itemization IS NOT NULL THEN ${elapsedDays(sql`latest_itemization`)} END AS itemized_days,
+        CASE WHEN product_research AND latest_purchase_date IS NOT NULL
+             THEN greatest(0, ${read.day}::date - latest_purchase_date)
+             WHEN entity = ${entitySchema.enum.purchase} AND date IS NOT NULL
+             THEN greatest(0, ${read.day}::date - date) END AS age_days,
+        CASE WHEN product_research THEN max_line_amount ELSE amount END AS rank_amount,
+        coalesce(entity = ${entitySchema.enum.purchase} AND outcome_check = ${dataCheck.enum.purchase_itemization}
+          AND date < ${read.day}::date - ${PURCHASE_REPAIR_RECENT_DAYS}::int, false) AS historical_repair
+      FROM signals
+    ),
+    components AS (
+      SELECT facts.*,
+        CASE WHEN executor = ${workExecutor.enum.external} THEN 2
+             WHEN historical_repair THEN 1 ELSE 0 END AS tier,
+        CASE WHEN executor = ${workExecutor.enum.external} THEN 0
+             ELSE coalesce((${ledgerCheckWeights}::jsonb ->> (entity || ':' || outcome_check))::int, 0)
+        END AS fixable_weight
+      FROM facts
+    ),
+    scored AS (
+      SELECT components.*, ${priorityScoreSql({
+        waitingDays: sql`waiting_days`,
+        ageDays: sql`age_days`,
+        amount: sql`rank_amount`,
+        fixableWeight: sql`fixable_weight`,
+        urgent: sql`urgent`,
+        boosted: sql`priority_mode = ${workPriorityMode.enum.boost}`,
+      })} AS score
+      FROM components
+    ),
+    page AS MATERIALIZED (
+      SELECT * FROM (
+        SELECT *, row_number() OVER (PARTITION BY entity ORDER BY ${position}) AS window_position
+        FROM scored ${seek}
+      ) ranked
+      WHERE window_position <= ${read.limit}
+    )
+    SELECT
+      ARRAY(SELECT DISTINCT source FROM records WHERE input_incomplete ORDER BY source) AS "missingSources",
+      coalesce((SELECT jsonb_agg(to_jsonb(selected)) FROM (
+        SELECT source, key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys",
+          shared, amount, date::text, cause, urgent, created_day::text AS "createdDay",
+          waiting_days AS "waitingDays", age_days AS "ageDays", fixable_weight AS "fixableWeight", tier, score,
+          historical_repair AS "historicalRepair", product_research AS "productResearch",
+          itemized_days AS "itemizedDays", rank_amount AS "rankAmount",
+          outcome_check AS "check", ${ownerLabels("page")} AS owners
+        FROM page
+      ) selected), '[]'::jsonb) AS candidates`,
+    "objects",
+  );
+  const { candidates, missingSources } = z
+    .object({
+      candidates: z.array(ledgerCandidateRow),
+      missingSources: z.array(z.string()),
+    })
+    .parse(result[0]);
+  return {
+    candidates: candidates.map(
+      ({
+        source,
+        urgent,
+        check,
+        createdDay,
+        tier,
+        score,
+        waitingDays,
+        ageDays,
+        fixableWeight,
+        historicalRepair,
+        productResearch,
+        itemizedDays,
+        rankAmount,
+        ...row
+      }) => ({
+        item: hydrateWorkRow(row, bySource.get(source)),
+        urgent,
+        check,
+        createdDay,
+        tier,
+        score,
+        waitingDays,
+        ageDays,
+        fixableWeight,
+        historicalRepair,
+        productResearch,
+        itemizedDays,
+        rankAmount,
+        preserveReason: bySource.get(source)?.preserveReason ?? false,
+      }),
+    ),
+    partial: missingSources.map(
+      (source) =>
+        `${bySource.get(source)?.inputLabel ?? source}. ${MISSING_INPUTS_MESSAGE}`,
+    ),
+  };
+}
+
+/** Candidate reads reuse Work's evidence visibility, member routing and deferrals. */
+export async function readLedgerCandidatesWith(
+  db: Database,
+  composition: WorkQueueComposition,
+  read: LedgerRead,
+) {
+  const record = read.id ? await resolveRecordRead(db, read.id) : undefined;
+  const scope: WorkScope = {
+    record,
+    memberOnly: true,
+    memberPartyId: read.memberPartyId,
+  };
+  const sources = composition.sources.filter(
+    (source) =>
+      !source.onlyInProblems &&
+      (source.entity !== null || source.mixedRecordSource) &&
+      admits(source, {}, scope),
+  );
+  const batches = await withOperationReadBudget(
+    true,
+    ledgerCandidateReadBudgetMs,
+    () =>
+      mapConcurrently(ledgerBatches(sources), 3, async (batch) => {
+        try {
+          return await readLedgerBatch(db, composition, batch, scope, read);
+        } catch (error) {
+          if (!(error instanceof Error) || !workReadFailure(error)) throw error;
+          return {
+            candidates: [],
+            partial: batch.map(
+              (source) =>
+                `${source.inputLabel ?? source.id} did not load in time.`,
+            ),
+          };
+        }
+      }),
+  );
+  const bySource = new Map(sources.map((source) => [source.id, source]));
+  return {
+    candidates: batches.flatMap((batch) => batch.candidates),
+    partial: [
+      ...batches.flatMap((batch) => batch.partial),
+      ...((await composition.incompleteDiagnosticSources?.()) ?? [])
+        .filter(({ key }) => bySource.has(key))
+        .map(
+          ({ key, state }) =>
+            `${bySource.get(key)?.inputLabel ?? key}: ${state}.`,
+        ),
+    ],
+  };
 }
 
 async function hydrateCausePage(

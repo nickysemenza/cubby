@@ -127,6 +127,47 @@ export function uncutTitle(
     : label.replace(/\s+/gu, " ").trim();
 }
 
+const escapeRegExp = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/** Replace printed occurrences of known multi-word item titles with a neutral
+ * separator so product names like "Sugar Substitute" or "Replacement Filter"
+ * do not masquerade as surrounding status text. */
+export function stripNamedTitles(
+  text: string,
+  names: readonly string[],
+): string {
+  const candidates = [
+    ...new Set(
+      names.flatMap((name) => {
+        const trimmed = name.trim();
+        const base = lineProductName(trimmed);
+        return base && base !== trimmed ? [trimmed, base] : [trimmed];
+      }),
+    ),
+  ]
+    .map((candidate) => extractTitleEvidenceTokens(candidate))
+    .filter((tokens) => tokens.length >= 2)
+    .sort(
+      (one, other) =>
+        other.length - one.length ||
+        other.join(" ").length - one.join(" ").length,
+    );
+  let scrubbed = text.normalize("NFC");
+  for (const tokens of candidates) {
+    const pattern = tokens
+      .map((token) =>
+        escapeRegExp(token).replace(/(?<=\p{L})s$/u, "['\u2019]?s"),
+      )
+      .join("[^\\p{L}\\p{N}\\n\\u001F]+");
+    scrubbed = scrubbed.replace(
+      new RegExp(`(?<![\\p{L}\\p{N}])${pattern}(?![\\p{L}\\p{N}])`, "giu"),
+      " | ",
+    );
+  }
+  return scrubbed;
+}
+
 /**
  * What a Run's pages say about one item of the order page it cites. The one
  * destination of the item's exact label can prove a Product. The text around
@@ -172,6 +213,9 @@ export function orderItemEvidence(
    * stores print a code above its title, and some below. */
   const mine: string[] = [];
   const shared: string[] = [];
+  /** Contiguous observed page text around the item (preserving multi-line
+   * phrases across the item line without seeding the bare title). */
+  const context: string[] = [];
   for (const read of pages) {
     const isCited = read.finalUrl === page.finalUrl;
     const sections = [
@@ -184,12 +228,14 @@ export function orderItemEvidence(
     ].map((rows) => rows.map((line) => ({ line, items: named(line) })));
     const isNamed = sections.flat().some(({ items }) => items.includes(title));
     for (const rows of sections) {
-      if (isCited && (!isNamed || rows.every(({ items }) => !items.length)))
-        (titles.size > 1 ? shared : mine).push(
-          rows.map(({ line }) => line).join("\n"),
-        );
+      if (isCited && (!isNamed || rows.every(({ items }) => !items.length))) {
+        const joined = rows.map(({ line }) => line).join("\n");
+        (titles.size > 1 ? shared : mine).push(joined);
+        if (joined) context.push(joined);
+      }
       let above: string[] = [];
       let between: string[] = [];
+      let block: string[] = [];
       for (const row of [...rows, null]) {
         if (row && !row.items.length) {
           between.push(row.line);
@@ -197,15 +243,21 @@ export function orderItemEvidence(
         }
         const items = row?.items ?? [];
         const around = new Set([...above, ...items]);
-        if (around.has(title))
+        if (around.has(title)) {
           (around.size > 1 ? shared : mine).push(between.join("\n"));
+          block.push(...between);
+        }
         if (above.includes(title)) lines.push(...between);
         if (row && items.includes(title)) {
+          block.push(row.line);
           if (items.length > 1) shared.push(row.line);
           else {
             own.push(row.line);
             lines.push(row.line);
           }
+        } else if (above.includes(title)) {
+          context.push(block.join("\n"));
+          block = [];
         }
         above = items;
         between = [];
@@ -232,6 +284,7 @@ export function orderItemEvidence(
     lines,
     mine,
     shared,
+    context,
   };
 }
 export type OrderItemEvidence = ReturnType<typeof orderItemEvidence>;

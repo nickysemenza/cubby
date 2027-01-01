@@ -76,15 +76,6 @@ function parseDeliveryStatus(
   return null;
 }
 
-/** Extract the quiet relative freshness ("36 minutes ago") from an estimate's "Last seen … · <rel>" line. */
-function estimateFreshness(row: ReportRecordRow | undefined): string | null {
-  const seen = row?.lines?.find((line) => line.text.startsWith("Last seen "));
-  if (!seen) return null;
-  const parts = seen.text.split(" · ");
-  const relative = parts.at(-1)?.trim();
-  return relative && relative !== seen.text ? `Checked ${relative}` : null;
-}
-
 /** The newest scan's first evidence line is its normalized city or facility. */
 function latestScanLocation(row: ReportRecordRow | undefined): string | null {
   const line = row?.lines?.find(
@@ -226,14 +217,15 @@ function ShipmentStatusHeader({
     fieldValueOf(record.fields.expectedDeliveryDate) ?? null;
   const expectedDeliveryWindow =
     fieldValueOf(record.fields.expectedDeliveryWindow) ?? null;
-  const lastEventDate = fieldValueOf(record.fields.lastEventDate) ?? null;
   const status = parseDeliveryStatus(deliveryStatus);
   const meta = status ? STATUS_META[status] : null;
   const label = status ? SHIPMENT_STATUS_LABELS[status] : null;
   const primaryEstimate = estimatesBlock?.rows[0];
   const conflicts = estimatesBlock?.rows.slice(1) ?? [];
 
-  const latestDay = latestScan ? rowCalendarDay(latestScan) : lastEventDate;
+  // The tracking timeline is restricted to actual observations. The generic
+  // event summary also includes forecasts, so never use it for a scan date.
+  const latestDay = latestScan ? rowCalendarDay(latestScan) : null;
   const formatDayLabel = (day: string) =>
     formatCalendarDay(
       day,
@@ -269,7 +261,6 @@ function ShipmentStatusHeader({
         : null;
 
   const location = latestScanLocation(latestScan);
-  const freshness = estimateFreshness(primaryEstimate);
   const metaItems = [
     location ? { key: "loc", node: <span>{location}</span> } : null,
     record.trackingNumber
@@ -284,10 +275,10 @@ function ShipmentStatusHeader({
           ),
         }
       : null,
-    freshness
+    latestDay && status !== "delivered"
       ? {
-          key: "freshness",
-          node: <span className="text-muted-foreground">{freshness}</span>,
+          key: "scan",
+          node: <span>Last tracking event {formatDayLabel(latestDay)}</span>,
         }
       : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
@@ -404,7 +395,9 @@ export function ShipmentTrackingSlot({
       <ShipmentStatusHeader
         record={record}
         estimatesBlock={estimatesBlock}
-        latestScan={timelineBlock?.rows[0]}
+        latestScan={timelineBlock?.rows.find(
+          (row) => rowCalendarDay(row) !== null,
+        )}
       />
 
       {timelineBlock ? (

@@ -168,8 +168,18 @@ export class DatabaseFreshnessDurableObject
     };
   }
 
-  async readObservabilitySnapshot(key: string) {
-    const stored = this.snapshots
+  async readObservabilitySnapshot(key: string, readOnly = false) {
+    const sql = readOnly ? this.ctx.storage.sql : this.snapshots;
+    if (readOnly && !this.snapshotsInitialized) {
+      const table = sql
+        .exec(
+          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'observability_snapshots'",
+        )
+        .toArray()[0];
+      if (!table) return null;
+      this.snapshotsInitialized = true;
+    }
+    const stored = sql
       .exec<ObservabilitySnapshot>(
         // A mark deferred past a cooldown (see `deferredDirtySql`) counts once due.
         "SELECT version, computed_at AS computedAt, (dirty <> 0 AND dirty <= ?) AS dirty, payload FROM observability_snapshots WHERE key = ?",
@@ -178,8 +188,8 @@ export class DatabaseFreshnessDurableObject
       )
       .toArray()[0];
     // Register a cold key so invalidations during its first compute survive publication.
-    if (!stored)
-      this.snapshots.exec(
+    if (!stored && !readOnly)
+      sql.exec(
         "INSERT INTO observability_snapshots (key,version,computed_at,payload) VALUES (?,0,'','')",
         key,
       );

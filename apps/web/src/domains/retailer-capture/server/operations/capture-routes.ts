@@ -35,6 +35,7 @@ import {
   stageBrowserUploads,
 } from "~/domains/image/server/repo/image-storage";
 import { upsertOutingSet } from "~/domains/outing/server/repo/outing";
+import { reserveCaptureForOrder } from "~/domains/product/server/repo/unattended-product-research";
 import { attachProjectResources } from "~/domains/project/server/repo/tools";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
@@ -1471,18 +1472,33 @@ export function captureDepsForDatabase(
         after: cursor ? parseEntityId("run", cursor) : null,
       };
       try {
-        let purchaseGap: ReturnType<typeof admitPurchaseGap> | undefined;
-        const admitGap = () => (purchaseGap ??= admitPurchaseGap(db, grant));
+        const now = new Date();
+        let boostedGap: ReturnType<typeof admitPurchaseGap> | undefined;
+        let currentGap: ReturnType<typeof admitPurchaseGap> | undefined;
+        const admitBoosted = () =>
+          (boostedGap ??= admitPurchaseGap(db, grant, now, "boosted"));
+        const admitCurrent = () =>
+          (currentGap ??= admitPurchaseGap(db, grant, now, "current"));
+        // Order-only Capture can claim its reserved turn before new boosted work.
+        const orderFirst =
+          productResearch && (await reserveCaptureForOrder(db, grant.member));
+        if (productResearch && !orderFirst && (await admitBoosted()))
+          return scan.next;
         const admitted =
           productResearch &&
           (await admitProductCaptureResearch(
             db,
             grant,
-            undefined,
+            now,
             scan,
-            admitGap,
+            orderFirst ? admitBoosted : admitCurrent,
           ));
-        if (!admitted) await admitGap();
+        if (
+          !admitted &&
+          !(orderFirst && (await admitBoosted())) &&
+          !(await admitCurrent())
+        )
+          await admitPurchaseGap(db, grant, now, "historical");
       } catch (error) {
         gapLog.warn("admission failed", { error });
       }

@@ -5,6 +5,7 @@
  * targeted search falls through to whole-mailbox history or searches a Vendor
  * name; completed coverage keeps chaining passes; one mailbox starves another. */
 import { runEntityId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
@@ -13,11 +14,14 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readDiscoveryEmailAudit } from "~/domains/email/server/repo/discovery-email-audit";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { withMailSearchProgress } from "~/domains/purchase-import/server/repo/gmail/search-progress";
 import {
   setHistoricalMailImport,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
 import * as runProgress from "~/domains/run/server/repo/run-progress";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -30,6 +34,7 @@ import {
   orderMail,
   orderMailAttachment,
   run,
+  shipmentTrackingKey,
 } from "~/server/db/schema";
 import { isTransientConnectionError } from "~/server/errors/db-errors";
 import {
@@ -41,7 +46,7 @@ import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import { GmailAuthorizationError } from "../../repo/gmail/tokens";
-import type { GmailProvider } from "../../repo/gmail/types";
+import { GmailApiError, type GmailProvider } from "../../repo/gmail/types";
 import { startMailImport } from "../../repo/mail-import-run";
 import { readMailRunRoster } from "../../repo/mail-run-membership";
 import {
@@ -175,6 +180,95 @@ describe("scheduled Gmail discovery", () => {
     if (!row) throw new Error("Synthetic run missing");
     return row;
   };
+
+  it.each([false, true])(
+    "honors a mailbox switch turned off after planning (broad: %s)",
+    async (broad) => {
+      const party = await connectMailbox();
+      const mailboxId = "synthetic-google-subject";
+      let planned = false;
+      await startMailDiscovery(ctx.db, {
+        ...(broad && {
+          broad: true,
+          scheduledBroad: true,
+          target: {
+            ledgerPartyId: party.id,
+            userId: ctx.actor.userId,
+            mailboxId,
+          },
+        }),
+        pageTransaction: async (work) => {
+          const result = await work(ctx.db);
+          if (
+            !planned &&
+            Array.isArray(result) &&
+            result.length > 0 &&
+            result[0]?.mailboxId === mailboxId
+          ) {
+            planned = true;
+            await setMailImport(ctx.db, { mailboxId, enabled: false });
+          }
+          return result;
+        },
+      });
+      expect(planned).toBe(true);
+      expect(await created()).toEqual([]);
+      expect(await getDb(ctx.db).select().from(mailboxCursor)).toEqual([]);
+    },
+  );
+
+  it("finishes an admitted search after disabling the mailbox without starting the next search", async () => {
+    await connectMailbox();
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Second Seed",
+      orderEmailSenders: ["orders@second.example.test"],
+    });
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Third Seed",
+      orderEmailSenders: ["orders@third.example.test"],
+    });
+    await startMailDiscovery(ctx.db);
+    const [catchup] = await created();
+    const empty = ports(
+      gmail({ listMessages: async () => ({ messages: [] }) }),
+    );
+    await listMailDiscovery(ctx.db, catchup!, empty);
+    await saveMailDiscoveryBatch(ctx.db, catchup!, 0, empty);
+    await finishMailDiscovery(ctx.db, catchup!);
+    await continueMailDiscovery(ctx.db, catchup!);
+    const [, first] = await created();
+    const listMessages = vi
+      .fn<GmailProvider["listMessages"]>()
+      .mockResolvedValueOnce({ messages: [], nextPageToken: "page-two" })
+      .mockResolvedValueOnce({ messages: [] });
+    const provider = ports(gmail({ listMessages }));
+    expect(await listMailDiscovery(ctx.db, first!, provider)).toEqual({
+      kind: "listed",
+      more: true,
+    });
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-google-subject",
+      enabled: false,
+    });
+    await saveMailDiscoveryBatch(ctx.db, first!, 0, provider);
+    expect(await listMailDiscovery(ctx.db, first!, provider)).toEqual({
+      kind: "listed",
+      more: false,
+    });
+    await saveMailDiscoveryBatch(ctx.db, first!, 1, provider);
+    await finishMailDiscovery(ctx.db, first!);
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(cursor?.coverage?.scoped).toContainEqual(
+      expect.objectContaining({
+        completed: false,
+        pageToken: null,
+      }),
+    );
+    await continueMailDiscovery(ctx.db, first!);
+    expect(listMessages).toHaveBeenCalledTimes(2);
+    expect((await readRun(first!.runId)).status).toBe("completed");
+    expect(await created()).toHaveLength(2);
+  });
   const ports = (provider: GmailProvider): DiscoveryPorts => ({
     providerForUser: async () => provider,
     triage: async () => "related",
@@ -440,6 +534,54 @@ describe("scheduled Gmail discovery", () => {
       expect(searches.length > 1).toBe(history);
     },
   );
+  it("uses the mailbox forecast to pick a boosted search and counts shared searches once", async () => {
+    const party = await connectMailbox({ targeted: false });
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = (merchant: string) =>
+      insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId: card.id,
+        kind: "purchase",
+        merchant,
+        amount: 1000n,
+        postedDate: householdLocalDate(),
+        status: "posted",
+      });
+    await charge("First Shop");
+    await charge("Shared Shop");
+    await charge("Shared Shop");
+    const boosted = await charge("Urgent Shop");
+    await mutateWorkPriority(ctx.db, ctx.actor, party.id, {
+      id: boosted.shortcode,
+      check: "financial_transaction_allocation",
+      intent: "boost",
+      reason: "Synthetic priority.",
+      revision: null,
+    });
+    const mailboxId = "synthetic-google-subject";
+    const [forecast] = await withMailSearchProgress(ctx.db, party.id, [
+      { mailboxId },
+    ]);
+    expect(forecast?.searches.nextPending.map(({ query }) => query)).toEqual([
+      '"urgent shop"',
+      '"first shop"',
+      '"shared shop"',
+    ]);
+    expect(forecast?.searches.charges).toEqual({ completed: 0, total: 3 });
+    await startMailDiscovery(ctx.db);
+    const [first] = await created();
+    const listMessages = vi.fn(async () => ({ messages: [] }));
+    await listMailDiscovery(ctx.db, first!, ports(gmail({ listMessages })));
+    expect(listMessages).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        query: expect.stringContaining('"urgent shop"'),
+      }),
+    );
+  });
+
   it("queues the second selected search behind an intervening new-mail pass", async () => {
     const party = await connectMailbox();
     await setHistoricalMailImport(ctx.db, false);
@@ -621,26 +763,55 @@ describe("scheduled Gmail discovery", () => {
           ),
         );
         const row = await readRun(params.runId);
+        const wakeups = queue.runSteps(params.runId);
+        const continuations = outcomes.filter(
+          ({ status }) => status === "continued",
+        ).length;
+        expect(wakeups).toHaveLength(continuations);
+        for (const wakeup of wakeups)
+          expect(wakeup).toMatchObject({
+            purpose: "mail_discovery",
+            reason: "next_page",
+          });
         if (row.status === "completed") break;
         expect(row.status).toBe("running");
-        expect(outcomes.some((outcome) => outcome.status === "continued")).toBe(
-          true,
-        );
+        expect(continuations).toBeGreaterThan(0);
         const progress = mailboxDiscoveryProgress.parse(row.progress);
         // Every save keeps the checkpoint the next delivery starts from.
         expect(progress.discoveryStepCursor).toBeTruthy();
+        const seq = progress.discoveryStepSeq ?? 0;
+        // A delivery can read the next checkpoint while its twin is finishing.
+        expect(seq - (seen.at(-1)?.seq ?? 0)).toBe(continuations);
         seen.push({
-          seq: progress.discoveryStepSeq ?? 0,
+          seq,
           pagesDone: progress.pagesDone,
           offset: progress.page?.messageOffset ?? 0,
           attempt: progress.attempt,
         });
-        expect(queue.runStep(params.runId)).toMatchObject({
-          reason: "next_page",
-        });
       }
-      expect((await readRun(params.runId)).status).toBe("completed");
-      expect(seen.some(({ offset }) => offset === 5)).toBe(true);
+      const completed = await readRun(params.runId);
+      const expectedIds = pages.flat().sort();
+      expect(completed).toMatchObject({
+        status: "completed",
+        progress: {
+          pagesDone: pages.length,
+          attempt: params.attempt,
+          saved: expectedIds.length,
+        },
+      });
+      const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+      expect(cursor?.coverage?.scoped[0]).toMatchObject({
+        completed: true,
+        emailCount: expectedIds.length,
+      });
+      expect(completed.progressEventIds).toEqual([
+        ...pages.map((_, index) => `gmail:${params.attempt}:page:${index}`),
+        `gmail:${params.attempt}:completed`,
+      ]);
+      // Two deliveries can finish both batches before we observe the first page.
+      const firstBatch = seen.filter(({ seq }) => seq === 2);
+      expect(firstBatch.length).toBeGreaterThanOrEqual(copies === 1 ? 1 : 0);
+      for (const checkpoint of firstBatch) expect(checkpoint.offset).toBe(5);
       expect(seen.some(({ pagesDone }) => pagesDone === 1)).toBe(true);
       expect(new Set(seen.map(({ attempt }) => attempt))).toEqual(
         new Set([params.attempt]),
@@ -648,7 +819,6 @@ describe("scheduled Gmail discovery", () => {
       for (const [index, now] of seen.entries()) {
         const before = seen[index - 1];
         if (!before) continue;
-        expect(now.seq).toBeGreaterThan(before.seq);
         expect(now.pagesDone * 100 + now.offset).toBeGreaterThanOrEqual(
           before.pagesDone * 100 + before.offset,
         );
@@ -657,10 +827,377 @@ describe("scheduled Gmail discovery", () => {
         .select({ messageId: emailTable.messageId })
         .from(emailTable);
       expect(saved.map(({ messageId }) => messageId).sort()).toEqual(
-        pages.flat().sort(),
+        expectedIds,
       );
+      expect(
+        await getDb(ctx.db).select({ id: orderMail.id }).from(orderMail),
+      ).toHaveLength(expectedIds.length);
     },
   );
+
+  it("credits an original published by a sibling delivery before the batch checkpoint", async () => {
+    const { params } = await seed();
+    const provider = gmail();
+    const twinReading = Promise.withResolvers<void>();
+    const originalRetained = Promise.withResolvers<void>();
+    const releasePublisher = Promise.withResolvers<void>();
+    await listMailDiscovery(ctx.db, params, ports(provider));
+
+    const publisher = saveMailDiscoveryBatch(ctx.db, params, 0, {
+      ...ports(
+        gmail({
+          getMessage: async (id) => {
+            await twinReading.promise;
+            return provider.getMessage(id);
+          },
+        }),
+      ),
+      research: async () => {
+        originalRetained.resolve();
+        await releasePublisher.promise;
+        return [];
+      },
+    }).finally(() => originalRetained.resolve());
+    const twin = saveMailDiscoveryBatch(
+      ctx.db,
+      params,
+      0,
+      ports(
+        gmail({
+          getMessage: async (id) => {
+            twinReading.resolve();
+            await originalRetained.promise;
+            return provider.getMessage(id);
+          },
+        }),
+      ),
+    );
+
+    try {
+      expect(await twin).toEqual({ kind: "done" });
+    } finally {
+      twinReading.resolve();
+      releasePublisher.resolve();
+      await publisher;
+    }
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(await readRun(params.runId)).toMatchObject({
+      progress: { pagesDone: 1, saved: 1 },
+    });
+    expect(cursor?.coverage?.scoped[0]).toMatchObject({
+      pageToken: "page-two",
+      emailCount: 1,
+    });
+    expect(
+      await getDb(ctx.db).select({ id: orderMail.id }).from(orderMail),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    { relevance: "related", changed: false, saved: 1, unrelated: 0 },
+    { relevance: "unrelated", changed: false, saved: 0, unrelated: 1 },
+    { relevance: "related", changed: true, saved: 0, unrelated: 0 },
+    { relevance: "unrelated", changed: true, saved: 0, unrelated: 0 },
+  ] as const)(
+    "credits the sibling's $relevance decision after reconciliation (changed bytes: $changed)",
+    async ({ relevance, changed, saved, unrelated }) => {
+      const { party, params } = await seed();
+      const provider = gmail();
+      const classifier = await import("../../service/gmail/uncertain-mail");
+      vi.spyOn(classifier, "classifyUncertainMailFor").mockReturnValue(
+        async (_owner, refs) =>
+          refs.map((ref) => ({
+            ...ref,
+            decision: {
+              disposition: "classified",
+              relevance,
+              kind: "order",
+              evidence: [],
+            },
+          })),
+      );
+      const seam: DiscoveryPorts = {
+        ...ports(provider),
+        triage: undefined,
+        relevance: undefined,
+      };
+      await listMailDiscovery(ctx.db, params, seam);
+      const { promise: published, resolve: signalPublished } =
+        Promise.withResolvers<void>();
+      const { promise: twinFetched, resolve: signalTwinFetched } =
+        Promise.withResolvers<void>();
+      const { promise: reconciled, resolve: signalReconciled } =
+        Promise.withResolvers<void>();
+      const { promise: release, resolve: releasePublisher } =
+        Promise.withResolvers<void>();
+      const reposit =
+        await import("~/domains/email/server/repo/reconcile-email");
+      const reconcile = reposit.reconcileEmail;
+      vi.spyOn(reposit, "reconcileEmail").mockImplementationOnce(
+        async (...args) => {
+          signalPublished();
+          await twinFetched;
+          try {
+            return await reconcile(...args);
+          } finally {
+            signalReconciled();
+            await release;
+          }
+        },
+      );
+      const publisher = saveMailDiscoveryBatch(ctx.db, params, 0, seam).finally(
+        signalPublished,
+      );
+      const research = vi.fn(startMailImport);
+      try {
+        await published;
+        const twin = await saveMailDiscoveryBatch(ctx.db, params, 0, {
+          ...seam,
+          providerForUser: async () =>
+            gmail({
+              getMessage: async (id) => {
+                signalTwinFetched();
+                await reconciled;
+                const original = await provider.getMessage(id);
+                return changed
+                  ? {
+                      ...original,
+                      payload: {
+                        mimeType: "text/plain",
+                        body: {
+                          data: Buffer.from("Different original").toString(
+                            "base64url",
+                          ),
+                        },
+                      },
+                    }
+                  : original;
+              },
+            }),
+          research,
+        });
+        expect(twin).toEqual({ kind: "done" });
+      } finally {
+        signalTwinFetched();
+        releasePublisher();
+        await publisher;
+      }
+      expect(await readRun(params.runId)).toMatchObject({
+        progress: { pagesDone: 1, saved, unrelated },
+      });
+      const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+      expect(cursor?.coverage?.scoped[0]?.emailCount).toBe(saved);
+      const retained = await readRetainedMail(ctx.db, {
+        ledgerPartyIds: [party.id],
+        mailboxId: "synthetic-google-subject",
+      });
+      expect(retained.map(({ content }) => content.bodyText)).toEqual(
+        relevance === "related" ? ["Your service subscription renewed"] : [],
+      );
+      expect(
+        research.mock.calls.flatMap(([, input]) => input.messageIds),
+      ).toEqual(saved ? retained.map(({ id }) => id) : []);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(run)
+          .where(eq(run.purpose, "mail_import")),
+      ).toHaveLength(saved);
+    },
+  );
+
+  it("settles a first-seen carrier notice and credits it when a twin checkpoints the page", async () => {
+    const { params } = await seed();
+    const tracking = "9400111111111111111111";
+    const provider = gmail({
+      listMessages: async () => ({
+        messages: [{ id: "carrier" }, { id: "source-one" }],
+        nextPageToken: "page-two",
+      }),
+      getMessage: async (id) =>
+        id === "carrier"
+          ? {
+              id,
+              internalDate: "1788220800000",
+              payload: {
+                mimeType: "text/plain",
+                headers: [
+                  { name: "From", value: "USPS <auto-reply@usps.com>" },
+                  {
+                    name: "Subject",
+                    value: `USPS® Expected Delivery on Friday, March 27, 2026 arriving by 9:00pm ${tracking}`,
+                  },
+                ],
+                body: {
+                  data: Buffer.from(`Tracking ${tracking}`).toString(
+                    "base64url",
+                  ),
+                },
+              },
+            }
+          : gmail().getMessage(id),
+    });
+    await listMailDiscovery(ctx.db, params, ports(provider));
+    const nextOriginal = Promise.withResolvers<void>();
+    const releasePublisher = Promise.withResolvers<void>();
+    const publisher = saveMailDiscoveryBatch(
+      ctx.db,
+      params,
+      0,
+      ports({
+        ...provider,
+        getMessage: async (id) => {
+          if (id === "source-one") {
+            nextOriginal.resolve();
+            await releasePublisher.promise;
+          }
+          return provider.getMessage(id);
+        },
+      }),
+    ).finally(() => nextOriginal.resolve());
+    const research = vi.fn(startMailImport);
+    try {
+      await nextOriginal.promise;
+      const [carrier] = await getDb(ctx.db).select().from(emailTable);
+      expect(carrier).toMatchObject({
+        messageId: "carrier",
+        status: "completed",
+      });
+      expect(
+        await getDb(ctx.db).select().from(shipmentTrackingKey),
+      ).toHaveLength(1);
+      expect(
+        await saveMailDiscoveryBatch(ctx.db, params, 0, {
+          ...ports(provider),
+          research,
+        }),
+      ).toEqual({ kind: "done" });
+    } finally {
+      releasePublisher.resolve();
+      await publisher;
+    }
+    expect(await readRun(params.runId)).toMatchObject({
+      progress: { pagesDone: 1, saved: 2 },
+    });
+    const [merchant] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.messageId, "source-one"));
+    expect(
+      research.mock.calls.flatMap(([, input]) => input.messageIds),
+    ).toEqual([merchant?.orderMailId]);
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(cursor?.coverage?.scoped[0]?.emailCount).toBe(2);
+  });
+
+  it("does not credit the same original when a different Run published it", async () => {
+    const { party, params } = await seed();
+    const other = await insertWithShortcode(ctx.db, "run", {
+      purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      trigger: "manual",
+      status: "running",
+      ledgerPartyId: party.id,
+      actorUserId: ctx.actor.userId,
+      actorName: party.name,
+      actorEmail: "other@example.test",
+      actorLedgerPartyShortcode: party.shortcode,
+    });
+    const provider = gmail();
+    const publish = ports(provider);
+    const seam = ports(
+      gmail({
+        getMessage: async (messageId) => {
+          const outcome = await ingestGmailMessages(ctx.db, provider, {
+            ledgerPartyId: party.id,
+            mailboxId: "synthetic-google-subject",
+            messageIds: [messageId],
+            runId: other.id,
+            isolatedDiscovery: true,
+            triage: publish.triage,
+            relevance: publish.relevance,
+            storage: publish.storage,
+          });
+          expect(outcome.saved).toEqual([messageId]);
+          return provider.getMessage(messageId);
+        },
+      }),
+    );
+    await listMailDiscovery(ctx.db, params, seam);
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+      kind: "done",
+    });
+    expect(await readRun(params.runId)).toMatchObject({
+      progress: { pagesDone: 1, saved: 0 },
+    });
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(cursor?.coverage?.scoped[0]).toMatchObject({ emailCount: 0 });
+  });
+
+  it.each(["deleted", "excluded"] as const)(
+    "credits a sibling's %s message when both deliveries see the removal",
+    async (removed) => {
+      const { params } = await seed();
+      const base = gmail({
+        listMessages: async () => ({
+          messages: [{ id: "removed" }, { id: "source-one" }],
+        }),
+      });
+      const getMessage: GmailProvider["getMessage"] = async (id) => {
+        if (id !== "removed") return base.getMessage(id);
+        if (removed === "deleted")
+          throw new GmailApiError({ status: 404, message: "Not found" });
+        return { ...(await base.getMessage(id)), labelIds: ["TRASH"] };
+      };
+      await listMailDiscovery(ctx.db, params, ports(base));
+      const twinReading = Promise.withResolvers<void>();
+      const removalPublished = Promise.withResolvers<void>();
+      const releasePublisher = Promise.withResolvers<void>();
+      const publisher = saveMailDiscoveryBatch(
+        ctx.db,
+        params,
+        0,
+        ports({
+          ...base,
+          getMessage: async (id) => {
+            if (id === "removed") await twinReading.promise;
+            else {
+              removalPublished.resolve();
+              await releasePublisher.promise;
+            }
+            return getMessage(id);
+          },
+        }),
+      ).finally(() => removalPublished.resolve());
+      try {
+        expect(
+          await saveMailDiscoveryBatch(
+            ctx.db,
+            params,
+            0,
+            ports({
+              ...base,
+              getMessage: async (id) => {
+                if (id === "removed") {
+                  twinReading.resolve();
+                  await removalPublished.promise;
+                }
+                return getMessage(id);
+              },
+            }),
+          ),
+        ).toEqual({ kind: "done" });
+      } finally {
+        twinReading.resolve();
+        releasePublisher.resolve();
+        await publisher;
+      }
+      expect(await readRun(params.runId)).toMatchObject({
+        progress: { pagesDone: 1, [removed]: 1 },
+      });
+    },
+  );
+
   it("keeps recovery metadata through batch saves and refuses a save whose offset moved", async () => {
     const { params } = await seed();
     const ids = Array.from({ length: 11 }, (_, index) => `kept-${index}`);
@@ -770,6 +1307,130 @@ describe("scheduled Gmail discovery", () => {
       );
     },
   );
+
+  it("checks the frozen batch before admitting originals retained by earlier batches", async () => {
+    const { params } = await seed();
+    const provider = gmail({
+      listMessages: async () => ({
+        messages: Array.from({ length: 6 }, (_, index) => ({
+          id: `source-${index}`,
+        })),
+      }),
+    });
+    await listMailDiscovery(ctx.db, params, ports(provider));
+    expect(
+      await saveMailDiscoveryBatch(ctx.db, params, 0, ports(provider)),
+    ).toEqual({
+      kind: "more",
+    });
+    const research = vi.fn(startMailImport);
+    const stale = gmail({
+      getMessage: async (id) => {
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            progress: sql`${run.progress} #- '{page}'::text[]`,
+          })
+          .where(eq(run.id, params.runId));
+        return { ...(await provider.getMessage(id)), labelIds: ["SENT"] };
+      },
+    });
+    expect(
+      await saveMailDiscoveryBatch(ctx.db, params, 0, {
+        ...ports(stale),
+        research,
+      }),
+    ).toEqual({ kind: "stopped" });
+    expect(research).not.toHaveBeenCalled();
+  });
+
+  it("stops a late candidate preview after a twin completes the discovery Run", async () => {
+    const { params } = await seed();
+    const seam = ports(
+      gmail({
+        listMessages: async () => ({ messages: [{ id: "source-one" }] }),
+      }),
+    );
+    await listMailDiscovery(ctx.db, params, seam);
+    const runtime =
+      await import("../../service/gmail/candidate-extraction-runtime");
+    const choose = runtime.productionCandidateChoice;
+    const preview = vi
+      .spyOn(runtime, "productionCandidateChoice")
+      .mockImplementationOnce(async (...args) => {
+        expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+          kind: "done",
+        });
+        await finishMailDiscovery(ctx.db, params);
+        return choose(...args);
+      });
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+      kind: "stopped",
+    });
+    expect(preview).toHaveBeenCalled();
+    expect(await readRun(params.runId)).toMatchObject({
+      status: "completed",
+      progress: { pagesDone: 1, saved: 1 },
+    });
+  });
+
+  it("credits broad discovery's compact unrelated message through a twin checkpoint", async () => {
+    const party = await connectMailbox({ targeted: false });
+    await startMailDiscovery(ctx.db, {
+      broad: true,
+      requestedBy: ctx.actor,
+      target: {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        mailboxId: "synthetic-google-subject",
+      },
+    });
+    const [params] = await created();
+    if (!params) throw new Error("Synthetic broad Run missing");
+    const provider = gmail({
+      getMessage: async (id) => ({
+        id,
+        payload: {
+          mimeType: "text/plain",
+          headers: [{ name: "From", value: "email@email.monarch.com" }],
+          body: {
+            data: Buffer.from("Synthetic account alert").toString("base64url"),
+          },
+        },
+      }),
+    });
+    const seam: DiscoveryPorts = { providerForUser: async () => provider };
+    await listMailDiscovery(ctx.db, params, seam);
+    const acquisition = await import("../../repo/gmail/admitted-source");
+    const publish = acquisition.publishHistoryAcquisitionBatch;
+    const committed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(
+      acquisition,
+      "publishHistoryAcquisitionBatch",
+    ).mockImplementationOnce(async (...args) => {
+      const result = await publish(...args);
+      committed.resolve();
+      await release.promise;
+      return result;
+    });
+    const publisher = saveMailDiscoveryBatch(ctx.db, params, 0, seam).finally(
+      () => committed.resolve(),
+    );
+    try {
+      await committed.promise;
+      expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+        kind: "done",
+      });
+    } finally {
+      release.resolve();
+      await publisher;
+    }
+    expect(await readRun(params.runId)).toMatchObject({
+      progress: { pagesDone: 1, saved: 0, unrelated: 1 },
+    });
+    expect(await getDb(ctx.db).select().from(emailTable)).toEqual([]);
+  });
 
   // A classifier's uncertainty must remain actionable after the page checkpoint;
   // otherwise an unfamiliar acquisition is lost without a Mail import owner.

@@ -213,7 +213,7 @@ describe("Today household refresh", () => {
     ).toHaveAttribute("href", "/system/background?view=queue");
     expect(
       screen.getByRole("link", { name: "1 open question" }),
-    ).toHaveAttribute("href", "/work");
+    ).toHaveAttribute("href", "/work?tab=decide");
     expect(
       screen.getByTestId("caught-up-line").querySelector("[data-tone]"),
     ).toHaveAttribute("data-tone", "warn");
@@ -481,7 +481,7 @@ describe("Today household refresh", () => {
     expect(screen.getByText("4 priority questions")).toBeVisible();
     expect(
       screen.getByRole("link", { name: "3 more groups in Work" }),
-    ).toHaveAttribute("href", "/work");
+    ).toHaveAttribute("href", "/work?tab=decide");
     expect(calls).toEqual([{ summary: true }]);
   });
 
@@ -543,7 +543,7 @@ describe("Today household refresh", () => {
     expect(screen.queryByText("Synthetic optional question")).toBeNull();
     expect(
       screen.getByRole("link", { name: "Review in Work" }),
-    ).toHaveAttribute("href", "/work");
+    ).toHaveAttribute("href", "/work?tab=decide");
   });
 
   it("opens Work Changes on orders: mine, filters by since, switches to everyone, and marks caught up", async () => {

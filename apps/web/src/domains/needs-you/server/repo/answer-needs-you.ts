@@ -1687,22 +1687,12 @@ async function applyDismissAction(
   action: NeedsYouQuestionAction,
 ): Promise<AnswerNeedsYouResult> {
   // Any member may dismiss another's question, so the row says who did.
-  const [closed] = await repositoryQueries(tx)
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      answeredActionId: action.id,
-      answeredByUserId: actor.userId,
-      answeredAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(needsYouQuestion.id, row.id),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning({ id: needsYouQuestion.id });
+  const closed = await markNeedsYouAnswered(tx, {
+    id: row.id,
+    actionId: action.id,
+    userId: actor.userId,
+    status: "dismissed",
+  });
   if (!closed) {
     throw createAppError(
       "JOB_NOT_FOUND",

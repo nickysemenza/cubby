@@ -40,6 +40,7 @@ export const purchaseMissesItems = (unless?: SQL) =>
 
 export const purchaseMissingItemsWorkSource = recordWorkSource({
   id: "purchase-missing-items",
+  outcomeCheck: "purchase_itemization",
   entity: "purchase",
   family: "research",
   executor: "human",

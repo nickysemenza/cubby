@@ -7,8 +7,11 @@ import type { ListRenderer, ListRowOf } from "../list-renderer-types";
 
 type RunRow = ListRowOf<"run">;
 
-const costLabel = (row: RunRow) =>
-  fieldValueOf(row.fields.chargedCostLabel) ?? null;
+const costLabel = (row: RunRow) => {
+  // Folded table rows have no fields, and projected reads can omit the label.
+  const label = row.fields?.chargedCostLabel;
+  return label ? fieldValueOf(label) : null;
+};
 
 const aiCost: ListRenderer<"run"> = (helper) =>
   createCubbyColumnCollection((add) => {

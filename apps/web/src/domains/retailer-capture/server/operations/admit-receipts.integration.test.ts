@@ -1,3 +1,4 @@
+import { systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor, type PurchaseId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -13,6 +14,8 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -39,6 +42,7 @@ import * as mailOffers from "../repo/order-mail";
 import * as admission from "../repo/repair-admission";
 import { readUndoableWrites } from "../repo/repair-writes";
 import { admitReceipts } from "./admit-purchase-gap";
+import { discardSyntheticAdmission } from "./admit-purchase-gap.fixtures";
 import {
   enqueueBrowserCommand,
   loadActivePurchaseRepairRun,
@@ -323,6 +327,44 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     expect((await admitted()).input.purchaseId).toBe(old.target.id);
   });
 
+  it("finds a readable receipt past 100 newer purchases paid in parts", async () => {
+    const home = await household();
+    const today = householdLocalDate(new Date());
+    const { target } = await charged(home, { date: shiftPlainDate(today, -1) });
+    const blocked = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      Array.from({ length: 100 }, () => ({
+        vendorId: home.vendor.id,
+        purchaserOverrideId: home.party.id,
+        itemizationExpectation: "required" as const,
+        date: today,
+      })),
+      systemActor(),
+    );
+    for (const amount of [1000n, 2000n]) {
+      const transaction = await seedBankTransaction(ctx.db, {
+        accountId: home.card.id,
+        kind: "purchase",
+        status: "posted",
+        amount,
+        transactionDate: today,
+        postedDate: today,
+        merchant: home.vendor.name,
+      });
+      await q()
+        .insert(financialTransactionAllocation)
+        .values(
+          blocked.map(({ id }) => ({
+            purchaseId: id,
+            transactionId: transaction.id,
+            amountMinor: amount / BigInt(blocked.length),
+          })),
+        );
+    }
+    expect((await admitted()).input.purchaseId).toBe(target.id);
+  });
+
   it("tries a purchase without a linked receipt once, and only from its store's mail", async () => {
     const home = await household();
     const { target } = await charged(
@@ -501,7 +543,7 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     expect(await admit()).toBeNull();
     await end(byHand, "failed");
     const again = await admitted();
-    await q().delete(run).where(eq(run.id, again.id));
+    await discardSyntheticAdmission(ctx.db, eq(run.id, again.id));
     await end(byHand);
     expect(await admit()).toBeNull();
     await receive(home, target, { mark: "b" });
@@ -577,7 +619,7 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     const active = await admitted();
     await recordBillingUndo(target.id);
     expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).toBeNull();
-    await q().delete(run).where(eq(run.id, active.id));
+    await discardSyntheticAdmission(ctx.db, eq(run.id, active.id));
     expect(await admit()).toBeNull();
   });
 
@@ -669,7 +711,7 @@ describe("a repair Run that Cubby starts for a receipt", () => {
       await expect(itemize(active, target, mail.cite)).rejects.toThrow(
         "no longer active",
       );
-      await q().delete(run).where(eq(run.id, active.id));
+      await discardSyntheticAdmission(ctx.db, eq(run.id, active.id));
       expect(await admit()).toBeNull();
     });
 

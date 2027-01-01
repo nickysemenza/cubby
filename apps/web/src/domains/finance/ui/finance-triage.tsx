@@ -283,7 +283,7 @@ function FinanceWorkHandoff() {
         <div className="flex flex-wrap items-center gap-2">
           <Link
             to="/work"
-            search={{ domain: "finance" }}
+            search={{ tab: "decide", domain: "finance" }}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
             Open Finance questions in Work

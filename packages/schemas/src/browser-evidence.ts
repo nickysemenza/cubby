@@ -142,6 +142,13 @@ const browserEvidenceClaim = z.strictObject({
   lease: z.uuid(),
   expiresAt: z.iso.datetime(),
   target: browserEvidenceTarget,
+  /** Public target for builds which opt in to showing the browser step. */
+  shipment: z
+    .strictObject({
+      shortcode: shipmentShortcode,
+      lastEventDay: z.iso.date().nullable(),
+    })
+    .optional(),
 });
 export type BrowserEvidenceClaim = z.infer<typeof browserEvidenceClaim>;
 
@@ -153,6 +160,14 @@ export const browserTrackingStatus = z.enum([
   "exception",
 ]);
 type BrowserTrackingStatus = z.infer<typeof browserTrackingStatus>;
+
+/** Earliest next check after a verified result. Browser and server gates still apply. */
+export function browserTrackingRefreshIntervalMs(
+  status: BrowserTrackingStatus,
+) {
+  if (status === "delivered") return null;
+  return (status === "out_for_delivery" ? 1 : 4) * 60 * 60_000;
+}
 
 export const browserEvidenceRefusal = z.enum([
   "permission",
@@ -258,6 +273,7 @@ export const evidenceClaimRequest = z.strictObject({
   /** Granted tracking site origins (exact HTTPS origins). */
   trackingOrigins: z.array(httpsOrigin).max(20).optional(),
   resumeParcel: runShortcode.optional(),
+  includeShipment: z.literal(true).optional(),
 });
 export const browserEvidenceRequest = z.discriminatedUnion("action", [
   evidenceClaimRequest,

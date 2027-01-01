@@ -172,7 +172,7 @@ export const purchaseImportHandlers = implementOperationDomain(
     setMailImport: (context, input) => changeMailImport(context, input),
     setHouseholdReceiptLookup: (context, input) =>
       changeHouseholdReceiptLookup(context, input),
-    setMailHistory: (context, { enabled }) => setMailHistory(context, enabled),
+    setMailHistory: (context, input) => setMailHistory(context, input),
     discoverMail: (context, input) =>
       startMemberMailDiscovery(context, input.mailboxId, {
         broad: false,

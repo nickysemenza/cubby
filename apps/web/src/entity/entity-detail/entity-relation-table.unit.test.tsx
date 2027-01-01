@@ -1,3 +1,4 @@
+import type { DataQuality } from "@cubby/schemas/data-quality";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import {
   purchaseProductOut,
@@ -21,7 +22,10 @@ import {
 import { installFeatures } from "~/domains/registry";
 import { createEntityMutationPort } from "~/entity/editing/use-entity-commands";
 import { entityMetadata } from "~/entity/metadata";
-import type { EntityListInputByEntity } from "~/entity/model/list-contracts";
+import type {
+  EntityListInputByEntity,
+  EntitySelectedListResultByEntity,
+} from "~/entity/model/list-contracts";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
@@ -285,6 +289,98 @@ describe("EntityRelationTable", () => {
     expect(planned).toHaveTextContent("Planned");
     expect(planned).not.toHaveTextContent("Acquired");
     expect(reads).toBe(1);
+  });
+
+  it("projects and shows Product quality in the Purchase Products tab", async () => {
+    const id = testShortcode("product", "scored-product");
+    const selectedFields: (readonly string[] | undefined)[] = [];
+    const product = mock(productListItem, {
+      seed: 1,
+      overrides: { id, name: "Scored product" },
+    });
+    const quality: DataQuality = {
+      status: "defect",
+      score: 42,
+      passed: 2,
+      missing: 1,
+      exempt: 1,
+      gaps: [],
+      exceptions: [],
+      facets: [],
+      relatedGaps: [],
+      relatedExceptions: [],
+    };
+    const list = entityList.list.withTransport(
+      async ({
+        input,
+      }): Promise<EntitySelectedListResultByEntity["product"]> => {
+        selectedFields.push(input.fields);
+        return {
+          selectedFields: input.fields ?? [],
+          items: [
+            {
+              ...product,
+              fields: input.fields?.includes("dataQuality")
+                ? {
+                    dataQuality: {
+                      current: {
+                        assignment: null,
+                        controls: { kind: "readonly", reason: "computed" },
+                      },
+                      result: {
+                        kind: "live",
+                        decision: {
+                          outcome: { kind: "value", value: quality },
+                          provenance: { kind: "computed" },
+                        },
+                      },
+                    },
+                  }
+                : {},
+            },
+          ],
+          meta: {
+            hasNextPage: false,
+            pageIndex: 0,
+            pageSize: 50,
+            totalCount: 1,
+            sums: {},
+          },
+        };
+      },
+    );
+    const relation = entityGraph.relation.withTransport(async () => ({
+      entity: "purchase",
+      relation: "products",
+      id: "PUR-TEST",
+      totalCount: 0,
+      items: [],
+    }));
+    render(
+      <EntityRelationTable
+        plan={planFor("purchase", "products")}
+        recordId={testShortcode("purchase", "PUR-TEST")}
+        title="Products"
+        declaredOnly
+        fillViewport
+        operations={{ list, relation }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const row = await screen.findByRole("row", { name: /Scored product/ });
+    expect(selectedFields[0]).toContain("dataQuality");
+    expect(
+      within(row).getByRole("button", { name: /42\/100.*1 exempt.*problem/i }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Quality column menu" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Hide column" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /42\/100/ })).toBeNull(),
+    );
   });
 
   it("shows the same movement evidence on inverse product purchase rows", async () => {

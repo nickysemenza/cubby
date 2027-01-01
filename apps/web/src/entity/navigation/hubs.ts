@@ -102,7 +102,27 @@ export const HUBS: readonly Hub[] = [
     id: "work",
     label: "Work",
     tabs: [
-      { ...workTab, label: "Needs you", name: "Needs you" },
+      { ...workTab, label: "Ledger", name: "Work ledger" },
+      {
+        ...workTab,
+        search: { tab: "decide" },
+        label: "Decide",
+        name: "Needs you",
+      },
+      {
+        ...workTab,
+        search: { tab: "laptop" },
+        label: "Chrome",
+        name: "Chrome capture",
+        icon: IntegrationIcon,
+      },
+      {
+        ...workTab,
+        search: { tab: "engineering" },
+        label: "Engineering",
+        name: "Extraction review",
+        icon: InfrastructureIcon,
+      },
       {
         to: "/work/research",
         label: "Research",
@@ -425,9 +445,18 @@ export function hubTabForPath(
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const hub = hubByTab.get(path);
   if (!hub) return undefined;
+  const tabSearch =
+    path === "/work" &&
+    (search.question ||
+      search.cluster ||
+      search.piRecord ||
+      search.piRun ||
+      (!search.tab && search.domain))
+      ? { ...search, tab: "decide" }
+      : search;
   const tab = pageForSearch(
     hub.tabs.filter((entry) => entry.to === path),
-    search,
+    tabSearch,
   );
   return tab ? { hub, tab } : undefined;
 }

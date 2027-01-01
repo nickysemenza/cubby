@@ -1,10 +1,6 @@
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySchema } from "@cubby/schemas/entity";
 import {
-  expenseLineBasisSchema,
-  expenseLineKindSchema,
-} from "@cubby/schemas/expense-line-kind";
-import {
   GTIN_KIND,
   GTIN_SOURCE,
   externalIdKind,
@@ -15,6 +11,11 @@ import type { LedgerPartyId, ProductId } from "@cubby/schemas/identifiers";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import {
+  priorityScore,
+  workOutcomeKey,
+  type WorkOutcome,
+} from "@cubby/schemas/work-priority";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
@@ -24,15 +25,14 @@ import {
   type CaptureMember,
 } from "~/domains/retailer-capture/server/repo/grants";
 import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemization-switch";
-import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
-import { quietHoursEnd } from "~/lib/household-date";
+import {
+  boostedWorkRecordIdsSql,
+  readWorkPriorities,
+} from "~/domains/work/server/repo/work-priority";
+import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
-import {
-  actualExpense,
-  expenseAcquisitionSql,
-} from "~/server/db/computed/expense-aggregate-sql";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
 import {
   databaseForTransaction,
@@ -42,14 +42,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  expense,
-  inventoryEntry,
-  product,
-  purchase,
-  run,
-  vendor,
-} from "~/server/db/schema";
+import { inventoryEntry, product, run, vendor } from "~/server/db/schema";
 import {
   catalogResearchDoesNotApply,
   orderCatalogChecks,
@@ -68,9 +61,21 @@ import {
   trustedPublicCatalogBrand,
 } from "./public-product-listing-bindings";
 import { publicProductListingUrl } from "./public-product-listing-source";
+import { productResearchAcquisition } from "./research-acquisition";
 
 export const PRODUCT_RESEARCH_PREFIX = "product-research:";
 const RESEARCH_WRITE_PREFIX = "product-research-write:";
+
+export const PRODUCT_RESEARCH_CHECKS = [
+  "product_brand",
+  "product_external_id",
+  "product_category",
+  "product_nutrition",
+  "product_package_size",
+] as const;
+type ProductResearchCheck = (typeof PRODUCT_RESEARCH_CHECKS)[number];
+
+const DAY_MS = 86_400_000;
 
 type Candidate = {
   id: ProductId;
@@ -85,11 +90,58 @@ type Candidate = {
   baseKey: string;
   ownsPurchase: boolean;
   recent: boolean;
+  createdAt: Date | string;
+  latestItemization: Date | string | null;
+  latestPurchaseDate: string | null;
+  maxCostMinor: string | number | null;
+  gapBrand: boolean;
+  gapExternalId: boolean;
+  gapCategory: boolean;
+  gapNutrition: boolean;
+  gapPackageSize: boolean;
+};
+
+type ResearchCandidateOptions = {
+  /** Set false for read-only previews so scan cursors are never advanced. */
+  advanceCursor?: boolean;
+  /** Yield only explicitly or inherited-boosted candidates without advancing cursors. */
+  boostedOnly?: boolean;
+  now?: Date;
 };
 
 const PAGE_SIZE = 32;
-const scanPosition = z.object({ after: z.uuid() });
+const uuidCursor = z.object({ after: z.uuid() });
 const turnState = z.object({ priorityStarts: z.number().int().nonnegative() });
+
+export async function readUuidCursor(
+  db: Database,
+  key: string,
+): Promise<string | undefined> {
+  const [stored] = await repositoryQueries(db)
+    .select({ payload: observabilitySnapshot.payload })
+    .from(observabilitySnapshot)
+    .where(eq(observabilitySnapshot.key, key));
+  return uuidCursor.safeParse(stored?.payload).data?.after;
+}
+
+export async function advanceUuidCursor(
+  db: Database,
+  key: string,
+  rows: readonly { id: string }[],
+  pageSize: number,
+  after: string | undefined,
+): Promise<void> {
+  const last = rows.length === pageSize ? rows.at(-1) : undefined;
+  if (!last && !after) return;
+  const payload = last ? { after: last.id } : {};
+  await repositoryQueries(db)
+    .insert(observabilitySnapshot)
+    .values({ key, payload })
+    .onConflictDoUpdate({
+      target: observabilitySnapshot.key,
+      set: { payload },
+    });
+}
 const PRIORITY_STARTS = 3;
 /** Order in which Chrome claims work when connected and idle. */
 export const CHROME_IDLE_NEXT_ITEM_RULE = `Queued Chrome commands, then carrier tracking, then when idle: order repair and product research (reserving a backlog turn after ${PRIORITY_STARTS} priority starts).`;
@@ -174,6 +226,25 @@ const unwaivedGap = (
     | "product_nutrition",
 ) =>
   sql`${recentCatalog[check]} = ${gap} AND NOT ${liveWaiver(productKind, check, product)}`;
+
+/**
+ * `product_package_size` is actionable by product research only while the
+ * ingredient-linked product still lacks a live unit mapping AND lacks a
+ * recorded `size` value that catalog/listing research can discover.
+ */
+const unwaivedPackageSizeGap = () => sql`
+  NOT (${catalogResearchDoesNotApply(product)})
+  AND EXISTS (
+    SELECT 1 FROM "Ingredient" ing
+    WHERE ing.id = ${product.ingredientId} AND ${notDeleted("ing")}
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM "ProductUnitMapping" um
+    WHERE um."productId" = ${product.id} AND ${notDeleted("um")}
+  )
+  AND (${product.size} IS NULL OR btrim(${product.size}) = '')
+  AND NOT ${liveWaiver(productKind, "product_package_size", product)}
+`;
 
 const extendKey = async (key: string, evidence: readonly unknown[]) =>
   evidence.length
@@ -348,12 +419,14 @@ function candidateRows(
   {
     only,
     pageIds,
+    boosted,
     after,
     turn,
     lane,
   }: {
     only?: ProductId;
     pageIds?: readonly ProductId[];
+    boosted?: boolean;
     after?: string;
     turn?: ResearchTurn;
     lane: ResearchLane;
@@ -361,34 +434,55 @@ function candidateRows(
 ) {
   const baseKey = baseResearchEvidenceKey();
   const recent = sql`coalesce(acquisition."latestItemization" >= now() - interval '7 days', false)`;
+  const gapBrand = sql`
+    (CASE WHEN quality.checks->>'product_brand' = ${gap}
+      THEN ${liveQualityGap(productKind, "product_brand", product) ?? sql`false`} ELSE false END)
+    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap("product_brand")}))
+  `;
+  const gapExternalId = sql`
+    (CASE WHEN quality.checks->>'product_external_id' = ${gap}
+      THEN ${liveQualityGap(productKind, "product_external_id", product) ?? sql`false`} ELSE false END)
+    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap("product_external_id")}))
+  `;
+  const gapCategory = sql`
+    (CASE WHEN quality.checks->>'product_category' = ${gap}
+      THEN ${liveQualityGap(productKind, "product_category", product) ?? sql`false`} ELSE false END)
+    OR (acquisition."latestItemization" >= now() - interval '7 days' AND (${unwaivedGap("product_category")}))
+  `;
+  const gapNutrition = sql`
+    CASE WHEN quality.checks->>'product_nutrition' = ${gap}
+      THEN ${unwaivedGap("product_nutrition")} ELSE false END
+  `;
+  const gapPackageSize = sql`
+    CASE WHEN quality.checks->>'product_package_size' = ${gap}
+      THEN ${unwaivedPackageSizeGap()} ELSE false END
+  `;
   return repositoryQueries(db).execute<Candidate>(sql`
     SELECT ${product.id} AS id, ${product.shortcode} AS shortcode,
       ${product.name} AS name, ${vendor.name} AS brand, ${product.model} AS model,
       ${vendor.website} AS "brandWebsite", ${vendor.kind} AS "brandKind",
       ${product.size} AS size, ${product.color} AS color, ${baseKey} AS "baseKey",
       acquisition.owned AS "ownsPurchase",
-      ${recent} AS recent
+      ${recent} AS recent,
+      ${product.createdAt} AS "createdAt",
+      acquisition."latestItemization" AS "latestItemization",
+      acquisition."latestPurchaseDate"::text AS "latestPurchaseDate",
+      acquisition."maxCostMinor"::text AS "maxCostMinor",
+      (${gapBrand}) AS "gapBrand",
+      (${gapExternalId}) AS "gapExternalId",
+      (${gapCategory}) AS "gapCategory",
+      (${gapNutrition}) AS "gapNutrition",
+      (${gapPackageSize}) AS "gapPackageSize"
     FROM ${product}
     LEFT JOIN ${vendor} ON ${liveBrand}
     LEFT JOIN "QualitySnapshot" quality
       ON quality."entityId" = ${product.id} AND quality.kind = ${productKind}
       AND quality."rulesVersion" = ${storedEntryFor("product").rulesVersion}
-    CROSS JOIN LATERAL (
-      SELECT count(*) > 0 AS owned,
-        max(${expense.createdAt}) FILTER (
-          WHERE ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
-            AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
-        ) AS "latestItemization"
-      FROM ${expense}
-      JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId}
-      WHERE ${expense.productId} = ${product.id}
-        AND ${notDeleted(expense)} AND ${notDeleted(purchase)}
-        AND ${actualExpense()} AND ${sql.raw(expenseAcquisitionSql('"Expense"'))}
-        AND ${ownedByReceipt(member)}
-    ) acquisition
+    CROSS JOIN LATERAL (${productResearchAcquisition(sql`${product.id}`, member)}) acquisition
     WHERE ${notDeleted(product)}
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
       AND ${pageIds ? sql`${product.id} = ANY(${uuidArrayParam(pageIds)})` : sql`true`}
+      AND ${boosted ? sql`${product.shortcode} IN (${boostedWorkRecordIdsSql(member.ledgerPartyId)})` : sql`true`}
       AND ${after ? sql`${product.id} > ${after}` : sql`true`}
       AND ${lane === "order" ? sql`acquisition.owned` : sql`true`}
       AND ${turn ? sql`${recent} = ${turn === "priority"}` : sql`true`}
@@ -399,22 +493,11 @@ function candidateRows(
           AND ${notDeleted("InventoryEntry")} AND ${possiblePublicResearchInventory(member)}
       ))
       AND (
-        CASE WHEN quality.checks->>'product_brand' = ${gap}
-          THEN ${liveQualityGap(productKind, "product_brand", product) ?? sql`false`} ELSE false END
-        OR CASE WHEN quality.checks->>'product_external_id' = ${gap}
-          THEN ${liveQualityGap(productKind, "product_external_id", product) ?? sql`false`} ELSE false END
-        OR CASE WHEN quality.checks->>'product_category' = ${gap}
-          THEN ${liveQualityGap(productKind, "product_category", product) ?? sql`false`} ELSE false END
-        OR CASE WHEN quality.checks->>'product_nutrition' = ${gap}
-          THEN ${unwaivedGap("product_nutrition")} ELSE false END
-        OR (
-          acquisition."latestItemization" >= now() - interval '7 days'
-          AND (
-            (${unwaivedGap("product_brand")})
-            OR (${unwaivedGap("product_category")})
-            OR (${unwaivedGap("product_external_id")})
-          )
-        )
+        (${gapBrand})
+        OR (${gapExternalId})
+        OR (${gapCategory})
+        OR (${gapNutrition})
+        OR (${gapPackageSize})
       )
       ${
         only
@@ -439,6 +522,39 @@ function candidateRows(
     ORDER BY ${product.id}
     LIMIT ${only ? 1 : (pageIds?.length ?? PAGE_SIZE)}
   `);
+}
+
+function openResearchChecksFor(
+  row: Pick<
+    Candidate,
+    | "gapBrand"
+    | "gapExternalId"
+    | "gapCategory"
+    | "gapNutrition"
+    | "gapPackageSize"
+  >,
+): ProductResearchCheck[] {
+  const checks: ProductResearchCheck[] = [];
+  if (row.gapBrand) checks.push("product_brand");
+  if (row.gapExternalId) checks.push("product_external_id");
+  if (row.gapCategory) checks.push("product_category");
+  if (row.gapNutrition) checks.push("product_nutrition");
+  if (row.gapPackageSize) checks.push("product_package_size");
+  return checks;
+}
+
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+  if (!value) return null;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function minorToAmount(
+  value: string | number | null | undefined,
+): number | null {
+  if (value === null || value === undefined) return null;
+  const numeric = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(numeric) ? numeric / 100 : null;
 }
 
 async function eligibleCandidates(
@@ -505,6 +621,13 @@ async function eligibleCandidates(
             key,
             listings.map(([, identity]) => identity),
           ),
+          openChecks: openResearchChecksFor(row),
+          waitingSinceMs:
+            toTimestampMs(row.latestItemization) ??
+            toTimestampMs(row.createdAt) ??
+            0,
+          purchaseDate: row.latestPurchaseDate,
+          amount: minorToAmount(row.maxCostMinor),
         },
         markerKey: RESEARCH_WRITE_PREFIX + key,
         listings,
@@ -563,44 +686,182 @@ async function eligibleCandidates(
   return result;
 }
 
+type EligibleCandidate = Awaited<ReturnType<typeof eligibleCandidates>>[number];
+
+async function rankResearchCandidates(
+  db: Database,
+  member: CaptureMember,
+  candidates: readonly EligibleCandidate[],
+  now: Date,
+  options?: { boostedOnly?: boolean },
+) {
+  if (!candidates.length) return [];
+  const outcomes: WorkOutcome[] = candidates.flatMap(
+    ({ shortcode, openChecks }) =>
+      openChecks.map((check) => ({ id: shortcode, check })),
+  );
+  const priorities = await readWorkPriorities(
+    db,
+    member.ledgerPartyId,
+    outcomes,
+  );
+  const todayMs = Date.parse(householdLocalDate(now));
+  const ranked: Array<{
+    candidate: EligibleCandidate & { boosted: boolean; score: number };
+  }> = [];
+  for (const candidate of candidates) {
+    const boosted = candidate.openChecks.some(
+      (check) =>
+        priorities.get(workOutcomeKey({ id: candidate.shortcode, check }))
+          ?.mode === "boost",
+    );
+    if (options?.boostedOnly && !boosted) continue;
+    const waitingDays = Math.max(
+      0,
+      Math.floor((now.getTime() - candidate.waitingSinceMs) / DAY_MS),
+    );
+    const purchaseMs = candidate.purchaseDate
+      ? Date.parse(candidate.purchaseDate)
+      : Number.NaN;
+    const ageDays = Number.isFinite(purchaseMs)
+      ? Math.max(0, (todayMs - purchaseMs) / DAY_MS)
+      : null;
+    const score = priorityScore({
+      urgent: false,
+      waitingDays,
+      ageDays,
+      amount: candidate.amount,
+      fixableWeight: candidate.openChecks.length,
+      boosted,
+    });
+    ranked.push({ candidate: { ...candidate, boosted, score } });
+  }
+  ranked.sort(
+    (a, b) =>
+      b.candidate.score - a.candidate.score ||
+      a.candidate.shortcode.localeCompare(b.candidate.shortcode),
+  );
+  return ranked.map(({ candidate }) => candidate);
+}
+
+/** Batch-read open researchable quality checks for `productIds` without advancing cursors. */
+export async function readProductOpenResearchChecks(
+  db: Database,
+  member: CaptureMember,
+  productIds: readonly ProductId[],
+): Promise<Map<ProductId, ProductResearchCheck[]>> {
+  const result = new Map<ProductId, ProductResearchCheck[]>();
+  const unique = [...new Set(productIds)];
+  if (!unique.length) return result;
+  const { rows } = await candidateRows(db, member, {
+    pageIds: unique,
+    lane: "public",
+  });
+  for (const row of rows) {
+    result.set(row.id, openResearchChecksFor(row));
+  }
+  return result;
+}
+
 /** A page at a time, with independent cursors for recent imports and backlog.
- * Return the cursor only if the caller exhausts the page without starting work. */
+ * Return the cursor only if the caller exhausts the page without starting work.
+ * Passing `only` selects a specific Product without ranking it.
+ * Passing `advanceCursor: false` makes reads pure. */
 export async function* unattendedResearchCandidates(
   db: Database,
   member: CaptureMember,
   lane: ResearchLane,
   only?: ProductId,
+  options?: ResearchCandidateOptions,
 ) {
   if (only) {
     const { rows } = await candidateRows(db, member, { only, lane });
     yield* await eligibleCandidates(db, member, rows, true, lane);
     return;
   }
-  const q = repositoryQueries(db);
-  for (const turn of await researchTurns(db, member, lane)) {
+  const now = options?.now ?? new Date();
+  const advanceCursor = options?.advanceCursor ?? true;
+  const boostedOnly = options?.boostedOnly ?? false;
+  const turns = await researchTurns(db, member, lane);
+  const backlogReserved = turns[0] === "backlog";
+  const seen = new Set<string>();
+
+  const yieldBoosted = async function* (turn?: ResearchTurn) {
+    // A page of boosted Products can all lack Chrome capture plans.
+    // Walk the order lane's boosted candidates without moving its turn cursors.
+    const eligible: EligibleCandidate[] = [];
+    let after: string | undefined;
+    while (true) {
+      const { rows } = await candidateRows(db, member, {
+        boosted: true,
+        lane,
+        turn,
+        after,
+      });
+      eligible.push(
+        ...(await eligibleCandidates(db, member, rows, false, lane)),
+      );
+      if (lane === "public" || rows.length < PAGE_SIZE) break;
+      after = rows.at(-1)!.id;
+    }
+    for (const candidate of await rankResearchCandidates(
+      db,
+      member,
+      eligible,
+      now,
+      { boostedOnly: true },
+    )) {
+      if (seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      yield candidate;
+    }
+  };
+
+  const yieldTurnPage = async function* (
+    turn: ResearchTurn,
+    allowAdvance = advanceCursor,
+  ) {
     const key =
       lane === "public" && turn === "backlog"
         ? `product-research-scan:${member.ledgerPartyId}`
         : `product-research-scan:${lane}:${turn}:${member.ledgerPartyId}`;
-    const [stored] = await q
-      .select({ payload: observabilitySnapshot.payload })
-      .from(observabilitySnapshot)
-      .where(eq(observabilitySnapshot.key, key));
-    const after = scanPosition.safeParse(stored?.payload).data?.after;
+    const after = await readUuidCursor(db, key);
     const { rows } = await candidateRows(db, member, { after, lane, turn });
-    yield* await eligibleCandidates(db, member, rows, false, lane);
-    // Wrap on the following poll so new evidence can enter.
-    const last = rows.length === PAGE_SIZE ? rows.at(-1) : undefined;
-    if (last || after) {
-      const payload = last ? { after: last.id } : {};
-      await q
-        .insert(observabilitySnapshot)
-        .values({ key, payload })
-        .onConflictDoUpdate({
-          target: observabilitySnapshot.key,
-          set: { payload },
-        });
+    const eligible = await eligibleCandidates(db, member, rows, false, lane);
+    for (const candidate of await rankResearchCandidates(
+      db,
+      member,
+      eligible,
+      now,
+    )) {
+      if (seen.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      yield candidate;
     }
+    if (!allowAdvance) return;
+    // Wrap on the following poll so new evidence can enter.
+    await advanceUuidCursor(db, key, rows, PAGE_SIZE, after);
+  };
+
+  if (backlogReserved) {
+    // Give eligible backlog work its reserved turn before considering recent work.
+    yield* yieldBoosted("backlog");
+    if (boostedOnly) {
+      const nextBacklog = await yieldTurnPage("backlog", false).next();
+      if (!nextBacklog.done) return;
+      yield* yieldBoosted("priority");
+      return;
+    }
+    yield* yieldTurnPage("backlog");
+    yield* yieldBoosted("priority");
+    yield* yieldTurnPage("priority");
+    return;
+  }
+
+  yield* yieldBoosted();
+  if (boostedOnly) return;
+  for (const turn of turns) {
+    yield* yieldTurnPage(turn);
   }
 }
 
@@ -608,12 +869,32 @@ export async function nextUnattendedProductResearch(
   db: Database,
   member: CaptureMember,
   only?: ProductId,
+  options?: ResearchCandidateOptions,
 ) {
   for await (const candidate of unattendedResearchCandidates(
     db,
     member,
     "public",
     only,
+    options,
+  ))
+    return candidate;
+  return null;
+}
+
+/** Pure read-only preview of the next eligible product research pick; never advances cursors. */
+export async function peekUnattendedProductResearch(
+  db: Database,
+  member: CaptureMember,
+  lane: ResearchLane = "public",
+  now = new Date(),
+) {
+  for await (const candidate of unattendedResearchCandidates(
+    db,
+    member,
+    lane,
+    undefined,
+    { advanceCursor: false, now },
   ))
     return candidate;
   return null;
