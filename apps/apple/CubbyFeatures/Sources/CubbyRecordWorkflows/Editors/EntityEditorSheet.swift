@@ -28,6 +28,7 @@ package struct EntityEditorSheet: View {
     package let mode: GenericEntityEditModel.Mode
     /// Compiled create-intent roster for a scoped relation action.
     package var createFields: [String]? = nil
+    private let negotiateCreate: Bool
     /// Initial values for a detail-originated editor while it reads the edit baseline.
     package var original: JSONValue? = nil
     private let initialField: String?
@@ -62,6 +63,7 @@ package struct EntityEditorSheet: View {
         key: EntityKey,
         mode: GenericEntityEditModel.Mode,
         createFields: [String]? = nil,
+        negotiateCreate: Bool = false,
         original: JSONValue? = nil,
         initialField: String? = nil,
         resolutionAction: ResolutionActionRequest? = nil,
@@ -72,6 +74,7 @@ package struct EntityEditorSheet: View {
         self.key = key
         self.mode = mode
         self.createFields = createFields
+        self.negotiateCreate = negotiateCreate
         self.original = original
         self.initialField = initialField
         self.resolutionAction = resolutionAction
@@ -85,11 +88,14 @@ package struct EntityEditorSheet: View {
         let mode: GenericEntityEditModel.Mode
         let resolutionAction: ResolutionActionRequest?
         let createFields: [String]?
+        let negotiateCreate: Bool
     }
 
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
     private var editorIdentity: EditorIdentity {
-        EditorIdentity(key: key, mode: mode, resolutionAction: resolutionAction, createFields: createFields)
+        EditorIdentity(
+            key: key, mode: mode, resolutionAction: resolutionAction, createFields: createFields,
+            negotiateCreate: negotiateCreate)
     }
 
     private var isCreate: Bool {
@@ -101,7 +107,7 @@ package struct EntityEditorSheet: View {
         descriptor.fields.filter { field in
             let participates =
                 isCreate
-                ? field.inCreate && (createFields?.contains(field.key) ?? true)
+                ? field.inCreate && (model?.createFields?.contains(field.key) ?? true)
                 : field.inUpdate && (model?.updateFields?.contains(field.key) ?? true)
             return participates && NativePresentationCoverage.controlHandoff(field, entity: key) != nil
         }
@@ -133,11 +139,10 @@ package struct EntityEditorSheet: View {
                     ContentUnavailableView(
                         "Connect to create a record", systemImage: CubbyIcon.offline.systemName)
                 } else if let model, let failure = loadFailure(model) {
-                    // A failed update read is not a refused save: offer a load retry.
                     LoadFailureView(title: descriptor.singular, message: failure) {
                         await retryLoad(model)
                     }
-                } else if let model {
+                } else if let model, !isCreate || model.canEditDraft {
                     form(model)
                 } else {
                     LoadingIndicator.screen()
@@ -186,8 +191,7 @@ package struct EntityEditorSheet: View {
         }
     }
 
-    /// The update read failed. A supplied detail projection may still seed the form, but it is
-    /// not an edit baseline, so the sheet offers a read retry instead of the form.
+    /// An opening read failure gets a retry before the member can edit the form.
     private func loadFailure(_ model: GenericEntityEditModel) -> String? {
         model.isLoading ? nil : model.loadError
     }
@@ -317,9 +321,10 @@ package struct EntityEditorSheet: View {
             }
             catalogFields(model).disabled(!model.canEditDraft)
             #if os(iOS)
-                sourceOptions(model)
+                sourceOptions(model).disabled(!model.canEditDraft)
             #endif
-            if descriptor.acceptsImages,
+            if descriptor.acceptsImages, model.canEditDraft,
+                model.createFields?.contains("pendingImageIds") != false,
                 model.updateFields.map({ fields in Self.imageKeys.contains(where: fields.contains) }) ?? true
             {
                 if let suggestion = photoDaySuggestion(model) {
@@ -525,7 +530,7 @@ package struct EntityEditorSheet: View {
     /// When the entity records an `observedOn` day and every picked photo was captured on one
     /// other day, offer that day (the garden journal's EXIF-date rule).
     private func photoDaySuggestion(_ model: GenericEntityEditModel) -> Date? {
-        guard let field = descriptor.field("observedOn"), field.kind == .date,
+        guard let field = model.visibleFields.first(where: { $0.key == "observedOn" }), field.kind == .date,
             let first = selections.first?.capturedAt
         else { return nil }
         let calendar = Calendar.current
@@ -552,15 +557,13 @@ package struct EntityEditorSheet: View {
         let identity = editorIdentity
         let created = GenericEntityEditModel(
             descriptor: descriptor, mode: mode, client: appModel.client, original: original,
-            createFields: createFields, nativePresentation: true)
+            createFields: createFields, nativePresentation: !isCreate || negotiateCreate)
         model = created
         await created.load()
         finishLoad(created, identity: identity)
     }
 
-    /// Retries a failed update read. The sheet's identity is unchanged, so `.task(id:)` won't
-    /// rerun setup; the retry must re-baseline the draft itself or the untouched editor reads
-    /// as dirty.
+    /// Retries the opening read on the same model and identity.
     private func retryLoad(_ model: GenericEntityEditModel) async {
         let identity = editorIdentity
         await model.load()
@@ -569,7 +572,8 @@ package struct EntityEditorSheet: View {
 
     /// Applies staged values after the model has baselined its loaded draft.
     private func finishLoad(_ loaded: GenericEntityEditModel, identity: EditorIdentity) {
-        guard !Task.isCancelled, initializedIdentity == identity, model === loaded else { return }
+        guard !Task.isCancelled, initializedIdentity == identity, model === loaded, loaded.canEditDraft
+        else { return }
         resolutionNotice = nil
         if let resolutionAction, !loaded.stageResolution(resolutionAction.kind, for: resolutionAction.field) {
             // The fresh read is the authority: the action may no longer be offered.

@@ -54,6 +54,7 @@ public struct NativeListPresentation: Decodable, Sendable, Hashable {
     public let hiddenColumns: [String]
     public let mobile: Mobile
     public let actions: [String]
+    public let createFields: [String]?
 }
 
 extension EntityRow {

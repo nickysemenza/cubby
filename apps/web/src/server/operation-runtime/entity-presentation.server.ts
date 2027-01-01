@@ -98,14 +98,15 @@ export async function entityDetailPresentation(
   };
 }
 
-export function entityListPresentation(
+export async function entityListPresentation(
   entity: Entity,
   request: PresentationRequest,
   actor: ActorContext,
   includeActions: boolean,
-): ListPresentation {
+): Promise<ListPresentation> {
   const { list, page } = entitySummary[entity];
-  const fields = entityFieldModels[entity].fields;
+  const model = entityFieldModels[entity];
+  const { fields } = model;
   const columns = fields
     .filter(({ display }) => display.list)
     .sort(
@@ -137,6 +138,14 @@ export function entityListPresentation(
           ]),
         ]
       : [];
+  const intents =
+    request.surface === "native" && actions.includes("create")
+      ? (await entityMetadataLoaders[entity]()).editIntents
+      : null;
+  const fullCreate = intents?.create.includes("full") ? "full" : "create";
+  const createFields = intents?.create.includes(fullCreate)
+    ? intents.fields[fullCreate]?.filter((key) => model.create.includes(key))
+    : undefined;
   return {
     ...request,
     columns: embedded ? [...embedded] : columns.map(columnId),
@@ -150,5 +159,6 @@ export function entityListPresentation(
       trailing: mobileColumns("trailing"),
     },
     actions,
+    ...(createFields && { createFields }),
   };
 }

@@ -203,8 +203,12 @@ public final class GenericEntityListModel {
 
     public var isSearching: Bool { !(searchModel?.query.isEmpty ?? true) }
 
+    public var expectsNativePresentation: Bool {
+        requestsNativePresentation && source == nil && descriptor.key.nativeReadKind == .kernel
+    }
+
     public var visiblePresentation: NativeListPresentation? {
-        isSearching ? searchModel?.nativePresentation : (view == .table ? nativePresentation : nil)
+        isSearching ? searchModel?.nativePresentation : nativePresentation
     }
 
     public var hasMore: Bool {
@@ -1211,9 +1215,11 @@ public final class GenericEntityListModel {
         let pageSize = pageSize
         let sort = sort
         let filters = filters
+        let nativePresentation = requestsNativePresentation
         return { page in
             try await client.list(
-                descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters, nesting: nesting)
+                descriptor, page: page, pageSize: pageSize, sort: sort, filters: filters, nesting: nesting,
+                nativePresentation: nativePresentation)
         }
     }
 

@@ -92,7 +92,7 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
       );
       const includeActions = input.includeActions !== false;
       const pagePresentation = presentation && {
-        presentation: entityListPresentation(
+        presentation: await entityListPresentation(
           input.entity,
           presentation,
           context.actorContext,

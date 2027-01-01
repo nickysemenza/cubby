@@ -45,12 +45,25 @@ struct NativeReadPresentationTests {
         )
     }
 
-    nonisolated private static func listPlan(columns: [String]) -> JSONValue {
-        [
+    nonisolated private static func listPlan(
+        columns: [String], actions: JSONValue = ["edit", "create", "unknown"], createFields: JSONValue? = nil
+    ) -> JSONValue {
+        var plan: [String: JSONValue] = [
             "version": .number(1), "surface": "native", "columns": .array(columns.map(JSONValue.string)),
-            "hiddenColumns": ["createdAt"], "actions": ["edit", "create", "unknown"],
+            "hiddenColumns": ["createdAt"], "actions": actions,
             "mobile": ["title": [], "subtitle": ["vendorId", "seenOn"], "meta": [], "trailing": ["price"]],
         ]
+        plan["createFields"] = createFields
+        return .object(plan)
+    }
+
+    nonisolated private static func listPage(plan: JSONValue?, items: JSONValue = []) -> JSONValue {
+        var meta: [String: JSONValue] = [
+            "pageIndex": .number(0), "pageSize": .number(1), "totalCount": .number(1),
+            "hasNextPage": .bool(false),
+        ]
+        meta["presentation"] = plan
+        return ["items": items, "meta": .object(meta)]
     }
 
     nonisolated private static func detailPlan(
@@ -76,7 +89,7 @@ struct NativeReadPresentationTests {
             if wire.body["presentation"] == Self.requestPlan, index == 0 {
                 let sorted = wire.body["sort"] != nil
                 meta["presentation"] = Self.listPlan(
-                    columns: sorted ? ["seenOn", "price"] : ["price", "seenOn"])
+                    columns: sorted ? ["seenOn", "price"] : ["price", "seenOn"], actions: ["unknown"])
             }
             let id = index == 0 ? "PRC-2345" : "PRC-3456"
             return (200, ["items": [["id": .string(id)]], "meta": .object(meta)])
@@ -85,8 +98,11 @@ struct NativeReadPresentationTests {
         let legacy = try await client.list(descriptor, pageSize: 1)
         #expect(legacy.nativePresentation == nil)
         let model = GenericEntityListModel(
-            descriptor: descriptor, client: client, pageSize: 1, nativePresentation: true)
+            descriptor: descriptor, client: client, pageSize: 1, view: .shelf, nativePresentation: true)
         await model.loadInitial()
+        #expect(descriptor.key.nativeActions.contains(.create))
+        #expect(model.view == .shelf)
+        #expect(model.visiblePresentation?.actions == ["unknown"])
         #expect(model.visiblePresentation?.columns == ["price", "seenOn"])
         #expect(model.visiblePresentation?.mobile.subtitle == ["vendorId", "seenOn"])
         await model.loadNextPage()
@@ -99,6 +115,101 @@ struct NativeReadPresentationTests {
         #expect(requests.dropFirst().allSatisfy { $0["presentation"] == Self.requestPlan })
         #expect(requests[1]["includeTotals"] == .bool(true))
         #expect(requests[2]["includeTotals"] == .bool(false))
+    }
+
+    @Test func treeNegotiatesBranchesWithoutReplacingTheRootPresentation() async throws {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let rootID = "CAT-2345"
+        let childID = "CAT-3456"
+        let (client, seen) = try client { wire in
+            let child = wire.body["nesting"]?["scope"] == "children"
+            let plan = Self.listPlan(columns: child ? ["createdAt"] : ["name"])
+            let item: JSONValue =
+                child
+                ? ["id": .string(childID)]
+                : ["id": .string(rootID), "childCount": .number(1)]
+            return (200, Self.listPage(plan: plan, items: .array([item])))
+        }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.productCategory], client: client, pageSize: 1, nested: true,
+            nativePresentation: true)
+        await model.loadInitial()
+        await model.toggle(node: rootID)
+        #expect(model.treeNodes(roots: model.rows, batches: []).map(\.id) == [rootID, childID])
+        #expect(model.visiblePresentation?.columns == ["name"])
+        let requests = seen.requests.withLock { $0.map(\.body) }
+        #expect(requests.map { $0["presentation"] } == [Self.requestPlan, Self.requestPlan])
+        #expect(
+            requests.map { $0["nesting"] } == [
+                ["scope": "roots"], ["scope": "children", "parentId": .string(rootID)],
+            ])
+    }
+
+    @Test func ordinaryCreatePinsTheFreshRosterAndPreservesDraftOnRetry() async throws {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let roster: JSONValue = ["locationId", "observedOn", "notes"]
+        let reads = Mutex(0)
+        let writes = Mutex(0)
+        let (client, seen) = try client { wire in
+            if wire.path.hasSuffix("entity.mutate") {
+                if writes.withLock({
+                    $0 += 1; return $0
+                }) == 1 {
+                    return (503, ["code": "SERVICE_UNAVAILABLE", "message": "Fixture unavailable"])
+                }
+                return (200, ["action": "create", "item": ["id": "GDE-2345"]])
+            }
+            let attempt = reads.withLock {
+                $0 += 1; return $0
+            }
+            return (
+                200,
+                Self.listPage(
+                    plan: Self.listPlan(
+                        columns: ["notes"], createFields: attempt == 1 ? nil : roster))
+            )
+        }
+        let model = GenericEntityEditModel(
+            descriptor: EntityCatalog[.gardenEntry],
+            mode: .create(prefill: ["locationId": "LOC-2345", "observedOn": "2026-12-30", "kind": "note"]),
+            client: client, nativePresentation: true)
+        #expect(await model.save() == false)
+        await model.load()
+        #expect(model.loadError != nil)
+        #expect(!model.canEditDraft)
+        await model.load()
+        #expect(model.loadError == nil)
+        #expect(Set(model.visibleFields.map(\.key)) == ["locationId", "observedOn", "notes"])
+        #expect(!model.isDirty)
+        #expect(model.stage(["notes": "Inspect the lower leaves"]))
+        #expect(!model.stage(["kind": "note"]))
+        #expect(await model.save() == false)
+        await model.load()
+        #expect(model.isDirty)
+        #expect(await model.save())
+        let requests = seen.requests.withLock { $0 }
+        let list = requests.filter { $0.path.hasSuffix("entity.list") }
+        #expect(list.map { $0.body["presentation"] } == [Self.requestPlan, Self.requestPlan])
+        let data = requests.filter { $0.path.hasSuffix("entity.mutate") }.map { $0.body["data"] }
+        let drafted: JSONValue = [
+            "locationId": "LOC-2345", "observedOn": "2026-12-30", "notes": "Inspect the lower leaves",
+        ]
+        #expect(data == [drafted, drafted])
+    }
+
+    @Test func anUnknownCreateFieldBlocksSubmission() async throws {
+        defer { PresentationStub.handler.withLock { $0 = nil } }
+        let (client, seen) = try client { _ in
+            (200, Self.listPage(plan: Self.listPlan(columns: [], createFields: ["notes", "newServerField"])))
+        }
+        let model = GenericEntityEditModel(
+            descriptor: EntityCatalog[.gardenEntry], mode: .create(prefill: [:]), client: client,
+            nativePresentation: true)
+        await model.load()
+        #expect(model.loadError != nil)
+        #expect(!model.canEditDraft)
+        #expect(await model.save() == false)
+        #expect(seen.requests.withLock { $0.count } == 1)
     }
 
     @Test func negotiatedDetailKeepsOrderedPlacementAndLocalLoadTransitions() async throws {
@@ -227,19 +338,21 @@ struct NativeReadPresentationTests {
         #expect(sent.allSatisfy { $0["data"] == ["note": "My edit"] })
     }
 
-    @Test func legacyDetailsStillReadAndNegotiatedPriceRequiresARevision() async throws {
+    @Test func legacyDetailsStillReadButMissingPresentationBlocksOrdinaryEdit() async throws {
         defer { PresentationStub.handler.withLock { $0 = nil } }
-        let (client, seen) = try client { _ in (200, ["id": "PRC-2345", "note": "Existing"]) }
+        let (client, seen) = try client { _ in (200, ["id": "PRD-2345", "name": "Existing"]) }
+        let descriptor = EntityCatalog[.product]
+        let legacy = try await client.row(descriptor, id: "PRD-2345")
+        #expect(legacy?.raw["name"] == "Existing")
         let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[.price], mode: .update(id: "PRC-2345"),
-            client: client, nativePresentation: true)
+            descriptor: descriptor, mode: .update(id: "PRD-2345"), client: client, nativePresentation: true)
         await model.load()
         #expect(model.loadError == nil)
-        #expect(model.draft["note"] == "Existing")
-        model.draft["note"] = "My edit"
+        #expect(model.draft["name"] == "Existing")
+        #expect(!model.stage(["name": "My edit"]))
         #expect(model.updatePolicyError != nil)
         #expect(await model.save() == false)
-        #expect(seen.requests.withLock { $0.count } == 1)
+        #expect(seen.requests.withLock { $0.map { $0.body["presentation"] } } == [nil, Self.requestPlan])
     }
 
     @Test func anUnknownFieldInTheNegotiatedIntentBlocksSubmission() async throws {
@@ -264,31 +377,67 @@ struct NativeReadPresentationTests {
         #expect(seen.requests.withLock { $0.count } == 1)
     }
 
-    @Test(arguments: [EntityKey.shipment, .purchase])
-    func unguardedOrdinaryUpdatesUseTheServerRoster(entity: EntityKey) async throws {
+    @Test(arguments: [EntityKey.price, .shipment, .purchase, .device, .wishlistItem, .product])
+    func ordinaryUpdatesUseTheServerRosterAndEnforceRevisionsWhereRequired(entity: EntityKey) async throws {
         defer { PresentationStub.handler.withLock { $0 = nil } }
-        let id = entity == .shipment ? "SHIP-2345" : "PUR-2345"
-        let field = entity == .shipment ? "purpose" : "notes"
-        let initial: JSONValue = entity == .shipment ? "incoming" : "Opening"
-        let edited: JSONValue = entity == .shipment ? "outgoing" : "Edited"
+        let fixture: (id: String, field: String, before: JSONValue, after: JSONValue)
+        switch entity {
+        case .price: fixture = ("PRC-2345", "note", "Opening", "Edited")
+        case .shipment: fixture = ("SHIP-2345", "purpose", "incoming", "outgoing")
+        case .purchase: fixture = ("PUR-2345", "notes", "Opening", "Edited")
+        case .device: fixture = ("DEV-2345", "name", "Opening", "Edited")
+        case .wishlistItem: fixture = ("WSH-2345", "note", "Opening", "Edited")
+        default: fixture = ("PRD-2345", "name", "Opening", "Edited")
+        }
+        let (id, field, before, after) = fixture
+        let reads = Mutex(0)
+        let writes = Mutex(0)
         let (client, seen) = try client { wire in
-            if wire.path.hasSuffix("entity.mutate") { return (200, ["item": ["id": .string(id)]]) }
+            if wire.path.hasSuffix("entity.mutate") {
+                let attempt = writes.withLock { count in
+                    count += 1
+                    return count
+                }
+                if attempt == 1 {
+                    return (503, ["code": "SERVICE_UNAVAILABLE", "message": "Fixture unavailable"])
+                }
+                return (200, ["item": ["id": .string(id)]])
+            }
+            let opening = reads.withLock {
+                $0 += 1; return $0 == 1
+            }
             return (
                 200,
                 .object([
-                    "id": .string(id), field: initial, "presentation": Self.detailPlan(fields: [field]),
+                    "id": .string(id), field: before,
+                    "presentation": Self.detailPlan(
+                        fields: [field], revision: opening || entity == .product ? nil : "fresh"),
                 ])
             )
         }
-        let model = GenericEntityEditModel(
-            descriptor: EntityCatalog[entity], mode: .update(id: id), client: client, nativePresentation: true
-        )
+        func makeModel() -> GenericEntityEditModel {
+            GenericEntityEditModel(
+                descriptor: EntityCatalog[entity], mode: .update(id: id), client: client,
+                nativePresentation: true)
+        }
+        let first = makeModel()
+        await first.load()
+        if entity != .product {
+            #expect(first.updatePolicyError != nil)
+            first.draft[field] = after
+            #expect(await first.save() == false)
+        }
+        let model = entity == .product ? first : makeModel()
         await model.load()
         #expect(model.visibleFields.map(\.key) == [field])
-        #expect(model.stage([field: edited]))
+        #expect(model.stage([field: after]))
+        #expect(await model.save() == false)
+        await model.load()
+        #expect(model.draft[field] == after)
         #expect(await model.save())
-        let body = seen.requests.withLock { $0.last?.body }
-        #expect(body?["expectedRevision"] == nil)
-        #expect(body?["data"] == .object([field: edited]))
+        let bodies = seen.requests.withLock { $0.filter { $0.path.hasSuffix("entity.mutate") }.map(\.body) }
+        let revision: JSONValue? = entity == .product ? nil : "fresh"
+        #expect(bodies.map { $0["expectedRevision"] } == [revision, revision])
+        #expect(bodies.map { $0["data"] } == [.object([field: after]), .object([field: after])])
     }
 }

@@ -339,7 +339,8 @@ final class NativeBrowserSession {
         let model = GenericEntityListModel(
             descriptor: descriptor, client: client,
             filters: descriptor.openingFilters(savedView: nil, explicit: EntityFilterState()),
-            view: NativePresentationCoverage.listViews(for: descriptor).first ?? .table)
+            view: NativePresentationCoverage.listViews(for: descriptor).first ?? .table,
+            nativePresentation: true)
         lists[key] = model
         return model
     }

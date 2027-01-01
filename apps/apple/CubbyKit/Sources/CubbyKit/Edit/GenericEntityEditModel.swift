@@ -26,7 +26,7 @@ public final class GenericEntityEditModel {
     public private(set) var nestedErrors: [String: [[String]: String]] = [:]
     /// A rejection that names no field, or a transport failure.
     public private(set) var bannerError: String?
-    /// The update read's failure, kept apart from `bannerError` (a refused write). A supplied
+    /// The opening read's failure, kept apart from `bannerError` (a refused write). A supplied
     /// detail projection still seeds the form, but it is never an edit baseline, so a failed
     /// read blocks saving until a retried read succeeds.
     public private(set) var loadError: String?
@@ -40,6 +40,7 @@ public final class GenericEntityEditModel {
     public private(set) var isLoading = false
     /// The saved record's id: the created id, or the updated record's own.
     public private(set) var savedID: String?
+    public private(set) var createFields: Set<String>?
 
     /// Uploaded-but-unattached image ids, attached by the save (`pendingImageIds`).
     public var pendingUploads: [ImageCode] = []
@@ -60,7 +61,6 @@ public final class GenericEntityEditModel {
     /// field to come up empty when that binding has no value, not silently fall back to the
     /// field's generic default. Keyed by the caller, never by field or entity name.
     private let suppressDefaultKeys: Set<String>
-    private let createFields: Set<String>?
 
     public init(
         descriptor: EntityDescriptor, mode: Mode, client: CubbyClient, original: JSONValue? = nil,
@@ -77,7 +77,7 @@ public final class GenericEntityEditModel {
         self.draft = [:]
         switch mode {
         case .create(let prefill):
-            seedCreateDraft(prefill: prefill)
+            if canEditDraft { seedCreateDraft(prefill: prefill) }
         case .update:
             if let original { seed(original: original) }
         }
@@ -100,30 +100,57 @@ public final class GenericEntityEditModel {
         draft != initialDraft || hasImageChanges
     }
 
-    /// Fetches the current update record. A supplied detail projection may predate a save's
-    /// asynchronous refresh, so it is only an initial presentation, never the edit baseline.
+    /// Fetches the opening create roster or the current update record. A supplied detail
+    /// projection can predate a save's refresh, so it is never the edit baseline.
     public func load() async {
-        guard case .update(let id) = mode, !isLoading,
-            !nativePresentation || !hasUpdateBaseline
-        else { return }
+        guard !isLoading else { return }
+        if isCreate {
+            guard nativePresentation, createFields == nil else { return }
+        } else if nativePresentation, hasUpdateBaseline {
+            return
+        }
         isLoading = true
         loadError = nil
         defer { isLoading = false }
         do {
-            guard let row = try await client.row(descriptor, id: id, nativePresentation: nativePresentation)
-            else {
-                loadError = "No \(descriptor.singular) called \(id)"
-                return
+            switch mode {
+            case .create(let prefill):
+                try await loadCreateFields(prefill: prefill)
+            case .update(let id):
+                guard
+                    let row = try await client.row(descriptor, id: id, nativePresentation: nativePresentation)
+                else {
+                    loadError = "No \(descriptor.singular) called \(id)"
+                    return
+                }
+                try Task.checkCancellation()
+                if nativePresentation { applyUpdatePolicy(row) }
+                seed(original: row.raw)
+                hasUpdateBaseline = true
             }
-            try Task.checkCancellation()
-            if nativePresentation { applyUpdatePolicy(row) }
-            seed(original: row.raw)
-            hasUpdateBaseline = true
         } catch  where Task.isCancelled || error.isCancellation {
             return
         } catch {
             loadError = error.userMessage
         }
+    }
+
+    private func loadCreateFields(prefill: [String: JSONValue]) async throws {
+        let page = try await client.list(descriptor, pageSize: 1, nativePresentation: true)
+        try Task.checkCancellation()
+        guard let plan = page.nativePresentation, plan.actions.contains("create"),
+            let fields = plan.createFields
+        else {
+            loadError = "Cubby couldn’t verify how to create a \(descriptor.singular)."
+            return
+        }
+        guard fields.allSatisfy({ descriptor.field($0)?.inCreate == true }) else {
+            loadError = "Update Cubby or open the list on web to create this record."
+            return
+        }
+        createFields = Set(fields)
+        seedCreateDraft(prefill: prefill)
+        initialDraft = draft
     }
 
     private func applyUpdatePolicy(_ row: EntityRow) {
@@ -133,19 +160,26 @@ public final class GenericEntityEditModel {
     }
 
     private func policyError(for row: EntityRow) -> String? {
-        let plan = row.nativePresentation
+        guard let plan = row.nativePresentation else {
+            return "Cubby couldn’t verify how to edit this record. Open the record again to retry."
+        }
         guard row.allowsOrdinaryEdit else { return "Editing is unavailable for this record." }
-        if plan?.editor != nil, plan?.updateFields == nil {
+        if plan.editor != nil, plan.updateFields == nil {
             return "Open on web to use this record’s editor."
         }
-        if plan?.updateFields?.contains(where: { descriptor.field($0)?.inUpdate != true }) == true {
+        if plan.updateFields?.contains(where: { descriptor.field($0)?.inUpdate != true }) == true {
             return "Update Cubby or open the record on web to edit these fields."
         }
         if let updateField, !row.allowsOrdinaryEdit(of: updateField) {
             return "Editing is unavailable for this field."
         }
-        if descriptor.key == .price, plan?.revision?.isEmpty != false {
-            return "Cubby couldn’t verify this price’s revision. Open the record again to retry."
+        switch descriptor.key {
+        case .price, .shipment, .purchase, .device, .wishlistItem:
+            if plan.revision?.isEmpty != false {
+                return "Cubby couldn’t verify this record’s revision. Open the record again to retry."
+            }
+        default:
+            break
         }
         return nil
     }
@@ -345,7 +379,7 @@ public final class GenericEntityEditModel {
     /// write, so a stale plan never stages a value the server would reject.
     @discardableResult
     public func stage(_ values: [String: JSONValue]) -> Bool {
-        guard !isSaving, !isLoading, !values.isEmpty,
+        guard canEditDraft, !isSaving, !isLoading, !values.isEmpty,
             values.keys.allSatisfy({ key in
                 guard let field = descriptor.field(key) else { return false }
                 return participates(field)
@@ -501,7 +535,7 @@ public final class GenericEntityEditModel {
         guard !isSaving, !isLoading else { return false }
         switch mode {
         case .create:
-            return dateRangeErrors(for: draft).isEmpty && missingRequiredKeys.isEmpty
+            return canEditDraft && dateRangeErrors(for: draft).isEmpty && missingRequiredKeys.isEmpty
         case .update:
             guard canSubmitUpdate else { return false }
             do {
@@ -515,7 +549,8 @@ public final class GenericEntityEditModel {
     }
 
     public var canEditDraft: Bool {
-        isCreate || !nativePresentation || (hasUpdateBaseline && updatePolicyError == nil)
+        guard nativePresentation else { return true }
+        return isCreate ? createFields != nil : hasUpdateBaseline && updatePolicyError == nil
     }
 
     private var canSubmitUpdate: Bool {
@@ -528,7 +563,7 @@ public final class GenericEntityEditModel {
     /// errors are set, the draft is kept, and `false` returned.
     @discardableResult
     public func save() async -> Bool {
-        guard !isSaving, !isLoading, isCreate || canSubmitUpdate else { return false }
+        guard !isSaving, !isLoading, isCreate ? canEditDraft : canSubmitUpdate else { return false }
         isSaving = true
         fieldErrors = [:]
         nestedErrors = [:]

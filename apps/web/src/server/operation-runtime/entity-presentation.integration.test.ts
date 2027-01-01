@@ -223,10 +223,46 @@ describe("negotiated HTTP entity presentation", () => {
         actions: expect.arrayContaining(["create", "edit"]),
         mobile: { subtitle: ["vendorId", "seenOn"], trailing: ["price"] },
       });
+      expect(page?.createFields).toBeUndefined();
       expect(items).toHaveLength(1);
       expect(readPathValue(items[0], "price")).toBe(0);
       expect(items[0]).not.toHaveProperty("presentation");
     }
+
+    const native = httpSession("native");
+    const nativeList = {
+      entity: "price",
+      filters,
+      pagination: { pageIndex: 0, pageSize: 1 },
+      includeTotals: false,
+    };
+    const nativePlan = listPage.parse(
+      await compare(native, "entity.list", nativeList, "native"),
+    ).meta.presentation;
+    expect(nativePlan?.createFields).toEqual([
+      "productId",
+      "vendorId",
+      "seenOn",
+      "price",
+      "amount",
+      "estimated",
+      "sourceUrl",
+      "note",
+    ]);
+    const presentedNativeList = {
+      ...nativeList,
+      presentation: presentationFor("native"),
+    };
+    const suppressedNative = listPage.parse(
+      (
+        await native("entity.list", {
+          ...presentedNativeList,
+          includeActions: false,
+        })
+      ).data,
+    ).meta.presentation;
+    expect(suppressedNative?.actions).toEqual([]);
+    expect(suppressedNative?.createFields).toBeUndefined();
 
     const suppressed = listPage.parse(
       (
@@ -308,6 +344,11 @@ describe("negotiated HTTP entity presentation", () => {
     ).presentation;
     expect(restricted?.actions).toEqual([]);
     expect(restricted?.editor).toBeUndefined();
+    const restrictedList = listPage.parse(
+      (await agent("entity.list", presentedNativeList)).data,
+    ).meta.presentation;
+    expect(restrictedList?.actions).toEqual([]);
+    expect(restrictedList?.createFields).toBeUndefined();
 
     const kernel = entityKernelContextSchema.parse(actor());
     const mcp = createMcpServer();

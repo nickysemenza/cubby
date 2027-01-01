@@ -170,17 +170,21 @@ package struct EntityListView: View {
 
     private var listPresentation: NativeListPresentation? { model?.visiblePresentation }
 
+    private var listActions: [String]? {
+        listPresentation?.actions ?? (model?.expectsNativePresentation == true ? [] : nil)
+    }
+
     private var canCreate: Bool {
-        appModel.phase == .signedIn && key.nativeActions.contains(.create)
-            && listPresentation?.actions.contains("create") != false
+        appModel.phase == .signedIn && model != nil && key.nativeActions.contains(.create)
+            && listActions?.contains("create") != false
     }
 
     private func actionPlacement(_ row: EntityRow) -> ActionPlacement {
-        ActionPlacement(entity: descriptor, row: row, listActions: listPresentation?.actions)
+        ActionPlacement(entity: descriptor, row: row, listActions: listActions)
     }
 
     private func selectionActions(_ rows: [EntityRow]) -> [PlacedAction] {
-        ActionPlacement.selectionBar(entity: descriptor, rows: rows, listActions: listPresentation?.actions)
+        ActionPlacement.selectionBar(entity: descriptor, rows: rows, listActions: listActions)
     }
 
     private var hiddenTableColumns: Set<String> {
@@ -408,7 +412,10 @@ package struct EntityListView: View {
             }
         }
         .sheet(isPresented: $creating) {
-            EntityEditorSheet(key: key, mode: .create(prefill: [:])) { _ in
+            EntityEditorSheet(
+                key: key, mode: .create(prefill: [:]),
+                negotiateCreate: model?.expectsNativePresentation == true
+            ) { _ in
                 Task {
                     if let model { await model.refreshVisible() }
                 }
@@ -566,13 +573,13 @@ package struct EntityListView: View {
             if selection.isSelecting {
                 BulkActionBar(
                     descriptor: descriptor, rows: selectedRows, controller: selection,
-                    listActions: listPresentation?.actions, isDisabled: isShowingPreviousSearchRows)
+                    listActions: listActions, isDisabled: isShowingPreviousSearchRows)
             }
         #else
             if !isShowingPreviousSearchRows, selectedRows.count > 1 {
                 BulkActionBar(
                     descriptor: descriptor, rows: selectedRows, controller: selection,
-                    listActions: listPresentation?.actions, isDisabled: false)
+                    listActions: listActions, isDisabled: false)
             }
         #endif
     }

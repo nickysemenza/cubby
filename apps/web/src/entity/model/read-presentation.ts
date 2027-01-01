@@ -36,6 +36,7 @@ const listPresentationSchema = presentationRequestSchema.extend({
     trailing: z.array(z.string()),
   }),
   actions: z.array(z.string()),
+  createFields: z.array(z.string()).optional(),
 });
 export type ListPresentation = z.infer<typeof listPresentationSchema>;
 
