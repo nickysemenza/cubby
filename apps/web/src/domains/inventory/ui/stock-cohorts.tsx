@@ -3,8 +3,8 @@ import { useMemo } from "react";
 
 import {
   CohortBars,
-  CohortSpark,
   fillMonths,
+  monthAddedSpark,
 } from "~/domains/plot/ui/month-cohorts";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
 import { householdLocalDate } from "~/lib/household-date";
@@ -65,19 +65,7 @@ export function StockCohorts() {
   if (query.isError)
     return <QueryError query={query} title="the stock summary" />;
   const { months } = filled;
-  const spark = (
-    values: readonly (number | null)[],
-    label: string,
-    format: (value: number) => string,
-  ) => (
-    <CohortSpark
-      months={months}
-      values={values}
-      through={through}
-      label={label + " by month added, last 12 months"}
-      format={format}
-    />
-  );
+  const spark = monthAddedSpark(months, through);
   const items: KeyNumber[] = query.data
     ? [
         {

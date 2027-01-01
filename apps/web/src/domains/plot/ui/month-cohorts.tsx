@@ -44,6 +44,23 @@ function monthLabel(month: string): string {
   return formatCalendarDay(`${month}-01`, "monthYear");
 }
 
+/** Bind a dashboard's month axis to its KPI sparklines. */
+export function monthAddedSpark(months: readonly string[], through: string) {
+  return (
+    values: readonly (number | null)[],
+    label: string,
+    format: (value: number) => string,
+  ) => (
+    <CohortSpark
+      months={months}
+      values={values}
+      through={through}
+      label={label + " by month added, last 12 months"}
+      format={format}
+    />
+  );
+}
+
 /** A month-added spark for a KPI cell: the last twelve months. */
 export function CohortSpark({
   months,
