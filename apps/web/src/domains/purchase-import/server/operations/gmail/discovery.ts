@@ -1343,7 +1343,7 @@ async function lockClaimedBatch(
     claimedBatchIdentity(current.page) !== claimedBatchIdentity(page)
   )
     return null;
-  return { id: locked.id, current };
+  return { id: locked.id, current, page: current.page };
 }
 
 /** Bound acquisition per Pass claim; coverage moves only after the entire frozen page. */
@@ -1486,25 +1486,26 @@ export async function saveMailDiscoveryBatch(
           ]),
         ]
       : ingested.orderMailIds;
-    const retained = [
-      ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
-    ];
-    if (retained.length !== (page.retainedOrderMailIds?.length ?? 0)) {
-      const saved = await withTransactionDatabase(db, async (tx) => {
-        const locked = await lockClaimedBatch(tx, params, index, page);
-        if (!locked) return false;
-        await getDb(tx)
-          .update(runTable)
-          .set({
-            progress: patchProgress({
-              page: { ...page, retainedOrderMailIds: retained },
-            }),
+    const retained =
+      pageImportMailIds.length || page.retainedOrderMailIds?.length
+        ? await withTransactionDatabase(db, async (tx) => {
+            const locked = await lockClaimedBatch(tx, params, index, page);
+            if (!locked) return null;
+            const currentIds = locked.page.retainedOrderMailIds ?? [];
+            const ids = [...new Set([...currentIds, ...pageImportMailIds])];
+            if (ids.length !== currentIds.length)
+              await getDb(tx)
+                .update(runTable)
+                .set({
+                  progress: patchProgress({
+                    page: { ...locked.page, retainedOrderMailIds: ids },
+                  }),
+                })
+                .where(eq(runTable.id, locked.id));
+            return ids;
           })
-          .where(eq(runTable.id, locked.id));
-        return true;
-      });
-      if (!saved) return { kind: "stopped" };
-    }
+        : [];
+    if (!retained) return { kind: "stopped" };
     const importing = claimed.input.executionPolicy === "import";
     const selection =
       !page.broad &&
@@ -1611,6 +1612,7 @@ export async function saveMailDiscoveryBatch(
       return { kind: "done" as const };
     });
   } catch (error) {
+    if (!(await discoveryStillClaimed(db, params))) return { kind: "stopped" };
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }

@@ -83,6 +83,7 @@ import {
   restoreMissingOrderMailBody,
   restoreOrderMailContent,
 } from "../../repo/gmail/ingest-state";
+import { readBroadDiscoveryUnrelatedIds } from "../../repo/gmail/mailbox-message";
 import {
   recordEmailClassificationObservation,
   recordEmailCandidateObservation,
@@ -93,6 +94,7 @@ import {
   retainedAttachmentParts,
   clearUnrelatedOriginal,
   dateFromInternalDate,
+  hasDiscoveryRemoval,
   readDiscoveryPublishedOriginal,
   readEmail,
   readExistingGmailMessageIds,
@@ -655,7 +657,7 @@ type GmailAcquisitionOutcome =
       isolated?: true;
     }
   | { kind: "restored"; orderMailId: string }
-  | { kind: "replayed_save"; orderMailId: string | null }
+  | { kind: "replayed_save"; orderMailId: string }
   | { kind: "kept"; reason: ReclassifyKeptReason }
   | { kind: "declined"; reason: "removed" | "frozen" | "changed" }
   | {
@@ -876,6 +878,7 @@ async function settleSavedMail(
   result: Extract<GmailAcquisitionOutcome, { kind: "saved" }>,
   executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
   serialize: ReturnType<typeof serializeGmailPublication>,
+  reconcilePublishedEmail: () => Promise<void>,
 ): Promise<boolean> {
   if (executionPolicy !== "import") return false;
   const { checksum, orderMailId } = result;
@@ -884,9 +887,15 @@ async function settleSavedMail(
   const related = result.classification === "related";
   const settled =
     related && checksum && runId && settle
-      ? await serialize(() =>
-          settle(db, { runId, ledgerPartyId: owner, orderMailId, checksum }),
-        )
+      ? await serialize(async () => {
+          await reconcilePublishedEmail();
+          return settle(db, {
+            runId,
+            ledgerPartyId: owner,
+            orderMailId,
+            checksum,
+          });
+        })
       : false;
   if (related && input.registerTrackingLinks)
     await input.registerTrackingLinks(db, {
@@ -1295,30 +1304,7 @@ async function publishAcquiredOriginal(
           };
         },
       );
-    const value = await serialize(publishCurrent);
-    // Discovery checkpoints the batch after per-Email publication. Its twin
-    // can win a message's publication even when this delivery wins the batch.
-    const sibling =
-      input.discoveryBatch &&
-      input.runId &&
-      value.kind === "declined" &&
-      value.reason === "changed" &&
-      (!prior?.orderMailId || prior.checksum !== checksum)
-        ? await readDiscoveryPublishedOriginal(db, {
-            ...identity,
-            runId: input.runId,
-            checksum,
-          })
-        : null;
-    outcome = {
-      kind: "success",
-      value: sibling
-        ? {
-            kind: "replayed_save",
-            orderMailId: sibling.status === "completed" ? null : sibling.id,
-          }
-        : value,
-    };
+    outcome = { kind: "success", value: await serialize(publishCurrent) };
   } catch (error) {
     outcome = { kind: "failed", error };
   }
@@ -1344,17 +1330,13 @@ async function acquireEligible(
   db: Database,
   provider: GmailProvider,
   input: IngestInput,
-  message: GmailMessage,
-  identity: MessageIdentity,
+  { message, identity, normalized, checksum, prior }: GmailAcquisitionOriginal,
   storage: OrderMailAttachmentStorage,
   executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
-  prior: PriorMessage,
   serialize: ReturnType<typeof serializeGmailPublication>,
   onPublishedEmailId: (emailId: string) => void,
   isolated?: ReturnType<typeof collectUncertainMail>["classify"],
 ): Promise<GmailAcquisitionOutcome> {
-  const normalized = normalizeMessage(identity.mailboxId, message);
-  const checksum = await originalChecksum(normalized);
   const session = input.sessionClassification;
   if (
     session &&
@@ -1512,6 +1494,112 @@ async function acquireEligible(
   });
 }
 
+/** The applied decision can precede reconciliation and outlive its delivery. */
+async function reuseDiscoveryOutcome(
+  db: Database,
+  input: IngestInput,
+  identity: MessageIdentity,
+  checksum: string,
+  result: GmailAcquisitionOutcome,
+): Promise<GmailAcquisitionOutcome> {
+  if (
+    !input.discoveryBatch ||
+    !input.runId ||
+    (result.kind !== "skipped" &&
+      !(result.kind === "declined" && result.reason === "changed"))
+  )
+    return result;
+  const sibling = await readDiscoveryPublishedOriginal(db, {
+    ...identity,
+    runId: input.runId,
+    checksum,
+  });
+  if (!sibling) return result;
+  return sibling.orderMailId
+    ? { kind: "replayed_save", orderMailId: sibling.orderMailId }
+    : { kind: "unrelated" };
+}
+
+async function publishRemovedMessage(
+  db: Database,
+  input: IngestInput,
+  identity: MessageIdentity,
+  prior: PriorMessage,
+  fetched: Awaited<ReturnType<typeof fetchObservedMessage>>,
+  removed: "deleted" | "excluded",
+  executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
+  serialize: ReturnType<typeof serializeGmailPublication>,
+  outcome: GmailIngestOutcome,
+) {
+  const { messageId } = identity;
+  const { message } = fetched;
+  const excludedBeforeDiscovery =
+    !prior && isSentOrDraftGmailLabel(message?.labelIds);
+  const ignoreRemoval =
+    input.sessionClassification ||
+    input.historyAcquisition ||
+    input.historyFallback;
+  if (ignoreRemoval || excludedBeforeDiscovery) {
+    if (!ignoreRemoval) outcome.excluded.push(messageId);
+    return;
+  }
+  let declinedForChange = false;
+  const published = await serialize(() =>
+    publishGmailEvidence(
+      db,
+      {
+        ...identity,
+        runId: input.runId,
+        executionPolicy,
+        expected: prior,
+        removed: true,
+        onDecline: (reason) => {
+          declinedForChange = reason === "changed";
+          outcome.declined.push({ messageId, reason });
+        },
+      },
+      async (tx, current, { recordEmail }) => {
+        const existingIdentity = !current
+          ? await readMailboxMessage(tx, identity)
+          : null;
+        if (fetched.missing && (current || !existingIdentity))
+          await recordEmailRetrievalFailure(tx, {
+            ...identity,
+            runId: input.runId,
+            httpStatus: fetched.missing.status,
+            error: fetched.missing.message,
+          });
+        if (message && (current || !existingIdentity)) {
+          const normalized = normalizeMessage(input.mailboxId, message);
+          const search = memberSearchOwnership(input, prior, executionPolicy);
+          await saveMailboxMetadata(tx, {
+            ledgerPartyId: input.ledgerPartyId,
+            mail: normalized.mail,
+            checksum: await originalChecksum(normalized),
+            executionPolicy: search.executionPolicy,
+            memberSearch: search.memberSearch,
+          });
+        }
+        await markEmailRemoved(tx, { ...identity, status: removed });
+        recordEmail(await readEmail(tx, identity));
+        return true;
+      },
+    ),
+  );
+  if (
+    published ||
+    (declinedForChange &&
+      input.discoveryBatch &&
+      input.runId &&
+      (await hasDiscoveryRemoval(db, {
+        ...identity,
+        runId: input.runId,
+        status: removed,
+      })))
+  )
+    outcome[removed].push(messageId);
+}
+
 async function relatedEmailPreview(
   db: Database,
   input: IngestInput,
@@ -1585,6 +1673,7 @@ async function ingestHistoryAcquisitionBatches(
   );
   const ownerPartyId = ledgerPartyId.parse(input.ledgerPartyId);
   let handled = 0;
+  let replayUnrelated = false;
   for (
     let start = 0;
     start < ids.length;
@@ -1596,6 +1685,7 @@ async function ingestHistoryAcquisitionBatches(
       mailboxId: input.mailboxId,
       messageIds: chunk,
     });
+    replayUnrelated ||= existing.size > 0;
     const prepared: HistoryAcquisitionBatchItem[] = [];
     let skippedInChunk = 0;
     for (const messageId of chunk) {
@@ -1679,10 +1769,17 @@ async function ingestHistoryAcquisitionBatches(
         else outcome.unretained.push(item.messageId);
       }
       for (const item of batch.declined) outcome.declined.push(item);
+      replayUnrelated ||= batch.published.length < prepared.length;
     }
     handled += skippedInChunk + prepared.length;
     await input.onMessage?.(handled);
   }
+  if (input.discoveryBatch && input.runId && replayUnrelated)
+    outcome.unrelated = await readBroadDiscoveryUnrelatedIds(db, {
+      ...input,
+      runId: input.runId,
+      messageIds: ids,
+    });
   return outcome;
 }
 
@@ -1893,78 +1990,45 @@ export async function ingestGmailMessages(
         ? "excluded"
         : null;
     if (removed) {
-      const excludedBeforeDiscovery =
-        !beforeFetch && isSentOrDraftGmailLabel(message?.labelIds);
-      const ignoreRemoval =
-        input.sessionClassification ||
-        input.historyAcquisition ||
-        input.historyFallback;
-      if (ignoreRemoval || excludedBeforeDiscovery) {
-        if (!ignoreRemoval) outcome.excluded.push(messageId);
-        handled += 1;
-        await input.onMessage?.(handled);
-        return;
-      }
-      const published = await serialize(() =>
-        publishGmailEvidence(
-          db,
-          {
-            ...identity,
-            runId: input.runId,
-            executionPolicy,
-            expected: beforeFetch,
-            removed: true,
-            onDecline: (reason) => outcome.declined.push({ messageId, reason }),
-          },
-          async (tx, current) => {
-            const existingIdentity = !current
-              ? await readMailboxMessage(tx, identity)
-              : null;
-            if (fetched.missing && (current || !existingIdentity))
-              await recordEmailRetrievalFailure(tx, {
-                ...identity,
-                runId: input.runId,
-                httpStatus: fetched.missing.status,
-                error: fetched.missing.message,
-              });
-            if (message && (current || !existingIdentity)) {
-              const normalized = normalizeMessage(input.mailboxId, message);
-              const search = memberSearchOwnership(
-                input,
-                beforeFetch,
-                executionPolicy,
-              );
-              await saveMailboxMetadata(tx, {
-                ledgerPartyId: input.ledgerPartyId,
-                mail: normalized.mail,
-                checksum: await originalChecksum(normalized),
-                executionPolicy: search.executionPolicy,
-                memberSearch: search.memberSearch,
-              });
-            }
-            await markEmailRemoved(tx, { ...identity, status: removed });
-            return true;
-          },
-        ),
+      await publishRemovedMessage(
+        db,
+        input,
+        identity,
+        beforeFetch,
+        fetched,
+        removed,
+        executionPolicy,
+        serialize,
+        outcome,
       );
-      if (published) outcome[removed].push(messageId);
     } else if (message) {
-      const result = await acquireEligible(
+      const normalized = normalizeMessage(identity.mailboxId, message);
+      const checksum = await originalChecksum(normalized);
+      let publishedEmailId: string | undefined;
+      const acquired = await acquireEligible(
         db,
         provider,
         input,
-        message,
-        identity,
+        { message, identity, normalized, checksum, prior: beforeFetch },
         storage,
         executionPolicy,
-        beforeFetch,
         serialize,
-        (emailId) => publishedEmailIds.add(emailId),
+        (emailId) => {
+          publishedEmailId = emailId;
+          publishedEmailIds.add(emailId);
+        },
         isolated,
+      );
+      const result = await reuseDiscoveryOutcome(
+        db,
+        input,
+        identity,
+        checksum,
+        acquired,
       );
       if (result.kind === "restored" || result.kind === "replayed_save") {
         outcome.saved.push(messageId);
-        if (result.orderMailId) outcome.orderMailIds.push(result.orderMailId);
+        outcome.orderMailIds.push(result.orderMailId);
       } else if (result.kind === "saved") {
         const settled = await settleSavedMail(
           db,
@@ -1972,6 +2036,12 @@ export async function ingestGmailMessages(
           result,
           executionPolicy,
           serialize,
+          async () => {
+            if (!publishedEmailId) return;
+            // The rule reads the Email's reconciled classification.
+            await reconcileEmail(db, publishedEmailId);
+            publishedEmailIds.delete(publishedEmailId);
+          },
         );
         const preview =
           input.sessionClassification || result.isolated || settled
@@ -1993,7 +2063,7 @@ export async function ingestGmailMessages(
           ))
         ) {
           outcome.saved.push(messageId);
-          if (!settled) {
+          if (!settled || input.discoveryBatch) {
             outcome.orderMailIds.push(result.orderMailId);
           }
           if (preview) outcome.candidatePreviews.push(preview);
