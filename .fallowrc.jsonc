@@ -23,13 +23,7 @@
   ],
   // Non-JS Apple tree, WASM outputs, and CSS/JSON design tokens have no workspace package.json.
   "ignoreWorkspaces": ["apps/apple", "packages/wasm", "packages/design-tokens"],
-  "ignoreDependencies": [
-    "cf",
-    // Fallow treats the root exports for tooling and demo fixtures as runtime entries.
-    // Their consumers run during development, tests, and builds.
-    "proper-lockfile",
-    "zod",
-  ],
+  "ignoreDependencies": ["cf"],
   "rules": {
     "duplicate-export": "off",
     "duplicate-export-alias": "error",
