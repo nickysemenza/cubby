@@ -15,7 +15,7 @@
   flex-direction: column;
   gap: var(--brand-space-3);
   min-width: 0;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--muted-foreground);
 }
 .decision-steps-media img {
@@ -88,7 +88,7 @@
   min-height: 1.75rem;
   padding-inline: var(--brand-space-1);
   color: var(--muted-foreground);
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

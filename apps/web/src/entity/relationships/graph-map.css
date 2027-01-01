@@ -92,7 +92,7 @@
 
 .graph-record-facts dd {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   min-width: 0;

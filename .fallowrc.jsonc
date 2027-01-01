@@ -5,7 +5,6 @@
     "apps/chrome/src/background.ts",
     "apps/chrome/src/cubby-bridge.ts",
     "apps/chrome/src/options.ts",
-    "apps/web/cloudflare.config.ts",
     "apps/web/src/server/worker/cf-server.ts",
     "apps/web/src/lib/sentry-cf-shim.ts",
     "apps/web/src/entity/generated/entity-port-checks.gen.ts",
@@ -21,11 +20,16 @@
     "apps/chrome/native-host/host.mjs",
     "apps/chrome/src/page-overlay.css",
     "apps/web/src/start.ts",
-    "apps/web/src/router.tsx",
   ],
   // Non-JS Apple tree, WASM outputs, and CSS/JSON design tokens have no workspace package.json.
   "ignoreWorkspaces": ["apps/apple", "packages/wasm", "packages/design-tokens"],
-  "ignoreDependencies": ["cf", "drizzle-orm"],
+  "ignoreDependencies": [
+    "cf",
+    // Fallow treats the root exports for tooling and demo fixtures as runtime entries.
+    // Their consumers run during development, tests, and builds.
+    "proper-lockfile",
+    "zod",
+  ],
   "rules": {
     "duplicate-export": "off",
     "duplicate-export-alias": "error",
@@ -101,6 +105,7 @@
     "tools/check-public-shortcodes.ts",
     "apps/chrome/scripts/*.ts",
     "apps/chrome/tests/**/*.ts",
+    "apps/web/cloudflare.config.ts",
     "apps/web/generator/main.ts",
     "apps/web/tooling/ai/mail-prompt-stdin.ts",
     "apps/web/tooling/ai/mail-replay-stdin.ts",
@@ -148,6 +153,7 @@
       "apps/apple/tooling/**",
       "apps/chrome/{scripts,tests}/**",
       "apps/web/{generator,tests,tooling}/**",
+      "apps/web/{cloudflare,vitest}.config.ts",
     ],
   },
   "workspaces": {
@@ -203,10 +209,8 @@
       "**/*.test.*",
       "**/*.spec.*",
       "**/*.fixtures.*",
-      "**/*.stories.*",
       "**/*.gen.*",
       "**/testing/**",
-      "**/__fixtures__/**",
       "apps/web/tests/**",
       "apps/web/tooling/**",
       "apps/web/generator/**",

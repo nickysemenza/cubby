@@ -50,7 +50,7 @@
 /* ---- Day numbers: quiet by default; today is the one green mark. ---- */
 
 [data-calendar-surface] [data-slot="event-calendar-month-day-number"] {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   color: var(--foreground-secondary, var(--foreground));
 }

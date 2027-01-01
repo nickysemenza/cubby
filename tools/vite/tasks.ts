@@ -356,9 +356,10 @@ export const run: NonNullable<UserConfig["run"]> = {
     "fallow-web": {
       command: [
         "fallow dead-code",
-        "fallow dead-code --production --only-rules unused-file,unused-dependency",
+        // Production discovers a different graph than the surrounding checks.
+        "FALLOW_CACHE_DIR=.fallow/production fallow dead-code --production --only-rules unused-file,unused-dependency",
         "fallow architecture",
-        "fallow health --only-rules high-cyclomatic-complexity,invalid-threshold-override",
+        "fallow health --complexity --only-rules high-cyclomatic-complexity,invalid-threshold-override",
         checkWebClones,
       ].join(" && "),
       dependsOn: web,

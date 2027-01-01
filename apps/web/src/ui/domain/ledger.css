@@ -353,7 +353,7 @@
    this container query. */
 .ledger-row > [data-ledger-slot="facts"] {
   grid-column: 2 / -1;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   line-height: 1.25rem;
 }
 .ledger > .ledger-row[data-ledger-header] {
@@ -408,7 +408,7 @@
   .ledger[data-ledger="columns"] > .ledger-row[data-ledger-header] {
     display: grid;
     min-height: 1.5rem;
-    font-size: 0.6875rem;
+    font-size: var(--text-2xs);
     line-height: 1rem;
     color: var(--muted-foreground);
   }
