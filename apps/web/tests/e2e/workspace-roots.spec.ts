@@ -11,15 +11,20 @@ test("a destination keeps its owner across desktop sections, phone tabs and relo
   await expect(link(/^Spending/)).toBeVisible();
   await expect(link(/^Background work/)).toBeVisible();
   const workPages = page.getByRole("navigation", { name: "Work pages" });
-  await expect(workPages).toBeHidden();
+  // These destinations share /work and have no individual sidebar links.
+  const workTab = (name: RegExp) => workPages.getByRole("link", { name });
+  await expect(workTab(/^Ledger/)).toHaveAttribute("aria-current", "page");
+  await workTab(/^Decide/).click();
+  await expect(page).toHaveURL(/\/work\?.*tab=decide/);
+  await expect(workTab(/^Decide/)).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
-  await expect(workPages.getByRole("link", { name: "Changes" })).toBeVisible();
+  await expect(workTab(/^Changes/)).toBeVisible();
   await page.getByRole("button", { name: "Expand sidebar" }).click();
-  await expect(workPages).toBeHidden();
+  await expect(workTab(/^Chrome/)).toBeVisible();
   await page.setViewportSize({ width: 900, height: 720 });
-  await expect(workPages).toBeVisible();
+  await expect(workTab(/^Engineering/)).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(workPages).toBeHidden();
+  await expect(workTab(/^Decide/)).toHaveAttribute("aria-current", "page");
   await link(/^Tasks/).click();
   await expect(page).toHaveURL(/\/tasks(\?|$)/);
   await expect(link(/^Tasks/)).toHaveAttribute("aria-current", "page");
