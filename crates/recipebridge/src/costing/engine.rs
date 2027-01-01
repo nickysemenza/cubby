@@ -199,11 +199,7 @@ fn infer_row_state(p: &Planned<'_, '_>) -> Option<WFoodState> {
             saw_cooked = true;
         }
     }
-    match (saw_raw, saw_cooked) {
-        (true, false) => Some(WFoodState::Raw),
-        (false, true) => Some(WFoodState::Cooked),
-        _ => None,
-    }
+    WFoodState::from_observations(saw_raw, saw_cooked)
 }
 
 /// The flour that forms a baker's-percentage base. Word-anchored so words like
@@ -580,11 +576,7 @@ fn food_state_across<'p>(products: impl Iterator<Item = &'p WProductInput>) -> O
             None => {}
         }
     }
-    match (saw_raw, saw_cooked) {
-        (true, false) => Some(WFoodState::Raw),
-        (false, true) => Some(WFoodState::Cooked),
-        _ => None,
-    }
+    WFoodState::from_observations(saw_raw, saw_cooked)
 }
 
 impl<'a> IngredientCtx<'a> {

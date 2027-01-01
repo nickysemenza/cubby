@@ -81,7 +81,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--brand-space-2);
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   line-height: 1rem;
   font-weight: 600;
   color: var(--muted-foreground);

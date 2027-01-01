@@ -1,5 +1,4 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { useMemo } from "react";
 
 import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { formatInstant } from "~/lib/date-format";
@@ -9,12 +8,10 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import { Section } from "~/ui/surfaces/section";
-import { Stack } from "~/ui/surfaces/stack";
 
-import { HouseholdFacts, OwnedValue, PagedTable } from "./paged-table";
+import { OwnedValue } from "./paged-table";
 import { SyncRetryState } from "./parcel-sync";
-import { SourceDaysChart } from "./source-days-chart";
+import { createSyncReceiptsSection } from "./sync-receipts-section";
 
 type Data = NonNullable<SourcesOverview["data"]>;
 type Timeline = Data["shopTimeline"];
@@ -100,7 +97,6 @@ const shopColumns = (scope: MemberScope) =>
       );
   });
 
-const ownerOf = (row: SyncWindow) => row.ledgerPartyId;
 // Receipts expose no id; a Member's window completes once per Run.
 const rowId = (row: SyncWindow) =>
   [
@@ -112,64 +108,39 @@ const rowId = (row: SyncWindow) =>
   ].join(":");
 
 /** Shop syncs, with refusals by Shop split from Cubby's own pacing. */
-export function ShopSyncTimeline({
-  timeline,
-  scope,
-  days,
-}: {
-  timeline: Timeline;
-  scope: MemberScope;
-  /** Draws the daily chart; omit where only the receipts fit. */
-  days?: Data["sourceDaysByMember"];
-}) {
-  const columns = useMemo(() => shopColumns(scope), [scope]);
-  return (
-    <Section headingAs="h2" title="Shop syncs">
-      <Stack gap="md">
-        <SourceDaysChart
-          entries={days}
-          source="shop"
-          noun={{ one: "sync", many: "syncs" }}
-          scope={scope}
-        />
-        <HouseholdFacts
-          facts={[
-            {
-              label: "Connected members",
-              value: formatCount(timeline.connectedMembers),
-              className: "font-mono tabular-nums",
-            },
-            {
-              label: "Refused by Shop",
-              title: "Pages Shop refused as too many requests",
-              value: formatCount(timeline.totalUpstream429s),
-              className: "font-mono tabular-nums",
-              tone: timeline.totalUpstream429s ? "warning" : undefined,
-            },
-            {
-              label: "Held back by Cubby",
-              title: "Pages Cubby held back to pace itself",
-              value: formatCount(timeline.totalLocalDeferrals),
-              className: "font-mono tabular-nums",
-            },
-            {
-              label: "Next retry",
-              value: <SyncRetryState at={timeline.activeRetryAt} />,
-            },
-          ]}
-        />
-        <PagedTable
-          rows={timeline.recentWindows}
-          columns={columns}
-          scope={scope}
-          ownersOf={ownerOf}
-          getRowId={rowId}
-          initialSorting={[{ id: "completed", desc: true }]}
-          ariaLabel="Recent Shop sync windows"
-          emptyState="No Shop sync has finished yet."
-          withoutImages="Rows are sync receipts, not records."
-        />
-      </Stack>
-    </Section>
-  );
-}
+export const ShopSyncTimeline = createSyncReceiptsSection<Timeline, SyncWindow>(
+  {
+    title: "Shop syncs",
+    chart: {
+      source: "shop",
+      noun: { one: "sync", many: "syncs" },
+    },
+    counts: (timeline) => [
+      ["Connected members", timeline.connectedMembers],
+      [
+        "Refused by Shop",
+        timeline.totalUpstream429s,
+        {
+          title: "Pages Shop refused as too many requests",
+          tone: "warning",
+        },
+      ],
+      [
+        "Held back by Cubby",
+        timeline.totalLocalDeferrals,
+        {
+          title: "Pages Cubby held back to pace itself",
+        },
+      ],
+    ],
+    timestamp: (timeline) => ({
+      label: "Next retry",
+      value: <SyncRetryState at={timeline.activeRetryAt} />,
+    }),
+    rows: (timeline) => timeline.recentWindows,
+    columns: shopColumns,
+    getRowId: rowId,
+    ariaLabel: "Recent Shop sync windows",
+    emptyState: "No Shop sync has finished yet.",
+  },
+);

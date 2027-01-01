@@ -35,7 +35,8 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { groupBy } from "es-toolkit";
+import type { PgTable, SelectedFields } from "drizzle-orm/pg-core";
+import { groupBy, pick } from "es-toolkit";
 
 import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -116,6 +117,54 @@ function emptyDataset(
     entertainmentExpenses: [],
     ownedArtistProducts: [],
   };
+}
+
+const placeAnalyticsFields = pick(place, [
+  "id",
+  "shortcode",
+  "name",
+  "kind",
+  "parentPlaceId",
+  "city",
+  "region",
+  "country",
+  "latitude",
+  "longitude",
+]);
+
+const outingAnalyticsFields = pick(outing, [
+  "id",
+  "shortcode",
+  "name",
+  "kind",
+  "startDate",
+  "endDate",
+  "placeId",
+  "projectId",
+]);
+
+const outingSetAnalyticsFields = pick(outingSet, [
+  "id",
+  "outingId",
+  "date",
+  "sortOrder",
+  "setType",
+  "stage",
+  "placeOverrideId",
+  "placeholderLabel",
+  "publicSlug",
+]);
+
+function parseNamedOutingsRows<
+  Row extends { shortcode: string; kind: string },
+  Entity extends "place" | "outing",
+  Kind,
+>(rows: readonly Row[], entity: Entity, parseKind: (kind: string) => Kind) {
+  return rows.map(({ shortcode, kind, ...row }) => ({
+    ...row,
+    shortcode: parseShortcodeFor(entity, shortcode),
+    kind: parseKind(kind),
+  }));
 }
 
 type OutingsQueryDb = ReturnType<typeof repositoryQueries>;
@@ -674,36 +723,20 @@ export async function executePlotOutings(
 
   const dataset = emptyDataset(members);
 
-  // Shared query helpers
-  const loadPlaces = async (where?: SQL) => {
-    const rows = await queryDb
-      .select({
-        id: place.id,
-        shortcode: place.shortcode,
-        name: place.name,
-        kind: place.kind,
-        parentPlaceId: place.parentPlaceId,
-        city: place.city,
-        region: place.region,
-        country: place.country,
-        latitude: place.latitude,
-        longitude: place.longitude,
-      })
-      .from(place)
-      .where(and(notDeleted(place), where));
-    return rows.map((p) => ({
-      id: p.id,
-      shortcode: parseShortcodeFor("place", p.shortcode),
-      name: p.name,
-      kind: placeKindSchema.parse(p.kind),
-      parentPlaceId: p.parentPlaceId,
-      city: p.city,
-      region: p.region,
-      country: p.country,
-      latitude: p.latitude,
-      longitude: p.longitude,
-    }));
-  };
+  const loadLiveRows = <Selection extends SelectedFields>(
+    table: PgTable,
+    selection: Selection,
+    where?: SQL,
+  ) =>
+    queryDb
+      .select(selection)
+      .from(table)
+      .where(and(notDeleted(table), where));
+
+  const loadPlaces = (where?: SQL) =>
+    loadLiveRows(place, placeAnalyticsFields, where).then((rows) =>
+      parseNamedOutingsRows(rows, "place", placeKindSchema.parse),
+    );
 
   const loadPlacesByIds = async (placeIds: readonly PlaceId[]) => {
     if (placeIds.length === 0) return [];
@@ -722,31 +755,10 @@ export async function executePlotOutings(
     )`);
   };
 
-  const loadAllOutings = async (where?: SQL) => {
-    const rows = await queryDb
-      .select({
-        id: outing.id,
-        shortcode: outing.shortcode,
-        name: outing.name,
-        kind: outing.kind,
-        startDate: outing.startDate,
-        endDate: outing.endDate,
-        placeId: outing.placeId,
-        projectId: outing.projectId,
-      })
-      .from(outing)
-      .where(and(notDeleted(outing), where));
-    return rows.map((o) => ({
-      id: o.id,
-      shortcode: parseShortcodeFor("outing", o.shortcode),
-      name: o.name,
-      kind: outingKindSchema.parse(o.kind),
-      startDate: o.startDate,
-      endDate: o.endDate,
-      placeId: o.placeId,
-      projectId: o.projectId,
-    }));
-  };
+  const loadAllOutings = (where?: SQL) =>
+    loadLiveRows(outing, outingAnalyticsFields, where).then((rows) =>
+      parseNamedOutingsRows(rows, "outing", outingKindSchema.parse),
+    );
 
   const loadAllArtists = async () => {
     const rows = await queryDb
@@ -781,30 +793,10 @@ export async function executePlotOutings(
   };
 
   const loadAllSets = async (where?: SQL) => {
-    const rows = await queryDb
-      .select({
-        id: outingSet.id,
-        outingId: outingSet.outingId,
-        date: outingSet.date,
-        sortOrder: outingSet.sortOrder,
-        setType: outingSet.setType,
-        stage: outingSet.stage,
-        placeOverrideId: outingSet.placeOverrideId,
-        placeholderLabel: outingSet.placeholderLabel,
-        publicSlug: outingSet.publicSlug,
-      })
-      .from(outingSet)
-      .where(and(notDeleted(outingSet), where));
+    const rows = await loadLiveRows(outingSet, outingSetAnalyticsFields, where);
     return rows.map((s) => ({
-      id: s.id,
-      outingId: s.outingId,
-      date: s.date,
-      sortOrder: s.sortOrder,
+      ...s,
       setType: outingSetTypeSchema.parse(s.setType),
-      stage: s.stage,
-      placeOverrideId: s.placeOverrideId,
-      placeholderLabel: s.placeholderLabel,
-      publicSlug: s.publicSlug,
     }));
   };
 

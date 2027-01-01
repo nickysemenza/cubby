@@ -739,316 +739,402 @@ type RowOutcome = {
   change: HeadChange | null;
 };
 
+function conflictingReplayOutcome(
+  row: ChosenRow,
+  stored: Owner | undefined,
+): RowOutcome | undefined {
+  if (!row.conflictingReplay) return;
+  // Hold a current occurrence without rewriting its retained observation or membership.
+  if (
+    !stored ||
+    (stored.reviewState === "ready" &&
+      stored.currentObservationId !== row.observation?.id)
+  )
+    constraintViolation(
+      "This retained collection now describes the observation differently as an authorization hold. Submit the new evidence in a separate collection.",
+    );
+  if (stored.reviewState === "ready") {
+    return {
+      row,
+      stored,
+      reviewState: "revision_order_unknown",
+      change: {
+        owner: { id: stored.id, shortcode: stored.shortcode },
+        head: null,
+        accountId: stored.accountId,
+        reviewState: "revision_order_unknown",
+        lastObservedAt: stored.lastObservedAt,
+        version: stored.version + 1,
+      },
+    };
+  }
+}
+
+function readProviderIdentity(
+  row: ChosenRow,
+  owner: HeadState,
+  retained: SourceIntakeLoaded["retained"],
+) {
+  const claims = providerIdentityClaims(row.incoming.row.providerData);
+  const account =
+    row.incoming.row.providerAccountId ?? claims.accounts[0] ?? null;
+  const conflict =
+    row.incoming.identity?.kind === "provider" &&
+    (claims.malformed ||
+      new Set(claims.accounts).size > 1 ||
+      claims.providerIds.some(
+        (id) => id !== row.incoming.row.providerTransactionId,
+      ) ||
+      claims.accounts.some((id) => account != null && id !== account) ||
+      (account != null &&
+        retained.some(
+          (saved) =>
+            saved.eventId === owner.id &&
+            [
+              saved.providerAccountId,
+              ...providerIdentityClaims(z.json().parse(saved.providerData))
+                .accounts,
+            ].some((id) => id != null && id !== account),
+        )));
+  return { account, conflict };
+}
+
+function compareProviderRevisions(
+  row: ChosenRow,
+  owner: HeadState,
+  current: Observation | undefined,
+  { source, retained, observedAt }: SourceIntakeLoaded,
+  explicitlyObserved: boolean,
+  observedLater: boolean,
+) {
+  const { account, conflict: identityConflict } = readProviderIdentity(
+    row,
+    owner,
+    retained,
+  );
+  const compatibleProviderAccount =
+    current?.providerAccountId == null ||
+    account == null ||
+    current.providerAccountId === account;
+  const sameAmount =
+    current !== undefined &&
+    String(current.amount) ===
+      String(moneyToMinor(-row.incoming.row.providerAmount));
+  const currentDescription = current ? resolveRawDescription(current) : "";
+  const incomingDescription = resolveRawDescription({
+    ...row.incoming.row,
+    source,
+  });
+  const isProviderEvent = row.incoming.identity?.kind === "provider";
+  const sameFinancialFacts =
+    isProviderEvent &&
+    current &&
+    sameAmount &&
+    current.statementDate === row.incoming.row.statementDate &&
+    current.rawDescription === row.incoming.row.rawDescription &&
+    currentDescription === incomingDescription &&
+    current.accountDescriptor === row.incoming.row.accountDescriptor &&
+    compatibleProviderAccount;
+  const currentHold = isAuthorizationHold(currentDescription);
+  const incomingHold = isAuthorizationHold(incomingDescription);
+  const providerHead =
+    isProviderEvent &&
+    !identityConflict &&
+    owner.reviewState === "ready" &&
+    owner.withdrawnAt === null &&
+    compatibleProviderAccount
+      ? current
+      : undefined;
+  const stalePendingReplay =
+    providerHead &&
+    (incomingHold ||
+      (providerHead.providerStatus === "posted" &&
+        row.incoming.row.providerStatus === "pending")) &&
+    ((explicitlyObserved && observedAt < owner.lastObservedAt) ||
+      // A hold seen again is current news, unless a charge replaced it.
+      (!(currentHold && incomingHold) &&
+        (row.observation !== undefined || Boolean(sameFinancialFacts)))) &&
+    // An old hold may carry the account's former label.
+    (providerHead.accountDescriptor === row.incoming.row.accountDescriptor ||
+      (incomingHold &&
+        account !== null &&
+        providerHead.providerAccountId === account));
+  const annotationsOnly = Boolean(sameFinancialFacts) && !stalePendingReplay;
+  // A row that lost its status never takes the head back from one that had it.
+  const statusRegression =
+    (current?.providerStatus === "posted" &&
+      row.incoming.row.providerStatus !== "posted") ||
+    (current?.providerStatus === "pending" &&
+      row.incoming.row.providerStatus === null);
+  // Any later row follows a hold: a new hold, or the charge that settles it.
+  // A hold that only lost its status is neither.
+  const pendingToPosted =
+    !stalePendingReplay &&
+    observedLater &&
+    providerHead &&
+    ((currentHold && !(incomingHold && statusRegression)) ||
+      (providerHead.providerStatus === "pending" &&
+        row.incoming.row.providerStatus === "posted")) &&
+    (owner.acceptedTransactionId === null || sameAmount) &&
+    providerHead.accountDescriptor === row.incoming.row.accountDescriptor;
+  return {
+    identityConflict,
+    stalePendingReplay,
+    annotationsOnly,
+    statusRegression,
+    pendingToPosted,
+  };
+}
+
+function classifyHeadRevision(
+  row: ChosenRow,
+  owner: HeadState,
+  accountId: HeadState["accountId"],
+  loaded: SourceIntakeLoaded,
+  explicitlyObserved: boolean,
+) {
+  const { retained, observedAt, source, supersededIds } = loaded;
+  const current = retained.find(
+    (saved) => saved.id === owner.currentObservationId,
+  );
+  const differentFacts =
+    owner.currentObservationId !== null &&
+    (!current || !matchesStoredFacts(source, current, row.incoming));
+  // A collection that states no time proves no order against stored evidence.
+  const observedLater = explicitlyObserved && observedAt > owner.lastObservedAt;
+  const {
+    identityConflict,
+    annotationsOnly,
+    statusRegression,
+    pendingToPosted,
+    stalePendingReplay,
+  } = compareProviderRevisions(
+    row,
+    owner,
+    current,
+    loaded,
+    explicitlyObserved,
+    observedLater,
+  );
+  const incomingFacts: RevisionFacts = {
+    ...row.incoming.row,
+    amount: moneyToMinor(-row.incoming.row.providerAmount),
+  };
+  const orderable =
+    differentFacts &&
+    current !== undefined &&
+    row.incoming.identity?.kind === "provider" &&
+    !identityConflict &&
+    owner.reviewState === "ready";
+  const accountWhileCurrent = (recordId: string | null) =>
+    effectiveAccount(
+      loaded,
+      { ...owner, accountId },
+      recordId,
+      row.incoming.row,
+    );
+  const bookedAccount = orderable
+    ? accountWhileCurrent(owner.currentObservationId)
+    : undefined;
+  // An account chosen on one observation is not read for the next, so the
+  // head cannot leave it when that would book to another account.
+  const keepsAccount = () =>
+    accountWhileCurrent(owner.currentObservationId)?.id ===
+    accountWhileCurrent(
+      row.observation &&
+        matchesStoredFacts(source, row.observation, row.incoming)
+        ? row.observation.id
+        : null,
+    )?.id;
+  // Only this reading of the description is new, not what Monarch said.
+  const restated =
+    !identityConflict &&
+    current !== undefined &&
+    restatesObservation(source, current, row.incoming);
+  // Evidence this event already settled: a version a member replaced, or an
+  // earlier wording of the head. Seeing it again orders nothing.
+  const settledReplay =
+    differentFacts &&
+    !identityConflict &&
+    (retained.some(
+      (saved) =>
+        saved.eventId === owner.id &&
+        supersededIds.has(saved.id) &&
+        restatesObservation(source, saved, row.incoming),
+    ) ||
+      (orderable &&
+        row.observation !== undefined &&
+        !restated &&
+        rewordsDescription(source, incomingFacts, current, bookedAccount)));
+  const harmless =
+    orderable &&
+    rewordsDescription(source, current, incomingFacts, bookedAccount);
+  const reworded =
+    harmless &&
+    !settledReplay &&
+    (row.observation === undefined || restated) &&
+    owner.withdrawnAt === null &&
+    observedLater &&
+    // Only a description this payload gives can replace a stored one.
+    Boolean(monarchPayloadDescriptions(source, row.incoming.row)?.preferred);
+  const follows =
+    differentFacts &&
+    !settledReplay &&
+    ((annotationsOnly && !statusRegression && observedLater) ||
+      pendingToPosted ||
+      reworded);
+  const orderedRevision = follows && keepsAccount();
+  const disputed =
+    differentFacts &&
+    !settledReplay &&
+    !orderedRevision &&
+    (follows ||
+      (!annotationsOnly &&
+        !stalePendingReplay &&
+        // An unordered reading that books alike is not a question.
+        !(restated && harmless))) &&
+    owner.reviewState === "ready";
+  return {
+    identityConflict,
+    stalePendingReplay,
+    annotationsOnly,
+    statusRegression,
+    differentFacts,
+    observedLater,
+    keepsAccount,
+    settledReplay,
+    reworded,
+    orderedRevision,
+    disputed,
+  };
+}
+
+function planHead(
+  row: ChosenRow,
+  loaded: SourceIntakeLoaded,
+  explicitlyObserved: boolean,
+): RowOutcome {
+  const { observedAt, source, accounts, locked } = loaded;
+  const ownerRef = ownerRefOf(row);
+  const stored =
+    row.owner ?? locked.find((owner) => owner.id === row.observation?.eventId);
+  const replay = conflictingReplayOutcome(row, stored);
+  if (replay) return replay;
+  if (!ownerRef || row.member)
+    return {
+      row,
+      stored,
+      reviewState: stored?.reviewState ?? "ready",
+      change: null,
+    };
+  const resolvedAccountId = resolveIntakeAccountId(
+    source,
+    row.incoming.row,
+    accounts,
+  );
+  const owner: HeadState = row.owner ?? {
+    id: ownerRefKey(ownerRef)!,
+    identityScope: row.incoming.identity!.scope,
+    accountId: resolvedAccountId,
+    acceptedTransactionId: null,
+    currentObservationId: null,
+    reviewState: "ready",
+    withdrawnAt: null,
+    lastObservedAt: observedAt,
+    version: 1,
+  };
+  const accountId = owner.accountId ?? resolvedAccountId;
+  const accountFilled =
+    row.owner !== undefined &&
+    row.owner.accountId === null &&
+    accountId !== null;
+  const {
+    identityConflict,
+    differentFacts,
+    observedLater,
+    keepsAccount,
+    stalePendingReplay,
+    annotationsOnly,
+    statusRegression,
+    settledReplay,
+    reworded,
+    orderedRevision,
+    disputed,
+  } = classifyHeadRevision(row, owner, accountId, loaded, explicitlyObserved);
+  // Joining an earlier reading would lose the one that must now be chosen.
+  const stands =
+    (reworded || disputed) &&
+    (!row.observation ||
+      !matchesStoredFacts(source, row.observation, row.incoming))
+      ? { ...row, observation: undefined }
+      : row;
+  const observation = observationRefOf(stands);
+  const head: ObservationRef | null = !row.owner
+    ? observation
+    : orderedRevision ||
+        (reexportedPosition(row.incoming.identity, owner) &&
+          !differentFacts &&
+          observedLater &&
+          keepsAccount())
+      ? observation
+      : disputed && owner.withdrawnAt === null
+        ? null
+        : owner.currentObservationId === null
+          ? null
+          : { id: owner.currentObservationId };
+  const reviewState =
+    owner.reviewState !== "ready" &&
+    owner.reviewState !== "revision_order_unknown"
+      ? owner.reviewState
+      : identityConflict
+        ? "identity_conflict"
+        : owner.withdrawnAt !== null &&
+            explicitlyObserved &&
+            observedAt > owner.withdrawnAt
+          ? "reappeared"
+          : disputed
+            ? "revision_order_unknown"
+            : owner.reviewState;
+  const headId = head === null ? null : "id" in head ? head.id : undefined;
+  const semantic =
+    row.owner !== undefined &&
+    (headId !== owner.currentObservationId ||
+      reviewState !== owner.reviewState);
+  const lastObservedAt =
+    !observedLater ||
+    stalePendingReplay ||
+    (annotationsOnly && statusRegression && !orderedRevision) ||
+    (settledReplay && owner.withdrawnAt === null)
+      ? owner.lastObservedAt
+      : observedAt;
+  if (
+    row.owner &&
+    !semantic &&
+    !accountFilled &&
+    lastObservedAt.getTime() === owner.lastObservedAt.getTime()
+  )
+    return { row: stands, stored, reviewState, change: null };
+  return {
+    row: stands,
+    stored,
+    reviewState,
+    change: {
+      owner: ownerRef,
+      head,
+      accountId,
+      reviewState,
+      lastObservedAt,
+      version: owner.version + (semantic ? 1 : 0),
+    },
+  };
+}
+
 function planHeads(
   chosen: ChosenRow[],
   loaded: SourceIntakeLoaded,
   explicitlyObserved: boolean,
 ): RowOutcome[] {
-  const { retained, observedAt, source, accounts, supersededIds, locked } =
-    loaded;
-  // fallow-override-threshold-next-line maxCyclomatic=158 -- Head selection combines evidence, ordering, withdrawal and conflict fences.
-  return chosen.map((row): RowOutcome => {
-    const ownerRef = ownerRefOf(row);
-    const stored =
-      row.owner ??
-      locked.find((owner) => owner.id === row.observation?.eventId);
-    if (row.conflictingReplay) {
-      // Hold a current occurrence without rewriting its retained observation or membership.
-      if (
-        !stored ||
-        (stored.reviewState === "ready" &&
-          stored.currentObservationId !== row.observation?.id)
-      )
-        constraintViolation(
-          "This retained collection now describes the observation differently as an authorization hold. Submit the new evidence in a separate collection.",
-        );
-      if (stored.reviewState === "ready") {
-        return {
-          row,
-          stored,
-          reviewState: "revision_order_unknown",
-          change: {
-            owner: { id: stored.id, shortcode: stored.shortcode },
-            head: null,
-            accountId: stored.accountId,
-            reviewState: "revision_order_unknown",
-            lastObservedAt: stored.lastObservedAt,
-            version: stored.version + 1,
-          },
-        };
-      }
-    }
-    if (!ownerRef || row.member)
-      return {
-        row,
-        stored,
-        reviewState: stored?.reviewState ?? "ready",
-        change: null,
-      };
-    const resolvedAccountId = resolveIntakeAccountId(
-      source,
-      row.incoming.row,
-      accounts,
-    );
-    const owner: HeadState = row.owner ?? {
-      id: ownerRefKey(ownerRef)!,
-      identityScope: row.incoming.identity!.scope,
-      accountId: resolvedAccountId,
-      acceptedTransactionId: null,
-      currentObservationId: null,
-      reviewState: "ready",
-      withdrawnAt: null,
-      lastObservedAt: observedAt,
-      version: 1,
-    };
-    const accountId = owner.accountId ?? resolvedAccountId;
-    const accountFilled =
-      row.owner !== undefined &&
-      row.owner.accountId === null &&
-      accountId !== null;
-    const current = retained.find(
-      (saved) => saved.id === owner.currentObservationId,
-    );
-    const differentFacts =
-      owner.currentObservationId !== null &&
-      (!current || !matchesStoredFacts(source, current, row.incoming));
-    // A collection that states no time proves no order against stored evidence.
-    const observedLater =
-      explicitlyObserved && observedAt > owner.lastObservedAt;
-    const claims = providerIdentityClaims(row.incoming.row.providerData);
-    const account =
-      row.incoming.row.providerAccountId ?? claims.accounts[0] ?? null;
-    const identityConflict =
-      row.incoming.identity?.kind === "provider" &&
-      (claims.malformed ||
-        new Set(claims.accounts).size > 1 ||
-        claims.providerIds.some(
-          (id) => id !== row.incoming.row.providerTransactionId,
-        ) ||
-        claims.accounts.some((id) => account != null && id !== account) ||
-        (account != null &&
-          retained.some(
-            (saved) =>
-              saved.eventId === owner.id &&
-              [
-                saved.providerAccountId,
-                ...providerIdentityClaims(z.json().parse(saved.providerData))
-                  .accounts,
-              ].some((id) => id != null && id !== account),
-          )));
-    const sameAmount =
-      current !== undefined &&
-      String(current.amount) ===
-        String(moneyToMinor(-row.incoming.row.providerAmount));
-    const currentDescription = current ? resolveRawDescription(current) : "";
-    const incomingDescription = resolveRawDescription({
-      ...row.incoming.row,
-      source,
-    });
-    const sameFinancialFacts =
-      row.incoming.identity?.kind === "provider" &&
-      current &&
-      sameAmount &&
-      current.statementDate === row.incoming.row.statementDate &&
-      current.rawDescription === row.incoming.row.rawDescription &&
-      currentDescription === incomingDescription &&
-      current.accountDescriptor === row.incoming.row.accountDescriptor &&
-      (current.providerAccountId == null ||
-        account == null ||
-        current.providerAccountId === account);
-    const currentHold = isAuthorizationHold(currentDescription);
-    const incomingHold = isAuthorizationHold(incomingDescription);
-    const stalePendingReplay =
-      row.incoming.identity?.kind === "provider" &&
-      !identityConflict &&
-      owner.reviewState === "ready" &&
-      owner.withdrawnAt === null &&
-      current &&
-      (incomingHold ||
-        (current.providerStatus === "posted" &&
-          row.incoming.row.providerStatus === "pending")) &&
-      ((explicitlyObserved && observedAt < owner.lastObservedAt) ||
-        // A hold seen again is current news, unless a charge replaced it.
-        (!(currentHold && incomingHold) &&
-          (row.observation !== undefined || Boolean(sameFinancialFacts)))) &&
-      // An old hold may carry the account's former label.
-      (current.accountDescriptor === row.incoming.row.accountDescriptor ||
-        (incomingHold &&
-          account !== null &&
-          current.providerAccountId === account)) &&
-      (current.providerAccountId == null ||
-        account == null ||
-        current.providerAccountId === account);
-    const annotationsOnly = Boolean(sameFinancialFacts) && !stalePendingReplay;
-    const incomingFacts: RevisionFacts = {
-      ...row.incoming.row,
-      amount: moneyToMinor(-row.incoming.row.providerAmount),
-    };
-    const orderable =
-      differentFacts &&
-      current !== undefined &&
-      row.incoming.identity?.kind === "provider" &&
-      !identityConflict &&
-      owner.reviewState === "ready";
-    const accountWhileCurrent = (recordId: string | null) =>
-      effectiveAccount(
-        loaded,
-        { ...owner, accountId },
-        recordId,
-        row.incoming.row,
-      );
-    const bookedAccount = orderable
-      ? accountWhileCurrent(owner.currentObservationId)
-      : undefined;
-    // An account chosen on one observation is not read for the next, so the
-    // head cannot leave it when that would book to another account.
-    const keepsAccount = () =>
-      accountWhileCurrent(owner.currentObservationId)?.id ===
-      accountWhileCurrent(
-        row.observation &&
-          matchesStoredFacts(source, row.observation, row.incoming)
-          ? row.observation.id
-          : null,
-      )?.id;
-    // Only this reading of the description is new, not what Monarch said.
-    const restated =
-      !identityConflict &&
-      current !== undefined &&
-      restatesObservation(source, current, row.incoming);
-    // Evidence this event already settled: a version a member replaced, or an
-    // earlier wording of the head. Seeing it again orders nothing.
-    const settledReplay =
-      differentFacts &&
-      !identityConflict &&
-      (retained.some(
-        (saved) =>
-          saved.eventId === owner.id &&
-          supersededIds.has(saved.id) &&
-          restatesObservation(source, saved, row.incoming),
-      ) ||
-        (orderable &&
-          row.observation !== undefined &&
-          !restated &&
-          rewordsDescription(source, incomingFacts, current, bookedAccount)));
-    const harmless =
-      orderable &&
-      rewordsDescription(source, current, incomingFacts, bookedAccount);
-    const reworded =
-      harmless &&
-      !settledReplay &&
-      (row.observation === undefined || restated) &&
-      owner.withdrawnAt === null &&
-      observedLater &&
-      // Only a description this payload gives can replace a stored one.
-      Boolean(monarchPayloadDescriptions(source, row.incoming.row)?.preferred);
-    // A row that lost its status never takes the head back from one that had it.
-    const statusRegression =
-      (current?.providerStatus === "posted" &&
-        row.incoming.row.providerStatus !== "posted") ||
-      (current?.providerStatus === "pending" &&
-        row.incoming.row.providerStatus === null);
-    // Any later row follows a hold: a new hold, or the charge that settles it.
-    // A hold that only lost its status is neither.
-    const pendingToPosted =
-      !stalePendingReplay &&
-      row.incoming.identity?.kind === "provider" &&
-      !identityConflict &&
-      owner.reviewState === "ready" &&
-      owner.withdrawnAt === null &&
-      observedLater &&
-      current &&
-      ((currentHold && !(incomingHold && statusRegression)) ||
-        (current.providerStatus === "pending" &&
-          row.incoming.row.providerStatus === "posted")) &&
-      (owner.acceptedTransactionId === null || sameAmount) &&
-      current.accountDescriptor === row.incoming.row.accountDescriptor &&
-      (current.providerAccountId == null ||
-        account == null ||
-        current.providerAccountId === account);
-    const follows =
-      differentFacts &&
-      !settledReplay &&
-      ((annotationsOnly && !statusRegression && observedLater) ||
-        pendingToPosted ||
-        reworded);
-    const orderedRevision = follows && keepsAccount();
-    const disputed =
-      differentFacts &&
-      !settledReplay &&
-      !orderedRevision &&
-      (follows ||
-        (!annotationsOnly &&
-          !stalePendingReplay &&
-          // An unordered reading that books alike is not a question.
-          !(restated && harmless))) &&
-      owner.reviewState === "ready";
-    // Joining an earlier reading would lose the one that must now be chosen.
-    const stands =
-      (reworded || disputed) &&
-      (!row.observation ||
-        !matchesStoredFacts(source, row.observation, row.incoming))
-        ? { ...row, observation: undefined }
-        : row;
-    const observation = observationRefOf(stands);
-    const head: ObservationRef | null = !row.owner
-      ? observation
-      : orderedRevision ||
-          (reexportedPosition(row.incoming.identity, owner) &&
-            !differentFacts &&
-            observedLater &&
-            keepsAccount())
-        ? observation
-        : disputed && owner.withdrawnAt === null
-          ? null
-          : owner.currentObservationId === null
-            ? null
-            : { id: owner.currentObservationId };
-    const reviewState =
-      owner.reviewState !== "ready" &&
-      owner.reviewState !== "revision_order_unknown"
-        ? owner.reviewState
-        : identityConflict
-          ? "identity_conflict"
-          : owner.withdrawnAt !== null &&
-              explicitlyObserved &&
-              observedAt > owner.withdrawnAt
-            ? "reappeared"
-            : disputed
-              ? "revision_order_unknown"
-              : owner.reviewState;
-    const headId = head === null ? null : "id" in head ? head.id : undefined;
-    const semantic =
-      row.owner !== undefined &&
-      (headId !== owner.currentObservationId ||
-        reviewState !== owner.reviewState);
-    const lastObservedAt =
-      !observedLater ||
-      stalePendingReplay ||
-      (annotationsOnly && statusRegression && !orderedRevision) ||
-      (settledReplay && owner.withdrawnAt === null)
-        ? owner.lastObservedAt
-        : observedAt;
-    if (
-      row.owner &&
-      !semantic &&
-      !accountFilled &&
-      lastObservedAt.getTime() === owner.lastObservedAt.getTime()
-    )
-      return { row: stands, stored, reviewState, change: null };
-    return {
-      row: stands,
-      stored,
-      reviewState,
-      change: {
-        owner: ownerRef,
-        head,
-        accountId,
-        reviewState,
-        lastObservedAt,
-        version: owner.version + (semantic ? 1 : 0),
-      },
-    };
-  });
+  return chosen.map((row) => planHead(row, loaded, explicitlyObserved));
 }
 
 /** The provider events of this source a request confirms as removed. */

@@ -40,7 +40,79 @@ const sameSet = (left: readonly string[], right: readonly string[]) =>
   JSON.stringify([...new Set(left)].sort()) ===
   JSON.stringify([...new Set(right)].sort());
 
-// fallow-override-threshold-next-line maxCyclomatic=57 -- Ordered locks fence the distinct reviewed closure checks.
+function assertConsolidationJudgments(
+  originalOwner: SourceIdentityLoaded["originalOwner"],
+  owner: SourceIdentityLoaded["owner"],
+  accountId: SourceIdentityLoaded["account"]["id"],
+  financialJudgment: Pick<
+    SourceIdentityLoaded["owner"],
+    "disposition" | "dispositionReason" | "dispositionNote"
+  >,
+): void {
+  if (
+    originalOwner.accountId !== owner.accountId ||
+    originalOwner.disposition !== owner.disposition ||
+    originalOwner.dispositionReason !== owner.dispositionReason ||
+    originalOwner.dispositionNote !== owner.dispositionNote ||
+    owner.accountId !== accountId ||
+    financialJudgment.disposition !== owner.disposition ||
+    financialJudgment.dispositionReason !== owner.dispositionReason ||
+    financialJudgment.dispositionNote !== owner.dispositionNote ||
+    originalOwner.withdrawnAt ||
+    originalOwner.replacementObservationId ||
+    (originalOwner.acceptedTransactionId &&
+      owner.acceptedTransactionId &&
+      originalOwner.acceptedTransactionId !== owner.acceptedTransactionId)
+  )
+    return constraintViolation(
+      "Resolve conflicting account, ignore, lifecycle or accepted transaction judgments before consolidation.",
+    );
+}
+
+async function assertConsolidationClosure(
+  db: ReturnType<typeof unwrapDb>,
+  originalOwnerId: SourceTransactionRecordId,
+  closure: SourceIdentityLoaded["closure"],
+  head: typeof sourceTransactionRecord.$inferSelect | undefined,
+): Promise<void> {
+  if (
+    !head ||
+    head.deletedAt ||
+    closure.some((record) => {
+      const claims = providerIdentityClaims(
+        z.json().parse(record.providerData),
+      );
+      return (
+        claims.malformed ||
+        record.amount !== head.amount ||
+        record.deletedAt ||
+        (record.providerAccountId !== null &&
+          record.providerAccountId !== head.providerAccountId) ||
+        (record.providerTransactionId !== null &&
+          record.providerTransactionId !== head.providerTransactionId) ||
+        claims.accounts.some((id) => id !== head.providerAccountId) ||
+        claims.providerIds.some((id) => id !== head.providerTransactionId)
+      );
+    })
+  )
+    return constraintViolation(
+      "Consolidation needs equal amounts, compatible provider identity and live evidence across the complete closure.",
+    );
+  const replacements = await db
+    .select({ id: sourceTransactionRecord.id })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(sourceTransactionRecord.supersededByEventId, originalOwnerId),
+        isNotNull(sourceTransactionRecord.replacementObservationId),
+      ),
+    );
+  if (replacements.length)
+    return constraintViolation(
+      "Another owner names an exact replacement in this closure; resolve that replacement before consolidation.",
+    );
+}
+
 export async function lockAndLoadSourceIdentity(
   tx: DrizzleTransaction,
   observationId: SourceTransactionRecordId,
@@ -150,25 +222,14 @@ export async function lockAndLoadSourceIdentity(
     return constraintViolation("The reviewed target owner is missing.");
   if (originalOwner.disposition !== input.expectedDisposition)
     return constraintViolation("The source disposition changed after review.");
-  if (
-    input.decision === "assign" &&
-    (originalOwner.accountId !== owner.accountId ||
-      originalOwner.disposition !== owner.disposition ||
-      originalOwner.dispositionReason !== owner.dispositionReason ||
-      originalOwner.dispositionNote !== owner.dispositionNote ||
-      owner.accountId !== account.id ||
-      financialJudgment.disposition !== owner.disposition ||
-      financialJudgment.dispositionReason !== owner.dispositionReason ||
-      financialJudgment.dispositionNote !== owner.dispositionNote ||
-      originalOwner.withdrawnAt ||
-      originalOwner.replacementObservationId ||
-      (originalOwner.acceptedTransactionId &&
-        owner.acceptedTransactionId &&
-        originalOwner.acceptedTransactionId !== owner.acceptedTransactionId))
-  )
-    return constraintViolation(
-      "Resolve conflicting account, ignore, lifecycle or accepted transaction judgments before consolidation.",
+  if (input.decision === "assign") {
+    assertConsolidationJudgments(
+      originalOwner,
+      owner,
+      account.id,
+      financialJudgment,
     );
+  }
   // Ordered owner locks and versions fence the complete closure against serializable intake.
   const closure = await db
     .select()
@@ -184,42 +245,7 @@ export async function lockAndLoadSourceIdentity(
         .for("update")
     : [];
   if (input.decision === "assign") {
-    if (
-      !head ||
-      head.deletedAt ||
-      closure.some((record) => {
-        const claims = providerIdentityClaims(
-          z.json().parse(record.providerData),
-        );
-        return (
-          claims.malformed ||
-          record.amount !== head.amount ||
-          record.deletedAt ||
-          (record.providerAccountId !== null &&
-            record.providerAccountId !== head.providerAccountId) ||
-          (record.providerTransactionId !== null &&
-            record.providerTransactionId !== head.providerTransactionId) ||
-          claims.accounts.some((id) => id !== head.providerAccountId) ||
-          claims.providerIds.some((id) => id !== head.providerTransactionId)
-        );
-      })
-    )
-      return constraintViolation(
-        "Consolidation needs equal amounts, compatible provider identity and live evidence across the complete closure.",
-      );
-    const replacements = await db
-      .select({ id: sourceTransactionRecord.id })
-      .from(sourceTransactionRecord)
-      .where(
-        and(
-          eq(sourceTransactionRecord.supersededByEventId, originalOwner.id),
-          isNotNull(sourceTransactionRecord.replacementObservationId),
-        ),
-      );
-    if (replacements.length)
-      return constraintViolation(
-        "Another owner names an exact replacement in this closure; resolve that replacement before consolidation.",
-      );
+    await assertConsolidationClosure(db, originalOwner.id, closure, head);
   }
   const history = await db.execute<{ id: string; code: string }>(
     sql`

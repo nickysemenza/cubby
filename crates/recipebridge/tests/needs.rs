@@ -53,6 +53,14 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "expected {b}, got {a}");
 }
 
+fn tomato_sauce() -> recipebridge::WRecipe {
+    recipe(
+        "sauce",
+        Some(amount(4.0, "cup")),
+        vec![ingredient_line("tomato", "tomato", 400.0, "g")],
+    )
+}
+
 #[test]
 fn expands_a_sub_recipe_scaled_by_yield() {
     // Sauce yields 4 cup from 400 g tomato; the parent asks for 2 cup → half.
@@ -67,11 +75,7 @@ fn expands_a_sub_recipe_scaled_by_yield() {
                     sub_line("sauce", "sauce", 2.0, "cup"),
                 ],
             ),
-            recipe(
-                "sauce",
-                Some(amount(4.0, "cup")),
-                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
-            ),
+            tomato_sauce(),
         ],
     });
 
@@ -208,11 +212,7 @@ fn flags_an_amount_less_sub_recipe_reference() {
                     ..Default::default()
                 }],
             ),
-            recipe(
-                "sauce",
-                Some(amount(4.0, "cup")),
-                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
-            ),
+            tomato_sauce(),
         ],
     });
 
@@ -296,11 +296,7 @@ fn diamond_dependencies_resolve_consistently() {
                     sub_line("sauce-2", "sauce", 2.0, "cup"),
                 ],
             ),
-            recipe(
-                "sauce",
-                Some(amount(4.0, "cup")),
-                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
-            ),
+            tomato_sauce(),
         ],
     });
 

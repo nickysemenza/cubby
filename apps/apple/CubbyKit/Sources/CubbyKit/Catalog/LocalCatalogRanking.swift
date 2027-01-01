@@ -5,22 +5,9 @@ import Foundation
 extension CatalogSyncEntity {
     /// Corresponding manifest entity key, if known to this client.
     public var entityKey: EntityKey? {
-        switch self {
-        case .product: .product
-        case .recipe: .recipe
-        case .ingredient: .ingredient
-        case .cookbook: .cookbook
-        case .location: .location
-        case .inventory: .inventory
-        case .project: .project
-        case .task: .task
-        case .vendor: .vendor
-        case .plant: .plant
-        case .planting: .planting
-        case .gardenEntry: .gardenEntry
-        case .meal: .meal
-        case .unrecognized: nil
-        }
+        // The catalog sync schema uses manifest entity keys for its replicated subset.
+        if case .unrecognized = self { return nil }
+        return EntityKey(rawValue: rawValue)
     }
 }
 
@@ -28,22 +15,9 @@ extension EntityKey {
     /// Corresponding catalog sync entity kind when this kind is replicated on-device,
     /// or `nil` for server-only kinds (purchases, expenses, emails, images, etc.).
     public var catalogSyncEntity: CatalogSyncEntity? {
-        switch self {
-        case .product: .product
-        case .recipe: .recipe
-        case .ingredient: .ingredient
-        case .cookbook: .cookbook
-        case .location: .location
-        case .inventory: .inventory
-        case .project: .project
-        case .task: .task
-        case .vendor: .vendor
-        case .plant: .plant
-        case .planting: .planting
-        case .gardenEntry: .gardenEntry
-        case .meal: .meal
-        default: nil
-        }
+        let kind = CatalogSyncEntity(rawValue: rawValue)
+        if case .unrecognized = kind { return nil }
+        return kind
     }
 }
 

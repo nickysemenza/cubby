@@ -1,5 +1,4 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { useMemo } from "react";
 
 import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
@@ -14,11 +13,9 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { StatusText } from "~/ui/primitives/status-text";
-import { Section } from "~/ui/surfaces/section";
-import { Stack } from "~/ui/surfaces/stack";
 
-import { HouseholdFacts, OwnedValue, PagedTable } from "./paged-table";
-import { SourceDaysChart } from "./source-days-chart";
+import { OwnedValue } from "./paged-table";
+import { createSyncReceiptsSection } from "./sync-receipts-section";
 
 type Data = NonNullable<SourcesOverview["data"]>;
 type Timeline = Data["googleCalendarTimeline"];
@@ -154,7 +151,6 @@ const calendarColumns = (scope: MemberScope) =>
     );
   });
 
-const ownerOf = (row: Receipt) => row.ledgerPartyId;
 // Receipts expose no id, and two calendars can finish in the same instant.
 const rowId = (row: Receipt, index: number) =>
   [
@@ -167,72 +163,41 @@ const rowId = (row: Receipt, index: number) =>
 
 const SCHEDULE = scheduleLabel(scheduledJobDescriptor("calendar-sync"));
 
-export function GoogleCalendarSyncPanel({
-  timeline,
-  scope,
-  days,
-}: {
-  timeline: Timeline;
-  scope: MemberScope;
-  /** Draws the daily chart; omit where only the receipts fit. */
-  days?: Data["sourceDaysByMember"];
-}) {
-  const columns = useMemo(() => calendarColumns(scope), [scope]);
-  return (
-    <Section
-      headingAs="h2"
-      title="Google Calendar syncs"
-      caption={`${SCHEDULE}, and whenever someone syncs from Calendar.`}
-    >
-      <Stack gap="md">
-        <SourceDaysChart
-          entries={days}
-          source="google-calendar"
-          noun={{ one: "calendar sync", many: "calendar syncs" }}
-          scope={scope}
-        />
-        <HouseholdFacts
-          facts={[
-            {
-              label: "Connected accounts",
-              value: formatCount(timeline.connectedAccounts),
-              className: "font-mono tabular-nums",
-            },
-            {
-              label: "Enabled calendars",
-              value: formatCount(timeline.enabledCalendars),
-              className: "font-mono tabular-nums",
-            },
-            {
-              label: "Not syncing",
-              value: formatCount(timeline.failingCalendars),
-              className: "font-mono tabular-nums",
-              tone: timeline.failingCalendars ? "warning" : undefined,
-            },
-            {
-              label: "Need reconnecting",
-              value: formatCount(timeline.authRequiredCalendars),
-              className: "font-mono tabular-nums",
-              tone: timeline.authRequiredCalendars ? "destructive" : undefined,
-            },
-            {
-              label: "Last finished",
-              value: <LastSuccess at={timeline.lastSuccessAt} />,
-            },
-          ]}
-        />
-        <PagedTable
-          rows={timeline.recentReceipts}
-          columns={columns}
-          scope={scope}
-          ownersOf={ownerOf}
-          getRowId={rowId}
-          initialSorting={[{ id: "completed", desc: true }]}
-          ariaLabel="Recent Google Calendar syncs"
-          emptyState="No Google Calendar sync has finished yet."
-          withoutImages="Rows are sync receipts, not records."
-        />
-      </Stack>
-    </Section>
-  );
-}
+export const GoogleCalendarSyncPanel = createSyncReceiptsSection<
+  Timeline,
+  Receipt
+>({
+  title: "Google Calendar syncs",
+  caption: `${SCHEDULE}, and whenever someone syncs from Calendar.`,
+  chart: {
+    source: "google-calendar",
+    noun: { one: "calendar sync", many: "calendar syncs" },
+  },
+  counts: (timeline) => [
+    ["Connected accounts", timeline.connectedAccounts],
+    ["Enabled calendars", timeline.enabledCalendars],
+    [
+      "Not syncing",
+      timeline.failingCalendars,
+      {
+        tone: "warning",
+      },
+    ],
+    [
+      "Need reconnecting",
+      timeline.authRequiredCalendars,
+      {
+        tone: "destructive",
+      },
+    ],
+  ],
+  timestamp: (timeline) => ({
+    label: "Last finished",
+    value: <LastSuccess at={timeline.lastSuccessAt} />,
+  }),
+  rows: (timeline) => timeline.recentReceipts,
+  columns: calendarColumns,
+  getRowId: rowId,
+  ariaLabel: "Recent Google Calendar syncs",
+  emptyState: "No Google Calendar sync has finished yet.",
+});

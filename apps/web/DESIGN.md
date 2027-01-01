@@ -58,7 +58,7 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 | 5. Domain     | `ui/domain/`     | `RecordPill`, `StateBadge`, `RecordList`, `PhoneRows`, `KeyNumbers`, `ChipCluster`, `FilterChips`, `OptionGlyph`, `KindTag` & `KindExplanation`, `MediaCover`, `IconTile` / `DomainDot` / `MonogramTile` (app font, flat domain color), facts and ledger |
 | 6. Forms      | `ui/forms/`      | Fields, `Picker` / entity combobox, date spans, file drop, quantity and number inputs, chips input, sortable lists                                                                                                                                       |
 
-Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/domains/calendar/ui/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/domains/<name>/ui/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
+Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/domains/calendar/ui/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). The Fallow boundaries in `.fallowrc.jsonc` prevent files under `ui/` from value-importing from `~/domains/<name>/ui/`, `~/entity/` or `~/integrations/`.
 
 ### Kitchen Sink
 

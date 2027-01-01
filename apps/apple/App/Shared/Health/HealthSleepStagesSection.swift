@@ -101,37 +101,30 @@ struct HealthSleepStagesSection: View {
         let frame = model.frame.flatMap { HealthSleepStagesModel.hasNights($0) ? $0 : nil }
         // A failed load keeps the range and a retry on screen, never the last nights.
         if frame != nil || model.hasObservedNights || model.failure != nil {
-            Section {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ChoiceStrip(
-                        "Range", selection: $model.nights, options: [(14, "14 nights"), (30, "30 nights")])
-                    if let frame {
-                        PlotChart(
-                            frame: frame, mode: .stackedBar, title: "Sleep stages",
-                            selection: $model.selection,
-                            height: 140)
-                        PlotLegend(frame: frame, mode: .stackedBar, selection: $model.selection) { _, _ in
-                            EmptyView()
-                        }
-                    } else if model.frame != nil {
-                        Text("No sleep stage readings in this window.")
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            HealthChartSection(
+                title: "Sleep stages",
+                footer: """
+                    Hours per night from Apple Health, with time awake below the line. \
+                    Drag across the chart to read a night; tap to keep it.
+                    """,
+                failure: model.failure,
+                retry: { await model.load(member: member, client: appModel.client) }
+            ) {
+                ChoiceStrip(
+                    "Range", selection: $model.nights, options: [(14, "14 nights"), (30, "30 nights")])
+                if let frame {
+                    PlotChart(
+                        frame: frame, mode: .stackedBar, title: "Sleep stages",
+                        selection: $model.selection,
+                        height: 140)
+                    PlotLegend(frame: frame, mode: .stackedBar, selection: $model.selection) { _, _ in
+                        EmptyView()
                     }
+                } else if model.frame != nil {
+                    Text("No sleep stage readings in this window.")
+                        .font(.callout)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                .sunroomRowOnPhone()
-                if let failure = model.failure {
-                    InlineLoadFailure(message: failure) {
-                        await model.load(member: member, client: appModel.client)
-                    }
-                    .sunroomRowOnPhone()
-                }
-            } header: {
-                Text("Sleep stages")
-            } footer: {
-                Text(
-                    "Hours per night from Apple Health, with time awake below the line. Drag across the chart to read a night; tap to keep it."
-                )
             }
             .onChange(of: model.nights) {
                 Task { await model.load(member: member, client: appModel.client) }

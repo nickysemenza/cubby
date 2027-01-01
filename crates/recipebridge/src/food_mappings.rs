@@ -71,6 +71,16 @@ pub enum WFoodState {
     Cooked,
 }
 
+impl WFoodState {
+    pub(crate) fn from_observations(saw_raw: bool, saw_cooked: bool) -> Option<Self> {
+        match (saw_raw, saw_cooked) {
+            (true, false) => Some(Self::Raw),
+            (false, true) => Some(Self::Cooked),
+            _ => None,
+        }
+    }
+}
+
 /// One labelled nutrient value per serving from a package nutrition label.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
@@ -993,11 +1003,7 @@ pub fn usda_food_state(description: &str) -> Option<WFoodState> {
             saw_cooked = true;
         }
     }
-    match (saw_raw, saw_cooked) {
-        (true, false) => Some(WFoodState::Raw),
-        (false, true) => Some(WFoodState::Cooked),
-        _ => None,
-    }
+    WFoodState::from_observations(saw_raw, saw_cooked)
 }
 
 /// The basis unit USDA's per-100 nutrient figures are stated in for a food's

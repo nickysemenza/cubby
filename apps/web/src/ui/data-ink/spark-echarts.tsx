@@ -116,32 +116,86 @@ function popoverPlacementStyle(fraction: number): CSSProperties {
   return { left: `${fraction * 100}%`, transform: "translateX(-50%)" };
 }
 
-/** Wrap a micro-chart in the shared cursor's scrub button, or leave it
+interface SparkChartProps extends ScrubProps {
+  values: readonly (number | null)[];
+  /** 64×20 in KPI cells, 96×24 in table rows (default), "100%"×64 for pace. */
+  width?: Size;
+  height?: Size;
+  className?: string;
+  color?: string;
+  polarity?: ValuePolarity;
+  partialIndex?: number | null;
+  /** Shorthand for a partial trailing bucket. */
+  partialLast?: boolean;
+}
+
+interface EChartSparkLineProps extends SparkChartProps {
+  area?: boolean;
+  /** Ghost reference: a flat value (average pace) or a series. */
+  reference?: number | readonly (number | null)[] | null;
+}
+
+interface EChartSparkBarsProps extends SparkChartProps {
+  /** Optional median tick across the bars. */
+  p50?: number | null;
+}
+
+/** Render a micro-chart in the shared cursor's scrub button, or leave it
  * decorative when it has no period axis. */
-function ScrubFrame({
+function SparkChart({
   periods,
-  selection,
-  active,
   values,
   label,
   describe,
   formatValue = String,
   readout = "auto",
-  partial,
-  spacing,
-  style,
+  width = 96,
+  height = 24,
   className,
-  children,
-}: ScrubProps & {
-  selection: SeriesCursor;
-  active: number | null;
-  values: readonly (number | null)[];
-  partial: number | null;
-  spacing: "bars" | "points";
-  style: CSSProperties;
-  className?: string;
-  children: ReactNode;
-}) {
+  color,
+  polarity,
+  partialIndex,
+  partialLast,
+  kind,
+  area,
+  reference,
+  p50,
+}: EChartSparkLineProps & EChartSparkBarsProps & { kind: "line" | "bars" }) {
+  const tokens = useChartTokens();
+  const partial = partialAt(values, partialIndex, partialLast);
+  const scrubbable = Boolean(periods);
+  const spacing = kind === "line" ? "points" : "bars";
+  const option = useMemo(() => {
+    const common = { values, tokens, color, polarity, partialIndex: partial };
+    return withDisabledAutoAria(
+      kind === "line"
+        ? sparkLineOption({ ...common, area, reference, scrubbable })
+        : sparkBarsOption({ ...common, p50 }),
+    );
+  }, [
+    kind,
+    values,
+    tokens,
+    color,
+    polarity,
+    partial,
+    area,
+    reference,
+    scrubbable,
+    p50,
+  ]);
+  const { selection, active } = useSparkCursor(periods);
+  const style = box(width, height);
+  const chart = (
+    <EChart
+      renderer="svg"
+      option={option}
+      ariaLabel={label}
+      activeBucketIndex={
+        spacing === "bars" && !selection.cursor ? values.length - 1 : active
+      }
+    />
+  );
   if (!periods) {
     return (
       <span
@@ -149,7 +203,7 @@ function ScrubFrame({
         className={cn("inline-block shrink-0", className)}
         style={style}
       >
-        {children}
+        {chart}
       </span>
     );
   }
@@ -185,7 +239,7 @@ function ScrubFrame({
       style={style}
     >
       <span aria-hidden="true" className="pointer-events-none size-full">
-        {children}
+        {chart}
       </span>
       {spacing === "bars" && fraction !== null ? (
         <span
@@ -213,156 +267,15 @@ function ScrubFrame({
   );
 }
 
-interface EChartSparkLineProps extends ScrubProps {
-  values: readonly (number | null)[];
-  /** 64×20 in KPI cells, 96×24 in table rows (default), "100%"×64 for pace. */
-  width?: Size;
-  height?: Size;
-  color?: string;
-  area?: boolean;
-  partialIndex?: number | null;
-  /** Shorthand for a partial trailing bucket. */
-  partialLast?: boolean;
-  /** Ghost reference: a flat value (average pace) or a series. */
-  reference?: number | readonly (number | null)[] | null;
-  polarity?: ValuePolarity;
-  className?: string;
-}
-
 /** A library-rendered (ECharts SVG) sparkline that follows the shared cursor. */
-export function EChartSparkLine({
-  values,
-  periods,
-  label,
-  describe,
-  formatValue,
-  readout,
-  width = 96,
-  height = 24,
-  color,
-  area,
-  partialIndex,
-  partialLast,
-  reference,
-  polarity,
-  className,
-}: EChartSparkLineProps) {
-  const tokens = useChartTokens();
-  const partial = partialAt(values, partialIndex, partialLast);
-  const { selection, active } = useSparkCursor(periods);
-  const scrubbable = Boolean(periods);
-  const option = useMemo(
-    () =>
-      withDisabledAutoAria(
-        sparkLineOption({
-          values,
-          tokens,
-          color,
-          area,
-          partialIndex: partial,
-          reference,
-          polarity,
-          scrubbable,
-        }),
-      ),
-    [values, tokens, color, area, partial, reference, polarity, scrubbable],
-  );
-  return (
-    <ScrubFrame
-      periods={periods}
-      selection={selection}
-      active={active}
-      values={values}
-      label={label}
-      describe={describe}
-      formatValue={formatValue}
-      readout={readout}
-      partial={partial}
-      spacing="points"
-      style={box(width, height)}
-      className={className}
-    >
-      <EChart
-        renderer="svg"
-        option={option}
-        ariaLabel={label}
-        activeBucketIndex={active}
-      />
-    </ScrubFrame>
-  );
-}
-
-interface EChartSparkBarsProps extends ScrubProps {
-  values: readonly (number | null)[];
-  width?: Size;
-  height?: Size;
-  polarity?: ValuePolarity;
-  partialIndex?: number | null;
-  partialLast?: boolean;
-  /** Optional median tick across the bars. */
-  p50?: number | null;
-  color?: string;
-  className?: string;
+export function EChartSparkLine(props: EChartSparkLineProps) {
+  return <SparkChart {...props} kind="line" />;
 }
 
 /** A library-rendered (ECharts SVG) bar sparkline that follows the shared
  * cursor: zero line, polarity negatives, faded dashed partial bucket. */
-export function EChartSparkBars({
-  values,
-  periods,
-  label,
-  describe,
-  formatValue,
-  readout,
-  width = 96,
-  height = 24,
-  polarity,
-  partialIndex,
-  partialLast,
-  p50,
-  color,
-  className,
-}: EChartSparkBarsProps) {
-  const tokens = useChartTokens();
-  const partial = partialAt(values, partialIndex, partialLast);
-  const { selection, active } = useSparkCursor(periods);
-  const option = useMemo(
-    () =>
-      withDisabledAutoAria(
-        sparkBarsOption({
-          values,
-          tokens,
-          polarity,
-          partialIndex: partial,
-          p50,
-          color,
-        }),
-      ),
-    [values, tokens, polarity, partial, p50, color],
-  );
-  return (
-    <ScrubFrame
-      periods={periods}
-      selection={selection}
-      active={active}
-      values={values}
-      label={label}
-      describe={describe}
-      formatValue={formatValue}
-      readout={readout}
-      partial={partial}
-      spacing="bars"
-      style={box(width, height)}
-      className={className}
-    >
-      <EChart
-        renderer="svg"
-        option={option}
-        ariaLabel={label}
-        activeBucketIndex={selection.cursor ? active : values.length - 1}
-      />
-    </ScrubFrame>
-  );
+export function EChartSparkBars(props: EChartSparkBarsProps) {
+  return <SparkChart {...props} kind="bars" />;
 }
 
 interface SparkStripProps {

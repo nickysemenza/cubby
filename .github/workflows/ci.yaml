@@ -257,6 +257,29 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
       - name: Validate workspace
         run: pnpm check && pnpm --filter @cubby/web types:check && bash apps/apple/tooling/apple-check.sh lint
+      - name: Summarize Fallow health and near-miss clones
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          css_report="$RUNNER_TEMP/fallow-css-health.json"
+          pnpm exec fallow health --css --format github-summary --score \
+            --json-file "$css_report" >> "$GITHUB_STEP_SUMMARY" || true
+          # Fallow 4.2 omits styling metrics from its native GitHub health summary.
+          if [[ -s "$css_report" ]]; then
+            jq -r '
+              "", "### CSS health", "",
+              "**\(.styling_health.score)/100** (\(.styling_health.grade))",
+              "",
+              ((.summary.by_rule // {}) | to_entries[] | select(.key | startswith("css-"))
+                | "- \(.key) — \(.value)"),
+              ""
+            ' "$css_report" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          if BASE=$(git merge-base HEAD "$BASE_SHA" 2>/dev/null); then
+            pnpm exec fallow duplication --near --changed-since "$BASE" --format github-summary >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Database schema check
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm --dir apps/web db:check
