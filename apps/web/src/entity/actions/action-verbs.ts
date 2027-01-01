@@ -72,14 +72,16 @@ interface ActionVerb {
   icon: Icon;
   /** Renders destructive. Only for actions that remove or unlink a record. */
   tone?: "destructive";
+  /** Browser presentation action and the records it needs to run. */
+  local?: "identity" | "complete";
 }
 
 export const actionVerbs = {
   // — navigation ————————————————————————————————————————————————————
   fetchLogo: { label: "Fetch logo", icon: PhotosIcon },
   refreshLogo: { label: "Refresh logo", icon: SyncIcon },
-  printLabel: { label: "Print label", icon: PrintIcon },
-  printLabels: { label: "Print labels", icon: PrintIcon },
+  printLabel: { local: "complete", label: "Print label", icon: PrintIcon },
+  printLabels: { local: "identity", label: "Print labels", icon: PrintIcon },
   addToInventory: { label: "Add to inventory", icon: ItemIcon },
   inspect: { label: "Inspect", icon: SidebarIcon },
 
@@ -141,9 +143,13 @@ export const actionVerbs = {
   markAsEstimate: { label: "Mark as estimate", icon: AdjustIcon },
   markAsRealPrice: { label: "Mark as a real price", icon: VerifiedIcon },
   merge: { label: "Merge", icon: MergeIcon },
-  copyCode: { label: "Copy code", icon: CopyIcon },
-  copyCodes: { label: "Copy codes", icon: CopyIcon },
-  copyIdentifiers: { label: "Copy identifiers", icon: CopyIcon },
+  copyCode: { local: "identity", label: "Copy code", icon: CopyIcon },
+  copyCodes: { local: "identity", label: "Copy codes", icon: CopyIcon },
+  copyIdentifiers: {
+    local: "identity",
+    label: "Copy identifiers",
+    icon: CopyIcon,
+  },
   duplicate: { label: "Duplicate", icon: CopyIcon },
   pause: { label: "Pause", icon: PauseIcon },
   resume: { label: "Resume", icon: PlayIcon },
@@ -152,6 +158,7 @@ export const actionVerbs = {
 
   // — removal ————————————————————————————————————————————————————————
   delete: { label: "Delete", icon: DeleteIcon, tone: "destructive" },
+  deleteCookbook: { label: "Delete", icon: DeleteIcon, tone: "destructive" },
   removeComponent: { label: "Remove component", icon: CloseIcon },
   removeFromKit: { label: "Remove from kit", icon: CloseIcon },
   removeFromPurchase: { label: "Remove from purchase", icon: CloseIcon },

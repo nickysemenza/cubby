@@ -1,5 +1,5 @@
 import { isEqual } from "es-toolkit";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import type { FieldValues, UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import {
 import { postNativeWorkspaceMessage } from "~/lib/native-workspace/bridge";
 import { isHostedRecords } from "~/lib/native-workspace/records";
 
+import { isMediaDraftField } from "./media-draft";
 import {
   entityEditValueBagSchema,
   type EntityEditValueBag,
@@ -27,6 +28,7 @@ type StoredValue = z.infer<typeof storedValue>;
 /** `base` is what the record held when the edit began. */
 const storedDraft = z.object({
   savedAt: z.number(),
+  revision: z.string().optional(),
   values: z.record(
     z.string(),
     z.object({ value: storedValue, base: storedValue }),
@@ -40,6 +42,29 @@ function toStored(value: unknown) {
   const kept = parsed.data.value;
   if (kept instanceof Date) return { date: kept.toISOString() };
   return kept === undefined ? {} : { json: kept };
+}
+
+function writeStoredDraft(key: string, draft: z.infer<typeof storedDraft>) {
+  if (Object.keys(draft.values).length === 0) localStorage.removeItem(key);
+  else localStorage.setItem(key, JSON.stringify(draft));
+}
+
+function discardStoredMedia(key: string) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return;
+    const draft = storedDraft.parse(JSON.parse(raw));
+    writeStoredDraft(key, {
+      ...draft,
+      values: Object.fromEntries(
+        Object.entries(draft.values).filter(
+          ([field]) => !isMediaDraftField(field),
+        ),
+      ),
+    });
+  } catch {
+    // SILENT: storage may be blocked or corrupt.
+  }
 }
 
 type DraftRequest = {
@@ -68,6 +93,7 @@ export function hostedDraftKey(request: DraftRequest): string | null {
 
 type HostedDraft = {
   values: EntityEditValueBag;
+  revision?: string;
   /** What each edit was based on, where the record has since changed. */
   outdated: Map<string, StoredValue>;
 };
@@ -86,6 +112,7 @@ export function readHostedDraft(
     }
     const fields = Object.entries(draft.data.values);
     return {
+      revision: draft.data.revision,
       values: Object.fromEntries(
         fields.map(([field, { value }]) => [
           field,
@@ -111,6 +138,7 @@ export function saveHostedDraft(
   values: FieldValues,
   baseline: FieldValues,
   outdated?: HostedDraft["outdated"],
+  revision?: string,
 ) {
   const dirty = Object.entries(values).flatMap(([field, value]) => {
     if (isEqual(value, baseline[field])) return [];
@@ -120,17 +148,22 @@ export function saveHostedDraft(
     return [[field, { value: stored, base }]];
   });
   try {
-    if (dirty.length === 0) localStorage.removeItem(key);
-    else
-      localStorage.setItem(
-        key,
-        JSON.stringify({
-          savedAt: Date.now(),
-          values: Object.fromEntries(dirty),
-        }),
-      );
+    writeStoredDraft(key, {
+      savedAt: Date.now(),
+      revision,
+      values: Object.fromEntries(dirty),
+    });
   } catch {
     // SILENT: the open editor still holds the edits when storage is full or blocked.
+  }
+}
+
+export function discardHostedDraft(key: string | null) {
+  if (key === null) return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // SILENT: storage may be blocked by the browser.
   }
 }
 
@@ -145,13 +178,19 @@ export function useHostedDraft({
   dirty,
   request,
   form,
-  fieldLabel,
+  availableFields,
+  fieldLabel = (field) => field,
+  hold = false,
+  rebasedValues,
 }: {
   open: boolean;
   dirty: boolean;
-  request: DraftRequest;
+  request: DraftRequest & { expectedRevision?: string };
   form: UseFormReturn<FieldValues>;
-  fieldLabel: (field: string) => string;
+  availableFields?: readonly string[];
+  fieldLabel?: (field: string) => string;
+  hold?: boolean;
+  rebasedValues?: EntityEditValueBag;
 }) {
   const warnOutdated = useEffectEvent((fields: string[]) => {
     toast.warning(
@@ -171,36 +210,89 @@ export function useHostedDraft({
   }, [unsaved]);
 
   const key = open ? hostedDraftKey(request) : null;
+  const resetMedia = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (key === null) return;
     const baseline = form.formState.defaultValues ?? {};
-    const draft = readHostedDraft(key, baseline);
+    const draft = rebasedValues ? null : readHostedDraft(key, baseline);
     const outdated = draft?.outdated ?? new Map<string, StoredValue>();
-    for (const [field, value] of Object.entries(draft?.values ?? {}))
-      if (field in baseline) form.setValue(field, value, { shouldDirty: true });
-    // Both sides may have made the same edit, which leaves nothing to replace.
-    for (const field of outdated.keys())
-      if (!form.getFieldState(field).isDirty) outdated.delete(field);
-    if (outdated.size > 0) warnOutdated([...outdated.keys()]);
+    const storedFields = Object.entries(draft?.values ?? {});
+    const draftFields = storedFields.filter(
+      ([field]) => !isMediaDraftField(field),
+    );
+    // The controls have no previews or edit state for stored instructions.
+    // Keep them in storage until the member discards them explicitly.
+    let savedMedia = storedFields.filter(([field]) => isMediaDraftField(field));
+    const canRestore = (field: string) =>
+      Object.hasOwn(baseline, field) &&
+      (availableFields === undefined || availableFields.includes(field));
+    for (const [field, value] of draftFields)
+      if (canRestore(field)) form.setValue(field, value, { shouldDirty: true });
+    // Keep the whole stored draft while the record version or field roster
+    // needs review. Watching an incomplete form would write a partial draft.
+    if (
+      hold ||
+      (draftFields.length > 0 &&
+        draft?.revision !== request.expectedRevision) ||
+      draftFields.some(([field]) => !canRestore(field))
+    ) {
+      resetMedia.current = () => discardStoredMedia(key);
+      return () => {
+        resetMedia.current = null;
+      };
+    }
     // A save or confirmed discard resets the form, which empties the draft.
     // Mounting a structured control can normalize a value nobody edited, so
     // the form's own dirty state decides what is kept.
     const persist = (values: FieldValues) => {
       for (const field of outdated.keys())
-        if (!form.getFieldState(field).isDirty) outdated.delete(field);
+        if (!form.getFieldState(field).isDirty && !isMediaDraftField(field))
+          outdated.delete(field);
+      const edits = Object.fromEntries(
+        Object.entries(values).filter(
+          ([field]) => form.getFieldState(field).isDirty,
+        ),
+      );
+      for (const [field, value] of savedMedia) {
+        const live = edits[field];
+        // A live document upload or removal can share a field with saved media.
+        edits[field] =
+          Array.isArray(value) && Array.isArray(live)
+            ? [...new Set([...value, ...live])]
+            : value;
+      }
       saveHostedDraft(
         key,
-        Object.fromEntries(
-          Object.entries(values).filter(
-            ([field]) => form.getFieldState(field).isDirty,
-          ),
-        ),
+        edits,
         form.formState.defaultValues ?? {},
         outdated,
+        request.expectedRevision,
       );
     };
-    if (draft) persist(form.getValues());
+    resetMedia.current = () => {
+      for (const [field] of savedMedia) outdated.delete(field);
+      savedMedia = [];
+      persist(form.getValues());
+    };
+    if (draft || rebasedValues) persist(form.getValues());
+    const outdatedFields = [...outdated.keys()].filter(
+      (field) => !isMediaDraftField(field),
+    );
+    if (request.expectedRevision === undefined && outdatedFields.length > 0)
+      warnOutdated(outdatedFields);
     const subscription = form.watch(persist);
-    return () => subscription.unsubscribe();
-  }, [key, form]);
+    return () => {
+      resetMedia.current = null;
+      subscription.unsubscribe();
+    };
+  }, [
+    key,
+    form,
+    request.expectedRevision,
+    availableFields,
+    hold,
+    rebasedValues,
+  ]);
+
+  return () => resetMedia.current?.();
 }

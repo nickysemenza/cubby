@@ -5,11 +5,14 @@ import type {
   RowData,
   RowSelectionState,
 } from "@tanstack/react-table";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { TableStateReturn } from "~/entity/table/use-table-state";
 
-import { useTableColumnLayout } from "./column-layout";
+import {
+  followDefaultColumnOrder,
+  useTableColumnLayout,
+} from "./column-layout";
 import type { FilterBarField } from "./filter-bar-core";
 import {
   type CubbyColumnCollection,
@@ -47,6 +50,9 @@ interface UseTableConfigOptions<TData extends RowData> {
   onColumnVisibilityChange?: OnChangeFn<ColumnVisibilityState>;
   /** Column ids that lead the default order; the rest follow as declared. */
   columnPriority?: readonly string[];
+  /** A server default may arrive after mount. Keep the member's own order. */
+  followColumnDefaults?: boolean;
+  listActions?: readonly string[];
   /**
    * Columns transiently hidden because an active exact grouping already states
    * their value in every section header. Re-appear immediately on ungroup and
@@ -120,6 +126,8 @@ export function useTableConfig<TData extends RowData>({
   columnVisibility: controlledVisibility,
   onColumnVisibilityChange: controlledOnVisibilityChange,
   columnPriority,
+  followColumnDefaults,
+  listActions,
   autoHiddenColumns,
   scrollRestorationId,
   serverTotals,
@@ -226,6 +234,7 @@ export function useTableConfig<TData extends RowData>({
       defaultLayout,
       memberVisibility,
       scrollRestorationId,
+      listActions,
       ...(serverTotals ? { serverTotals } : {}),
       ...(closedGroupUnselectedCount ? { closedGroupUnselectedCount } : {}),
       ...(filterFields?.length ? { filterFields } : {}),
@@ -296,6 +305,7 @@ export function useTableConfig<TData extends RowData>({
     defaultLayout,
     memberVisibility,
     scrollRestorationId,
+    listActions,
     sorting,
     setSorting,
     columnFilters,
@@ -331,5 +341,14 @@ export function useTableConfig<TData extends RowData>({
     onExpandedChange,
   ]);
 
-  return useCubbyTable<TData>(tableOptions);
+  const table = useCubbyTable<TData>(tableOptions);
+  const previousOrder = useRef(defaultLayout.columnOrder);
+  useLayoutEffect(() => {
+    const prior = previousOrder.current;
+    const next = defaultLayout.columnOrder;
+    previousOrder.current = next;
+    if (!followColumnDefaults || next === prior) return;
+    followDefaultColumnOrder(table, prior, next);
+  }, [defaultLayout.columnOrder, followColumnDefaults, table]);
+  return table;
 }

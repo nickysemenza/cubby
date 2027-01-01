@@ -387,7 +387,9 @@ export function PendingImageUpload({
 
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
-      if (uploading || importing) return;
+      // Document listeners still receive clipboard events while the editor is inert.
+      if (uploading || importing || cameraInputRef.current?.closest("[inert]"))
+        return;
 
       const items = e.clipboardData?.items;
       if (!items) return;

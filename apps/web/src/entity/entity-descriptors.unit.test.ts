@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityListFor } from "~/entity/entity-list";
+import { entityPreviewQueryOptions } from "~/entity/entity-query";
 
 import type { EntityListResultByEntity } from "./model/list-contracts";
 
@@ -22,14 +23,25 @@ const KEYS = {
   detailCanonical: [
     "operation",
     "entity.detail",
-    { entity: "product", input: { entity: "product", shortcode: "PRD-4K7M" } },
+    {
+      entity: "product",
+      input: {
+        entity: "product",
+        shortcode: "PRD-4K7M",
+        presentation: { version: 1, surface: "page" },
+      },
+    },
   ],
   detailAlias: [
     "operation",
     "entity.detail",
     {
       entity: "location",
-      input: { entity: "location", shortcode: "LOC-4K7M" },
+      input: {
+        entity: "location",
+        shortcode: "LOC-4K7M",
+        presentation: { version: 1, surface: "page" },
+      },
     },
   ],
   list: [
@@ -99,6 +111,18 @@ describe("entity detail query keys", () => {
     );
     expect(entityDetailFor("product").queryOptions("p-4k7m").queryKey).toEqual(
       KEYS.detailCanonical,
+    );
+  });
+
+  it("uses the inspector key for previews and separates it from the full page", () => {
+    const inspector = entityDetailFor("price", "inspector").queryKey(
+      "PRC-4K7M",
+    );
+    expect(entityPreviewQueryOptions("price", "PRC-4K7M").queryKey).toEqual(
+      inspector,
+    );
+    expect(inspector).not.toEqual(
+      entityDetailFor("price").queryKey("PRC-4K7M"),
     );
   });
 });

@@ -15,6 +15,7 @@ import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { PreviewQuery } from "~/entity/preview/preview-query";
 import { Button } from "~/ui/primitives/button";
 
@@ -56,11 +57,12 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
     else setLocalEditing(next);
   };
   const presentation = entityMetadata(queryClient, entity).summary;
+  const actions = negotiatedDetail(record, "inspector")?.actions;
   const onEdit = permittedEdit(
     record,
     canHeroEdit(
       entity,
-      presentation.detail.hero.actions,
+      actions ?? presentation.detail.hero.actions,
       EditOverride !== undefined,
     )
       ? () => setEditing(true)
@@ -116,6 +118,7 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
         <EntityEditDialog
           open
           presentation="docked"
+          baselineSurface="inspector"
           onOpenChange={setEditing}
           request={editRequest}
         />
@@ -153,7 +156,9 @@ export function InspectorRecord<E extends GenericDetailEntity>(props: {
   onNameResolved: (name: string) => void;
 }) {
   const metadata = useEntityMetadata(props.entity);
-  const query = useQuery(entityDetailFor(props.entity).queryOptions(props.id));
+  const query = useQuery(
+    entityDetailFor(props.entity, "inspector").queryOptions(props.id),
+  );
   const { onSettled } = props;
   const settled = !query.isLoading;
   useEffect(() => {

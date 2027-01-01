@@ -10,6 +10,8 @@ import {
   type SectionBody,
 } from "@cubby/schemas/record-page";
 
+import type { DetailPresentation } from "~/entity/model/read-presentation";
+
 /**
  * Lays out one record page. Pure and synchronous: the caller says how far each
  * read has got and which actions the member may take, and draws what comes
@@ -44,6 +46,7 @@ export type ReadLoad =
 interface DetailPageInput {
   page: ResolvedRecordPage;
   surface: PageSurface;
+  presentation?: DetailPresentation;
   /** `undefined` counts as pending. A `view:` output its component loads itself can stay so. */
   loadOf: (output: OutputKey) => ReadLoad | undefined;
   /**
@@ -168,8 +171,32 @@ const combine = (loads: readonly ReadLoad[]): ReadLoad["state"] =>
   ) ?? "empty";
 
 export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
-  const { page, surface, can } = input;
+  const { page, surface, can, presentation } = input;
   const sections = sectionsOn(page, surface);
+  const byId = new Map(sections.map((section) => [section.id, section]));
+  const placements =
+    presentation?.sections ??
+    sections.map((section) => ({
+      id: section.id,
+      place: section.tab
+        ? surface === "inspector"
+          ? ("record" as const)
+          : ("tab" as const)
+        : section.weight === "reference"
+          ? ("side" as const)
+          : ("main" as const),
+      folded: section.folded,
+      keepWhenEmpty:
+        (section.body.kind === "report" && section.weight === "answer") ||
+        (section.body.kind === "custom" && section.body.workflow) ||
+        (section.empty.keep !== null && can(section.empty.keep)),
+      emptyActions: [
+        ...new Set([
+          ...(section.empty.keep === null ? [] : [section.empty.keep]),
+          ...section.empty.offer,
+        ]),
+      ],
+    }));
   const load = (output: OutputKey) => settle(input.loadOf(output));
   /** A figure is its report's number, which can outlast the report's rows. */
   const figureLoad = (output: OutputKey): ReadLoad => {
@@ -199,13 +226,15 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     }
   };
 
-  const planned = (section: ResolvedSection): PlannedSection => {
+  const planned = (
+    section: ResolvedSection,
+    placement: (typeof placements)[number],
+  ): PlannedSection => {
     const shows = sectionShows(page, section, surface);
     // A table's own output comes first; the facts drawn above it follow.
     const [rowsOf] = section.body.kind === "figures" ? [] : section.draws;
     const rows = rowsOf === undefined ? null : load(rowsOf);
     const count = rows?.state === "ready" ? (rows.count ?? null) : null;
-    const { keep, offer } = section.empty;
     // A photo strip's full view is a gallery, not the same rows continued.
     const held =
       count !== null &&
@@ -229,10 +258,8 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       count,
       rows: section.limit,
       viewAll: overflows ? (surface === "inspector" ? "record" : "tab") : null,
-      folded: section.folded,
-      emptyActions: [
-        ...new Set([...(keep === null ? [] : [keep]), ...offer]),
-      ].filter(can),
+      folded: placement.folded,
+      emptyActions: placement.emptyActions.filter(can),
       opening:
         section.body.kind === "custom" && section.body.workflow
           ? (input.opening ?? null)
@@ -240,9 +267,7 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     };
   };
 
-  const main = new Map<string, PlannedSection[]>(
-    MAIN_ORDER.map((weight) => [weight, []]),
-  );
+  const main: PlannedSection[] = [];
   const side: PlannedSection[] = [];
   const tabs: PlannedSection[] = [];
   const more: MoreItem[] = [];
@@ -251,8 +276,10 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
     [PAGE_HEADER]: { place: "header", folded: false },
   };
 
-  for (const section of sections) {
-    const plan = planned(section);
+  for (const placement of placements) {
+    const section = byId.get(placement.id);
+    if (!section) continue;
+    const plan = planned(section, placement);
     const { id, title } = plan;
     const place = (where: LinkTarget["place"]) => {
       linkTargets[id] = {
@@ -260,22 +287,16 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
         folded: where !== "tab" && plan.folded,
       };
     };
-    const { body, empty } = section;
+    const { body } = section;
     if (body.kind === "custom" && input.applies?.(id) === false) {
       place("hidden");
       hidden.push(plan);
       continue;
     }
     const stays =
-      plan.state !== "empty" ||
-      // An answer report stays in the main column to show its own empty sentence.
-      (body.kind === "report" && section.weight === "answer") ||
-      // A workflow owner stays mounted, so its drafts survive a quiet moment.
-      (body.kind === "custom" && body.workflow) ||
-      input.reveal === id ||
-      (empty.keep !== null && can(empty.keep));
+      plan.state !== "empty" || placement.keepWhenEmpty || input.reveal === id;
     // An inspector never draws a tab-only section, so its Add has nowhere to open here.
-    const elsewhere = section.tab && surface === "inspector";
+    const elsewhere = placement.place === "record";
     if (!stays) {
       place("hidden");
       hidden.push(plan);
@@ -289,23 +310,30 @@ export const planDetailPage = (input: DetailPageInput): DetailPagePlan => {
       more.push({ kind: "section", id, title });
       continue;
     }
-    if (section.tab || plan.viewAll === "tab")
+    if (placement.place === "tab" || plan.viewAll === "tab")
       tabs.push({ ...plan, rows: null, viewAll: null, folded: false });
-    if (section.tab) {
+    if (placement.place === "tab") {
       place("tab");
-    } else if (section.weight === "reference") {
+    } else if (placement.place === "side") {
       place("side");
       side.push(plan);
     } else {
       place("main");
-      main.get(section.weight)?.push(plan);
+      main.push(plan);
     }
   }
 
   const moreTabs = tabs.splice(PAGE_LIMITS.tabs - 1);
   return {
-    header: { draws: page.header.draws, actions: page.actions.filter(can) },
-    main: MAIN_ORDER.flatMap((weight) => main.get(weight) ?? []),
+    header: {
+      draws: page.header.draws,
+      actions: (presentation?.actions ?? page.actions).filter(can),
+    },
+    main: presentation
+      ? main
+      : MAIN_ORDER.flatMap((weight) =>
+          main.filter(({ id }) => byId.get(id)?.weight === weight),
+        ),
     side,
     tabs,
     moreTabs,

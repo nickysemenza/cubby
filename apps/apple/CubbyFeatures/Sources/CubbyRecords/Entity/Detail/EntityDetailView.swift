@@ -52,6 +52,14 @@ package struct EntityDetailView: View {
 
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
 
+    private func canEdit(_ row: EntityRow) -> Bool {
+        guard appModel.phase == .signedIn, key.nativeActions.contains(.update), row.allowsOrdinaryEdit
+        else { return false }
+        return row.nativePresentation?.updateFields.map { fields in
+            fields.compactMap(descriptor.field).contains { $0.inUpdate && $0.controlKind != nil }
+        } ?? true
+    }
+
     package init(key: EntityKey, id: String) {
         self.key = key
         self.id = id
@@ -183,7 +191,7 @@ package struct EntityDetailView: View {
             }
         }
         if let row = model?.row {
-            if key.nativeActions.contains(.update) {
+            if canEdit(row) {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Edit") { editing = EditorRequest() }
                         .accessibilityIdentifier("detail.\(key.rawValue).edit")
@@ -329,7 +337,7 @@ package struct EntityDetailView: View {
                     onAction: perform,
                     actionsBusy: actions?.isBusy ?? false,
                     onAddPhoto: key.acceptsImageAttach ? { addPhoto(row) } : nil,
-                    onEdit: key.nativeActions.contains(.update) ? { editing = EditorRequest() } : nil,
+                    onEdit: canEdit(row) ? { editing = EditorRequest() } : nil,
                     onOpenConnections: { openConnections(row: row) },
                     menu: pageMenu,
                     preloadedLoads: matchingLoads
@@ -379,7 +387,10 @@ package struct EntityDetailView: View {
 
     private func setup() async {
         guard setUpID != id || model?.row == nil else { return }
-        if model == nil { model = GenericEntityDetailModel(descriptor: descriptor, client: appModel.client) }
+        if model == nil {
+            model = GenericEntityDetailModel(
+                descriptor: descriptor, client: appModel.client, nativePresentation: true)
+        }
         if actions == nil { actions = RecordActionPresenter(entity: key) }
         guard let model else { return }
         prepareRowIndependentSidecars(for: id)
@@ -492,19 +503,20 @@ package struct EntityDetailView: View {
         case .plan(let plan):
             actions?.start(plan, row: row, appModel: appModel, onFinished: finishAction)
         case .edit:
-            editing = EditorRequest()
+            if canEdit(row) { editing = EditorRequest() }
         case .quickField(let fieldKey):
+            guard canEdit(row), row.allowsOrdinaryEdit(of: fieldKey) else { return }
             // A field native cannot edit in place still opens the whole-record editor.
             guard let field = descriptor.field(fieldKey), field.editsInline(on: key),
                 field.applicabilityRefusal(in: row.raw) == nil
             else {
-                if key.nativeActions.contains(.update) {
+                if canEdit(row) {
                     editing = EditorRequest(field: key == .task && compactPhone ? fieldKey : nil)
                 }
                 return
             }
             quickField = InlineEditSession(
-                field: field, row: row, descriptor: descriptor, client: appModel.client)
+                field: field, row: row, descriptor: descriptor, appModel: appModel)
         case .copyLink:
             Clipboard.copy(appModel.webHandoff.url(.record(key: key, id: row.id)).absoluteString)
         case .openOnWeb, .share:
@@ -546,7 +558,7 @@ package struct EntityDetailView: View {
         let placed = ActionPlacement(entity: descriptor, row: row).more.joined()
         return RecordCommandActions(
             title: row.title,
-            edit: key.nativeActions.contains(.update) ? { editing = EditorRequest() } : nil,
+            edit: canEdit(row) ? { editing = EditorRequest() } : nil,
             delete: placed.first { $0.id == "delete" },
             actions: placed.filter { action in
                 guard action.id != "delete", case .plan = action.kind else { return false }

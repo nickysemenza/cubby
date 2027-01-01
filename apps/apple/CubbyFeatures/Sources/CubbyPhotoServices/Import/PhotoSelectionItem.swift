@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreLocation
+import CryptoKit
 import CubbyAppServices
 import CubbyKit
 import Foundation
@@ -27,6 +28,11 @@ package nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
         case .file(let file):
             file.gpsLocation.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
         }
+    }
+
+    /// A limited-library transfer can lack both a readable asset and a local identifier.
+    package static func pickerID(identifier: String?, data: Data) -> String {
+        identifier ?? "transfer-" + Data(SHA256.hash(data: data)).base64EncodedString()
     }
 
     package init(asset: PHAsset, preview: CGImage) {

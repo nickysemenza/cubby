@@ -15,6 +15,7 @@ import type { z } from "zod";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { entityMetadata } from "~/entity/metadata";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 
 import { readReferenceField } from "../entity-references";
 import type { EntityEditDraft } from "./intent-types";
@@ -223,11 +224,21 @@ type UpdateRequest<E extends EditableEntity> = Omit<
 export function dialogSessionRequest<E extends EditableEntity>(
   request: EntityEditDialogRequest<E>,
   record: EntityEditRecord | undefined,
+  useNegotiated = true,
 ): RuntimeEntityEditRequest<E> {
   const { recordSeed, ...input } = request;
+  const presentation =
+    useNegotiated && input.operation === "update"
+      ? negotiatedDetail(record)
+      : undefined;
   return {
     ...input,
     record,
+    expectedRevision: presentation?.revision,
+    presentedIntents:
+      presentation && !presentation.actions.includes("edit")
+        ? {}
+        : presentation?.editor?.intents,
     seed:
       record && recordSeed
         ? { ...recordSeed(record), ...input.seed }

@@ -189,13 +189,15 @@ struct BulkActionBar: View {
     let descriptor: EntityDescriptor
     let rows: [EntityRow]
     let controller: EntitySelectionController
+    var listActions: [String]? = nil
     var isDisabled = false
 
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
         let actionableRows = isDisabled ? [] : rows
-        let actions = ActionPlacement.selectionBar(entity: descriptor, rows: actionableRows)
+        let actions = ActionPlacement.selectionBar(
+            entity: descriptor, rows: actionableRows, listActions: listActions)
         #if os(macOS)
             HStack(spacing: CubbyTokens.Space.sm) {
                 count(rows: actionableRows)

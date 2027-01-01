@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
 import {
   type NutrientKey,
@@ -47,10 +46,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { PrefillFromUrl } from "./prefill-from-url";
 import { applyBarcodeLookup } from "./product-barcode-lookup";
-import {
-  attachedImageWithContentType,
-  asPendingImage,
-} from "./product-editor-media";
 import { ProductIdentifierEditor } from "./product-identifier-editor";
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
@@ -561,37 +556,23 @@ export function ProductIdentifyAction({
 /**
  * The product `media` hook's `documents` slot: manuals share the Product
  * `images` relation with item/label photos, distinguished only by content
- * type (`partitionEntityFiles`) — they can live in either `record.images` or
- * `record.labelImages`. Its uploads/removals write into the shared
- * `pendingImageIds`/`removeImageIds` the image block owns, merging rather
- * than overwriting (`entity-edit-dialog-content.tsx`'s own matching merge on
- * the image side) — each writer tracks and replaces only the slice of the
- * shared array it previously contributed.
+ * type (`partitionEntityFiles`). Manuals can come from either the item or
+ * label attachment projection. Uploads and removals merge with the gallery's
+ * changes to the shared attachment ID fields.
  */
 export function ProductManualsField({
   form,
   record,
+  existingDocuments,
   onPendingChange,
 }: {
   form: UseFormReturn<FieldValues>;
   record?: EntityEditRecord;
+  existingDocuments: PendingImage[];
   onPendingChange?: (pending: boolean) => void;
 }) {
   // `EntityEditRecord.id` is always a string; no narrowing needed.
   const documentFolder = record?.id;
-  const existingDocuments = useMemo(() => {
-    const images = z
-      .array(attachedImageWithContentType)
-      .catch([])
-      .parse(record?.images);
-    const labelImages = z
-      .array(attachedImageWithContentType)
-      .catch([])
-      .parse(record?.labelImages);
-    return partitionEntityFiles([...images, ...labelImages]).documents.map(
-      (document) => ({ ...asPendingImage(document), size: undefined }),
-    );
-  }, [record]);
   const ownPendingDocumentIds = useRef<readonly string[]>([]);
   const ownRemovedDocumentIds = useRef<readonly string[]>([]);
   return (

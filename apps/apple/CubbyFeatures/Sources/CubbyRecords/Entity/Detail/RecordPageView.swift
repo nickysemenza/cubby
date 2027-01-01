@@ -249,7 +249,8 @@ struct RecordPageContent: View {
                 RecordPageAdd.allows(action, row: row, canEdit: onEdit != nil)
             },
             opening: runOpening,
-            reveal: revealedSectionID
+            reveal: revealedSectionID,
+            presentation: row.nativePresentation
         )
     }
 
@@ -313,7 +314,11 @@ struct RecordPageContent: View {
             }
             .onChange(of: seatsColumn, initial: true) { _, _ in seatInspector() }
             .environment(dock)
-            .environment(\.detailInlineEdit, descriptor.key.nativeActions.contains(.update))
+            .environment(
+                \.detailInlineEdit,
+                appModel.phase == .signedIn && descriptor.key.nativeActions.contains(.update)
+                    && row.allowsOrdinaryEdit
+            )
             .modifier(OptionalReportBatchStoreModifier(store: effectiveReportBatches))
             .onChange(of: menu.choice) { _, choice in
                 guard let choice else { return }
@@ -1204,10 +1209,12 @@ struct RecordPageContent: View {
         else { return }
         if usesCompactInventory { inventoryHistoryExpanded = true }
         if target.place == .hidden { revealedSectionID = sectionID }
+        let destination = target.place == .hidden ? self.plan.linkTargets[sectionID] ?? target : target
         activeTab = RecordPageTabs.tab(
             showing: section,
-            from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page))
-        if section.weight == .reference && !section.tab {
+            from: RecordPageTabs.current(activeTab, in: plan, page: descriptor.presentation.page),
+            place: destination.place)
+        if destination.place == .side {
             detailsExpanded = true
             showsInspector = true
         }
@@ -1223,8 +1230,14 @@ struct RecordPageContent: View {
     private func add(_ actions: [String], to sectionID: String, in plan: DetailPagePlanner.Plan) {
         guard let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
         else { return }
+        let permitted = actions.filter { action in
+            RecordPageAdd.allows(action, row: row, canEdit: onEdit != nil)
+                && (row.nativePresentation?.sections.first { $0.id == sectionID }?.emptyActions.contains(
+                    action)
+                    ?? (row.nativePresentation == nil))
+        }
         switch RecordPageAdd.resolve(
-            actions: actions, section: section, recordID: row.id, relationSections: relationSections)
+            actions: permitted, section: section, recordID: row.id, relationSections: relationSections)
         {
         case .edit: onEdit?()
         case .create(let draft): creating = draft

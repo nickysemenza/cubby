@@ -34,7 +34,13 @@ it("prunes a draft field already saved elsewhere before it can replay on a later
   const key = hostedDraftKey(request);
   if (!key) throw new Error("Missing hosted draft key");
   const original = { name: "Original name", notes: "Original note" };
-  saveHostedDraft(key, { name: "Shared name", notes: "Local note" }, original);
+  saveHostedDraft(
+    key,
+    { name: "Shared name", notes: "Local note" },
+    original,
+    undefined,
+    "fresh-revision",
+  );
   const fresh = { ...original, name: "Shared name" };
   const { result, unmount } = renderHook(() => {
     const form = useForm<FieldValues>({ defaultValues: fresh });
@@ -42,8 +48,7 @@ it("prunes a draft field already saved elsewhere before it can replay on a later
       open: true,
       dirty: form.formState.isDirty,
       form,
-      request,
-      fieldLabel: (field) => field,
+      request: { ...request, expectedRevision: "fresh-revision" },
     });
     return form;
   });

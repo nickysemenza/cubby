@@ -4,13 +4,21 @@ import { cn } from "cn";
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Spinner } from "~/ui/primitives/spinner";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
+import { CellConflictReview } from "./cell-conflict-review";
 import { CellEditorRetentionContext } from "./cell-editor-retention";
+import type { CellSaveConflict, CellSaveReview } from "./cell-save-conflict";
 
-type SaveFailure = { error: unknown; retry: () => void };
+type SaveFailure =
+  | { error: unknown; retry: () => void; holdDraft?: boolean }
+  | {
+      conflict: CellSaveConflict;
+      submit: (save: CellSaveReview["save"]) => void;
+    };
 
 export const CellEditorFailureContext = React.createContext<
   (failure: SaveFailure | null) => void
@@ -162,6 +170,8 @@ export function CellEditorOverlay({
   const [saving, setSaving] = React.useState(false);
   const tabMove = React.useRef<boolean | null>(null);
   const [failure, setFailure] = React.useState<SaveFailure | null>(null);
+  const holdDraft =
+    failure !== null && ("conflict" in failure || failure.holdDraft === true);
   const reportFailure = React.useCallback((next: SaveFailure | null) => {
     if (next) tabMove.current = null;
     setFailure(next);
@@ -174,12 +184,20 @@ export function CellEditorOverlay({
     if (!overlay) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && overlay.contains(active)) return;
+    if (holdDraft) {
+      overlay
+        .querySelector<HTMLElement>(
+          "[data-cell-review-action], [data-cell-review-cancel]",
+        )
+        ?.focus({ preventScroll: true });
+      return;
+    }
     overlay
       .querySelector<HTMLElement>(
         'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), [role="combobox"]:not([aria-disabled="true"]), button:not([disabled])',
       )
       ?.focus({ preventScroll: true });
-  }, [saving, failure]);
+  }, [saving, failure, holdDraft]);
   React.useEffect(
     () => () => {
       if (tabMove.current === null) return;
@@ -219,6 +237,7 @@ export function CellEditorOverlay({
   // clicks inside either to keep the editor open.
   React.useEffect(() => {
     const handleMouseDown = (event: MouseEvent) => {
+      if (holdDraft) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (overlayRef.current?.contains(target)) return;
@@ -240,7 +259,7 @@ export function CellEditorOverlay({
     };
     document.addEventListener("mousedown", handleMouseDown);
     return () => document.removeEventListener("mousedown", handleMouseDown);
-  }, [anchorEl, cancelOnOutside, onRequestCancel]);
+  }, [anchorEl, cancelOnOutside, holdDraft, onRequestCancel]);
 
   if (!globalThis.document || !style) return null;
 
@@ -256,7 +275,9 @@ export function CellEditorOverlay({
         popoverElevationClassName,
       )}
       onClick={(e) => e.stopPropagation()}
-      onChangeCapture={() => reportFailure(null)}
+      onChangeCapture={() => {
+        if (!holdDraft) reportFailure(null);
+      }}
       onKeyDown={(e) => {
         // Editor keys must not reach the table container's row-nav handler
         // (portal bubbling goes through the React tree). Escape with the
@@ -295,15 +316,41 @@ export function CellEditorOverlay({
     >
       <CellEditorPendingContext value={setSaving}>
         <CellEditorFailureContext value={reportFailure}>
-          {children}
+          <div
+            className="contents"
+            inert={holdDraft}
+            aria-hidden={holdDraft || undefined}
+          >
+            {children}
+          </div>
         </CellEditorFailureContext>
       </CellEditorPendingContext>
-      {failure && (
-        <ActionFailureNotice
-          error={failure.error}
-          onRetry={failure.retry}
-          className="max-w-80 py-1"
-        />
+      {failure &&
+        ("conflict" in failure ? (
+          <CellConflictReview
+            key={failure.conflict.revision}
+            conflict={failure.conflict}
+            saving={saving}
+            onApply={failure.submit}
+          />
+        ) : (
+          <ActionFailureNotice
+            error={failure.error}
+            onRetry={saving ? undefined : failure.retry}
+            className="max-w-80 py-1"
+          />
+        ))}
+      {holdDraft && (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          data-cell-review-cancel=""
+          disabled={saving}
+          onClick={() => onRequestCancel()}
+        >
+          Cancel editing
+        </Button>
       )}
       {saving && (
         <output className="flex items-center gap-1 py-1 text-xs text-muted-foreground">

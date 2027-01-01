@@ -5,6 +5,7 @@ import type {
   PriceUpdateData,
 } from "@cubby/schemas/entities/price";
 import { priceRawOut as rawPriceOut } from "@cubby/schemas/entity-contracts/price";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { PriceShortcode } from "@cubby/schemas/identifiers";
 import { wholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -118,17 +119,10 @@ const priceCrud = createEntityCrud({
   output: rawPriceOut,
   toUpdate: (data: Partial<typeof price.$inferInsert>) =>
     buildPartialUpdateValues(data),
-  auditUpdateFields: [
-    "productId",
-    "vendorId",
-    "seenOn",
-    "price",
-    "amountValue",
-    "amountUnit",
-    "estimated",
-    "sourceUrl",
-    "note",
-  ],
+  // Price history records the two stored amount columns separately.
+  auditUpdateFields: entityFieldModels.price.audit.flatMap<
+    keyof typeof price.$inferSelect
+  >((key) => (key === "amount" ? ["amountValue", "amountUnit"] : [key])),
 });
 
 const createPrice = priceCrud.createWriter(

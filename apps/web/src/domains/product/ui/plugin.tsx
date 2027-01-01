@@ -23,7 +23,10 @@ import {
   named,
 } from "~/domains/plugin-helpers";
 import { createUnitMappingsColumn } from "~/domains/units/ui/unit-mappings-column";
-import { PRODUCT_DISCARD_READ_FIELDS } from "~/entity/actions/action-read-fields";
+import {
+  PRODUCT_CATEGORY_ACTION_READ_FIELDS,
+  PRODUCT_DISCARD_READ_FIELDS,
+} from "~/entity/actions/action-read-fields";
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
 import {
   defineEntityAction,
@@ -467,7 +470,7 @@ export const plugin = defineEntityWebPlugin("product")({
     ...receiptInvestigationActions("product"),
     defineEntityAction({
       verb: "addToInventory",
-      readFields: ["categoryFeature"],
+      readFields: PRODUCT_CATEGORY_ACTION_READ_FIELDS,
       entities: ["product"],
       arity: "both",
       preserveSelection: true,
@@ -489,7 +492,7 @@ export const plugin = defineEntityWebPlugin("product")({
     }),
     defineEntityAction({
       verb: "linkArtists",
-      readFields: ["categoryFeature"],
+      readFields: PRODUCT_CATEGORY_ACTION_READ_FIELDS,
       entities: ["product"],
       arity: "single",
       surfaces: ["row", "inspector", "detail"],

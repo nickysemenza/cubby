@@ -23,7 +23,7 @@ import {
   inventoryPublicReadFields,
 } from "./generated/entity-field-envelope-fields.inventory.gen";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
-import { positiveAmount } from "./codec";
+import { positivePointAmount } from "./codec";
 import {
   inventoryShortcode,
   locationShortcode,
@@ -83,7 +83,7 @@ export const resolveScanStraysInput = z.object({
     .array(
       z.object({
         entryId: inventoryShortcode,
-        quantity: positiveAmount.optional(),
+        quantity: positivePointAmount.optional(),
       }),
     )
     .min(1)

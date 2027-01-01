@@ -113,23 +113,30 @@ public struct ActionPlacement: Sendable {
     /// Detail More: verbs, create, share, web, destructive.
     public let more: [[PlacedAction]]
 
-    public init(entity: EntityDescriptor, row: EntityRow) {
-        self.init(entity: entity, raw: row.raw, availability: row.actionAvailability)
+    public init(entity: EntityDescriptor, row: EntityRow, listActions: [String]? = nil) {
+        self.init(
+            entity: entity, raw: row.raw, availability: row.actionAvailability,
+            listActions: listActions, detail: row.nativePresentation)
     }
 
-    public init(entity: EntityDescriptor, raw: JSONValue, availability: [ActionAvailability]? = nil) {
+    public init(
+        entity: EntityDescriptor, raw: JSONValue, availability: [ActionAvailability]? = nil,
+        listActions: [String]? = nil, detail: NativeDetailPresentation? = nil
+    ) {
         let resolver = Resolver(entity: entity, raw: raw, availability: availability)
         let presentation = entity.presentation
-        let listVerbs = resolver.verbs(presentation.listActions.map(\.rawValue))
-        let detailVerbs = resolver.verbs(presentation.heroActions.map(\.rawValue))
+        let listIDs = listActions ?? presentation.listActions.map(\.rawValue)
+        let detailIDs = detail?.actions ?? presentation.heroActions.map(\.rawValue)
+        let listVerbs = resolver.verbs(listIDs)
+        let detailVerbs = resolver.verbs(detailIDs)
         let records = HeroActionRunner.recordActions(on: entity.key, raw: raw).map {
             resolver.placed(id: $0.0, plan: $0.1)
         }
         let flows = records.filter { if case .plan(let plan) = $0.kind { plan.isFlow } else { false } }
         let handoffs = records.filter { !flows.contains($0) }
-        let listDelete = presentation.listActions.contains(.delete) ? resolver.delete : nil
-        let detailDelete =
-            presentation.heroActions.contains(.delete) ? resolver.delete : nil
+        let listDelete = listIDs.contains("delete") ? resolver.delete : nil
+        let detailDelete = detailIDs.contains("delete") ? resolver.delete : nil
+        let allowsListAction: (String) -> Bool = { listActions?.contains($0) != false }
 
         // List row.
         let swipeOverride = presentation.listSwipe
@@ -140,17 +147,28 @@ public struct ActionPlacement: Sendable {
                 (presentation.listQuickActions ?? [])
                     + listVerbs.filter { $0.isOneTap && !$0.isDestructive }.map(\.id))
         leadingSwipe =
-            swipesOff ? [] : Array(leadingIDs.compactMap(resolver.verb).filter(\.enabled).prefix(2))
+            swipesOff
+            ? []
+            : Array(leadingIDs.filter(allowsListAction).compactMap(resolver.verb).filter(\.enabled).prefix(2))
         let trailingIDs =
             swipeOverride?.trailing
             ?? ((listDelete.map { [$0.id] } ?? []) + listVerbs.filter(\.isDestructive).map(\.id))
-        let trailing = trailingIDs.compactMap { $0 == "delete" ? listDelete : resolver.verb($0) }.filter(
+        let trailing = trailingIDs.filter(allowsListAction).compactMap {
+            $0 == "delete" ? listDelete : resolver.verb($0)
+        }.filter(
             \.enabled)
-        rowCommand = presentation.listRowCommand.flatMap(resolver.verb)
+        rowCommand = presentation.listRowCommand.flatMap { allowsListAction($0) ? resolver.verb($0) : nil }
 
-        let rowVerbs = unique(listVerbs.filter { !$0.isDestructive }, presentation.listQuickActions ?? [])
+        let rowVerbs = unique(
+            listVerbs.filter { !$0.isDestructive },
+            (presentation.listQuickActions ?? []).filter(allowsListAction))
+        let canListEdit =
+            allowsListAction("edit")
+            && (listActions == nil
+                || (availability?.first { $0.id == "edit" }?.enabled == true
+                    && entity.fields.contains { $0.inUpdate && $0.controlKind != nil }))
         let editSelect =
-            [resolver.edit].compactMap { $0 }
+            [canListEdit ? resolver.edit : nil].compactMap { $0 }
             + [resolver.kernel("select", .select, "Select", .approve)]
         let destructiveRow = ([listDelete].compactMap { $0 } + listVerbs.filter(\.isDestructive))
         contextMenu = [
@@ -166,12 +184,19 @@ public struct ActionPlacement: Sendable {
             ? [] : trailing + (more ? [resolver.kernel("more", .more, "More", .more)] : [])
 
         // Detail.
-        let quick = presentation.detailQuickActionIDs.compactMap { resolver.verb($0.rawValue) }
+        let quick = presentation.detailQuickActionIDs.filter {
+            detail?.actions.contains($0.rawValue) != false
+        }.compactMap { resolver.verb($0.rawValue) }
             .filter { !$0.isDestructive }.map { $0.with(.filled) }
         let routine = detailVerbs.filter { verb in
             verb.isOneTap && !verb.isDestructive && !quick.contains { $0.id == verb.id }
         }
-        let fields = (presentation.detailQuickFields ?? []).compactMap(resolver.quickField)
+        let fields = (presentation.detailQuickFields ?? []).filter { key in
+            detail.map {
+                $0.actions.contains("edit") && ($0.updateFields?.contains(key) ?? ($0.editor == nil))
+            }
+                ?? true
+        }.compactMap(resolver.quickField)
         actionBar = Array(
             (quick + (routine + flows + fields).map { $0.with(.tonal) }).prefix(4))
         let addPhoto =
@@ -188,8 +213,11 @@ public struct ActionPlacement: Sendable {
 
     /// The selection bar for `rows`: Bulk edit, Merge (two or more), declared bulk verbs, Delete.
     /// Every action stays visible; one unavailable on any selected row is dimmed with its reason.
-    public static func selectionBar(entity: EntityDescriptor, rows: [EntityRow]) -> [PlacedAction] {
+    public static func selectionBar(
+        entity: EntityDescriptor, rows: [EntityRow], listActions: [String]? = nil
+    ) -> [PlacedAction] {
         let presentation = entity.presentation
+        let ids = listActions ?? presentation.listActions.map(\.rawValue)
         let native = entity.key.nativeActions
         let resolvers = rows.map {
             Resolver(entity: entity, raw: $0.raw, availability: $0.actionAvailability)
@@ -203,29 +231,29 @@ public struct ActionPlacement: Sendable {
             return blocked.map { base.disabled($0.reason) } ?? base
         }
         var items: [PlacedAction] = []
-        if presentation.listActions.contains(.bulkEdit), native.contains(.bulkUpdate),
+        if ids.contains("bulkEdit"), native.contains(.bulkUpdate),
             let bulkEdit = combined({ $0.kernel("bulkEdit", .bulkEdit, "Bulk edit", .note) })
         {
             items.append(bulkEdit)
         }
         // Native runs only the merge web runs through its generic kernel dialog. A specialized
         // web flow (a reviewed preview, a domain merge operation) is handed to web instead.
-        if presentation.listActions.contains(.merge), presentation.listMergeOnWeb == true {
+        if ids.contains("merge"), presentation.listMergeOnWeb == true {
             items.append(
                 PlacedAction(
                     id: "merge", kind: .openOnWeb, label: "Merge on web", symbol: .merge))
-        } else if presentation.listActions.contains(.merge), native.contains(.merge),
+        } else if ids.contains("merge"), native.contains(.merge),
             let merge = combined({ $0.kernel("merge", .merge, "Merge", .merge) })
         {
             items.append(rows.count < 2 ? merge.disabled("Select at least two records to merge.") : merge)
         }
-        for id in unique(presentation.listActions.map(\.rawValue)) {
+        for id in unique(ids) {
             guard let verb = template.verb(id), case .plan(let plan) = verb.kind, plan.bulk,
                 let item = combined({ $0.verb(id) })
             else { continue }
             items.append(item)
         }
-        if presentation.listActions.contains(.delete), let delete = combined({ $0.delete }) {
+        if ids.contains("delete"), let delete = combined({ $0.delete }) {
             items.append(delete)
         }
         return items

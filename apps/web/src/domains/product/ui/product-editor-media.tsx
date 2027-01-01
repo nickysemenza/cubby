@@ -9,6 +9,7 @@ import {
   publicImageUrl,
 } from "@cubby/schemas/image-summary";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
+import { uniqBy } from "es-toolkit";
 import { lazy, Suspense } from "react";
 import { useFormState, useWatch } from "react-hook-form";
 import { z } from "zod";
@@ -18,6 +19,7 @@ import type {
   EntityEditorMediaInput,
   EntityEditorMediaOutput,
 } from "~/entity/editing/editor-presentations";
+import type { EntityEditRecord } from "~/entity/editing/types";
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
 import { readRecordField } from "~/entity/entity-references";
 
@@ -32,11 +34,20 @@ const ProductManualsField = lazy(() =>
   })),
 );
 
-export const attachedImageWithContentType = imageOut.extend({
+const productAttachment = imageOut.extend({
   purpose: productImagePurpose.nullable(),
 });
-export const asPendingImage = (
-  image: z.output<typeof attachedImageWithContentType>,
+const productAttachments = z.array(productAttachment).catch([]);
+
+function readProductAttachments(
+  record: EntityEditRecord | undefined,
+  key: "images" | "labelImages",
+) {
+  return record ? readRecordField(record, key, productAttachments) : [];
+}
+
+const asPendingImage = (
+  image: z.output<typeof productAttachment>,
 ): PendingImage => ({
   id: image.id,
   url: publicImageUrl(image) ?? "",
@@ -58,12 +69,16 @@ export function productMedia({
   onDocumentsPendingChange,
 }: EntityEditorMediaInput): EntityEditorMediaOutput {
   const productId = productShortcode.safeParse(record?.id).data;
-  const labelImages = z
-    .array(attachedImageWithContentType)
-    .catch([])
-    .parse(record?.labelImages);
+  const labelImages = readProductAttachments(record, "labelImages");
   const extraExistingImages =
     partitionEntityFiles(labelImages).images.map(asPendingImage);
+  const { documents } = partitionEntityFiles([
+    ...readProductAttachments(record, "images"),
+    ...labelImages,
+  ]);
+  const manuals = uniqBy(documents, (document) => document.id).map(
+    asPendingImage,
+  );
   const apparel =
     record &&
     readRecordField(
@@ -98,12 +113,14 @@ export function productMedia({
       </>
     ),
     extraExistingImages,
+    documentIds: manuals.map((manual) => manual.id),
     documents: (
       <Suspense fallback={null}>
         {productId && (
           <ProductNutritionEditImpact form={form} productId={productId} />
         )}
         <ProductManualsField
+          existingDocuments={manuals}
           form={form}
           record={record}
           onPendingChange={onDocumentsPendingChange}

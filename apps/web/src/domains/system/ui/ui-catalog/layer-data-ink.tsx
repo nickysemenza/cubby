@@ -2,7 +2,7 @@ import type { QuantityPresentation } from "@cubby/schemas/availability";
 import type { NutritionEstimate } from "@cubby/schemas/nutrition";
 import { TIER1_NUTRIENT_KEYS } from "@cubby/schemas/usda-food";
 import type { EChartsCoreOption } from "echarts/core";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
 import {
@@ -100,8 +100,12 @@ import { StackedValue } from "~/ui/data-ink/stacked-value";
 import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
 import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
-import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
+import {
+  CellEditorFailureContext,
+  CellEditorOverlay,
+} from "~/ui/data-ink/table/cell-editor-overlay";
 import { CellFrame } from "~/ui/data-ink/table/cell-frame";
+import { CellSaveConflict } from "~/ui/data-ink/table/cell-save-conflict";
 import {
   ColumnEntityMark,
   ListFieldTypeMark,
@@ -489,6 +493,7 @@ function CellEditTriggerSpecimen() {
 }
 
 function CellEditorOverlaySpecimen() {
+  const [value, setValue] = useState("Kitchen");
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   return (
@@ -497,23 +502,66 @@ function CellEditorOverlaySpecimen() {
         type="button"
         ref={setAnchor}
         className="h-9 w-48 rounded-well border border-border bg-sheet px-2 text-left text-sm"
+        aria-label={`Edit location: ${value}`}
         onClick={() => setOpen(true)}
       >
-        Click to edit
+        {value}
       </button>
       {open ? (
         <CellEditorOverlay
           anchorEl={anchor}
           onRequestCancel={() => setOpen(false)}
         >
-          <div className="flex items-center gap-2 p-2">
-            <Input aria-label="Cell value" defaultValue="Click to edit" />
-            <Button size="sm" onClick={() => setOpen(false)}>
-              Done
-            </Button>
-          </div>
+          <SampleCellEditor
+            value={value}
+            onSave={(next) => {
+              setValue(next);
+              setOpen(false);
+            }}
+          />
         </CellEditorOverlay>
       ) : null}
+    </div>
+  );
+}
+
+function SampleCellEditor({
+  value,
+  onSave,
+}: {
+  value: string;
+  onSave: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const reportFailure = useContext(CellEditorFailureContext);
+  const simulateConflict = () =>
+    reportFailure({
+      conflict: new CellSaveConflict(null, "sample", async () => ({
+        field: "location",
+        current: draft === "Pantry" ? "Hall" : "Pantry",
+        draft,
+        save: async () => onSave(draft),
+      })),
+      submit: (save) => void save(),
+    });
+  return (
+    <div className="grid gap-2 p-2">
+      <Input
+        aria-label="Cell value"
+        onKeyDown={(event) => {
+          // This example has its own actions and no adjacent table cell.
+          if (event.key === "Tab") event.stopPropagation();
+          if (event.key === "Enter") onSave(draft);
+        }}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      <Button size="sm" onClick={() => onSave(draft)}>
+        Done
+      </Button>
+      <Button size="sm" variant="outline" onClick={simulateConflict}>
+        Simulate conflict
+      </Button>
     </div>
   );
 }

@@ -80,6 +80,7 @@ interface UseInfiniteTableListReturn<
 > {
   /** Full page responses retain source-owned metadata, even for empty pages. */
   pages: readonly TPage[] | undefined;
+  presentation?: TPage["meta"]["presentation"];
   data: TData[];
   /** `data` is still the replaced query's rows, shown while this one loads. */
   isPreviousData: boolean;
@@ -486,6 +487,7 @@ export function useInfiniteTableList<
 
   return {
     pages: infiniteData?.pages,
+    presentation: shownData?.pages[0]?.meta.presentation,
     data: flatData,
     isPreviousData: isPlaceholderData,
     totalCount,

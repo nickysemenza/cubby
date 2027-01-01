@@ -312,7 +312,12 @@ const SPECIMEN_SPECS = {
     [
       "cell-editor-overlay",
       undefined,
-      { files: ["ui/data-ink/table/cell-editor-overlay.tsx"] },
+      {
+        files: [
+          "ui/data-ink/table/cell-editor-overlay.tsx",
+          "ui/data-ink/table/cell-conflict-review.tsx",
+        ],
+      },
     ],
     [
       "table-cell-workbench",

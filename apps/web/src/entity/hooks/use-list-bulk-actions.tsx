@@ -47,6 +47,7 @@ export function useListBulkActions<TData extends { id: string }>({
   onInspectRow,
   includeCatalogActions = true,
   selectable = true,
+  listActions,
 }: {
   entity: Entity;
   bulkActions?: BulkActionsConfig<TData>;
@@ -62,6 +63,7 @@ export function useListBulkActions<TData extends { id: string }>({
    * registry, so the row menu loses Edit/Copy/Delete with it.
    */
   selectable?: boolean;
+  listActions?: readonly string[];
 }) {
   const inspectAction = useMemo<BulkAction<TData> | null>(
     () =>
@@ -84,6 +86,7 @@ export function useListBulkActions<TData extends { id: string }>({
     entity,
     includeCatalogActions ? undefined : NO_ENTITY_ACTION_DEFINITIONS,
     additionalActions,
+    listActions,
   );
   const registeredActions = registered.selectionActions;
   const editableEntity = generatedBrowserCrudEntities.find(
@@ -101,6 +104,7 @@ export function useListBulkActions<TData extends { id: string }>({
   const redundantOverrideActions = useRedundantOverrideBulkActions<TData>(
     editableEntity,
     confirmReset,
+    listActions,
   );
 
   const config = useMemo((): BulkActionsConfig<TData> | undefined => {
@@ -224,6 +228,8 @@ export function ListBulkActionBar<TData extends { id: string }>({
   );
   const liveSelection = useRef(selectionKey);
   liveSelection.current = selectionKey;
+  const liveActions = useRef(config?.actions);
+  liveActions.current = config?.actions;
   if (!config) return null;
   const selectedRows: Row<TData>[] = table.getSelectedRowModel().rows;
   const incomplete = selectedRows.length !== state.selectedCount;
@@ -269,7 +275,15 @@ export function ListBulkActionBar<TData extends { id: string }>({
             throw new Error(
               "Selection changed while checking the action. Select the records again.",
             );
-          const availability = resolveBulkActionAvailability(action, resolved);
+          const admitted = liveActions.current?.find(
+            ({ id }) => id === action.id,
+          );
+          if (!admitted)
+            throw new Error("This action is no longer available on the list.");
+          const availability = resolveBulkActionAvailability(
+            admitted,
+            resolved,
+          );
           if (availability.status !== "available") {
             toast.error(
               availability.status === "disabled"
@@ -278,7 +292,7 @@ export function ListBulkActionBar<TData extends { id: string }>({
             );
             return;
           }
-          await state.executeAction(action, resolved);
+          await state.executeAction(admitted, resolved);
         } catch (error) {
           showErrorToast(error);
         } finally {

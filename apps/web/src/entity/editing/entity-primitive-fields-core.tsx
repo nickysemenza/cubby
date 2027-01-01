@@ -761,6 +761,30 @@ function specializedRendererFor(
   return undefined;
 }
 
+function hasSingularReference(
+  field: PrimitiveFieldModel,
+): field is PrimitiveFieldModel & {
+  reference: NonNullable<PrimitiveFieldModel["reference"]>;
+} {
+  return field.reference !== null && !field.reference.multiple;
+}
+
+export function unsupportedSpecializedFields(
+  entity: Entity,
+  fields: readonly PrimitiveFieldModel[],
+  extensions: EntityFieldExtensions,
+): string[] {
+  return fields.flatMap((field) =>
+    // Single references use the shared picker or shortcode input before dispatching specialized controls.
+    !hasSingularReference(field) &&
+    field.control?.kind === "specialized" &&
+    specializedRendererFor(entity, field.control.renderer ?? "", extensions) ===
+      undefined
+      ? [field.key]
+      : [],
+  );
+}
+
 /** Looks up one named field on `entity`'s model — the runtime lookup
  * `renderIntentField` callers outside this module need before they can pass a
  * `PrimitiveFieldModel` to it. Throws if the runtime metadata cache does not
@@ -884,7 +908,7 @@ function renderIntentFieldBody({
   assignment?: FieldAssignmentPolicy | undefined;
   extensions?: EntityFieldExtensions;
 }): ReactNode {
-  if (field.reference && !field.reference.multiple)
+  if (hasSingularReference(field))
     return renderSingularReference({
       entity,
       field,
@@ -1259,6 +1283,7 @@ export function EntityIntentFieldsCore({
       field.control !== null &&
       !(
         field.control.kind === "specialized" &&
+        !hasSingularReference(field) &&
         specializedRendererFor(
           entity,
           field.control.renderer ?? "",

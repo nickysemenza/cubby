@@ -1,7 +1,10 @@
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  onlineManager,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   lazy,
   type ReactNode,
@@ -18,11 +21,10 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { UnparsedError } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
-import { FormWrapper } from "~/ui/forms/form-utils";
+import { firstInvalidControl, FormWrapper } from "~/ui/forms/form-utils";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
@@ -33,29 +35,22 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import {
   loadDialogFieldSuggestionProvider,
   loadEntityEditorImages,
-  preloadEntityFieldExtensions,
-  warmLazyModule,
 } from "./dialog-lazy-loaders";
 import { useDockedEditorHost } from "./docked-editor-guard";
+import { DraftMediaReviewPanel, DraftReviewPanel } from "./draft-review";
 import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
-import { dialogSessionRequest } from "./editor-requests";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
 import {
   EntityEditFieldScopeProvider,
   EntityIntentFieldsCore as EntityIntentFields,
 } from "./entity-primitive-fields-core";
 import { fieldEditConsequence } from "./field-edit-policy";
-import { useHostedDraft } from "./hosted-draft";
-import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
+import { discardHostedDraft } from "./hosted-draft";
 import type { EditableEntity, EntityEditRecord } from "./types";
-import {
-  entityEditBannerIssues,
-  useEntityEditSession,
-} from "./use-entity-edit-session";
+import { useDialogEditDraft } from "./use-dialog-edit-draft";
+import { entityEditBannerIssues } from "./use-entity-edit-session";
 import { entityEditValueBagSchema } from "./value-schema";
-
-const NO_FIELDS: readonly string[] = [];
 
 const LazyEntityEditorImages = lazy(() =>
   loadEntityEditorImages().then((module) => ({
@@ -200,13 +195,22 @@ function EditChangeSummary({
   );
 }
 
-/**
- * After a failed submit without a specific field error (network/server failure),
- * restore focus inside the editor instead of stranding it on document.body.
- */
+/** Restore focus inside the editor once the failed submit releases the fields. */
 function recoverEditorFailureFocus(host: HTMLElement | null) {
   requestAnimationFrame(() => {
     if (!host) return;
+    const review = host.querySelector<HTMLElement>(
+      "[data-draft-review-action]",
+    );
+    if (review) {
+      review.focus();
+      return;
+    }
+    const invalid = firstInvalidControl(host);
+    if (invalid) {
+      invalid.focus({ preventScroll: true });
+      return;
+    }
     const active = document.activeElement;
     if (active instanceof HTMLElement && host.contains(active)) return;
     const alert = host.querySelector<HTMLElement>(
@@ -326,93 +330,82 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   onSubmitOverride,
   evidence,
   baseline,
+  baselineSurface,
   anchor,
   presentation: surfacePresentation = "dialog",
 }: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
   const queryClient = useQueryClient();
-  const record = baseline ?? request.record;
-  const sessionRequest = useMemo(
-    () => dialogSessionRequest(request, record),
-    [request, record],
-  );
-  const session = useEntityEditSession(sessionRequest, { mutationPort });
-  const resetSession = session.reset;
   const presentation = useMemo(
     () => getEntityEditorPresentation<E>(queryClient, request),
     [queryClient, request],
   );
-  const context = request.context ?? {};
-  const resolved = useMemo(
-    () => resolveEntityEdit(queryClient, sessionRequest),
-    [queryClient, sessionRequest],
-  );
-  const intentFields = useMemo(
-    () =>
-      isResolvedEntityEdit(resolved)
-        ? resolved.fields.map((field) => field.id)
-        : NO_FIELDS,
-    [resolved],
-  );
-  // An intent whose active field roster includes `pendingImageIds` gets the
-  // generic photo-capture field below the presentation's own fields; no
-  // per-entity Fields component knows about images. An update roster that
-  // also carries `removeImageIds` / `imageOrder` lets the existing gallery be
-  // trimmed / reordered; the `imageOrder` field is seeded from the selected image field
-  // and only reaches the payload when the order changed (`definitions.ts`).
-  // A roster with `pendingImagePurposes` (attachment roles) sends the role
-  // of each pending image and any role correction on an existing one.
-  const showPendingImageUpload = intentFields.includes("pendingImageIds");
-  const updateFields =
-    request.operation === "update" ? intentFields : NO_FIELDS;
-  const showImageRemoval = updateFields.includes("removeImageIds");
-  const showImageReorder = updateFields.includes("imageOrder");
-  const showImagePurposes = intentFields.includes("pendingImagePurposes");
-  // SAFETY: `EditableEntity` (this dialog's `E`) excludes only
-  // image/usda-food/cookbook, and every entity with the standard
-  // create/update editing surface carries a shortcode prefix.
-  const suggestionEntity = request.entity as ShortcodeEntity;
-  const activeFieldModels = useMemo(
-    () =>
-      entityMetadata(queryClient, request.entity).fields.fields.filter(
-        (field) => intentFields.includes(field.key),
-      ),
-    [queryClient, request.entity, intentFields],
-  );
-  const needsSuggestions = useMemo(() => {
-    if (
-      suggestTargetsFor(queryClient, suggestionEntity, intentFields).targets
-        .length > 0
-    ) {
-      return true;
-    }
-    return activeFieldModels.some((field) => field.resolution !== null);
-  }, [queryClient, suggestionEntity, intentFields, activeFieldModels]);
-  // Kick off only the lazy modules this intent actually uses in parallel so a
-  // suspending suggestion provider never serializes field-control loads.
-  preloadEntityFieldExtensions(activeFieldModels);
-  if (needsSuggestions) warmLazyModule(loadDialogFieldSuggestionProvider);
-  if (showPendingImageUpload) warmLazyModule(loadEntityEditorImages);
-  const formId = useId();
+  const anchored = anchor !== undefined;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [imagesPending, setImagesPending] = useState(false);
   const [documentsPending, setDocumentsPending] = useState(false);
   const mediaPending = imagesPending || documentsPending;
-  const pending = isSubmitting || session.isPending;
   const [shellError, setShellError] = useState<unknown>(null);
+  const mounted = useRef(false);
+  const formHostRef = useRef<HTMLDivElement>(null);
+  const recoverFailureFocus = () =>
+    recoverEditorFailureFocus(formHostRef.current);
+  const {
+    session,
+    record,
+    draftKey,
+    changedFields,
+    dirty,
+    pending,
+    saveBlocked,
+    reviewPanel,
+    mediaReview,
+    photoIdOwners,
+    photoReset,
+    showPhotoControls,
+    fieldsInert,
+    intentFields,
+    renderedFields,
+    unsupported,
+    needsSuggestions,
+    suggestionEntity,
+    showPendingImageUpload,
+    showImageRemoval,
+    showImageReorder,
+    showImagePurposes,
+  } = useDialogEditDraft<E>({
+    queryClient,
+    request,
+    baseline,
+    baselineSurface,
+    mutationPort,
+    onSubmitOverride,
+    customFields: Boolean(presentation.Fields),
+    open,
+    mediaPending,
+    isSubmitting,
+    mounted,
+    onReviewApplied: () => setShellError(null),
+    onReviewDismissed: recoverFailureFocus,
+  });
+  const resetSession = session.reset;
+  const reviewRequired = Boolean(reviewPanel ?? mediaReview);
+  const context = request.context ?? {};
+  const formId = useId();
   const error = [
     ...entityEditBannerIssues(session.form.control, session.issues),
+    ...(unsupported.length > 0
+      ? [
+          `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
+        ]
+      : []),
     ...(shellError != null ? [getErrorMessage(shellError)] : []),
   ];
   const errorCause = shellError ?? session.error;
 
   useEffect(() => {
-    if (open) {
-      resetSession();
-      setShellError(null);
-    }
+    if (open) setShellError(null);
   }, [open, resetSession]);
 
-  const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -425,30 +418,17 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     setShellError(null);
     setDiscarding(false);
     resetSession();
+    discardHostedDraft(draftKey);
     onOpenChange(false);
   };
 
-  const anchored = anchor !== undefined;
   const docked = !anchored && surfacePresentation === "docked";
   const dockedHost = useDockedEditorHost();
   const dockedSectionRef = useRef<HTMLElement | null>(null);
-  const formHostRef = useRef<HTMLDivElement>(null);
   const pendingExternalDiscardRef = useRef<(() => void) | null>(null);
   const title = presentation.title({ context, record });
   const descriptionNote = presentation.description({ context, record });
   const [discarding, setDiscarding] = useState(false);
-  const changedFields = Object.keys(session.form.formState.dirtyFields);
-  const dirty = changedFields.length > 0 || mediaPending;
-  useHostedDraft({
-    open,
-    dirty,
-    request: sessionRequest,
-    form: session.form,
-    fieldLabel: (key) =>
-      entityMetadata(queryClient, request.entity).fields.fields.find(
-        (field) => field.key === key,
-      )?.label ?? key,
-  });
   const changedFieldDetails =
     dirty && request.operation === "update"
       ? entityMetadata(queryClient, request.entity)
@@ -489,8 +469,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   useDockedEditorKeys(docked && open, dockedSectionRef, () =>
     requestOpenChange(false),
   );
-  const recoverFailureFocus = () =>
-    recoverEditorFailureFocus(formHostRef.current);
   // A presentation with its own fields, and docked/popover editors, place
   // controls in a single responsive column; full dialogs use the shared ledger.
   const ledger =
@@ -512,6 +490,9 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       withRemoval={showImageRemoval}
       withReorder={showImageReorder}
       withPurposes={showImagePurposes}
+      photoIdOwners={photoIdOwners}
+      photoReset={photoReset}
+      showPhotoControls={showPhotoControls}
       onImagesPendingChange={setImagesPending}
       onDocumentsPendingChange={setDocumentsPending}
     />
@@ -523,7 +504,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           columns={ledger ? { spread, media } : undefined}
           entity={request.entity}
           intent={request.intent}
-          resolvedFieldIds={intentFields}
+          resolvedFieldIds={renderedFields}
           mode={request.operation === "create" ? "create" : "edit"}
           record={record}
         />
@@ -541,10 +522,17 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     <FormWrapper
       form={session.form}
       id={formId}
-      hideActions={!anchored}
+      hideActions={!anchored || reviewRequired}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
-        if (mediaPending) return;
+        if (saveBlocked) return;
+        if (!mutationPort && !onlineManager.isOnline()) {
+          setShellError(
+            new Error("Reconnect to save. Your draft is still here."),
+          );
+          recoverFailureFocus();
+          return;
+        }
         setShellError(null);
         if (onSubmitOverride) {
           try {
@@ -604,24 +592,28 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       fieldLayout={ledger ? undefined : "ledger"}
     >
       {evidence}
-      {needsSuggestions ? (
-        <LazyDialogFieldSuggestionProvider
-          entity={suggestionEntity}
-          mode={request.operation === "create" ? "create" : "edit"}
-          fieldKeys={intentFields}
-          record={record}
-          scopeKey={JSON.stringify([
-            request.entity,
-            request.operation,
-            request.intent,
-            docked ? "docked" : "dialog",
-          ])}
-        >
-          {fieldsNode}
-        </LazyDialogFieldSuggestionProvider>
-      ) : (
-        fieldsNode
-      )}
+      {reviewPanel && <DraftReviewPanel {...reviewPanel} />}
+      {mediaReview && <DraftMediaReviewPanel {...mediaReview} />}
+      <div inert={fieldsInert || pending} className="contents">
+        {needsSuggestions ? (
+          <LazyDialogFieldSuggestionProvider
+            entity={suggestionEntity}
+            mode={request.operation === "create" ? "create" : "edit"}
+            fieldKeys={intentFields}
+            record={record}
+            scopeKey={JSON.stringify([
+              request.entity,
+              request.operation,
+              request.intent,
+              docked ? "docked" : "dialog",
+            ])}
+          >
+            {fieldsNode}
+          </LazyDialogFieldSuggestionProvider>
+        ) : (
+          fieldsNode
+        )}
+      </div>
     </FormWrapper>
   );
   const discardDialog = (
@@ -644,6 +636,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pendingExternalDiscardRef.current = null;
         if (externalAction) {
           resetSession();
+          discardHostedDraft(draftKey);
           setDiscarding(false);
           externalAction();
         } else {
@@ -669,6 +662,17 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             <div ref={formHostRef} className="space-y-2">
               {changes}
               {form}
+              {reviewRequired && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => requestOpenChange(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              )}
             </div>
           </PopoverContent>
         </Popover>
@@ -686,7 +690,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
-        mediaPending={mediaPending}
+        mediaPending={saveBlocked}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}
@@ -721,7 +725,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pending={pending}
         primary={{
           label: submitLabel,
-          disabled: mediaPending,
+          disabled: saveBlocked,
           pendingLabel,
           form: formId,
         }}

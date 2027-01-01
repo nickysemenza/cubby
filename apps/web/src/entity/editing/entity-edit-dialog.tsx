@@ -1,9 +1,17 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, Suspense, use, useEffect, useState } from "react";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  Suspense,
+  use,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { z } from "zod";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { Button } from "~/ui/primitives/button";
 import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
@@ -69,6 +77,8 @@ export interface EntityEditDialogProps<E extends EditableEntity> {
    * so list context remains visible instead of covering it with a modal dialog.
    */
   presentation?: "dialog" | "docked";
+  /** Share the inspector read even when an older server omits its plan. */
+  baselineSurface?: "inspector";
 }
 
 function DockedEditorPending({
@@ -158,12 +168,30 @@ function DeferredEntityEditDialogContent<E extends EditableEntity>(
 function OpenEntityEditDialog<E extends EditableEntity>(
   props: EntityEditDialogProps<E>,
 ) {
+  const online = useSyncExternalStore(
+    subscribeOnline,
+    () => onlineManager.isOnline(),
+    () => true,
+  );
+  const [admitted, setAdmitted] = useState(
+    online || Boolean(props.mutationPort),
+  );
+  if (!admitted && online) setAdmitted(true);
+  const [pinnedRequest] = useState(() =>
+    props.request.operation === "update" &&
+    !props.mutationPort &&
+    negotiatedDetail(props.request.record)
+      ? props.request
+      : undefined,
+  );
   // Code and metadata start together only after the dialog opens.
   void loadEditorContent();
   const metadata = useQuery(entityMetadataQueryOptions(props.request.entity));
   const docked = props.anchor === undefined && props.presentation === "docked";
-  if (!metadata.data) {
-    const body = metadata.error ? (
+  if (!admitted || !metadata.data) {
+    const body = !admitted ? (
+      <output>Waiting for a connection to open the editor…</output>
+    ) : metadata.error ? (
       <QueryError query={metadata} />
     ) : (
       <output>Loading editor…</output>
@@ -189,18 +217,38 @@ function OpenEntityEditDialog<E extends EditableEntity>(
     );
   }
   preloadEditDialogModules(metadata.data, props.request);
-  // A scoped correction owns its reviewed field projection, not a full baseline.
   if (
-    props.request.operation === "update" &&
-    props.request.record &&
-    !props.request.fieldScope &&
+    pinnedRequest &&
+    (negotiatedDetail(pinnedRequest.record)?.revision ||
+      pinnedRequest.fieldScope)
+  )
+    return (
+      <DeferredEntityEditDialogContent
+        {...props}
+        request={pinnedRequest}
+        baseline={pinnedRequest.record}
+      />
+    );
+  // A scoped correction owns its reviewed field projection, not a full baseline.
+  const request = pinnedRequest ?? props.request;
+  if (
+    request.operation === "update" &&
+    request.record &&
+    !request.fieldScope &&
     !props.mutationPort
   )
     return (
-      <EntityEditDialogBaseline {...props} record={props.request.record} />
+      <EntityEditDialogBaseline
+        {...props}
+        request={request}
+        record={request.record}
+      />
     );
   return <DeferredEntityEditDialogContent {...props} />;
 }
+
+const subscribeOnline = (listener: () => void) =>
+  onlineManager.subscribe(listener);
 
 const baselineSchema = z.object({ id: z.string() }).passthrough();
 
@@ -209,9 +257,10 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
   props: EntityEditDialogProps<E> & { record: EntityEditRecord },
 ) {
   const client = useQueryClient();
-  const options = entityDetailFor(props.request.entity).queryOptions(
-    props.record.id,
-  );
+  const options = entityDetailFor(
+    props.request.entity,
+    props.baselineSurface ?? negotiatedDetail(props.record)?.surface,
+  ).queryOptions(props.record.id);
   const [needsFresh] = useState(() => {
     const state = client.getQueryState(options.queryKey);
     return !state?.data || state.isInvalidated;

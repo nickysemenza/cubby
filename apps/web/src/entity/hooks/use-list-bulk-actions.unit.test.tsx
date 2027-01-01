@@ -46,6 +46,7 @@ beforeAll(async () => {
 interface TestRow {
   id: string;
   fields?: unknown;
+  actions?: unknown;
 }
 
 const rows = (...ids: string[]) =>
@@ -144,6 +145,37 @@ describe("useListBulkActions", () => {
     expect(availability).toHaveBeenCalledWith(complete);
     expect(resolve).toHaveBeenCalledWith(["PRJ-SYNTHETIC"]);
   });
+  it("refuses a selection action withdrawn while the records load", async () => {
+    const selected = rows("PRJ-SYNTHETIC");
+    const pending = Promise.withResolvers<Row<TestRow>[]>();
+    const resolve = vi.fn(() => pending.promise);
+    const executeAction = vi.fn(async () => undefined);
+    type Props = Parameters<typeof ListBulkActionBar<TestRow>>[0];
+    const state = fromPartial<Props["state"]>({
+      rowSelection: { "PRJ-SYNTHETIC": true },
+      selectedCount: 1,
+      executeAction,
+    });
+    const table = fromPartial<Props["table"]>({
+      getSelectedRowModel: () => fromPartial({ rows: selected }),
+      getVisibleLeafColumns: () => [],
+    });
+    const bar = (actions: BulkAction<TestRow>[]) => (
+      <ListBulkActionBar
+        table={table}
+        state={state}
+        config={{ actions }}
+        resolveSelectedRows={resolve}
+      />
+    );
+    const { rerender } = render(bar([noop]));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(resolve).toHaveBeenCalledOnce();
+    rerender(bar([]));
+    await act(async () => pending.resolve(selected));
+    expect(executeAction).not.toHaveBeenCalled();
+  });
+
   it("offers Copy codes on a shortcode entity with no other actions", () => {
     // Read-only Image jobs isolate Copy codes from the mutable entity actions.
     const { result } = renderHook(
@@ -173,13 +205,16 @@ describe("useListBulkActions", () => {
   });
 
   it("offers redundant override cleanup only when a selected row can reset", () => {
-    const { result } = renderHook(
-      () => useListBulkActions<TestRow>({ entity: "project" }),
-      { wrapper },
+    const { result, rerender } = renderHook(
+      ({ listActions }: { listActions?: readonly string[] }) =>
+        useListBulkActions<TestRow>({ entity: "project", listActions }),
+      { wrapper, initialProps: {} },
     );
-    const action = result.current.config?.actions.find(
-      (candidate) => candidate.id === "use-inherited-values",
-    );
+    const inheritedAction = () =>
+      result.current.config?.actions.find(
+        (candidate) => candidate.id === "use-inherited-values",
+      );
+    const action = inheritedAction();
     expect(action).toBeDefined();
     expect(action?.availability?.(rows("PRJ-PLAIN"))).toEqual({
       status: "hidden",
@@ -228,6 +263,21 @@ describe("useListBulkActions", () => {
     expect(action?.availability?.([redundant])).toEqual({
       status: "available",
     });
+    rerender({ listActions: [] });
+    expect(inheritedAction()).toBeUndefined();
+    rerender({ listActions: ["edit"] });
+    expect(inheritedAction()?.availability?.([redundant])).toEqual({
+      status: "hidden",
+    });
+    const editable = fromPartial<Row<TestRow>>({
+      original: {
+        ...redundant.original,
+        actions: [{ id: "edit", enabled: true, reason: null }],
+      },
+    });
+    expect(inheritedAction()?.availability?.([editable])).toEqual({
+      status: "available",
+    });
   });
 
   it("offers bulk edit alongside Copy codes for image metadata", () => {
@@ -243,9 +293,10 @@ describe("useListBulkActions", () => {
     expect(result.current.enableRowSelection).toBe(true);
   });
 
-  it("copies USDA external identifiers with their truthful label", async () => {
+  it("copies USDA external identifiers when the server offers no actions", async () => {
     const { result } = renderHook(
-      () => useListBulkActions<TestRow>({ entity: "usda-food" }),
+      () =>
+        useListBulkActions<TestRow>({ entity: "usda-food", listActions: [] }),
       { wrapper },
     );
 

@@ -701,6 +701,7 @@ struct FieldsSectionView: View {
     /// read-only, as does a field the record refuses or only web edits.
     private func editsInline(_ field: FieldDescriptor) -> Bool {
         inlineEditEnabled && !summary && field.editsInline(on: descriptor.key)
+            && row.allowsOrdinaryEdit(of: field.key)
             && field.applicabilityRefusal(in: row.raw) == nil
             && NativePresentationCoverage.detailHandoff(field) == nil
     }
@@ -722,8 +723,9 @@ struct FieldsSectionView: View {
     }
 
     private func beginEditing(_ field: FieldDescriptor) {
+        guard editsInline(field), appModel.phase == .signedIn else { return }
         inlineSession = InlineEditSession(
-            field: field, row: row, descriptor: descriptor, client: appModel.client)
+            field: field, row: row, descriptor: descriptor, appModel: appModel)
     }
 
     /// A save that outlives its row finishes late; it must not close another field's editor.

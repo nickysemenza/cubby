@@ -8,6 +8,7 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
+import { listPagePresentation } from "~/entity/entity-list-query";
 import {
   entityMetadata,
   entityMetadataQueryOptions,
@@ -182,7 +183,11 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
           ),
         ];
   const speculative = options.preload === true;
-  const baseQuery = entityListFor(options.entity).browserInfiniteQueryOptions(
+  const baseQuery = entityListFor(
+    options.entity,
+    undefined,
+    listPagePresentation,
+  ).browserInfiniteQueryOptions(
     compileEntityListInput(options.queryClient, options.entity, openingSearch, {
       defaultSort,
       fields,

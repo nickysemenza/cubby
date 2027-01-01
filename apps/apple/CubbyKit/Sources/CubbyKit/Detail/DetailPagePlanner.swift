@@ -220,9 +220,13 @@ public enum DetailPagePlanner {
         loadOf: (String) -> ReadLoad?,
         can: (String) -> Bool,
         opening: Opening? = nil,
-        reveal: String? = nil
+        reveal: String? = nil,
+        presentation: NativeDetailPresentation? = nil
     ) -> Plan {
-        let sections = page.sections
+        let declared = Dictionary(uniqueKeysWithValues: page.sections.map { ($0.id, $0) })
+        let sections = presentation.map { $0.sections.compactMap { declared[$0.id] } } ?? page.sections
+        let presentationSections = Dictionary(
+            (presentation?.sections ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let onSurface = Set(sections.map(\.id))
 
         func settle(_ load: ReadLoad?) -> ReadLoad {
@@ -283,6 +287,7 @@ public enum DetailPagePlanner {
             let emptyCandidates =
                 ([section.emptyKeep].compactMap { $0 } + section.emptyOffer)
                 .filter { seenEmpty.insert($0).inserted }
+            let policy = presentationSections[section.id]
             let workflowOpening: Opening? =
                 if case .custom(_, let workflow, _) = section.body, workflow {
                     opening
@@ -298,8 +303,8 @@ public enum DetailPagePlanner {
                 count: count,
                 rows: section.limit,
                 viewAll: overflows ? .tab : nil,
-                folded: section.folded,
-                emptyActions: emptyCandidates.filter(can),
+                folded: policy?.folded ?? section.folded,
+                emptyActions: (policy?.emptyActions ?? emptyCandidates).filter(can),
                 opening: workflowOpening
             )
         }
@@ -307,6 +312,7 @@ public enum DetailPagePlanner {
         var mainByWeight: [SectionWeight: [PlannedSection]] = [
             .answer: [], .content: [], .evidence: [],
         ]
+        var main: [PlannedSection] = []
         var side: [PlannedSection] = []
         var tabs: [PlannedSection] = []
         var addItems: [MoreItem] = []
@@ -317,6 +323,7 @@ public enum DetailPagePlanner {
         for section in sections {
             let planned = buildPlanned(section)
             let id = planned.id
+            let policy = presentationSections[id]
 
             func place(_ wherePlaced: LinkTarget.Place) {
                 linkTargets[id] = LinkTarget(
@@ -328,14 +335,30 @@ public enum DetailPagePlanner {
                 if case .custom(_, let workflow, _) = section.body { workflow } else { false }
             let stays =
                 planned.state != .empty
-                || isWorkflow
                 || reveal == id
-                || (section.emptyKeep.map(can) ?? false)
+                || (policy?.keepWhenEmpty ?? (isWorkflow || (section.emptyKeep.map(can) ?? false)))
 
             if !stays {
                 place(.hidden)
                 if !planned.emptyActions.isEmpty {
                     addItems.append(.add(id: id, title: planned.title, actions: planned.emptyActions))
+                }
+                continue
+            }
+
+            if let policy {
+                if policy.place == .record {
+                    place(.record)
+                    continue
+                }
+                if policy.place == .tab || planned.viewAll == .tab {
+                    tabs.append(planned.asFullTab)
+                }
+                switch policy.place {
+                case .main: place(.main); main.append(planned)
+                case .side: place(.side); side.append(planned)
+                case .tab: place(.tab)
+                case .record: break
                 }
                 continue
             }
@@ -363,8 +386,10 @@ public enum DetailPagePlanner {
             + [.all]
 
         return Plan(
-            header: Header(draws: page.headerDraws, actions: actions.filter(can)),
-            main: mainOrder.flatMap { mainByWeight[$0] ?? [] },
+            header: Header(
+                draws: page.headerDraws,
+                actions: (presentation?.actions.filter { actions.contains($0) } ?? actions).filter(can)),
+            main: presentation == nil ? mainOrder.flatMap { mainByWeight[$0] ?? [] } : main,
             side: side,
             tabs: visibleTabs,
             moreTabs: overflowTabs,

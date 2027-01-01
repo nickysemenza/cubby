@@ -5,8 +5,8 @@ import { useMemo } from "react";
 import { entityLabel as labelFor } from "~/entity/entities";
 import {
   type StandardEntity,
+  browserKernelDeleteEntities,
   entityMutationOptionsFactory,
-  isGeneratedBrowserCrudEntity,
 } from "~/entity/entity-contracts";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
 
@@ -82,14 +82,17 @@ export function useContractDeletable(
       : undefined;
   const fromContract = useMemo(() => {
     const entityLabel = customLabel ?? labelFor(entity);
-    if (isGeneratedBrowserCrudEntity(entity)) {
+    const kernelEntity = browserKernelDeleteEntities.find(
+      (candidate) => candidate === entity,
+    );
+    if (kernelEntity) {
       return {
         mutationOptions: () =>
           normalizedDeleteMutationOptions(
-            entityMutationOptionsFactory(entity, "delete")({}),
+            entityMutationOptionsFactory(kernelEntity, "delete")({}),
           ),
         entityLabel,
-        entity,
+        entity: kernelEntity,
       };
     }
     if (entity === "image") {

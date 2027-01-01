@@ -82,6 +82,7 @@ package struct EntityRowView: View {
     package var note: Note? = nil
     package var accessory: Accessory? = nil
     package var role = Role.list
+    private let mobile: NativeListPresentation.Mobile?
     @Environment(AppModel.self) private var appModel: AppModel?
 
     package init(
@@ -95,7 +96,8 @@ package struct EntityRowView: View {
         title: String? = nil,
         note: Note? = nil,
         accessory: Accessory? = nil,
-        role: Role = .list
+        role: Role = .list,
+        mobile: NativeListPresentation.Mobile? = nil
     ) {
         self.key = key
         self.row = row
@@ -108,10 +110,11 @@ package struct EntityRowView: View {
         self.note = note
         self.accessory = accessory
         self.role = role
+        self.mobile = mobile
     }
 
     /// One manifest projection feeds both visible lines and the complete spoken row label.
-    private struct Layout {
+    package struct Layout {
         let presentation: EntityRowPresentation
         let title: String
         let status: EntityRowPresentation.Status?
@@ -129,7 +132,7 @@ package struct EntityRowView: View {
         let provenanceFields: [FieldDescriptor]
     }
 
-    private var layout: Layout {
+    package var layout: Layout {
         let descriptor = EntityCatalog[key]
         let agreed = Set(
             (columns ?? []).compactMap { id in
@@ -137,9 +140,19 @@ package struct EntityRowView: View {
             })
         // The table's other cells already hold its columns.
         let contextFields = role == .tableName ? self.contextFields.union(agreed) : self.contextFields
+        let mobile = role == .list ? self.mobile : nil
+        let mobileColumns = mobile.map { $0.subtitle + $0.meta + $0.trailing }
         let presentation = EntityRowPresentation.resolve(
-            descriptor: descriptor, row: row, columns: role == .tableName ? [] : columns,
+            descriptor: descriptor, row: row, columns: role == .tableName ? [] : (mobileColumns ?? columns),
             photoMode: photoMode)
+        func candidates(_ ids: [String]) -> [EntityRowPresentation.Fact] {
+            ids.compactMap { EntityRowPresentation.fact($0, descriptor: descriptor, row: row) }
+                .filter {
+                    !contextFields.contains($0.id)
+                        && $0.flag != false && EntityRowPresentation.isVisibleListFactValue($0.value)
+                }
+        }
+        let preferredTrailing = mobile.flatMap { candidates($0.trailing).first }
         let statusKey = EntityRowPresentation.statusField(descriptor: descriptor)?.key
         let status =
             statusKey.map(contextFields.contains) == true
@@ -166,7 +179,9 @@ package struct EntityRowView: View {
         // A related row's rail holds only what it draws, so every other agreed column stays a fact.
         let railKeys = Set(
             (descriptor.presentation.listRail ?? []).prefix(2).flatMap { column -> [String] in
-                guard role != .list else { return [column.field] + [column.sub].compactMap { $0 } }
+                guard role != .list || mobile != nil else {
+                    return [column.field] + [column.sub].compactMap { $0 }
+                }
                 guard rail.contains(where: { $0.id == column.field }) else { return [] }
                 return [column.field] + (namesMoney ? [] : [column.sub].compactMap { $0 })
             })
@@ -185,12 +200,16 @@ package struct EntityRowView: View {
                 ].compactMap { $0 })
         let lineExcluded = railKeys.union([statusKey].compactMap { $0 }).union(contextFields)
             .union(stateKeys)
-        let titleSubtitle = EntityRowPresentation.titleSubtitle(descriptor: descriptor, row: row)
-            .flatMap { lineExcluded.contains($0.id) ? nil : $0 }
-        let subtitleCandidates = EntityRowPresentation.subtitleFacts(
-            descriptor: descriptor, row: row, excluding: lineExcluded)
+        let titleSubtitle =
+            mobile == nil
+            ? EntityRowPresentation.titleSubtitle(descriptor: descriptor, row: row)
+                .flatMap { lineExcluded.contains($0.id) ? nil : $0 }
+            : nil
+        let subtitleCandidates =
+            mobile.map { candidates($0.subtitle).filter { !lineExcluded.contains($0.id) } }
+            ?? EntityRowPresentation.subtitleFacts(descriptor: descriptor, row: row, excluding: lineExcluded)
         // Off a list, a subtitle field is either an agreed column, and so a fact, or left out.
-        let mobileSubtitle = role == .list ? subtitleCandidates.first : nil
+
         // Line 2 never repeats the title (an Expense named after its Product).
         func addsToTitle(_ fact: EntityRowPresentation.Fact) -> Bool {
             fact.flag != false && fact.id != descriptor.titleField
@@ -202,7 +221,9 @@ package struct EntityRowView: View {
             role == .list && descriptor.presentation.titleSubtitle
                 && descriptor.presentation.recordState != nil
             ? Array(subtitleCandidates.filter(addsToTitle).prefix(2)) : []
-        let subtitle = [titleSubtitle, mobileSubtitle].compactMap { $0 }.first(where: addsToTitle)
+        let subtitle =
+            titleSubtitle.flatMap { addsToTitle($0) ? $0 : nil }
+            ?? (role == .list ? subtitleCandidates.first(where: addsToTitle) : nil)
         // An empty subtitle lets a composed title move its reference suffix to line 2.
         let titleParts = EntityRowPresentation.titleParts(
             descriptor: descriptor, row: row, subtitle: subtitle?.value ?? "")
@@ -215,7 +236,12 @@ package struct EntityRowView: View {
         // the free trailing slot. The status field already reads on line 2.
         var trailingValue: EntityRowPresentation.Fact?
         var date: EntityRowPresentation.Fact?
-        if declaredRail.isEmpty, role != .tableName {
+        if declaredRail.isEmpty, let mobile {
+            trailingValue = preferredTrailing.map {
+                EntityRowPresentation.aligned($0, descriptor: descriptor, row: row)
+            }
+            date = candidates(mobile.meta).first { $0.isDate && $0.id != subtitle?.id }
+        } else if declaredRail.isEmpty, role != .tableName {
             date = presentation.facts.first {
                 $0.isDate && $0.id != "dataQuality" && !contextFields.contains($0.id)
             }
@@ -234,7 +260,8 @@ package struct EntityRowView: View {
         let omitted = Set(
             ["dataQuality", statusKey, subtitle?.id, trailingValue?.id, date?.id].compactMap { $0 }
         ).union(railKeys).union(contextFields).union(stateKeys).union(secondary.map(\.id))
-        let facts = presentation.facts.filter { !omitted.contains($0.id) && addsToTitle($0) }
+        let mobileFacts = mobile.map { candidates($0.meta) }
+        let facts = (mobileFacts ?? presentation.facts).filter { !omitted.contains($0.id) && addsToTitle($0) }
         let provenanceFields = presentation.facts.compactMap { fact -> FieldDescriptor? in
             guard !contextFields.contains(fact.id), let field = descriptor.field(fact.id),
                 let provenance = FieldEnvelope.of(row.raw, field: field)?.decision?.provenance
@@ -245,7 +272,9 @@ package struct EntityRowView: View {
             }
         }
         return Layout(
-            presentation: presentation, title: title ?? titleParts.title, status: status, facts: facts,
+            presentation: presentation,
+            title: title ?? mobile.flatMap { candidates($0.title).first?.value } ?? titleParts.title,
+            status: status, facts: facts,
             subtitleText: subtitleText.flatMap {
                 EntityRowPresentation.isVisibleListFactValue($0) ? $0 : nil
             },

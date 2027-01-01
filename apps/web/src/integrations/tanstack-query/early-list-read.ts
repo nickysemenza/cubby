@@ -16,6 +16,7 @@ export const EARLY_LIST_READS = {
       includeCount: false,
       includeTotals: true,
       foldGroups: true,
+      presentation: { version: 1, surface: "page" },
       fields: [
         "brandId",
         "brandName",
@@ -58,6 +59,7 @@ export const EARLY_LIST_READS = {
       groupBy: [{ key: "phase" }],
       includeCount: true,
       includeTotals: true,
+      presentation: { version: 1, surface: "page" },
       fields: [
         "dataQuality",
         "date",

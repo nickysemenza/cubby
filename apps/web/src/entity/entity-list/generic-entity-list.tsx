@@ -30,6 +30,7 @@ import { entities, entityLabel } from "~/entity/entities";
 import type { StandardEntity } from "~/entity/entity-contracts";
 import { useRememberRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { entityListFor } from "~/entity/entity-list";
+import { listPagePresentation } from "~/entity/entity-list-query";
 import { identityListConfig } from "~/entity/entity-list/identity-list-config";
 import { ListEvidenceSummary } from "~/entity/entity-list/list-evidence-summary";
 import {
@@ -95,6 +96,7 @@ import { EntityShelf } from "./entity-shelf";
 import { useGroupAddRows } from "./group-add-row";
 import type { GroupDrillBack } from "./group-drill-down";
 import { GroupLabelsProvider } from "./group-value-label";
+import { useReportListCreation } from "./list-creation";
 import { ListDisplaySections } from "./list-display-sections";
 import {
   groupBySearchValue,
@@ -544,54 +546,51 @@ function useActiveSavedView(
   }, [savedViews, columnFilters, sorting]);
 }
 
-function ServerListBody({
-  entity,
-  view,
-  override,
-  readProjection,
-  context,
-  operations,
-}: {
-  entity: BrowserRoutedEntity;
-  view: "table" | "shelf" | "contact-sheet" | "timeline" | typeof PIVOT_VIEW_ID;
-  override: AnyEntityListOverride;
-  readProjection?: ListReadProjection;
-  context: ListSlotProps;
-  operations: GenericEntityListProps["operations"];
-}) {
+type ServerListView =
+  | "table"
+  | "shelf"
+  | "contact-sheet"
+  | "timeline"
+  | typeof PIVOT_VIEW_ID;
+
+/** Keep list view preferences and the query's grouping and nesting in step. */
+function useServerListLayout(
+  entity: BrowserRoutedEntity,
+  context: ListSlotProps,
+  view: ServerListView,
+  hasLocalTree: boolean,
+  readProjection: ListReadProjection | undefined,
+) {
   const queryClient = useQueryClient();
-  const { summary } = useEntityMetadata(entity);
-  const { density } = useEntityListCardDensity();
-  const parts = override.use(context);
+  const { navigate, search } = context;
   // A module's hand-written tree (heterogeneous rows)
   // wins; otherwise the table nests under the declared `list.tree`, read
   // from the server root by root. Cards and the timeline stay flat.
   const nested =
     readProjection?.nesting !== "flat" &&
-    !parts.tree &&
+    !hasLocalTree &&
     view === "table" &&
-    listNested(queryClient, entity, context.search);
-  const { navigate } = context;
+    listNested(queryClient, entity, search);
   const nestToggle = useMemo(
     () =>
       readProjection?.nesting === "flat" ||
-      parts.tree ||
+      hasLocalTree ||
       !entityMetadata(queryClient, entity).summary.list.tree?.toggle
         ? undefined
         : {
-            nested: listNested(queryClient, entity, context.search),
+            nested: listNested(queryClient, entity, search),
             onNestedChange: (value: boolean) =>
               navigate(
                 { nest: nestSearchValue(queryClient, entity, value) },
                 { replace: true },
               ),
           },
-    [entity, navigate, queryClient, context.search, readProjection, parts.tree],
+    [entity, navigate, queryClient, search, readProjection, hasLocalTree],
   );
   // Absent rather than empty, so SSR and the client share one query key.
   const { choices: groupingChoices, dimensions } = useListGrouping(
     entity,
-    context.search,
+    search,
   );
   const groupBy = dimensions.length > 0 ? [...dimensions] : undefined;
   const onGroupByChange = useCallback(
@@ -607,6 +606,77 @@ function ServerListBody({
       navigate({ groupBy: groupBySearchValue(queryClient, entity, next) }),
     [entity, navigate, queryClient],
   );
+  const timeline = view === "timeline";
+  return {
+    nested,
+    nestToggle,
+    groupingChoices,
+    dimensions,
+    groupBy: timeline ? undefined : groupBy,
+    onGroupByChange: timeline ? undefined : onGroupByChange,
+    onGroupByDrill,
+    foldGroups: view === "table" && readProjection?.foldGroups === true,
+  };
+}
+
+function useServerListQueries(
+  entity: BrowserRoutedEntity,
+  operations: GenericEntityListProps["operations"],
+  selectFields: boolean,
+) {
+  const listOperation = operations?.list;
+  return useMemo((): {
+    queryOptions: ListQueryOptionsFn<object, BaseListRow>;
+    selectedQueryOptions?: ListQueryOptionsFn<object, BaseListRow>;
+  } => {
+    if (listOperation) return { queryOptions: listOperation };
+    if (!isListEntity(entity)) throw new Error(`${entity} has no list read`);
+    const descriptor = entityListFor(entity, undefined, listPagePresentation);
+    return {
+      queryOptions: descriptor.listQueryPlan,
+      selectedQueryOptions: selectFields
+        ? descriptor.selectedListQueryPlan
+        : undefined,
+    };
+  }, [entity, listOperation, selectFields]);
+}
+
+function ServerListBody({
+  entity,
+  view,
+  override,
+  readProjection,
+  context,
+  operations,
+}: {
+  entity: BrowserRoutedEntity;
+  view: ServerListView;
+  override: AnyEntityListOverride;
+  readProjection?: ListReadProjection;
+  context: ListSlotProps;
+  operations: GenericEntityListProps["operations"];
+}) {
+  const queryClient = useQueryClient();
+  const { summary } = useEntityMetadata(entity);
+  const { density } = useEntityListCardDensity();
+  const parts = override.use(context);
+  const { navigate } = context;
+  const {
+    nested,
+    nestToggle,
+    dimensions,
+    groupingChoices,
+    groupBy,
+    onGroupByChange,
+    onGroupByDrill,
+    foldGroups,
+  } = useServerListLayout(
+    entity,
+    context,
+    view,
+    Boolean(parts.tree),
+    readProjection,
+  );
   const filterOptions = useFilterOptions({ ...parts.list?.filterOptions });
   // Cards and Compact keep the same query, filtering, ordering, and page as
   // List. A search changes the roster, never the chosen presentation.
@@ -616,20 +686,11 @@ function ServerListBody({
     return { ...parts.list, nameEditable: identityEditable };
   }, [identityEditable, parts.list]);
   const previewOptions = useListPreviewOptions(listOptions);
-  const listOperation = operations?.list;
-  const queryOptions = useMemo((): ListQueryOptionsFn<object, BaseListRow> => {
-    if (listOperation) return listOperation;
-    if (!isListEntity(entity)) throw new Error(`${entity} has no list read`);
-    return entityListFor(entity).listQueryPlan;
-  }, [entity, listOperation]);
-
-  const selectedQueryOptions = useMemo(():
-    | ListQueryOptionsFn<object, BaseListRow>
-    | undefined => {
-    if (listOperation || !readProjection || !isListEntity(entity))
-      return undefined;
-    return entityListFor(entity).selectedListQueryPlan;
-  }, [entity, listOperation, readProjection]);
+  const { queryOptions, selectedQueryOptions } = useServerListQueries(
+    entity,
+    operations,
+    readProjection !== undefined,
+  );
 
   // `deletable` defaults ON: a top-level list page owns its entity's rows,
   // where an embedded relationship ledger does not.
@@ -653,17 +714,20 @@ function ServerListBody({
     // present; the hook branches on it at runtime.
     tree: parts.tree as EntityListTreeConfig<BaseListRow, BaseListRow>,
     serverTree: nested,
-    foldGroups: view === "table" && readProjection?.foldGroups === true,
+    foldGroups,
     nestToggle,
-    // Timeline is already arranged by date, so it reads the list flat.
-    groupBy: view === "timeline" ? undefined : groupBy,
+    groupBy,
     groupingChoices,
-    onGroupByChange: view === "timeline" ? undefined : onGroupByChange,
-    // Timeline reads ungrouped, so it never drills.
+    onGroupByChange,
     onGroupByDrill,
     summaryOnly: view === PIVOT_VIEW_ID,
   });
   usePageCount(list.totalCount);
+  const canCreate = useReportListCreation(
+    list.listPresentation !== undefined ||
+      (!list.workbench.isLoading && !list.workbench.error),
+    list.listPresentation,
+  );
   useRememberRecordSequence(
     entity,
     list.workbench.table.options.meta?.previousRows ? undefined : list.data,
@@ -677,12 +741,12 @@ function ServerListBody({
   });
   const workbench = useMemo(() => {
     const groupConfig = list.workbench.groupConfig;
-    if (!groupAdd.addRow || !groupConfig) return list.workbench;
+    if (!canCreate || !groupAdd.addRow || !groupConfig) return list.workbench;
     return {
       ...list.workbench,
       groupConfig: { ...groupConfig, addRow: groupAdd.addRow },
     };
-  }, [groupAdd.addRow, list.workbench]);
+  }, [canCreate, groupAdd.addRow, list.workbench]);
   // The module's hook or a no-op: one call per render either way.
   const useWorkbenchProps = parts.useWorkbench ?? useNoWorkbenchProps;
   const workbenchProps = useWorkbenchProps(list);
@@ -849,6 +913,9 @@ function ServerListBody({
                       />
                     }
                     entity={entity}
+                    mobilePresentation={
+                      isMobile ? list.listPresentation?.mobile : undefined
+                    }
                     // `data` is the canonical flat server projection before
                     // tree nesting and synthetic grouping rows reach the table.
                     // A shelf must never turn either into cards.

@@ -5,7 +5,6 @@ import {
   listGroupDiffSchema,
   listGroupFoldSchema,
   listNestingSchema,
-  paginatedMetaSchema,
 } from "@cubby/schemas/pagination";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { ShortcodeType as ShortcodeEntity } from "@cubby/schemas/values/shortcode";
@@ -16,6 +15,13 @@ import {
   type SelectedListItem,
 } from "~/entity/model/list-contracts";
 import { compileListReadSchema } from "~/entity/model/list-read-fields";
+import {
+  detailPresentationSchema,
+  entityListMetaSchema,
+  listInlineEditSchema,
+  presentationRequestSchema,
+  type DetailPresentation,
+} from "~/entity/model/read-presentation";
 
 type Definition = {
   entity: ShortcodeEntity;
@@ -38,6 +44,7 @@ type DetailWithActionsOutput<D extends Definition> = z.output<
   D["envelopes"]["detail"]
 > & {
   actions: z.output<typeof entityActionStates>;
+  presentation?: DetailPresentation;
 };
 
 function requireZodObject(schema: ParseableSchema, label: string): z.ZodObject {
@@ -75,6 +82,7 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
   // `entity.detail` and `entity.list` rows carry the server's action availability.
   const detailOutput = detailObject.extend({
     actions: entityActionStates,
+    presentation: detailPresentationSchema.optional(),
   });
   const listInputBase = z.object({
     entity: z.literal(entity),
@@ -88,11 +96,12 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     items: z.array(
       listItem.extend({
         actions: entityActionStates,
+        inlineEdit: listInlineEditSchema.optional(),
         groupFold: listGroupFoldSchema,
         groupDiff: listGroupDiffSchema,
       }),
     ),
-    meta: paginatedMetaSchema,
+    meta: entityListMetaSchema,
   });
   const listFields = listItem.shape.fields;
   if (!(listFields instanceof z.ZodObject))
@@ -103,20 +112,22 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
         id: listItem.shape.id,
         fields: listFields.partial(),
         actions: entityActionStates.optional(),
+        inlineEdit: listInlineEditSchema.optional(),
         // The browser parses its rows with this; a folded page needs both.
         groupFold: listGroupFoldSchema,
         groupDiff: listGroupDiffSchema,
       }),
     ),
-    meta: paginatedMetaSchema,
+    meta: entityListMetaSchema,
     selectedFields: z.array(z.string()),
   });
   return {
     detailInput: z.object({
       entity: z.literal(entity),
       shortcode: shortcodeSchema(entity),
+      presentation: presentationRequestSchema.optional(),
     }),
-    // SAFETY: `extend` adds exactly `actions` to the definition's detail envelope.
+    // SAFETY: `extend` adds action states and optional presentation to the detail envelope.
     detailOutput: detailOutput as unknown as ParseableSchema<
       DetailWithActionsOutput<D>
     >,
@@ -127,7 +138,7 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     // the type keeps the entity's own row so the read unions stay comparable.
     listOutput: listOutput as unknown as ParseableSchema<{
       items: ListItemOutput<D>[];
-      meta: z.output<typeof paginatedMetaSchema>;
+      meta: z.output<typeof entityListMetaSchema>;
     }>,
     // SAFETY: the schema preserves id and partial envelope fields.
     selectedListOutput: selectedListOutput as ParseableSchema<
@@ -141,7 +152,7 @@ type SelectedListOutput<D extends Definition> = {
   // Rows also carry `actions` (read through `serverActionState`); the type
   // leaves it out so the selected and full list unions stay comparable.
   items: SelectedListItem<z.output<D["envelopes"]["list"]>>[];
-  meta: z.output<typeof paginatedMetaSchema>;
+  meta: z.output<typeof entityListMetaSchema>;
   selectedFields: string[];
 };
 

@@ -36,6 +36,7 @@ public final class EntityListSearchModel {
     public private(set) var loadedQuery: String?
     public private(set) var rows: [EntityRow] = []
     public private(set) var meta: ListPageMeta?
+    private(set) var nativePresentation: NativeListPresentation?
     public private(set) var page = 1
     public private(set) var phase: Phase = .idle {
         didSet { changes.settle() }
@@ -114,6 +115,7 @@ public final class EntityListSearchModel {
 
         guard !normalized.isEmpty else {
             rows = []
+            nativePresentation = nil
             loadedQuery = nil
             meta = nil
             page = 1
@@ -153,6 +155,7 @@ public final class EntityListSearchModel {
         changes.reset()
         if discardingRows {
             rows = []
+            nativePresentation = nil
             loadedQuery = nil
         }
         refreshError = nil
@@ -217,6 +220,7 @@ public final class EntityListSearchModel {
             guard generation == requestGeneration else { return }
             rows = pages.uniqueRows
             loadedQuery = query
+            nativePresentation = pages.first?.nativePresentation
             meta = pages.last?.meta.preservingTotals(from: pages.first?.meta)
             page = pages.count
             phase = .loaded
@@ -246,6 +250,7 @@ public final class EntityListSearchModel {
             var ids = Set(rows.map(\.id))
             rows.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
             page = nextPage
+            if nativePresentation == nil { nativePresentation = result.nativePresentation }
             meta = result.meta.preservingTotals(from: meta)
             phase = .loaded
         } catch is CancellationError {
@@ -267,6 +272,7 @@ public final class EntityListSearchModel {
             guard generation == requestGeneration else { return }
             rows = result.items
             loadedQuery = query
+            nativePresentation = result.nativePresentation
             meta = result.meta
             page = 1
             phase = .loaded
@@ -283,6 +289,7 @@ public final class EntityListSearchModel {
             phase = .loaded
         } else {
             rows = []
+            nativePresentation = nil
             loadedQuery = nil
             phase = .idle
         }

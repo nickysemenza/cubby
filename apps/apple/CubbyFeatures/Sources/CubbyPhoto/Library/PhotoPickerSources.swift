@@ -78,11 +78,14 @@ enum PhotoSystemPickerImport {
             guard let data = try await item.loadTransferable(type: Data.self) else {
                 throw PhotoFile.Failure.unreadable
             }
+            let identifier = item.itemIdentifier
             let selected = try await Task.detached(priority: .userInitiated) {
                 let file = try PhotoFile.materialize(data: data, filename: "Photo")
-                return PhotoSelectionItem(file: file, preview: try file.thumbnail())
+                return PhotoSelectionItem(
+                    file: file, preview: try file.thumbnail(),
+                    id: PhotoSelectionItem.pickerID(identifier: identifier, data: data))
             }.value
-            selections.append(selected)
+            if !selections.contains(where: { $0.id == selected.id }) { selections.append(selected) }
         }
         try Task.checkCancellation()
         return selections

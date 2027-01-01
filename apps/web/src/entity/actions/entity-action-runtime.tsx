@@ -17,7 +17,7 @@ import {
   verbActionId,
   verbBulkAction,
 } from "./action-verb-ui";
-import type { ActionVerbId } from "./action-verbs";
+import { type ActionVerbId, verbDef } from "./action-verbs";
 import type {
   EntityActionArity,
   EntityActionDefinition,
@@ -25,7 +25,7 @@ import type {
   EntityActionPlacement,
   EntityActionSurface,
 } from "./entity-action-definition";
-import { serverRefusal } from "./server-action-state";
+import { serverActionState, serverRefusal } from "./server-action-state";
 
 /**
  * The minimum a row must carry for a registered action to act on it.
@@ -150,6 +150,7 @@ function entityActionBulkAction<TRow extends EntityActionRow>(
     id?: string;
   } = {
     id: action.id,
+    recordDemand: verbDef(action.verb).local,
     minSelection: action.minSelection,
     availability: (selectedRows) =>
       action.availability(selectedRows.map((row) => row.original)),
@@ -303,8 +304,11 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
   entity: Entity,
   registry: readonly EntityActionDefinition[],
   additionalDefinitions: readonly EntityActionDefinition[] = NO_ADDITIONAL_ACTIONS,
+  listActions?: readonly string[],
 ): UseEntityActionsReturn<TRow> {
   const metadata = useEntityMetadata(entity);
+  const liveListActions = useRef(listActions);
+  liveListActions.current = listActions;
   const firstEntityRef = useRef(entity);
   if (firstEntityRef.current !== entity) {
     throw new Error(
@@ -337,6 +341,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
     handles: resolveEntityActionHandles(definition, entity),
   }));
 
+  const refusalFor = (
+    rows: readonly EntityActionRow[],
+    verb: ActionVerbId,
+    roster: readonly string[] | undefined,
+  ) => serverRefusal(rows, verb, roster !== undefined && !verbDef(verb).local);
+
   const actionAvailability = (
     definition: EntityActionDefinition,
     handles: EntityActionHandles,
@@ -351,8 +361,24 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
       AVAILABLE;
     if (own.status !== "available") return own;
     // The server's answer closes a verb its own module would still offer.
-    const refusal = serverRefusal(rows, definition.verb);
+    const refusal = refusalFor(
+      rows,
+      definition.verb,
+      surface === "row" || surface === "selection" ? listActions : undefined,
+    );
     return refusal === null ? own : { status: "disabled", reason: refusal };
+  };
+
+  const listRank = (
+    action: { id?: string; verb: ActionVerbId },
+    roster: readonly string[] | undefined,
+  ) => {
+    if (!roster) return 0;
+    const rank = roster.findIndex(
+      (id) => id === action.verb || id === action.id,
+    );
+    if (rank >= 0) return rank + 1;
+    return verbDef(action.verb).local ? 0 : -1;
   };
 
   const actionMetadata = (
@@ -366,6 +392,7 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
 
   const selectionActionItems = resolved
     .flatMap(({ definition, handles }) => {
+      if (listRank(definition, listActions) < 0) return [];
       if (!appliesToEntityAction(definition, entity, "selection")) return [];
       // Single actions require explicit selection placement and cap at one row.
       if (
@@ -387,13 +414,24 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
         preserveSelection: definition.preserveSelection ?? false,
         availability: (rows: readonly TRow[]) =>
           actionAvailability(definition, handles, "selection", rows),
-        run: (rows: readonly TRow[]) => run(rows),
+        run: async (rows: readonly TRow[]) => {
+          if (
+            listRank(definition, liveListActions.current) < 0 ||
+            refusalFor(rows, definition.verb, liveListActions.current) !== null
+          )
+            return { success: false };
+          return run(rows);
+        },
       };
       if (maxSelection !== undefined)
         selectionAction.maxSelection = maxSelection;
       return [selectionAction];
     })
-    .sort(compareEntityActions);
+    .sort(
+      (left, right) =>
+        listRank(left, listActions) - listRank(right, listActions) ||
+        compareEntityActions(left, right),
+    );
 
   const selectionActions = selectionActionItems.map(entityActionBulkAction);
 
@@ -406,18 +444,21 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
   const rowCapable = resolved
     .filter(
       ({ definition }) =>
+        listRank(definition, listActions) >= 0 &&
         definition.arity !== "multi" &&
         appliesToEntityAction(definition, entity, "row"),
     )
-    .sort(
-      (left, right) =>
-        quickRank(left.definition.verb) - quickRank(right.definition.verb),
+    .sort((left, right) =>
+      listActions
+        ? listRank(left.definition, listActions) -
+          listRank(right.definition, listActions)
+        : quickRank(left.definition.verb) - quickRank(right.definition.verb),
     );
   const rowMenuItems = (row: EntityActionRow) =>
     rowCapable.map(({ definition, handles }) => (
       <VerbRefusalProvider
         key={definition.id ?? definition.verb}
-        value={serverRefusal([row], definition.verb)}
+        value={refusalFor([row], definition.verb, listActions)}
       >
         {handles.rowMenuItem(row)}
       </VerbRefusalProvider>
@@ -428,6 +469,12 @@ export function useEntityActionsWithDefinitions<TRow extends EntityActionRow>(
       for (const { definition, handles } of rowCapable) {
         const { run } = handles;
         if (definition.verb !== verb || !run) continue;
+        if (
+          listActions &&
+          verb === "edit" &&
+          serverActionState(row, verb)?.enabled !== true
+        )
+          continue;
         if (
           actionAvailability(definition, handles, "row", [row]).status !==
           "available"

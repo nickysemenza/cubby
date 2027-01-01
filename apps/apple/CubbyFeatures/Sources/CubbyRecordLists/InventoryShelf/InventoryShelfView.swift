@@ -665,7 +665,7 @@
                 filters: filters,
                 view: savedView?.listView(in: descriptor) ?? descriptor.presentation.listViews.first
                     ?? .table,
-                groupDimensions: savedView?.groupBy
+                groupDimensions: savedView?.groupBy, nativePresentation: true
             )
             model.catchUp.images = appModel.imageChanges.revision
             return EntityListView(

@@ -1,9 +1,10 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { z } from "zod";
 
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { ListCreationContext } from "~/entity/entity-list/list-creation";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 
@@ -58,7 +59,11 @@ export function CreateDialogAction({
   // registry and the empty-state call-to-action, which can only express a
   // destination.
   const [openedByClick, setOpenedByClick] = useState(false);
-  const open = openedByClick || openedFromUrl;
+  const allowed = useContext(ListCreationContext)?.allowed ?? true;
+  const requestedOpen = openedByClick || openedFromUrl;
+  const [admitted, setAdmitted] = useState(allowed && requestedOpen);
+  if (admitted !== (requestedOpen && (admitted || allowed)))
+    setAdmitted(requestedOpen && (admitted || allowed));
 
   const setOpen = (next: boolean) => {
     setOpenedByClick(next);
@@ -74,11 +79,13 @@ export function CreateDialogAction({
 
   return (
     <>
-      <Button onClick={() => setOpen(true)}>
-        <AddIcon />
-        {children}
-      </Button>
-      {open ? (
+      {allowed ? (
+        <Button onClick={() => setOpen(true)}>
+          <AddIcon />
+          {children}
+        </Button>
+      ) : null}
+      {admitted ? (
         <EntityEditDialog open onOpenChange={setOpen} request={request} />
       ) : null}
     </>

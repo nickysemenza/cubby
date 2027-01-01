@@ -78,9 +78,32 @@ export function resolveEntityEdit<E extends EditableEntity>(
     };
   }
 
-  const scopedFields = request.fieldScope
-    ? intentDefinition.fields.filter((field) => field === request.fieldScope)
+  const presented = request.presentedIntents;
+  const intentFields = presented
+    ? Object.hasOwn(presented, intent)
+      ? presented[intent]
+      : undefined
     : intentDefinition.fields;
+  if (!intentFields) {
+    return {
+      issues: [issue("This edit is unavailable for the current record.")],
+    };
+  }
+  const unsupported = presented
+    ? intentFields.filter((field) => !intentDefinition.fields.includes(field))
+    : [];
+  if (unsupported.length > 0) {
+    return {
+      issues: [
+        issue(
+          `This version of Cubby cannot edit these fields: ${unsupported.join(", ")}.`,
+        ),
+      ],
+    };
+  }
+  const scopedFields = request.fieldScope
+    ? intentFields.filter((field) => field === request.fieldScope)
+    : intentFields;
   const fieldModel = entityMetadata(queryClient, request.entity).fields;
   const byId = new Map(definition.fields.map((field) => [field.id, field]));
   const modelFieldsByKey = new Map(
@@ -173,12 +196,14 @@ export function initialEntityEditValues<E extends EditableEntity>(
 
 /**
  * Normalize and validate all selected semantic fields, then let the entity
- * intent build its server command. No UI code gets to hand-shape a patch.
+ * intent build its server command. A reviewed rebase can restrict which
+ * fields contribute patches while still validating against the entire form.
  */
 export async function buildEntityEdit<E extends EditableEntity>(
   resolved: ResolvedEntityEdit<E>,
   request: RuntimeEntityEditRequest<E>,
   values: EntityEditValueSource<E>,
+  patchFields?: ReadonlySet<string>,
 ): Promise<EntityEditBuildResult<E>> {
   const parsedValues = entityEditValueBagSchema.parse(values);
   const intent = resolved.intentDefinition;
@@ -263,6 +288,7 @@ export async function buildEntityEdit<E extends EditableEntity>(
   if (issues.length > 0) return { ok: false, issues };
 
   for (const field of resolved.fields) {
+    if (patchFields && !patchFields.has(field.id)) continue;
     const patch = field.toPatch({
       value: normalized[field.id],
       operation: request.operation,
@@ -289,9 +315,23 @@ export async function buildEntityEdit<E extends EditableEntity>(
   }
 
   const patch = Object.assign({}, ...patches);
-  return intent.build({
+  const result = await intent.build({
     record: request.record,
     patch,
     context: resolved.context,
   });
+  if (
+    result.ok &&
+    result.command.operation === "update" &&
+    request.expectedRevision !== undefined
+  ) {
+    return {
+      ...result,
+      command: {
+        ...result.command,
+        expectedRevision: request.expectedRevision,
+      },
+    };
+  }
+  return result;
 }

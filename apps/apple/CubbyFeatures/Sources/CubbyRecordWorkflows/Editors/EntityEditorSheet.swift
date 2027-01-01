@@ -4,6 +4,7 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyPhotoServices
 import CubbyRecordUI
+import Network
 import SwiftUI
 
 /// Generic create/update fields follow the catalog's editor sections. Native structured controls
@@ -27,7 +28,8 @@ package struct EntityEditorSheet: View {
     package let mode: GenericEntityEditModel.Mode
     /// Compiled create-intent roster for a scoped relation action.
     package var createFields: [String]? = nil
-    /// The loaded record for an update editor opened from a detail screen (skips the fetch).
+    private let negotiateCreate: Bool
+    /// Initial values for a detail-originated editor while it reads the edit baseline.
     package var original: JSONValue? = nil
     private let initialField: String?
     /// A detail assignment action (Use inherited, Keep this value, Set to …) staged for review;
@@ -43,6 +45,8 @@ package struct EntityEditorSheet: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @State private var model: GenericEntityEditModel?
+    @State private var networkAvailable: Bool?
+    @State private var openedSession: Int?
     @State private var initializedIdentity: EditorIdentity?
     @State private var selections: [PhotoSelectionItem] = []
     @State private var pickedTitles: [String: String] = [:]
@@ -59,6 +63,7 @@ package struct EntityEditorSheet: View {
         key: EntityKey,
         mode: GenericEntityEditModel.Mode,
         createFields: [String]? = nil,
+        negotiateCreate: Bool = false,
         original: JSONValue? = nil,
         initialField: String? = nil,
         resolutionAction: ResolutionActionRequest? = nil,
@@ -69,6 +74,7 @@ package struct EntityEditorSheet: View {
         self.key = key
         self.mode = mode
         self.createFields = createFields
+        self.negotiateCreate = negotiateCreate
         self.original = original
         self.initialField = initialField
         self.resolutionAction = resolutionAction
@@ -82,11 +88,14 @@ package struct EntityEditorSheet: View {
         let mode: GenericEntityEditModel.Mode
         let resolutionAction: ResolutionActionRequest?
         let createFields: [String]?
+        let negotiateCreate: Bool
     }
 
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
     private var editorIdentity: EditorIdentity {
-        EditorIdentity(key: key, mode: mode, resolutionAction: resolutionAction, createFields: createFields)
+        EditorIdentity(
+            key: key, mode: mode, resolutionAction: resolutionAction, createFields: createFields,
+            negotiateCreate: negotiateCreate)
     }
 
     private var isCreate: Bool {
@@ -98,9 +107,18 @@ package struct EntityEditorSheet: View {
         descriptor.fields.filter { field in
             let participates =
                 isCreate
-                ? field.inCreate && (createFields?.contains(field.key) ?? true)
-                : field.inUpdate
+                ? field.inCreate && (model?.createFields?.contains(field.key) ?? true)
+                : field.inUpdate && (model?.updateFields?.contains(field.key) ?? true)
             return participates && NativePresentationCoverage.controlHandoff(field, entity: key) != nil
+        }
+    }
+
+    private var plannedWebFields: [String] {
+        (model?.updateFields ?? []).compactMap { key in
+            guard let field = descriptor.field(key), !Self.imageKeys.contains(key),
+                !renders(field) || field.controlKind == nil
+            else { return nil }
+            return field.label
         }
     }
 
@@ -117,12 +135,14 @@ package struct EntityEditorSheet: View {
     package var body: some View {
         NavigationStack {
             Group {
-                if let model, let failure = loadFailure(model) {
-                    // A failed update read is not a refused save: offer a load retry.
+                if isCreate, model == nil, networkAvailable == false {
+                    ContentUnavailableView(
+                        "Connect to create a record", systemImage: CubbyIcon.offline.systemName)
+                } else if let model, let failure = loadFailure(model) {
                     LoadFailureView(title: descriptor.singular, message: failure) {
                         await retryLoad(model)
                     }
-                } else if let model {
+                } else if let model, !isCreate || model.canEditDraft {
                     form(model)
                 } else {
                     LoadingIndicator.screen()
@@ -143,7 +163,9 @@ package struct EntityEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { startSave() }
                         .disabled(
-                            !(model?.canSave ?? false) || !handoffRequiredFields.isEmpty || isSaving
+                            !(model?.canSave(addingPhotos: !selections.isEmpty) ?? false)
+                                || !handoffRequiredFields.isEmpty
+                                || isSaving || !canSendEdits
                         )
                         .accessibilityIdentifier("editor.\(key.rawValue).save")
                 }
@@ -162,10 +184,15 @@ package struct EntityEditorSheet: View {
             saveTask?.cancel()
         }
         .task(id: editorIdentity) { await setup() }
+        .task {
+            for await path in NWPathMonitor() {
+                networkAvailable = path.status == .satisfied
+                if isCreate, networkAvailable == true, model == nil { await setup() }
+            }
+        }
     }
 
-    /// The update read failed. A supplied detail projection may still seed the form, but it is
-    /// not an edit baseline, so the sheet offers a read retry instead of the form.
+    /// An opening read failure gets a retry before the member can edit the form.
     private func loadFailure(_ model: GenericEntityEditModel) -> String? {
         model.isLoading ? nil : model.loadError
     }
@@ -176,6 +203,10 @@ package struct EntityEditorSheet: View {
         case .create: return "New \(descriptor.singular)"
         case .update: return "Edit \(descriptor.singular)"
         }
+    }
+
+    private var canSendEdits: Bool {
+        appModel.phase == .signedIn && openedSession == appModel.sessionGeneration && networkAvailable == true
     }
 
     private var isSaving: Bool {
@@ -259,22 +290,46 @@ package struct EntityEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if let policy = model.updatePolicyError {
+                Section {
+                    Text(policy).foregroundStyle(.secondary)
+                    if let id = model.recordID {
+                        OpenOnWebButton(target: .record(key: key, id: id), label: "Open on web")
+                    }
+                }
+            }
+            if let id = model.recordID, !plannedWebFields.isEmpty, model.updatePolicyError == nil {
+                Section {
+                    Text(plannedWebFields.joined(separator: ", ")).foregroundStyle(.secondary)
+                    OpenOnWebButton(target: .record(key: key, id: id), label: "Edit these fields on web")
+                }
+            }
+            if !canSendEdits && networkAvailable == false {
+                Section { Text("Connect to Cubby to save your edits.").foregroundStyle(.secondary) }
+            }
             if let banner = saveFailure(model) {
                 Section {
-                    ActionFailureNotice(message: banner, canRetry: model.canSave && !isSaving) {
+                    ActionFailureNotice(
+                        message: banner,
+                        canRetry: model.canSave(addingPhotos: !selections.isEmpty) && !isSaving
+                            && canSendEdits
+                    ) {
                         startSave()
                     }
+                    EditorConflictReview(model: model)
                 }
                 .id(Self.saveFailureID)
             }
             if model.isLoading {
                 LoadingIndicator(label: "Loading \(descriptor.singular)")
             }
-            catalogFields(model)
+            catalogFields(model).disabled(!model.canEditDraft)
             #if os(iOS)
-                sourceOptions(model)
+                sourceOptions(model).disabled(!model.canEditDraft)
             #endif
-            if descriptor.acceptsImages {
+            if descriptor.acceptsImages, model.canEditDraft,
+                model.canAddImages || model.canRemoveImages || model.canReorderImages
+            {
                 if let suggestion = photoDaySuggestion(model) {
                     Section {
                         // display-format-ok: camera time
@@ -285,7 +340,8 @@ package struct EntityEditorSheet: View {
                     }
                 }
                 EntityImageBlock(
-                    model: model, selections: $selections, uploadStatus: uploadStatus, disabled: isSaving)
+                    model: model, selections: Self.photoSelectionBinding($selections, model: model),
+                    uploadStatus: uploadStatus, disabled: isSaving)
             }
         }
         .formStyle(.grouped)
@@ -478,7 +534,7 @@ package struct EntityEditorSheet: View {
     /// When the entity records an `observedOn` day and every picked photo was captured on one
     /// other day, offer that day (the garden journal's EXIF-date rule).
     private func photoDaySuggestion(_ model: GenericEntityEditModel) -> Date? {
-        guard let field = descriptor.field("observedOn"), field.kind == .date,
+        guard let field = model.visibleFields.first(where: { $0.key == "observedOn" }), field.kind == .date,
             let first = selections.first?.capturedAt
         else { return nil }
         let calendar = Calendar.current
@@ -494,6 +550,8 @@ package struct EntityEditorSheet: View {
 
     private func setup() async {
         if initializedIdentity == editorIdentity, model != nil { return }
+        guard appModel.phase == .signedIn, !isCreate || networkAvailable == true else { return }
+        openedSession = appModel.sessionGeneration
         initializedIdentity = editorIdentity
         selections = []
         revealedSections.removeAll()
@@ -503,15 +561,13 @@ package struct EntityEditorSheet: View {
         let identity = editorIdentity
         let created = GenericEntityEditModel(
             descriptor: descriptor, mode: mode, client: appModel.client, original: original,
-            createFields: createFields)
+            createFields: createFields, nativePresentation: !isCreate || negotiateCreate)
         model = created
         await created.load()
         finishLoad(created, identity: identity)
     }
 
-    /// Retries a failed update read. The sheet's identity is unchanged, so `.task(id:)` won't
-    /// rerun setup; the retry must re-baseline the draft itself or the untouched editor reads
-    /// as dirty.
+    /// Retries the opening read on the same model and identity.
     private func retryLoad(_ model: GenericEntityEditModel) async {
         let identity = editorIdentity
         await model.load()
@@ -520,14 +576,17 @@ package struct EntityEditorSheet: View {
 
     /// Applies staged values after the model has baselined its loaded draft.
     private func finishLoad(_ loaded: GenericEntityEditModel, identity: EditorIdentity) {
-        guard !Task.isCancelled, initializedIdentity == identity, model === loaded else { return }
+        guard !Task.isCancelled, initializedIdentity == identity, model === loaded, loaded.canEditDraft
+        else { return }
         resolutionNotice = nil
         if let resolutionAction, !loaded.stageResolution(resolutionAction.kind, for: resolutionAction.field) {
             // The fresh read is the authority: the action may no longer be offered.
             let label = descriptor.field(resolutionAction.field)?.label ?? resolutionAction.field
             resolutionNotice = "That choice is no longer available for \(label). Review the current value."
         }
-        loaded.stage(stagedValues)
+        if !stagedValues.isEmpty, !loaded.stage(stagedValues), resolutionNotice == nil {
+            resolutionNotice = "Review the current fields. This editor couldn’t apply the suggested values."
+        }
         seedPickedTitles(loaded)
     }
 
@@ -553,7 +612,9 @@ package struct EntityEditorSheet: View {
     }
 
     private func save() async {
-        guard let model, model.canSave, handoffRequiredFields.isEmpty else { return }
+        guard let model, model.canSave(addingPhotos: !selections.isEmpty),
+            handoffRequiredFields.isEmpty, canSendEdits
+        else { return }
         if !selections.isEmpty {
             isUploading = true
             defer { isUploading = false }
@@ -567,11 +628,44 @@ package struct EntityEditorSheet: View {
                 return
             }
         }
-        guard !Task.isCancelled, await model.save(), let id = model.savedID else { return }
+        guard !Task.isCancelled, canSendEdits, await model.save(), let id = model.savedID else { return }
         Self.recordSavedMutation(for: descriptor, in: appModel)
         onSaved(id)
         guard !Task.isCancelled else { return }
         allowsDismissal = true
+    }
+
+    static func photoSelectionBinding(
+        _ selections: Binding<[PhotoSelectionItem]>, model: GenericEntityEditModel
+    ) -> Binding<[PhotoSelectionItem]> {
+        Binding(
+            get: { selections.wrappedValue },
+            set: { items in
+                // A later picker session can return the same asset. Keep its first upload receipt.
+                var assets: Set<String> = []
+                let unique = items.filter { assets.insert($0.id).inserted }
+                selections.wrappedValue = unique
+                var seen: Set<ImageCode> = []
+                model.pendingUploads = unique.compactMap(\.existingImageID).filter {
+                    seen.insert($0).inserted
+                }
+            })
+    }
+
+    static func uploadSelections(
+        _ selections: Binding<[PhotoSelectionItem]>,
+        upload: (PhotoSelectionItem, Int, Int) async throws -> ImageCode?
+    ) async throws {
+        for item in selections.wrappedValue where item.existingImageID == nil {
+            try Task.checkCancellation()
+            guard let index = selections.wrappedValue.firstIndex(where: { $0.id == item.id }),
+                let id = try await upload(item, index, selections.wrappedValue.count)
+            else { continue }
+            var current = selections.wrappedValue
+            guard let currentIndex = current.firstIndex(where: { $0.id == item.id }) else { continue }
+            current[currentIndex].existingImageID = id
+            selections.wrappedValue = current
+        }
     }
 
     /// Notifies local caches for the saved entity and its dependents (including `.price`'s wider
@@ -584,15 +678,12 @@ package struct EntityEditorSheet: View {
     /// the ids to the model as `pendingImageIds`.
     private func uploadSelections(into model: GenericEntityEditModel) async throws {
         let uploader = PendingImageUploader(entity: key, service: appModel.client)
-        for index in selections.indices where selections[index].existingImageID == nil {
-            try Task.checkCancellation()
-            uploadStatus = "Uploading photo \(index + 1) of \(selections.count)…"
-            let file = try await selections[index].materialize()
-            guard let id = try await uploader.upload([file]).first else { continue }
-            selections[index].existingImageID = id
+        try await Self.uploadSelections(Self.photoSelectionBinding($selections, model: model)) {
+            item, index, count in
+            uploadStatus = "Uploading photo \(index + 1) of \(count)…"
+            let file = try await item.materialize()
+            return try await uploader.upload([file]).first
         }
         uploadStatus = nil
-        var seen: Set<ImageCode> = []
-        model.pendingUploads = selections.compactMap(\.existingImageID).filter { seen.insert($0).inserted }
     }
 }

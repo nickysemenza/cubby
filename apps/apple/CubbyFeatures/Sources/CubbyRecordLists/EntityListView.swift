@@ -116,7 +116,6 @@ package struct EntityListView: View {
     @State private var clearingSearchExplicitly = false
     @State private var cardDensity = ListPresentationChoice.cards
     @State private var browsePresentation = BrowsePresentation.list
-    @State private var hiddenTableColumns = Set<String>()
     #if os(macOS)
         @Environment(\.openWindow) private var openWindow
         /// Column hides, order and widths per entity, restored with the window.
@@ -159,8 +158,6 @@ package struct EntityListView: View {
         // `RootSplitView` — both guarantee a full remount, never a stale `model` reused in place.
         _model = State(initialValue: model)  // state-init-ok
         _browsePresentation = State(initialValue: presentation)  // state-init-ok: route-scoped lifetime
-        _hiddenTableColumns = State(  // state-init-ok: manifest defaults for this route's entity
-            initialValue: Self.defaultHiddenTableColumns(EntityCatalog[key]))
         #if os(macOS)
             // A declared `list.layoutRevision` starts saved layouts over on its new defaults.
             let revision = EntityCatalog[key].presentation.listLayoutRevision.map { ".r\($0)" } ?? ""
@@ -170,6 +167,31 @@ package struct EntityListView: View {
     }
 
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
+
+    private var listPresentation: NativeListPresentation? { model?.visiblePresentation }
+
+    private var listActions: [String]? {
+        listPresentation?.actions ?? (model?.expectsNativePresentation == true ? [] : nil)
+    }
+
+    private var canCreate: Bool {
+        appModel.phase == .signedIn && model != nil && key.nativeActions.contains(.create)
+            && listActions?.contains("create") != false
+    }
+
+    private func actionPlacement(_ row: EntityRow) -> ActionPlacement {
+        ActionPlacement(entity: descriptor, row: row, listActions: listActions)
+    }
+
+    private func selectionActions(_ rows: [EntityRow]) -> [PlacedAction] {
+        ActionPlacement.selectionBar(entity: descriptor, rows: rows, listActions: listActions)
+    }
+
+    private var hiddenTableColumns: Set<String> {
+        guard let listPresentation else { return Self.defaultHiddenTableColumns(descriptor) }
+        let hidden = Set(listPresentation.hiddenColumns)
+        return Set(allTableFields.filter { hidden.contains($0.columnId ?? $0.key) }.map(\.key))
+    }
 
     /// Table columns start hidden where the manifest declares `listHidden` or `priority:
     /// "optional"`, except a relation's context fields, which stand in for a column web shows.
@@ -340,7 +362,7 @@ package struct EntityListView: View {
                     sort: initialSavedView?.sortParameter,
                     filters: openingFilters,
                     view: initialSavedView?.listView(in: descriptor) ?? renderableViews.first ?? .table,
-                    groupDimensions: initialSavedView?.groupBy)
+                    groupDimensions: initialSavedView?.groupBy, nativePresentation: true)
                 created.catchUp.images = appModel.imageChanges.revision
                 model = created
             }
@@ -390,7 +412,10 @@ package struct EntityListView: View {
             }
         }
         .sheet(isPresented: $creating) {
-            EntityEditorSheet(key: key, mode: .create(prefill: [:])) { _ in
+            EntityEditorSheet(
+                key: key, mode: .create(prefill: [:]),
+                negotiateCreate: model?.expectsNativePresentation == true
+            ) { _ in
                 Task {
                     if let model { await model.refreshVisible() }
                 }
@@ -448,7 +473,7 @@ package struct EntityListView: View {
                     macViewMenu(model)
                 }
             }
-            if key.nativeActions.contains(.create) {
+            if canCreate {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         creating = true
@@ -466,7 +491,7 @@ package struct EntityListView: View {
     #if os(iOS)
         @ToolbarContentBuilder
         private var normalToolbar: some ToolbarContent {
-            if key.nativeActions.contains(.create) {
+            if canCreate {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         creating = true
@@ -518,7 +543,7 @@ package struct EntityListView: View {
         guard let model, model.view == .table, key.nativeActions.contains(.list),
             !isShowingPreviousSearchRows
         else { return false }
-        return !ActionPlacement.selectionBar(entity: descriptor, rows: []).isEmpty
+        return !selectionActions([]).isEmpty
     }
 
     private var rowSelectAction: ((EntityRow) -> Void)? {
@@ -548,13 +573,13 @@ package struct EntityListView: View {
             if selection.isSelecting {
                 BulkActionBar(
                     descriptor: descriptor, rows: selectedRows, controller: selection,
-                    isDisabled: isShowingPreviousSearchRows)
+                    listActions: listActions, isDisabled: isShowingPreviousSearchRows)
             }
         #else
             if !isShowingPreviousSearchRows, selectedRows.count > 1 {
                 BulkActionBar(
                     descriptor: descriptor, rows: selectedRows, controller: selection,
-                    isDisabled: false)
+                    listActions: listActions, isDisabled: false)
             }
         #endif
     }
@@ -1351,7 +1376,7 @@ package struct EntityListView: View {
                             Button("Clear filters") {
                                 Task { await model.apply(filters: EntityFilterState()) }
                             }
-                        } else if let actionLabel = empty.actionLabel, key.nativeActions.contains(.create) {
+                        } else if let actionLabel = empty.actionLabel, canCreate {
                             Button(actionLabel) { creating = true }
                                 .accessibilityIdentifier("browse.\(key.rawValue).empty.create")
                         }
@@ -1635,17 +1660,22 @@ package struct EntityListView: View {
     }
 
     private var allTableFields: [FieldDescriptor] {
-        descriptor.fields
-            .filter {
-                $0.showInList && $0.key != "id" && $0.key != descriptor.titleField
-                    && ($0.kind != .json || $0.listRenderer != nil || $0.labelPath != nil
-                        || $0.format != nil || $0.reference != nil || $0.mobileSlot != nil)
-            }
-            .sorted {
-                let left = ($0.listOrder ?? .max, $0.key)
-                let right = ($1.listOrder ?? .max, $1.key)
-                return left < right
-            }
+        let supported = descriptor.fields.filter {
+            $0.key != "id" && $0.key != descriptor.titleField
+                && ($0.kind != .json || $0.listRenderer != nil || $0.labelPath != nil
+                    || $0.format != nil || $0.reference != nil || $0.mobileSlot != nil)
+        }
+        if let listPresentation {
+            var seen = Set<String>()
+            return listPresentation.columns.compactMap { id in
+                supported.first { ($0.columnId ?? $0.key) == id }
+            }.filter { seen.insert($0.key).inserted }
+        }
+        return supported.filter(\.showInList).sorted {
+            let left = ($0.listOrder ?? .max, $0.key)
+            let right = ($1.listOrder ?? .max, $1.key)
+            return left < right
+        }
     }
 
     private func sortKey(for field: FieldDescriptor) -> String? {
@@ -1940,7 +1970,7 @@ package struct EntityListView: View {
                     if descriptor.presentation.listRowCommand != nil {
                         TableColumn("") { (row: EntityRow) in
                             if FoldedGroupRowID.isRecordID(row.id),
-                                let command = ActionPlacement(entity: descriptor, row: row).rowCommand
+                                let command = actionPlacement(row).rowCommand
                             {
                                 LeadingRowCommand(
                                     action: command,
@@ -2052,10 +2082,10 @@ package struct EntityListView: View {
                     let rows = selectableTableRows.filter { records.contains($0.id) }
                     if !isShowingPreviousSearchRows, rows.count == 1, let row = rows.first {
                         EntityRowContextMenu(
-                            placement: ActionPlacement(entity: descriptor, row: row), key: key, row: row,
+                            placement: actionPlacement(row), key: key, row: row,
                             runner: rowActions)
                     } else if !isShowingPreviousSearchRows, rows.count > 1 {
-                        ForEach(ActionPlacement.selectionBar(entity: descriptor, rows: rows)) { action in
+                        ForEach(selectionActions(rows)) { action in
                             Button(action.label, systemImage: action.symbol.systemName) {
                                 guard !isShowingPreviousSearchRows else { return }
                                 _ = selection.applySelection(records, in: model)
@@ -2302,7 +2332,7 @@ package struct EntityListView: View {
                 .contentShape(Rectangle())
                 .contextMenu {
                     EntityRowContextMenu(
-                        placement: ActionPlacement(entity: descriptor, row: row), key: key, row: row,
+                        placement: actionPlacement(row), key: key, row: row,
                         runner: rowActions)
                 }
                 Divider()
@@ -2505,7 +2535,7 @@ package struct EntityListView: View {
         _ row: EntityRow, columns: [String], contextFields: Set<String>,
         node: EntityTreeNode? = nil, model: GenericEntityListModel
     ) -> some View {
-        let placement = ActionPlacement(entity: descriptor, row: row)
+        let placement = actionPlacement(row)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             rowContent(row, columns: columns, contextFields: contextFields, placement: placement, node: node)
             {
@@ -2609,7 +2639,7 @@ package struct EntityListView: View {
                     if usesBrowseSelection {
                         EntityRowView(
                             key: key, row: row, columns: columns, contextFields: contextFields,
-                            showsFallbackImage: command == nil
+                            showsFallbackImage: command == nil, mobile: listPresentation?.mobile
                         )
                         .tag(RecordSelection(key: key, id: row.id))
                     } else {
@@ -2619,7 +2649,9 @@ package struct EntityListView: View {
                     }
                 #else
                     if selection.isSelecting {
-                        EntityRowView(key: key, row: row, columns: columns, contextFields: contextFields)
+                        EntityRowView(
+                            key: key, row: row, columns: columns, contextFields: contextFields,
+                            mobile: listPresentation?.mobile)
                     } else {
                         rowLink(
                             row, columns: columns, contextFields: contextFields,
@@ -2648,7 +2680,7 @@ package struct EntityListView: View {
     ) -> some View {
         let label = EntityRowView(
             key: key, row: row, columns: columns, contextFields: contextFields,
-            showsFallbackImage: showsFallbackImage)
+            showsFallbackImage: showsFallbackImage, mobile: listPresentation?.mobile)
         #if os(iOS)
             // Keep the row and subsequent reference links on the same value-based path.
             // An item destination is restored above a new value push by NavigationStack.

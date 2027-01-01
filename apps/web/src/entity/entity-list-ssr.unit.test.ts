@@ -15,6 +15,7 @@ import { productCategoryListReadProjection } from "~/domains/product-category/ui
 import { productListReadProjection } from "~/domains/product/ui/list-read";
 import { spendingCategoryListReadProjection } from "~/domains/spending-category/ui/list-read";
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
+import { listPagePresentation } from "~/entity/entity-list-query";
 import { declaredListReadProjection } from "~/entity/entity-list/list-read-demand";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { publicEntityMetadataLoaders } from "~/entity/metadata-loader";
@@ -101,7 +102,11 @@ describe("ensureEntityListSsr", () => {
     });
 
     expect(ensure).toHaveBeenCalledOnce();
-    const mountedPlan = entityListFor("product").selectedListQueryPlan(
+    const mountedPlan = entityListFor(
+      "product",
+      undefined,
+      listPagePresentation,
+    ).selectedListQueryPlan(
       compileEntityListInput(
         queryClient,
         "product",
@@ -126,7 +131,11 @@ describe("ensureEntityListSsr", () => {
       entity: "run",
       search: { status: "failed" },
     });
-    const filteredPlan = entityListFor("run").selectedListQueryPlan(
+    const filteredPlan = entityListFor(
+      "run",
+      undefined,
+      listPagePresentation,
+    ).selectedListQueryPlan(
       compileEntityListInput(
         queryClient,
         "run",
@@ -157,7 +166,11 @@ describe("ensureEntityListSsr", () => {
         nested: true,
         readProjection,
       });
-      const mounted = entityListFor(entity).selectedListQueryPlan(
+      const mounted = entityListFor(
+        entity,
+        undefined,
+        listPagePresentation,
+      ).selectedListQueryPlan(
         compileEntityListInput(
           queryClient,
           entity,
@@ -197,7 +210,11 @@ describe("ensureEntityListSsr", () => {
       entity: "task",
       search: { view: "timeline", groupBy: [{ key: "status" }] },
     });
-    const ungrouped = entityListFor("task").browserInfiniteQueryOptions(
+    const ungrouped = entityListFor(
+      "task",
+      undefined,
+      listPagePresentation,
+    ).browserInfiniteQueryOptions(
       compileEntityListInput(
         metadataClient,
         "task",

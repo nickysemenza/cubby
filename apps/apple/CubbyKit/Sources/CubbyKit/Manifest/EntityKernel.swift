@@ -145,6 +145,16 @@ extension EntityKey {
     public var bulkUpdateFields: [String] { kernel?.bulkFields ?? [] }
 }
 
+/// Optional projections of a kernel list page. One encoder also serves lightweight row reads.
+struct EntityListOptions {
+    var nesting: ListNestingRequest?
+    var fields: [String]?
+    var foldGroups = false
+    var foldGroupLeaderId: String?
+    var includeTotals = false
+    var nativePresentation = false
+}
+
 extension EntityDescriptor {
     /// The kernel list body (`entity.list`): flat
     /// filter names re-nested and typed from the catalog, a 1-based page as the 0-based
@@ -153,17 +163,16 @@ extension EntityDescriptor {
     func listInput(
         page: Int, pageSize: Int, sort: String?, filters: EntityFilterState,
         groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
-        nesting: ListNestingRequest? = nil, fields: [String]? = nil,
-        foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
-        includeTotals: Bool = false
+        options: EntityListOptions = EntityListOptions()
     ) throws -> [String: JSONValue] {
+        try require(.list)
         var input: [String: JSONValue] = [
             "entity": .string(key.rawValue),
             "filters": .object(try filterBody(filters, includeWindow: false)),
             "pagination": .object([
                 "pageIndex": .number(Double(max(0, page - 1))), "pageSize": .number(Double(pageSize)),
             ]),
-            "includeTotals": .bool(includeTotals),
+            "includeTotals": .bool(options.includeTotals),
         ]
         if let sort {
             input["sort"] = .array(
@@ -175,8 +184,8 @@ extension EntityDescriptor {
                 })
         }
         if !groupBy.isEmpty { input["groupBy"] = try JSONValue(encoding: groupBy) }
-        if let nesting { input["nesting"] = nesting.json }
-        if let fields {
+        if let nesting = options.nesting { input["nesting"] = nesting.json }
+        if let fields = options.fields {
             input["fields"] = .array(fields.map(JSONValue.string))
             input["includeCount"] = false
             input["includeActions"] = false
@@ -185,11 +194,12 @@ extension EntityDescriptor {
         if resultMembership != .known {
             input["resultMembership"] = try JSONValue(encoding: resultMembership)
         }
-        if let foldGroupLeaderId {
+        if let foldGroupLeaderId = options.foldGroupLeaderId {
             input["foldGroupLeaderId"] = .string(foldGroupLeaderId)
-        } else if foldGroups {
+        } else if options.foldGroups {
             input["foldGroups"] = .bool(true)
         }
+        if options.nativePresentation { input["presentation"] = NativePresentationRequest.value }
         return input
     }
 
@@ -199,39 +209,20 @@ extension EntityDescriptor {
         key.kernel?.parameters[wireKey]?.values
     }
 
-    /// One page of rows as the dynamic projection `EntityRow` reads.
-    func listPage(
-        client: CubbyClient, page: Int, pageSize: Int, sort: String?, filters: EntityFilterState,
-        groupBy: [ListGroupDimension] = [], resultMembership: ListResultMembership = .known,
-        nesting: ListNestingRequest? = nil, fields: [String]? = nil,
-        foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
-        includeTotals: Bool = false
-    ) async throws -> ListPage<JSONValue> {
-        try require(.list)
-        let body = try listInput(
-            page: page, pageSize: pageSize, sort: sort, filters: filters, groupBy: groupBy,
-            resultMembership: resultMembership, nesting: nesting, fields: fields,
-            foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId,
-            includeTotals: includeTotals)
-        let response = try await client.native_entity_list(body: .object(body))
-        guard let meta = response["meta"] else { throw EntityOperationError.unsupported(key, .list) }
-        return try ListPage(items: response["items"]?.arrayValue ?? [], wireMeta: meta)
-    }
-
     /// Whether `CubbyClient.rows` can read this type.
     public var readsRowsInBatches: Bool { key.nativeReadKind == .kernel }
 
     /// The rows for `ids` in one read, each carrying only `fields`. An id the server does not
     /// have is simply absent.
     func rows(client: CubbyClient, ids: [String], fields: [String]?) async throws -> [JSONValue] {
-        try require(.list)
         var body = try listInput(
-            page: 1, pageSize: ids.count, sort: nil, filters: EntityFilterState(), fields: fields)
+            page: 1, pageSize: ids.count, sort: nil, filters: EntityFilterState(),
+            options: .init(fields: fields))
         body["filters"] = .object(["ids": .array(ids.map(JSONValue.string))])
         return try await client.native_entity_list(body: .object(body))["items"]?.arrayValue ?? []
     }
 
-    /// `entity.timeline` over the same filter state as `listPage`, plus `ids`, `from`, `to`,
+    /// `entity.timeline` over the same filter state as a list, plus `ids`, `from`, `to`,
     /// `order`, and pagination (`pageIndex`, `pageSize`).
     func timeline(
         client: CubbyClient,
@@ -257,10 +248,12 @@ extension EntityDescriptor {
     }
 
     /// One row by shortcode, as the dynamic projection `EntityRow` reads.
-    func getRow(client: CubbyClient, id: String) async throws -> JSONValue? {
+    func getRow(client: CubbyClient, id: String, nativePresentation: Bool = false) async throws -> JSONValue?
+    {
         try require(.get)
-        let input: JSONValue = ["entity": .string(key.rawValue), "shortcode": .string(id)]
-        return try await client.native_entity_detail(body: input)
+        var input: [String: JSONValue] = ["entity": .string(key.rawValue), "shortcode": .string(id)]
+        if nativePresentation { input["presentation"] = NativePresentationRequest.value }
+        return try await client.native_entity_detail(body: .object(input))
     }
 
     /// `entity.mutate` create; returns the new record's id. The server parses `body` with the
@@ -276,10 +269,15 @@ extension EntityDescriptor {
     }
 
     /// `entity.mutate` update with a partial body; `null` clears a field.
-    func update(_ body: JSONValue, id: String, client: CubbyClient) async throws {
+    func update(
+        _ body: JSONValue, id: String, client: CubbyClient, expectedRevision: String? = nil
+    ) async throws {
         try require(.update)
-        _ = try await client.native_entity_mutate(
-            body: ["action": "update", "entity": .string(key.rawValue), "id": .string(id), "data": body])
+        var input: [String: JSONValue] = [
+            "action": "update", "entity": .string(key.rawValue), "id": .string(id), "data": body,
+        ]
+        if let expectedRevision { input["expectedRevision"] = .string(expectedRevision) }
+        _ = try await client.native_entity_mutate(body: .object(input))
     }
 
     /// One server transaction for the selection, including normal entity invariants and side effects.

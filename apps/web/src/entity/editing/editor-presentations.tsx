@@ -72,6 +72,8 @@ export interface EntityEditorMediaOutput {
   extraExistingImages?: readonly PendingImage[];
   /** Rendered after the image block (e.g. a document/manual dropzone). */
   documents?: ReactNode;
+  /** Attached documents share the photo sort positions. */
+  documentIds?: readonly string[];
 }
 
 export type EntityEditorMediaHook = (

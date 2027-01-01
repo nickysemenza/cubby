@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { installFeatures } from "~/domains/registry";
+import { webListWorkflows } from "~/entity/actions/action-read-fields";
 import { actionVerbs } from "~/entity/actions/action-verbs";
 import { entityActionCatalogDescriptors } from "~/entity/actions/entity-actions";
 import type { GenericDetailEntity } from "~/entity/entity-detail/detail-record";
@@ -174,7 +175,11 @@ describe("manifest registries", () => {
   it("names only registered verbs in every detail hero and list action roster", () => {
     const unknown = entities.flatMap((entity) => {
       const { detail, list } = entitySummary[entity];
-      return [...detail.hero.actions, ...list.actions]
+      return [
+        ...detail.hero.actions,
+        ...list.actions,
+        ...(webListWorkflows[entity]?.actions ?? []),
+      ]
         .filter(
           (verb) =>
             !PAGE_OWNED_DETAIL_VERBS.has(verb) && !(verb in actionVerbs),

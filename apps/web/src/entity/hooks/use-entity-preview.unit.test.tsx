@@ -524,11 +524,13 @@ describe("useEntityPreview consolidation (#23)", () => {
         overrides: { id: "VEN-7M4K", name: "Second supplier" },
       });
       harness.queryClient.setQueryData(
-        entityDetailFor("vendor").queryOptions(vendorA.id).queryKey,
+        entityDetailFor("vendor", "inspector").queryOptions(vendorA.id)
+          .queryKey,
         vendorA,
       );
       harness.queryClient.setQueryData(
-        entityDetailFor("vendor").queryOptions(vendorB.id).queryKey,
+        entityDetailFor("vendor", "inspector").queryOptions(vendorB.id)
+          .queryKey,
         vendorB,
       );
       const restoreDispatch = overrideOperationDispatch(async (operation) => {

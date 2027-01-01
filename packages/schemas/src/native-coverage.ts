@@ -389,6 +389,8 @@ export const nativeCoverage = {
     // selection-wide edit has no row to anchor to on a detail screen.
     // Native uses one Fetch or refresh logo operation for both states.
     ...ownedElsewhere(["edit", "bulkEdit", "refreshLogo"]),
+    // The web Cookbook import workflow owns the cascade confirmation.
+    ...ownedElsewhere(["deleteCookbook"]),
     // Run command verbs: the native Run header draws its `availableCommands`.
     ...ownedElsewhere(["pause", "resume", "retry", "restart"]),
     linkArtists: handoff(

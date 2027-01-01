@@ -45,6 +45,7 @@ import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page, usePageDetailContext } from "~/entity/page/page";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { readPathValue } from "~/entity/read-path";
 import type { ProvisionalDetailRow } from "~/entity/routing/detail-loader";
 import { isHostedRecords } from "~/lib/native-workspace/records";
@@ -367,7 +368,9 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
       : null;
   const [editing, setEditing] = useState(false);
   const EditOverride = detailEditOverrideFor(entity);
-  const heroActions: readonly string[] = detail.hero.actions;
+  const presentation = negotiatedDetail(record, "page");
+  const heroActions: readonly string[] =
+    presentation?.actions ?? detail.hero.actions;
   const onEdit = permittedEdit(
     { ...record, id: bag.id },
     canHeroEdit(entity, heroActions, EditOverride !== undefined)
@@ -393,7 +396,8 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
   // `edit` is the page's own affordance (the hero button); every other
   // declared verb is offered from the registry, on the plate.
   const declaredVerbs = heroActions.filter(
-    (verb): verb is ActionVerbId => verb !== "edit" && verb in actionVerbs,
+    (verb): verb is ActionVerbId =>
+      verb !== "edit" && Object.hasOwn(actionVerbs, verb),
   );
   // SAFETY: `detailEditOverrideFor` hands back this entity's own override,
   // typed against the record this page received.

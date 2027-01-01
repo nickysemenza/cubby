@@ -313,21 +313,22 @@ struct RecordPageTests {
                 { "kind": "note", "text": "Updating live" },
                 {
                   "kind": "records",
-                  "title": "Execution",
+                  "title": "Worker activity",
                   "rows": [{
+                    "key": "workflow",
                     "entity": null,
-                    "id": "exec-1",
-                    "title": "Attempt 1 · run:6e7b3d10-6f1b-4b14-b486-7be6d65c8029",
+                    "id": null,
+                    "title": "Worker handoff completed without errors",
                     "trailing": null,
                     "commands": [{
                       "id": "cancel",
-                      "label": "Stop run",
+                      "label": "End current work",
                       "prominent": false,
                       "confirm": "Stop this run?",
                       "request": {
                         "kind": "operation",
                         "operation": "run.command",
-                        "body": {}
+                        "body": { "command": "cancel", "revision": "v1" }
                       }
                     }]
                   }],
@@ -337,11 +338,6 @@ struct RecordPageTests {
                   "kind": "records",
                   "rows": [],
                   "empty": "Waiting for the first progress update…"
-                },
-                {
-                  "kind": "stats",
-                  "title": "Changed by this Run",
-                  "figures": [{ "label": "Records", "value": 0, "format": "count", "text": "0" }]
                 }
               ],
               "live": true,
@@ -352,6 +348,10 @@ struct RecordPageTests {
         let filteredLive = RunWorkPresentation.filterWorkReport(
             slot: .runLiveProgress, report: liveReport, isLive: true, isEnded: false)
         #expect(filteredLive.blocks.count == 1)
+        #expect(
+            RunWorkPresentation.filterWorkReport(
+                slot: .runResults, report: liveReport, isLive: true, isEnded: false
+            ).blocks.isEmpty)
         if case .progress(let progress) = filteredLive.blocks.first {
             #expect(progress.label == "Reviewing images")
             #expect(progress.detail == "0% · 3 images left")
@@ -478,20 +478,38 @@ struct RecordPageTests {
             "status": "running",
             "purpose": "photo_inventory",
             "stalled": false,
-            "waitingOn": ["reason": "in_progress", "label": "Working"],
+            "fields": [
+                "waitingOn": [
+                    "result": [
+                        "kind": "live",
+                        "decision": [
+                            "outcome": [
+                                "kind": "value",
+                                "value": ["reason": "in_progress", "label": "Processing images"],
+                            ]
+                        ],
+                    ]
+                ]
+            ],
         ]
         #expect(RunFieldPresentation.stallNotice(in: activeWorking) == nil)
+
+        let labelOnly: JSONValue = [
+            "status": "running",
+            "waitingOn": ["label": "Processing images"],
+        ]
+        #expect(RunFieldPresentation.stallNotice(in: labelOnly) == nil)
 
         let fundingWait: JSONValue = [
             "id": "RUN-WAIT1",
             "status": "running",
             "purpose": "photo_inventory",
             "stalled": false,
-            "waitingOn": ["reason": "funding", "label": "Waiting for AI funding"],
+            "waitingOn": ["reason": "funding", "label": "Working"],
         ]
         let waitNotice = try #require(RunFieldPresentation.stallNotice(in: fundingWait))
         #expect(waitNotice.title == "Waiting")
-        #expect(waitNotice.reason == "Waiting for AI funding")
+        #expect(waitNotice.reason == "Working")
     }
 
     @Test("Relation sections that arrive after the record restart the page load")
@@ -1435,30 +1453,79 @@ struct RecordPageTests {
     func runWorkErrorsHandoffsAndEvidenceFragment() throws {
         let reportJSON = """
             {
-              "slot": "run.steps",
+              "slot": "run.live-progress",
               "blocks": [
                 {
                   "kind": "records",
-                  "title": "Execution",
+                  "title": "Worker activity",
                   "empty": "None",
+                  "rows": [
+                    {
+                      "key": "workflow",
+                      "entity": null,
+                      "id": null,
+                      "title": "Worker handoff",
+                      "trailing": null,
+                      "lines": [{ "text": "Provider returned HTTP 502", "tone": "destructive" }],
+                      "commands": [{
+                        "id": "retry",
+                        "label": "Start another attempt",
+                        "prominent": true,
+                        "confirm": null,
+                        "request": {
+                          "kind": "operation",
+                          "operation": "run.command",
+                          "body": { "command": "retry", "revision": "v1" }
+                        }
+                      }]
+                    }
+                  ]
+                },
+                {
+                  "kind": "records",
+                  "title": "Records changed",
+                  "presentation": "timeline",
+                  "empty": "",
                   "rows": [
                     {
                       "entity": null,
                       "id": null,
-                      "title": "run:abc123",
+                      "title": "Result from dry run: saved",
                       "trailing": null,
-                      "stateKind": "failed",
-                      "lines": [{ "text": "Provider returned HTTP 502", "tone": "destructive" }]
+                      "lines": [{ "text": "Saved a synthetic result" }],
+                      "commands": [{
+                        "id": "cancel",
+                        "label": "Dismiss result review",
+                        "prominent": false,
+                        "confirm": null,
+                        "request": {
+                          "kind": "operation",
+                          "operation": "fixture.review",
+                          "body": {}
+                        }
+                      }]
                     },
                     {
+                      "key": "workflow",
                       "entity": null,
                       "id": null,
-                      "title": "attempt 1",
-                      "trailing": null,
-                      "stateKind": "done",
-                      "lines": [{ "text": "Started on worker", "tone": "muted" }]
+                      "title": "Published result",
+                      "trailing": null
                     }
                   ]
+                },
+                {
+                  "kind": "records",
+                  "title": "Workflow",
+                  "empty": "",
+                  "rows": [{
+                    "key": "workflow",
+                    "entity": null,
+                    "id": null,
+                    "title": "Attempt 2",
+                    "trailing": null,
+                    "lines": [{ "text": "Workflow instance cancelled: Provider returned HTTP 503" }]
+                  }]
                 },
                 { "kind": "future_block" }
               ]
@@ -1467,14 +1534,20 @@ struct RecordPageTests {
         let decoded = try JSONDecoder().decode(EntityReportOut.self, from: Data(reportJSON.utf8))
         let presentation = ReportPresentation(decoded)
         let kept = RunWorkPresentation.filterWorkBlocks(
-            slot: .runSteps, blocks: presentation.blocks, isLive: false, isEnded: true)
-        #expect(kept.count == 2)
-        if case .records(let records) = kept[0] {
-            #expect(records.rows.map(\.title) == ["run:abc123"])
-        } else {
-            Issue.record("Expected Execution error row to be kept")
+            slot: .runLiveProgress, blocks: presentation.blocks, isLive: false, isEnded: true)
+        try #require(kept.count == 4)
+        guard case .records(let execution) = kept[0], case .records(let timeline) = kept[1],
+            case .records(let legacy) = kept[2]
+        else {
+            Issue.record("Expected workflow errors and the unrelated result to be kept")
+            return
         }
-        if case .unsupported(let raw) = kept[1] {
+        #expect(execution.rows.map(\.title) == ["Worker handoff"])
+        #expect(execution.rows.first?.commands.map(\.id) == ["retry"])
+        #expect(timeline.rows.map(\.title) == ["Result from dry run: saved", "Published result"])
+        #expect(timeline.rows.first?.commands.map(\.label) == ["Dismiss result review"])
+        #expect(legacy.rows.first?.lines.first?.text.contains("HTTP 503") == true)
+        if case .unsupported(let raw) = kept[3] {
             #expect(raw["kind"]?.stringValue == "future_block")
         } else {
             Issue.record("Expected unsupported block to be kept")

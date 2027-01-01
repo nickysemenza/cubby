@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { entityListContract } from "~/contracts/entity-list.contract";
+import { webListWorkflows } from "~/entity/actions/action-read-fields";
 import { entityListInputSchema } from "~/entity/model/list-contracts";
 import { loadEntityListSchemas } from "~/entity/model/read-schemas/loaders";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
@@ -11,6 +12,8 @@ import {
   entityActionReadFields,
   withEntityActionStates,
 } from "~/server/generic/actions/entity-action-states";
+import { entityListPresentation } from "~/server/operation-runtime/entity-presentation.server";
+import { readListWithInlineEdit } from "~/server/operation-runtime/list-inline-edit.server";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 /**
@@ -69,14 +72,15 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           "INVALID_LIST_INPUT",
           "Pending Email relevance uses shortcode ascending and includeCount: false.",
         );
+      const { presentation, ...readInput } = input;
       const parsed = schemas.listInput.safeParse(
         pendingEmail
           ? {
-              ...input,
+              ...readInput,
               sort: input.sort ?? [{ orderBy: "shortcode", direction: "asc" }],
               includeCount: input.includeCount ?? false,
             }
-          : input,
+          : readInput,
       );
       if (!parsed.success)
         throw createAppError(
@@ -88,6 +92,20 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         schemas.listInput,
         parsed.data,
       );
+      const includeActions = input.includeActions !== false;
+      const pagePresentation = presentation && {
+        presentation: await entityListPresentation(
+          input.entity,
+          presentation,
+          context.actorContext,
+          includeActions,
+        ),
+      };
+      const workflow =
+        presentation?.surface === "page" &&
+        pagePresentation?.presentation.actions.length
+          ? webListWorkflows[input.entity]
+          : undefined;
       if (input.fields !== undefined) {
         if (
           !(schemas.listItem instanceof z.ZodObject) ||
@@ -106,26 +124,43 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
               `Unknown list field: ${input.entity}.${field}`,
             );
         }
-        const includeActions = input.includeActions !== false;
-        const result = await (
-          await listOperations(input.entity)
-        ).listFields(context, resolved, [
+        const fields = [
           ...new Set([
             "id",
             ...input.fields,
-            ...(includeActions ? entityActionReadFields(input.entity) : []),
+            ...(includeActions
+              ? entityActionReadFields(input.entity, workflow?.actions)
+              : []),
+            ...(workflow?.readFields ?? []),
           ]),
-        ]);
+        ];
+        const operations = await listOperations(input.entity);
         // SAFETY: the envelope builder validated each row against its selected
         // schema; re-parsing the page here only repeated that work. Only the
         // server-computed action states are added.
-        return {
-          items: includeActions
-            ? withEntityActionStates(input.entity, [...result.items])
-            : result.items,
-          meta: result.meta,
-          selectedFields: input.fields,
-        } as unknown as z.output<typeof schemas.selectedListOutput>;
+        return (await readListWithInlineEdit(
+          context,
+          input.entity,
+          pagePresentation?.presentation,
+          async (readContext) => {
+            const result = await operations.listFields(
+              readContext,
+              resolved,
+              fields,
+            );
+            return {
+              items: includeActions
+                ? withEntityActionStates(
+                    input.entity,
+                    [...result.items],
+                    workflow?.actions,
+                  )
+                : result.items,
+              meta: { ...result.meta, ...pagePresentation },
+              selectedFields: input.fields,
+            };
+          },
+        )) as unknown as z.output<typeof schemas.selectedListOutput>;
       }
       // Pages always select fields. The kernel executor evaluates every entity's
       // repository, which the 128 MB isolate retains beside the document render.
@@ -140,16 +175,27 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         input.includeTotals === undefined && input.includeSummaries !== false
           ? { ...resolved, includeTotals: true }
           : resolved;
-      const result = await executeEntityAs(
-        context,
-        "list",
-        resolvedWithLegacyTotals,
-      );
       // SAFETY: as above, the kernel list returns validated public envelopes.
-      return {
-        items: withEntityActionStates(input.entity, [...result.items]),
-        meta: result.meta,
-      } as z.output<typeof schemas.listOutput>;
+      return (await readListWithInlineEdit(
+        context,
+        input.entity,
+        pagePresentation?.presentation,
+        async (readContext) => {
+          const result = await executeEntityAs(
+            readContext,
+            "list",
+            resolvedWithLegacyTotals,
+          );
+          return {
+            items: withEntityActionStates(
+              input.entity,
+              [...result.items],
+              workflow?.actions,
+            ),
+            meta: { ...result.meta, ...pagePresentation },
+          };
+        },
+      )) as z.output<typeof schemas.listOutput>;
     },
   },
 });

@@ -1,4 +1,7 @@
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import {
+  entityKernelFacts,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import type { MutationSideEffects } from "@cubby/schemas/mutation-side-effects";
 import type { UseMutationOptions } from "@tanstack/react-query";
 import { z } from "zod";
@@ -39,7 +42,7 @@ export type EntityMutationVariables<
     : never
   : A extends "update"
     ? CommandFor<E, "update"> extends { id: infer Id; data: infer Data }
-      ? { id: Id; data: Data }
+      ? { id: Id; data: Data; expectedRevision?: string }
       : never
     : A extends "bulkUpdate"
       ? CommandFor<E, "bulkUpdate"> extends { data: infer Data }
@@ -161,7 +164,15 @@ export function entityMutationOptionsFactory<E extends StandardEntity>(
       const result = await executeEntityMutationCommand(
         entity,
         action === "update"
-          ? { action, entity, id: values.id, data: values.data }
+          ? {
+              action,
+              entity,
+              id: values.id,
+              data: values.data,
+              ...(values.expectedRevision === undefined
+                ? {}
+                : { expectedRevision: values.expectedRevision }),
+            }
           : action === "bulkUpdate"
             ? { action, entity, ids: values.ids, data: values.data }
             : { action, entity, ids: values.ids },
@@ -193,3 +204,7 @@ export const isGeneratedBrowserCrudEntity = (
   entity: string,
 ): entity is StandardEntity =>
   generatedBrowserCrudEntities.some((candidate) => candidate === entity);
+
+export const browserKernelDeleteEntities = generatedBrowserCrudEntities.filter(
+  (entity) => entityKernelFacts[entity].kernelActions.includes("delete"),
+);

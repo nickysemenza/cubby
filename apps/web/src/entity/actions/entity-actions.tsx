@@ -9,6 +9,7 @@ import {
   loadedEntityWebPlugins,
   useEntityWebPlugin,
 } from "~/entity/plugin-registry";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { MoreIcon } from "~/ui/icons/more.gen";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -25,7 +26,7 @@ import {
 } from "~/ui/primitives/popover";
 
 import { VerbButton, VerbMenuItem } from "./action-verb-ui";
-import type { ActionVerbId } from "./action-verbs";
+import { type ActionVerbId, verbDef } from "./action-verbs";
 import {
   bulkEditEntities,
   useBulkEditEntityAction,
@@ -204,12 +205,14 @@ export function useEntityActions<TRow extends EntityActionRow>(
   entity: Entity,
   registry?: readonly EntityActionDefinition[],
   additionalDefinitions: readonly EntityActionDefinition[] = NO_ADDITIONAL_ACTIONS,
+  listActions?: readonly string[],
 ): UseEntityActionsReturn<TRow> {
   useEntityWebPlugin(entity, registry === undefined);
   return useEntityActionsWithDefinitions(
     entity,
     registry ?? entityActionsFor(entity),
     additionalDefinitions,
+    listActions,
   );
 }
 
@@ -242,8 +245,19 @@ function EntityActionButtonsContent({
 }: EntityActionButtonsProps) {
   const { detailActions, inspectorActions, dialogs } = useEntityActions(entity);
   const actions = surface === "inspector" ? inspectorActions : detailActions;
+  const presented = negotiatedDetail(
+    record,
+    surface === "detail" ? "page" : surface,
+  )?.actions;
   if (actions.length === 0 && additionalActions === undefined) return null;
   const visible: VisibleAction[] = actions.flatMap((action) => {
+    if (
+      presented !== undefined &&
+      !verbDef(action.verb).local &&
+      !presented.includes(action.verb) &&
+      !presented.includes(action.id)
+    )
+      return [];
     if (
       verbs !== undefined &&
       action.verb !== "copyCodes" &&

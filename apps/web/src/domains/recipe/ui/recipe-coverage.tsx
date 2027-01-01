@@ -3,8 +3,8 @@ import { useMemo } from "react";
 
 import {
   CohortBars,
-  CohortSpark,
   fillMonths,
+  monthAddedSpark,
 } from "~/domains/plot/ui/month-cohorts";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { householdLocalDate } from "~/lib/household-date";
@@ -79,19 +79,7 @@ export function RecipeCoverage() {
   if (query.isError)
     return <QueryError query={query} title="recipe coverage" />;
   const { months } = filled;
-  const spark = (
-    values: readonly (number | null)[],
-    label: string,
-    format: (value: number) => string,
-  ) => (
-    <CohortSpark
-      months={months}
-      values={values}
-      through={through}
-      label={label + " by month added, last 12 months"}
-      format={format}
-    />
-  );
+  const spark = monthAddedSpark(months, through);
   const percent = (value: number) => formatPercent(value);
   const money = (value: number) => formatCurrency(value);
   const caloriesShare = share(totals.withCalories, totals.recipes);

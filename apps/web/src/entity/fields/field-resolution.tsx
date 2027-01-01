@@ -21,6 +21,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { canEditListRow } from "~/entity/actions/server-action-state";
 import { parseEntityEditUpdateInput } from "~/entity/editing/mutation-data";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import { entityDetailLink, isBrowserRoutedEntity } from "~/entity/entities";
@@ -77,6 +78,7 @@ function redundantResetPatch(
 export function useRedundantOverrideBulkActions<TData extends { id: string }>(
   entity: StandardEntity | undefined,
   confirm: (summary: string) => Promise<boolean>,
+  listActions?: readonly string[],
 ): BulkAction<TData>[] {
   const commands = useEntityCommands(entity ?? "product");
   const { mutateAsync: apply } = useMutation(
@@ -90,6 +92,7 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
   return useMemo(() => {
     if (
       !entity ||
+      (listActions !== undefined && !listActions.includes("edit")) ||
       !entityMetadata(queryClient, entity).fields.fields.some(
         (field) => field.resolution?.redundancy === "eligible",
       )
@@ -99,11 +102,13 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
     // Any later edit invalidates the historical undo fingerprint.
     const action = (categoryOnly: boolean): BulkAction<TData> => {
       const eligible = (record: TData) =>
-        redundantResetCandidates(queryClient, entity, record).filter(
-          (field) =>
-            (entity === "expense" && field.key === "spendingCategoryId") ===
-            categoryOnly,
-        );
+        canEditListRow(listActions, record)
+          ? redundantResetCandidates(queryClient, entity, record).filter(
+              (field) =>
+                (entity === "expense" && field.key === "spendingCategoryId") ===
+                categoryOnly,
+            )
+          : [];
       return {
         id: categoryOnly ? "use-inherited-categories" : "use-inherited-values",
         label: categoryOnly ? "Use inherited categories" : FIELD_RESET_LABEL,
@@ -225,7 +230,7 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
     return entity === "expense"
       ? [action(true), action(false)]
       : [action(false)];
-  }, [apply, commands, confirm, entity, queryClient, undo]);
+  }, [apply, commands, confirm, entity, queryClient, undo, listActions]);
 }
 
 export function fieldResolutionFor(

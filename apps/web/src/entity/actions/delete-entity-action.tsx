@@ -7,8 +7,10 @@ import { toast } from "sonner";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import type { EntityCommands } from "~/entity/editing/use-entity-commands";
 import { entities, entityLabel } from "~/entity/entities";
-import type { StandardEntity } from "~/entity/entity-contracts";
-import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
+import {
+  browserKernelDeleteEntities,
+  type StandardEntity,
+} from "~/entity/entity-contracts";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 
 import { defineEntityAction } from "./entity-action-definition";
@@ -121,7 +123,7 @@ export function useDeleteEntityAction(
     impactPreviewOperations?: ImpactPreviewOperations;
   },
 ): EntityActionHandles {
-  // SAFETY: this action definition is registered only for generated CRUD entities.
+  // SAFETY: the kernel delete roster only contains generated CRUD entities.
   const generatedEntity = entity as StandardEntity;
   const generatedCommands = useEntityCommands(generatedEntity);
   const commands = commandOverride ?? generatedCommands;
@@ -186,7 +188,7 @@ export function useDeleteEntityAction(
 
 export const deleteEntityActionDefinition = defineEntityAction({
   verb: "delete",
-  entities: generatedBrowserCrudEntities,
+  entities: browserKernelDeleteEntities,
   arity: "single",
   surfaces: ["inspector", "detail"],
   group: "destructive",

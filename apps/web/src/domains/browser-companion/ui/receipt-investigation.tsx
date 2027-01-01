@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { headerAction } from "~/domains/plugin-helpers";
+import { SHIPMENT_INVESTIGATION_READ_FIELDS } from "~/entity/actions/action-read-fields";
 import { VerbButton, VerbMenuItem } from "~/entity/actions/action-verb-ui";
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
@@ -182,7 +183,9 @@ export function receiptInvestigationActions(entity: InvestigationEntity) {
       surfaces: ["row", "inspector"],
       placement: { inspector: "overflow" },
       group: "organize",
-      ...(entity === "shipment" && { readFields: ["purchaseId"] }),
+      ...(entity === "shipment" && {
+        readFields: SHIPMENT_INVESTIGATION_READ_FIELDS,
+      }),
       use: () => {
         const { start, pending, chooser } = useReceiptInvestigation(entity);
         return {

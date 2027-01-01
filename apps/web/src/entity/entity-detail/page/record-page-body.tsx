@@ -21,6 +21,7 @@ import { readRecordField } from "~/entity/entity-references";
 import { useRecordNeedsYou } from "~/entity/machinery/record-needs-you";
 import { entityMetadata } from "~/entity/metadata";
 import { usePageDetailContext } from "~/entity/page/page";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { formatInstant } from "~/lib/date-format";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { FactsAddProvider } from "~/ui/domain/facts";
@@ -145,7 +146,11 @@ export function RecordPageBody<E extends GenericDetailEntity>(
   props: RecordPageBodyProps<E>,
 ) {
   const { entity, record, surface } = props;
-  const onEdit = permittedEdit(record, props.onEdit);
+  const presentation = negotiatedDetail(record, surface);
+  const onEdit = permittedEdit(
+    record,
+    presentation?.actions.includes("edit") === false ? null : props.onEdit,
+  );
   const queryClient = useQueryClient();
   const page: ResolvedRecordPage = entityMetadata(queryClient, entity).summary
     .page;
@@ -598,9 +603,11 @@ function PageSheet<E extends GenericDetailEntity>({
       view === ALL || view === sectionId || folds[sectionId] === true,
   });
   usePublishPageLoads(owner ? loadsContext : null);
+  const presentation = negotiatedDetail(record, surface);
   const plan = planDetailPage({
     page,
     surface,
+    presentation,
     loadOf,
     can: (action) =>
       resolvePageActionAllowed({
@@ -691,8 +698,9 @@ function PageSheet<E extends GenericDetailEntity>({
     watches(section);
   const foldOf = (key: string, full: boolean) => {
     const section = sectionById.get(key);
+    const target = plan.linkTargets[key];
     // A tab-only section never folds.
-    if (!section?.folded || section.tab) return undefined;
+    if (!section || !target?.folded) return undefined;
     return {
       open: folds[key] ?? false,
       onOpenChange: (next: boolean) =>

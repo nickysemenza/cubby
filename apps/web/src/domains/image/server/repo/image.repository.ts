@@ -1,4 +1,5 @@
 import { imageSchemaBindings } from "~/entity/generated/entity-schema-bindings.image.gen";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -17,11 +18,14 @@ export const imageRepository = defineRepository("image", {
       await imageShortcodes.one(ctx.db, shortcode),
       data,
     ),
-  delete: async (ctx, shortcodes) => {
-    const { deletedShortcodes, deletedKeys } = await deleteImages(
-      ctx.db,
-      await imageShortcodes.all(ctx.db, shortcodes),
-    );
-    return { removed: deletedShortcodes, detachedImageKeys: deletedKeys };
-  },
+  // Image deletion can remove Purchase attachments. Serialize it with
+  // Purchase gallery edits before either writer begins taking row locks.
+  delete: (ctx, shortcodes) =>
+    withMoneyLock(ctx.db, async (db) => {
+      const { deletedShortcodes, deletedKeys } = await deleteImages(
+        db,
+        await imageShortcodes.all(db, shortcodes),
+      );
+      return { removed: deletedShortcodes, detachedImageKeys: deletedKeys };
+    }),
 });

@@ -7,6 +7,7 @@ import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import { defineEntityGet } from "~/server/entity-kernel/detail-read";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { recordPageActionStates } from "~/server/generic/actions/entity-action-states";
+import { entityDetailPresentation } from "~/server/operation-runtime/entity-presentation.server";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 type DetailRead = ReturnType<
@@ -40,18 +41,25 @@ export const entityDetailHandlers = implementOperationDomain(
           id: input.shortcode,
           missing: "null",
         });
-        // SAFETY: the detail read returns its envelope validated; only the
-        // server-computed action states are added here.
-        return result.item === null
-          ? null
-          : ({
-              ...result.item,
-              actions: recordPageActionStates(input.entity, result.item),
-            } as z.output<
-              Awaited<
-                ReturnType<typeof loadEntityDetailSchemas>
-              >["detailOutput"]
-            >);
+        if (result.item === null) return null;
+        const actions = recordPageActionStates(input.entity, result.item);
+        // SAFETY: the read validated its envelope. The additions are typed by
+        // the same action-state and presentation schemas as the output.
+        return {
+          ...result.item,
+          actions,
+          ...(input.presentation && {
+            presentation: await entityDetailPresentation(
+              input.entity,
+              input.presentation,
+              context.actorContext,
+              actions,
+              result.item,
+            ),
+          }),
+        } as z.output<
+          Awaited<ReturnType<typeof loadEntityDetailSchemas>>["detailOutput"]
+        >;
       },
     },
   },

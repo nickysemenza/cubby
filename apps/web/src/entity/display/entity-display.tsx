@@ -17,11 +17,13 @@ import { flexRender } from "@tanstack/react-table";
 import { type ReactNode } from "react";
 import { z } from "zod";
 
+import { canEditListRow } from "~/entity/actions/server-action-state";
 import { EntityFilterLink } from "~/entity/components/entity-ref-link";
 import {
   allowGroupOnlyReferenceField,
   isInlineEditableListField,
 } from "~/entity/editing/field-edit-policy";
+import { canEditInlineField } from "~/entity/editing/inline-edit";
 import { referenceScopeFor } from "~/entity/editing/reference-scope";
 import {
   fieldQualityChecks,
@@ -33,6 +35,7 @@ import { WhyValueContents } from "~/entity/fields/explanation/why-value";
 import { NotApplicableField } from "~/entity/fields/field-applicability";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { entityMetadata, listFieldPresentation } from "~/entity/metadata";
+import { hasEditorRevision } from "~/entity/model/read-presentation";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { fieldGuessSource } from "~/entity/suggestions/field-suggestion";
@@ -973,7 +976,7 @@ function renderEditableField<TRecord extends object>(
       const own = asBoolean(editValue);
       return (
         <span className="inline-flex flex-wrap items-center gap-x-2">
-          {surface === "detail" ? (
+          {surface === "detail" || hasEditorRevision(entity) ? (
             // A fact reads as a word; choosing the other one is a decision,
             // so it opens an editor instead of flipping on a stray click.
             <EditableCell
@@ -1339,6 +1342,24 @@ export function createEntityDisplayColumns<TRecord extends object>(
             ) : (
               <NotApplicableField reason={refusal} />
             );
+          if (
+            meta.editsValue &&
+            (!canEditListRow(
+              context.table.options.meta?.listActions,
+              context.row.original,
+            ) ||
+              !canEditInlineField(entity, context.row.original, field.key))
+          ) {
+            return renderCompactFieldValue(
+              queryClient,
+              entity,
+              context.row.original,
+              field,
+              {
+                singleLine: true,
+              },
+            );
+          }
           return flexRender(renderCell, context);
         };
         addColumn(decorated);
@@ -1365,6 +1386,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
               meta: {
                 entityColumnRole: "fact",
                 className: "w-80",
+                editsValue: save !== undefined,
               },
               renderValue: (row) => renderDateRangeValue(row, field),
               renderEditable: (row) =>

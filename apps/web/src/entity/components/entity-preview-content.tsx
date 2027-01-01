@@ -576,7 +576,7 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
 }: { entity: E; id: string } & StandardPreviewPresentation) {
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
-  const query = useQuery(entityDetailFor(entity).queryOptions(id));
+  const query = useQuery(entityDetailFor(entity, "inspector").queryOptions(id));
   const detailImage = query.data
     ? (readRecordField(query.data, "displayImages", displayImageList)?.[0] ??
       undefined)

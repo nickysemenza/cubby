@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { amount, positiveAmount } from "../codec";
+import { amount, positivePointAmount } from "../codec";
 import { plainDate } from "../base-entity";
 import {
   priceShortcode,
@@ -175,10 +175,10 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: {
           read: amount.describe("What the price buys."),
-          create: positiveAmount.describe(
+          create: positivePointAmount.describe(
             "What the price buys: 1 each for one of the Product, 2 each for a two-pack of it, 1 lb for a bulk bin. Only `each` prices can split a kit's cost.",
           ),
-          update: positiveAmount.optional(),
+          update: positivePointAmount.optional(),
         },
       },
       {
@@ -281,16 +281,7 @@ const { definition, readSchemas } = defineEntityModel({
     intents: {
       fields: {
         capture: ["productId", "vendorId", "seenOn", "price", "amount"],
-        full: [
-          "productId",
-          "vendorId",
-          "seenOn",
-          "price",
-          "amount",
-          "estimated",
-          "sourceUrl",
-          "note",
-        ],
+        full: "all-updates",
       },
       create: ["capture", "full"],
       update: ["full"],

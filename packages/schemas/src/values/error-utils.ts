@@ -182,6 +182,7 @@ export const AppErrors = {
   EXTERNAL_ID_CONFLICT: "CONFLICT",
   // A write named a record merged into another; the message names the survivor.
   RECORD_ABSORBED: "CONFLICT",
+  RECORD_EDIT_STALE: "CONFLICT",
   // A declared `block` edge of a policy-driven delete still has live rows.
   ENTITY_DELETE_BLOCKED: "PRECONDITION_FAILED",
   LEDGER_SOURCE_CLAIM_CONFLICT: "CONFLICT",

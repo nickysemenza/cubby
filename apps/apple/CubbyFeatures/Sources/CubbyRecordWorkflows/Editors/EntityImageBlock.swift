@@ -50,25 +50,33 @@ struct EntityImageBlock: View {
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
                 .swipeActions(edge: .trailing) {
-                    Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
-                        remove(id)
+                    if model.canRemoveImages {
+                        Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+                            remove(id)
+                        }
                     }
                 }
                 .contextMenu {
-                    DestructiveButton("Remove", icon: .remove) {
-                        remove(id)
+                    if model.canRemoveImages {
+                        DestructiveButton("Remove", icon: .remove) {
+                            remove(id)
+                        }
                     }
                 }
                 .accessibilityLabel(
                     name(of: id, in: existing).map { "Photo \($0)" }
                         ?? "Photo \((model.imageOrder.firstIndex(of: id) ?? 0) + 1)"
                 )
-                .accessibilityHint("Drag to reorder; swipe to remove")
+                .accessibilityHint(existingPhotoHint)
+                .moveDisabled(!model.canReorderImages)
+                .deleteDisabled(!model.canRemoveImages)
             }
             .onMove { offsets, destination in
+                guard model.canReorderImages else { return }
                 model.imageOrder.move(fromOffsets: offsets, toOffset: destination)
             }
             .onDelete { offsets in
+                guard model.canRemoveImages else { return }
                 for id in offsets.map({ model.imageOrder[$0] }) { remove(id) }
             }
             .disabled(disabled)
@@ -99,7 +107,7 @@ struct EntityImageBlock: View {
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
             }
-            if remainingCapacity > 0 {
+            if model.canAddImages, remainingCapacity > 0 {
                 Button {
                     let selections = $selections
                     picking = PhotoPickerRequest(
@@ -112,13 +120,22 @@ struct EntityImageBlock: View {
                 .disabled(disabled)
                 .accessibilityIdentifier("editor.photos.add")
             }
+            if let id = model.recordID, !model.imageOrder.isEmpty,
+                !model.canRemoveImages || !model.canReorderImages
+            {
+                OpenOnWebButton(
+                    target: .record(key: model.descriptor.key, id: id),
+                    label: "Manage existing photos on web")
+            }
             if let uploadStatus { Text(uploadStatus).font(.cubbyLabel) }
         } header: {
             HStack {
                 Text("Photos")
                 Spacer()
                 #if os(iOS)
-                    if model.imageOrder.count > 1 { EditButton().font(.caption) }
+                    if model.canReorderImages && model.imageOrder.count > 1 {
+                        EditButton().font(.caption)
+                    }
                 #endif
             }
         }
@@ -127,6 +144,15 @@ struct EntityImageBlock: View {
 
     private var remainingCapacity: Int {
         max(0, Self.maxPhotos - model.imageOrder.count - selections.count)
+    }
+
+    private var existingPhotoHint: String {
+        switch (model.canReorderImages, model.canRemoveImages) {
+        case (true, true): "Drag to reorder or swipe to remove"
+        case (true, false): "Drag to reorder"
+        case (false, true): "Swipe to remove"
+        case (false, false): ""
+        }
     }
 
     private func remove(_ id: ImageCode) {
