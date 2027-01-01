@@ -2541,8 +2541,9 @@ describe("background overview and vendor account overview", () => {
   });
 
   it("reconciles live itemize/research totals against stale quality, counts distinct latest-failed incomplete products, projects itemize repair row states, prefers consistent stored merchantVendorId with trimTextSql, preserves saved progress on malformed mailbox coverage, and runs daily_goal_progress idempotently", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(DAYTIME_NOW);
+    // Use the fixture's daytime for both the quiet-hours gate and the progress day.
+    vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
+    vi.useFakeTimers({ toFake: ["Date"], now: DAYTIME_NOW });
     const q = getDb(ctx.db);
     const memberA = await seedMember(
       ctx.db,
