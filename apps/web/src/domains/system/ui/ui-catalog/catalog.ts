@@ -333,6 +333,7 @@ const SPECIMEN_SPECS = {
     ["chart-card", "ChartCard, ChartRows and ChartSwatch"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
+    ["sunburst-chart", "SunburstChart (a tree that zooms)"],
     [
       "echarts",
       "Apache ECharts and ChartSkeleton",
