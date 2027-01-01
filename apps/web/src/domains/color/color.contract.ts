@@ -1,4 +1,6 @@
 import {
+  colorProductsInput,
+  colorProductsOut,
   colorRecord,
   colorShortcode,
   colorTreeInput,
@@ -91,6 +93,13 @@ export const colorContract = defineContract(
         "Colors from family to shared word to each brand's own color to the products using it, optionally for one family. Each color carries its resolved shade, product count and a few sample products.",
       input: colorTreeInput,
       output: colorTreeOut,
+      cache: { tags: [["product"]] },
+    }),
+    colorProducts: query({
+      description:
+        "The products behind one color of colorTree, most recently bought first, a page at a time. Follow nextCursor until null.",
+      input: colorProductsInput,
+      output: colorProductsOut,
       cache: { tags: [["product"]] },
     }),
     productColor: query({

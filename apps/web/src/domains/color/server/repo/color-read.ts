@@ -1,4 +1,5 @@
 import type {
+  ColorProductsOut,
   ColorTreeOut,
   ProductColorOut,
   SetProductColorInput,
@@ -19,7 +20,7 @@ import {
   standardProductSwatch,
   type ProductColorFamily,
 } from "@cubby/schemas/product-color";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import { isEqual, uniqBy } from "es-toolkit";
 
 import {
@@ -31,9 +32,11 @@ import {
   type ColorBook,
 } from "~/domains/color/server/policy/resolve-color";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { productListFactsOrLiveSql } from "~/domains/product/server/repo/list-facts";
 import { loadTableColorText } from "~/domains/product/server/repo/table-color-text";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
+import { productAcquisitionDateFilterSql } from "~/server/db/computed/expense-aggregate-sql";
 import type { Database } from "~/server/db/database";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -51,6 +54,7 @@ import { loadColorBook, toColorRecord } from "./color";
 import { hasOwnColor, loadNoColor, productColorColumns } from "./color-inputs";
 
 const SAMPLE_PRODUCTS = 6;
+const PRODUCT_PAGE = 50;
 
 const familyShades = () =>
   productColorFamily.options.map((family) => ({
@@ -232,17 +236,61 @@ function treeGroups(
   return [...groups.values()];
 }
 
-export async function readColorTree(
-  db: Database,
-  { family }: { family?: ProductColorFamily },
-): Promise<ColorTreeOut> {
+async function loadTree(db: Database) {
   const [book, brands, tableColors] = await Promise.all([
     loadColorBook(db),
     loadBrands(db),
     loadTableColorText(db),
   ]);
   const products = await loadTreeProducts(db, book, tableColors);
-  const colors = treeGroups(book, products, brands)
+  return { book, products, groups: treeGroups(book, products, brands) };
+}
+
+/** The products a color of the tree counts, by the tree's own grouping. */
+export async function readColorProducts(
+  db: Database,
+  { key, cursor }: { key: string; cursor?: string },
+): Promise<ColorProductsOut> {
+  const { groups } = await loadTree(db);
+  const ids = groups
+    .find((group) => group.key === key)
+    ?.products.map(({ id }) => id);
+  if (!ids?.length) return { products: [], totalCount: 0, nextCursor: null };
+  const offset = Number(cursor ?? 0);
+  const purchasedOn = sql<string | null>`(${productListFactsOrLiveSql(
+    sql`"Product"."id"`,
+    sql`prs."latestPurchaseDate"::date`,
+    productAcquisitionDateFilterSql(product.id),
+  )})::date::text`;
+  const rows = await repositoryQueries(db)
+    .select({ shortcode: product.shortcode, name: product.name, purchasedOn })
+    .from(product)
+    .where(sql`${product.id} = ANY(${uuidArrayParam(ids)})`)
+    .orderBy(
+      sql`${purchasedOn} DESC NULLS LAST`,
+      asc(product.name),
+      asc(product.id),
+    )
+    .limit(PRODUCT_PAGE)
+    .offset(offset);
+  const end = offset + rows.length;
+  return {
+    products: rows.map((row) => ({
+      id: parseShortcodeFor("product", row.shortcode),
+      name: row.name,
+      purchasedOn: row.purchasedOn,
+    })),
+    totalCount: ids.length,
+    nextCursor: rows.length > 0 && end < ids.length ? String(end) : null,
+  };
+}
+
+export async function readColorTree(
+  db: Database,
+  { family }: { family?: ProductColorFamily },
+): Promise<ColorTreeOut> {
+  const { book, products, groups } = await loadTree(db);
+  const colors = groups
     .map((group) => {
       const brandId = group.brand?.id ?? null;
       const shade = {

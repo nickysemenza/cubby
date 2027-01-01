@@ -110,6 +110,29 @@ export const colorTreeOut = z.object({
 });
 export type ColorTreeOut = z.infer<typeof colorTreeOut>;
 
+export const colorProductsInput = z.strictObject({
+  key: z.string().min(1).max(300).describe("A color's key from colorTree."),
+  cursor: z
+    .string()
+    .regex(/^\d{1,9}$/u)
+    .optional()
+    .describe("The previous page's nextCursor."),
+});
+
+export const colorProductsOut = z.object({
+  /** One page, most recently bought first; never bought comes last. */
+  products: z.array(
+    z.object({
+      id: productShortcode,
+      name: z.string(),
+      purchasedOn: z.iso.date().nullable(),
+    }),
+  ),
+  totalCount: z.number().int().nonnegative(),
+  nextCursor: z.string().nullable(),
+});
+export type ColorProductsOut = z.infer<typeof colorProductsOut>;
+
 export const productColorInput = z.strictObject({
   productId: productShortcode,
 });
