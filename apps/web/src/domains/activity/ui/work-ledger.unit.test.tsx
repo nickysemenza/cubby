@@ -71,12 +71,14 @@ function mount(
   initial: WorkLedgerSearch = {},
   initialPriority: typeof row.priority = null,
   executor: typeof row.executor = row.executor,
+  initialPriorityRead: "ready" | "timeout" = "ready",
 ) {
   harness = createBrowserTestHarness();
   const ledgerInputs: OperationWireValue[] = [];
   const priorityInputs: OperationWireValue[] = [];
   let priority = initialPriority;
-  let priorityRead: "ready" | "timeout" | "missing" = "ready";
+  type PriorityRead = "ready" | "timeout" | "missing" | "missing-with-timeout";
+  let priorityRead: PriorityRead = initialPriorityRead;
   const fixtureRow = { ...row, executor };
   const secondCheck = {
     ...fixtureRow,
@@ -98,8 +100,11 @@ function mount(
           ok: true,
           data: {
             items:
-              priorityRead === "missing"
-                ? [secondCheck]
+              priorityRead === "missing" ||
+              priorityRead === "missing-with-timeout"
+                ? priorityRead === "missing"
+                  ? []
+                  : [secondCheck]
                 : id === scopedId
                   ? [
                       {
@@ -120,7 +125,10 @@ function mount(
             nextCursor: null,
             observedAt: now,
             partial:
-              priorityRead === "ready" ? [] : [WORK_PRIORITY_TIMEOUT_WARNING],
+              priorityRead === "timeout" ||
+              priorityRead === "missing-with-timeout"
+                ? [WORK_PRIORITY_TIMEOUT_WARNING]
+                : [],
           },
         };
       }
@@ -260,7 +268,7 @@ function mount(
   return {
     ledgerInputs,
     priorityInputs,
-    setPriorityRead: (state: typeof priorityRead) => {
+    setPriorityRead: (state: PriorityRead) => {
       priorityRead = state;
     },
   };
@@ -402,8 +410,49 @@ it("hides priority controls when the read times out, including for a retained ro
   expect(
     await casebook.findByRole("button", { name: "Undo move up" }),
   ).toBeVisible();
-  await refresh("missing");
+  await refresh("missing-with-timeout");
   await expectNoControls();
+});
+
+it("retains an unavailable priority until the deep-linked row returns with a successful read", async () => {
+  const { setPriorityRead } = mount(
+    { record: itemId },
+    null,
+    row.executor,
+    "timeout",
+  );
+  const casebook = within(
+    screen.getByRole("complementary", { name: "Casebook" }),
+  );
+  const refresh = screen.getByRole("button", { name: "Refresh Work" });
+  const reread = async (state: Parameters<typeof setPriorityRead>[0]) => {
+    setPriorityRead(state);
+    await waitFor(() => expect(refresh).toBeEnabled());
+    fireEvent.click(refresh);
+    await waitFor(() => expect(refresh).toBeEnabled());
+  };
+  const expectRetained = () => {
+    expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull();
+    expect(casebook.getByRole("heading", { name: row.name })).toBeVisible();
+  };
+
+  expect(
+    await casebook.findByRole("heading", { name: row.name }),
+  ).toBeVisible();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Partial coverage" }),
+  );
+  expect(await screen.findByText(WORK_PRIORITY_TIMEOUT_WARNING)).toBeVisible();
+  await reread("missing");
+  expect(screen.queryByText(WORK_PRIORITY_TIMEOUT_WARNING)).toBeNull();
+  expectRetained();
+  expect(casebook.queryByRole("button", { name: "Move up" })).toBeNull();
+
+  await reread("ready");
+  expect(casebook.getByRole("button", { name: "Move up" })).toBeVisible();
+  await reread("missing");
+  expectRetained();
+  expect(casebook.getByRole("button", { name: "Move up" })).toBeVisible();
 });
 
 it("keeps a human check ineligible for move up", async () => {
@@ -444,7 +493,7 @@ it("reads a deep-linked record outside the current page and keeps the ranked wor
 });
 
 it("requires a reason to move an outcome up and passes the returned revision to undo", async () => {
-  const { priorityInputs } = mount();
+  const { priorityInputs, setPriorityRead } = mount();
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
   fireEvent.click(
     await within(casebook).findByRole("button", { name: "Move up" }),
@@ -454,6 +503,7 @@ it("requires a reason to move an outcome up and passes the returned revision to 
   fireEvent.change(within(casebook).getByRole("textbox", { name: "Reason" }), {
     target: { value: "Needed tomorrow" },
   });
+  setPriorityRead("missing");
   fireEvent.click(save);
   await waitFor(() =>
     expect(priorityInputs).toEqual([
@@ -470,6 +520,7 @@ it("requires a reason to move an outcome up and passes the returned revision to 
     name: "Undo move up",
   });
   await waitFor(() => expect(undo).toBeEnabled());
+  expect(screen.queryByRole("button", { name: /Synthetic lamp/ })).toBeNull();
   fireEvent.click(undo);
   await waitFor(() =>
     expect(priorityInputs).toContainEqual({

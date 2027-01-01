@@ -359,33 +359,53 @@ function useLedgerSelection({
   onSearch,
   entries,
   shown,
+  isPriorityUnavailable,
 }: {
   search: WorkLedgerSearch;
   onSearch: SearchChange;
   entries: readonly WorkEntry[];
   shown: readonly WorkEntry[];
+  isPriorityUnavailable: (entry: WorkEntry, retained: boolean) => boolean;
 }) {
   const [selection, setSelection] = useState<{
     entry: WorkEntry;
     record?: string;
+    priorityUnavailable: boolean;
   }>();
   const [explicit, setExplicit] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const ledgerRef = useRef<HTMLElement>(null);
-  const held =
-    selection?.record === search.record ? selection?.entry : undefined;
+  const held = selection?.record === search.record ? selection : undefined;
   const linked = entries.filter((entry) => entry.record?.id === search.record);
   const initial = search.record
     ? (linked.find((entry) => entry.kind === "record") ?? linked[0])
     : shown[0];
-  const selected =
-    (held && (entries.find((entry) => entry.key === held.key) ?? held)) ??
-    initial;
+  const fresh = held
+    ? entries.find((entry) => entry.key === held.entry.key)
+    : initial;
+  const selected = fresh ?? held?.entry;
+  // An absent row cannot establish that its priority is available again.
+  const priorityUnavailable =
+    selected !== undefined &&
+    (isPriorityUnavailable(selected, !fresh) ||
+      (!fresh && held?.priorityUnavailable === true));
   useEffect(() => {
-    if (search.record && selected?.record?.id === search.record && !held) {
-      setSelection({ entry: selected, record: search.record });
+    if (!selected) return;
+    const openedFromLink =
+      !held && search.record && selected.record?.id === search.record;
+    const updatedRecord =
+      selected.kind === "record" &&
+      held?.entry.kind === "record" &&
+      (selected.row !== held.entry.row ||
+        priorityUnavailable !== held.priorityUnavailable);
+    if (openedFromLink || updatedRecord) {
+      setSelection({
+        entry: selected,
+        record: search.record,
+        priorityUnavailable,
+      });
     }
-  }, [held, search.record, selected]);
+  }, [held, priorityUnavailable, search.record, selected]);
 
   const updateFilters: SearchChange = (patch) => {
     setSelection(undefined);
@@ -400,7 +420,11 @@ function useLedgerSelection({
   };
   const pick = (entry: WorkEntry, moveFocus = false) => {
     const record = entry.kind === "record" ? entry.record?.id : undefined;
-    setSelection({ entry, record });
+    setSelection({
+      entry,
+      record,
+      priorityUnavailable: isPriorityUnavailable(entry, false),
+    });
     setExplicit(true);
     if (record !== search.record) onSearch({ record }, true);
     if (moveFocus && window.matchMedia("(max-width: 1023px)").matches)
@@ -433,6 +457,7 @@ function useLedgerSelection({
 
   return {
     selected,
+    priorityUnavailable,
     detailOpen: Boolean(explicit || search.record),
     headingRef,
     ledgerRef,
@@ -440,7 +465,12 @@ function useLedgerSelection({
     close,
     pick,
     retain: () => {
-      if (selected) setSelection({ entry: selected, record: search.record });
+      if (selected)
+        setSelection({
+          entry: selected,
+          record: search.record,
+          priorityUnavailable,
+        });
     },
   };
 }
@@ -843,18 +873,25 @@ export function WorkLedger({
     entries.filter((entry) => matchesWork(entry, search)),
   );
   const shown = groups.flatMap(({ items }) => items);
-  const selection = useLedgerSelection({ entries, shown, search, onSearch });
-  const { selected, detailOpen, close, headingRef } = selection;
+  const selection = useLedgerSelection({
+    entries,
+    shown,
+    search,
+    onSearch,
+    isPriorityUnavailable: (entry, retained) =>
+      entry.kind === "record" &&
+      (pages.some(
+        (page) =>
+          page.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING) &&
+          (retained || page.items.includes(entry.row)),
+      ) ||
+        (entry.record?.id === search.record &&
+          scoped.data?.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING) ===
+            true)),
+  });
+  const { selected, detailOpen, close, headingRef, priorityUnavailable } =
+    selection;
   const record = search.record ? parseShortcode(search.record) : null;
-  const priorityUnavailable =
-    selected?.kind === "record" &&
-    (pages.some(
-      (page) =>
-        page.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING) &&
-        (page.items.includes(selected.row) || !entries.includes(selected)),
-    ) ||
-      (selected.record?.id === search.record &&
-        scoped.data?.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING)));
 
   return (
     <section className="min-w-0" aria-label="Work ledger">
