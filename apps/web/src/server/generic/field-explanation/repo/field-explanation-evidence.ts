@@ -1,7 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
-import { and, asc, eq } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import {
+  parseShortcodeFor,
+  type ShortcodeType,
+} from "@cubby/schemas/values/shortcode";
+import { and, asc, eq, type AnyColumn } from "drizzle-orm";
+import { alias, type PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -79,6 +82,45 @@ function sourcesFromRows<Row>(
   };
 }
 
+type EntityEvidenceRow = Record<string, FieldExplanationEvidenceValue> & {
+  shortcode: string;
+};
+
+function entityEvidenceLoader(
+  entityKind: Entity & ShortcodeType,
+  label: string,
+  query: (
+    db: ReturnType<typeof unwrapDb>,
+    shortcode: string,
+  ) => {
+    limit: (limit: number) => PromiseLike<EntityEvidenceRow[]>;
+  },
+): EvidenceLoader {
+  return async (db, shortcode) => {
+    const rows = await query(unwrapDb(db), shortcode).limit(QUERY_LIMIT);
+    return sourcesFromRows(rows, ({ shortcode, ...value }) => ({
+      label,
+      entity: {
+        entityKind,
+        entityId: parseShortcodeFor(entityKind, shortcode),
+      },
+      value,
+    }));
+  };
+}
+
+function liveEvidenceOwner(
+  owner: PgTable & { shortcode: AnyColumn },
+  shortcode: string,
+  ...related: PgTable[]
+) {
+  return and(
+    eq(owner.shortcode, shortcode),
+    notDeleted(owner),
+    ...related.map(notDeleted),
+  );
+}
+
 export async function loadProductComponentEvidence(
   db: EvidenceDatabase,
   shortcode: string,
@@ -119,161 +161,91 @@ export async function loadProductComponentEvidence(
   }));
 }
 
-const expenseSource = (row: {
-  shortcode: string;
-  name: string;
-  cost: number | null;
-  date: string | null;
-  lineKind: string;
-  future: boolean;
-  productQuantity: number | null;
-}): FieldCountEvidenceSource => ({
-  label: "Expense line",
-  entity: {
-    entityKind: "expense",
-    entityId: parseShortcodeFor("expense", row.shortcode),
-  },
-  value: {
-    name: row.name,
-    cost: row.cost,
-    date: row.date,
-    lineKind: row.lineKind,
-    future: row.future,
-    productQuantity: row.productQuantity,
-  },
-});
-
-export async function loadProductExpenseEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: expense.shortcode,
-      name: expense.name,
-      cost: expenseCostDollarsSql(),
-      date: expense.date,
-      lineKind: expense.lineKind,
-      future: expense.future,
-      productQuantity: expense.productQuantity,
-    })
-    .from(expense)
-    .innerJoin(product, eq(product.id, expense.productId))
-    .where(
-      and(
-        eq(product.shortcode, shortcode),
-        notDeleted(product),
-        notDeleted(expense),
-      ),
-    )
-    .orderBy(asc(expense.date), asc(expense.shortcode))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, expenseSource);
+function expenseEvidenceLoader(
+  owner: typeof product | typeof purchase,
+  ownerId: typeof expense.productId | typeof expense.purchaseId,
+): EvidenceLoader {
+  return entityEvidenceLoader("expense", "Expense line", (db, shortcode) =>
+    db
+      .select({
+        shortcode: expense.shortcode,
+        name: expense.name,
+        cost: expenseCostDollarsSql(),
+        date: expense.date,
+        lineKind: expense.lineKind,
+        future: expense.future,
+        productQuantity: expense.productQuantity,
+      })
+      .from(expense)
+      .innerJoin(owner, eq(owner.id, ownerId))
+      .where(liveEvidenceOwner(owner, shortcode, expense))
+      .orderBy(asc(expense.date), asc(expense.shortcode)),
+  );
 }
 
-export async function loadRecipeMealEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: meal.shortcode,
-      name: meal.name,
-      date: meal.date,
-      mealType: meal.mealType,
-      mealKind: meal.mealKind,
-    })
-    .from(mealRecipe)
-    .innerJoin(recipe, eq(recipe.id, mealRecipe.recipeId))
-    .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
-    .where(
-      and(
-        eq(recipe.shortcode, shortcode),
-        notDeleted(recipe),
-        notDeleted(mealRecipe),
-        notDeleted(meal),
-      ),
-    )
-    .orderBy(asc(meal.date), asc(meal.shortcode))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, (row) => ({
-    label: "Meal-recipe relationship",
-    entity: {
-      entityKind: "meal",
-      entityId: parseShortcodeFor("meal", row.shortcode),
-    },
-    value: {
-      name: row.name,
-      date: row.date,
-      mealType: row.mealType,
-      mealKind: row.mealKind,
-    },
-  }));
-}
+export const loadProductExpenseEvidence = expenseEvidenceLoader(
+  product,
+  expense.productId,
+);
 
-export async function loadIngredientRecipeEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .selectDistinct({ shortcode: recipe.shortcode, name: recipe.name })
-    .from(recipeSectionIngredient)
-    .innerJoin(
-      ingredient,
-      eq(ingredient.id, recipeSectionIngredient.ingredientId),
-    )
-    .innerJoin(
-      recipeSection,
-      eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
-    )
-    .innerJoin(recipe, eq(recipe.id, recipeSection.recipeId))
-    .where(
-      and(
-        eq(ingredient.shortcode, shortcode),
-        notDeleted(ingredient),
-        notDeleted(recipeSectionIngredient),
-        notDeleted(recipeSection),
-        notDeleted(recipe),
-      ),
-    )
-    .orderBy(asc(recipe.name), asc(recipe.shortcode))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, (row) => ({
-    label: "Recipe using ingredient",
-    entity: {
-      entityKind: "recipe",
-      entityId: parseShortcodeFor("recipe", row.shortcode),
-    },
-    value: { name: row.name },
-  }));
-}
+export const loadRecipeMealEvidence = entityEvidenceLoader(
+  "meal",
+  "Meal-recipe relationship",
+  (db, shortcode) =>
+    db
+      .select({
+        shortcode: meal.shortcode,
+        name: meal.name,
+        date: meal.date,
+        mealType: meal.mealType,
+        mealKind: meal.mealKind,
+      })
+      .from(mealRecipe)
+      .innerJoin(recipe, eq(recipe.id, mealRecipe.recipeId))
+      .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+      .where(liveEvidenceOwner(recipe, shortcode, mealRecipe, meal))
+      .orderBy(asc(meal.date), asc(meal.shortcode)),
+);
 
-export async function loadCookbookRecipeEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({ shortcode: recipe.shortcode, name: recipe.name })
-    .from(recipe)
-    .innerJoin(cookbook, eq(cookbook.id, recipe.cookbookId))
-    .where(
-      and(
-        eq(cookbook.shortcode, shortcode),
-        notDeleted(cookbook),
-        notDeleted(recipe),
-      ),
-    )
-    .orderBy(asc(recipe.name), asc(recipe.shortcode))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, (row) => ({
-    label: "Imported live recipe",
-    entity: {
-      entityKind: "recipe",
-      entityId: parseShortcodeFor("recipe", row.shortcode),
-    },
-    value: { name: row.name },
-  }));
-}
+export const loadIngredientRecipeEvidence = entityEvidenceLoader(
+  "recipe",
+  "Recipe using ingredient",
+  (db, shortcode) =>
+    db
+      .selectDistinct({ shortcode: recipe.shortcode, name: recipe.name })
+      .from(ingredient)
+      .innerJoin(
+        recipeSectionIngredient,
+        eq(recipeSectionIngredient.ingredientId, ingredient.id),
+      )
+      .innerJoin(
+        recipeSection,
+        eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
+      )
+      .innerJoin(recipe, eq(recipe.id, recipeSection.recipeId))
+      .where(
+        liveEvidenceOwner(
+          ingredient,
+          shortcode,
+          recipeSectionIngredient,
+          recipeSection,
+          recipe,
+        ),
+      )
+      .orderBy(asc(recipe.name), asc(recipe.shortcode)),
+);
+
+export const loadCookbookRecipeEvidence = entityEvidenceLoader(
+  "recipe",
+  "Imported live recipe",
+  (db, shortcode) =>
+    db
+      .select({ shortcode: recipe.shortcode, name: recipe.name })
+      .from(recipe)
+      .innerJoin(cookbook, eq(cookbook.id, recipe.cookbookId))
+      .where(liveEvidenceOwner(cookbook, shortcode, recipe))
+      .orderBy(asc(recipe.name), asc(recipe.shortcode)),
+);
 
 type JsonPreview = { value: FieldExplanationEvidenceValue; truncated: boolean };
 
@@ -350,147 +322,74 @@ export async function loadCookbookSourceRecipeEvidence(
   };
 }
 
-export async function loadVendorPurchaseEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: purchase.shortcode,
-      orderId: purchase.orderId,
-      displayLabel: purchase.displayLabel,
-      date: purchase.date,
-    })
-    .from(purchase)
-    .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
-    .where(
-      and(
-        eq(vendor.shortcode, shortcode),
-        notDeleted(vendor),
-        notDeleted(purchase),
-      ),
-    )
-    .orderBy(asc(purchase.date), asc(purchase.shortcode))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, (row) => ({
-    label: "Purchase",
-    entity: {
-      entityKind: "purchase",
-      entityId: parseShortcodeFor("purchase", row.shortcode),
-    },
-    value: {
-      orderId: row.orderId,
-      displayLabel: row.displayLabel,
-      date: row.date,
-    },
-  }));
-}
+export const loadVendorPurchaseEvidence = entityEvidenceLoader(
+  "purchase",
+  "Purchase",
+  (db, shortcode) =>
+    db
+      .select({
+        shortcode: purchase.shortcode,
+        orderId: purchase.orderId,
+        displayLabel: purchase.displayLabel,
+        date: purchase.date,
+      })
+      .from(purchase)
+      .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
+      .where(liveEvidenceOwner(vendor, shortcode, purchase))
+      .orderBy(asc(purchase.date), asc(purchase.shortcode)),
+);
 
-export async function loadPurchaseExpenseEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: expense.shortcode,
-      name: expense.name,
-      cost: expenseCostDollarsSql(),
-      date: expense.date,
-      lineKind: expense.lineKind,
-      future: expense.future,
-      productQuantity: expense.productQuantity,
-    })
-    .from(expense)
-    .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
-    .where(
-      and(
-        eq(purchase.shortcode, shortcode),
-        notDeleted(purchase),
-        notDeleted(expense),
-      ),
-    )
-    .orderBy(asc(expense.date), asc(expense.shortcode))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, expenseSource);
-}
+export const loadPurchaseExpenseEvidence = expenseEvidenceLoader(
+  purchase,
+  expense.purchaseId,
+);
 
-export async function loadPurchaseDocumentEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: image.shortcode,
-      filename: image.filename,
-      documentKind: entityAttachment.documentKind,
-    })
-    .from(entityAttachment)
-    .innerJoin(purchase, eq(purchase.id, entityAttachment.entityId))
-    .innerJoin(image, eq(image.id, entityAttachment.imageId))
-    .where(
-      and(
-        eq(purchase.shortcode, shortcode),
-        notDeleted(purchase),
-        notDeleted(entityAttachment),
-        notDeleted(image),
+export const loadPurchaseDocumentEvidence = entityEvidenceLoader(
+  "image",
+  "Purchase document",
+  (db, shortcode) =>
+    db
+      .select({
+        shortcode: image.shortcode,
+        filename: image.filename,
+        documentKind: entityAttachment.documentKind,
+      })
+      .from(entityAttachment)
+      .innerJoin(purchase, eq(purchase.id, entityAttachment.entityId))
+      .innerJoin(image, eq(image.id, entityAttachment.imageId))
+      .where(liveEvidenceOwner(purchase, shortcode, entityAttachment, image))
+      .orderBy(
+        asc(entityAttachment.sortOrder),
+        asc(entityAttachment.createdAt),
       ),
-    )
-    .orderBy(asc(entityAttachment.sortOrder), asc(entityAttachment.createdAt))
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, (row) => ({
-    label: "Purchase document",
-    entity: {
-      entityKind: "image",
-      entityId: parseShortcodeFor("image", row.shortcode),
-    },
-    value: { filename: row.filename, documentKind: row.documentKind },
-  }));
-}
+);
 
-export async function loadFinancialAccountTransactionEvidence(
-  db: EvidenceDatabase,
-  shortcode: string,
-): Promise<FieldCountEvidence> {
-  const rows = await unwrapDb(db)
-    .select({
-      shortcode: financialTransaction.shortcode,
-      amount: minorToDollarsSql(financialTransaction.amount, "numeric").mapWith(
-        Number,
+export const loadFinancialAccountTransactionEvidence = entityEvidenceLoader(
+  "financialTransaction",
+  "Financial transaction",
+  (db, shortcode) =>
+    db
+      .select({
+        shortcode: financialTransaction.shortcode,
+        amount: minorToDollarsSql(
+          financialTransaction.amount,
+          "numeric",
+        ).mapWith(Number),
+        status: financialTransaction.status,
+        transactionDate: financialTransaction.transactionDate,
+        postedDate: financialTransaction.postedDate,
+        merchant: financialTransaction.merchant,
+      })
+      .from(financialTransaction)
+      .innerJoin(
+        financialAccount,
+        eq(financialAccount.id, financialTransaction.accountId),
+      )
+      .where(
+        liveEvidenceOwner(financialAccount, shortcode, financialTransaction),
+      )
+      .orderBy(
+        asc(financialTransaction.transactionDate),
+        asc(financialTransaction.shortcode),
       ),
-      status: financialTransaction.status,
-      transactionDate: financialTransaction.transactionDate,
-      postedDate: financialTransaction.postedDate,
-      merchant: financialTransaction.merchant,
-    })
-    .from(financialTransaction)
-    .innerJoin(
-      financialAccount,
-      eq(financialAccount.id, financialTransaction.accountId),
-    )
-    .where(
-      and(
-        eq(financialAccount.shortcode, shortcode),
-        notDeleted(financialAccount),
-        notDeleted(financialTransaction),
-      ),
-    )
-    .orderBy(
-      asc(financialTransaction.transactionDate),
-      asc(financialTransaction.shortcode),
-    )
-    .limit(QUERY_LIMIT);
-  return sourcesFromRows(rows, (row) => ({
-    label: "Financial transaction",
-    entity: {
-      entityKind: "financialTransaction",
-      entityId: parseShortcodeFor("financialTransaction", row.shortcode),
-    },
-    value: {
-      amount: row.amount,
-      status: row.status,
-      transactionDate: row.transactionDate,
-      postedDate: row.postedDate,
-      merchant: row.merchant,
-    },
-  }));
-}
+);

@@ -11448,11 +11448,6 @@ async function applyBankOrderFold(
     };
   }
 
-  const activeSurvivorExpenses: readonly (typeof expense.$inferSelect)[] =
-    survivorExpenses;
-  const promotedTransactions: (typeof financialTransaction.$inferSelect)[] = [];
-  const supersededIds = new Set<string>();
-
   const [verifiedSurvivorAllocAccounts, verifiedBankAllocAccounts] =
     await Promise.all([
       loadAllocationAccountsForAllocations(tx, grossSurvivorAllocs),
@@ -11490,6 +11485,199 @@ async function applyBankOrderFold(
       actualMinor: preFoldRefusal.actualMinor,
     };
   }
+
+  const bankAmountMismatch = {
+    kind: "conservation_mismatch",
+    reason: "bank_duplicate_amount_mismatch",
+    observationId: observation.id,
+    purchaseId: survivorRow.id,
+    expectedMinor: survivorTotalMinor,
+    actualMinor: bankSettledMinor,
+  } as const;
+
+  class BankOrderFoldAbort extends Error {
+    constructor(readonly result: ReconcilePurchaseOrderResult) {
+      super(result.kind);
+    }
+  }
+
+  const commitFold = async (revision?: {
+    metadataProtectedIds: ReadonlySet<string>;
+    priorOtherObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
+    verifiedBankTxs: readonly (typeof financialTransaction.$inferSelect)[];
+  }): Promise<ReconcilePurchaseOrderResult> => {
+    try {
+      return await withTransaction(tx, async (foldTx) => {
+        const foldDb = databaseForTransaction(foldTx);
+        const purchaseIds = [survivorRow.id, bankDuplicateRow.id];
+        const priorSources = revision
+          ? null
+          : await readFoldSources(foldDb, purchaseIds);
+        const provenance = buildOrderProvenance(eventKey, observation.id);
+        const { value } = await withWriteReceipt(
+          foldTx,
+          {
+            section: "bank-order-fold",
+            entityKind: "purchase",
+            survivorId: survivorRow.id,
+            donorIds: [bankDuplicateRow.id],
+            actor,
+          },
+          (writeReceiptId) =>
+            withInTransactionForeignPurchaseFx(foldDb, actor, async () => {
+              if (revision) {
+                const rewritten = await rewriteOrderExpensesFromRevision(
+                  foldDb,
+                  {
+                    observation,
+                    eventKey,
+                    scopeDecisions,
+                    existingRow: survivorRow,
+                    existingItemLines: survivorVendorExpenses,
+                    metadataProtectedIds: revision.metadataProtectedIds,
+                    priorOtherObs: revision.priorOtherObs,
+                    booking,
+                    enrichment,
+                    orderDate,
+                    orderTotalMinor,
+                    provenance,
+                    actor,
+                  },
+                );
+                if (!rewritten)
+                  throw new BankOrderFoldAbort(bankAmountMismatch);
+              }
+
+              const activeExpenses = revision
+                ? await readExpensesOf(repositoryQueries(foldDb), [
+                    survivorRow.id,
+                  ])
+                : survivorExpenses;
+              const sources =
+                priorSources ?? (await readFoldSources(foldDb, purchaseIds));
+              // Only the gross lump is replaced. The fold carries the paired
+              // credit, allocations, accepted source links and metadata atomically.
+              const gross = bankDuplicateExpenses.filter(
+                (row) => !bankRefundIds.has(row.id),
+              );
+              const retired = await retireMatchingBankLumpFromLoaded(
+                foldDb,
+                activeExpenses.filter((row) => !survivorRefundIds.has(row.id)),
+                gross,
+                actor,
+                allowDirectMismatchFold
+                  ? { matchTotalMinor: bankSettledMinor }
+                  : undefined,
+              );
+              if (!retired) {
+                if (revision) {
+                  throw createAppError(
+                    "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+                    "Bank duplicate lump could not be retired after applying the revised order receipt.",
+                  );
+                }
+                throw new BankOrderFoldAbort({
+                  kind: "conservation_mismatch",
+                  reason: "bank_lump_not_replaceable",
+                  observationId: observation.id,
+                  purchaseId: survivorRow.id,
+                  expectedMinor: survivorTotalMinor,
+                  actualMinor: sumMinor(gross.map((row) => row.cost ?? 0n)),
+                });
+              }
+              await foldChargeInto(
+                foldTx,
+                bankDuplicateRow.id,
+                survivorRow.id,
+                actor,
+              );
+              await validateProductPolicy(foldTx, {
+                purchaseId: survivorRow.id,
+              });
+              if (revision && revision.verifiedBankTxs.length > 0) {
+                await promoteOrderProvenTransactions(foldDb, {
+                  purchaseId: survivorRow.id,
+                  transactions: revision.verifiedBankTxs,
+                  actor,
+                });
+              }
+              const [current] = await repositoryQueries(foldDb)
+                .select()
+                .from(purchase)
+                .where(eq(purchase.id, survivorRow.id));
+              await applyPurchaseEnrichment(
+                foldDb,
+                current!,
+                enrichment,
+                actor,
+                {
+                  provenance,
+                },
+              );
+              if (
+                isForeignCurrency(effectiveCurrency) &&
+                foreignCoverageComplete
+              ) {
+                await snapForeignPurchasesFxAfterCommit(foldDb, [
+                  survivorRow.id,
+                ]);
+              }
+              await bindFoldSources(foldDb, {
+                observation,
+                survivorRow,
+                effectiveVendorId,
+                enrichment,
+                sources,
+                supersededIds: new Set(
+                  revision?.priorOtherObs.map((row) => row.id),
+                ),
+                windowDays: input.windowDays,
+                actor,
+              });
+              await verifyFoldBindings(
+                foldDb,
+                [...sources, observation],
+                survivorRow.id,
+              );
+              await promoteSettledPurchaseIfProven(foldDb, {
+                purchaseId: survivorRow.id,
+                vendorRow,
+                observation,
+                candidate,
+                canonOrderId: enrichment.orderId ?? null,
+                purchaserId,
+                eventKey,
+                actor,
+              });
+              await logAuditEntry(foldDb, actor, {
+                entityKind: "purchase",
+                entityId: survivorRow.id,
+                action: "update",
+                changes: {
+                  mergedFrom: { from: null, to: [bankDuplicateRow.id] },
+                  mergeReceiptId: { from: null, to: writeReceiptId },
+                },
+              });
+              await closeFoldedPurchases(foldDb, survivorRow.id, [
+                bankDuplicateRow.id,
+              ]);
+              return {
+                kind: "merged_duplicate" as const,
+                purchaseId: survivorRow.id,
+                purchaseShortcode: survivorRow.shortcode,
+                mergedPurchaseId: bankDuplicateRow.id,
+                mergedPurchaseShortcode: bankDuplicateRow.shortcode,
+                transferredAllocations: bankDuplicateAllocs.length,
+              };
+            }),
+        );
+        return value;
+      });
+    } catch (error) {
+      if (error instanceof BankOrderFoldAbort) return error.result;
+      throw error;
+    }
+  };
 
   if (
     bankSettledMinor !== 0n &&
@@ -11623,310 +11811,15 @@ async function applyBankOrderFold(
       }
     }
 
-    if (!verifiedBankTxs) {
-      return {
-        kind: "conservation_mismatch",
-        reason: "bank_duplicate_amount_mismatch",
-        observationId: observation.id,
-        purchaseId: survivorRow.id,
-        expectedMinor: survivorTotalMinor,
-        actualMinor: bankSettledMinor,
-      };
-    }
-
-    const foldRevisionRollback = Symbol("bank_order_fold_abort");
-    class BankOrderFoldAbort extends Error {
-      constructor(readonly result: ReconcilePurchaseOrderResult) {
-        super(String(foldRevisionRollback));
-      }
-    }
-    try {
-      return await withTransaction(tx, async (foldTx) => {
-        const foldDb = databaseForTransaction(foldTx);
-        const { value: result } = await withWriteReceipt(
-          foldTx,
-          {
-            section: "bank-order-fold",
-            entityKind: "purchase",
-            survivorId: survivorRow.id,
-            donorIds: [bankDuplicateRow.id],
-            actor,
-          },
-          (writeReceiptId) =>
-            withInTransactionForeignPurchaseFx(foldDb, actor, async () => {
-              const rewritten = await rewriteOrderExpensesFromRevision(foldDb, {
-                observation,
-                eventKey,
-                scopeDecisions,
-                existingRow: survivorRow,
-                existingItemLines: survivorVendorExpenses,
-                metadataProtectedIds: revisionProtection.metadataProtectedIds,
-                priorOtherObs,
-                booking,
-                enrichment,
-                orderDate,
-                orderTotalMinor,
-                provenance: buildOrderProvenance(eventKey, observation.id),
-                actor,
-              });
-              if (!rewritten) {
-                throw new BankOrderFoldAbort({
-                  kind: "conservation_mismatch",
-                  reason: "bank_duplicate_amount_mismatch",
-                  observationId: observation.id,
-                  purchaseId: survivorRow.id,
-                  expectedMinor: survivorTotalMinor,
-                  actualMinor: bankSettledMinor,
-                });
-              }
-
-              const activeExpenses = await readExpensesOf(
-                repositoryQueries(foldDb),
-                [survivorRow.id],
-              );
-              const sources = await readFoldSources(foldDb, [
-                survivorRow.id,
-                bankDuplicateRow.id,
-              ]);
-              const gross = bankDuplicateExpenses.filter(
-                (row) => !bankRefundIds.has(row.id),
-              );
-              const retired = await retireMatchingBankLumpFromLoaded(
-                foldDb,
-                activeExpenses.filter((row) => !survivorRefundIds.has(row.id)),
-                gross,
-                actor,
-                allowDirectMismatchFold
-                  ? { matchTotalMinor: bankSettledMinor }
-                  : undefined,
-              );
-              if (!retired) {
-                throw createAppError(
-                  "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
-                  "Bank duplicate lump could not be retired after applying the revised order receipt.",
-                );
-              }
-              await foldChargeInto(
-                foldTx,
-                bankDuplicateRow.id,
-                survivorRow.id,
-                actor,
-              );
-              await validateProductPolicy(foldTx, {
-                purchaseId: survivorRow.id,
-              });
-              if (verifiedBankTxs.length > 0) {
-                await promoteOrderProvenTransactions(foldDb, {
-                  purchaseId: survivorRow.id,
-                  transactions: verifiedBankTxs,
-                  actor,
-                });
-              }
-              const [current] = await repositoryQueries(foldDb)
-                .select()
-                .from(purchase)
-                .where(eq(purchase.id, survivorRow.id));
-              await applyPurchaseEnrichment(
-                foldDb,
-                current!,
-                enrichment,
-                actor,
-                {
-                  provenance: buildOrderProvenance(eventKey, observation.id),
-                },
-              );
-              if (
-                isForeignCurrency(effectiveCurrency) &&
-                foreignCoverageComplete
-              ) {
-                await snapForeignPurchasesFxAfterCommit(foldDb, [
-                  survivorRow.id,
-                ]);
-              }
-              await bindFoldSources(foldDb, {
-                observation,
-                survivorRow,
-                effectiveVendorId,
-                enrichment,
-                sources,
-                supersededIds: new Set(priorOtherObs.map((p) => p.id)),
-                windowDays: input.windowDays,
-                actor,
-              });
-              await verifyFoldBindings(
-                foldDb,
-                [...sources, observation],
-                survivorRow.id,
-              );
-              await promoteSettledPurchaseIfProven(foldDb, {
-                purchaseId: survivorRow.id,
-                vendorRow,
-                observation,
-                candidate,
-                canonOrderId: enrichment.orderId ?? null,
-                purchaserId,
-                eventKey,
-                actor,
-              });
-              await logAuditEntry(foldDb, actor, {
-                entityKind: "purchase",
-                entityId: survivorRow.id,
-                action: "update",
-                changes: {
-                  mergedFrom: { from: null, to: [bankDuplicateRow.id] },
-                  mergeReceiptId: { from: null, to: writeReceiptId },
-                },
-              });
-              await closeFoldedPurchases(foldDb, survivorRow.id, [
-                bankDuplicateRow.id,
-              ]);
-              return {
-                kind: "merged_duplicate" as const,
-                purchaseId: survivorRow.id,
-                purchaseShortcode: survivorRow.shortcode,
-                mergedPurchaseId: bankDuplicateRow.id,
-                mergedPurchaseShortcode: bankDuplicateRow.shortcode,
-                transferredAllocations: bankDuplicateAllocs.length,
-              };
-            }),
-        );
-        return result;
-      });
-    } catch (error) {
-      if (error instanceof BankOrderFoldAbort) return error.result;
-      throw error;
-    }
-  }
-
-  class BankOrderFoldUnreplaceable extends Error {
-    constructor(readonly result: ReconcilePurchaseOrderResult) {
-      super("bank_lump_not_replaceable");
-    }
-  }
-  try {
-    return await withTransaction(tx, async (foldTx) => {
-      const foldDb = databaseForTransaction(foldTx);
-      const sources = await readFoldSources(foldDb, [
-        survivorRow.id,
-        bankDuplicateRow.id,
-      ]);
-      const gross = bankDuplicateExpenses.filter(
-        (row) => !bankRefundIds.has(row.id),
-      );
-      const { value: result } = await withWriteReceipt(
-        foldTx,
-        {
-          section: "bank-order-fold",
-          entityKind: "purchase",
-          survivorId: survivorRow.id,
-          donorIds: [bankDuplicateRow.id],
-          actor,
-        },
-        (writeReceiptId) =>
-          withInTransactionForeignPurchaseFx(foldDb, actor, async () => {
-            // Only the gross lump is replaced. The shared fold carries the paired
-            // credit, allocations, accepted source links and metadata atomically.
-            const retired = await retireMatchingBankLumpFromLoaded(
-              foldDb,
-              activeSurvivorExpenses.filter(
-                (row) => !survivorRefundIds.has(row.id),
-              ),
-              gross,
-              actor,
-              allowDirectMismatchFold
-                ? { matchTotalMinor: bankSettledMinor }
-                : undefined,
-            );
-            if (!retired) {
-              throw new BankOrderFoldUnreplaceable({
-                kind: "conservation_mismatch",
-                reason: "bank_lump_not_replaceable",
-                observationId: observation.id,
-                purchaseId: survivorRow.id,
-                expectedMinor: survivorTotalMinor,
-                actualMinor: sumMinor(gross.map((row) => row.cost ?? 0n)),
-              });
-            }
-            await foldChargeInto(
-              foldTx,
-              bankDuplicateRow.id,
-              survivorRow.id,
-              actor,
-            );
-            await validateProductPolicy(foldTx, { purchaseId: survivorRow.id });
-            if (promotedTransactions.length > 0) {
-              await promoteOrderProvenTransactions(foldDb, {
-                purchaseId: survivorRow.id,
-                transactions: promotedTransactions,
-                actor,
-              });
-            }
-            const [current] = await repositoryQueries(foldDb)
-              .select()
-              .from(purchase)
-              .where(eq(purchase.id, survivorRow.id));
-            await applyPurchaseEnrichment(foldDb, current!, enrichment, actor, {
-              provenance: buildOrderProvenance(eventKey, observation.id),
-            });
-            if (
-              isForeignCurrency(effectiveCurrency) &&
-              foreignCoverageComplete
-            ) {
-              await snapForeignPurchasesFxAfterCommit(foldDb, [survivorRow.id]);
-            }
-            await bindFoldSources(foldDb, {
-              observation,
-              survivorRow,
-              effectiveVendorId,
-              enrichment,
-              sources,
-              supersededIds,
-              windowDays: input.windowDays,
-              actor,
-            });
-            await verifyFoldBindings(
-              foldDb,
-              [...sources, observation],
-              survivorRow.id,
-            );
-            await promoteSettledPurchaseIfProven(foldDb, {
-              purchaseId: survivorRow.id,
-              vendorRow,
-              observation,
-              candidate,
-              canonOrderId: enrichment.orderId ?? null,
-              purchaserId,
-              eventKey,
-              actor,
-            });
-            await logAuditEntry(foldDb, actor, {
-              entityKind: "purchase",
-              entityId: survivorRow.id,
-              action: "update",
-              changes: {
-                mergedFrom: { from: null, to: [bankDuplicateRow.id] },
-                mergeReceiptId: { from: null, to: writeReceiptId },
-              },
-            });
-            await closeFoldedPurchases(foldDb, survivorRow.id, [
-              bankDuplicateRow.id,
-            ]);
-            return {
-              kind: "merged_duplicate" as const,
-              purchaseId: survivorRow.id,
-              purchaseShortcode: survivorRow.shortcode,
-              mergedPurchaseId: bankDuplicateRow.id,
-              mergedPurchaseShortcode: bankDuplicateRow.shortcode,
-              transferredAllocations: bankDuplicateAllocs.length,
-            };
-          }),
-      );
-      return result;
+    if (!verifiedBankTxs) return bankAmountMismatch;
+    return commitFold({
+      metadataProtectedIds: revisionProtection.metadataProtectedIds,
+      priorOtherObs,
+      verifiedBankTxs,
     });
-  } catch (error) {
-    if (error instanceof BankOrderFoldUnreplaceable) return error.result;
-    throw error;
   }
+
+  return commitFold();
 }
 
 /** Live charges of one account and amount within the posting window of a day. */

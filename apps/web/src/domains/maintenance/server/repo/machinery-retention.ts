@@ -12,7 +12,16 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
-import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  isNull,
+  isNotNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
@@ -196,6 +205,59 @@ type RetentionBatchOutcome = {
   more: boolean;
 };
 
+type RetentionWindowOptions = { now?: Date; batchSize?: number };
+
+const cutoffDaysAgo = (now: Date, days: number): SQL =>
+  utcTimestamp(new Date(now.getTime() - days * DAY_MS));
+
+async function countRetentionChanges(
+  db: Database,
+  mutations: SQL,
+): Promise<number> {
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH ${mutations}
+    SELECT count(*)::int AS affected FROM changed
+  `);
+  return rows[0]?.affected ?? 0;
+}
+
+async function applyRetentionBatch(
+  db: Database,
+  batchSize: number,
+  mutations: SQL,
+): Promise<RetentionBatchOutcome> {
+  const affected = await countRetentionChanges(db, mutations);
+  return { affected, more: affected >= batchSize };
+}
+
+function updateRetainedRunBatch(
+  db: Database,
+  batchSize: number,
+  predicate: SQL,
+  assignments: SQL,
+): Promise<RetentionBatchOutcome> {
+  return applyRetentionBatch(
+    db,
+    batchSize,
+    sql`
+    targets AS (
+      SELECT r.id
+      FROM "Run" r
+      WHERE ${predicate}
+      LIMIT ${batchSize}
+      FOR UPDATE OF r SKIP LOCKED
+    ),
+    changed AS (
+      UPDATE "Run" r
+      SET ${assignments}
+      FROM targets t
+      WHERE r.id = t.id
+      RETURNING r.id
+    )
+  `,
+  );
+}
+
 type ImageEventPruneCursor = {
   occurredAt: string;
   id: string;
@@ -249,26 +311,25 @@ type MachineryRetentionPage = RetentionCounts & {
  */
 export async function pruneRetiredAndEphemeralAnswers(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const cutoff = new Date(
-    now.getTime() - EPHEMERAL_ANSWER_RETENTION_DAYS * DAY_MS,
-  );
+  const cutoff = cutoffDaysAgo(now, EPHEMERAL_ANSWER_RETENTION_DAYS);
   const turnCutoff = new Date(
     now.getTime() - AGENT_TURN_ANSWER_RETENTION_HOURS * HOUR_MS,
   );
   const legacyTurnCutoff = new Date(
     now.getTime() - AGENT_TURN_LEGACY_ANSWER_RETENTION_HOURS * HOUR_MS,
   );
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH doomed AS (
+  return applyRetentionBatch(
+    db,
+    batchSize,
+    sql`
+    doomed AS (
       SELECT a."inputHash"
       FROM "Answer" a
       WHERE a.feature = ANY(${textArrayParam(RETIRED_ANSWER_FEATURES)})
         OR a.feature LIKE ${"legacy:%"}
-        OR (a.feature = ${"semantic-query"} AND a."createdAt" < ${utcTimestamp(cutoff)})
+        OR (a.feature = ${"semantic-query"} AND a."createdAt" < ${cutoff})
         OR (
           a.feature = ${PURCHASE_AGENT_TURN_FEATURE}
           AND (
@@ -294,16 +355,14 @@ export async function pruneRetiredAndEphemeralAnswers(
       LIMIT ${batchSize}
       FOR UPDATE OF a SKIP LOCKED
     ),
-    removed AS (
+    changed AS (
       DELETE FROM "Answer" a
       USING doomed d
       WHERE a."inputHash" = d."inputHash"
       RETURNING a."inputHash"
     )
-    SELECT count(*)::int AS affected FROM removed
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+  `,
+  );
 }
 
 /**
@@ -422,35 +481,35 @@ export async function rollupOldAiUsage(
  */
 export async function stripOldRunInputs(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const discoveryCutoff = new Date(
-    now.getTime() - MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
+  const discoveryCutoff = cutoffDaysAgo(
+    now,
+    MAIL_DISCOVERY_INPUT_RETENTION_DAYS,
   );
-  const failedDiscoveryCutoff = new Date(
-    now.getTime() - FAILED_MAIL_DISCOVERY_INPUT_RETENTION_DAYS * DAY_MS,
+  const failedDiscoveryCutoff = cutoffDaysAgo(
+    now,
+    FAILED_MAIL_DISCOVERY_INPUT_RETENTION_DAYS,
   );
-  const failedRefreshCutoff = new Date(
-    now.getTime() - FAILED_AI_REFRESH_INPUT_RETENTION_DAYS * DAY_MS,
+  const failedRefreshCutoff = cutoffDaysAgo(
+    now,
+    FAILED_AI_REFRESH_INPUT_RETENTION_DAYS,
   );
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH targets AS (
-      SELECT r.id
-      FROM "Run" r
-      WHERE r.input IS NOT NULL
+  return updateRetainedRunBatch(
+    db,
+    batchSize,
+    sql`r.input IS NOT NULL
         AND (
           (
             r.purpose = ${runPurpose.enum.mail_discovery}
             AND (
               (
                 r.status = ${runStatus.enum.completed}
-                AND coalesce(r."endedAt", r."createdAt") < ${utcTimestamp(discoveryCutoff)}
+                AND coalesce(r."endedAt", r."createdAt") < ${discoveryCutoff}
               )
               OR (
                 r.status = ${runStatus.enum.failed}
-                AND coalesce(r."endedAt", r."createdAt") < ${utcTimestamp(failedDiscoveryCutoff)}
+                AND coalesce(r."endedAt", r."createdAt") < ${failedDiscoveryCutoff}
               )
             )
             AND NOT EXISTS (
@@ -465,23 +524,11 @@ export async function stripOldRunInputs(
           OR (
             r.purpose = ${runPurpose.enum.ai_refresh}
             AND r.status = ANY(${textArrayParam([runStatus.enum.failed, runStatus.enum.cancelled])})
-            AND coalesce(r."endedAt", r."createdAt") < ${utcTimestamp(failedRefreshCutoff)}
+            AND coalesce(r."endedAt", r."createdAt") < ${failedRefreshCutoff}
           )
-        )
-      LIMIT ${batchSize}
-      FOR UPDATE OF r SKIP LOCKED
-    ),
-    stripped AS (
-      UPDATE "Run" r
-      SET input = NULL
-      FROM targets t
-      WHERE r.id = t.id
-      RETURNING r.id
-    )
-    SELECT count(*)::int AS affected FROM stripped
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+        )`,
+    sql`input = NULL`,
+  );
 }
 
 /**
@@ -491,38 +538,24 @@ export async function stripOldRunInputs(
  */
 export async function compactFinishedMailDiscoveryProgress(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const discoveryCutoff = new Date(
-    now.getTime() - MAIL_DISCOVERY_PROGRESS_RETENTION_DAYS * DAY_MS,
+  const discoveryCutoff = cutoffDaysAgo(
+    now,
+    MAIL_DISCOVERY_PROGRESS_RETENTION_DAYS,
   );
   const compactKeys = textArrayParam(MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS);
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH targets AS (
-      SELECT id
-      FROM "Run"
-      WHERE purpose = ${runPurpose.enum.mail_discovery}
+  return updateRetainedRunBatch(
+    db,
+    batchSize,
+    sql`purpose = ${runPurpose.enum.mail_discovery}
         AND status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-        AND coalesce("endedAt", "createdAt") < ${utcTimestamp(discoveryCutoff)}
+        AND coalesce("endedAt", "createdAt") < ${discoveryCutoff}
         AND progress IS NOT NULL
         AND jsonb_typeof(progress) = 'object'
-        AND progress ?| ${compactKeys}
-      LIMIT ${batchSize}
-      FOR UPDATE SKIP LOCKED
-    ),
-    compacted AS (
-      UPDATE "Run" r
-      SET progress = r.progress - ${compactKeys}
-      FROM targets t
-      WHERE r.id = t.id
-      RETURNING r.id
-    )
-    SELECT count(*)::int AS affected FROM compacted
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+        AND progress ?| ${compactKeys}`,
+    sql`progress = r.progress - ${compactKeys}`,
+  );
 }
 
 /**
@@ -533,46 +566,28 @@ export async function compactFinishedMailDiscoveryProgress(
  */
 async function clearEndedRunLiveProgress(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const cutoff = new Date(
-    now.getTime() - ENDED_RUN_LIVE_PROGRESS_RETENTION_DAYS * DAY_MS,
-  );
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH targets AS (
-      SELECT id
-      FROM "Run"
-      WHERE status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-        AND coalesce("endedAt", "createdAt") < ${utcTimestamp(cutoff)}
+  const cutoff = cutoffDaysAgo(now, ENDED_RUN_LIVE_PROGRESS_RETENTION_DAYS);
+  return updateRetainedRunBatch(
+    db,
+    batchSize,
+    sql`status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+        AND coalesce("endedAt", "createdAt") < ${cutoff}
         AND (
           "progressHistory" IS NOT NULL
           OR (
             "liveProgress" IS NOT NULL
             AND NOT ("liveProgress" ? 'work')
           )
-        )
-      LIMIT ${batchSize}
-      FOR UPDATE SKIP LOCKED
-    ),
-    cleared AS (
-      UPDATE "Run" r
-      SET
-        "progressHistory" = NULL,
+        )`,
+    sql`"progressHistory" = NULL,
         "liveProgress" = CASE
           WHEN r."liveProgress" IS NOT NULL AND r."liveProgress" ? 'work'
             THEN r."liveProgress"
           ELSE NULL
-        END
-      FROM targets t
-      WHERE r.id = t.id
-      RETURNING r.id
-    )
-    SELECT count(*)::int AS affected FROM cleared
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+        END`,
+  );
 }
 
 /**
@@ -667,33 +682,32 @@ async function offloadLegacyShipmentSourceCaptures(
  */
 async function clearUnreadAnswerRaw(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const cutoff = new Date(now.getTime() - ANSWER_RAW_RETENTION_DAYS * DAY_MS);
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH doomed AS (
+  const cutoff = cutoffDaysAgo(now, ANSWER_RAW_RETENTION_DAYS);
+  return applyRetentionBatch(
+    db,
+    batchSize,
+    sql`
+    doomed AS (
       SELECT a."inputHash"
       FROM "Answer" a
       WHERE a.raw IS NOT NULL
         AND a.feature NOT IN (${rawRetainingAnswerFeaturesSql})
-        AND a."createdAt" < ${utcTimestamp(cutoff)}
+        AND a."createdAt" < ${cutoff}
       ORDER BY a."createdAt" ASC
       LIMIT ${batchSize}
       FOR UPDATE OF a SKIP LOCKED
     ),
-    cleared AS (
+    changed AS (
       UPDATE "Answer" a
       SET raw = NULL
       FROM doomed d
       WHERE a."inputHash" = d."inputHash"
       RETURNING a."inputHash"
     )
-    SELECT count(*)::int AS affected FROM cleared
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+  `,
+  );
 }
 
 /**
@@ -871,42 +885,43 @@ export async function compactEndedRunOperations(
  */
 export async function pruneEndedMailHandlingReceipts(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const completedCutoff = new Date(
-    now.getTime() - COMPLETED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS * DAY_MS,
+  const completedCutoff = cutoffDaysAgo(
+    now,
+    COMPLETED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS,
   );
-  const endedCutoff = new Date(
-    now.getTime() - ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS * DAY_MS,
+  const endedCutoff = cutoffDaysAgo(
+    now,
+    ENDED_MAIL_HANDLING_RECEIPT_RETENTION_DAYS,
   );
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH doomed AS (
+  return applyRetentionBatch(
+    db,
+    batchSize,
+    sql`
+    doomed AS (
       SELECT m.id
       FROM "MailHandlingReceipt" m
       JOIN "Run" r ON r.id = m."runId"
       WHERE (
           r.status = ${runStatus.enum.completed}
-          AND coalesce(r."endedAt", r."createdAt") < ${utcTimestamp(completedCutoff)}
+          AND coalesce(r."endedAt", r."createdAt") < ${completedCutoff}
         )
         OR (
           (
             r.status = ANY(${textArrayParam(NON_COMPLETED_ENDED_RUN_STATUSES)})
             OR r."deletedAt" IS NOT NULL
           )
-          AND coalesce(r."endedAt", r."deletedAt", r."createdAt") < ${utcTimestamp(endedCutoff)}
+          AND coalesce(r."endedAt", r."deletedAt", r."createdAt") < ${endedCutoff}
         )
       LIMIT ${batchSize}
       FOR UPDATE OF m SKIP LOCKED
     ),
-    removed AS (
+    changed AS (
       DELETE FROM "MailHandlingReceipt" m USING doomed d WHERE m.id = d.id RETURNING m.id
     )
-    SELECT count(*)::int AS affected FROM removed
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+  `,
+  );
 }
 
 /**
@@ -1613,27 +1628,24 @@ export async function compactOldUnrelatedEmails(
  */
 export async function pruneOldImageProcessingEvents(
   db: Database,
-  options: {
-    now?: Date;
-    batchSize?: number;
+  {
+    now = new Date(),
+    batchSize = 1_000,
+    after = null,
+  }: RetentionWindowOptions & {
     after?: ImageEventPruneCursor | null;
   } = {},
 ): Promise<
   RetentionBatchOutcome & { nextAfter: ImageEventPruneCursor | null }
 > {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const cutoff = new Date(
-    now.getTime() - IMAGE_PROCESSING_EVENT_RETENTION_DAYS * DAY_MS,
-  );
-  const after = options.after ?? null;
+  const cutoff = cutoffDaysAgo(now, IMAGE_PROCESSING_EVENT_RETENTION_DAYS);
   const database = getDb(db);
   const { rows: scanned } = await database.execute<ImageEventPruneCursor>(sql`
     SELECT e.id::text AS id,
       to_char(e."occurredAt", 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt"
     FROM "ImageProcessingEvent" e
     WHERE e.event <> 'image.answer'
-      AND e."occurredAt" < ${utcTimestamp(cutoff)}
+      AND e."occurredAt" < ${cutoff}
       ${after ? sql`AND (e."occurredAt", e.id) > (${after.occurredAt}::timestamp, ${after.id}::uuid)` : sql``}
     ORDER BY e."occurredAt" ASC, e.id ASC
     LIMIT ${batchSize + 1}
@@ -1644,10 +1656,10 @@ export async function pruneOldImageProcessingEvents(
   if (page.length === 0) return { affected: 0, more: false, nextAfter: null };
 
   const ids = page.map((row) => row.id);
-  const { rows: removedRows } = await database.execute<{
-    affected: number;
-  }>(sql`
-    WITH doomed AS (
+  const affected = await countRetentionChanges(
+    db,
+    sql`
+    doomed AS (
       SELECT e.id
       FROM "ImageProcessingEvent" e
       JOIN LATERAL (
@@ -1657,7 +1669,7 @@ export async function pruneOldImageProcessingEvents(
         LIMIT 1
       ) terminal_job ON true
       WHERE e.id = ANY(${textArrayParam(ids)}::uuid[])
-        AND e."occurredAt" < ${utcTimestamp(cutoff)}
+        AND e."occurredAt" < ${cutoff}
         AND e.event <> 'image.answer'
         AND (
           e.event <> 'execution.receipt'
@@ -1671,12 +1683,11 @@ export async function pruneOldImageProcessingEvents(
         )
       FOR UPDATE OF e SKIP LOCKED
     ),
-    removed AS (
+    changed AS (
       DELETE FROM "ImageProcessingEvent" e USING doomed d WHERE e.id = d.id RETURNING e.id
     )
-    SELECT count(*)::int AS affected FROM removed
-  `);
-  const affected = removedRows[0]?.affected ?? 0;
+  `,
+  );
   return { affected, more, nextAfter };
 }
 
@@ -1688,38 +1699,35 @@ export async function pruneOldImageProcessingEvents(
  */
 export async function compactOldImageProcessingReceiptDiagnostics(
   db: Database,
-  options: { now?: Date; batchSize?: number } = {},
+  { now = new Date(), batchSize = 1_000 }: RetentionWindowOptions = {},
 ): Promise<RetentionBatchOutcome> {
-  const now = options.now ?? new Date();
-  const batchSize = options.batchSize ?? 1_000;
-  const cutoff = new Date(
-    now.getTime() - IMAGE_PROCESSING_EVENT_RETENTION_DAYS * DAY_MS,
-  );
-  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH targets AS (
+  const cutoff = cutoffDaysAgo(now, IMAGE_PROCESSING_EVENT_RETENTION_DAYS);
+  return applyRetentionBatch(
+    db,
+    batchSize,
+    sql`
+    targets AS (
       SELECT e.id
       FROM "ImageProcessingEvent" e
       JOIN "ImageProcessingJob" j ON j.id = e."jobId"
       WHERE e.event = 'execution.receipt'
         AND e.event <> 'image.answer'
-        AND e."occurredAt" < ${utcTimestamp(cutoff)}
+        AND e."occurredAt" < ${cutoff}
         AND jsonb_typeof(e.details) = 'object'
         AND e.details ? 'diagnostics'
         AND j.state = ANY(${textArrayParam(TERMINAL_IMAGE_JOB_STATES)})
       LIMIT ${batchSize}
       FOR UPDATE OF e SKIP LOCKED
     ),
-    stripped AS (
+    changed AS (
       UPDATE "ImageProcessingEvent" e
       SET details = e.details - 'diagnostics'
       FROM targets t
       WHERE e.id = t.id
       RETURNING e.id
     )
-    SELECT count(*)::int AS affected FROM stripped
-  `);
-  const affected = rows[0]?.affected ?? 0;
-  return { affected, more: affected >= batchSize };
+  `,
+  );
 }
 
 const AUDIT_LOG_OFFLOAD_CONCURRENCY = 16;
