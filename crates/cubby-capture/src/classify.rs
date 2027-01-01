@@ -548,21 +548,16 @@ fn order_total(bundle: &PageBundle) -> Option<f64> {
         let mut total = None;
         for (index, line) in lines.iter().enumerate() {
             let trimmed = js::trim(line);
-            if let Some(captures) = TOTAL_LINE.captures(trimmed) {
-                let negative = captures
-                    .get(1)
-                    .is_some_and(|sign| !sign.as_str().is_empty());
-                let digits = captures
-                    .get(2)
-                    .map_or_default(|m| m.as_str())
-                    .replace(',', "");
-                if let Ok(amount) = digits.parse::<f64>() {
-                    total = Some(if negative { -amount } else { amount });
+            let captures = TOTAL_LINE.captures(trimmed).or_else(|| {
+                if TOTAL_LABEL_ONLY.is_match(trimmed) {
+                    lines
+                        .get(index + 1)
+                        .and_then(|next| MONEY_ONLY.captures(js::trim(next)))
+                } else {
+                    None
                 }
-            } else if TOTAL_LABEL_ONLY.is_match(trimmed)
-                && let Some(next) = lines.get(index + 1)
-                && let Some(captures) = MONEY_ONLY.captures(js::trim(next))
-            {
+            });
+            if let Some(captures) = captures {
                 let negative = captures
                     .get(1)
                     .is_some_and(|sign| !sign.as_str().is_empty());

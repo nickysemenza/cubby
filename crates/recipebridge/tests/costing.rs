@@ -158,6 +158,33 @@ fn frying_oil() -> WRecipeRow {
     row("oil", "neutral oil", None, Some("for frying"), None)
 }
 
+fn cost_measured_frying_oil() -> WRecipeCosting {
+    cost(
+        vec![
+            flour_cup(),
+            row(
+                "oil",
+                "neutral oil",
+                Some((100.0, "g")),
+                Some("for frying"),
+                None,
+            ),
+        ],
+        vec![ingredient("flour", flour_mappings()), oil()],
+        vec![],
+    )
+}
+
+fn soy_sauce() -> WCostingIngredient {
+    ingredient(
+        "soy",
+        vec![
+            mapping((100.0, "g"), (53.0, "kcal")),
+            mapping((100.0, "g"), (1.0, "dollar")),
+        ],
+    )
+}
+
 // ─── calculateTotals ─────────────────────────────────────────────────────────
 
 #[test]
@@ -584,18 +611,7 @@ fn control_without_frying_medium_is_unchanged() {
 #[test]
 fn measured_frying_oil_full_cost_absorbed_weight_excluded_from_basis() {
     // "100 g oil, for frying" — the amount is the pot, not consumption.
-    let measured_oil = row(
-        "oil",
-        "neutral oil",
-        Some((100.0, "g")),
-        Some("for frying"),
-        None,
-    );
-    let r = cost(
-        vec![flour_cup(), measured_oil],
-        vec![ingredient("flour", flour_mappings()), oil()],
-        vec![],
-    );
+    let r = cost_measured_frying_oil();
 
     // Weight: flour 100 + absorbed 15 — NOT 200; the pot never feeds the basis.
     assert_close(r.weight, 115.0, 0.5, "weight");
@@ -1173,13 +1189,7 @@ fn measured_dredging_full_cost_twenty_percent_retained_excluded_from_basis() {
 #[test]
 fn measured_marinade_by_section_name_full_cost_fifteen_percent_retained() {
     // soy sauce: 100 g = 53 kcal; 100 g = $1
-    let soy = ingredient(
-        "soy",
-        vec![
-            mapping((100.0, "g"), (53.0, "kcal")),
-            mapping((100.0, "g"), (1.0, "dollar")),
-        ],
-    );
+    let soy = soy_sauce();
     let r = cost(
         vec![
             flour_cup(),
@@ -1202,13 +1212,7 @@ fn measured_marinade_by_section_name_full_cost_fifteen_percent_retained() {
 
 #[test]
 fn unmeasured_marinade_stays_missing() {
-    let soy = ingredient(
-        "soy",
-        vec![
-            mapping((100.0, "g"), (53.0, "kcal")),
-            mapping((100.0, "g"), (1.0, "dollar")),
-        ],
-    );
+    let soy = soy_sauce();
     let r = cost(
         vec![
             flour_cup(),
@@ -1267,18 +1271,7 @@ fn estimated_rows_carry_the_estimate_and_flag() {
 
 #[test]
 fn measured_fry_row_displays_est_weight_but_own_cost() {
-    let measured_oil = row(
-        "oil",
-        "neutral oil",
-        Some((100.0, "g")),
-        Some("for frying"),
-        None,
-    );
-    let r = cost(
-        vec![flour_cup(), measured_oil],
-        vec![ingredient("flour", flour_mappings()), oil()],
-        vec![],
-    );
+    let r = cost_measured_frying_oil();
 
     let oil_row = &r.rows[1];
     assert!(oil_row.estimated);
@@ -2176,45 +2169,30 @@ fn measured_price_parity_with_ranges_qualifiers_containers_and_additive_parts() 
 
 #[test]
 fn measured_price_and_scalar_each_pick_cheaper_route() {
-    // 1 each = 2 lb: $10/each = $5/lb beats $6/lb measured.
-    let each_cheaper = product_with_measured(
-        "p",
-        Some(10.0),
-        vec![mapping((1.0, "each"), (2.0, "lb"))],
-        vec![measured(1.0, "lb", 6.0)],
-    );
-    let r = cost(
-        vec![row(
-            "item",
-            "synthetic produce",
-            Some((1.0, "lb")),
-            None,
-            None,
-        )],
-        vec![multi_product("item", vec![each_cheaper])],
-        vec![],
-    );
-    assert_close(r.price, 5.0, 1e-6, "per-each cheaper");
-
-    // 1 each = 2 lb: $14/each = $7/lb loses to $6/lb measured.
-    let measured_cheaper = product_with_measured(
-        "p",
-        Some(14.0),
-        vec![mapping((1.0, "each"), (2.0, "lb"))],
-        vec![measured(1.0, "lb", 6.0)],
-    );
-    let r = cost(
-        vec![row(
-            "item",
-            "synthetic produce",
-            Some((1.0, "lb")),
-            None,
-            None,
-        )],
-        vec![multi_product("item", vec![measured_cheaper])],
-        vec![],
-    );
-    assert_close(r.price, 6.0, 1e-6, "measured cheaper");
+    // One each weighs 2 lb, so either scalar or measured price can win.
+    for (scalar_price, expected, label) in [
+        (10.0, 5.0, "per-each cheaper"),
+        (14.0, 6.0, "measured cheaper"),
+    ] {
+        let product = product_with_measured(
+            "p",
+            Some(scalar_price),
+            vec![mapping((1.0, "each"), (2.0, "lb"))],
+            vec![measured(1.0, "lb", 6.0)],
+        );
+        let r = cost(
+            vec![row(
+                "item",
+                "synthetic produce",
+                Some((1.0, "lb")),
+                None,
+                None,
+            )],
+            vec![multi_product("item", vec![product])],
+            vec![],
+        );
+        assert_close(r.price, expected, 1e-6, label);
+    }
 }
 
 #[test]
