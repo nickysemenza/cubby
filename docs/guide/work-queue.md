@@ -44,6 +44,10 @@ time. Each checks its own permissions, limits and prerequisites before it
 starts. A completed store visit can leave an order open if the page didn't
 identify the exact order or item.
 
+Open **Partial coverage** to see which checks couldn't finish. Missing sources
+can change the order of the list. If Work can't confirm a record's priority,
+it hides the priority controls. Choose **Refresh Work** to try again.
+
 Deadlines come first. Within a turn, Cubby weighs time waiting, purchase
 recency, capped value and the checks the step could resolve. Older orders
 can use a spare browser turn once per member per household day. A failed

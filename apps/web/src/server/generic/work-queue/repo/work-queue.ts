@@ -287,8 +287,13 @@ const memberWorkFence = (party: LedgerPartyId | null) =>
           AND cardinality(array_remove(owners, ${party}::uuid)) = 0
         ))))`;
 
-/** Owner codes for each `work` row. */
-const routedWork = sql`SELECT work.*, routing.owner_codes
+/** Owner codes, section key and label for each `work` row. */
+const routedWork = sql`SELECT work.*, routing.owner_codes,
+        CASE WHEN shared THEN 'anyone' ELSE nullif(array_to_string(routing.owner_codes, ','), '') END AS owner_key,
+        CASE WHEN shared THEN 'Anyone' ELSE (
+          SELECT string_agg(member.name, ', ' ORDER BY member.name, member.shortcode)
+          FROM members member WHERE member.shortcode = ANY(routing.owner_codes)
+        ) END AS owner_label
       FROM work CROSS JOIN LATERAL (
         SELECT CASE
           WHEN shared THEN ARRAY(SELECT shortcode FROM members ORDER BY shortcode)
@@ -1323,6 +1328,7 @@ const ledgerSourcesPerBatch = 8;
 // Includes the interactive budget's one-second reserve for returning coverage.
 // Leaves time for enrichment within the 18-second MCP read budget.
 const ledgerCandidateReadBudgetMs = 14_000;
+const ledgerEnrichmentReserveMs = 3_000;
 const ledgerDeadlineSources = [
   "task-overdue",
   "project-missed-end",
@@ -1713,6 +1719,7 @@ export async function readLedgerCandidatesWith(
             return timedOut(batch);
           });
         },
+        ledgerEnrichmentReserveMs,
       )
     : [];
   const bySource = new Map(sources.map((source) => [source.id, source]));

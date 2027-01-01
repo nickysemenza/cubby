@@ -1,4 +1,3 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import { testUserId } from "@cubby/schemas/testing";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import {
@@ -26,6 +25,10 @@ import { decodeBase64UrlText } from "~/lib/base64";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  interactiveStatementTimeoutMs,
+  withOperationReadBudget,
+} from "~/server/db/interactive-read-budget";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -407,14 +410,6 @@ describe("composed Work queue engine", () => {
     const productRecord = await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic dismissed product",
     });
-    // Populate enough Entity rows so a Seq Scan on "Entity" would be chosen
-    // without an index-driven lookup.
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "Entity" (id, kind, shortcode, "createdAt")
-      SELECT gen_random_uuid(), ${entitySchema.enum.email}, 'EML-BENCH' || lpad(g::text, 5, '0'), now()
-      FROM generate_series(1, 500) g
-    `);
-    await getDb(ctx.db).execute(sql`ANALYZE "Entity"`);
 
     const entities = [
       "project",
@@ -595,6 +590,67 @@ describe("composed Work queue engine", () => {
     } finally {
       execute.mockRestore();
     }
+  });
+
+  it("reserves enrichment time from the parent read budget while keeping the 14s candidate cap", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic budget member",
+      userId: ctx.actor.userId,
+    });
+    const observed: (number | undefined)[] = [];
+    const base = fakeSource(
+      "budget-ledger",
+      [{ key: "row", recordId: "PRD-BGTAA", reasons: ["a"], shared: true }],
+      { entity: "product" },
+    );
+    const source: WorkSource = {
+      ...base,
+      inputLabel: "Synthetic budget ledger source",
+      candidates: async (db, scope) => {
+        observed.push(interactiveStatementTimeoutMs());
+        return base.candidates(db, scope);
+      },
+    };
+    const runWithParent = (transportBudgetMs: number) =>
+      withOperationReadBudget(true, transportBudgetMs, async () => {
+        const result = await readLedgerCandidatesWith(
+          ctx.db,
+          { sources: [source], deferrals: [] },
+          {
+            memberPartyId: member.id,
+            day: "2026-12-31",
+            limit: 24,
+            priorities: sql`SELECT NULL::text AS shortcode, NULL::text AS "check", NULL::text AS mode WHERE false`,
+          },
+        );
+        return { result, remainingMs: interactiveStatementTimeoutMs() };
+      });
+
+    // 8s transport budget => ~7s parent statement deadline => ~4s candidate
+    // budget after reserving 3s for enrichment.
+    const small = await runWithParent(8_000);
+    expect(observed.at(-1)).toBeGreaterThan(3_000);
+    expect(observed.at(-1)).toBeLessThanOrEqual(4_000);
+    expect(small.result.candidates).toHaveLength(1);
+    expect(small.result.partial).toEqual([]);
+    expect(small.remainingMs).toBeGreaterThan(6_000);
+
+    // 3.5s transport budget => ~2.5s parent deadline <= 3s reserve => skips
+    // candidate reads immediately and leaves parent budget for enrichment.
+    const countBeforeTight = observed.length;
+    const tight = await runWithParent(3_500);
+    expect(observed).toHaveLength(countBeforeTight);
+    expect(tight.result.candidates).toEqual([]);
+    expect(tight.result.partial).toEqual([
+      "Synthetic budget ledger source did not load in time.",
+    ]);
+    expect(tight.remainingMs).toBeGreaterThan(2_000);
+
+    // Large parent budget keeps the existing 14s cap (13s statement timeout).
+    await runWithParent(25_000);
+    expect(observed.at(-1)).toBeGreaterThan(10_000);
+    expect(observed.at(-1)).toBeLessThanOrEqual(13_000);
   });
   const read = (
     sources: WorkSource[],

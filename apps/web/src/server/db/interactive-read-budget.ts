@@ -16,6 +16,7 @@ export function withOperationReadBudget<T>(
   interactiveRead: boolean,
   transportBudgetMs: number | undefined,
   run: () => T,
+  parentReserveMs = 0,
 ): T {
   const parent = readScope.getStore();
   if (parent?.kind === "excluded") return run();
@@ -27,7 +28,10 @@ export function withOperationReadBudget<T>(
   return readScope.run(
     {
       kind: "interactive",
-      deadline: Math.min(parent?.deadline ?? Infinity, deadline),
+      deadline: Math.min(
+        (parent?.deadline ?? Infinity) - parentReserveMs,
+        deadline,
+      ),
     },
     run,
   );
