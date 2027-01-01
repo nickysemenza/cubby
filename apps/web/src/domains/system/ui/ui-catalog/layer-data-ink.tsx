@@ -82,6 +82,7 @@ import {
   RangePillCell,
   RangePillScaleHeader,
 } from "~/ui/data-ink/range-pill-cell";
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
 import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
 import { useSeriesCursor } from "~/ui/data-ink/series-cursor";
 import { SlopeChart } from "~/ui/data-ink/slope-chart";
@@ -96,6 +97,7 @@ import {
   SparkStrip,
 } from "~/ui/data-ink/spark-echarts";
 import { StackedValue } from "~/ui/data-ink/stacked-value";
+import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
 import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
 import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
@@ -694,6 +696,48 @@ function chartRows(f: UiFixture): ChartRowsDatum[] {
 const CHART_MONTHS = ["Sep", "Oct", "Nov"] as const;
 
 /** Spend by category per month, with a refund that pulls one month below zero. */
+const sunburstNode = (
+  name: string,
+  own: number,
+  children?: RollupNode[],
+): RollupNode => ({
+  id: name,
+  name,
+  linked: false,
+  own,
+  total: own + (children ?? []).reduce((sum, { total }) => sum + total, 0),
+  children,
+});
+
+const SUNBURST_TREE = sunburstNode("All categories", 0, [
+  sunburstNode("Kitchen", 6, [
+    sunburstNode("Cookware", 4, [
+      sunburstNode("Stock pots", 9),
+      sunburstNode("Bakeware", 7),
+    ]),
+    sunburstNode("Utensils", 12),
+  ]),
+  sunburstNode("Workshop", 0, [
+    sunburstNode("Hand tools", 11),
+    sunburstNode("Abrasives", 5),
+  ]),
+  sunburstNode("Garden", 9),
+]);
+
+function SunburstChartSpecimen() {
+  const [focusId, setFocusId] = useState<string>();
+  return (
+    <SunburstChart
+      root={SUNBURST_TREE}
+      focusId={focusId}
+      onFocus={setFocusId}
+      onOpen={() => undefined}
+      formatValue={(value) => `${value} products`}
+      compact
+    />
+  );
+}
+
 function ChartCardSpecimen() {
   const f = useFixture();
   const tokens = useChartTokens();
@@ -2004,6 +2048,7 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "filter-bar": FilterBarSpecimen,
   "indexed-sections": IndexedSectionsSpecimen,
   "chart-card": ChartCardSpecimen,
+  "sunburst-chart": SunburstChartSpecimen,
   "chart-kit": ChartKitSpecimen,
   "waffle-chart": WaffleChartSpecimen,
   echarts: EChartSpecimen,

@@ -2,86 +2,34 @@ import { useNavigate } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo, useState } from "react";
 
-import {
-  CATEGORY_HIERARCHY_ROOT_ID,
-  type CategoryHierarchyNode,
-} from "~/domains/product-category/ui/category-tree";
 import { useCategoryHierarchy } from "~/domains/product-category/ui/use-category-hierarchy";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { useLocationHierarchy } from "~/entity/hooks/use-location-hierarchy";
 import {
-  type LocationHierarchyNode,
-  useLocationHierarchy,
-} from "~/entity/hooks/use-location-hierarchy";
-import { getFeatureColor } from "~/entity/presentation/category-theme";
-import {
-  CHART_PALETTE_VARS,
   escapeTooltipHtml,
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatCount, formatPercent } from "~/lib/number-format";
-import {
-  ChartCard,
-  ChartSwatch,
-  type ChartRowsDatum,
-} from "~/ui/data-ink/chart-card";
+import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
+import { branchColors, type RollupNode } from "~/ui/data-ink/rollup-tree";
+import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
-import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Grid } from "~/ui/surfaces/grid";
 
 type HierarchyEntity = "location" | "productCategory";
 
-const NEUTRAL_INK = "var(--chart-neutral)";
-
-/** One node of any parent-linked entity's rolled-up count tree. */
-interface HierarchyNode {
-  id: string;
-  name: string;
-  /** False for a synthetic root that names no real record. */
-  linked: boolean;
-  /** Items held directly by this node. */
-  own: number;
-  /** Items held by this node and every descendant. */
-  total: number;
-  /** Declared ink (a category's feature); depth-ramped when absent. */
-  color: string | null;
-  children?: HierarchyNode[];
-}
-
-function declaredCategoryColor(node: CategoryHierarchyNode): string | null {
-  if (node.id === CATEGORY_HIERARCHY_ROOT_ID) return null;
-  const color = getFeatureColor(node.feature);
-  return color === NEUTRAL_INK ? null : color;
-}
-
-const fromCategory = (node: CategoryHierarchyNode): HierarchyNode => ({
-  id: node.id,
-  name: node.name,
-  linked: node.id !== CATEGORY_HIERARCHY_ROOT_ID,
-  own: node.directCount,
-  total: node.totalCount,
-  color: declaredCategoryColor(node),
-  children: node.children?.map(fromCategory),
-});
-
-const fromLocation = (node: LocationHierarchyNode): HierarchyNode => ({
-  id: node.id,
-  name: node.name,
-  linked: true,
-  own: node.directCount,
-  total: node.totalCount,
-  color: null,
-  children: node.children?.map(fromLocation),
-});
+const NODE_INK = "var(--chart-neutral)";
 
 const UNIT = { location: "items", productCategory: "products" } as const;
+const SINGULAR = { location: "item", productCategory: "product" } as const;
 
 type HierarchyStateProps = {
   entity: HierarchyEntity;
   height: number;
-  children: (data: HierarchyNode) => React.ReactNode;
+  children: (data: RollupNode) => React.ReactNode;
 };
 
 function HierarchyState(props: HierarchyStateProps) {
@@ -93,21 +41,11 @@ function HierarchyState(props: HierarchyStateProps) {
 }
 
 function LocationHierarchyState(props: HierarchyStateProps) {
-  const query = useLocationHierarchy();
-  const data = useMemo(
-    () => (query.data ? fromLocation(query.data) : null),
-    [query.data],
-  );
-  return <HierarchyResult {...props} {...query} data={data} />;
+  return <HierarchyResult {...props} {...useLocationHierarchy()} />;
 }
 
 function CategoryHierarchyState(props: HierarchyStateProps) {
-  const query = useCategoryHierarchy();
-  const data = useMemo(
-    () => (query.data ? fromCategory(query.data) : null),
-    [query.data],
-  );
-  return <HierarchyResult {...props} {...query} data={data} />;
+  return <HierarchyResult {...props} {...useCategoryHierarchy()} />;
 }
 
 function HierarchyResult({
@@ -120,7 +58,7 @@ function HierarchyResult({
   error,
   refetch,
 }: HierarchyStateProps & {
-  data: HierarchyNode | null;
+  data: RollupNode | null;
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
@@ -143,45 +81,13 @@ function HierarchyResult({
   );
 }
 
-const hierarchyColor = (node: HierarchyNode) => node.color ?? NEUTRAL_INK;
-
-function branchingLevel(root: HierarchyNode): HierarchyNode {
-  let node = root;
-  while (node.children?.length === 1 && node.children[0])
-    node = node.children[0];
-  return node;
-}
-
-function withBranchHues(root: HierarchyNode): HierarchyNode {
-  const level = branchingLevel(root);
-  const ranked = [...(level.children ?? [])].sort((a, b) => b.total - a.total);
-  const hues = new Map(
-    ranked.map((child, index) => [
-      child.id,
-      CHART_PALETTE_VARS[index % CHART_PALETTE_VARS.length],
-    ]),
-  );
-  const paint = (
-    node: HierarchyNode,
-    inherited: string | null,
-  ): HierarchyNode => {
-    const color = node.color ?? hues.get(node.id) ?? inherited;
-    return {
-      ...node,
-      color,
-      children: node.children?.map((child) => paint(child, color)),
-    };
-  };
-  return paint(root, null);
-}
-
-function countNodes(node: HierarchyNode): number {
+function countNodes(node: RollupNode): number {
   return (
     1 + (node.children?.reduce((sum, child) => sum + countNodes(child), 0) ?? 0)
   );
 }
 
-function treeDepth(node: HierarchyNode): number {
+function treeDepth(node: RollupNode): number {
   return 1 + Math.max(0, ...(node.children?.map(treeDepth) ?? []));
 }
 
@@ -189,7 +95,7 @@ function HierarchyLinks({
   data,
   entity,
 }: {
-  data: HierarchyNode;
+  data: RollupNode;
   entity: HierarchyEntity;
 }) {
   return (
@@ -223,8 +129,6 @@ interface EChartTreeNode {
   children?: EChartTreeNode[];
 }
 
-const MAX_SUNBURST_RINGS = 2;
-
 function formatShare(
   count: number,
   total: number,
@@ -236,29 +140,16 @@ function formatShare(
   return formatPercent(ratio, { maximumFractionDigits });
 }
 
-function findNodeWithPath(
-  root: HierarchyNode,
-  path: readonly string[],
-): HierarchyNode[] {
-  const trail: HierarchyNode[] = [root];
-  let current = root;
-  for (const id of path) {
-    const next = current.children?.find((child) => child.id === id);
-    if (!next) break;
-    trail.push(next);
-    current = next;
-  }
-  return trail;
-}
-
 function buildHierarchyRows(
-  root: HierarchyNode,
+  root: RollupNode,
   entity: HierarchyEntity,
   onSelect: (id: string) => void,
+  colors?: ReadonlyMap<string, string | null>,
 ): ChartRowsDatum[] {
+  const inkOf = (node: RollupNode) => colors?.get(node.id) ?? NODE_INK;
   const unit = UNIT[entity];
   const rows: ChartRowsDatum[] = [];
-  const walk = (node: HierarchyNode, depth: number) => {
+  const walk = (node: RollupNode, depth: number) => {
     const label =
       depth > 0
         ? `${"\u2003".repeat(Math.min(depth - 1, 4))}${node.name}`
@@ -267,7 +158,7 @@ function buildHierarchyRows(
       key: node.id,
       label,
       value: node.total,
-      color: hierarchyColor(node),
+      color: inkOf(node),
       detail:
         node.own !== node.total
           ? `${formatCount(node.own)} direct · ${formatShare(node.total, root.total, 1)}`
@@ -289,7 +180,7 @@ function buildHierarchyRows(
       key: root.id,
       label: root.name,
       value: root.total,
-      color: hierarchyColor(root),
+      color: inkOf(root),
       detail: `100% of ${unit}`,
       onSelect: root.linked ? () => onSelect(root.id) : undefined,
     });
@@ -297,24 +188,72 @@ function buildHierarchyRows(
   return rows;
 }
 
-function TidyTree({
-  data,
-  entity,
-}: {
-  data: HierarchyNode;
-  entity: HierarchyEntity;
-}) {
-  const tokens = useChartTokens();
+function useOpenRecord() {
   const navigate = useNavigate();
-  const unit = UNIT[entity];
-  const openNode = useCallback(
+  return useCallback(
     (id: string) =>
       void navigate({ to: "/$shortcode", params: { shortcode: id } }),
     [navigate],
   );
+}
+
+/** A hierarchy chart in its card, with the exact counts behind a flip. */
+function HierarchyCard({
+  data,
+  entity,
+  title,
+  meta,
+  colors,
+  bare,
+  children,
+}: {
+  data: RollupNode;
+  entity: HierarchyEntity;
+  title: string;
+  meta: string;
+  colors?: ReadonlyMap<string, string | null>;
+  bare?: boolean;
+  children: React.ReactNode;
+}) {
+  const open = useOpenRecord();
+  const rows = useMemo(
+    () => buildHierarchyRows(data, entity, open, colors),
+    [colors, data, entity, open],
+  );
+  return (
+    <ChartCard
+      bare={bare}
+      title={title}
+      meta={meta}
+      rows={rows}
+      rowsLabel={`${data.name} hierarchy`}
+      formatValue={(val) => formatCount(val)}
+      total={data.total}
+      totalLabel={`Total ${UNIT[entity]}`}
+      footer={
+        <Disclosure
+          summary="Counts and record links"
+          className="border-t border-border py-2"
+        >
+          <ul className="max-h-64 overflow-auto py-2 text-xs">
+            <HierarchyLinks data={data} entity={entity} />
+          </ul>
+        </Disclosure>
+      }
+    >
+      {children}
+    </ChartCard>
+  );
+}
+
+function TidyTree({ data }: { data: RollupNode }) {
+  const entity = "location";
+  const tokens = useChartTokens();
+  const openNode = useOpenRecord();
+  const unit = UNIT[entity];
 
   const option = useMemo((): EChartsCoreOption => {
-    const toTree = (node: HierarchyNode): EChartTreeNode => ({
+    const toTree = (node: RollupNode): EChartTreeNode => ({
       id: node.id,
       label: node.name,
       name: `${node.name} (${formatCount(node.total)})`,
@@ -322,9 +261,7 @@ function TidyTree({
       own: node.own,
       total: node.total,
       itemStyle: {
-        color: node.total
-          ? tokens.resolveColor(hierarchyColor(node))
-          : tokens.background,
+        color: node.total ? tokens.resolveColor(NODE_INK) : tokens.background,
         borderColor: tokens.mutedForeground,
         borderWidth: 1.5,
       },
@@ -393,30 +330,12 @@ function TidyTree({
     };
   }, [data, tokens, unit]);
 
-  const rows = useMemo(
-    () => buildHierarchyRows(data, entity, openNode),
-    [data, entity, openNode],
-  );
-
   return (
-    <ChartCard
+    <HierarchyCard
+      data={data}
+      entity={entity}
       title="Tree"
       meta={`Each count includes the ${unit} in every node below it; hollow dots have none. Scroll to explore.`}
-      rows={rows}
-      rowsLabel={`${data.name} hierarchy`}
-      formatValue={(val) => formatCount(val)}
-      total={data.total}
-      totalLabel={`Total ${unit}`}
-      footer={
-        <Disclosure
-          summary="Counts and record links"
-          className="border-t border-border py-2"
-        >
-          <ul className="max-h-64 overflow-auto py-2 text-xs">
-            <HierarchyLinks data={data} entity={entity} />
-          </ul>
-        </Disclosure>
-      }
     >
       <div className="max-h-[600px] overflow-auto">
         <div
@@ -440,299 +359,67 @@ function TidyTree({
           />
         </div>
       </div>
-    </ChartCard>
+    </HierarchyCard>
+  );
+}
+
+/** The compact sunburst in its card. */
+function HierarchySunburstCard({
+  data,
+  entity,
+  framed = false,
+}: {
+  data: RollupNode;
+  entity: HierarchyEntity;
+  framed?: boolean;
+}) {
+  const open = useOpenRecord();
+  const [focusId, setFocusId] = useState<string>();
+  const unit = UNIT[entity];
+  const colors = useMemo(() => branchColors(data), [data]);
+  return (
+    <HierarchyCard
+      data={data}
+      entity={entity}
+      bare={!framed}
+      title={framed ? "Sunburst" : `${data.name} breakdown`}
+      meta="Pick a branch to zoom in, or an end slice to open it."
+      colors={colors}
+    >
+      <SunburstChart
+        root={data}
+        focusId={focusId}
+        onFocus={setFocusId}
+        onOpen={({ id }) => open(id)}
+        formatValue={(value) =>
+          `${formatCount(value)} ${value === 1 ? SINGULAR[entity] : unit}`
+        }
+        ownLabel={entity === "location" ? "Held here" : "In this category"}
+        compact
+      />
+    </HierarchyCard>
   );
 }
 
 export function HierarchySunburst({ entity }: { entity: HierarchyEntity }) {
   return (
     <HierarchyState entity={entity} height={240}>
-      {(data) => <Sunburst data={data} entity={entity} />}
+      {(data) => <HierarchySunburstCard data={data} entity={entity} />}
     </HierarchyState>
   );
 }
 
-interface EChartSunburstNode {
-  id: string;
-  name: string;
-  value: number;
-  hasChildren: boolean;
-  itemStyle: { color: string };
-  children?: EChartSunburstNode[];
-}
-
-function Sunburst({
-  data: raw,
-  entity,
-  wrapped = false,
-}: {
-  data: HierarchyNode;
-  entity: HierarchyEntity;
-  wrapped?: boolean;
-}) {
-  const tokens = useChartTokens();
-  const navigate = useNavigate();
-  const [drillPath, setDrillPath] = useState<string[]>([]);
-  const data = useMemo(() => withBranchHues(raw), [raw]);
-  const trail = useMemo(
-    () => findNodeWithPath(data, drillPath),
-    [data, drillPath],
-  );
-  const focus = trail.at(-1) ?? data;
-  const parent = trail.length > 1 ? trail.at(-2) : null;
-  const populated = (focus.children ?? [])
-    .filter((branch) => branch.total > 0)
-    .sort((a, b) => b.total - a.total);
-  const directItems = useMemo<HierarchyNode | null>(
-    () =>
-      focus.own > 0
-        ? {
-            id: `direct:${focus.id}`,
-            name: entity === "location" ? "Held here" : "In this category",
-            linked: false,
-            own: focus.own,
-            total: focus.own,
-            color: null,
-          }
-        : null,
-    [entity, focus.id, focus.own],
-  );
-  const legend = directItems ? [...populated, directItems] : populated;
-  const unit = UNIT[entity];
-
-  const option = useMemo((): EChartsCoreOption => {
-    // Cap rendered depth at 2 rings; deeper descendants roll into level-2 totals.
-    const toSunburst = (
-      node: HierarchyNode,
-      depth: number,
-    ): EChartSunburstNode | null => {
-      if (node.total <= 0) return null;
-      const children =
-        depth < MAX_SUNBURST_RINGS
-          ? (node.children ?? [])
-              .map((child) => toSunburst(child, depth + 1))
-              .filter((c): c is EChartSunburstNode => c !== null)
-          : [];
-      return {
-        id: node.id,
-        name: node.name,
-        value: node.total,
-        hasChildren: Boolean(node.children?.some((c) => c.total > 0)),
-        itemStyle: { color: tokens.resolveColor(hierarchyColor(node)) },
-        ...(children.length > 0 ? { children } : {}),
-      };
-    };
-
-    const rings = (focus.children ?? [])
-      .map((child) => toSunburst(child, 1))
-      .filter((c): c is EChartSunburstNode => c !== null);
-    if (directItems) {
-      const directSlice = toSunburst(directItems, 1);
-      if (directSlice) rings.push(directSlice);
-    }
-
-    const base = orchardBaseOption(tokens);
-    return {
-      ...base,
-      tooltip: {
-        ...base.tooltip,
-        trigger: "item",
-        formatter: (params: unknown) => {
-          const item = params as { name?: string; value?: number };
-          if (!item.name) return "";
-          const count = Number(item.value ?? 0);
-          const share =
-            focus.total > 0 ? ` (${formatShare(count, focus.total, 1)})` : "";
-          return `${escapeTooltipHtml(item.name)}: <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCount(count))}</strong> ${unit}${escapeTooltipHtml(share)}`;
-        },
-      },
-      series: [
-        {
-          type: "sunburst",
-          radius: ["18%", "94%"],
-          nodeClick: false,
-          label: { show: false },
-          itemStyle: {
-            borderColor: tokens.background,
-            borderWidth: 1,
-          },
-          data: rings,
-        },
-      ],
-    };
-  }, [directItems, focus, tokens, unit]);
-
-  const rows = useMemo(
-    () =>
-      buildHierarchyRows(data, entity, (id) => {
-        void navigate({ to: "/$shortcode", params: { shortcode: id } });
-      }),
-    [data, entity, navigate],
-  );
-
-  const chartBody = (
-    <div className="@container">
-      <div className="grid items-center gap-3 py-2 @md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-        <div className="h-52 min-w-0 @lg:h-60">
-          <EChart
-            option={option}
-            ariaLabel={`${focus.name} sunburst breakdown`}
-            ariaDescription={`Sunburst of ${formatCount(focus.total)} ${unit}, showing up to 2 rings at a time. Click a slice with children to drill in, or use the Counts and record links disclosure for the full hierarchy.`}
-            interactive
-            onClick={(event) => {
-              const rawItem = event.data as
-                | { id?: string; hasChildren?: boolean }
-                | undefined;
-              if (!rawItem?.id || !rawItem.hasChildren) return;
-              const findPath = (
-                node: HierarchyNode,
-                targetId: string,
-                acc: string[],
-              ): string[] | null => {
-                for (const child of node.children ?? []) {
-                  if (child.id === targetId) return [...acc, child.id];
-                  const nested = findPath(child, targetId, [...acc, child.id]);
-                  if (nested) return nested;
-                }
-                return null;
-              };
-              const next = findPath(
-                focus,
-                rawItem.id,
-                trail.slice(1).map((n) => n.id),
-              );
-              if (next) setDrillPath(next);
-            }}
-          />
-        </div>
-        <div className="min-w-0">
-          {parent ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="mb-1.5 -ml-2 px-2 text-xs text-muted-foreground hover:text-foreground-strong"
-              onClick={() => setDrillPath(trail.slice(1, -1).map((n) => n.id))}
-            >
-              ← Back to {parent.name}
-            </Button>
-          ) : null}
-          <p className="flex items-baseline gap-1.5 pb-2 text-sm text-muted-foreground">
-            <span className="font-mono text-xl font-normal text-foreground-strong tabular-nums">
-              {formatCount(focus.total)}
-            </span>
-            {focus.total === 1
-              ? entity === "location"
-                ? "item"
-                : "product"
-              : unit}
-            {parent ? (
-              <span className="text-xs text-muted-foreground">
-                in {focus.name}
-              </span>
-            ) : null}
-          </p>
-          <p className="sr-only">
-            Up to two rings render at once; deeper descendants roll into the
-            outer ring. Click a slice to drill in, or expand counts and record
-            links for the full hierarchy.
-          </p>
-          {legend.length > 0 ? (
-            <ul
-              data-slot="sunburst-legend"
-              aria-label={`${focus.name} by level`}
-              className="divide-y divide-hairline-soft border-t border-border text-sm"
-            >
-              {legend.map((branch) => {
-                const canDrill = Boolean(
-                  branch.children?.some((child) => child.total > 0),
-                );
-                const content = (
-                  <>
-                    <ChartSwatch color={hierarchyColor(branch)} />
-                    <span className="min-w-0 flex-1 text-left wrap-anywhere">
-                      {branch.name}
-                    </span>
-                    <span className="font-mono text-xs font-normal tabular-nums">
-                      {formatCount(branch.total)}
-                      {focus.total > 0 ? (
-                        <span className="ml-1 font-sans font-normal text-muted-foreground">
-                          ({formatShare(branch.total, focus.total)})
-                        </span>
-                      ) : null}
-                    </span>
-                  </>
-                );
-                return (
-                  <li key={branch.id} className="min-h-7 min-w-0">
-                    {canDrill ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDrillPath([
-                            ...trail.slice(1).map((n) => n.id),
-                            branch.id,
-                          ])
-                        }
-                        className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-xs py-1 transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {content}
-                      </button>
-                    ) : (
-                      <div className="flex min-h-7 min-w-0 items-center gap-2 py-1">
-                        {content}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-
-  const footer = (
-    <Disclosure
-      summary="Counts and record links"
-      className="border-t border-border py-2"
-    >
-      <ul className="max-h-64 overflow-auto py-2 text-xs">
-        <HierarchyLinks data={data} entity={entity} />
-      </ul>
-    </Disclosure>
-  );
-
-  return (
-    <ChartCard
-      bare={!wrapped}
-      title={wrapped ? "Sunburst" : `${data.name} breakdown`}
-      meta={
-        wrapped
-          ? "Up to 2 rings shown; deeper levels roll into outer totals. Click a slice to drill in."
-          : "Up to 2 rings shown; click a slice to drill in."
-      }
-      rows={rows}
-      rowsLabel={`${data.name} breakdown`}
-      formatValue={(val) => formatCount(val)}
-      total={data.total}
-      totalLabel={`Total ${unit}`}
-      footer={footer}
-    >
-      {chartBody}
-    </ChartCard>
-  );
-}
-
-export function HierarchyView({ entity }: { entity: HierarchyEntity }) {
+/** The location tree beside its sunburst. */
+export function LocationHierarchyView() {
   return (
     <Grid cols="pair">
-      <HierarchyState entity={entity} height={600}>
-        {(data) => <TidyTree data={data} entity={entity} />}
+      <HierarchyState entity="location" height={600}>
+        {(data) => <TidyTree data={data} />}
       </HierarchyState>
-      <HierarchyState entity={entity} height={240}>
-        {(data) => <Sunburst data={data} entity={entity} wrapped />}
+      <HierarchyState entity="location" height={240}>
+        {(data) => (
+          <HierarchySunburstCard data={data} entity="location" framed />
+        )}
       </HierarchyState>
     </Grid>
   );

@@ -10,7 +10,7 @@ import { LocationCategoryMatrix } from "./location-category-matrix";
 import { StockCohorts } from "./stock-cohorts";
 
 /**
- * What the household holds: a stock summary by month added, then two donuts
+ * What the household holds: a stock summary by month added, then two fans
  * (products per category and owned items per location). Each top branch
  * takes its own hue, and a legend names every hue with its count.
  */

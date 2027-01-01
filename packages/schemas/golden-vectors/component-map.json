@@ -229,6 +229,10 @@
     "web": ["ui/data-ink/visualization"],
     "only": "Swift Charts provide their own accessibility"
   },
+  {
+    "web": ["ui/data-ink/sunburst-chart"],
+    "only": "Desktop analytics chart"
+  },
   { "web": ["ui/data-ink/waffle-chart"], "only": "Desktop analytics chart" },
   { "web": ["ui/data-ink/waterfall-chart"], "only": "Desktop analytics chart" },
   {

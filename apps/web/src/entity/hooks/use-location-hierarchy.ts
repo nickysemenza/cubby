@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { LocationShortcode } from "@cubby/schemas/identifiers";
 import type { LocationTreeNode } from "@cubby/schemas/location";
 import { useQuery } from "@tanstack/react-query";
 import { sumBy } from "es-toolkit";
@@ -7,14 +6,7 @@ import { useMemo } from "react";
 
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
-
-export interface LocationHierarchyNode {
-  name: string;
-  id: LocationShortcode;
-  directCount: number;
-  totalCount: number;
-  children?: LocationHierarchyNode[];
-}
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
 
 /** Project the persisted location tree for the hierarchy visualizations. */
 export function useLocationHierarchy() {
@@ -25,7 +17,7 @@ export function useLocationHierarchy() {
     const home = locations.data?.[0];
     if (!home) return null;
 
-    function transformNode(location: LocationTreeNode): LocationHierarchyNode {
+    function transformNode(location: LocationTreeNode): RollupNode {
       const children = location.children?.map(transformNode);
       // Read the persisted rollup (location.valuation) — direct = this location,
       // total = direct + all descendants (already rolled up server-side).
@@ -34,13 +26,14 @@ export function useLocationHierarchy() {
 
       const totalCount =
         v?.totalItemCount ??
-        directCount + sumBy(children ?? [], (c) => c.totalCount);
+        directCount + sumBy(children ?? [], (c) => c.total);
 
       return {
         name: location.name,
         id: location.id,
-        directCount,
-        totalCount,
+        linked: true,
+        own: directCount,
+        total: totalCount,
         children: children?.length ? children : undefined,
       };
     }
