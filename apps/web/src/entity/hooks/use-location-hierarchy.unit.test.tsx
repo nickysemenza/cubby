@@ -33,8 +33,8 @@ it("falls back to tree counts when the valuation is missing", async () => {
   });
   await waitFor(() => expect(result.current.data).not.toBeNull());
   expect(result.current.data).toMatchObject({
-    directCount: 2,
-    totalCount: 2,
+    own: 2,
+    total: 2,
   });
 });
 
@@ -77,7 +77,7 @@ it("prefers persisted counts, including a cached zero", async () => {
   });
   await waitFor(() => expect(result.current.data).not.toBeNull());
   expect(result.current.data).toMatchObject({
-    directCount: 0,
-    totalCount: 0,
+    own: 0,
+    total: 0,
   });
 });

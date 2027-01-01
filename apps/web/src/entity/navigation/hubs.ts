@@ -18,6 +18,7 @@ import { GardenIcon } from "~/ui/icons/garden.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
 import { GridIcon } from "~/ui/icons/grid.gen";
 import { HandledIcon } from "~/ui/icons/handled.gen";
+import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
 import { HouseIcon } from "~/ui/icons/house.gen";
 import { InfrastructureIcon } from "~/ui/icons/infrastructure.gen";
 import { InsightsIcon } from "~/ui/icons/insights.gen";
@@ -256,6 +257,13 @@ export const HUBS: readonly Hub[] = [
         name: "Colors",
         icon: AppearanceIcon,
         aliases: ["Color families", "Brand colors", "Shades"],
+      },
+      {
+        to: "/categories/chart",
+        label: "Chart",
+        name: "Category chart",
+        icon: HierarchyIcon,
+        aliases: ["Fan chart", "Sunburst", "Category breakdown"],
       },
       {
         to: "/categories/matrix",

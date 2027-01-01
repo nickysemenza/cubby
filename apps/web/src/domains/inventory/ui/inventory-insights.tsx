@@ -1,4 +1,4 @@
-import { HierarchySunburst } from "~/domains/product-category/ui/hierarchy-view";
+import { HierarchyFan } from "~/domains/product-category/ui/hierarchy-view";
 import { Page } from "~/entity/page/page";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { QuerySection } from "~/ui/primitives/query-section";
@@ -10,7 +10,7 @@ import { LocationCategoryMatrix } from "./location-category-matrix";
 import { StockCohorts } from "./stock-cohorts";
 
 /**
- * What the household holds: a stock summary by month added, then two donuts
+ * What the household holds: a stock summary by month added, then two fans
  * (products per category and owned items per location). Each top branch
  * takes its own hue, and a legend names every hue with its count.
  */
@@ -33,7 +33,7 @@ function InventoryInsights() {
               <Visualization state={{ status: "loading" }} height={240} />
             }
           >
-            <HierarchySunburst entity="productCategory" />
+            <HierarchyFan entity="productCategory" />
           </QuerySection>
         </Section>
         <Section
@@ -42,7 +42,7 @@ function InventoryInsights() {
           title="Inventory by location"
           caption="Includes items stored in nested locations."
         >
-          <HierarchySunburst entity="location" />
+          <HierarchyFan entity="location" />
         </Section>
       </Grid>
       <LocationCategoryMatrix />

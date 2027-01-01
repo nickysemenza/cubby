@@ -165,11 +165,11 @@ describe("EChartClient real ECharts browser lifecycle", () => {
           },
         ],
       };
-      const sunburstOption: EChartsCoreOption = {
+      const treeOption: EChartsCoreOption = {
         animation: false,
         series: [
           {
-            type: "sunburst",
+            type: "tree",
             data: [
               {
                 name: "Root",
@@ -220,8 +220,8 @@ describe("EChartClient real ECharts browser lifecycle", () => {
       });
 
       // Primary loads treemap (registering treemap after Secondary was already initialized).
-      // Secondary switches directly to an unloaded sunburst specialist.
-      view.rerender(renderPair(treemapOption, sunburstOption));
+      // Secondary switches directly to an unloaded tree specialist.
+      view.rerender(renderPair(treemapOption, treeOption));
 
       await waitFor(() => {
         const primaryChart = getInstanceByDom(primary);
@@ -230,7 +230,7 @@ describe("EChartClient real ECharts browser lifecycle", () => {
           { type: "treemap" },
         ]);
         expect(secondaryChart?.getOption().series).toMatchObject([
-          { type: "sunburst" },
+          { type: "tree" },
         ]);
       });
 
