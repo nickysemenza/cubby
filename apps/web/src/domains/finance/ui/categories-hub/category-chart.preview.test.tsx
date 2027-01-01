@@ -7,7 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { COLOR_TREE } from "~/domains/color/ui/color.fixtures";
 import { formatCount } from "~/lib/number-format";
 import type { RollupNode } from "~/ui/data-ink/rollup-tree";
-import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
+import { type RecordSlice, SunburstChart } from "~/ui/data-ink/sunburst-chart";
 
 import { buildColorTree } from "./category-chart-trees";
 
@@ -172,4 +172,81 @@ it("paints colors in their real shade", async () => {
     getComputedStyle(probe).color,
   );
   probe.remove();
+});
+
+/** A host that keeps the open slice, as the page's URL does. */
+function showRecords() {
+  const preview = vi.fn(({ node, ownOnly }: RecordSlice) => (
+    <p>{`Preview of ${node.name}${ownOnly ? " itself" : ""}`}</p>
+  ));
+  function Host() {
+    const [focusId, setFocusId] = useState<string>();
+    const [openId, setOpenId] = useState<string>();
+    return (
+      <div className="min-h-screen bg-background p-4 text-foreground">
+        <SunburstChart
+          root={TREE}
+          focusId={focusId}
+          onFocus={(id) => {
+            setFocusId(id);
+            setOpenId(undefined);
+          }}
+          formatValue={formatCount}
+          records={{
+            openId,
+            onOpenChange: setOpenId,
+            preview,
+            list: ({ node, ownOnly }) => (
+              <div>
+                <h2>{`Records of ${node.name}${ownOnly ? " itself" : ""}`}</h2>
+                <button type="button" onClick={() => setOpenId(undefined)}>
+                  All slices
+                </button>
+              </div>
+            ),
+          }}
+        />
+      </div>
+    );
+  }
+  render(<Host />);
+  return preview;
+}
+
+it("previews a slice the mouse rests on, and none it passes over", async () => {
+  await page.viewport(1280, 900);
+  const preview = showRecords();
+  await waitFor(() => expect(names()).toContain("Kitchen"));
+  const canvas = document.querySelector("canvas")!;
+  const half = canvas.getBoundingClientRect().width / 2;
+  await userEvent.hover(canvas, { position: { x: half + 5, y: half * 0.7 } });
+  expect(preview).not.toHaveBeenCalled();
+  expect(await screen.findByText("Preview of Kitchen")).toBeVisible();
+  await userEvent.hover(canvas, { position: { x: 2, y: 2 } });
+  await waitFor(() =>
+    expect(screen.queryByText("Preview of Kitchen")).toBeNull(),
+  );
+});
+
+it("lists an end slice's records beside the chart and returns to the branches", async () => {
+  await page.viewport(1280, 900);
+  showRecords();
+  (await screen.findByRole("button", { name: /^Garden/u })).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("Records of Garden")).toBeVisible();
+  expect(screen.getByRole("region", { name: "Garden records" })).toHaveFocus();
+  await userEvent.click(screen.getByRole("button", { name: "All slices" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Kitchen/u }));
+  // What Kitchen holds outside its branches is a slice of its own.
+  await userEvent.click(
+    await screen.findByRole("button", { name: /^Directly here/u }),
+  );
+  expect(await screen.findByText("Records of Kitchen itself")).toBeVisible();
+  // Zooming out leaves the slice behind.
+  await userEvent.click(
+    screen.getByRole("button", { name: "← Back to Everything" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: /^Workshop/u }),
+  ).toBeVisible();
 });

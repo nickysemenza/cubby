@@ -5,6 +5,7 @@ import {
   undoColorChange,
 } from "~/domains/color/server/repo/color";
 import {
+  readColorProducts,
   readColorTree,
   readProductColor,
   setProductColor,
@@ -17,6 +18,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 export const colorHandlers = implementOperationDomain(colorContract, {
   colorTree: (context, input) => readColorTree(context.db, input),
+  colorProducts: (context, input) => readColorProducts(context.db, input),
   productColor: (context, input) => readProductColor(context.db, input),
   setColor: (context, input) =>
     setColor(context.db, input, context.actorContext),

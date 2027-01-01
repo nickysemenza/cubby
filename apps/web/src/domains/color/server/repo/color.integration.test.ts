@@ -44,7 +44,12 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { deleteColor, loadColorBook, setColor, undoColorChange } from "./color";
-import { readColorTree, readProductColor, setProductColor } from "./color-read";
+import {
+  readColorProducts,
+  readColorTree,
+  readProductColor,
+  setProductColor,
+} from "./color-read";
 import * as colorWrites from "./product-color-write";
 import { fillTitleColor } from "./product-color-write";
 
@@ -1021,6 +1026,17 @@ describe("Colors", () => {
     expect(fogGroup?.products.map(({ id }) => id).sort()).toEqual(
       [own.shortcode, tableFact.shortcode, tableAttr.shortcode].sort(),
     );
+    // The list behind a slice holds exactly what the slice counts.
+    const listed = await readColorProducts(ctx.db, { key: fogGroup!.key });
+    expect(listed).toMatchObject({ totalCount: 3, nextCursor: null });
+    expect(listed.products.map(({ name }) => name)).toEqual([
+      "Synthetic Bottle Fog",
+      "Synthetic Tote in Fog",
+      "Synthetic Tray",
+    ]);
+    expect(
+      await readColorProducts(ctx.db, { key: "VEN-NONE:gone" }),
+    ).toMatchObject({ products: [], totalCount: 0 });
     expect(tree.families.find(({ family }) => family === "Gray")?.count).toBe(
       3,
     );

@@ -10,6 +10,8 @@ export const categoryChartSearch = z.object({
   width: z.literal("equal").optional().catch(undefined),
   /** The node the chart is zoomed into. */
   focus: z.string().optional().catch(undefined),
+  /** The slice whose records are listed beside the chart. */
+  slice: z.string().optional().catch(undefined),
   /** The spending window; `from` may be "all". */
   from: z.string().optional().catch(undefined),
   to: z.string().optional().catch(undefined),

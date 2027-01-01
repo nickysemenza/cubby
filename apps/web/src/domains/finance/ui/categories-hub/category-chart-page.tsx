@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useMemo } from "react";
+import { getRouteApi, Link } from "@tanstack/react-router";
+import { type ReactElement, type ReactNode, useMemo } from "react";
 
 import { familyChoice } from "~/domains/color/ui/color-tree-model";
 import { SuggestedSpendNote } from "~/domains/expense/ui/suggested-spend";
@@ -19,12 +19,20 @@ import { rollupTrail, type RollupNode } from "~/ui/data-ink/rollup-tree";
 import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
+import { Button } from "~/ui/primitives/button";
 
 import type {
   CategoryChartSearch,
   CategoryChartTree,
 } from "./category-chart-search";
 import { buildColorTree, buildSpendingTree } from "./category-chart-trees";
+import {
+  colorSlices,
+  expenseSlices,
+  INVENTORY_SLICES,
+  PRODUCT_SLICES,
+  type SliceSource,
+} from "./chart-slice-records";
 
 const route = getRouteApi("/_authenticated/categories/chart");
 
@@ -45,6 +53,12 @@ const counted = (one: string, many: string) => (value: number) =>
 const formatProducts = counted("product", "products");
 const formatItems = counted("item", "items");
 const formatMoney = (value: number) => formatCurrency(value, 0);
+
+/** The record page of a slice that is one. */
+const recordPage = (node: RollupNode) =>
+  node.linked ? (
+    <Link to="/$shortcode" params={{ shortcode: node.id }} />
+  ) : null;
 
 type Change = (next: Partial<CategoryChartSearch>) => void;
 
@@ -67,18 +81,22 @@ function TreeSunburst({
   formatValue,
   entity,
   ownLabel,
-  onOpen,
+  slices,
+  pageLink = recordPage,
   emptyMessage,
 }: TreeProps & {
   result: FanResult;
   formatValue: (value: number) => string;
   entity?: "productCategory" | "spendingCategory" | "location";
   ownLabel?: string;
-  onOpen?: (node: RollupNode, root: RollupNode) => void;
+  /** Where the records behind a slice come from. */
+  slices: SliceSource;
+  /** The link to a slice's own page, or null when it has none. */
+  pageLink?: (node: RollupNode, root: RollupNode) => ReactElement | null;
   emptyMessage: string;
 }) {
-  const navigate = useNavigate();
   const { data, isLoading, error, refetch } = result;
+  const openSlice = (slice: string | undefined) => onChange({ slice });
   return (
     <Visualization
       state={visualizationState({
@@ -95,15 +113,31 @@ function TreeSunburst({
         <SunburstChart
           root={data}
           focusId={search.focus}
-          onFocus={(focus) => onChange({ focus })}
-          onOpen={(node) =>
-            onOpen
-              ? onOpen(node, data)
-              : void navigate({
-                  to: "/$shortcode",
-                  params: { shortcode: node.id },
-                })
-          }
+          onFocus={(focus) => onChange({ focus, slice: undefined })}
+          records={{
+            openId: search.slice,
+            onOpenChange: openSlice,
+            preview: slices.preview,
+            list: (slice) => {
+              const { node, ownOnly } = slice;
+              const link = pageLink(node, data);
+              return slices.list(slice, {
+                title: ownOnly ? `${node.name}: ${ownLabel}` : node.name,
+                summary: slices.summary,
+                page: link ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    nativeButton={false}
+                    render={link}
+                  >
+                    Open page
+                  </Button>
+                ) : null,
+                onClose: () => openSlice(undefined),
+              });
+            },
+          }}
           formatValue={formatValue}
           ownLabel={ownLabel}
           equal={search.width === "equal"}
@@ -127,6 +161,7 @@ function ItemsTree(props: TreeProps) {
       result={useCategoryHierarchy()}
       formatValue={formatProducts}
       entity="productCategory"
+      slices={PRODUCT_SLICES}
       ownLabel="In this category"
       emptyMessage="No products to display"
     />
@@ -141,6 +176,7 @@ function LocationsTree(props: TreeProps) {
       result={{ data, isLoading, error, refetch: () => void refetch() }}
       formatValue={formatItems}
       entity="location"
+      slices={INVENTORY_SLICES}
       ownLabel="Held here"
       emptyMessage="No items to display"
     />
@@ -148,12 +184,12 @@ function LocationsTree(props: TreeProps) {
 }
 
 function ColorsTree(props: TreeProps) {
-  const navigate = useNavigate();
   const query = useQuery(color.colorTree.queryOptions({}));
   const data = useMemo(
     () => (query.data ? buildColorTree(query.data) : null),
     [query.data],
   );
+  const slices = useMemo(() => colorSlices(query.data), [query.data]);
   return (
     <div className="grid gap-4">
       <TreeSunburst
@@ -165,15 +201,15 @@ function ColorsTree(props: TreeProps) {
           refetch: () => void query.refetch(),
         }}
         formatValue={formatProducts}
+        slices={slices}
         // A color has no page of its own, so it opens its family's tree.
-        onOpen={(node, root) => {
+        pageLink={(node, root) => {
           const family = familyChoice.safeParse(
             rollupTrail(root, node.id)[1]?.id.replace("family:", ""),
           );
-          void navigate({
-            to: "/categories/colors",
-            search: { family: family.data },
-          });
+          return (
+            <Link to="/categories/colors" search={{ family: family.data }} />
+          );
         }}
         emptyMessage="No colors to display"
       />
@@ -192,11 +228,16 @@ function SpendingTree({ search, onChange }: TreeProps) {
     defaultRange: "1y",
   });
   const { isAllTime, dateFrom, dateTo } = analyticsWindow;
+  const unbounded = isAllTime && !search.to;
   const categories = useSpendingCategories();
+  const slices = useMemo(
+    // All time has no bounds, like the Sheet: undated and planned lines count.
+    () => expenseSlices(unbounded ? {} : { dateFrom, dateTo }),
+    [dateFrom, dateTo, unbounded],
+  );
   const query = useQuery({
     ...expense.analyze.queryOptions({
-      // All time has no bounds, like the Sheet: undated and planned lines count.
-      filters: isAllTime && !search.to ? {} : { dateFrom, dateTo },
+      filters: unbounded ? {} : { dateFrom, dateTo },
       rowDimension: "spendingCategory",
       spendingCategoryRollup: "none",
     }),
@@ -242,6 +283,7 @@ function SpendingTree({ search, onChange }: TreeProps) {
           },
         }}
         formatValue={formatMoney}
+        slices={slices}
         entity="spendingCategory"
         emptyMessage={
           query.data?.status === "too_large"
@@ -289,8 +331,13 @@ export function CategoryChartPage() {
             value={tree}
             onValueChange={(value) => {
               const option = TREE_OPTIONS.find((item) => item.value === value);
-              // Another tree has other nodes, so the zoom starts over.
-              if (option) change({ tree: option.value, focus: undefined });
+              // Another tree has other nodes, so the zoom and the open slice go.
+              if (option)
+                change({
+                  tree: option.value,
+                  focus: undefined,
+                  slice: undefined,
+                });
             }}
           />
           <Picker

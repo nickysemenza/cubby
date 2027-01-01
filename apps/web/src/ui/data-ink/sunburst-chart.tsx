@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import type { EChartsCoreOption } from "echarts/core";
 import {
+  type PointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -13,6 +14,7 @@ import { orchardBaseOption, useChartTokens } from "~/lib/chart-theme";
 import { formatPercent } from "~/lib/number-format";
 import { patternFill } from "~/ui/data-ink/chart-card";
 import { Button } from "~/ui/primitives/button";
+import { Tooltip, TooltipContent } from "~/ui/primitives/tooltip";
 
 import { EChart, type EChartClickEvent } from "./echarts";
 import {
@@ -56,6 +58,58 @@ function useWidth() {
   return [ref, width] as const;
 }
 
+/** What a chart can say about the records behind one slice. */
+interface SliceRecords {
+  /** The slice whose records stand in for the branch list. */
+  openId: string | undefined;
+  onOpenChange: (id: string | undefined) => void;
+  /** Every record behind a slice. */
+  list: (slice: RecordSlice) => ReactNode;
+  /** The first few, shown while a mouse rests on a slice. */
+  preview: (slice: RecordSlice) => ReactNode;
+}
+
+export interface RecordSlice {
+  node: RollupNode;
+  /** Only what the node holds itself, without its branches. */
+  ownOnly: boolean;
+}
+
+/** The focused node's own part, as a slice beside its branches. */
+const ownSliceId = (node: RollupNode) => `own:${node.id}`;
+
+/** Resting this long on a slice asks for its records; passing over does not. */
+const REST_MS = 250;
+
+interface Rest {
+  id: string;
+  anchor: { getBoundingClientRect: () => DOMRect };
+}
+
+/** The slice a mouse has rested on, and where. A touch never rests. */
+function useRest(pointed: string | undefined, enabled: boolean) {
+  const mouse = useRef<{ x: number; y: number } | null>(null);
+  const [rest, setRest] = useState<Rest>();
+  useEffect(() => {
+    setRest(undefined);
+    if (!pointed || !enabled) return;
+    const timer = setTimeout(() => {
+      if (!mouse.current) return;
+      const { x, y } = mouse.current;
+      const box = new DOMRect(x, y, 0, 0);
+      setRest({ id: pointed, anchor: { getBoundingClientRect: () => box } });
+    }, REST_MS);
+    return () => clearTimeout(timer);
+  }, [enabled, pointed]);
+  const track = useCallback((event: PointerEvent) => {
+    mouse.current =
+      event.pointerType === "mouse"
+        ? { x: event.clientX, y: event.clientY }
+        : null;
+  }, []);
+  return [rest, track] as const;
+}
+
 const share = (value: number, whole: number) =>
   whole <= 0
     ? "0%"
@@ -71,6 +125,7 @@ function BranchList({
   canPick,
   formatValue,
   ownLabel,
+  onPickOwn,
 }: {
   focus: RollupNode;
   fills: ReadonlyMap<string, string | null>;
@@ -78,6 +133,8 @@ function BranchList({
   canPick: (node: RollupNode) => boolean;
   formatValue: (value: number) => string;
   ownLabel: string;
+  /** Opens what the focused node holds itself. */
+  onPickOwn?: () => void;
 }) {
   const row = (name: string, value: number, swatch: ReactNode) => (
     <>
@@ -93,6 +150,21 @@ function BranchList({
   );
   const line =
     "flex min-h-11 w-full min-w-0 items-center gap-2 py-1 sm:min-h-7";
+  const item = (content: ReactNode, onClick: (() => void) | undefined) =>
+    onClick ? (
+      <button
+        type="button"
+        onClick={onClick}
+        className={cn(
+          line,
+          "rounded-xs transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        )}
+      >
+        {content}
+      </button>
+    ) : (
+      <div className={line}>{content}</div>
+    );
   return (
     <ul
       aria-label={`${focus.name} by branch`}
@@ -115,35 +187,23 @@ function BranchList({
         );
         return (
           <li key={node.id} className="min-w-0">
-            {canPick(node) ? (
-              <button
-                type="button"
-                onClick={() => onPick(node)}
-                className={cn(
-                  line,
-                  "rounded-xs transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                )}
-              >
-                {content}
-              </button>
-            ) : (
-              <div className={line}>{content}</div>
-            )}
+            {item(content, canPick(node) ? () => onPick(node) : undefined)}
           </li>
         );
       })}
       {focus.own > 0 && focus.children?.length ? (
         <li className="min-w-0">
-          <div className={line}>
-            {row(
+          {item(
+            row(
               ownLabel,
               focus.own,
               <span
                 aria-hidden="true"
                 className="size-2.5 shrink-0 rounded-[3px] bg-well ring-1 ring-hairline-strong"
               />,
-            )}
-          </div>
+            ),
+            onPickOwn,
+          )}
         </li>
       ) : null}
     </ul>
@@ -215,8 +275,8 @@ const idOf = (event: EChartClickEvent | null): string | undefined => {
 
 /**
  * A tree as a sunburst: the focused node in the middle and one ring per level
- * outward. Picking a branch zooms into it, picking an end slice opens it, and
- * the middle goes back up. The list beside or below it holds the same branches
+ * outward. Picking a branch zooms into it, picking an end slice opens it (or
+ * lists its records, given `records`), and the middle goes back up. The list beside or below it holds the same branches
  * for a small screen, a keyboard or a screen reader.
  */
 export function SunburstChart({
@@ -224,6 +284,7 @@ export function SunburstChart({
   focusId,
   onFocus,
   onOpen,
+  records,
   formatValue,
   focusLink,
   ownLabel = "Directly here",
@@ -234,8 +295,10 @@ export function SunburstChart({
   focusId: string | undefined;
   /** Zoom to a node; undefined returns to the whole tree. */
   onFocus: (id: string | undefined) => void;
-  /** Open an end node. Only called for a linked node. */
-  onOpen: (node: RollupNode) => void;
+  /** Open an end node. Only called for a linked node, without `records`. */
+  onOpen?: (node: RollupNode) => void;
+  /** Lists an end slice's records beside the chart instead of opening it. */
+  records?: SliceRecords;
   formatValue: (value: number) => string;
   /** A link to the record the chart is zoomed into. */
   focusLink?: (node: RollupNode) => ReactNode;
@@ -251,6 +314,8 @@ export function SunburstChart({
   const trail = useMemo(() => rollupTrail(root, focusId), [root, focusId]);
   const focus = trail.at(-1) ?? root;
   const parent = trail.at(-2);
+  const [rest, trackMouse] = useRest(pointed, Boolean(records));
+  const openId = records?.openId;
   const fills = useMemo(
     () =>
       new Map(
@@ -286,6 +351,10 @@ export function SunburstChart({
         itemStyle: {
           color: fill ?? unknown,
           ...(thin && { borderWidth: 0.2 }),
+          ...(node.id === openId && {
+            borderColor: tokens.foreground,
+            borderWidth: 2,
+          }),
         },
         label: {
           color: fill ? inkOn(fill) : tokens.foreground,
@@ -340,9 +409,16 @@ export function SunburstChart({
             ...(own
               ? [
                   {
+                    id: ownSliceId(focus),
                     name: ownLabel,
                     value: own,
-                    itemStyle: { color: tokens.resolveColor("var(--well)") },
+                    itemStyle: {
+                      color: tokens.resolveColor("var(--well)"),
+                      ...(openId === ownSliceId(focus) && {
+                        borderColor: tokens.foreground,
+                        borderWidth: 2,
+                      }),
+                    },
                     label: { color: tokens.mutedForeground },
                   },
                 ]
@@ -351,17 +427,55 @@ export function SunburstChart({
         },
       ],
     };
-  }, [compact, equal, fills, focus, ownLabel, root, tokens, width]);
+  }, [compact, equal, fills, focus, openId, ownLabel, root, tokens, width]);
+
+  const sliceOf = (id: string | undefined): RecordSlice | undefined => {
+    if (!id) return undefined;
+    if (id === ownSliceId(focus)) return { node: focus, ownOnly: true };
+    const node = rollupTrail(focus, id).at(-1);
+    return node && node !== focus ? { node, ownOnly: false } : undefined;
+  };
+  const open = sliceOf(openId);
+  const resting = sliceOf(rest?.id);
+  const sideRef = useRef<HTMLDivElement>(null);
+  const shownRef = useRef({ openId, focusId });
+  useEffect(() => {
+    const shown = shownRef.current;
+    shownRef.current = { openId, focusId };
+    if (shown.openId === openId) return;
+    // The control that opened or closed the list went with it, so focus moves
+    // to what replaced it.
+    const side = sideRef.current;
+    if (!side || (!openId && shown.focusId !== focusId)) return;
+    side.focus({ preventScroll: true });
+    // On a phone the list opens below the chart, out of sight of the tap.
+    const { top } = side.getBoundingClientRect();
+    if (openId && (top < 0 || top > window.innerHeight / 2))
+      side.scrollIntoView({ block: "start" });
+  }, [focusId, openId]);
+  const pointedTrail = (): readonly RollupNode[] => {
+    if (!pointed) return [focus];
+    if (pointed !== ownSliceId(focus)) return rollupTrail(focus, pointed);
+    const own = { ...focus, id: pointed, name: ownLabel, total: focus.own };
+    return [focus, { ...own, children: undefined }];
+  };
 
   const canPick = (node: RollupNode) =>
-    drawnChildren(node).length > 0 || node.linked;
+    drawnChildren(node).length > 0 || Boolean(records) || node.linked;
   const goTo = (node: RollupNode | undefined) =>
     onFocus(!node || node === root ? undefined : node.id);
   const pick = (node: RollupNode) => {
     setPointed(undefined);
     if (drawnChildren(node).length > 0) goTo(node);
-    else if (node.linked) onOpen(node);
+    else if (records) records.onOpenChange(node.id);
+    else if (node.linked) onOpen?.(node);
   };
+  const pickOwn = records
+    ? () => {
+        setPointed(undefined);
+        records.onOpenChange(ownSliceId(focus));
+      }
+    : undefined;
   const point = useCallback(
     (event: EChartClickEvent | null) => setPointed(idOf(event)),
     [],
@@ -382,7 +496,7 @@ export function SunburstChart({
           <div className="flex min-h-9 flex-wrap items-start justify-between gap-x-3 gap-y-2 text-sm">
             <div className="min-w-0 flex-1 basis-48">
               <Readout
-                trail={pointed ? rollupTrail(focus, pointed) : [focus]}
+                trail={pointedTrail()}
                 focus={focus}
                 formatValue={formatValue}
               />
@@ -404,6 +518,8 @@ export function SunburstChart({
           </div>
           <div
             ref={ref}
+            onPointerMove={trackMouse}
+            onPointerDown={trackMouse}
             className={cn(
               "relative mx-auto aspect-square w-full",
               compact ? "max-w-60" : "max-w-170",
@@ -415,11 +531,32 @@ export function SunburstChart({
               interactive
               onMarkHover={point}
               onClick={(event) => {
-                const id = idOf(event);
-                const node = id ? rollupTrail(focus, id).at(-1) : undefined;
-                if (node && node !== focus) pick(node);
+                const slice = sliceOf(idOf(event));
+                if (slice?.ownOnly) pickOwn?.();
+                else if (slice) pick(slice.node);
               }}
             />
+            {records && rest && resting ? (
+              <Tooltip open lazy={false}>
+                <TooltipContent
+                  // The list holds the same records for everyone else.
+                  aria-hidden="true"
+                  anchor={rest.anchor}
+                  side="right"
+                  sideOffset={16}
+                  hideArrow
+                  positionerClassName="pointer-events-none"
+                  className="grid w-72 gap-1.5 border border-border bg-sheet p-3 text-foreground"
+                >
+                  <Readout
+                    trail={pointedTrail()}
+                    focus={focus}
+                    formatValue={formatValue}
+                  />
+                  {records.preview(resting)}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
             {parent ? (
               // The same action as the labeled Back button, for a pointer.
               <button
@@ -434,14 +571,32 @@ export function SunburstChart({
             ) : null}
           </div>
         </div>
-        <BranchList
-          focus={focus}
-          fills={fills}
-          onPick={pick}
-          canPick={canPick}
-          formatValue={formatValue}
-          ownLabel={ownLabel}
-        />
+        <section
+          ref={sideRef}
+          aria-label={
+            open ? `${open.node.name} records` : `${focus.name} branches`
+          }
+          tabIndex={-1}
+          className={cn(
+            "min-w-0 scroll-mt-16 outline-none",
+            // Room to scroll a list still loading to the top of a phone.
+            open && "min-h-svh @4xl:min-h-0",
+          )}
+        >
+          {records && open ? (
+            records.list(open)
+          ) : (
+            <BranchList
+              focus={focus}
+              fills={fills}
+              onPick={pick}
+              canPick={canPick}
+              formatValue={formatValue}
+              ownLabel={ownLabel}
+              onPickOwn={pickOwn}
+            />
+          )}
+        </section>
       </div>
       {missing.length ? (
         <p className="pt-3 text-xs text-muted-foreground">
