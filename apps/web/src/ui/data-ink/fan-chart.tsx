@@ -361,8 +361,8 @@ export function FanChart({
         )}
       >
         <div className="grid min-w-0 gap-2">
-          <div className="flex min-h-9 items-start justify-between gap-3 text-sm">
-            <div className="min-w-0 flex-1">
+          <div className="flex min-h-9 flex-wrap items-start justify-between gap-x-3 gap-y-2 text-sm">
+            <div className="min-w-0 flex-1 basis-48">
               <Readout
                 trail={pointedTrail}
                 focus={focus}
@@ -370,15 +370,16 @@ export function FanChart({
               />
             </div>
             {parent ? (
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                 {focus.linked ? focusLink?.(focus) : null}
                 <Button
                   type="button"
                   variant="outline"
                   size="xs"
+                  className="max-w-full"
                   onClick={() => goTo(parent)}
                 >
-                  ← Back to {parent.name}
+                  <span className="truncate">← Back to {parent.name}</span>
                 </Button>
               </div>
             ) : null}
@@ -468,7 +469,11 @@ export function FanChart({
                   {parent && !compact ? (
                     <text
                       x={layout.center.x}
-                      y={layout.center.y + 20}
+                      // Under the name's last line, or in the middle without one.
+                      y={
+                        layout.center.y +
+                        (title ? 1.5 + title.lines.length * 7.5 : 0)
+                      }
                       textAnchor="middle"
                       dominantBaseline="central"
                       fontSize={11}

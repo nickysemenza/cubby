@@ -1,5 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -38,7 +38,10 @@ const TREE: FanNode = {
   linked: false,
 };
 
-function show(root: FanNode, props: { compact?: boolean } = {}) {
+function show(
+  root: FanNode,
+  props: Partial<ComponentProps<typeof FanChart>> = {},
+) {
   const onOpen = vi.fn();
   function Host() {
     const [focusId, setFocusId] = useState<string>();
@@ -96,6 +99,29 @@ it("zooms into a branch, opens an end wedge, and goes back", async () => {
     screen.getByRole("button", { name: "← Back to Everything" }),
   );
   await waitFor(() => expect(wedge("Workshop")).toBeVisible());
+});
+
+it("keeps the zoomed-in controls on a phone screen", async () => {
+  await page.viewport(390, 900);
+  const long = "Replacement parts for small kitchen appliances";
+  show(
+    node("Everything in the house and the garden", 0, [
+      node(long, 2, [node("Blades", 3)]),
+    ]),
+    { focusLink: ({ name }) => <a href="#record">{name}</a> },
+  );
+  await waitFor(() => expect(wedge(long)).toBeVisible());
+  await userEvent.click(wedge(long)!);
+  await screen.findByRole("button", { name: /Back to Everything/u });
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  const back = screen.getByText("↑ Back").getBoundingClientRect();
+  const hole = document.querySelector("svg circle")!.getBoundingClientRect();
+  const radius = hole.width / 2;
+  for (const x of [back.left, back.right])
+    for (const y of [back.top, back.bottom])
+      expect(
+        Math.hypot(x - hole.left - radius, y - hole.top - radius),
+      ).toBeLessThan(radius);
 });
 
 it("reaches every branch from the list with a keyboard", async () => {
