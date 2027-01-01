@@ -25,6 +25,10 @@ import { decodeBase64UrlText } from "~/lib/base64";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  interactiveStatementTimeoutMs,
+  withOperationReadBudget,
+} from "~/server/db/interactive-read-budget";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -388,6 +392,265 @@ describe("composed Work queue engine", () => {
     } finally {
       execute.mockRestore();
     }
+  });
+
+  it("shares priorities across batches while respecting ownership and deferrals", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic primary member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic other member",
+    });
+    const projectRecord = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic boosted project",
+    });
+    const productRecord = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic dismissed product",
+    });
+
+    const entities = [
+      "project",
+      "task",
+      "recipe",
+      "ingredient",
+      "cookbook",
+      "location",
+      "inventory",
+      "meal",
+      "product",
+    ] as const;
+    const sources: WorkSource[] = entities.map((entity) => {
+      if (entity === "project") {
+        return fakeSource(
+          "multi-project",
+          [
+            {
+              key: "mine-single",
+              recordId: projectRecord.shortcode,
+              reasons: ["a"],
+              owners: [member.id],
+              executor: "human",
+            },
+            {
+              key: "mine-dup",
+              recordId: "PRJ-DUPAA",
+              reasons: ["a"],
+              owners: [member.id, member.id],
+              executor: "human",
+            },
+            {
+              key: "mine-null",
+              recordId: "PRJ-NUNAA",
+              reasons: ["a"],
+              owners: [member.id, null],
+              executor: "human",
+            },
+            {
+              key: "only-null",
+              recordId: "PRJ-NUNBB",
+              reasons: ["a"],
+              owners: [null],
+              executor: "human",
+            },
+            {
+              key: "joint",
+              recordId: "PRJ-JNTAA",
+              reasons: ["a"],
+              owners: [member.id, other.id],
+              executor: "human",
+            },
+            {
+              key: "foreign-exclusive",
+              recordId: "PRJ-EXCAA",
+              reasons: ["a"],
+              owners: [member.id],
+              exclusiveOwner: other.id,
+              executor: "human",
+            },
+            {
+              key: "agent-empty",
+              recordId: "PRJ-AGTAA",
+              reasons: ["a"],
+              owners: [],
+              executor: "agent",
+            },
+            {
+              key: "human-empty",
+              recordId: "PRJ-HUMAA",
+              reasons: ["a"],
+              owners: [],
+              executor: "human",
+            },
+            {
+              key: "shared-row",
+              recordId: "PRJ-SHRAA",
+              reasons: ["a"],
+              shared: true,
+              executor: "human",
+            },
+            {
+              key: "deferred-row",
+              recordId: "PRJ-DEFAA",
+              reasons: ["a"],
+              owners: [member.id],
+              executor: "human",
+            },
+          ],
+          { entity, executor: "dynamic" },
+        );
+      }
+      if (entity === "product") {
+        return fakeSource(
+          "multi-product",
+          [
+            {
+              key: "dismissed-child",
+              recordId: productRecord.shortcode,
+              reasons: ["a", "b"],
+              shared: true,
+            },
+          ],
+          { entity },
+        );
+      }
+      return fakeSource(`multi-${entity}`, [], { entity });
+    });
+
+    const execute = vi.spyOn(getDb(ctx.db), "execute");
+    const dialect = new PgDialect();
+    try {
+      const result = await readLedgerCandidatesWith(
+        ctx.db,
+        { sources, deferrals: [sql`work.key = ${"deferred-row"}`] },
+        {
+          memberPartyId: member.id,
+          day: "2026-12-31",
+          limit: 24,
+          priorities: sql`
+            SELECT ${projectRecord.shortcode}::text AS shortcode, 'a'::text AS "check", ${workPriorityMode.enum.boost}::text AS mode
+            UNION ALL SELECT ${productRecord.shortcode}::text, NULL::text, ${workPriorityMode.enum.boost}::text
+            UNION ALL SELECT ${productRecord.shortcode}::text, 'b'::text, ${workPriorityInput.shape.intent.enum.dismiss}::text`,
+        },
+      );
+      const queries = execute.mock.calls.flatMap(([statement]) =>
+        typeof statement === "string"
+          ? []
+          : [dialect.sqlToQuery(statement.getSQL())],
+      );
+      const rankings = queries.filter(({ sql: query }) =>
+        query.includes("window_position"),
+      );
+      // 9 entities > 8 per batch => 2 batches, with priorities hoisted once.
+      expect(rankings).toHaveLength(2);
+      expect(queries).toHaveLength(3);
+      // Verify exact access control, deferral isolation, owners JSONB, and boosts.
+      const projectCandidates = result.candidates.filter(
+        ({ item }) => item.entity === "project",
+      );
+      const byText = (a: string | null, b: string | null) =>
+        (a ?? "").localeCompare(b ?? "");
+      expect(projectCandidates.map(({ item }) => item.id).sort(byText)).toEqual(
+        [projectRecord.shortcode, "PRJ-AGTAA", "PRJ-DUPAA", "PRJ-SHRAA"].sort(
+          byText,
+        ),
+      );
+      expect(
+        projectCandidates.find(
+          ({ item }) => item.id === projectRecord.shortcode,
+        )?.item.owners,
+      ).toEqual([{ id: member.shortcode, name: member.name }]);
+      expect(
+        projectCandidates.find(({ item }) => item.id === "PRJ-AGTAA")?.item
+          .owners,
+      ).toEqual([]);
+      expect(
+        projectCandidates
+          .find(({ item }) => item.id === "PRJ-SHRAA")
+          ?.item.owners.map((owner) => owner.id)
+          .sort(byText),
+      ).toEqual([member.shortcode, other.shortcode].sort(byText));
+      expect(
+        projectCandidates.find(
+          ({ item }) => item.id === projectRecord.shortcode,
+        )?.score,
+      ).toBeGreaterThan(250);
+      const productA = result.candidates.find(
+        ({ item, check }) =>
+          item.id === productRecord.shortcode && check === "a",
+      );
+      const productB = result.candidates.find(
+        ({ item, check }) =>
+          item.id === productRecord.shortcode && check === "b",
+      );
+      expect(productA?.score).toBeGreaterThan(250);
+      expect(productB?.score).toBeLessThan(250);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it("reserves enrichment time from the parent read budget while keeping the 14s candidate cap", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic budget member",
+      userId: ctx.actor.userId,
+    });
+    const observed: (number | undefined)[] = [];
+    const base = fakeSource(
+      "budget-ledger",
+      [{ key: "row", recordId: "PRD-BGTAA", reasons: ["a"], shared: true }],
+      { entity: "product" },
+    );
+    const source: WorkSource = {
+      ...base,
+      inputLabel: "Synthetic budget ledger source",
+      candidates: async (db, scope) => {
+        observed.push(interactiveStatementTimeoutMs());
+        return base.candidates(db, scope);
+      },
+    };
+    const runWithParent = (transportBudgetMs: number) =>
+      withOperationReadBudget(true, transportBudgetMs, async () => {
+        const result = await readLedgerCandidatesWith(
+          ctx.db,
+          { sources: [source], deferrals: [] },
+          {
+            memberPartyId: member.id,
+            day: "2026-12-31",
+            limit: 24,
+            priorities: sql`SELECT NULL::text AS shortcode, NULL::text AS "check", NULL::text AS mode WHERE false`,
+          },
+        );
+        return { result, remainingMs: interactiveStatementTimeoutMs() };
+      });
+
+    // 8s transport budget => ~7s parent statement deadline => ~4s candidate
+    // budget after reserving 3s for enrichment.
+    const small = await runWithParent(8_000);
+    expect(observed.at(-1)).toBeGreaterThan(3_000);
+    expect(observed.at(-1)).toBeLessThanOrEqual(4_000);
+    expect(small.result.candidates).toHaveLength(1);
+    expect(small.result.partial).toEqual([]);
+    expect(small.remainingMs).toBeGreaterThan(6_000);
+
+    // 3.5s transport budget => ~2.5s parent deadline <= 3s reserve => skips
+    // candidate reads immediately and leaves parent budget for enrichment.
+    const countBeforeTight = observed.length;
+    const tight = await runWithParent(3_500);
+    expect(observed).toHaveLength(countBeforeTight);
+    expect(tight.result.candidates).toEqual([]);
+    expect(tight.result.partial).toEqual([
+      "Synthetic budget ledger source did not load in time.",
+    ]);
+    expect(tight.remainingMs).toBeGreaterThan(2_000);
+
+    // Large parent budget keeps the existing 14s cap (13s statement timeout).
+    await runWithParent(25_000);
+    expect(observed.at(-1)).toBeGreaterThan(10_000);
+    expect(observed.at(-1)).toBeLessThanOrEqual(13_000);
   });
   const read = (
     sources: WorkSource[],

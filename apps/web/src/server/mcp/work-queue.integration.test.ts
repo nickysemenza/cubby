@@ -384,6 +384,16 @@ describe("Work causes MCP", () => {
         .update(qualitySnapshot)
         .set({ rulesVersion: 0 })
         .where(eq(qualitySnapshot.entityId, account.id));
+    const coverage = async (actor?: ReturnType<typeof buildActorContext>) =>
+      ledger.output.parse(
+        (await callActivity("activity_read", "ledger", {}, actor))
+          .structuredContent,
+      ).partial;
+    const missingAccounts = expect.stringMatching(
+      /vendor account.*inputs to publish/i,
+    );
+    expect(await coverage()).toContainEqual(missingAccounts);
+    expect(await coverage(other)).not.toContainEqual(missingAccounts);
     const stale = output.parse((await read(page)).structuredContent);
     expect(stale).toMatchObject({
       items: [],

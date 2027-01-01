@@ -465,6 +465,7 @@ export function WorkCasebook({
   questions = [],
   recent,
   sourceObservation,
+  priorityUnavailable,
   recordReason,
   headingRef,
   onClose,
@@ -475,6 +476,7 @@ export function WorkCasebook({
   questions?: readonly NeedsYouQuestionWire[];
   recent: readonly BackgroundRecentEvent[];
   sourceObservation?: BackgroundOverview;
+  priorityUnavailable?: boolean;
   recordReason?: string;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onClose?: () => void;
@@ -507,7 +509,9 @@ export function WorkCasebook({
     entry.row.executor !== "human" &&
     supportsWorkPriority(entry.row.entity, entry.row.check);
   const hasPriorityControl =
-    entry.kind === "record" && (canStartPriority || entry.row.priority);
+    entry.kind === "record" &&
+    !priorityUnavailable &&
+    (canStartPriority || entry.row.priority);
   const canReconcile =
     entry.kind === "record" &&
     record &&

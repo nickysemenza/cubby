@@ -32,6 +32,7 @@ import {
   readWorkPriorities,
   workLedgerPrioritiesSql,
 } from "~/domains/work/server/repo/work-priority";
+import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
@@ -49,6 +50,7 @@ import {
   readLedgerCandidatesWith,
   type WorkQueueComposition,
 } from "~/server/generic/work-queue/repo/work-queue";
+import { readEnrichment } from "~/server/generic/work-queue/repo/work-read";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 import { workQueueComposition } from "./work-queue-composition";
@@ -106,7 +108,7 @@ function presentCandidate(
   candidate: Candidate,
   key: string,
   priority: WorkPriority | null,
-  historicalTurnAvailable: boolean,
+  historicalTurnAvailable: boolean | undefined,
 ): WorkLedgerRow {
   const {
     item,
@@ -127,7 +129,7 @@ function presentCandidate(
   const gaps = check ? [{ check, message: dataCheckMessage[check] }] : [];
   const factors = [
     productResearch ? "Product research estimate" : null,
-    historicalRepair
+    historicalRepair && historicalTurnAvailable !== undefined
       ? historicalTurnAvailable
         ? "If eligible, Chrome checks this after recent orders on a spare turn"
         : "Today’s spare Chrome turn was used"
@@ -179,6 +181,7 @@ function presentCandidate(
 async function attachVisibleQuality(
   db: Database,
   items: readonly WorkLedgerRow[],
+  partial: string[],
 ) {
   const pages = groupBy(
     items.filter((row) => row.id !== null),
@@ -189,14 +192,19 @@ async function attachVisibleQuality(
   );
   await mapConcurrently(entities, 2, async (entity) => {
     const page = pages[entity] ?? [];
-    const ids = await resolveLiveShortcodes(
-      db,
-      [...new Set(page.flatMap((row) => row.id ?? []))],
-      entity,
+    const warning = `Visible ${entity} quality did not load in time.`;
+    const ids = await readEnrichment(partial, warning, () =>
+      resolveLiveShortcodes(
+        db,
+        [...new Set(page.flatMap((row) => row.id ?? []))],
+        entity,
+      ),
     );
-    const evaluated = await evaluateLiveQuality(db, storedEntryFor(entity), [
-      ...ids.values(),
-    ]);
+    if (!ids?.size) return;
+    const evaluated = await readEnrichment(partial, warning, () =>
+      evaluateLiveQuality(db, storedEntryFor(entity), [...ids.values()]),
+    );
+    if (!evaluated) return;
     const byId = new Map(evaluated.map((row) => [row.shortcode, row]));
     for (const item of page) {
       const live = item.id ? byId.get(item.id) : undefined;
@@ -299,24 +307,32 @@ export async function readWorkLedgerWith(
   const unique = uniqBy(ranked, (entry) => entry.key);
   const page = unique.slice(0, pageSize);
   const [priorities, historicalTurnAvailable] = await Promise.all([
-    readWorkPriorities(
-      db,
-      memberPartyId,
-      page.map(({ outcome }) => outcome),
-    ),
+    page.length
+      ? readEnrichment(partial, WORK_PRIORITY_TIMEOUT_WARNING, () =>
+          readWorkPriorities(
+            db,
+            memberPartyId,
+            page.map(({ outcome }) => outcome),
+          ),
+        )
+      : undefined,
     page.some(({ candidate }) => candidate.historicalRepair)
-      ? hasHistoricalRepairTurn(db, memberPartyId, now)
-      : true,
+      ? readEnrichment(
+          partial,
+          "Today’s spare Chrome turn status did not load in time.",
+          () => hasHistoricalRepairTurn(db, memberPartyId, now),
+        )
+      : undefined,
   ]);
   const items = page.map(({ candidate, key }) =>
     presentCandidate(
       candidate,
       key,
-      priorities.get(key) ?? null,
+      priorities?.get(key) ?? null,
       historicalTurnAvailable,
     ),
   );
-  await attachVisibleQuality(db, items);
+  await attachVisibleQuality(db, items, partial);
   const last = page.at(-1);
   return {
     items,

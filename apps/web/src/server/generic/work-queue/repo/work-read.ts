@@ -1,4 +1,5 @@
 import type { Database } from "~/server/db/database";
+import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
 import { AppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { databaseTraceCaller } from "~/server/observability/tracing";
@@ -34,4 +35,20 @@ export async function workRead<T>(
         : "Work read timed out",
     });
   }
+}
+
+export async function readEnrichment<T>(
+  partial: string[],
+  warning: string,
+  read: () => Promise<T>,
+): Promise<T | undefined> {
+  // An exhausted interactive budget is clamped to 1 ms.
+  if (interactiveStatementTimeoutMs() !== 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
+    }
+  }
+  partial.push(warning);
 }
