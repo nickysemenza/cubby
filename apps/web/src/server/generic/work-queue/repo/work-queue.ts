@@ -47,7 +47,10 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql, textArrayParam } from "~/server/db/helpers/query";
-import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
+import {
+  interactiveStatementTimeoutMs,
+  withOperationReadBudget,
+} from "~/server/db/interactive-read-budget";
 import { resolvePublicEntityDisplayImageLists } from "~/server/entity-kernel/repo/entity-display-image";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
@@ -203,6 +206,7 @@ async function candidateUnion(
   scope: WorkScope,
   preparationReads = PREPARATION_READS,
   sharedCtes: readonly WorkCte[] = [],
+  fenceBranches = false,
 ) {
   const prepared = (
     await mapConcurrently(admitted, preparationReads, async (source) => {
@@ -221,15 +225,20 @@ async function candidateUnion(
       ]),
     ).values(),
   ];
+  const branchFence = fenceBranches ? sql` OFFSET 0` : sql``;
   const queries: SQLWrapper[] = relations.length
     ? relations.flatMap((candidates) =>
         candidates.queryWithMissingInputs
-          ? [sql`${candidates.queryWithMissingInputs}`]
+          ? [
+              fenceBranches
+                ? sql`SELECT candidate.* FROM (${candidates.queryWithMissingInputs}) candidate OFFSET 0`
+                : sql`${candidates.queryWithMissingInputs}`,
+            ]
           : [
-              sql`SELECT candidate.*, false AS input_incomplete FROM (${candidates.query}) candidate`,
+              sql`SELECT candidate.*, false AS input_incomplete FROM (${candidates.query}) candidate${branchFence}`,
               ...(candidates.missingInputs
                 ? [
-                    sql`SELECT candidate.*, true AS input_incomplete FROM (${candidates.missingInputs}) candidate`,
+                    sql`SELECT candidate.*, true AS input_incomplete FROM (${candidates.missingInputs}) candidate${branchFence}`,
                   ]
                 : []),
             ],
@@ -257,31 +266,35 @@ const membersCte = sql`members AS (
     )`;
 
 /** Every owner is a current member. */
-const resolvedOwners = sql`cardinality(owners) > 0 AND NOT EXISTS (
-    SELECT 1 FROM unnest(owners) owner
+const resolvedOwnersFor = (relation?: string) => {
+  const owners = relation
+    ? sql`${sql.identifier(relation)}.owners`
+    : sql`owners`;
+  return sql`cardinality(${owners}) > 0 AND NOT EXISTS (
+    SELECT 1 FROM unnest(${owners}) owner
     WHERE owner IS NULL OR NOT EXISTS (SELECT 1 FROM members member WHERE member.id = owner))`;
+};
+const resolvedOwners = resolvedOwnersFor();
 
 /** An empty roster is household work; an unresolved or foreign owner remains fenced. */
 const memberWorkFence = (party: LedgerPartyId | null) =>
-  sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${party}::uuid)
-    AND ((${party}::uuid IS NOT NULL AND executor = ${workExecutor.enum.agent} AND cardinality(owners) = 0) OR (
-      ${resolvedOwners} AND NOT EXISTS (
-        SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM ${party}::uuid
-      )
-    ))))`;
+  party === null
+    ? sql`shared`
+    : sql`(shared OR ((exclusive_owner IS NULL OR exclusive_owner = ${party}::uuid)
+        AND ((executor = ${workExecutor.enum.agent} AND cardinality(owners) = 0) OR (
+          EXISTS (SELECT 1 FROM members member WHERE member.id = ${party}::uuid)
+          AND cardinality(owners) > 0
+          AND cardinality(array_remove(owners, ${party}::uuid)) = 0
+        ))))`;
 
-/** Owner codes, section key and label for each `work` row. */
-const routedWork = sql`SELECT work.*, routing.owner_codes,
-        CASE WHEN shared THEN 'anyone' ELSE nullif(array_to_string(routing.owner_codes, ','), '') END AS owner_key,
-        CASE WHEN shared THEN 'Anyone' ELSE (
-          SELECT string_agg(member.name, ', ' ORDER BY member.name, member.shortcode)
-          FROM members member WHERE member.shortcode = ANY(routing.owner_codes)
-        ) END AS owner_label
+/** Owner codes for each `work` row. */
+const routedWork = sql`SELECT work.*, routing.owner_codes
       FROM work CROSS JOIN LATERAL (
         SELECT CASE
           WHEN shared THEN ARRAY(SELECT shortcode FROM members ORDER BY shortcode)
           WHEN ${resolvedOwners} THEN ARRAY(SELECT member.shortcode FROM members member WHERE member.id = ANY(owners) ORDER BY member.shortcode)
           ELSE ARRAY[]::text[] END AS owner_codes
+        OFFSET 0
       ) routing`;
 
 const ownerLabels = (relation: "work" | "page") => {
@@ -290,6 +303,18 @@ const ownerLabels = (relation: "work" | "page") => {
   return sql`coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
     ORDER BY member.name, member.shortcode)
     FROM members member WHERE ${matches}), '[]'::jsonb)`;
+};
+
+const ledgerOwnerLabels = (relation: string) => {
+  const rel = sql.identifier(relation);
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- The array is the selected relation's owners column.
+  const matches = sql`member.id = ANY(${rel}.owners)`;
+  return sql`CASE
+    WHEN ${rel}.shared OR (${resolvedOwnersFor(relation)}) THEN coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
+      ORDER BY member.name, member.shortcode)
+      FROM members member WHERE ${rel}.shared OR (${matches})), '[]'::jsonb)
+    ELSE '[]'::jsonb
+  END`;
 };
 
 const MISSING_INPUTS_MESSAGE =
@@ -1296,7 +1321,8 @@ function hydrateWorkRow(
 
 const ledgerSourcesPerBatch = 8;
 // Includes the interactive budget's one-second reserve for returning coverage.
-const ledgerCandidateReadBudgetMs = 4_000;
+// Leaves time for enrichment within the 18-second MCP read budget.
+const ledgerCandidateReadBudgetMs = 14_000;
 const ledgerDeadlineSources = [
   "task-overdue",
   "project-missed-end",
@@ -1364,12 +1390,20 @@ function ledgerBatches(sources: readonly WorkSource[]) {
   return batches;
 }
 
+const ledgerPriorityRow = z.object({
+  shortcode: z.string(),
+  check: z.string().nullable(),
+  mode: z.string(),
+});
+type LedgerPriorityRow = z.output<typeof ledgerPriorityRow>;
+
 async function readLedgerBatch(
   db: Database,
   composition: WorkQueueComposition,
   sources: readonly WorkSource[],
   scope: WorkScope,
   read: LedgerRead,
+  resolvedPriorities?: readonly LedgerPriorityRow[],
 ) {
   const productResearch = sources.some(({ entity }) => entity === "product")
     ? read.productResearch
@@ -1380,24 +1414,33 @@ async function readLedgerBatch(
     scope,
     1,
     productResearch?.ctes,
+    true,
   );
   const bySource = new Map(sources.map((source) => [source.id, source]));
-  const relation = workRelation(
-    { ...prepared, withCtes: sql`` },
-    {
-      filters: and(
-        sql`entity IS NOT NULL AND id IS NOT NULL`,
-        scope.record
-          ? sql`entity = ${scope.record.entity} AND id = ${scope.record.id}`
-          : undefined,
-        memberWorkFence(read.memberPartyId),
-        ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
-        read.query
-          ? sql`concat_ws(' ', name, reason, id, entity, array_to_string(reason_keys, ' ')) ILIKE ${ilikeContains(read.query)}`
-          : undefined,
-      ),
-    },
+  const fencedWhere = and(
+    sql`entity IS NOT NULL AND id IS NOT NULL`,
+    scope.record
+      ? sql`entity = ${scope.record.entity} AND id = ${scope.record.id}`
+      : undefined,
+    memberWorkFence(read.memberPartyId),
+    read.query
+      ? sql`concat_ws(' ', name, reason, id, entity, array_to_string(reason_keys, ' ')) ILIKE ${ilikeContains(read.query)}`
+      : undefined,
   );
+  const deferralWhere = and(
+    ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
+  );
+  // Fence each branch via OFFSET 0 so correlated owner/shared subqueries never
+  // inline into member fencing, and isolate deferrals from the UNION ALL.
+  const recordsQuery = sql`SELECT row_number() OVER () AS record_num, work.*
+        FROM (
+          SELECT source, key, entity, id, name, family, executor, reason, reason_keys,
+            owners, shared, amount, cause, date, input_incomplete
+          FROM (${prepared.union}) work
+          WHERE ${fencedWhere}
+          ${deferralWhere ? sql`OFFSET 0` : sql``}
+        ) work
+        WHERE ${deferralWhere ?? sql`true`}`;
   const aliases = Object.fromEntries(
     sources.flatMap((source) =>
       source.reasons.flatMap(({ key, check }) => {
@@ -1415,13 +1458,29 @@ async function readLedgerBatch(
   const productResearchCheck = productResearch
     ? sql`entity = ${entitySchema.enum.product} AND outcome_check = ANY(${textArrayParam(productResearch.checks)})`
     : sql`false`;
+  const hasPriorities =
+    resolvedPriorities === undefined || resolvedPriorities.length > 0;
+  const priorityModesCte =
+    resolvedPriorities === undefined
+      ? sql`priority_modes AS MATERIALIZED (${read.priorities}),`
+      : resolvedPriorities.length > 0
+        ? sql`priority_modes AS MATERIALIZED (
+            SELECT shortcode, "check", mode
+            FROM jsonb_to_recordset(${JSON.stringify(resolvedPriorities)}::jsonb)
+              AS p(shortcode text, "check" text, mode text)
+          ),`
+        : sql``;
   const acquisitionCtes = productResearch
     ? sql`
       product_rank AS MATERIALIZED (
         SELECT target.id, acquisition.*
-        FROM (SELECT DISTINCT id FROM outcomes WHERE product_research) target
-        JOIN "Entity" identity ON identity.shortcode = target.id
-        CROSS JOIN LATERAL (${productResearch.acquisition(sql`identity.id`)}) acquisition
+        FROM (
+          SELECT DISTINCT o.id, ri.entity_id
+          FROM outcomes o
+          JOIN record_identities ri ON ri.id = o.id
+          WHERE o.product_research
+        ) target
+        CROSS JOIN LATERAL (${productResearch.acquisition(sql`target.entity_id`)}) acquisition
       ),`
     : sql``;
   const elapsedDays = (since: SQL) =>
@@ -1430,43 +1489,55 @@ async function readLedgerBatch(
           (${productResearch.observedAt.toISOString()}::timestamptz AT TIME ZONE 'UTC') - ${since}
         )) / 86400)::int)`
       : sql`0`;
-  // Each type returns enough results to fill the merged page. Apply the
-  // shared score and the same rank cursor before any per-type limit. Candidate
-  // selection and Product scoring share the member visibility CTEs.
+  // Each type returns enough results to fill the merged page. Keep ranking
+  // rows narrow and resolve Entity timestamps by shortcode index rather than
+  // scanning Entity or computing owner labels before the per-type LIMIT.
   const result = await getDb(db).execute(
-    sql`WITH ${membersCte}, ${prepared.withCtes} records AS MATERIALIZED (${relation}),
-    priority_modes AS MATERIALIZED (${read.priorities}),
-    outcomes AS (
-      SELECT DISTINCT ON (entity, id, outcome_check) *, source = ANY(${textArrayParam(ledgerDeadlineSources)}) AS urgent,
+    sql`WITH ${membersCte}, ${prepared.withCtes} records AS MATERIALIZED (${recordsQuery}),
+    ${priorityModesCte}
+    outcomes AS MATERIALIZED (
+      SELECT DISTINCT ON (entity, id, outcome_check)
+        record_num, entity, id, executor, amount, date, outcome_check,
+        source = ANY(${textArrayParam(ledgerDeadlineSources)}) AS urgent,
         ${productResearchCheck} AS product_research
       FROM (
-        SELECT records.*, coalesce(${JSON.stringify(aliases)}::jsonb ->> (source || ':' || reason_key), reason_key) AS outcome_check
+        SELECT record_num, entity, id, source, key, executor, amount, date,
+          coalesce(${JSON.stringify(aliases)}::jsonb ->> (source || ':' || reason_key), reason_key) AS outcome_check
         FROM records CROSS JOIN LATERAL unnest(reason_keys) AS keys(reason_key)
         WHERE NOT input_incomplete
       ) expanded
       ORDER BY entity, id, outcome_check,
         (executor = ${workExecutor.enum.external}), source, key
     ),
+    record_identities AS MATERIALIZED (
+      SELECT e.id AS entity_id, e.shortcode AS id, e."createdAt"
+      FROM "Entity" e
+      WHERE e.shortcode = ANY(ARRAY(SELECT DISTINCT id FROM outcomes))
+    ),
     ${acquisitionCtes}
     signals AS (
       SELECT outcomes.*, ${householdDaySql(sql`record_identity."createdAt"`)} AS created_day,
-        coalesce(direct.mode, inherited.mode) AS priority_mode,
+        ${hasPriorities ? sql`coalesce(direct.mode, inherited.mode)` : sql`NULL::text`} AS priority_mode,
         ${
           productResearch
             ? sql`acquisition."latestItemization" AS latest_itemization,
-          CASE WHEN product_research THEN coalesce(acquisition."latestItemization", record_identity."createdAt") END AS research_wait_since,
+          CASE WHEN outcomes.product_research THEN coalesce(acquisition."latestItemization", record_identity."createdAt") END AS research_wait_since,
           acquisition."latestPurchaseDate" AS latest_purchase_date,
           acquisition."maxCostMinor"::float8 / 100 AS max_line_amount`
             : sql`NULL::timestamp AS latest_itemization, NULL::timestamp AS research_wait_since,
           NULL::date AS latest_purchase_date, NULL::float8 AS max_line_amount`
         }
       FROM outcomes
-      LEFT JOIN "Entity" record_identity ON record_identity.shortcode = outcomes.id
-      ${productResearch ? sql`LEFT JOIN product_rank acquisition ON acquisition.id = outcomes.id AND product_research` : sql``}
-      LEFT JOIN priority_modes direct
-        ON direct.shortcode = outcomes.id AND direct."check" = outcomes.outcome_check
-      LEFT JOIN priority_modes inherited
-        ON inherited.shortcode = outcomes.id AND inherited."check" IS NULL
+      LEFT JOIN record_identities record_identity ON record_identity.id = outcomes.id
+      ${productResearch ? sql`LEFT JOIN product_rank acquisition ON acquisition.id = outcomes.id AND outcomes.product_research` : sql``}
+      ${
+        hasPriorities
+          ? sql`LEFT JOIN priority_modes direct
+              ON direct.shortcode = outcomes.id AND direct."check" = outcomes.outcome_check
+            LEFT JOIN priority_modes inherited
+              ON inherited.shortcode = outcomes.id AND inherited."check" IS NULL`
+          : sql``
+      }
     ),
     facts AS (
       SELECT signals.*,
@@ -1512,13 +1583,16 @@ async function readLedgerBatch(
     SELECT
       ARRAY(SELECT DISTINCT source FROM records WHERE input_incomplete ORDER BY source) AS "missingSources",
       coalesce((SELECT jsonb_agg(to_jsonb(selected)) FROM (
-        SELECT source, key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys",
-          shared, amount, date::text, cause, urgent, created_day::text AS "createdDay",
-          waiting_days AS "waitingDays", age_days AS "ageDays", fixable_weight AS "fixableWeight", tier, score,
-          historical_repair AS "historicalRepair", product_research AS "productResearch",
-          itemized_days AS "itemizedDays", rank_amount AS "rankAmount",
-          outcome_check AS "check", ${ownerLabels("page")} AS owners
+        SELECT rec.source, rec.key, page.entity, page.id, rec.name, rec.family, page.executor,
+          rec.reason, rec.reason_keys AS "reasonKeys", rec.shared, page.amount, page.date::text,
+          rec.cause, page.urgent, page.created_day::text AS "createdDay",
+          page.waiting_days AS "waitingDays", page.age_days AS "ageDays",
+          page.fixable_weight AS "fixableWeight", page.tier, page.score,
+          page.historical_repair AS "historicalRepair", page.product_research AS "productResearch",
+          page.itemized_days AS "itemizedDays", page.rank_amount AS "rankAmount",
+          page.outcome_check AS "check", ${ledgerOwnerLabels("rec")} AS owners
         FROM page
+        JOIN records rec ON rec.record_num = page.record_num
       ) selected), '[]'::jsonb) AS candidates`,
     "objects",
   );
@@ -1587,25 +1661,60 @@ export async function readLedgerCandidatesWith(
       (source.entity !== null || source.mixedRecordSource) &&
       admits(source, {}, scope),
   );
-  const batches = await withOperationReadBudget(
-    true,
-    ledgerCandidateReadBudgetMs,
-    () =>
-      mapConcurrently(ledgerBatches(sources), 3, async (batch) => {
-        try {
-          return await readLedgerBatch(db, composition, batch, scope, read);
-        } catch (error) {
-          if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-          return {
-            candidates: [],
-            partial: batch.map(
-              (source) =>
-                `${source.inputLabel ?? source.id} did not load in time.`,
-            ),
-          };
-        }
-      }),
-  );
+  const plannedBatches = ledgerBatches(sources);
+  const timedOut = (unreadSources: readonly WorkSource[]) => ({
+    candidates: [],
+    partial: unreadSources.map(
+      (source) => `${source.inputLabel ?? source.id} did not load in time.`,
+    ),
+  });
+  const batches = plannedBatches.length
+    ? await withOperationReadBudget(
+        true,
+        ledgerCandidateReadBudgetMs,
+        async () => {
+          let resolvedPriorities: LedgerPriorityRow[] | undefined;
+          if (plannedBatches.length > 1) {
+            if (interactiveStatementTimeoutMs() === 1) {
+              return [timedOut(sources)];
+            }
+            try {
+              resolvedPriorities = ledgerPriorityRow
+                .array()
+                .parse(
+                  await getDb(db).execute(
+                    sql`SELECT shortcode, "check", mode FROM (${read.priorities}) priorities`,
+                    "objects",
+                  ),
+                );
+            } catch (error) {
+              if (!(error instanceof Error) || !workReadFailure(error))
+                throw error;
+              return [timedOut(sources)];
+            }
+          }
+          return mapConcurrently(plannedBatches, 3, async (batch) => {
+            // The statement timeout clamps expired deadlines to 1 ms.
+            if (interactiveStatementTimeoutMs() !== 1) {
+              try {
+                return await readLedgerBatch(
+                  db,
+                  composition,
+                  batch,
+                  scope,
+                  read,
+                  resolvedPriorities,
+                );
+              } catch (error) {
+                if (!(error instanceof Error) || !workReadFailure(error))
+                  throw error;
+              }
+            }
+            return timedOut(batch);
+          });
+        },
+      )
+    : [];
   const bySource = new Map(sources.map((source) => [source.id, source]));
   return {
     candidates: batches.flatMap((batch) => batch.candidates),

@@ -8,6 +8,7 @@ import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
 import { decision, project } from "~/server/db/schema";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
@@ -221,6 +222,35 @@ describe("member Work ledger", () => {
     expect(await getDb(ctx.db).$count(decision)).toBe(before);
   });
 
+  it("skips ranking SQL and reports partial coverage when the parent read budget is expired", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic ledger member",
+      userId: ctx.actor.userId,
+    });
+    const execute = vi.spyOn(getDb(ctx.db), "execute");
+    try {
+      // The one-second return reserve makes this parent deadline immediate.
+      const result = await withOperationReadBudget(true, 1_000, () =>
+        readMemberWorkLedger(ctx.db, member.id, {}),
+      );
+      const dialect = new PgDialect();
+      const submittedRanking = execute.mock.calls.some(
+        ([statement]) =>
+          typeof statement !== "string" &&
+          dialect
+            .sqlToQuery(statement.getSQL())
+            .sql.includes("window_position"),
+      );
+      expect(submittedRanking).toBe(false);
+      expect(result.partial).toContain(
+        "Projects past their committed end date did not load in time.",
+      );
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
   it("bounds SQL batches for the full composed member ledger", async () => {
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
       kind: "member",
@@ -246,6 +276,9 @@ describe("member Work ledger", () => {
       expect(
         result.items.some((row) => row.check === "project-missed-end"),
       ).toBe(true);
+      expect(result.partial).not.toContainEqual(
+        expect.stringContaining("did not load in time."),
+      );
       expect(rankings.length).toBeGreaterThan(1);
       expect(
         Math.max(...rankings.map(({ params }) => params.length)),
