@@ -1,14 +1,19 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
 import { dashboardLocalCounts } from "@cubby/schemas/dashboard";
 import type { WorkStatus } from "@cubby/schemas/work-status";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { subscribeDatabaseChanges } from "~/integrations/tanstack-query/database-changes";
-import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
+import { evictActorOperationQueries } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/query-policy";
+import { useActorOperationScope } from "~/integrations/tanstack-query/use-actor-operation-scope";
 import {
   beginShellBadgeSnapshot,
   commitShellBadgeSnapshot,
@@ -300,16 +305,26 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     );
     expect(countsCalls).toBe(1);
     viewA.unmount();
+    const live = [
+      "operation",
+      "machinery.backgroundWork",
+      { input: { includeItems: true, limit: 50, readOnly: true } },
+    ];
+    const ledger = ["operation", "workQueue.ledger", "infinite", { input: {} }];
+    retainedClient.setQueryData(live, "private live row");
+    retainedClient.setQueryData(ledger, "private ledger page");
 
     // Sign out unbinds actor scope and evicts retained in-memory badge queries.
     if (setShellBadgeActorScope(null)) {
-      evictShellBadgeQueries(retainedClient);
+      evictActorOperationQueries(retainedClient);
     }
 
     // Session B mounts against the exact same retained QueryClient: must NOT
     // render A's count (41) and must issue a fresh fetch returning B's count (9).
     currentUser = "user-b";
     setShellBadgeActorScope("user-b");
+    expect(retainedClient.getQueryData(live)).toBeUndefined();
+    expect(retainedClient.getQueryData(ledger)).toBeUndefined();
     const viewB = render(
       <QueryClientProvider client={retainedClient}>
         <PurchaseCountObserver label="session-b" />
@@ -322,6 +337,38 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     expect(countsCalls).toBe(2);
     viewB.unmount();
     retainedClient.clear();
+  });
+
+  it("replaces mounted Work rows on a direct account switch", async () => {
+    const client = new QueryClient();
+    let session = "a";
+    function Rows() {
+      const { data } = useQuery({
+        queryKey: [
+          "operation",
+          "machinery.backgroundWork",
+          { input: { includeItems: true } },
+        ],
+        queryFn: () => Promise.resolve(session),
+        staleTime: Infinity,
+      });
+      return <span>{data}</span>;
+    }
+    const outlet = <Rows />;
+    function Shell({ actor }: { actor: string }) {
+      const ready = useActorOperationScope(client, actor);
+      return ready ? (
+        <QueryClientProvider client={client}>{outlet}</QueryClientProvider>
+      ) : null;
+    }
+    const view = render(<Shell actor="a" />);
+    await screen.findByText("a");
+    session = "b";
+    view.rerender(<Shell actor="b" />);
+    expect(screen.queryByText("a")).toBeNull();
+    await screen.findByText("b");
+    view.unmount();
+    client.clear();
   });
 
   it("drops A's memoized snapshot on a direct A -> B switch without unmounting the observer", async () => {
@@ -357,7 +404,7 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     // dropped and B fetches its own count (13) instead of re-seeding 77.
     await act(async () => {
       if (setShellBadgeActorScope("user-b")) {
-        evictShellBadgeQueries(retainedClient);
+        evictActorOperationQueries(retainedClient);
       }
     });
 

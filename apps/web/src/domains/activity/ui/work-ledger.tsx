@@ -294,7 +294,10 @@ function useLedgerReads(search: WorkLedgerSearch) {
     enabled: enabled && Boolean(search.record),
   });
   const background = useQuery({
-    ...machinery.backgroundWork.queryOptions({ readOnly: true }),
+    ...machinery.backgroundWork.queryOptions({
+      includeItems: true,
+      readOnly: true,
+    }),
     enabled,
     refetchInterval: ({ state }) =>
       state.data?.items.some((item) => item.state === "active") ||

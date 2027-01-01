@@ -14,8 +14,8 @@ import { MainNav } from "~/domains/shell/ui/main-nav";
 import { BottomNav } from "~/entity/navigation/bottom-nav";
 import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider";
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
-import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-cache";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
+import { useActorOperationScope } from "~/integrations/tanstack-query/use-actor-operation-scope";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { authClient } from "~/lib/auth-client";
 import { recoverFromStaleAsset } from "~/lib/deploy-recovery";
@@ -30,10 +30,7 @@ import {
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import { parseSeededUserId, seedClientSession } from "~/lib/session-seed";
-import {
-  notifyShellBadgeActorScope,
-  setShellBadgeActorScope,
-} from "~/lib/shell-badge-snapshot";
+import { setShellBadgeActorScope } from "~/lib/shell-badge-snapshot";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
 import { Toaster } from "~/ui/primitives/sonner";
@@ -92,23 +89,13 @@ function RootShell() {
   const activeUserId = session.isPending
     ? seededUserId
     : (sessionUserId ?? null);
-  const previousActorRef = React.useRef<string | null>(null);
   // Bind actor scope synchronously in the browser as soon as the seeded or live
   // user id is known, and clear it when the session resolves as signed out.
   if (typeof window !== "undefined") {
     setMutationAttemptActorScope(activeUserId);
     setShellBadgeActorScope(activeUserId, { notify: false });
   }
-  React.useLayoutEffect(() => {
-    const previousActor = previousActorRef.current;
-    previousActorRef.current = activeUserId;
-    if (previousActor !== activeUserId) {
-      notifyShellBadgeActorScope();
-      if (previousActor !== null) {
-        evictShellBadgeQueries(queryClient);
-      }
-    }
-  }, [queryClient, activeUserId]);
+  const actorReady = useActorOperationScope(queryClient, activeUserId);
   React.useEffect(() => {
     if (session.isPending) return;
     setMutationAttemptActorScope(sessionUserId ?? null);
@@ -133,6 +120,7 @@ function RootShell() {
   const menu = React.useRef<CommandMenuHandle>(null);
   const openCommandMenu = React.useCallback(() => menu.current?.open(), []);
 
+  if (!actorReady) return null;
   const routeContent = (
     <PerfProfiler id="route">
       <Outlet />

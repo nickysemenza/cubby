@@ -46,9 +46,10 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   backgroundWork: (context, input) =>
     workRead(context.db, async (db) => {
       try {
+        const { includeItems, ...scope } = input;
         return await readBackgroundWorkSnapshot(db, context.actorContext, {
-          ...input,
-          summary: !input.groupKey && !input.itemId,
+          ...scope,
+          summary: !includeItems && !scope.groupKey && !scope.itemId,
         });
       } catch (error) {
         const partialReason =

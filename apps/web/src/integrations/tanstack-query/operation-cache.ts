@@ -63,16 +63,12 @@ export async function invalidateOperationTags(
   await queryClient.invalidateQueries({ predicate });
 }
 
-/**
- * Cancel and evict all cached shell badge queries from a retained QueryClient
- * on auth sign-out or account switch so the next account never reads cached
- * counts or background work from the prior session.
- */
-export function evictShellBadgeQueries(queryClient: QueryClient) {
-  const predicate = (query: Query) =>
-    isShellBadgeKey(query.queryKey) || isShellBadgeSnapshotKey(query.queryKey);
-  void queryClient.cancelQueries({ predicate });
-  queryClient.removeQueries({ predicate });
+// Operation keys omit the actor, including paged reads and Work details.
+// Drop them on account changes even when they have no stored badge snapshot.
+export function evictActorOperationQueries(queryClient: QueryClient) {
+  const filters = { queryKey: ["operation"] };
+  void queryClient.cancelQueries(filters);
+  queryClient.removeQueries(filters);
 }
 
 export const cancelQueriesByTags = (

@@ -1393,7 +1393,16 @@ function ledgerBatches(sources: readonly WorkSource[]) {
     batch.push(...group);
   }
   if (batch.length) batches.push(batch);
-  return batches;
+  // Read batches holding deadline sources first so urgent rows do not queue
+  // behind slower non-deadline batches when concurrency slots saturate.
+  const deadlineBatches: WorkSource[][] = [];
+  const otherBatches: WorkSource[][] = [];
+  for (const group of batches) {
+    if (group.some((source) => ledgerDeadlineSources.includes(source.id)))
+      deadlineBatches.push(group);
+    else otherBatches.push(group);
+  }
+  return [...deadlineBatches, ...otherBatches];
 }
 
 const ledgerPriorityRow = z.object({

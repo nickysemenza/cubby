@@ -6,6 +6,7 @@ function isShellBackgroundWorkInput(input: unknown): boolean {
   if (typeof input !== "object") return false;
   const record = input as Record<string, unknown>;
   if (
+    record.includeItems === true ||
     record.groupKey !== undefined ||
     record.itemId !== undefined ||
     record.cursor !== undefined
