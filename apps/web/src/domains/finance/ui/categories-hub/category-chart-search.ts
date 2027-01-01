@@ -6,9 +6,9 @@ export type CategoryChartTree = z.infer<typeof categoryChartTree>;
 
 export const categoryChartSearch = z.object({
   tree: categoryChartTree.optional().catch(undefined),
-  /** Left out when wedges are sized by amount. */
+  /** Left out when slices are sized by amount. */
   width: z.literal("equal").optional().catch(undefined),
-  /** The node the fan is zoomed into. */
+  /** The node the chart is zoomed into. */
   focus: z.string().optional().catch(undefined),
   /** The spending window; `from` may be "all". */
   from: z.string().optional().catch(undefined),

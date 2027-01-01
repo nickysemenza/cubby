@@ -1,18 +1,23 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import { getInstanceByDom } from "echarts/core";
 import { type ComponentProps, useState } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { COLOR_TREE } from "~/domains/color/ui/color.fixtures";
 import { formatCount } from "~/lib/number-format";
-import { FanChart } from "~/ui/data-ink/fan-chart";
-import type { FanNode } from "~/ui/data-ink/fan-chart-layout";
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
+import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 
-import { buildColorFan } from "./category-chart-trees";
+import { buildColorTree } from "./category-chart-trees";
 
 afterEach(() => document.documentElement.removeAttribute("data-theme"));
 
-const node = (name: string, own: number, children?: FanNode[]): FanNode => ({
+const node = (
+  name: string,
+  own: number,
+  children?: RollupNode[],
+): RollupNode => ({
   id: name,
   name,
   linked: true,
@@ -21,7 +26,7 @@ const node = (name: string, own: number, children?: FanNode[]): FanNode => ({
   ...(children ? { children } : {}),
 });
 
-const TREE: FanNode = {
+const TREE: RollupNode = {
   ...node("Everything", 0, [
     node("Kitchen", 12, [
       node("Cookware", 40, [node("Copper pans", 9), node("Stock pots", 14)]),
@@ -39,15 +44,15 @@ const TREE: FanNode = {
 };
 
 function show(
-  root: FanNode,
-  props: Partial<ComponentProps<typeof FanChart>> = {},
+  root: RollupNode,
+  props: Partial<ComponentProps<typeof SunburstChart>> = {},
 ) {
   const onOpen = vi.fn();
   function Host() {
     const [focusId, setFocusId] = useState<string>();
     return (
       <div className="min-h-screen bg-background p-4 text-foreground">
-        <FanChart
+        <SunburstChart
           root={root}
           focusId={focusId}
           onFocus={setFocusId}
@@ -62,8 +67,37 @@ function show(
   return onOpen;
 }
 
-const wedge = (id: string) =>
-  document.querySelector<SVGPathElement>(`[data-node="${id}"]`);
+const chart = () =>
+  getInstanceByDom(
+    document.querySelector<HTMLElement>("[_echarts_instance_]")!,
+  );
+
+/** The names drawn in each ring, read back from the live chart. */
+interface Drawn {
+  id?: string;
+  itemStyle: { color: string };
+  children?: Drawn[];
+}
+const drawn = (): Drawn[] => {
+  const option = chart()?.getOption() as
+    | { series?: { data: Drawn[] }[] }
+    | undefined;
+  return option?.series?.[0]?.data ?? [];
+};
+const names = () => drawn().map(({ id }) => id);
+
+/** Click the chart at an angle clockwise from the top, a share of the way out. */
+async function clickAt(degrees: number, out: number) {
+  const canvas = document.querySelector("canvas")!;
+  const half = canvas.getBoundingClientRect().width / 2;
+  const angle = (degrees * Math.PI) / 180;
+  await userEvent.click(canvas, {
+    position: {
+      x: half + half * out * Math.sin(angle),
+      y: half - half * out * Math.cos(angle),
+    },
+  });
+}
 
 it.each([
   [1280, "light"],
@@ -74,31 +108,30 @@ it.each([
   await page.viewport(width, 900);
   document.documentElement.setAttribute("data-theme", theme);
   show(TREE);
-  await waitFor(() => expect(wedge("Kitchen")).toBeVisible());
+  await waitFor(() => expect(names()).toContain("Kitchen"));
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
-  for (const text of document.querySelectorAll("svg text"))
-    expect(Number.parseFloat(getComputedStyle(text).fontSize)).toBeGreaterThan(
-      10.9,
-    );
 });
 
-it("zooms into a branch, opens an end wedge, and goes back", async () => {
+it("zooms into a branch, opens an end slice, and goes back", async () => {
   await page.viewport(1280, 900);
   const onOpen = show(TREE);
-  await waitFor(() => expect(wedge("Kitchen")).toBeVisible());
-  expect(wedge("Refunded")).toBeNull();
+  await waitFor(() => expect(names()).toContain("Kitchen"));
+  expect(names()).not.toContain("Refunded");
   expect(screen.getByText(/Not drawn/u)).toHaveTextContent("Refunded −6");
 
-  await userEvent.click(wedge("Kitchen")!);
-  await waitFor(() => expect(wedge("Workshop")).toBeNull());
-  await userEvent.click(wedge("Stock pots")!);
+  // Kitchen is the largest branch, so it starts at the top.
+  await clickAt(30, 0.3);
+  await waitFor(() => expect(names()).not.toContain("Workshop"));
+  // Cookware is now the largest, and Stock pots its largest child.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  await clickAt(10, 0.75);
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ id: "Stock pots" }),
   );
   await userEvent.click(
     screen.getByRole("button", { name: "← Back to Everything" }),
   );
-  await waitFor(() => expect(wedge("Workshop")).toBeVisible());
+  await waitFor(() => expect(names()).toContain("Workshop"));
 });
 
 it("keeps the zoomed-in controls on a phone screen", async () => {
@@ -110,18 +143,9 @@ it("keeps the zoomed-in controls on a phone screen", async () => {
     ]),
     { focusLink: ({ name }) => <a href="#record">{name}</a> },
   );
-  await waitFor(() => expect(wedge(long)).toBeVisible());
-  await userEvent.click(wedge(long)!);
+  (await screen.findByRole("button", { name: /^Replacement/u })).click();
   await screen.findByRole("button", { name: /Back to Everything/u });
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-  const back = screen.getByText("↑ Back").getBoundingClientRect();
-  const hole = document.querySelector("svg circle")!.getBoundingClientRect();
-  const radius = hole.width / 2;
-  for (const x of [back.left, back.right])
-    for (const y of [back.top, back.bottom])
-      expect(
-        Math.hypot(x - hole.left - radius, y - hole.top - radius),
-      ).toBeLessThan(radius);
 });
 
 it("reaches every branch from the list with a keyboard", async () => {
@@ -138,14 +162,13 @@ it("reaches every branch from the list with a keyboard", async () => {
 
 it("paints colors in their real shade", async () => {
   await page.viewport(1280, 900);
-  show(buildColorFan(COLOR_TREE));
+  show(buildColorTree(COLOR_TREE));
   const red = COLOR_TREE.families.find(({ family }) => family === "Red");
-  await waitFor(() => expect(wedge("family:Red")).toBeVisible());
+  await waitFor(() => expect(names()).toContain("family:Red"));
   const probe = document.createElement("span");
   probe.style.color = red!.hex;
   document.body.append(probe);
-  expect(wedge("family:Red")).toHaveAttribute(
-    "fill",
+  expect(drawn().find(({ id }) => id === "family:Red")?.itemStyle.color).toBe(
     getComputedStyle(probe).color,
   );
   probe.remove();

@@ -1,4 +1,4 @@
-import type { FanNode } from "~/ui/data-ink/fan-chart-layout";
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
 
 interface CategoryTreeInput {
   id: string;
@@ -14,8 +14,8 @@ interface CategoryTreeInput {
 export function buildCategoryHierarchy(
   roots: readonly CategoryTreeInput[],
   directCounts: ReadonlyMap<string, number>,
-): FanNode {
-  const toNode = (row: CategoryTreeInput): FanNode => {
+): RollupNode {
+  const toNode = (row: CategoryTreeInput): RollupNode => {
     const children = row.subRows?.map(toNode);
     const own = directCounts.get(row.id) ?? 0;
     return {
@@ -38,5 +38,5 @@ export function buildCategoryHierarchy(
   };
 }
 
-const sumTotals = (nodes: readonly FanNode[] = []) =>
+const sumTotals = (nodes: readonly RollupNode[] = []) =>
   nodes.reduce((sum, { total }) => sum + total, 0);

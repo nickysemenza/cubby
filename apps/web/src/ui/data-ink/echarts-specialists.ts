@@ -7,6 +7,7 @@ const SPECIALIST_SERIES_KEYS = [
   "heatmap",
   "pie",
   "sankey",
+  "sunburst",
   "tree",
   "treemap",
 ] as const;
@@ -192,6 +193,8 @@ const DEFAULT_SPECIALIST_IMPORTS: SpecialistImportMap = {
   pie: () => import("./echarts-specialist-pie").then((m) => m.PieChart),
   sankey: () =>
     import("./echarts-specialist-sankey").then((m) => m.SankeyChart),
+  sunburst: () =>
+    import("./echarts-specialist-hierarchy").then((m) => m.SunburstChart),
   svg: () => import("./echarts-specialist-svg").then((m) => m.SVGRenderer),
   tree: () => import("./echarts-specialist-hierarchy").then((m) => m.TreeChart),
   treemap: () =>

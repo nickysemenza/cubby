@@ -52,6 +52,7 @@ describe("detectEChartSpecialists", () => {
           series: [
             { type: "pie", data: [] },
             { type: "sankey", data: [] },
+            { type: "sunburst", data: [] },
             { type: "tree", data: [] },
             { type: "treemap", data: [] },
             { type: "custom", data: [] },
@@ -68,6 +69,7 @@ describe("detectEChartSpecialists", () => {
       "legend",
       "pie",
       "sankey",
+      "sunburst",
       "svg",
       "tree",
       "treemap",

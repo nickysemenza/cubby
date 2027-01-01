@@ -13,8 +13,8 @@ import {
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
-import { FanChart } from "~/ui/data-ink/fan-chart";
-import { fanColors, type FanNode } from "~/ui/data-ink/fan-chart-layout";
+import { branchColors, type RollupNode } from "~/ui/data-ink/rollup-tree";
+import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Grid } from "~/ui/surfaces/grid";
@@ -29,7 +29,7 @@ const SINGULAR = { location: "item", productCategory: "product" } as const;
 type HierarchyStateProps = {
   entity: HierarchyEntity;
   height: number;
-  children: (data: FanNode) => React.ReactNode;
+  children: (data: RollupNode) => React.ReactNode;
 };
 
 function HierarchyState(props: HierarchyStateProps) {
@@ -58,7 +58,7 @@ function HierarchyResult({
   error,
   refetch,
 }: HierarchyStateProps & {
-  data: FanNode | null;
+  data: RollupNode | null;
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
@@ -81,13 +81,13 @@ function HierarchyResult({
   );
 }
 
-function countNodes(node: FanNode): number {
+function countNodes(node: RollupNode): number {
   return (
     1 + (node.children?.reduce((sum, child) => sum + countNodes(child), 0) ?? 0)
   );
 }
 
-function treeDepth(node: FanNode): number {
+function treeDepth(node: RollupNode): number {
   return 1 + Math.max(0, ...(node.children?.map(treeDepth) ?? []));
 }
 
@@ -95,7 +95,7 @@ function HierarchyLinks({
   data,
   entity,
 }: {
-  data: FanNode;
+  data: RollupNode;
   entity: HierarchyEntity;
 }) {
   return (
@@ -141,15 +141,15 @@ function formatShare(
 }
 
 function buildHierarchyRows(
-  root: FanNode,
+  root: RollupNode,
   entity: HierarchyEntity,
   onSelect: (id: string) => void,
   colors?: ReadonlyMap<string, string | null>,
 ): ChartRowsDatum[] {
-  const inkOf = (node: FanNode) => colors?.get(node.id) ?? NODE_INK;
+  const inkOf = (node: RollupNode) => colors?.get(node.id) ?? NODE_INK;
   const unit = UNIT[entity];
   const rows: ChartRowsDatum[] = [];
-  const walk = (node: FanNode, depth: number) => {
+  const walk = (node: RollupNode, depth: number) => {
     const label =
       depth > 0
         ? `${"\u2003".repeat(Math.min(depth - 1, 4))}${node.name}`
@@ -207,7 +207,7 @@ function HierarchyCard({
   bare,
   children,
 }: {
-  data: FanNode;
+  data: RollupNode;
   entity: HierarchyEntity;
   title: string;
   meta: string;
@@ -246,14 +246,14 @@ function HierarchyCard({
   );
 }
 
-function TidyTree({ data }: { data: FanNode }) {
+function TidyTree({ data }: { data: RollupNode }) {
   const entity = "location";
   const tokens = useChartTokens();
   const openNode = useOpenRecord();
   const unit = UNIT[entity];
 
   const option = useMemo((): EChartsCoreOption => {
-    const toTree = (node: FanNode): EChartTreeNode => ({
+    const toTree = (node: RollupNode): EChartTreeNode => ({
       id: node.id,
       label: node.name,
       name: `${node.name} (${formatCount(node.total)})`,
@@ -363,30 +363,30 @@ function TidyTree({ data }: { data: FanNode }) {
   );
 }
 
-/** The compact fan in its card. */
-function HierarchyFanCard({
+/** The compact sunburst in its card. */
+function HierarchySunburstCard({
   data,
   entity,
   framed = false,
 }: {
-  data: FanNode;
+  data: RollupNode;
   entity: HierarchyEntity;
   framed?: boolean;
 }) {
   const open = useOpenRecord();
   const [focusId, setFocusId] = useState<string>();
   const unit = UNIT[entity];
-  const colors = useMemo(() => fanColors(data), [data]);
+  const colors = useMemo(() => branchColors(data), [data]);
   return (
     <HierarchyCard
       data={data}
       entity={entity}
       bare={!framed}
-      title={framed ? "Fan" : `${data.name} breakdown`}
-      meta="Pick a branch to zoom in, or an end wedge to open it."
+      title={framed ? "Sunburst" : `${data.name} breakdown`}
+      meta="Pick a branch to zoom in, or an end slice to open it."
       colors={colors}
     >
-      <FanChart
+      <SunburstChart
         root={data}
         focusId={focusId}
         onFocus={setFocusId}
@@ -401,15 +401,15 @@ function HierarchyFanCard({
   );
 }
 
-export function HierarchyFan({ entity }: { entity: HierarchyEntity }) {
+export function HierarchySunburst({ entity }: { entity: HierarchyEntity }) {
   return (
     <HierarchyState entity={entity} height={240}>
-      {(data) => <HierarchyFanCard data={data} entity={entity} />}
+      {(data) => <HierarchySunburstCard data={data} entity={entity} />}
     </HierarchyState>
   );
 }
 
-/** The location tree beside its fan. */
+/** The location tree beside its sunburst. */
 export function LocationHierarchyView() {
   return (
     <Grid cols="pair">
@@ -417,7 +417,9 @@ export function LocationHierarchyView() {
         {(data) => <TidyTree data={data} />}
       </HierarchyState>
       <HierarchyState entity="location" height={240}>
-        {(data) => <HierarchyFanCard data={data} entity="location" framed />}
+        {(data) => (
+          <HierarchySunburstCard data={data} entity="location" framed />
+        )}
       </HierarchyState>
     </Grid>
   );

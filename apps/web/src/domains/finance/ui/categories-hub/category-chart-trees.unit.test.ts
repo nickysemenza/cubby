@@ -2,9 +2,9 @@ import type { ExpenseAnalyzeReadyOut } from "@cubby/schemas/project";
 import { expect, it } from "vite-plus/test";
 
 import { COLOR_TREE } from "~/domains/color/ui/color.fixtures";
-import type { FanNode } from "~/ui/data-ink/fan-chart-layout";
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
 
-import { buildColorFan, buildSpendingFan } from "./category-chart-trees";
+import { buildColorTree, buildSpendingTree } from "./category-chart-trees";
 
 const aggregate = (net: number) => ({
   net,
@@ -50,11 +50,11 @@ function analysis(
   };
 }
 
-const outline = ({ name, own, total, children }: FanNode): unknown =>
+const outline = ({ name, own, total, children }: RollupNode): unknown =>
   children ? [name, own, total, children.map(outline)] : [name, own, total];
 
 it("adds spending up the tree and accounts for the whole period", () => {
-  const fan = buildSpendingFan(
+  const tree = buildSpendingTree(
     [
       { id: "home", name: "Home", parentId: null },
       { id: "power", name: "Power", parentId: "home" },
@@ -63,7 +63,7 @@ it("adds spending up the tree and accounts for the whole period", () => {
     ],
     analysis({ power: 30, gas: 10, stray: -5 }, 60),
   );
-  expect(outline(fan)).toEqual([
+  expect(outline(tree)).toEqual([
     "Spending",
     0,
     60,
@@ -73,20 +73,20 @@ it("adds spending up the tree and accounts for the whole period", () => {
       ["Uncategorized", 25, 25],
     ],
   ]);
-  expect(fan.children?.reduce((sum, { total }) => sum + total, 0)).toBe(60);
+  expect(tree.children?.reduce((sum, { total }) => sum + total, 0)).toBe(60);
 });
 
 it("counts every color's products once, in its own shade", () => {
-  const fan = buildColorFan(COLOR_TREE);
-  expect(fan.total).toBe(
+  const tree = buildColorTree(COLOR_TREE);
+  expect(tree.total).toBe(
     COLOR_TREE.colors.reduce((sum, { productCount }) => sum + productCount, 0),
   );
   const ids: string[] = [];
-  const walk = (node: FanNode) => {
+  const walk = (node: RollupNode) => {
     ids.push(node.id);
     expect(node.shade).not.toBeUndefined();
     node.children?.forEach(walk);
   };
-  walk(fan);
+  walk(tree);
   expect(new Set(ids).size).toBe(ids.length);
 });

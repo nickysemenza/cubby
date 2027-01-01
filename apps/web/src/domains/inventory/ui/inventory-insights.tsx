@@ -1,4 +1,4 @@
-import { HierarchyFan } from "~/domains/product-category/ui/hierarchy-view";
+import { HierarchySunburst } from "~/domains/product-category/ui/hierarchy-view";
 import { Page } from "~/entity/page/page";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { QuerySection } from "~/ui/primitives/query-section";
@@ -33,7 +33,7 @@ function InventoryInsights() {
               <Visualization state={{ status: "loading" }} height={240} />
             }
           >
-            <HierarchyFan entity="productCategory" />
+            <HierarchySunburst entity="productCategory" />
           </QuerySection>
         </Section>
         <Section
@@ -42,7 +42,7 @@ function InventoryInsights() {
           title="Inventory by location"
           caption="Includes items stored in nested locations."
         >
-          <HierarchyFan entity="location" />
+          <HierarchySunburst entity="location" />
         </Section>
       </Grid>
       <LocationCategoryMatrix />

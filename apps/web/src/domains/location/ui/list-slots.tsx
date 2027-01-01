@@ -13,7 +13,7 @@ const LocationGallerySlot: ListSlotComponent = () => (
   </Suspense>
 );
 
-/** The hierarchy (tree + fan), then the inventory tree list. */
+/** The hierarchy (tree + sunburst), then the inventory tree list. */
 const LocationVisualizationsSlot: ListSlotComponent = () => (
   <Stack gap="md">
     <LocationHierarchyView />

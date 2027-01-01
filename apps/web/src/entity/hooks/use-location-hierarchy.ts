@@ -6,7 +6,7 @@ import { useMemo } from "react";
 
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
-import type { FanNode } from "~/ui/data-ink/fan-chart-layout";
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
 
 /** Project the persisted location tree for the hierarchy visualizations. */
 export function useLocationHierarchy() {
@@ -17,7 +17,7 @@ export function useLocationHierarchy() {
     const home = locations.data?.[0];
     if (!home) return null;
 
-    function transformNode(location: LocationTreeNode): FanNode {
+    function transformNode(location: LocationTreeNode): RollupNode {
       const children = location.children?.map(transformNode);
       // Read the persisted rollup (location.valuation) — direct = this location,
       // total = direct + all descendants (already rolled up server-side).

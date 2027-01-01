@@ -1,1 +1,1 @@
-export { TreeChart, TreemapChart } from "echarts/charts";
+export { SunburstChart, TreeChart, TreemapChart } from "echarts/charts";

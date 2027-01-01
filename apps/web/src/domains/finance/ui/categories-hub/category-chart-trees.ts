@@ -6,12 +6,15 @@ import {
   chosenFamilies,
   type TreeColor,
 } from "~/domains/color/ui/color-tree-model";
-import type { FanNode } from "~/ui/data-ink/fan-chart-layout";
+import type { RollupNode } from "~/ui/data-ink/rollup-tree";
 
-const sumTotals = (nodes: readonly FanNode[]) =>
+const sumTotals = (nodes: readonly RollupNode[]) =>
   nodes.reduce((sum, { total }) => sum + total, 0);
 
-const group = (node: Omit<FanNode, "total">, children: FanNode[]): FanNode => ({
+const group = (
+  node: Omit<RollupNode, "total">,
+  children: RollupNode[],
+): RollupNode => ({
   ...node,
   total: node.own + sumTotals(children),
   ...(children.length ? { children } : {}),
@@ -26,12 +29,12 @@ interface SpendingCategoryInput {
 /**
  * Net spending on the category tree. The analysis has no row for spending
  * without a category, so what the rows leave out stands beside the roots and
- * the fan adds up to the period's whole net.
+ * the chart adds up to the period's whole net.
  */
-export function buildSpendingFan(
+export function buildSpendingTree(
   categories: readonly SpendingCategoryInput[],
   { cells, totals }: ExpenseAnalyzeReadyOut,
-): FanNode {
+): RollupNode {
   const net = new Map<string, number>();
   for (const { rowKey, current } of cells)
     net.set(rowKey, (net.get(rowKey) ?? 0) + current.net);
@@ -42,7 +45,7 @@ export function buildSpendingFan(
     const key = parentId && ids.has(parentId) ? parentId : null;
     childrenOf.set(key, [...(childrenOf.get(key) ?? []), category]);
   }
-  const toNode = ({ id, name }: SpendingCategoryInput): FanNode =>
+  const toNode = ({ id, name }: SpendingCategoryInput): RollupNode =>
     group(
       { id, name, linked: true, own: net.get(id) ?? 0 },
       (childrenOf.get(id) ?? []).map(toNode),
@@ -75,7 +78,7 @@ export function buildSpendingFan(
 }
 
 /** Color families, their shared words, and each brand's own color. */
-export function buildColorFan(tree: ColorTreeOut): FanNode {
+export function buildColorTree(tree: ColorTreeOut): RollupNode {
   const leaf = ({ key, name, brand, shade, productCount }: TreeColor) => ({
     id: key,
     name: brand ? `${name} (${brand.name})` : name,

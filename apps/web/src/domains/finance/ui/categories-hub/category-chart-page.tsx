@@ -15,8 +15,8 @@ import { color } from "~/integrations/tanstack-query/generated/domains/color.gen
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { addSuggested } from "~/lib/suggested-spend";
-import { FanChart } from "~/ui/data-ink/fan-chart";
-import { fanTrail, type FanNode } from "~/ui/data-ink/fan-chart-layout";
+import { rollupTrail, type RollupNode } from "~/ui/data-ink/rollup-tree";
+import { SunburstChart } from "~/ui/data-ink/sunburst-chart";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
 
@@ -24,7 +24,7 @@ import type {
   CategoryChartSearch,
   CategoryChartTree,
 } from "./category-chart-search";
-import { buildColorFan, buildSpendingFan } from "./category-chart-trees";
+import { buildColorTree, buildSpendingTree } from "./category-chart-trees";
 
 const route = getRouteApi("/_authenticated/categories/chart");
 
@@ -54,13 +54,13 @@ interface TreeProps {
 }
 
 interface FanResult {
-  data: FanNode | null;
+  data: RollupNode | null;
   isLoading: boolean;
   error: Error | null;
   refetch: () => void;
 }
 
-function TreeFan({
+function TreeSunburst({
   search,
   onChange,
   result,
@@ -74,7 +74,7 @@ function TreeFan({
   formatValue: (value: number) => string;
   entity?: "productCategory" | "spendingCategory" | "location";
   ownLabel?: string;
-  onOpen?: (node: FanNode, root: FanNode) => void;
+  onOpen?: (node: RollupNode, root: RollupNode) => void;
   emptyMessage: string;
 }) {
   const navigate = useNavigate();
@@ -92,7 +92,7 @@ function TreeFan({
       height={480}
     >
       {data ? (
-        <FanChart
+        <SunburstChart
           root={data}
           focusId={search.focus}
           onFocus={(focus) => onChange({ focus })}
@@ -122,7 +122,7 @@ function TreeFan({
 
 function ItemsTree(props: TreeProps) {
   return (
-    <TreeFan
+    <TreeSunburst
       {...props}
       result={useCategoryHierarchy()}
       formatValue={formatProducts}
@@ -136,7 +136,7 @@ function ItemsTree(props: TreeProps) {
 function LocationsTree(props: TreeProps) {
   const { data, isLoading, error, refetch } = useLocationHierarchy();
   return (
-    <TreeFan
+    <TreeSunburst
       {...props}
       result={{ data, isLoading, error, refetch: () => void refetch() }}
       formatValue={formatItems}
@@ -151,12 +151,12 @@ function ColorsTree(props: TreeProps) {
   const navigate = useNavigate();
   const query = useQuery(color.colorTree.queryOptions({}));
   const data = useMemo(
-    () => (query.data ? buildColorFan(query.data) : null),
+    () => (query.data ? buildColorTree(query.data) : null),
     [query.data],
   );
   return (
     <div className="grid gap-4">
-      <TreeFan
+      <TreeSunburst
         {...props}
         result={{
           data,
@@ -168,7 +168,7 @@ function ColorsTree(props: TreeProps) {
         // A color has no page of its own, so it opens its family's tree.
         onOpen={(node, root) => {
           const family = familyChoice.safeParse(
-            fanTrail(root, node.id)[1]?.id.replace("family:", ""),
+            rollupTrail(root, node.id)[1]?.id.replace("family:", ""),
           );
           void navigate({
             to: "/categories/colors",
@@ -206,7 +206,7 @@ function SpendingTree({ search, onChange }: TreeProps) {
   const data = useMemo(
     () =>
       ready && categories.isComplete
-        ? buildSpendingFan(
+        ? buildSpendingTree(
             categories.categories.map(({ id, name, parentId }) => ({
               id,
               name,
@@ -229,7 +229,7 @@ function SpendingTree({ search, onChange }: TreeProps) {
         label="Spending period"
         showDates
       />
-      <TreeFan
+      <TreeSunburst
         search={search}
         onChange={onChange}
         result={{
@@ -295,7 +295,7 @@ export function CategoryChartPage() {
           />
           <Picker
             mode="segmented"
-            label="Wedge width"
+            label="Slice width"
             options={WIDTH_OPTIONS}
             value={search.width ?? "amount"}
             onValueChange={(value) =>

@@ -263,7 +263,7 @@ export const HUBS: readonly Hub[] = [
         label: "Chart",
         name: "Category chart",
         icon: HierarchyIcon,
-        aliases: ["Fan chart", "Sunburst", "Category breakdown"],
+        aliases: ["Sunburst", "Category breakdown"],
       },
       {
         to: "/categories/matrix",
