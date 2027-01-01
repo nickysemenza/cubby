@@ -8,17 +8,18 @@ import { mapRecord } from "./values/record";
 
 const mailboxId = z.string().min(1);
 const pauseReason = z.string().trim().min(1).max(280);
+const mailControlRevision = z.string().regex(/^mail_[a-f0-9]{32}$/);
 const mailSourceControl = z.strictObject({
-  revision: z.uuid(),
+  revision: mailControlRevision,
   pauseReason: pauseReason.nullable(),
 });
 const mailSourceChange = z.discriminatedUnion("intent", [
   z.strictObject({
     intent: z.literal("pause"),
-    revision: z.uuid().nullable(),
+    revision: mailControlRevision.nullable(),
     reason: pauseReason,
   }),
-  z.strictObject({ intent: z.literal("undo"), revision: z.uuid() }),
+  z.strictObject({ intent: z.literal("undo"), revision: mailControlRevision }),
 ]);
 export type MailSourceChange = z.infer<typeof mailSourceChange>;
 

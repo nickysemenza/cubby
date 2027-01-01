@@ -57,6 +57,10 @@ function validateSourceChange(
     );
 }
 
+function newMailControlRevision() {
+  return `mail_${crypto.randomUUID().replaceAll("-", "")}`;
+}
+
 export async function readMailImportSettings(
   db: RepositoryQueryInput,
   lock = false,
@@ -153,7 +157,7 @@ export async function setMailImport(
       mailboxControls: {
         ...current.mailboxControls,
         [input.mailboxId]: {
-          revision: crypto.randomUUID(),
+          revision: newMailControlRevision(),
           pauseReason: change?.intent === "pause" ? change.reason : null,
         },
       },
@@ -192,7 +196,7 @@ export async function setHistoricalMailImport(
       ...settings,
       historyEnabledAt,
       historyControl: {
-        revision: crypto.randomUUID(),
+        revision: newMailControlRevision(),
         pauseReason: change?.intent === "pause" ? change.reason : null,
         previousEnabledAt:
           change?.intent === "pause" ? settings.historyEnabledAt : null,

@@ -23,7 +23,7 @@ it.each(["read_new_mail", "find_old_order_email"] as const)(
     const label = history ? "Household mail history" : "Daily test mailbox";
     let enabled = true;
     let control: { revision: string; pauseReason: string | null } | undefined;
-    const revision = "c7027e2a-3599-429f-9551-98ca6a983abe";
+    const revision = "mail_c7027e2a3599429f955198ca6a983abe";
     const reason = "Waiting for a mailbox review";
     const mailbox = {
       householdReceiptLookup: false,
