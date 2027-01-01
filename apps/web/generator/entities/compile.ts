@@ -633,37 +633,14 @@ const validateFanoutSelections = (
   }
 };
 
-// fallow-override-threshold-next-line maxCyclomatic=130 -- Field compilation enforces cross-property model invariants in one pass.
-const compileFieldModel = (
-  value: EntityFieldModelMetadata | undefined,
-  context: string,
+const compileModelFields = (
+  model: EntityFieldModelMetadata,
   relations: EntityDeclarationMetadata["relations"],
   entityKey: string,
   titleField: string,
-  indexes: NonNullable<EntityDeclarationMetadata["storage"]>["indexes"],
   readSchemas: RawReadSchemas,
-): EntityFieldModel => {
-  if (value === undefined) {
-    return {
-      fields: [],
-      storage: [],
-      create: [],
-      update: [],
-      bulk: [],
-      audit: [],
-      output: [],
-      sort: null,
-      derived: {},
-      stored: {},
-      rows: {},
-      hierarchy: null,
-      grouping: [],
-      intents: null,
-    };
-  }
-  const model = value;
-  validateFanoutSelections(model, context);
-  const fields = model.fields.map((field, index): EntityField => {
+): EntityField[] =>
+  model.fields.map((field, index): EntityField => {
     const fieldContext = `${entityKey}.${field.key}`;
     const key = field.key;
     validateFieldOverrides(field, fieldContext, titleField, index);
@@ -776,9 +753,15 @@ const compileFieldModel = (
       companion,
     );
   });
-  validateFieldSuggestions(fields, context);
+
+const validateStoredSuggestionFields = (
+  fields: readonly EntityField[],
+  storage: EntityFieldModelMetadata["storage"],
+  entityKey: string,
+  context: string,
+): void => {
   const isStored = (key: string): boolean =>
-    model.storage.some((entry) => entry.key === key);
+    storage.some((entry) => entry.key === key);
   for (const field of fields) {
     if ((field.storedPath || field.storedProjection) && !field.storedKey)
       throw new EntityDeclarationError(
@@ -808,6 +791,12 @@ const compileFieldModel = (
       }
     }
   }
+};
+
+const validateModelFieldDisplays = (
+  fields: readonly EntityField[],
+  context: string,
+): void => {
   const displayedColumnIds = new Set<string>();
   for (const field of fields) {
     const listRenderer = field.display.renderer?.list ?? null;
@@ -884,7 +873,14 @@ const compileFieldModel = (
     }
     displayedColumnIds.add(columnId);
   }
-  const storage = model.storage.map((field): EntityStorageField => {
+};
+
+const compileModelStorage = (
+  storage: EntityFieldModelMetadata["storage"],
+  fields: readonly EntityField[],
+  context: string,
+): EntityStorageField[] =>
+  storage.map((field): EntityStorageField => {
     const fieldContext = `${context}.fields[${field.key}].column`;
     const key = field.key;
     const declared = fields.find((candidate) => candidate.key === key);
@@ -934,9 +930,14 @@ const compileFieldModel = (
       specialized: field.specialized ?? null,
     };
   });
-  const fieldKeys = fields.map(({ key }) => key);
-  const storageKeys = storage.map(({ key }) => key);
-  for (const [key, declaration] of Object.entries(model.stored)) {
+
+const validateRecordSources = (
+  stored: EntityFieldModelMetadata["stored"],
+  fields: readonly EntityField[],
+  storageKeys: readonly string[],
+  context: string,
+): void => {
+  for (const [key, declaration] of Object.entries(stored)) {
     const source = declaration.recordSource;
     if (!source) continue;
     if (declaration.publishes !== "ownTable")
@@ -960,28 +961,13 @@ const compileFieldModel = (
           `${context}.stored.${key}.recordSource requires a timestamp: ${column}.`,
         );
   }
-  if (new Set(fieldKeys).size !== fieldKeys.length)
-    throw new EntityDeclarationError(
-      `${context}.fields contains duplicate keys.`,
-    );
-  if (new Set(storageKeys).size !== storageKeys.length)
-    throw new EntityDeclarationError(
-      `${context} declares duplicate columns. Identity and lifecycle columns are automatic.`,
-    );
-  const policy = (key: "create" | "update" | "audit" | "output") => {
-    const values = model[key];
-    if (new Set(values).size !== values.length)
-      throw new EntityDeclarationError(
-        `${context}.${key} contains duplicates.`,
-      );
-    for (const field of values) {
-      if (!fieldKeys.includes(field))
-        throw new EntityDeclarationError(
-          `${context}.${key} references undeclared field ${field}.`,
-        );
-    }
-    return values;
-  };
+};
+
+const validateStoredFieldProjections = (
+  model: EntityFieldModelMetadata,
+  fields: readonly EntityField[],
+  context: string,
+): void => {
   for (const field of fields) {
     if (!field.storedKey) continue;
     const declaration = model.derived[field.storedKey];
@@ -1025,44 +1011,24 @@ const compileFieldModel = (
         );
     }
   }
-  const derived = compileDerived(model.derived, storageKeys, context);
-  const hierarchy = compileHierarchy(
-    model.hierarchy,
-    fields,
-    entityKey,
-    context,
-  );
-  const sort = compileSort(model.sort, fieldKeys, derived, fields, context);
-  const compiled = {
-    fields,
-    storage,
-    create: policy("create"),
-    update: policy("update"),
-    bulk: deriveBulkUpdateFields(model, indexes),
-    audit: policy("audit"),
-    output: policy("output"),
-    sort,
-    derived,
-    stored: model.stored,
-    rows: model.rows,
-    hierarchy,
-    grouping: model.grouping ?? [],
-    intents: compileEditIntents(model.intents, fieldKeys, `${context}.intents`),
-    research: model.research,
-  };
-  if (model.research) {
-    const { fillFields } = model.research;
+};
+
+const validateResearchFillFields = (
+  research: EntityFieldModelMetadata["research"],
+  fields: readonly EntityField[],
+  update: readonly string[],
+  storageKeys: readonly string[],
+  context: string,
+): void => {
+  if (research) {
+    const { fillFields } = research;
     if (new Set(fillFields).size !== fillFields.length)
       throw new EntityDeclarationError(
         `${context}.research.fillFields contains duplicates.`,
       );
     for (const key of fillFields) {
       const field = fields.find((candidate) => candidate.key === key);
-      if (
-        !field ||
-        !compiled.update.includes(key) ||
-        !storageKeys.includes(key)
-      )
+      if (!field || !update.includes(key) || !storageKeys.includes(key))
         throw new EntityDeclarationError(
           `${context}.research.fillFields ${key} must be an ordinary stored update field.`,
         );
@@ -1079,6 +1045,17 @@ const compileFieldModel = (
         );
     }
   }
+};
+
+const validateFieldExposure = (
+  model: Pick<
+    EntityFieldModel,
+    "fields" | "storage" | "create" | "update" | "output"
+  >,
+  storageKeys: readonly string[],
+  context: string,
+): void => {
+  const { fields, storage, create, update, output } = model;
   const storedFields = new Set(storageKeys);
   const claimedDates = new Set<string>();
   for (const field of fields) {
@@ -1099,11 +1076,7 @@ const compileFieldModel = (
         throw new EntityDeclarationError(
           `${context}.${field.key}: ${key} must be an unclaimed nullable stored date.`,
         );
-      if (
-        compiled.output.includes(key) ||
-        compiled.create.includes(key) ||
-        compiled.update.includes(key)
-      )
+      if (output.includes(key) || create.includes(key) || update.includes(key))
         throw new EntityDeclarationError(
           `${context}.${field.key}: endpoint ${key} is storage-only.`,
         );
@@ -1133,13 +1106,113 @@ const compileFieldModel = (
       );
     if (
       field.provenance?.kind === "derived" &&
-      (compiled.create.includes(field.key) ||
-        compiled.update.includes(field.key))
+      (create.includes(field.key) || update.includes(field.key))
     )
       throw new EntityDeclarationError(
         `${context}.${field.key} is derived and cannot be directly createable or updateable.`,
       );
   }
+};
+
+const compileFieldModel = (
+  value: EntityFieldModelMetadata | undefined,
+  context: string,
+  relations: EntityDeclarationMetadata["relations"],
+  entityKey: string,
+  titleField: string,
+  indexes: NonNullable<EntityDeclarationMetadata["storage"]>["indexes"],
+  readSchemas: RawReadSchemas,
+): EntityFieldModel => {
+  if (value === undefined) {
+    return {
+      fields: [],
+      storage: [],
+      create: [],
+      update: [],
+      bulk: [],
+      audit: [],
+      output: [],
+      sort: null,
+      derived: {},
+      stored: {},
+      rows: {},
+      hierarchy: null,
+      grouping: [],
+      intents: null,
+    };
+  }
+  const model = value;
+  validateFanoutSelections(model, context);
+  const fields = compileModelFields(
+    model,
+    relations,
+    entityKey,
+    titleField,
+    readSchemas,
+  );
+  validateFieldSuggestions(fields, context);
+  validateStoredSuggestionFields(fields, model.storage, entityKey, context);
+  validateModelFieldDisplays(fields, context);
+  const storage = compileModelStorage(model.storage, fields, context);
+  const fieldKeys = fields.map(({ key }) => key);
+  const storageKeys = storage.map(({ key }) => key);
+  validateRecordSources(model.stored, fields, storageKeys, context);
+  if (new Set(fieldKeys).size !== fieldKeys.length)
+    throw new EntityDeclarationError(
+      `${context}.fields contains duplicate keys.`,
+    );
+  if (new Set(storageKeys).size !== storageKeys.length)
+    throw new EntityDeclarationError(
+      `${context} declares duplicate columns. Identity and lifecycle columns are automatic.`,
+    );
+  const policy = (key: "create" | "update" | "audit" | "output") => {
+    const values = model[key];
+    if (new Set(values).size !== values.length)
+      throw new EntityDeclarationError(
+        `${context}.${key} contains duplicates.`,
+      );
+    for (const field of values) {
+      if (!fieldKeys.includes(field))
+        throw new EntityDeclarationError(
+          `${context}.${key} references undeclared field ${field}.`,
+        );
+    }
+    return values;
+  };
+  validateStoredFieldProjections(model, fields, context);
+  const derived = compileDerived(model.derived, storageKeys, context);
+  const hierarchy = compileHierarchy(
+    model.hierarchy,
+    fields,
+    entityKey,
+    context,
+  );
+  const sort = compileSort(model.sort, fieldKeys, derived, fields, context);
+  const compiled = {
+    fields,
+    storage,
+    create: policy("create"),
+    update: policy("update"),
+    bulk: deriveBulkUpdateFields(model, indexes),
+    audit: policy("audit"),
+    output: policy("output"),
+    sort,
+    derived,
+    stored: model.stored,
+    rows: model.rows,
+    hierarchy,
+    grouping: model.grouping ?? [],
+    intents: compileEditIntents(model.intents, fieldKeys, `${context}.intents`),
+    research: model.research,
+  };
+  validateResearchFillFields(
+    model.research,
+    fields,
+    compiled.update,
+    storageKeys,
+    context,
+  );
+  validateFieldExposure(compiled, storageKeys, context);
   return compiled;
 };
 
