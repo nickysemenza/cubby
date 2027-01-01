@@ -5,9 +5,11 @@
  * Every record and message is synthetic.
  */
 import { buildActorContext } from "@cubby/schemas/context";
+import type { RecordMaintenanceOccurrenceInput } from "@cubby/schemas/household-maintenance";
 import type { MemberPiModelStep } from "@cubby/schemas/member-pi";
 import { testUserId } from "@cubby/schemas/testing";
 import { workRecordChecksOutput } from "@cubby/schemas/work-queue";
+import { and, eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withMcpRequestDatabase } from "tooling/test/mcp-request-database";
 import { withTestDb } from "tooling/test/test-setup";
@@ -17,6 +19,7 @@ import { completeMemberSessionAssignment } from "~/domains/run/server/repo/membe
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { auditLog, run as runTable, task } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
 import { withCubbyTools } from "~/server/mcp/member-pi-client";
@@ -54,6 +57,14 @@ const rename = (id: string, name: string): ScriptedCall => ({
   tool: "entity",
   action: "update",
   input: { entity: "task", id, data: { name } },
+});
+
+const recordMaintenance = (
+  input: RecordMaintenanceOccurrenceInput,
+): ScriptedCall => ({
+  tool: "entity",
+  action: "record_maintenance_occurrence",
+  input,
 });
 
 describe("member Pi sessions", () => {
@@ -96,6 +107,278 @@ describe("member Pi sessions", () => {
     });
     return task.output.id;
   }
+
+  async function maintenance() {
+    const { output } = await createRepoIdentity(ctx, "project", {
+      name: "Synthetic filter maintenance",
+      kind: "household",
+    });
+    return {
+      projectId: output.id,
+      name: "Change filter",
+      trade: "mechanical",
+      completedOn: "2030-03-02",
+      evidenceRef: "synthetic:filter-change:2030-03-02",
+    } satisfies RecordMaintenanceOccurrenceInput;
+  }
+
+  it("records maintenance once with Run attribution and lets the member undo the created Task", async () => {
+    const facts = await maintenance();
+    const { run } = await startPiSession(ctx.db, ctx.actor, [facts.projectId]);
+    const { port } = ports([
+      step([
+        recordMaintenance(facts),
+        recordMaintenance({ ...facts, name: facts.name.toUpperCase() }),
+        recordMaintenance({
+          ...facts,
+          evidenceRef: "synthetic:another-reference",
+        }),
+      ]),
+    ]);
+    const session = await sendPiMessage(
+      context(),
+      run,
+      "Changed the filter on March 2, 2030",
+      port,
+    );
+    const replies = session.messages
+      .filter(({ role }) => role === "tool")
+      .map(({ text }) => text);
+    expect(replies).toEqual([
+      expect.stringContaining('"status":"created"'),
+      expect.stringContaining('"status":"existing"'),
+      expect.stringContaining('"status":"held"'),
+    ]);
+    expect(session.changes).toHaveLength(1);
+    const card = session.changes[0]!;
+    expect(card).toMatchObject({
+      status: "applied",
+      classification: { risk: "auto", reason: "maintenance" },
+    });
+    const undo = card.undo;
+    if (!undo || !("kind" in undo))
+      throw new Error("Missing maintenance correction");
+    const { kind: _kind, ...input } = undo;
+    const db = getDb(ctx.db);
+    const [saved] = await db
+      .select()
+      .from(task)
+      .where(eq(task.shortcode, undo.taskId));
+    const [sessionRun] = await db
+      .select({ id: runTable.id })
+      .from(runTable)
+      .where(eq(runTable.shortcode, run));
+    expect(saved).toMatchObject({
+      completedOn: facts.completedOn,
+      status: "done",
+      deletedAt: null,
+    });
+    expect(
+      await db
+        .select({ runId: auditLog.runId })
+        .from(auditLog)
+        .where(
+          and(eq(auditLog.entityId, saved!.id), eq(auditLog.action, "create")),
+        ),
+    ).toEqual([{ runId: sessionRun!.id }]);
+
+    const { port: correctionPort } = ports([
+      step([
+        { tool: "entity", action: "correct_maintenance_occurrence", input },
+      ]),
+    ]);
+    const refused = await sendPiMessage(
+      context(),
+      run,
+      "Try correction",
+      correctionPort,
+    );
+    expect(refused.messages.at(-1)?.text).toContain("refused");
+    expect(refused.changes).toHaveLength(1);
+    expect(
+      (await db.select().from(task).where(eq(task.id, saved!.id)))[0]
+        ?.deletedAt,
+    ).toBeNull();
+
+    expect(
+      await undoPiChange(context(), { run, change: card.id }, port),
+    ).toMatchObject({ status: "undone" });
+    expect(
+      (await db.select().from(task).where(eq(task.id, saved!.id)))[0]
+        ?.deletedAt,
+    ).toBeInstanceOf(Date);
+  });
+
+  it("rolls back the Task when the MCP adapter catches a change card write failure", async () => {
+    const facts = await maintenance();
+    const { run } = await startPiSession(ctx.db, ctx.actor, [facts.projectId]);
+    const db = getDb(ctx.db);
+    await db.execute(sql`
+      CREATE FUNCTION reject_synthetic_pi_card() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'synthetic change card failure';
+      END;
+      $$;
+      CREATE TRIGGER reject_synthetic_pi_card
+        BEFORE INSERT ON "RunOperation" FOR EACH ROW
+        WHEN (NEW.kind = 'member_pi_change')
+        EXECUTE FUNCTION reject_synthetic_pi_card();
+    `);
+    try {
+      const { port } = ports([step([recordMaintenance(facts)])]);
+      const session = await sendPiMessage(
+        context(),
+        run,
+        "Record the reported completion",
+        port,
+      );
+      expect(session.messages.at(-1)?.text).toContain("refused");
+      expect(session.changes).toEqual([]);
+      expect(
+        await db.select().from(task).where(eq(task.name, facts.name)),
+      ).toEqual([]);
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER reject_synthetic_pi_card ON "RunOperation";
+        DROP FUNCTION reject_synthetic_pi_card();
+      `);
+    }
+    const { port } = ports([step([recordMaintenance(facts)])]);
+    const retried = await sendPiMessage(
+      context(),
+      run,
+      "Retry the same report",
+      port,
+    );
+    expect(retried.changes).toHaveLength(1);
+    expect(retried.changes[0]?.undo).toMatchObject({ kind: "maintenance" });
+  });
+
+  it("requires a member decision for a distinct repeat and refuses approval after the Project lease closes", async () => {
+    const facts = await maintenance();
+    const sibling = await chore();
+    const { run } = await startPiSession(ctx.db, ctx.actor, [
+      facts.projectId,
+      sibling,
+    ]);
+    const { port } = ports([step([recordMaintenance(facts)])]);
+    const first = await sendPiMessage(
+      context(),
+      run,
+      "Record the first completion",
+      port,
+    );
+    const undo = first.changes[0]?.undo;
+    if (!undo || !("kind" in undo))
+      throw new Error("Missing maintenance correction");
+    const { port: proposalPort } = ports([
+      step([
+        recordMaintenance({
+          ...facts,
+          evidenceRef: "synthetic:separate-filter-change",
+          distinctFromTaskIds: [undo.taskId],
+        }),
+      ]),
+    ]);
+    const proposed = await sendPiMessage(
+      context(),
+      run,
+      "Confirm the separate maintenance occurrence",
+      proposalPort,
+    );
+    const pending = proposed.changes.find(
+      (change) => change.status === "pending",
+    );
+    expect(pending).toMatchObject({
+      classification: { reason: "distinct_maintenance" },
+      undo: null,
+    });
+    await completeMemberSessionAssignment(
+      ctx.db,
+      ctx.actor,
+      run,
+      facts.projectId,
+      async () => false,
+    );
+    expect(
+      await decidePiChange(
+        context(),
+        { run, change: pending!.id, decision: "approve" },
+        proposalPort,
+      ),
+    ).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("no longer open"),
+      undo: null,
+    });
+    expect(
+      await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
+    ).toHaveLength(1);
+  });
+
+  it("applies a reviewed distinct maintenance occurrence after taint and gives it its own Undo", async () => {
+    const facts = await maintenance();
+    const { run } = await startPiSession(ctx.db, ctx.actor, [facts.projectId]);
+    const { port } = ports([
+      step([recordMaintenance(facts)], {
+        extract: {
+          record: facts.projectId,
+          question: "Read the Project notes",
+        },
+      }),
+    ]);
+    const first = await sendPiMessage(
+      context(),
+      run,
+      "Record the first completion",
+      port,
+    );
+    expect(first.tainted).toBe(true);
+    const undo = first.changes[0]?.undo;
+    if (!undo || !("kind" in undo))
+      throw new Error("Missing maintenance correction");
+    const { port: proposalPort } = ports([
+      step([
+        recordMaintenance({
+          ...facts,
+          evidenceRef: "synthetic:second-evidenced-filter-change",
+          distinctFromTaskIds: [undo.taskId],
+        }),
+      ]),
+    ]);
+    const proposed = await sendPiMessage(
+      context(),
+      run,
+      "I changed a separate filter that day",
+      proposalPort,
+    );
+    const pending = proposed.changes.find(
+      (change) => change.status === "pending",
+    );
+    expect(pending).toMatchObject({
+      provenance: "untrusted",
+      classification: { reason: "distinct_maintenance" },
+      undo: null,
+    });
+    expect(
+      await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
+    ).toHaveLength(1);
+    const approved = await decidePiChange(
+      context(),
+      { run, change: pending!.id, decision: "approve" },
+      proposalPort,
+    );
+    expect(approved).toMatchObject({
+      status: "applied",
+      undo: {
+        kind: "maintenance",
+        taskId: expect.not.stringContaining(undo.taskId),
+      },
+    });
+    expect(
+      await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
+    ).toHaveLength(2);
+  });
 
   async function taskName(id: string) {
     const { port } = ports([]);
@@ -544,7 +827,9 @@ describe("member Pi sessions", () => {
       port,
     );
     expect(applied.status).toBe("applied");
-    expect(applied.undo?.before).toEqual({ name: "Other synthetic chore" });
+    expect(applied.undo).toMatchObject({
+      before: { name: "Other synthetic chore" },
+    });
     expect(await taskName(other)).toBe("Approved synthetic name");
     await expect(
       decidePiChange(

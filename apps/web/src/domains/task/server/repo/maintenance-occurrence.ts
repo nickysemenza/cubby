@@ -1,0 +1,487 @@
+import { createHash } from "node:crypto";
+
+import type { ActorContext } from "@cubby/schemas/context";
+import {
+  correctMaintenanceOccurrenceInput,
+  type CorrectMaintenanceOccurrenceInput,
+  maintenanceNameKey as normalizedName,
+  type MaintenanceOccurrenceOut,
+  recordMaintenanceOccurrenceInput,
+  type RecordMaintenanceOccurrenceInput,
+} from "@cubby/schemas/household-maintenance";
+import {
+  parseEntityId,
+  taskShortcode,
+  type ProductId,
+  type ProjectId,
+  type TaskId,
+  type TaskShortcode,
+} from "@cubby/schemas/identifiers";
+import type { Trade } from "@cubby/schemas/task-fields";
+import { and, eq, getColumnTable, isNull, or, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
+import {
+  edgeScopeWhere,
+  INCOMING_EDGES,
+} from "~/server/db/entity-incoming-edges";
+import { withTransactionOn } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  auditLog,
+  dataExceptionRecord,
+  entityImagePreference,
+  product,
+  project,
+  task,
+} from "~/server/db/schema";
+import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
+
+import { createTask } from "./crud";
+
+type Tx = DrizzleTransaction;
+type OperationDb = Database | Tx;
+type Held = Extract<MaintenanceOccurrenceOut, { status: "held" }>;
+type RecordInput = z.output<typeof recordMaintenanceOccurrenceInput>;
+
+const factsSchema = recordMaintenanceOccurrenceInput
+  .pick({ name: true, trade: true, completedOn: true, projectId: true })
+  .extend({
+    subjectProductId: recordMaintenanceOccurrenceInput.shape.subjectProductId
+      .unwrap()
+      .nullable(),
+  });
+type Facts = z.output<typeof factsSchema>;
+
+const occurrenceField = "maintenanceOccurrence";
+const correctionField = "maintenanceOccurrenceCorrection";
+const storedOccurrence = z.strictObject({
+  version: z.literal(1),
+  evidenceKey: z.string(),
+  facts: factsSchema,
+  creationSnapshot: z.string(),
+});
+
+const effectiveProject = effectiveFieldSql<ProjectId | null>(
+  "task",
+  "projectId",
+);
+const effectiveSubject = effectiveFieldSql<ProductId | null>(
+  "task",
+  "subjectProductId",
+);
+const effectiveTrade = effectiveFieldSql<Trade | null>("task", "trade");
+const completionFields = {
+  id: task.id,
+  shortcode: task.shortcode,
+  name: task.name,
+  trade: effectiveTrade,
+  projectId: effectiveProject,
+  subjectProductId: effectiveSubject,
+  completedOn: task.completedOn,
+  status: task.status,
+};
+const taskSnapshot = sql`to_jsonb(${sql.identifier("Task")})`;
+
+function held(
+  projectId: Facts["projectId"],
+  reason: Held["reason"],
+  taskIds?: TaskShortcode[],
+): Held {
+  return {
+    status: "held",
+    projectId,
+    reason,
+    ...(taskIds?.length ? { taskIds } : {}),
+  };
+}
+
+const evidenceKeyOf = (evidenceRef: string) =>
+  createHash("sha256").update(evidenceRef).digest("hex");
+
+function sameFacts(left: Facts, right: Facts) {
+  return (
+    left.projectId === right.projectId &&
+    left.subjectProductId === right.subjectProductId &&
+    left.trade === right.trade &&
+    left.completedOn === right.completedOn &&
+    normalizedName(left.name) === normalizedName(right.name)
+  );
+}
+
+function matchesCompletion(
+  row: Pick<
+    typeof task.$inferSelect,
+    | "projectId"
+    | "subjectProductId"
+    | "name"
+    | "trade"
+    | "completedOn"
+    | "status"
+  >,
+  facts: Facts,
+  projectId: ProjectId,
+  subjectId: ProductId | null,
+) {
+  return (
+    row.status === "done" &&
+    row.projectId === projectId &&
+    row.subjectProductId === subjectId &&
+    row.trade === facts.trade &&
+    row.completedOn === facts.completedOn &&
+    normalizedName(row.name) === normalizedName(facts.name)
+  );
+}
+
+async function lockOccurrence(
+  tx: Tx,
+  projectId: Facts["projectId"],
+  evidenceKey: string,
+) {
+  // Evidence identities are household-wide. Take this lock first even when
+  // two callers submit the same key against different Projects.
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`maintenance-occurrence:${evidenceKey}`}, 0))`,
+  );
+  const [locked] = await tx
+    .select({ id: project.id })
+    .from(project)
+    .where(and(eq(project.shortcode, projectId), notDeleted(project)))
+    .for("update");
+  return locked?.id;
+}
+
+async function readOccurrence(tx: Tx, evidenceKey: string) {
+  const marker = sql`${auditLog.changes}->${occurrenceField}::text->'to'`;
+  const rows = await tx
+    .select({
+      auditId: auditLog.id,
+      entityId: auditLog.entityId,
+      marker,
+      identity: entityIdentity,
+    })
+    .from(auditLog)
+    .leftJoin(entityIdentity, eq(entityIdentity.id, auditLog.entityId))
+    .where(
+      and(
+        eq(auditLog.entityKind, "task"),
+        eq(auditLog.action, "create"),
+        sql`${marker}->>'evidenceKey' = ${evidenceKey}`,
+      ),
+    )
+    .limit(2);
+  if (!rows.length) return { status: "unclaimed" } as const;
+  const [row] = rows;
+  const receipt = storedOccurrence.safeParse(row?.marker);
+  if (rows.length !== 1 || row?.identity?.kind !== "task" || !receipt.success)
+    return { status: "invalid" } as const;
+  const taskId = taskShortcode.safeParse(row.identity.shortcode);
+  if (!taskId.success) return { status: "invalid" } as const;
+  return {
+    status: "claimed",
+    ...row,
+    entityId: parseEntityId("task", row.entityId),
+    receipt: receipt.data,
+    taskId: taskId.data,
+    deleted: row.identity.deletedAt !== null,
+  } as const;
+}
+
+type ClaimedOccurrence = Extract<
+  Awaited<ReturnType<typeof readOccurrence>>,
+  { status: "claimed" }
+>;
+
+async function isCorrected(tx: Tx, prior: ClaimedOccurrence) {
+  if (!prior.deleted || prior.identity?.mergedIntoId) return false;
+  const [tombstone] = await tx
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "task"),
+        eq(auditLog.entityId, prior.entityId),
+        eq(auditLog.action, "delete"),
+        sql`${auditLog.changes}->${correctionField}::text->>'to' = ${prior.receipt.evidenceKey}`,
+      ),
+    )
+    .limit(1);
+  return Boolean(tombstone);
+}
+
+async function sameDayCandidates(
+  tx: Tx,
+  projectId: ProjectId,
+  subjectId: ProductId | null,
+  input: RecordInput,
+) {
+  return tx
+    .select(completionFields)
+    .from(task)
+    .where(
+      and(
+        notDeleted(task),
+        eq(effectiveProject, projectId),
+        or(
+          eq(task.completedOn, input.completedOn),
+          and(isNull(task.completedOn), eq(task.status, "done")),
+        ),
+        or(
+          eq(sql`lower(btrim(${task.name}))`, normalizedName(input.name)),
+          subjectId
+            ? and(
+                eq(effectiveSubject, subjectId),
+                eq(effectiveTrade, input.trade),
+              )
+            : undefined,
+        ),
+      ),
+    )
+    .orderBy(task.shortcode)
+    .limit(51);
+}
+
+function distinctFromCandidates(input: RecordInput, taskIds: TaskShortcode[]) {
+  const distinct = new Set(input.distinctFromTaskIds);
+  return (
+    distinct.size === taskIds.length && taskIds.every((id) => distinct.has(id))
+  );
+}
+
+async function attachAuditMarker(
+  tx: Tx,
+  entityId: string,
+  action: "create" | "delete",
+  field: string,
+  value: z.output<ReturnType<typeof z.json>>,
+) {
+  // This transaction made this Task or proved that its sole audit entry was
+  // its creation. Exactly one matching row must be the canonical writer's.
+  const receipts = await tx
+    .update(auditLog)
+    .set({
+      changes: sql`coalesce(${auditLog.changes}, '{}'::jsonb) || ${JSON.stringify({ [field]: { from: null, to: value } })}::jsonb`,
+    })
+    .where(
+      and(
+        eq(auditLog.entityKind, "task"),
+        eq(auditLog.entityId, entityId),
+        eq(auditLog.action, action),
+      ),
+    )
+    .returning({ id: auditLog.id });
+  if (receipts.length !== 1)
+    throw new Error("Missing unique maintenance Task audit receipt");
+}
+
+/** Caller verifies current authority and evidence before invoking this private writer. */
+export async function recordMaintenanceOccurrence(
+  db: OperationDb,
+  rawInput: RecordMaintenanceOccurrenceInput,
+  actor: ActorContext,
+): Promise<MaintenanceOccurrenceOut> {
+  const input = recordMaintenanceOccurrenceInput.parse(rawInput);
+  const { evidenceRef, distinctFromTaskIds, ...fields } = input;
+  const facts = {
+    ...fields,
+    subjectProductId: fields.subjectProductId ?? null,
+  };
+  const evidenceKey = evidenceKeyOf(evidenceRef);
+  return withTransactionOn(db, async (tx) => {
+    const projectId = await lockOccurrence(tx, input.projectId, evidenceKey);
+    if (!projectId) return held(input.projectId, "project_missing");
+    const prior = await readOccurrence(tx, evidenceKey);
+    if (
+      prior.status === "invalid" ||
+      (prior.status === "claimed" && !sameFacts(facts, prior.receipt.facts))
+    )
+      return held(input.projectId, "evidence_conflict");
+    if (prior.status === "claimed" && prior.deleted)
+      return (await isCorrected(tx, prior))
+        ? {
+            status: "corrected",
+            projectId: input.projectId,
+            taskId: prior.taskId,
+          }
+        : held(input.projectId, "task_changed", [prior.taskId]);
+
+    const subject = input.subjectProductId
+      ? (
+          await tx
+            .select({ id: product.id })
+            .from(product)
+            .where(
+              and(
+                eq(product.shortcode, input.subjectProductId),
+                notDeleted(product),
+              ),
+            )
+            .for("share")
+        )[0]
+      : undefined;
+    if (input.subjectProductId && !subject)
+      return held(input.projectId, "subject_missing");
+    const subjectId = subject?.id ?? null;
+
+    if (prior.status === "claimed") {
+      const [saved] = await tx
+        .select(completionFields)
+        .from(task)
+        .where(and(eq(task.id, prior.entityId), notDeleted(task)));
+      if (!saved || !matchesCompletion(saved, facts, projectId, subjectId))
+        return held(input.projectId, "task_changed", [prior.taskId]);
+      const correction = {
+        projectId: input.projectId,
+        evidenceRef,
+        taskId: prior.taskId,
+      };
+      return {
+        status: "existing",
+        ...correctionIdentity(correction),
+        correction,
+      };
+    }
+
+    const candidates = await sameDayCandidates(tx, projectId, subjectId, input);
+    const taskIds = candidates.map(({ shortcode }) =>
+      taskShortcode.parse(shortcode),
+    );
+    if (candidates.some(({ completedOn }) => completedOn === null))
+      return held(input.projectId, "undated_candidate", taskIds);
+    if (
+      distinctFromTaskIds
+        ? !distinctFromCandidates(input, taskIds)
+        : candidates.length > 0
+    )
+      return held(input.projectId, "ambiguous_same_day", taskIds);
+
+    const { entityId, shortcode } = await createTask.withOutput(
+      async (receipt) => receipt,
+      tx,
+      { ...fields, status: "done" },
+      actor,
+    );
+    const [created] = await tx
+      .select({ ...completionFields, snapshot: taskSnapshot })
+      .from(task)
+      .where(and(eq(task.id, entityId), notDeleted(task)));
+    if (!created || !matchesCompletion(created, facts, projectId, subjectId))
+      throw new Error("Maintenance Task did not save the reported completion");
+    await attachAuditMarker(tx, entityId, "create", occurrenceField, {
+      version: 1,
+      evidenceKey,
+      facts,
+      creationSnapshot: await sha256CanonicalJson(
+        z.json().parse(created.snapshot),
+      ),
+    });
+    const correction = {
+      projectId: input.projectId,
+      taskId: taskShortcode.parse(shortcode),
+      evidenceRef,
+    };
+    return { status: "created", ...correctionIdentity(correction), correction };
+  });
+}
+
+function correctionIdentity({
+  projectId,
+  taskId,
+}: z.output<typeof correctMaintenanceOccurrenceInput>) {
+  return { projectId, taskId };
+}
+
+/** Check all declared incoming relationships and retained curation/decision rows. */
+async function hasDependencies(tx: Tx, id: TaskId) {
+  const relations = Object.values(INCOMING_EDGES.task).map((edge) => {
+    const where = and(eq(edge.column, id), edgeScopeWhere(edge));
+    return sql`EXISTS (SELECT 1 FROM ${getColumnTable(edge.column)} WHERE ${where})`;
+  });
+  const [result] = await tx
+    .select({
+      dependent: sql<boolean>`(${sql.join(
+        [
+          ...relations,
+          sql`EXISTS (SELECT 1 FROM ${entityImagePreference} WHERE ${entityImagePreference.entityId} = ${id})`,
+          sql`EXISTS (SELECT 1 FROM ${dataExceptionRecord} WHERE ${dataExceptionRecord.entityId} = ${id})`,
+        ],
+        sql` OR `,
+      )})`,
+    })
+    .from(task)
+    .where(eq(task.id, id));
+  return result?.dependent !== false;
+}
+
+/** Caller must independently authorize this exact correction. */
+export async function correctMaintenanceOccurrence(
+  db: OperationDb,
+  rawInput: CorrectMaintenanceOccurrenceInput,
+  actor: ActorContext,
+): Promise<MaintenanceOccurrenceOut> {
+  const input = correctMaintenanceOccurrenceInput.parse(rawInput);
+  const identity = correctionIdentity(input);
+  const evidenceKey = evidenceKeyOf(input.evidenceRef);
+  return withTransactionOn(db, async (tx) => {
+    // Generic removals take the gate before any payload row lock.
+    await enterRemovalGate(tx);
+    if (!(await lockOccurrence(tx, input.projectId, evidenceKey)))
+      return held(input.projectId, "project_missing");
+    const prior = await readOccurrence(tx, evidenceKey);
+    if (
+      prior.status !== "claimed" ||
+      prior.taskId !== input.taskId ||
+      prior.receipt.facts.projectId !== input.projectId
+    )
+      return held(input.projectId, "correction_unavailable");
+    if (await isCorrected(tx, prior))
+      return { status: "corrected", ...identity };
+
+    const [row] = await tx
+      .select({ id: task.id, snapshot: taskSnapshot })
+      .from(task)
+      .where(and(eq(task.id, prior.entityId), notDeleted(task)))
+      .for("update");
+    if (!row) return held(input.projectId, "task_changed", [input.taskId]);
+    // Link and media writers take identity locks independently of the payload.
+    const [owner] = await tx
+      .select({ id: entityIdentity.id })
+      .from(entityIdentity)
+      .where(and(eq(entityIdentity.id, row.id), notDeleted(entityIdentity)))
+      .for("update");
+    if (!owner) return held(input.projectId, "task_changed", [input.taskId]);
+    if (await hasDependencies(tx, row.id))
+      return held(input.projectId, "task_has_dependencies", [input.taskId]);
+    const audits = await tx
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityKind, "task"), eq(auditLog.entityId, row.id)),
+      )
+      .limit(2);
+    if (
+      audits.length !== 1 ||
+      audits[0]?.id !== prior.auditId ||
+      (await sha256CanonicalJson(z.json().parse(row.snapshot))) !==
+        prior.receipt.creationSnapshot
+    )
+      return held(input.projectId, "task_changed", [input.taskId]);
+
+    const removed = await deleteByPolicy(tx, {
+      entity: "task",
+      ids: [row.id],
+      actor,
+    });
+    if (removed.deleted !== 1 || removed.ids.length !== 1)
+      throw new Error(
+        "Maintenance correction did not remove exactly its own Task",
+      );
+    await attachAuditMarker(tx, row.id, "delete", correctionField, evidenceKey);
+    return { status: "corrected", ...identity };
+  });
+}

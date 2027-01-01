@@ -1,4 +1,8 @@
 import {
+  type RecordMaintenanceOccurrenceInput,
+  recordMaintenanceOccurrenceInput,
+} from "@cubby/schemas/household-maintenance";
+import {
   MEMBER_PI_MONEY_ENTITIES,
   type MemberPiClassification,
   type MemberPiRiskReason,
@@ -45,6 +49,7 @@ const MCP_PI_POLICY = {
     "purchase_import.set_mail_import",
     "purchase_import.crawl_mail_history",
     "purchase_import.advance_mail_backfill",
+    "entity.correct_maintenance_occurrence",
   ],
   directRead: "entity_read.get",
 } as const satisfies {
@@ -76,6 +81,7 @@ export type MemberPiCallFacts = {
   declared: PiRiskDeclaration | undefined;
   openWorld: boolean;
   destructive: boolean;
+  composite?: boolean;
   args: Readonly<Record<string, unknown>>;
 };
 
@@ -94,8 +100,13 @@ export type ReversibleEdit = {
   after: Record<string, string | null>;
 };
 
+export type MaintenanceRecord = {
+  kind: "maintenance";
+} & RecordMaintenanceOccurrenceInput;
+
 type MemberPiDecision = MemberPiClassification & {
   edit?: ReversibleEdit;
+  maintenance?: MaintenanceRecord;
 };
 
 const decide = (
@@ -121,6 +132,48 @@ const record = (value: unknown): Record<string, unknown> | null =>
 
 const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
+
+const RECORD_MAINTENANCE = "entity.record_maintenance_occurrence";
+const TEXT_EDIT_ARGS = new Set([
+  "entity",
+  "id",
+  "data",
+  "fields",
+  "resultDetail",
+]);
+
+/** Shape only. The caller still needs current authority and evidence. */
+export function recognizeSafeMemberOperation(
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+): (ReversibleEdit & { kind: "textEdit" }) | MaintenanceRecord | null {
+  if (name === RECORD_MAINTENANCE) {
+    const { data } = recordMaintenanceOccurrenceInput.safeParse(args);
+    return data ? { kind: "maintenance", ...data } : null;
+  }
+  if (
+    name !== "entity.update" ||
+    Object.keys(args).some((key) => !TEXT_EDIT_ARGS.has(key))
+  )
+    return null;
+  const entity = text(args.entity);
+  const id = text(args.id);
+  const data = record(args.data);
+  if (
+    !entity ||
+    !id ||
+    !data ||
+    !reversibleEditFields(entity, Object.keys(data))
+  )
+    return null;
+  const after: ReversibleEdit["after"] = {};
+  for (const [field, value] of Object.entries(data)) {
+    if (value !== null && (typeof value !== "string" || value.length > 20_000))
+      return null;
+    after[field] = value;
+  }
+  return { kind: "textEdit", entity, id, after };
+}
 
 const TRACE_READ = "entity_graph_read.trace";
 const RECORD_CHECKS_READ = "activity_read.record_checks";
@@ -160,21 +213,12 @@ function reversibleEdit(
       "money",
       `Editing ${entity} money fields needs your approval.`,
     );
-  const after: Record<string, string | null> = {};
-  for (const [field, value] of Object.entries(data)) {
-    if (value !== null && typeof value !== "string")
-      return decide(
-        "approve",
-        "unreviewed_field",
-        `${entity}.${field} is not a plain text value Undo can restore.`,
-      );
-    after[field] = value;
-  }
-  if (!reversibleEditFields(entity, fields))
+  const operation = recognizeSafeMemberOperation(facts.name, facts.args);
+  if (operation?.kind !== "textEdit")
     return decide(
       "approve",
       "unreviewed_field",
-      `${fields.map((field) => `${entity}.${field}`).join(", ")} ${fields.length === 1 ? "is" : "are"} not on the reversible-edit list.`,
+      "This request includes inputs outside the reversible text edit.",
     );
   if (!session.leased.has(id))
     return decide(
@@ -188,12 +232,55 @@ function reversibleEdit(
       "tainted_session",
       "This session read untrusted content, so every change needs your approval.",
     );
+  if (facts.declared === "approve" || facts.destructive || facts.openWorld)
+    return decide("approve", "declared", `${facts.name} needs your approval.`);
   return decide(
     "auto",
     "reversible_edit",
     `Reversible edit of ${fields.join(", ")} on ${id}; Undo restores the prior value.`,
-    { entity, id, after },
+    { entity, id, after: operation.after },
   );
+}
+
+function maintenanceRecord(
+  facts: MemberPiCallFacts,
+  session: MemberPiSessionFacts,
+): MemberPiDecision {
+  const maintenance = recognizeSafeMemberOperation(facts.name, facts.args);
+  if (maintenance?.kind !== "maintenance")
+    return decide(
+      "never",
+      "unreviewed_field",
+      "This maintenance request is incomplete.",
+    );
+  if (!session.leased.has(maintenance.projectId))
+    return decide(
+      "never",
+      "outside_session",
+      "Select the Project in the session before recording maintenance.",
+    );
+  if (maintenance.distinctFromTaskIds)
+    return decide(
+      "approve",
+      "distinct_maintenance",
+      "Confirm that the evidence shows separate work from every listed Task.",
+    );
+  if (session.tainted)
+    return decide(
+      "approve",
+      "tainted_session",
+      "This session read untrusted content, so every change needs your approval.",
+    );
+  if (facts.declared === "approve" || facts.destructive || facts.openWorld)
+    return decide("approve", "declared", `${facts.name} needs your approval.`);
+  return {
+    ...decide(
+      "auto",
+      "maintenance",
+      "Record verified maintenance on the selected Project.",
+    ),
+    maintenance,
+  };
 }
 
 /**
@@ -248,6 +335,8 @@ export function classifyMemberPiCall(
         )
       : decide("auto", "read", "Reads run at once.");
   }
+  if (facts.name === RECORD_MAINTENANCE)
+    return maintenanceRecord(facts, session);
   const kernel: { risk: string; reason: MemberPiRiskReason } | undefined =
     MCP_PI_POLICY.kernel[facts.name as keyof typeof MCP_PI_POLICY.kernel];
   if (kernel) {

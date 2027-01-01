@@ -1,14 +1,15 @@
 import { QUALITY_MODEL, STANDARD_MODEL } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
+import { correctMaintenanceOccurrenceInput } from "./household-maintenance";
 import { runShortcode } from "./identifier-fields";
 
 /**
  * Member Pi: a member-started in-app agent session (ADR 0031) whose every
  * tool call the server classifies before anything runs.
  *
- * - `auto` runs at once. Only a provably reversible, non-money edit of one
- *   leased record earns it, and the server records an Undo snapshot first.
+ * - `auto` runs at once. A reversible text edit of a leased record records
+ *   a snapshot. Verified maintenance uses the owning writer's correction.
  * - `approve` stages the exact call as a change the member approves or
  *   rejects on an approval card. Money, deletion, merges, creation and any
  *   ambiguous write land here.
@@ -26,6 +27,8 @@ const memberPiRiskReason = z.enum([
   "read",
   "untrusted_read",
   "reversible_edit",
+  "maintenance",
+  "distinct_maintenance",
   "money",
   "delete",
   "merge",
@@ -104,12 +107,18 @@ export function reversibleEditFields(
 const reversibleValue = z.union([z.string().max(20_000), z.null()]);
 
 /** What Undo writes back, and what it expects to find before it does. */
-const memberPiUndo = z.object({
+const memberPiTextUndo = z.object({
   entity: z.string(),
   id: z.string(),
   before: z.record(z.string(), reversibleValue),
   after: z.record(z.string(), reversibleValue),
 });
+export type MemberPiTextUndo = z.infer<typeof memberPiTextUndo>;
+
+const memberPiUndo = z.union([
+  correctMaintenanceOccurrenceInput.extend({ kind: z.literal("maintenance") }),
+  memberPiTextUndo,
+]);
 export type MemberPiUndo = z.infer<typeof memberPiUndo>;
 
 const memberPiChangeStatus = z.enum([

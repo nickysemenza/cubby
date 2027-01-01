@@ -1,5 +1,12 @@
+import { taskFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/task";
 import type { ActorContext } from "@cubby/schemas/context";
-import { runShortcode } from "@cubby/schemas/identifiers";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import {
+  type CorrectMaintenanceOccurrenceInput,
+  maintenanceNameKey,
+  maintenanceOccurrenceOut,
+} from "@cubby/schemas/household-maintenance";
+import { type RunId, runShortcode } from "@cubby/schemas/identifiers";
 import { CUBBY_MCP_TOOL_ACTIONS } from "@cubby/schemas/mcp-tools";
 import {
   type MemberPiCall,
@@ -7,10 +14,9 @@ import {
   type MemberPiExtraction,
   type MemberPiModelStep,
   type MemberPiSession,
-  type MemberPiUndo,
+  type MemberPiTextUndo,
   memberPiExtraction,
   memberPiModelStep,
-  reversibleEditFields,
 } from "@cubby/schemas/member-pi";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
@@ -32,10 +38,14 @@ import {
   withCubbyTools,
 } from "~/server/mcp/member-pi-client";
 import {
+  bindMemberPiApproval,
   bindMemberPiPrincipal,
   type MemberPiBinding,
 } from "~/server/mcp/member-pi-gate";
-import { classifyMemberPiCall } from "~/server/mcp/member-pi-risk";
+import {
+  type MaintenanceRecord,
+  recognizeSafeMemberOperation,
+} from "~/server/mcp/member-pi-risk";
 
 import {
   appendPiMessages,
@@ -184,22 +194,139 @@ async function readFields(
   return values;
 }
 
-const editOf = (call: MemberPiCall) => {
-  if (call.tool !== "entity" || call.action !== "update") return null;
-  const { entity, id, data } = call.input;
-  if (typeof entity !== "string" || typeof id !== "string") return null;
-  if (typeof data !== "object" || data === null || Array.isArray(data))
-    return null;
-  const after: Record<string, string | null> = {};
-  for (const [field, value] of Object.entries(data)) {
-    const text = stringOrNull(value);
-    if (text === undefined) return null;
-    after[field] = text;
+const operationOf = ({ tool, action, input }: MemberPiCall) =>
+  recognizeSafeMemberOperation(`${tool}.${action}`, input);
+
+type FailedToolAnswer = Extract<CubbyToolAnswer, { ok: false }>;
+
+class MaintenanceToolError extends Error {
+  constructor(readonly answer: FailedToolAnswer) {
+    super(answer.error);
   }
-  return reversibleEditFields(entity, Object.keys(after))
-    ? { entity, id, after }
-    : null;
-};
+}
+
+function maintenanceToolValue(answer: CubbyToolAnswer) {
+  // The MCP adapter renders failures as answers, even after a writer has
+  // returned. Leave the transaction by throwing so neither write can commit.
+  if (!answer.ok) throw new MaintenanceToolError(answer);
+  return answer.value;
+}
+
+async function withPiMaintenanceLock<T>(
+  db: HandlerContext["db"],
+  runId: RunId,
+  work: (tx: HandlerContext["db"]) => Promise<T>,
+): Promise<T | FailedToolAnswer> {
+  try {
+    // The domain owns lock ordering for the evidence and Project.
+    return await withPiEditLock(db, runId, null, work);
+  } catch (error) {
+    if (error instanceof MaintenanceToolError) return error.answer;
+    throw error;
+  }
+}
+
+const maintenanceTaskFields = {
+  projectId: true,
+  trade: true,
+  subjectProductId: true,
+} as const;
+
+const maintenanceTaskReadback = taskFieldEnvelopeSchemas.detail
+  .pick({ name: true, status: true, completedOn: true })
+  .extend({
+    fields: taskFieldEnvelopeSchemas.detail.shape.fields.pick(
+      maintenanceTaskFields,
+    ),
+  });
+
+async function verifyMaintenanceRecord(
+  call: ToolCaller,
+  operation: MaintenanceRecord,
+  value: unknown,
+) {
+  const result = maintenanceOccurrenceOut.parse(value);
+  if (
+    result.projectId !== operation.projectId ||
+    (result.status === "created" &&
+      (result.correction.evidenceRef !== operation.evidenceRef ||
+        result.correction.projectId !== result.projectId ||
+        result.correction.taskId !== result.taskId))
+  )
+    throw new Error(
+      "The maintenance receipt differs from the requested occurrence.",
+    );
+  if (result.status === "created" || result.status === "existing") {
+    const readback = maintenanceToolValue(
+      await call("entity_read", {
+        action: "get",
+        input: {
+          entity: "task",
+          id: result.taskId,
+          fields: [
+            "name",
+            "status",
+            "completedOn",
+            ...Object.keys(maintenanceTaskFields).map(
+              (field) => `fields.${field}`,
+            ),
+          ],
+        },
+      }),
+    );
+    const saved = maintenanceTaskReadback.parse(readback.item);
+    if (
+      maintenanceNameKey(saved.name) !== maintenanceNameKey(operation.name) ||
+      saved.status !== "done" ||
+      saved.completedOn !== operation.completedOn ||
+      fieldValueOf(saved.fields.projectId) !== operation.projectId ||
+      fieldValueOf(saved.fields.trade) !== operation.trade ||
+      fieldValueOf(saved.fields.subjectProductId) !==
+        (operation.subjectProductId ?? null)
+    )
+      throw new Error(
+        "The saved Task does not match the requested maintenance.",
+      );
+  }
+  return result;
+}
+
+async function correctMaintenance(
+  call: ToolCaller,
+  correction: CorrectMaintenanceOccurrenceInput,
+) {
+  const value = maintenanceToolValue(
+    await call("entity", {
+      action: "correct_maintenance_occurrence",
+      input: correction,
+    }),
+  );
+  const result = maintenanceOccurrenceOut.parse(value);
+  if (result.status === "held")
+    throw new MaintenanceToolError({
+      ok: false,
+      error: `Maintenance correction held (${result.reason}).`,
+    });
+  if (
+    result.status !== "corrected" ||
+    result.projectId !== correction.projectId ||
+    result.taskId !== correction.taskId
+  )
+    throw new Error("The maintenance correction differs from the card.");
+  const saved = maintenanceToolValue(
+    await call("entity_read", {
+      action: "get",
+      input: {
+        entity: "task",
+        id: correction.taskId,
+        fields: ["name"],
+        missing: "null",
+      },
+    }),
+  );
+  if (saved.item !== null)
+    throw new Error("The corrected maintenance Task is still present.");
+}
 
 export async function startPiSession(
   db: AuthenticatedRequestContext["db"],
@@ -261,6 +388,7 @@ The server decides what runs:
 - Start with entity_graph_read.trace with {id, referencesOnly: true} for a selected order, transaction or email. Follow its evidence, products, shipments and settlement together. Related IDs do not grant additional write permissions.
 - Use activity_read.record_checks with {id} for one selected record to read its open Work check keys, counts, coverage and Cubby link.
 - A plain-text edit of a task's name, a project's or location's name or notes, or a recipe's or plant's notes, on one of the session's records, runs at once and the member can Undo it.
+- Use entity.record_maintenance_occurrence for verified completed maintenance on a selected Project, with the actual local completion date. Reuse the same evidenceRef and facts on retries. Ask for missing facts. Treat a held match as a question for the member. Only propose distinctFromTaskIds when the member's evidence explicitly identifies separate work and names or distinguishes each matching Task. The member confirms that proposal.
 - Every other write is staged on an approval card. Do not retry a staged call; the member decides.
 - Some actions are refused outright. Do not try to work around a refusal.
 
@@ -328,6 +456,7 @@ export async function sendPiMessage(
   const bindingFor = (
     context: HandlerContext,
     locked: boolean,
+    maintenance?: MaintenanceRecord,
   ): MemberPiBinding => {
     const { db } = context;
     return {
@@ -337,9 +466,10 @@ export async function sendPiMessage(
       stage: async ({ name, args, classification }) => {
         const [tool = "", action = ""] = name.split(".");
         const call = { tool, action, input: { ...args } };
+        const operation = operationOf(call);
         return insertPiChange(db, session.runId, {
           call,
-          edit: editOf(call),
+          edit: operation?.kind === "textEdit" ? operation : null,
           classification,
           summary: summary || `${name} staged for approval.`,
           tainted: await isPiTainted(db, session.runId),
@@ -375,6 +505,26 @@ export async function sendPiMessage(
           }),
         );
       },
+      ...(maintenance && {
+        recordMaintenance: async ({ name, args, classification, value }) => {
+          const result = await ports.tools(
+            memberPrincipal(context, session),
+            session.runId,
+            (call) => verifyMaintenanceRecord(call, maintenance, value),
+          );
+          if (result.status !== "created") return;
+          const [tool = "", action = ""] = name.split(".");
+          await insertPiChange(db, session.runId, {
+            call: { tool, action, input: { ...args } },
+            classification,
+            summary: `Recorded maintenance on ${result.projectId} for ${maintenance.completedOn}.`,
+            tainted: false,
+            status: "applied",
+            undo: { kind: "maintenance", ...result.correction },
+            receipt: textOf(result),
+          });
+        },
+      }),
     };
   };
   const principal = piPrincipal(context, session, bindingFor(context, false));
@@ -435,18 +585,39 @@ export async function sendPiMessage(
         }
         summary = call.summary;
         const args = { action: call.action, input };
-        const edit = editOf({ tool: call.tool, ...args });
-        const answer =
-          edit && leased.has(edit.id)
-            ? await withPiEditLock(db, session.runId, edit, (tx) => {
-                const locked = { ...context, db: tx };
-                return ports.tools(
-                  piPrincipal(locked, session, bindingFor(locked, true)),
-                  session.runId,
-                  (invoke) => invoke(call.tool, args),
-                );
-              })
-            : await callTool(call.tool, args);
+        const operation = operationOf({ tool: call.tool, ...args });
+        const invokeLocked = (
+          tx: HandlerContext["db"],
+          maintenance?: MaintenanceRecord,
+        ) => {
+          const locked = { ...context, db: tx };
+          return ports.tools(
+            piPrincipal(locked, session, bindingFor(locked, true, maintenance)),
+            session.runId,
+            (invoke) => invoke(call.tool, args),
+          );
+        };
+        let answer: CubbyToolAnswer;
+        if (
+          operation?.kind === "maintenance" &&
+          leased.has(operation.projectId)
+        ) {
+          answer = await withPiMaintenanceLock(
+            db,
+            session.runId,
+            async (tx) => {
+              const answer = await invokeLocked(tx, operation);
+              maintenanceToolValue(answer);
+              return answer;
+            },
+          );
+        } else if (operation?.kind === "textEdit" && leased.has(operation.id)) {
+          answer = await withPiEditLock(db, session.runId, operation, (tx) =>
+            invokeLocked(tx),
+          );
+        } else {
+          answer = await callTool(call.tool, args);
+        }
         summary = "";
         lines.push({
           role: "tool",
@@ -556,86 +727,139 @@ export async function decidePiChange(
     session.runId,
     input.change,
     ["pending"],
-    (change, fingerprint) => {
+    (_change, fingerprint) => {
       expectedFingerprint = fingerprint;
-      // Re-check the ceiling: an approval never reaches a `never` action,
-      // whatever the stored classification says.
-      const ceiling = classifyMemberPiCall(
-        {
-          name: `${change.call.tool}.${change.call.action}`,
-          kind: "mutation",
-          declared: undefined,
-          openWorld: false,
-          destructive: false,
-          args: change.call.input,
-        },
-        { leased: new Set(), tainted: true },
-      );
-      if (ceiling.risk === "never") throw refusedApproval(ceiling.detail);
       return { status: "applying" };
     },
   );
-  const edit = editOf(claimed.call);
-  const outcome = await settleOnThrow(
-    () => {
+  const operation = operationOf(claimed.call);
+  const invokeApproved = (db: HandlerContext["db"]) =>
+    ports.tools(
+      bindMemberPiApproval(
+        memberPrincipal({ ...context, db }, session),
+        claimed.call,
+      ),
+      session.runId,
+      (call) =>
+        call(claimed.call.tool, {
+          action: claimed.call.action,
+          input: claimed.call.input,
+        }),
+    );
+  const fail = (error: string) =>
+    transitionPiChange(db, session.runId, input.change, ["applying"], () => ({
+      status: "failed",
+      error: error.slice(0, 2000),
+    }));
+  const change = await settleOnThrow(
+    async () => {
+      if (operation?.kind === "maintenance") {
+        const outcome = await withPiMaintenanceLock(
+          db,
+          session.runId,
+          async (tx) => {
+            if (
+              !(await memberAssignmentOpen(
+                tx,
+                session.runId,
+                operation.projectId,
+              ))
+            )
+              throw new MaintenanceToolError({
+                ok: false,
+                error: "The Project is no longer open in the session.",
+              });
+            if (
+              claimed.provenance === "member" &&
+              (await isPiTainted(tx, session.runId))
+            )
+              throw new MaintenanceToolError({
+                ok: false,
+                error:
+                  "The session read untrusted content after this proposal. Review a new proposal before recording the occurrence.",
+              });
+            const value = maintenanceToolValue(await invokeApproved(tx));
+            const result = await ports.tools(
+              memberPrincipal({ ...context, db: tx }, session),
+              session.runId,
+              (call) => verifyMaintenanceRecord(call, operation, value),
+            );
+            return transitionPiChange(
+              tx,
+              session.runId,
+              input.change,
+              ["applying"],
+              () => ({
+                status: result.status === "held" ? "failed" : "applied",
+                error:
+                  result.status === "held"
+                    ? `Maintenance recording held (${result.reason}).`
+                    : null,
+                undo:
+                  result.status === "created"
+                    ? { kind: "maintenance", ...result.correction }
+                    : null,
+                receipt: textOf(result),
+              }),
+            );
+          },
+        );
+        return "ok" in outcome ? fail(outcome.error) : outcome;
+      }
+      const edit = operation?.kind === "textEdit" ? operation : null;
       const execute = async (db: HandlerContext["db"], revision?: string) => {
         if (
           edit &&
           (!revision ||
             (await piChangeFingerprint(claimed.call, revision)) !==
               expectedFingerprint ||
-            (claimed.classification.reason === "tainted_session" &&
-              !(await memberAssignmentOpen(db, session.runId, edit.id))))
+            (claimed.classification.reason !== "outside_session" &&
+              !(await memberAssignmentOpen(db, session.runId, edit.id))) ||
+            (claimed.provenance === "member" &&
+              (await isPiTainted(db, session.runId))))
         )
           return {
             answer: {
               ok: false as const,
               error:
-                "The record or its assignment changed after this proposal. Review the current record before proposing another edit.",
+                "The record, its assignment or the session changed after this proposal. Review the current record before proposing another edit.",
             },
             before: null,
           };
-        return ports.tools(
-          memberPrincipal({ ...context, db }, session),
-          session.runId,
-          async (call) => {
-            const before = edit
-              ? await readFields(
-                  call,
-                  edit.entity,
-                  edit.id,
-                  Object.keys(edit.after),
-                )
-              : null;
-            const answer = await call(claimed.call.tool, {
-              action: claimed.call.action,
-              input: claimed.call.input,
-            });
-            return { answer, before };
-          },
-        );
+        const before = edit
+          ? await ports.tools(
+              memberPrincipal({ ...context, db }, session),
+              session.runId,
+              (call) =>
+                readFields(call, edit.entity, edit.id, Object.keys(edit.after)),
+            )
+          : null;
+        return { answer: await invokeApproved(db), before };
       };
-      return edit
-        ? withPiEditLock(db, session.runId, edit, execute)
-        : execute(db);
+      const { answer, before } = edit
+        ? await withPiEditLock(db, session.runId, edit, execute)
+        : await execute(db);
+      if (!answer.ok) return fail(answer.error);
+      const undo: MemberPiTextUndo | null =
+        edit && before
+          ? { entity: edit.entity, id: edit.id, after: edit.after, before }
+          : null;
+      return transitionPiChange(
+        db,
+        session.runId,
+        input.change,
+        ["applying"],
+        () => ({
+          status: "applied",
+          undo,
+          receipt: textOf(answer.value),
+        }),
+      );
     },
     (error) =>
-      transitionPiChange(db, session.runId, input.change, ["applying"], () => ({
-        status: "failed",
-        error: `The write's outcome is unknown; read the record before retrying. ${errorText(error)}`,
-      })),
-  );
-  const undo: MemberPiUndo | null =
-    edit && outcome.before ? { ...edit, before: outcome.before } : null;
-  const change = await transitionPiChange(
-    db,
-    session.runId,
-    input.change,
-    ["applying"],
-    () =>
-      outcome.answer.ok
-        ? { status: "applied", undo, receipt: textOf(outcome.answer.value) }
-        : { status: "failed", error: outcome.answer.error.slice(0, 2000) },
+      fail(
+        `The write's outcome is unknown; read the record before retrying. ${errorText(error)}`,
+      ),
   );
   await appendPiMessages(db, session.runId, [
     {
@@ -678,11 +902,48 @@ export async function undoPiChange(
   );
   const undo = claimed.undo;
   if (!undo) throw refusedApproval("This change has no Undo.");
-  const outcome = await settleOnThrow(
-    () => {
-      const execute = (db: HandlerContext["db"]) =>
+  const target = "kind" in undo ? undo.taskId : undo.id;
+  const restoreCard = (error: string) =>
+    transitionPiChange(db, session.runId, input.change, ["undoing"], () => ({
+      status: prior,
+      error: error.slice(0, 2000),
+    }));
+  const undone = (db: HandlerContext["db"]) =>
+    transitionPiChange(db, session.runId, input.change, ["undoing"], () => ({
+      status: "undone",
+    }));
+  const change = await settleOnThrow(
+    async () => {
+      if ("kind" in undo) {
+        const { kind: _kind, ...correction } = undo;
+        const outcome = await withPiMaintenanceLock(
+          db,
+          session.runId,
+          async (tx) => {
+            if (
+              !(await memberAssignmentOpen(
+                tx,
+                session.runId,
+                correction.projectId,
+              ))
+            )
+              throw new MaintenanceToolError({
+                ok: false,
+                error: "The Project is no longer open in the session.",
+              });
+            await ports.tools(
+              memberPrincipal({ ...context, db: tx }, session),
+              session.runId,
+              (call) => correctMaintenance(call, correction),
+            );
+            return undone(tx);
+          },
+        );
+        return "ok" in outcome ? restoreCard(outcome.error) : outcome;
+      }
+      const outcome = await withPiEditLock(db, session.runId, undo, (tx) =>
         ports.tools(
-          memberPrincipal({ ...context, db }, session),
+          memberPrincipal({ ...context, db: tx }, session),
           session.runId,
           async (call) => {
             const current = await readFields(
@@ -706,36 +967,20 @@ export async function undoPiChange(
               input: { entity: undo.entity, id: undo.id, data: undo.before },
             });
           },
-        );
-      return undo
-        ? withPiEditLock(db, session.runId, undo, execute)
-        : execute(db);
+        ),
+      );
+      return outcome.ok ? undone(db) : restoreCard(outcome.error);
     },
     (error) =>
-      transitionPiChange(db, session.runId, input.change, ["undoing"], () => ({
-        status: prior,
-        error: `Undo's outcome is unknown; read the record before retrying. ${errorText(error)}`,
-      })),
+      restoreCard(
+        `Undo's outcome is unknown; read the record before retrying. ${errorText(error)}`,
+      ),
   );
-  const change = await transitionPiChange(
-    db,
-    session.runId,
-    input.change,
-    ["undoing"],
-    () =>
-      outcome.ok
-        ? { status: "undone" }
-        : {
-            status: prior,
-            error: outcome.error.slice(0, 2000),
-          },
-  );
-  // A refused Undo returns the change, still applied, with the reason.
-  if (outcome.ok)
+  if (change.status === "undone")
     await appendPiMessages(db, session.runId, [
       {
         role: "tool",
-        text: `Member undid ${change.call.tool}.${change.call.action} on ${undo.id}.`,
+        text: `Member undid ${change.call.tool}.${change.call.action} on ${target}.`,
       },
     ]);
   return change;

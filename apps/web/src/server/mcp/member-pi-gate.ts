@@ -1,15 +1,18 @@
 import type {
+  MemberPiCall,
   MemberPiChange,
   MemberPiClassification,
-  MemberPiUndo,
+  MemberPiTextUndo,
 } from "@cubby/schemas/member-pi";
 
 import { createAppError } from "~/server/errors/app-error";
 import { reportServerError } from "~/server/errors/report-error";
 import type { Principal } from "~/server/http/authenticate";
+import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import {
   classifyMemberPiCall,
   type MemberPiCallFacts,
+  recognizeSafeMemberOperation,
   type ReversibleEdit,
 } from "~/server/mcp/member-pi-risk";
 
@@ -29,16 +32,23 @@ export interface MemberPiBinding {
     classification: MemberPiClassification;
   }): Promise<MemberPiChange>;
   /** Read the current values an `auto` edit will overwrite. */
-  snapshot(edit: ReversibleEdit): Promise<MemberPiUndo["before"] | null>;
+  snapshot(edit: ReversibleEdit): Promise<MemberPiTextUndo["before"] | null>;
   /** Record an `auto` edit with its Undo before the writer runs. */
   recordAuto(input: {
     name: string;
     args: Readonly<Record<string, unknown>>;
     classification: MemberPiClassification;
-    undo: MemberPiUndo;
+    undo: MemberPiTextUndo;
   }): Promise<string>;
   /** The writer refused or failed after `recordAuto`. */
   failAuto(change: string, error: unknown): Promise<void>;
+  /** Present only in the session transaction that owns the writer and card. */
+  recordMaintenance?(input: {
+    name: string;
+    args: Readonly<Record<string, unknown>>;
+    classification: MemberPiClassification;
+    value: unknown;
+  }): Promise<void>;
 }
 
 /**
@@ -47,6 +57,7 @@ export interface MemberPiBinding {
  * sends, and no actor attribution, can claim or shed Pi status.
  */
 const bindings = new WeakMap<Principal, MemberPiBinding>();
+const approvals = new WeakMap<Principal, MemberPiCall>();
 
 export function bindMemberPiPrincipal(
   principal: Principal,
@@ -61,8 +72,39 @@ export function bindMemberPiPrincipal(
 export const memberPiBindingOf = (principal: Principal) =>
   bindings.get(principal);
 
+/** A real member's approval is limited to the single reviewed tool call. */
+export function bindMemberPiApproval(
+  principal: Principal,
+  call: MemberPiCall,
+): Principal {
+  if (principal.delegation || bindings.has(principal))
+    throw new Error("Only the member may approve a Pi call");
+  approvals.set(principal, call);
+  return principal;
+}
+
+/** Recheck the actual registered action's ceiling when replaying approval. */
+function assertMemberPiApproval(
+  approved: MemberPiCall,
+  facts: MemberPiCallFacts,
+): void {
+  if (
+    facts.kind !== "mutation" ||
+    facts.name !== `${approved.tool}.${approved.action}` ||
+    canonicalJson(jsonSnapshot.parse(facts.args)) !==
+      canonicalJson(jsonSnapshot.parse(approved.input))
+  )
+    throw refused("This call differs from the member's approval.");
+  const operation = recognizeSafeMemberOperation(facts.name, facts.args);
+  const leased = new Set(
+    operation?.kind === "maintenance" ? [operation.projectId] : [],
+  );
+  const decision = classifyMemberPiCall(facts, { leased, tainted: true });
+  if (decision.risk === "never") throw refused(decision.detail);
+}
+
 /** What the adapter does with a Pi call. */
-export type MemberPiGateOutcome =
+type MemberPiGateOutcome =
   | { kind: "run" }
   | { kind: "staged"; change: MemberPiChange }
   | {
@@ -74,16 +116,32 @@ export type MemberPiGateOutcome =
 const refused = (detail: string) =>
   createAppError("RUN_CONTROL_REFUSED", `Member Pi: ${detail}`);
 
+/** Ordinary MCP calls need no Pi facts. Keep approval and binding checks here. */
+export async function gateMemberPiCall(
+  principal: Principal,
+  readFacts: () => MemberPiCallFacts,
+): Promise<MemberPiGateOutcome> {
+  const binding = memberPiBindingOf(principal);
+  const approval = approvals.get(principal);
+  if (!binding && !approval) return { kind: "run" };
+
+  const facts = readFacts();
+  if (approval) assertMemberPiApproval(approval, facts);
+  return binding ? gateBoundCall(binding, facts) : { kind: "run" };
+}
+
 /**
  * Hold one Pi call to its classification before any writer runs: `never`
  * throws, `approve` stages the call and returns the card, and `auto` runs
  * only after its Undo is recorded. Reads that pass run as usual.
  */
-export async function gateMemberPiCall(
+async function gateBoundCall(
   binding: MemberPiBinding,
   call: MemberPiCallFacts,
 ): Promise<MemberPiGateOutcome> {
-  const id = call.args.id;
+  const operation = recognizeSafeMemberOperation(call.name, call.args);
+  const id =
+    operation?.kind === "maintenance" ? operation.projectId : call.args.id;
   if (
     typeof id === "string" &&
     binding.leased.has(id) &&
@@ -94,7 +152,7 @@ export async function gateMemberPiCall(
     leased: binding.leased,
     tainted: call.kind === "mutation" ? await binding.tainted() : false,
   });
-  const { edit, ...classification } = decision;
+  const { edit, maintenance, ...classification } = decision;
   if (classification.risk === "never") throw refused(classification.detail);
   if (classification.risk === "approve")
     return {
@@ -106,6 +164,25 @@ export async function gateMemberPiCall(
       }),
     };
   if (call.kind === "query") return { kind: "run" };
+  if (call.composite) throw refused("A composite cannot run automatically.");
+  if (maintenance) {
+    const { recordMaintenance } = binding;
+    if (!recordMaintenance)
+      throw refused("The Project must be open in the locked session.");
+    return {
+      kind: "auto",
+      around: async (write) => {
+        const value = await write();
+        await recordMaintenance({
+          name: call.name,
+          args: call.args,
+          classification,
+          value,
+        });
+        return value;
+      },
+    };
+  }
   if (!edit) throw refused("an automatic write must name its Undo.");
   const before = await binding.snapshot(edit);
   if (!before)

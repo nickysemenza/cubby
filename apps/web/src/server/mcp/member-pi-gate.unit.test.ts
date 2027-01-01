@@ -15,6 +15,7 @@ import {
 } from "../testing/mcp-test-utils";
 import type { McpEntityExecutor } from "./kernel-actions";
 import {
+  bindMemberPiApproval,
   bindMemberPiPrincipal,
   gateMemberPiCall,
   type MemberPiBinding,
@@ -129,6 +130,83 @@ const updated = {
 };
 
 describe("member Pi gate in the MCP adapter", () => {
+  it("refuses a composite before taking an automatic Undo snapshot", async () => {
+    const { binding, events } = fakeBinding();
+    await expect(
+      gateMemberPiCall(piPrincipal(binding), () => ({
+        name: "entity.update",
+        kind: "mutation",
+        declared: undefined,
+        openWorld: false,
+        destructive: false,
+        composite: true,
+        args: {
+          entity: "task",
+          id: "TSK-2ABC",
+          data: { name: "Synthetic chore" },
+        },
+      })),
+    ).rejects.toThrow("A composite cannot run automatically");
+    expect(events).toEqual([]);
+  });
+
+  it("binds the exact member approval and still honors the registered ceiling", async () => {
+    const input = {
+      entity: "task",
+      id: "TSK-2ABC",
+      data: { name: "Synthetic chore" },
+    };
+    const approved = bindMemberPiApproval(mcpTestPrincipal({}, nullKernel), {
+      tool: "entity",
+      action: "update",
+      input,
+    });
+    const facts = {
+      name: "entity.update",
+      kind: "mutation",
+      declared: "approve",
+      openWorld: false,
+      destructive: false,
+      args: input,
+    } as const;
+    await expect(gateMemberPiCall(approved, () => facts)).resolves.toEqual({
+      kind: "run",
+    });
+    await expect(
+      gateMemberPiCall(approved, () => ({ ...facts, declared: "never" })),
+    ).rejects.toThrow("stays with the member");
+    await expect(
+      gateMemberPiCall(approved, () => ({
+        ...facts,
+        args: { ...input, id: "TSK-9ZZZ" },
+      })),
+    ).rejects.toThrow("differs from the member's approval");
+    const readFacts = vi.fn(() => facts);
+    await expect(gateMemberPiCall({ ...approved }, readFacts)).resolves.toEqual(
+      {
+        kind: "run",
+      },
+    );
+    expect(readFacts).not.toHaveBeenCalled();
+  });
+
+  it("refuses approval from a member Pi session or a delegated Run", () => {
+    const { binding } = fakeBinding();
+    const delegated = mcpTestPrincipal(
+      {},
+      {
+        purchaseAgent: { runId: "x", grantId: "y" },
+      },
+    );
+    const { call } = stagedChange("synthetic");
+    expect(() => bindMemberPiApproval(piPrincipal(binding), call)).toThrow(
+      "Only the member may approve a Pi call",
+    );
+    expect(() => bindMemberPiApproval(delegated, call)).toThrow(
+      "Only the member may approve a Pi call",
+    );
+  });
+
   it("stages an approval-class write without running its writer", async () => {
     const execute = vi.fn<McpEntityExecutor>();
     const { binding } = fakeBinding();
@@ -281,6 +359,7 @@ describe("member Pi gate in the MCP adapter", () => {
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
     const { binding } = fakeBinding({ stillLeased });
+    const principal = piPrincipal(binding);
     const recordChecksCall = (id: string) => ({
       name: "activity_read.record_checks",
       kind: "query" as const,
@@ -291,23 +370,23 @@ describe("member Pi gate in the MCP adapter", () => {
     });
 
     await expect(
-      gateMemberPiCall(binding, recordChecksCall("TSK-2ABC")),
+      gateMemberPiCall(principal, () => recordChecksCall("TSK-2ABC")),
     ).resolves.toEqual({ kind: "run" });
     await expect(
-      gateMemberPiCall(binding, recordChecksCall("TSK-2ABC")),
+      gateMemberPiCall(principal, () => recordChecksCall("TSK-2ABC")),
     ).rejects.toThrow(/no longer open/u);
     await expect(
-      gateMemberPiCall(binding, recordChecksCall("TSK-9ZZZ")),
+      gateMemberPiCall(principal, () => recordChecksCall("TSK-9ZZZ")),
     ).rejects.toThrow(/Select this record/u);
     await expect(
-      gateMemberPiCall(binding, {
+      gateMemberPiCall(principal, () => ({
         name: "activity_read.causes",
         kind: "query",
         declared: undefined,
         openWorld: false,
         destructive: false,
         args: {},
-      }),
+      })),
     ).rejects.toThrow(/untrusted text/u);
     expect(stillLeased).toHaveBeenCalledTimes(2);
     expect(binding.stage).not.toHaveBeenCalled();

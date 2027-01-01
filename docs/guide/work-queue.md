@@ -105,10 +105,16 @@ observation or a queued job cannot close an outstanding check by itself.
 Open a question in Decide and choose **Ask Pi about these records**. The
 session URL reopens its transcript for the same member. Review the exact
 arguments on a change card before approving. Pi can edit selected text fields
-with Undo. Extracting from an outside source makes every subsequent change
-require approval. End the session to expire pending cards. Undo refuses to
-overwrite a later edit. The Apple shortcut opens the selected record in Work
-and leaves starting the session to the member.
+and log completed maintenance on the selected Project without asking first.
+For example, tell Pi what you did and when. A retry of the same report returns
+the existing Task. If a similar Task might describe the same work, check it
+before recording another. Choose **Undo maintenance log** on the applied card
+to withdraw a mistaken entry.
+
+Extracting from an outside source makes every subsequent change require
+approval. End the session to expire pending cards. Undo refuses to overwrite
+a later edit. The Apple shortcut opens the selected record in Work and leaves
+starting the session to the member.
 
 ## Shared work, different ways to complete it
 

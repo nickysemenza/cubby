@@ -3,6 +3,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { memberPi } from "~/integrations/tanstack-query/generated/domains/memberPi.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -38,8 +39,8 @@ function ErrorLine({ error }: { error: Error | null }) {
 
 /**
  * A member's in-app Pi session over the records they selected. Pi's reads
- * and reversible text edits run at once with Undo; every other write waits
- * on an approval card here; the server refuses the rest.
+ * and reversible writes on selected records run at once. Approval cards and
+ * Undo controls appear here.
  */
 export function MemberPi({
   records,
@@ -232,7 +233,9 @@ function MemberPiSessionView({ run }: { run: string }) {
                         disabled={!active || undo.isPending}
                         onClick={() => undo.mutate({ run, change: change.id })}
                       >
-                        Undo
+                        {"kind" in change.undo
+                          ? "Undo maintenance log"
+                          : "Undo"}
                       </Button>
                     ) : null
                   }
@@ -292,6 +295,7 @@ function ChangeCard({
   change: MemberPiChange;
   actions: React.ReactNode;
 }) {
+  const undo = change.undo;
   return (
     <article className="flex flex-col gap-1.5 rounded-control border px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -311,13 +315,17 @@ function ChangeCard({
       <p className="text-xs text-muted-foreground">
         {change.classification.detail}
       </p>
-      {change.undo ? (
+      {undo && "kind" in undo ? (
+        <p className="text-xs">
+          Logged Task <EntityRefLink entity="task" id={undo.taskId} />
+        </p>
+      ) : undo ? (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-xs">
-          {Object.entries(change.undo.after).map(([field, value]) => (
+          {Object.entries(undo.after).map(([field, value]) => (
             <div key={field} className="contents">
               <dt className="text-muted-foreground">{field}</dt>
               <dd className="break-words">
-                {change.undo?.before[field] ?? "(empty)"} → {value ?? "(empty)"}
+                {undo.before[field] ?? "(empty)"} → {value ?? "(empty)"}
               </dd>
             </div>
           ))}

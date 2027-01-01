@@ -177,8 +177,8 @@ export async function readPiMessages(
     .map(({ seq: _seq, ...message }) => message);
 }
 
-/** Serialize text edits with session ending, extractor taint and other record
- * writers. The model and extractor themselves never run under these locks. */
+/** Serialize Pi writes with session ending and extractor taint. For text
+ * edits, also lock the edited record before taking its Undo snapshot. */
 export function withPiEditLock<T>(
   db: Database,
   runId: RunId,
@@ -293,6 +293,7 @@ export async function insertPiChange(
     status: "pending" | "applied";
     edit?: { entity: string; id: string } | null;
     undo: MemberPiUndo | null;
+    receipt?: string;
   },
 ): Promise<MemberPiChange> {
   const id = crypto.randomUUID();
@@ -302,10 +303,13 @@ export async function insertPiChange(
     call: input.call,
     classification: input.classification,
     summary: input.summary.slice(0, 500),
-    records: namedRecords(input.call.input),
+    records: namedRecords({
+      ...input.call.input,
+      ...(input.undo && "kind" in input.undo && { taskId: input.undo.taskId }),
+    }),
     provenance: input.tainted ? "untrusted" : "member",
     undo: input.undo,
-    receipt: null,
+    receipt: input.receipt ?? null,
     error: null,
     createdAt: new Date().toISOString(),
     decidedAt: input.status === "applied" ? new Date().toISOString() : null,

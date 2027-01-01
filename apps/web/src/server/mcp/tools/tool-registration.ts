@@ -68,12 +68,7 @@ import type {
   KernelMcpAction,
   KernelUnitRunner,
 } from "~/server/mcp/kernel-actions";
-import {
-  gateMemberPiCall,
-  memberPiBindingOf,
-  type MemberPiGateOutcome,
-  stagedAnswer,
-} from "~/server/mcp/member-pi-gate";
+import { gateMemberPiCall, stagedAnswer } from "~/server/mcp/member-pi-gate";
 import { assertPiWriteScope } from "~/server/mcp/pi-write-scope";
 import {
   executePurchaseAgentMutation,
@@ -1595,22 +1590,18 @@ function toolHandler(
         }
         // A member Pi session's call is held to its server-side risk class
         // before any writer runs (ADR 0031, `member-pi-gate.ts`).
-        const piBinding = memberPiBindingOf(principal);
-        let piGate: MemberPiGateOutcome = { kind: "run" };
-        if (piBinding) {
-          piGate = await gateMemberPiCall(piBinding, {
-            name: action.name,
-            kind: action.kind,
-            declared: declaredPiRisk.safeParse(action.spec.op).data?.piRisk,
-            openWorld: action.spec.openWorld === true,
-            destructive: action.spec.destructive === true,
-            // The caller's published arguments, so an approved card replays
-            // exactly the call the Pi made.
-            args: actionArguments(action, parsed.args(), undefined),
-          });
-          if (piGate.kind === "staged")
-            return structuredSuccess(stagedAnswer(piGate.change), undefined);
-        }
+        const piGate = await gateMemberPiCall(principal, () => ({
+          name: action.name,
+          kind: action.kind,
+          declared: declaredPiRisk.safeParse(action.spec.op).data?.piRisk,
+          openWorld: action.spec.openWorld === true,
+          destructive: action.spec.destructive === true,
+          composite: action.composite,
+          // Published arguments, so approval replays exactly the staged call.
+          args: actionArguments(action, parsed.args(), undefined),
+        }));
+        if (piGate.kind === "staged")
+          return structuredSuccess(stagedAnswer(piGate.change), undefined);
         const checkScope = async (
           db: Principal["context"]["db"],
           item?: { action: string; args: ToolArguments },
