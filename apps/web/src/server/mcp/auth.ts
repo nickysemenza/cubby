@@ -2,7 +2,10 @@ import { userId } from "@cubby/schemas/identifiers";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
+import { db } from "~/server/db";
+import { AppError } from "~/server/errors/app-error";
 import { getAuth } from "~/server/http/auth";
+import { hasConnectedAppGrant } from "~/server/http/oauth/oauth-consent";
 import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   isPurchaseAgentDelegationToken,
@@ -24,9 +27,9 @@ const log = createLogger("mcp-auth");
  *
  * Access tokens are JWTs signed by our own authorization server (the
  * `oauthProvider` + `jwt` plugins in ~/lib/auth), so verification is local: pull
- * the JWKS once, check signature + `iss` + `aud` + `exp`. No DB round trip, and
- * nothing to leak into a URL — which is the whole point of moving off the
- * `?key=<apiKey>` scheme this replaced.
+ * the JWKS once, check signature + `iss` + `aud` + `exp`. Then look up the
+ * standing member-to-client grant so Disconnect takes effect on the next
+ * request even if the access token has time left.
  */
 
 /**
@@ -102,7 +105,21 @@ export const verifyMcpToken = async (request: Request) => {
   const member = await verifyStandardMcpToken(request);
   // The purchase agent acts only under a Run's delegation. Its plain sign-in
   // token would otherwise read as the member.
-  return member?.clientId === PURCHASE_AGENT_OAUTH_CLIENT_ID ? null : member;
+  if (!member?.clientId || member.clientId === PURCHASE_AGENT_OAUTH_CLIENT_ID)
+    return null;
+  try {
+    return (await hasConnectedAppGrant(db, member.userId, member.clientId))
+      ? member
+      : null;
+  } catch (cause) {
+    // A storage failure leaves the grant unjudged. A 401 would discard the login.
+    throw new AppError({
+      code: "SERVICE_UNAVAILABLE",
+      reason: "AUTH_VERIFICATION_UNAVAILABLE",
+      message: "Cubby could not verify the connected app grant",
+      cause,
+    });
+  }
 };
 
 /**
