@@ -24,7 +24,7 @@ import { entityMetadata } from "~/entity/metadata";
 import type { UnparsedError } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
-import { FormWrapper } from "~/ui/forms/form-utils";
+import { firstInvalidControl, FormWrapper } from "~/ui/forms/form-utils";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
@@ -195,10 +195,7 @@ function EditChangeSummary({
   );
 }
 
-/**
- * After a failed submit without a specific field error (network/server failure),
- * restore focus inside the editor instead of stranding it on document.body.
- */
+/** Restore focus inside the editor once the failed submit releases the fields. */
 function recoverEditorFailureFocus(host: HTMLElement | null) {
   requestAnimationFrame(() => {
     if (!host) return;
@@ -207,6 +204,11 @@ function recoverEditorFailureFocus(host: HTMLElement | null) {
     );
     if (review) {
       review.focus();
+      return;
+    }
+    const invalid = firstInvalidControl(host);
+    if (invalid) {
+      invalid.focus({ preventScroll: true });
       return;
     }
     const active = document.activeElement;
@@ -594,7 +596,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       {evidence}
       {reviewPanel && <DraftReviewPanel {...reviewPanel} />}
       {mediaReview && <DraftMediaReviewPanel {...mediaReview} />}
-      <div inert={fieldsInert} className="contents">
+      <div inert={fieldsInert || pending} className="contents">
         {needsSuggestions ? (
           <LazyDialogFieldSuggestionProvider
             entity={suggestionEntity}

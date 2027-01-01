@@ -117,7 +117,7 @@ const FOCUSABLE_SELECTOR =
   'input:not([type="hidden"]), textarea, select, button, [role="combobox"], [tabindex]:not([tabindex="-1"])';
 
 /** The first invalid control in the form, or the focusable inside an invalid wrapper. */
-function firstInvalidControl(form: HTMLElement): HTMLElement | null {
+export function firstInvalidControl(form: HTMLElement): HTMLElement | null {
   const invalid = form.querySelector<HTMLElement>('[aria-invalid="true"]');
   if (!invalid) return null;
   if (invalid.matches(FOCUSABLE_SELECTOR)) return invalid;

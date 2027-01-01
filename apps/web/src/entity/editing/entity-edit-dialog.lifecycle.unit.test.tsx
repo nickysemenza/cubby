@@ -303,11 +303,13 @@ describe("generic editor save lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(name.closest("[inert]")).not.toBeNull();
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(name).toHaveValue("Updated supplier");
     rejectWrite(new Error("Temporary save failure"));
     await screen.findByText("Temporary save failure");
+    expect(name.closest("[inert]")).toBeNull();
     expect(name).toHaveValue("Updated supplier");
     expect(onSuccess).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -344,6 +346,7 @@ describe("generic editor save lifecycle", () => {
     await waitFor(() => expect(override).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(screen.getByLabelText("Name").closest("[inert]")).not.toBeNull();
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     finish();

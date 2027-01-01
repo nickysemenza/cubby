@@ -1,4 +1,5 @@
 import { entityImageOf, type ImageEntity } from "@cubby/schemas/entity";
+import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import {
   productImagePurpose,
   publicImageUrl,
@@ -32,19 +33,23 @@ const NO_IMAGES: readonly PendingImage[] = [];
  */
 const recordImagesSchema = z
   .array(
-    publicImageUrlSummary
-      .extend({
-        id: z.string(),
-        filename: z.string(),
-        key: z.string(),
-        purpose: productImagePurpose.nullish(),
-      })
-      .transform(({ purpose, ...image }): PendingImage => ({
+    publicImageUrlSummary.extend({
+      id: z.string(),
+      filename: z.string(),
+      key: z.string(),
+      contentType: z.string().optional().catch(undefined),
+      purpose: productImagePurpose.nullish(),
+    }),
+  )
+  .transform((images): PendingImage[] =>
+    images
+      .filter((image) => image.contentType !== PDF_CONTENT_TYPE)
+      .map((image) => ({
         id: image.id,
         url: publicImageUrl(image) ?? "",
         filename: image.filename,
         key: image.key,
-        ...(purpose ? { purpose } : {}),
+        ...(image.purpose ? { purpose: image.purpose } : {}),
       })),
   )
   .catch([]);
@@ -206,10 +211,23 @@ export function EntityEditorImages<E extends EditableEntity>({
           }
           onExistingImagesReorder={
             withReorder
-              ? (orderedImageIds) =>
-                  form.setValue("imageOrder", orderedImageIds, {
-                    shouldDirty: true,
-                  })
+              ? (orderedImageIds) => {
+                  const removed = new Set(
+                    z
+                      .array(z.string())
+                      .catch([])
+                      .parse(form.getValues("removeImageIds")),
+                  );
+                  const documents =
+                    media?.documentIds?.filter((id) => !removed.has(id)) ?? [];
+                  form.setValue(
+                    "imageOrder",
+                    [...orderedImageIds, ...documents],
+                    {
+                      shouldDirty: true,
+                    },
+                  );
+                }
               : undefined
           }
         />

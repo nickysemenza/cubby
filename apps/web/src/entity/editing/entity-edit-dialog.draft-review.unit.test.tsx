@@ -15,6 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { entityDetailFor } from "~/entity/entity-detail";
+import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
@@ -448,7 +449,13 @@ const attachedPhotos = ["IMG-AAAA", "IMG-BBBB", "IMG-CCCC"].map(
 );
 const productGalleryRecord = getEntityDetailOutputSchema("product");
 
-function productGalleryRequest(revision?: string, images = attachedPhotos) {
+type ProductAttachments = DetailRecordOf<"product">["labelImages"];
+
+function productGalleryRequest(
+  revision?: string,
+  images: ProductAttachments = attachedPhotos,
+  labelImages: ProductAttachments = [],
+) {
   return {
     entity: "product",
     operation: "update",
@@ -459,7 +466,7 @@ function productGalleryRequest(revision?: string, images = attachedPhotos) {
         overrides: {
           name: "Opening product",
           notes: "Opening note",
-          labelImages: [],
+          labelImages,
           fields: {
             images: fieldValueFixture(
               productGalleryRecord.shape.fields.shape.images,
@@ -492,9 +499,10 @@ function productGalleryRequest(revision?: string, images = attachedPhotos) {
   } as const;
 }
 
-async function mountProductGallery(revision?: string) {
+async function mountProductGallery(
+  request: ReturnType<typeof productGalleryRequest>,
+) {
   await ensureEntityWebPlugin("product");
-  const request = productGalleryRequest(revision);
   harness.queryClient.setQueryData(
     entityDetailFor("product", "page").queryKey(request.record.id),
     request.record,
@@ -505,6 +513,73 @@ async function mountProductGallery(revision?: string) {
     }),
   );
 }
+
+it("edits existing Product manuals and label photos through their own controls", async () => {
+  const [front, side, label] = attachedPhotos;
+  if (!front || !side || !label) throw new Error("Missing fixture photos");
+  const pdf = (id: string, filename: string) => ({
+    ...front,
+    id: testShortcode("image", id),
+    key: filename,
+    filename,
+    contentType: "application/pdf",
+  });
+  const setup = pdf("IMG-DDDD", "Setup.pdf");
+  const shared = pdf("IMG-EEEE", "Specifications.pdf");
+  const instructions = {
+    ...pdf("IMG-FFFF", "Label instructions.pdf"),
+    purpose: "label" as const,
+  };
+  const request = productGalleryRequest(
+    "opening",
+    [front, setup, side, shared],
+    [{ ...label, purpose: "label" }, instructions, shared],
+  );
+  const write = vi.fn().mockResolvedValue(stale);
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "entity.mutate") return await write(input);
+    throw new Error(`Unexpected operation: ${operation}`);
+  });
+  await mountProductGallery(request);
+
+  expect(
+    (await screen.findAllByText(/\.pdf$/)).map((node) => node.textContent),
+  ).toEqual([setup.filename, shared.filename, instructions.filename]);
+  expect(
+    screen
+      .getAllByRole("button", { name: /^View / })
+      .map((button) => button.ariaLabel),
+  ).toEqual(attachedPhotos.map((photo) => `View ${photo.filename}`));
+  const removeDocument = (filename: string) => {
+    const row = screen.getByText(filename).parentElement;
+    if (!row) throw new Error("Missing manual row");
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Remove document" }),
+    );
+  };
+  removeDocument(setup.filename);
+  fireEvent.click(
+    screen.getByRole("button", { name: `Remove ${side.filename}` }),
+  );
+  removeDocument(instructions.filename);
+  expect(screen.queryByText(setup.filename)).toBeNull();
+  expect(screen.queryByText(instructions.filename)).toBeNull();
+  expect(screen.getByText(shared.filename)).toBeVisible();
+  fireEvent.click(screen.getByTitle("Make cover"));
+  fireEvent.click(save());
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      action: "update",
+      entity: "product",
+      id: request.record.id,
+      data: {
+        imageOrder: [label.id, front.id, shared.id],
+        removeImageIds: [side.id, setup.id, instructions.id],
+      },
+      expectedRevision: "opening",
+    }),
+  );
+});
 
 const savedMedia = {
   pendingImageIds: ["IMG-5678"],
@@ -548,7 +623,7 @@ it.each([undefined, "opening"])(
         return { ok: true, data: manual };
       throw new Error(`Unexpected operation: ${operation}`);
     });
-    const first = await mountProductGallery(revision);
+    const first = await mountProductGallery(request);
     const notes = await screen.findByRole("textbox", { name: "Notes" });
     expect(notes).toHaveValue("Draft note");
     fireEvent.change(notes, { target: { value: "Edited draft note" } });
@@ -563,7 +638,7 @@ it.each([undefined, "opening"])(
     });
     first.unmount();
 
-    await mountProductGallery(revision);
+    await mountProductGallery(request);
     expect(await screen.findByRole("textbox", { name: "Notes" })).toHaveValue(
       "Edited draft note",
     );
@@ -607,7 +682,7 @@ it("reviews a stale saved draft after discarding its media group", async () => {
     if (operation === "entity.mutate") return await write(input);
     throw new Error(`Unexpected operation: ${operation}`);
   });
-  await mountProductGallery("opening");
+  await mountProductGallery(request);
   expect(save()).toBeDisabled();
   fireEvent.click(
     screen.getByRole("button", { name: "Discard saved media changes" }),
@@ -657,7 +732,7 @@ it("resets stale live photo changes and retains the visible manual through two r
     if (operation === "entity.mutate") return await write(input);
     throw new Error(`Unexpected operation: ${operation}`);
   });
-  await mountProductGallery("opening");
+  await mountProductGallery(request);
   await uploadManual();
   fireEvent.change(screen.getByRole("textbox", { name: "Notes" }), {
     target: { value: "Draft note" },
