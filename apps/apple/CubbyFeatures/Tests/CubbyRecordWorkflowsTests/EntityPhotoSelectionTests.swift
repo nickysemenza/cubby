@@ -29,6 +29,14 @@ struct EntityPhotoSelectionTests {
         return item
     }
 
+    @Test func limitedPickerKeepsIdentityAcrossRetries() {
+        let bytes = Data([1, 2])
+        #expect(PhotoSelectionItem.pickerID(identifier: "asset", data: bytes) == "asset")
+        let first = PhotoSelectionItem.pickerID(identifier: nil, data: bytes)
+        #expect(PhotoSelectionItem.pickerID(identifier: nil, data: Data([1, 2])) == first)
+        #expect(PhotoSelectionItem.pickerID(identifier: nil, data: Data([2, 1])) != first)
+    }
+
     @Test func removingLastSelectionAfterStaleSaveDoesNotSubmitIt() async throws {
         defer { PhotoSelectionStub.handler.withLock { $0 = nil } }
         let writes = Mutex<[JSONValue]>([])

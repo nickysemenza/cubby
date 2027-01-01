@@ -270,7 +270,7 @@ describe("PendingImageUpload", () => {
       url: "https://storage.example.test/clipboard.png",
     }));
     vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 200 }));
-    render(
+    const { container } = render(
       <PendingImageUpload
         entityKind="PRODUCT"
         onImagesChange={onImagesChange}
@@ -279,17 +279,22 @@ describe("PendingImageUpload", () => {
       { wrapper: harness.wrapper },
     );
 
-    fireEvent.paste(document, {
-      clipboardData: {
-        items: [
-          {
-            type: "image/png",
-            getAsFile: () => pasted,
-          },
-        ],
-      },
-    });
+    const paste = () =>
+      fireEvent.paste(document, {
+        clipboardData: {
+          items: [
+            {
+              type: "image/png",
+              getAsFile: () => pasted,
+            },
+          ],
+        },
+      });
 
+    container.setAttribute("inert", "");
+    expect(paste()).toBe(true);
+    container.removeAttribute("inert");
+    expect(paste()).toBe(false);
     await waitFor(() =>
       expect(onImagesChange).toHaveBeenCalledWith([
         expect.objectContaining({
