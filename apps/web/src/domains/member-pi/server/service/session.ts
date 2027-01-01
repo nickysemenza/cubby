@@ -5,6 +5,7 @@ import {
   type CorrectMaintenanceOccurrenceInput,
   maintenanceNameKey,
   maintenanceOccurrenceOut,
+  recordMaintenanceOccurrenceInput,
 } from "@cubby/schemas/household-maintenance";
 import { type RunId, runShortcode } from "@cubby/schemas/identifiers";
 import { CUBBY_MCP_TOOL_ACTIONS } from "@cubby/schemas/mcp-tools";
@@ -204,7 +205,8 @@ function maintenanceHoldDetails(
 ) {
   // Reuse the occurrence facts with the writer's current revisions. Both are
   // bounded by the maintenance schemas and fit in a single transcript message.
-  const { distinctFrom: _reviewed, ...facts } = input;
+  const { distinctFrom: _reviewed, ...facts } =
+    recordMaintenanceOccurrenceInput.parse(input);
   return `\n  Request: ${JSON.stringify(facts)}\n  Receipt: ${receipt}`;
 }
 

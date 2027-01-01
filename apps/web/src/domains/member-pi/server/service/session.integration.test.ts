@@ -504,15 +504,18 @@ describe("member Pi sessions", () => {
         facts.projectId,
       ]);
       const { port, prompts } = ports([
-        step([recordMaintenance(facts)], {
-          done: false,
-          extract: tainted
-            ? {
-                record: facts.projectId,
-                question: "Read the Project notes",
-              }
-            : null,
-        }),
+        step(
+          [recordMaintenance({ ...facts, name: facts.name.padEnd(15_500) })],
+          {
+            done: false,
+            extract: tainted
+              ? {
+                  record: facts.projectId,
+                  question: "Read the Project notes",
+                }
+              : null,
+          },
+        ),
         step([], { reply: "Please review the earlier filter work." }),
       ]);
       const first = await sendPiMessage(
@@ -523,7 +526,9 @@ describe("member Pi sessions", () => {
       );
       expect(first.tainted).toBe(tainted);
       expect(first.changes).toEqual([]);
-      expect(prompts[1]).toContain(`Request: ${JSON.stringify(facts)}`);
+      expect(prompts[1]).toContain(
+        `Request: ${JSON.stringify(recordMaintenanceOccurrenceInput.parse(facts))}`,
+      );
       expect(prompts[1]).toContain(
         `Untrusted content seen: ${tainted ? "yes" : "no"}`,
       );
