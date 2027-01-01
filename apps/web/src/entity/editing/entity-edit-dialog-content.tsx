@@ -1,4 +1,3 @@
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
@@ -22,8 +21,7 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
-import { getAppErrorDetails, type UnparsedError } from "~/lib/error-utils";
+import type { UnparsedError } from "~/lib/error-utils";
 import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
 import { FormWrapper } from "~/ui/forms/form-utils";
@@ -37,48 +35,22 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import {
   loadDialogFieldSuggestionProvider,
   loadEntityEditorImages,
-  preloadEntityFieldExtensions,
-  warmLazyModule,
 } from "./dialog-lazy-loaders";
 import { useDockedEditorHost } from "./docked-editor-guard";
-import {
-  type DraftReview,
-  DraftReviewPanel,
-  readDraftReview,
-} from "./draft-review";
+import { DraftReviewPanel } from "./draft-review";
 import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
-import { dialogSessionRequest } from "./editor-requests";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
-import { useEntityFieldExtensions } from "./entity-field-extensions";
 import {
   EntityEditFieldScopeProvider,
   EntityIntentFieldsCore as EntityIntentFields,
-  unsupportedSpecializedFields,
 } from "./entity-primitive-fields-core";
 import { fieldEditConsequence } from "./field-edit-policy";
-import {
-  discardHostedDraft,
-  hostedDraftKey,
-  readHostedDraft,
-  useHostedDraft,
-} from "./hosted-draft";
-import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
-import type {
-  EditableEntity,
-  EntityEditRecord,
-  RuntimeEntityEditRequest,
-} from "./types";
-import {
-  entityEditBannerIssues,
-  useEntityEditSession,
-} from "./use-entity-edit-session";
-import {
-  entityEditValueBagSchema,
-  type EntityEditValueBag,
-} from "./value-schema";
-
-const NO_FIELDS: readonly string[] = [];
+import { discardHostedDraft } from "./hosted-draft";
+import type { EditableEntity, EntityEditRecord } from "./types";
+import { useDialogEditDraft } from "./use-dialog-edit-draft";
+import { entityEditBannerIssues } from "./use-entity-edit-session";
+import { entityEditValueBagSchema } from "./value-schema";
 
 const LazyEntityEditorImages = lazy(() =>
   loadEntityEditorImages().then((module) => ({
@@ -346,111 +318,6 @@ function dialogDescription(identity: string, note: ReactNode): ReactNode {
   );
 }
 
-/** Resolve the form roster and preload the controls this editor will mount. */
-function useDialogFieldRoster<E extends EditableEntity>({
-  queryClient,
-  request,
-  sessionRequest,
-  mutationPort,
-  rebasedValues,
-  onlyDirtyFields,
-}: Pick<EntityEditDialogProps<E>, "request" | "mutationPort"> & {
-  queryClient: QueryClient;
-  sessionRequest: RuntimeEntityEditRequest<E>;
-  rebasedValues?: EntityEditValueBag;
-  onlyDirtyFields?: boolean;
-}) {
-  const session = useEntityEditSession(sessionRequest, {
-    mutationPort,
-    rebasedValues,
-    onlyDirtyFields,
-  });
-  const resolved = useMemo(
-    () => resolveEntityEdit(queryClient, sessionRequest),
-    [queryClient, sessionRequest],
-  );
-  const intentFields = useMemo(
-    () =>
-      isResolvedEntityEdit(resolved)
-        ? resolved.fields.map((field) => field.id)
-        : NO_FIELDS,
-    [resolved],
-  );
-  // An intent whose active field roster includes `pendingImageIds` gets the
-  // generic photo-capture field below the presentation's own fields; no
-  // per-entity Fields component knows about images. An update roster that
-  // also carries `removeImageIds` / `imageOrder` lets the existing gallery be
-  // trimmed / reordered; the `imageOrder` field is seeded from the selected image field
-  // and only reaches the payload when the order changed (`definitions.ts`).
-  // A roster with `pendingImagePurposes` (attachment roles) sends the role
-  // of each pending image and any role correction on an existing one.
-  const showPendingImageUpload = intentFields.includes("pendingImageIds");
-  const updateFields =
-    request.operation === "update" ? intentFields : NO_FIELDS;
-  const showImageRemoval = updateFields.includes("removeImageIds");
-  const showImageReorder = updateFields.includes("imageOrder");
-  const showImagePurposes = intentFields.includes("pendingImagePurposes");
-  // SAFETY: `EditableEntity` (this dialog's `E`) excludes only
-  // image/usda-food/cookbook, and every entity with the standard
-  // create/update editing surface carries a shortcode prefix.
-  const suggestionEntity = request.entity as ShortcodeEntity;
-  const activeFieldModels = useMemo(
-    () =>
-      entityMetadata(queryClient, request.entity).fields.fields.filter(
-        (field) => intentFields.includes(field.key),
-      ),
-    [queryClient, request.entity, intentFields],
-  );
-  const extensions = useEntityFieldExtensions();
-  const presented = sessionRequest.presentedIntents !== undefined;
-  const unsupported = useMemo(
-    () =>
-      presented
-        ? unsupportedSpecializedFields(
-            request.entity,
-            activeFieldModels,
-            extensions,
-          )
-        : NO_FIELDS,
-    [presented, request.entity, activeFieldModels, extensions],
-  );
-  const renderedFields = useMemo(
-    () =>
-      unsupported.length === 0
-        ? intentFields
-        : intentFields.filter((id) => !unsupported.includes(id)),
-    [intentFields, unsupported],
-  );
-  const needsSuggestions = useMemo(() => {
-    if (
-      suggestTargetsFor(queryClient, suggestionEntity, intentFields).targets
-        .length > 0
-    ) {
-      return true;
-    }
-    return activeFieldModels.some((field) => field.resolution !== null);
-  }, [queryClient, suggestionEntity, intentFields, activeFieldModels]);
-  // Kick off only the lazy modules this intent actually uses in parallel so a
-  // suspending suggestion provider never serializes field-control loads.
-  preloadEntityFieldExtensions(activeFieldModels);
-  if (needsSuggestions) warmLazyModule(loadDialogFieldSuggestionProvider);
-  if (showPendingImageUpload) warmLazyModule(loadEntityEditorImages);
-  return {
-    session,
-    extensions,
-    intentFields,
-    renderedFields,
-    presented,
-    unsupported,
-    needsSuggestions,
-    suggestionEntity,
-    showPendingImageUpload,
-    showImageRemoval,
-    showImageReorder,
-    showImagePurposes,
-  };
-}
-
 export function EntityEditDialogContent<E extends EditableEntity>({
   open,
   onOpenChange,
@@ -466,35 +333,30 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   presentation: surfacePresentation = "dialog",
 }: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
   const queryClient = useQueryClient();
-  const openingRecord = baseline ?? request.record;
-  const draftKey = hostedDraftKey({ ...request, record: openingRecord });
-  const restoredDraft = useMemo(
-    () => (draftKey === null ? null : readHostedDraft(draftKey, {})),
-    [draftKey],
-  );
-  const [review, setReview] = useState<DraftReview | null>(null);
-  const [reviewLoading, setReviewLoading] = useState(false);
-  const [reviewError, setReviewError] = useState<string | null>(null);
-  const [appliedReview, setAppliedReview] = useState<DraftReview | null>(null);
-  const record = appliedReview?.record ?? openingRecord;
   const presentation = useMemo(
     () => getEntityEditorPresentation<E>(queryClient, request),
     [queryClient, request],
   );
-  const useNegotiated =
-    !mutationPort && !onSubmitOverride && !presentation.Fields;
-  const sessionRequest = useMemo(
-    () =>
-      dialogSessionRequest(
-        appliedReview ? { ...request, seed: undefined } : request,
-        record,
-        useNegotiated,
-      ),
-    [appliedReview, request, record, useNegotiated],
-  );
+  const anchored = anchor !== undefined;
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [imagesPending, setImagesPending] = useState(false);
+  const [documentsPending, setDocumentsPending] = useState(false);
+  const mediaPending = imagesPending || documentsPending;
+  const [shellError, setShellError] = useState<unknown>(null);
+  const mounted = useRef(false);
+  const formHostRef = useRef<HTMLDivElement>(null);
+  const recoverFailureFocus = () =>
+    recoverEditorFailureFocus(formHostRef.current);
   const {
     session,
-    extensions,
+    record,
+    draftKey,
+    changedFields,
+    dirty,
+    pending,
+    saveBlocked,
+    reviewPanel,
+    fieldsInert,
     intentFields,
     renderedFields,
     presented,
@@ -505,23 +367,25 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     showImageRemoval,
     showImageReorder,
     showImagePurposes,
-  } = useDialogFieldRoster<E>({
+  } = useDialogEditDraft<E>({
     queryClient,
     request,
-    sessionRequest,
+    baseline,
+    baselineSurface,
     mutationPort,
-    rebasedValues: appliedReview?.draft,
-    onlyDirtyFields: useNegotiated && Boolean(restoredDraft),
+    onSubmitOverride,
+    customFields: Boolean(presentation.Fields),
+    anchored,
+    open,
+    mediaPending,
+    isSubmitting,
+    mounted,
+    onReviewApplied: () => setShellError(null),
+    onReviewDismissed: recoverFailureFocus,
   });
   const resetSession = session.reset;
   const context = request.context ?? {};
   const formId = useId();
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [imagesPending, setImagesPending] = useState(false);
-  const [documentsPending, setDocumentsPending] = useState(false);
-  const mediaPending = imagesPending || documentsPending;
-  const pending = isSubmitting || session.isPending;
-  const [shellError, setShellError] = useState<unknown>(null);
   const error = [
     ...entityEditBannerIssues(session.form.control, session.issues),
     ...(unsupported.length > 0
@@ -534,13 +398,9 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const errorCause = shellError ?? session.error;
 
   useEffect(() => {
-    if (open) {
-      resetSession();
-      setShellError(null);
-    }
+    if (open) setShellError(null);
   }, [open, resetSession]);
 
-  const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -557,83 +417,13 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     onOpenChange(false);
   };
 
-  const anchored = anchor !== undefined;
   const docked = !anchored && surfacePresentation === "docked";
   const dockedHost = useDockedEditorHost();
   const dockedSectionRef = useRef<HTMLElement | null>(null);
-  const formHostRef = useRef<HTMLDivElement>(null);
   const pendingExternalDiscardRef = useRef<(() => void) | null>(null);
   const title = presentation.title({ context, record });
   const descriptionNote = presentation.description({ context, record });
   const [discarding, setDiscarding] = useState(false);
-  const changedFields = Object.keys(session.form.formState.dirtyFields);
-  const fieldLabel = (key: string) =>
-    entityMetadata(queryClient, request.entity).fields.fields.find(
-      (field) => field.key === key,
-    )?.label ?? key;
-  const heldDraft =
-    !appliedReview &&
-    restoredDraft &&
-    (restoredDraft.revision === undefined ||
-      restoredDraft.revision !== sessionRequest.expectedRevision ||
-      unsupported.length > 0 ||
-      Object.keys(restoredDraft.values).some(
-        (key) => !renderedFields.includes(key),
-      ))
-      ? restoredDraft
-      : null;
-  const canReview =
-    useNegotiated &&
-    request.operation === "update" &&
-    !request.fieldScope &&
-    !anchored &&
-    Boolean(record);
-  const needsReview =
-    Boolean(heldDraft) ||
-    (canReview &&
-      getAppErrorDetails(session.error).reason === "RECORD_EDIT_STALE");
-  const saveBlocked = mediaPending || unsupported.length > 0 || needsReview;
-  const dirty = changedFields.length > 0 || mediaPending || Boolean(heldDraft);
-  useHostedDraft({
-    open,
-    dirty,
-    request: sessionRequest,
-    form: session.form,
-    availableFields: renderedFields,
-    hold: Boolean(heldDraft),
-    rebasedValues: appliedReview?.draft,
-  });
-  const loadReview = async () => {
-    if (!record || reviewLoading || pending || mediaPending) return;
-    setReviewLoading(true);
-    setReviewError(null);
-    try {
-      const draft =
-        heldDraft?.values ??
-        entityEditValueBagSchema.parse(
-          Object.fromEntries(
-            changedFields.map((field) => [
-              field,
-              session.form.getValues(field),
-            ]),
-          ),
-        );
-      const next = await readDraftReview({
-        queryClient,
-        request,
-        record,
-        baselineSurface,
-        draft,
-        extensions,
-        fieldLabel,
-      });
-      if (mounted.current) setReview(next);
-    } catch (error) {
-      if (mounted.current) setReviewError(getErrorMessage(error));
-    } finally {
-      if (mounted.current) setReviewLoading(false);
-    }
-  };
   const changedFieldDetails =
     dirty && request.operation === "update"
       ? entityMetadata(queryClient, request.entity)
@@ -674,8 +464,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   useDockedEditorKeys(docked && open, dockedSectionRef, () =>
     requestOpenChange(false),
   );
-  const recoverFailureFocus = () =>
-    recoverEditorFailureFocus(formHostRef.current);
   // A presentation with its own fields, and docked/popover editors, place
   // controls in a single responsive column; full dialogs use the shared ledger.
   const ledger =
@@ -797,30 +585,8 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       fieldLayout={ledger ? undefined : "ledger"}
     >
       {evidence}
-      {needsReview && (
-        <DraftReviewPanel
-          review={review}
-          loading={reviewLoading}
-          error={reviewError}
-          canRead={canReview}
-          fieldLabel={fieldLabel}
-          onLoad={() => void loadReview()}
-          onApply={(accepted) => {
-            setAppliedReview(accepted);
-            setReview(null);
-            setShellError(null);
-            recoverFailureFocus();
-          }}
-          onCancel={() => {
-            setReview(null);
-            recoverFailureFocus();
-          }}
-        />
-      )}
-      <div
-        inert={Boolean(heldDraft) || reviewLoading || Boolean(review)}
-        className="contents"
-      >
+      {reviewPanel && <DraftReviewPanel {...reviewPanel} />}
+      <div inert={fieldsInert} className="contents">
         {needsSuggestions ? (
           <LazyDialogFieldSuggestionProvider
             entity={suggestionEntity}
