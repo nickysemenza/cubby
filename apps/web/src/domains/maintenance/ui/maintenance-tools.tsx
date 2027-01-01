@@ -1,3 +1,4 @@
+import type { Amount } from "@cubby/schemas/codec";
 import { CULL_PENDING_IMAGES_DEFAULT_HOURS } from "@cubby/schemas/image";
 import type {
   ClassifyImageProvenanceOut,
@@ -275,6 +276,19 @@ function CullPendingImagesAction() {
   );
 }
 
+function reparsePreviewCell(
+  name: string,
+  amounts: readonly Amount[],
+  modifier: string | null,
+) {
+  return (
+    <span>
+      {name} · {amounts.map(tryFormatAmount).join(", ")}
+      {modifier ? ` · ${modifier}` : ""}
+    </span>
+  );
+}
+
 // Re-parse imported recipe lines with the current parser (the WASM sweep that
 // used to run on every Problems-page load). Dry run counts the drifted lines;
 // "Re-parse all" applies + recomputes affected totals.
@@ -350,38 +364,22 @@ function ReparseAction() {
               {
                 id: "current",
                 header: "Current",
-                cell: (line) => (
-                  <span>
-                    {line.storedName} ·{" "}
-                    {line.storedAmounts
-                      .map((amount) =>
-                        tryFormatAmount({
-                          ...amount,
-                          upper_value: amount.upperValue,
-                        }),
-                      )
-                      .join(", ")}
-                    {line.storedModifier ? ` · ${line.storedModifier}` : ""}
-                  </span>
-                ),
+                cell: (line) =>
+                  reparsePreviewCell(
+                    line.storedName,
+                    line.storedAmounts,
+                    line.storedModifier,
+                  ),
               },
               {
                 id: "proposed",
                 header: "Proposed",
-                cell: (line) => (
-                  <span>
-                    {line.parsedName} ·{" "}
-                    {line.parsedAmounts
-                      .map((amount) =>
-                        tryFormatAmount({
-                          ...amount,
-                          upper_value: amount.upperValue,
-                        }),
-                      )
-                      .join(", ")}
-                    {line.parsedModifier ? ` · ${line.parsedModifier}` : ""}
-                  </span>
-                ),
+                cell: (line) =>
+                  reparsePreviewCell(
+                    line.parsedName,
+                    line.parsedAmounts,
+                    line.parsedModifier,
+                  ),
               },
             ]}
           />

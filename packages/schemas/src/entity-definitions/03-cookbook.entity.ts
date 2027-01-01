@@ -159,7 +159,11 @@ const { definition, readSchemas } = defineEntityModel(
           key: "name",
           column: true,
           kind: "text",
-          control: { kind: "text", placeholder: "Cookbook title" },
+          control: {
+            kind: "text",
+            placeholder: "Cookbook title",
+            required: true,
+          },
           display: {},
           validation: {
             read: z.string(),
@@ -342,6 +346,11 @@ const { definition, readSchemas } = defineEntityModel(
       ],
 
       derived: { recipeCount: { type: "number" } },
+      intents: {
+        fields: { full: ["name", "author", "subjects"] },
+        create: [],
+        update: ["full"],
+      },
       grouping: ["importedAt"],
       sort: {
         fields: ["name", "recipeCount", "createdAt", "updatedAt"],

@@ -1,11 +1,11 @@
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { purchaseSeparationExpectedState } from "@cubby/schemas/financial-booking";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
-import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
 import { defineContract, mutation, query } from "~/contracts/define";
+import { refineOptionalEntityShortcode } from "~/contracts/entity-shortcode-refinement";
 
 const shortcodeEntitySchema = z.enum(shortcodeEntities);
 const anyEntityShortcodeSchema = anyShortcodeSchema(shortcodeEntities);
@@ -43,17 +43,7 @@ const undoMergeInput = z
       ),
     expectedState: purchaseSeparationExpectedState.optional(),
   })
-  .superRefine((value, ctx) => {
-    if (!value.entity) return;
-    const parsed = parseShortcode(value.id);
-    if (!parsed || parsed.type !== value.entity) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["id"],
-        message: "expected a shortcode for the declared entity",
-      });
-    }
-  });
+  .superRefine(refineOptionalEntityShortcode);
 
 const undoMergeOut = z.discriminatedUnion("status", [
   z.object({
@@ -96,17 +86,7 @@ const latestUndoableMergeInput = z
       "Public shortcode of the surviving record to inspect for an undoable merge.",
     ),
   })
-  .superRefine((value, ctx) => {
-    if (!value.entity) return;
-    const parsed = parseShortcode(value.id);
-    if (!parsed || parsed.type !== value.entity) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["id"],
-        message: "expected a shortcode for the declared entity",
-      });
-    }
-  });
+  .superRefine(refineOptionalEntityShortcode);
 
 const latestUndoableMergeOut = z.discriminatedUnion("status", [
   z.object({

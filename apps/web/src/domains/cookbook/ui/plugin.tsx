@@ -1,5 +1,3 @@
-import { lazy } from "react";
-
 import { detailSlot, headerAction, named } from "~/domains/plugin-helpers";
 import { defineEntityAction } from "~/entity/actions/entity-action-definition";
 import { useDeleteCookbookEntityAction } from "~/entity/actions/specialist-lifecycle-entity-actions";
@@ -14,9 +12,6 @@ export const plugin = defineEntityWebPlugin("cookbook")({
   },
   headerAction: headerAction<"cookbook">(() =>
     named(import("./slots"), "CookbookActions"),
-  ),
-  detailEditOverride: lazy(() =>
-    named(import("./cookbook-edit-dialog"), "CookbookEditDialog"),
   ),
   entityActions: [
     defineEntityAction({

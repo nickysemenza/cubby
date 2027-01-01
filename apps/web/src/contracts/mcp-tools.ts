@@ -52,6 +52,7 @@ import { z } from "zod";
 
 import { auditLogContract } from "~/contracts/audit-log.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
+import { refineOptionalEntityShortcode } from "~/contracts/entity-shortcode-refinement";
 import { fieldExplanationContract } from "~/contracts/field-explanation.contract";
 import {
   type McpToolDeclaration,
@@ -159,17 +160,7 @@ const mcpEntityConnectionsInput = entityConnectionsInput
         "Optional entity kind matching the shortcode prefix of `id`, for uniform `{ entity, id }` calls.",
       ),
   })
-  .superRefine((value, ctx) => {
-    if (!value.entity) return;
-    const parsed = parseShortcode(value.id);
-    if (!parsed || parsed.type !== value.entity) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["id"],
-        message: "expected a shortcode for the declared entity",
-      });
-    }
-  });
+  .superRefine(refineOptionalEntityShortcode);
 
 const mcpTraceInput = traceInput
   .extend({
