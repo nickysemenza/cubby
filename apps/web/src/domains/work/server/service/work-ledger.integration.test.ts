@@ -63,7 +63,7 @@ describe("member Work ledger", () => {
       historical.shortcode,
     ]);
     expect(before[1]?.rankReason).toContain(
-      "Spare Chrome turn after recent orders · Moved up among older orders",
+      "If eligible, Chrome checks this after recent orders on a spare turn · Moved up among older orders",
     );
 
     const used = await insertFieldsFixture(ctx.db, "run", {
@@ -100,7 +100,7 @@ describe("member Work ledger", () => {
     );
     const nextDay = new Date("2027-01-01T08:01:00Z");
     expect((await orders(nextDay))[1]?.rankReason).toContain(
-      "Spare Chrome turn after recent orders",
+      "If eligible, Chrome checks this after recent orders on a spare turn",
     );
   });
 

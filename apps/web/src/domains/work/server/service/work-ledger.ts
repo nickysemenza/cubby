@@ -36,7 +36,6 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { expense } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
@@ -131,7 +130,7 @@ function presentCandidate(
     productResearch ? "Product research estimate" : null,
     historicalRepair
       ? historicalTurnAvailable
-        ? "Spare Chrome turn after recent orders"
+        ? "If eligible, Chrome checks this after recent orders on a spare turn"
         : "Today’s spare Chrome turn was used"
       : null,
     boosted
@@ -276,10 +275,7 @@ export async function readWorkLedgerWith(
           productResearchAcquisition(
             productId,
             { ledgerPartyId: sql`${memberPartyId}::uuid` },
-            visibility.visiblePurchase.expense(
-              sql`${expense.purchaseId}`,
-              sql`${expense.bookingTransactionCode}`,
-            ),
+            visibility.visiblePurchase.expense,
           ),
         observedAt: rankedAt,
       },

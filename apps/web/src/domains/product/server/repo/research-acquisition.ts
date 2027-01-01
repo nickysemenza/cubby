@@ -16,7 +16,7 @@ import { expense, purchase } from "~/server/db/schema";
 export const productResearchAcquisition = (
   productId: SQL,
   member: Parameters<typeof ownedByReceipt>[0],
-  visibleExpense = sql`true`,
+  visibleExpense?: (purchaseId: SQL, bookingTransactionCode: SQL) => SQL,
 ) => sql`
   SELECT count(*) > 0 AS owned,
     max(${expense.createdAt}) FILTER (
@@ -30,5 +30,6 @@ export const productResearchAcquisition = (
   WHERE ${expense.productId} = ${productId}
     AND ${notDeleted(expense)} AND ${notDeleted(purchase)}
     AND ${actualExpense()} AND ${sql.raw(expenseAcquisitionSql('"Expense"'))}
-    AND ${ownedByReceipt(member)} AND ${visibleExpense}
+    AND ${ownedByReceipt(member)}
+    AND ${visibleExpense?.(sql`${expense.purchaseId}`, sql`${expense.bookingTransactionCode}`) ?? sql`true`}
 `;
