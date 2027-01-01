@@ -1,5 +1,5 @@
 import { isEqual } from "es-toolkit";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import type { FieldValues, UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import {
 import { postNativeWorkspaceMessage } from "~/lib/native-workspace/bridge";
 import { isHostedRecords } from "~/lib/native-workspace/records";
 
+import { isMediaDraftField } from "./media-draft";
 import {
   entityEditValueBagSchema,
   type EntityEditValueBag,
@@ -41,6 +42,29 @@ function toStored(value: unknown) {
   const kept = parsed.data.value;
   if (kept instanceof Date) return { date: kept.toISOString() };
   return kept === undefined ? {} : { json: kept };
+}
+
+function writeStoredDraft(key: string, draft: z.infer<typeof storedDraft>) {
+  if (Object.keys(draft.values).length === 0) localStorage.removeItem(key);
+  else localStorage.setItem(key, JSON.stringify(draft));
+}
+
+function discardStoredMedia(key: string) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return;
+    const draft = storedDraft.parse(JSON.parse(raw));
+    writeStoredDraft(key, {
+      ...draft,
+      values: Object.fromEntries(
+        Object.entries(draft.values).filter(
+          ([field]) => !isMediaDraftField(field),
+        ),
+      ),
+    });
+  } catch {
+    // SILENT: storage may be blocked or corrupt.
+  }
 }
 
 type DraftRequest = {
@@ -124,16 +148,11 @@ export function saveHostedDraft(
     return [[field, { value: stored, base }]];
   });
   try {
-    if (dirty.length === 0) localStorage.removeItem(key);
-    else
-      localStorage.setItem(
-        key,
-        JSON.stringify({
-          savedAt: Date.now(),
-          revision,
-          values: Object.fromEntries(dirty),
-        }),
-      );
+    writeStoredDraft(key, {
+      savedAt: Date.now(),
+      revision,
+      values: Object.fromEntries(dirty),
+    });
   } catch {
     // SILENT: the open editor still holds the edits when storage is full or blocked.
   }
@@ -191,12 +210,19 @@ export function useHostedDraft({
   }, [unsaved]);
 
   const key = open ? hostedDraftKey(request) : null;
+  const resetMedia = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (key === null) return;
     const baseline = form.formState.defaultValues ?? {};
     const draft = rebasedValues ? null : readHostedDraft(key, baseline);
     const outdated = draft?.outdated ?? new Map<string, StoredValue>();
-    const draftFields = Object.entries(draft?.values ?? {});
+    const storedFields = Object.entries(draft?.values ?? {});
+    const draftFields = storedFields.filter(
+      ([field]) => !isMediaDraftField(field),
+    );
+    // The controls have no previews or edit state for stored instructions.
+    // Keep them in storage until the member discards them explicitly.
+    let savedMedia = storedFields.filter(([field]) => isMediaDraftField(field));
     const canRestore = (field: string) =>
       Object.hasOwn(baseline, field) &&
       (availableFields === undefined || availableFields.includes(field));
@@ -206,33 +232,59 @@ export function useHostedDraft({
     // needs review. Watching an incomplete form would write a partial draft.
     if (
       hold ||
-      (draft && draft.revision !== request.expectedRevision) ||
+      (draftFields.length > 0 &&
+        draft?.revision !== request.expectedRevision) ||
       draftFields.some(([field]) => !canRestore(field))
-    )
-      return;
+    ) {
+      resetMedia.current = () => discardStoredMedia(key);
+      return () => {
+        resetMedia.current = null;
+      };
+    }
     // A save or confirmed discard resets the form, which empties the draft.
     // Mounting a structured control can normalize a value nobody edited, so
     // the form's own dirty state decides what is kept.
     const persist = (values: FieldValues) => {
       for (const field of outdated.keys())
-        if (!form.getFieldState(field).isDirty) outdated.delete(field);
+        if (!form.getFieldState(field).isDirty && !isMediaDraftField(field))
+          outdated.delete(field);
+      const edits = Object.fromEntries(
+        Object.entries(values).filter(
+          ([field]) => form.getFieldState(field).isDirty,
+        ),
+      );
+      for (const [field, value] of savedMedia) {
+        const live = edits[field];
+        // A live document upload or removal can share a field with saved media.
+        edits[field] =
+          Array.isArray(value) && Array.isArray(live)
+            ? [...new Set([...value, ...live])]
+            : value;
+      }
       saveHostedDraft(
         key,
-        Object.fromEntries(
-          Object.entries(values).filter(
-            ([field]) => form.getFieldState(field).isDirty,
-          ),
-        ),
+        edits,
         form.formState.defaultValues ?? {},
         outdated,
         request.expectedRevision,
       );
     };
+    resetMedia.current = () => {
+      for (const [field] of savedMedia) outdated.delete(field);
+      savedMedia = [];
+      persist(form.getValues());
+    };
     if (draft || rebasedValues) persist(form.getValues());
-    if (request.expectedRevision === undefined && outdated.size > 0)
-      warnOutdated([...outdated.keys()]);
+    const outdatedFields = [...outdated.keys()].filter(
+      (field) => !isMediaDraftField(field),
+    );
+    if (request.expectedRevision === undefined && outdatedFields.length > 0)
+      warnOutdated(outdatedFields);
     const subscription = form.watch(persist);
-    return () => subscription.unsubscribe();
+    return () => {
+      resetMedia.current = null;
+      subscription.unsubscribe();
+    };
   }, [
     key,
     form,
@@ -241,4 +293,6 @@ export function useHostedDraft({
     hold,
     rebasedValues,
   ]);
+
+  return () => resetMedia.current?.();
 }

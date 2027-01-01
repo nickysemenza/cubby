@@ -25,6 +25,12 @@ import {
   useHostedDraft,
 } from "./hosted-draft";
 import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
+import {
+  hasLivePhotoEdits,
+  isMediaDraftField,
+  resetLivePhotoEdits,
+  usePhotoIdOwners,
+} from "./media-draft";
 import type {
   EditableEntity,
   EntityEditRecord,
@@ -171,10 +177,24 @@ export function useDialogEditDraft<E extends EditableEntity>({
 }) {
   const openingRecord = baseline ?? request.record;
   const draftKey = hostedDraftKey({ ...request, record: openingRecord });
-  const restoredDraft = useMemo(
-    () => (draftKey === null ? null : readHostedDraft(draftKey, {})),
-    [draftKey],
-  );
+  const restoredDraft = useMemo(() => {
+    const stored = draftKey === null ? null : readHostedDraft(draftKey, {});
+    if (!stored) return null;
+    const values = Object.entries(stored.values);
+    return {
+      revision: stored.revision,
+      hasMedia: values.some(([field]) => isMediaDraftField(field)),
+      formValues: Object.fromEntries(
+        values.filter(([field]) => !isMediaDraftField(field)),
+      ),
+    };
+  }, [draftKey]);
+  const [discardedSavedMedia, setDiscardedSavedMedia] = useState(false);
+  const hasSavedMedia =
+    !discardedSavedMedia && restoredDraft?.hasMedia === true;
+  const restoredFormFields = Object.keys(restoredDraft?.formValues ?? {});
+  const photoIdOwners = usePhotoIdOwners();
+  const [photoReset, setPhotoReset] = useState(0);
   const [review, setReview] = useState<DraftReview | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -218,21 +238,27 @@ export function useDialogEditDraft<E extends EditableEntity>({
   const heldDraft =
     !appliedReview &&
     restoredDraft &&
+    restoredFormFields.length > 0 &&
     (restoredDraft.revision !== revision ||
       (revision === undefined && requiresRevision) ||
       unsupported.length > 0 ||
-      Object.keys(restoredDraft.values).some(
-        (key) => !renderedFields.includes(key),
-      ))
-      ? restoredDraft
+      restoredFormFields.some((key) => !renderedFields.includes(key)))
+      ? restoredDraft.formValues
       : null;
-  const needsReview =
+  const stale =
+    canReview &&
+    getAppErrorDetails(session.error).reason === "RECORD_EDIT_STALE";
+  const needsReview = Boolean(heldDraft) || stale;
+  const stalePhotos = stale && hasLivePhotoEdits(photoIdOwners, changedFields);
+  const mediaReviewNeeded = hasSavedMedia || stalePhotos;
+  const saveBlocked =
+    mediaPending || unsupported.length > 0 || needsReview || mediaReviewNeeded;
+  const dirty =
+    changedFields.length > 0 ||
+    mediaPending ||
     Boolean(heldDraft) ||
-    (canReview &&
-      getAppErrorDetails(session.error).reason === "RECORD_EDIT_STALE");
-  const saveBlocked = mediaPending || unsupported.length > 0 || needsReview;
-  const dirty = changedFields.length > 0 || mediaPending || Boolean(heldDraft);
-  useHostedDraft({
+    hasSavedMedia;
+  const discardSavedMedia = useHostedDraft({
     open,
     dirty,
     request: sessionRequest,
@@ -242,13 +268,29 @@ export function useDialogEditDraft<E extends EditableEntity>({
     hold: Boolean(heldDraft),
     rebasedValues: appliedReview?.draft,
   });
+  const mediaReview = mediaReviewNeeded
+    ? {
+        saved: hasSavedMedia,
+        disabled: pending || mediaPending,
+        onDiscard: () => {
+          if (hasSavedMedia) {
+            discardSavedMedia();
+            setDiscardedSavedMedia(true);
+          } else {
+            resetLivePhotoEdits(session.form, photoIdOwners);
+            setPhotoReset((reset) => reset + 1);
+          }
+          onReviewDismissed();
+        },
+      }
+    : null;
   const loadReview = async () => {
     if (!record || reviewLoading || pending || mediaPending) return;
     setReviewLoading(true);
     setReviewError(null);
     try {
       const draft =
-        heldDraft?.values ??
+        heldDraft ??
         entityEditValueBagSchema.parse(
           Object.fromEntries(
             changedFields.map((field) => [
@@ -273,26 +315,27 @@ export function useDialogEditDraft<E extends EditableEntity>({
       if (mounted.current) setReviewLoading(false);
     }
   };
-  const reviewPanel = needsReview
-    ? {
-        review,
-        loading: reviewLoading,
-        error: reviewError,
-        canRead: canReview,
-        fieldLabel,
-        onLoad: () => void loadReview(),
-        onApply: (accepted: DraftReview) => {
-          setAppliedReview(accepted);
-          setReview(null);
-          onReviewApplied();
-          onReviewDismissed();
-        },
-        onCancel: () => {
-          setReview(null);
-          onReviewDismissed();
-        },
-      }
-    : null;
+  const reviewPanel =
+    needsReview && !mediaReviewNeeded
+      ? {
+          review,
+          loading: reviewLoading,
+          error: reviewError,
+          canRead: canReview,
+          fieldLabel,
+          onLoad: () => void loadReview(),
+          onApply: (accepted: DraftReview) => {
+            setAppliedReview(accepted);
+            setReview(null);
+            onReviewApplied();
+            onReviewDismissed();
+          },
+          onCancel: () => {
+            setReview(null);
+            onReviewDismissed();
+          },
+        }
+      : null;
   return {
     ...roster,
     record,
@@ -302,6 +345,10 @@ export function useDialogEditDraft<E extends EditableEntity>({
     pending,
     saveBlocked,
     reviewPanel,
+    mediaReview,
+    photoIdOwners,
+    photoReset,
+    showPhotoControls: !hasSavedMedia && (!needsReview || stalePhotos),
     fieldsInert: Boolean(heldDraft) || reviewLoading || Boolean(review),
   };
 }

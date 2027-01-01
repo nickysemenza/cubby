@@ -205,3 +205,36 @@ export function DraftReviewPanel({
     </section>
   );
 }
+
+export function DraftMediaReviewPanel({
+  saved,
+  disabled,
+  onDiscard,
+}: {
+  saved: boolean;
+  disabled: boolean;
+  onDiscard: () => void;
+}) {
+  return (
+    <section
+      aria-label="Review media changes"
+      className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-sm"
+    >
+      <p>
+        {saved
+          ? "Cubby can’t show the photos or documents from your saved draft. Discard those media changes and add them again if needed."
+          : "The record changed. Discard your photo changes to review the rest of your draft."}
+      </p>
+      <Button
+        data-draft-review-action=""
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={disabled}
+        onClick={onDiscard}
+      >
+        {saved ? "Discard saved media changes" : "Discard photo changes"}
+      </Button>
+    </section>
+  );
+}

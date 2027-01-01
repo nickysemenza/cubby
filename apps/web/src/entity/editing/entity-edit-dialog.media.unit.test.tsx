@@ -36,6 +36,7 @@ import {
 } from "./editor-presentations";
 import { EntityEditDialog } from "./entity-edit-dialog";
 import { EntityEditorImages } from "./entity-editor-images";
+import { usePhotoIdOwners } from "./media-draft";
 import type { EntityEditRequest } from "./types";
 import { createEntityMutationPort } from "./use-entity-commands";
 import { useEntityEditSession } from "./use-entity-edit-session";
@@ -127,6 +128,7 @@ describe("editor presentation media hook", () => {
 
   function Harness() {
     const session = useEntityEditSession(request);
+    const photoIdOwners = usePhotoIdOwners();
     const presentation = {
       ...getEntityEditorPresentation(harness.queryClient, request),
       media,
@@ -141,6 +143,7 @@ describe("editor presentation media hook", () => {
         withRemoval
         withReorder={false}
         withPurposes={false}
+        photoIdOwners={photoIdOwners}
       />
     );
   }
@@ -198,6 +201,7 @@ describe("image block attachment roles", () => {
 
   function Harness() {
     const session = useEntityEditSession(request);
+    const photoIdOwners = usePhotoIdOwners();
     return (
       <>
         <EntityEditorImages
@@ -212,6 +216,7 @@ describe("image block attachment roles", () => {
           withRemoval
           withReorder={false}
           withPurposes
+          photoIdOwners={photoIdOwners}
         />
         <output data-testid="image-fields">
           {JSON.stringify({

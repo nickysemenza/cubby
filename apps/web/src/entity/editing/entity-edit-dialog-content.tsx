@@ -37,7 +37,7 @@ import {
   loadEntityEditorImages,
 } from "./dialog-lazy-loaders";
 import { useDockedEditorHost } from "./docked-editor-guard";
-import { DraftReviewPanel } from "./draft-review";
+import { DraftMediaReviewPanel, DraftReviewPanel } from "./draft-review";
 import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
@@ -356,6 +356,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     pending,
     saveBlocked,
     reviewPanel,
+    mediaReview,
+    photoIdOwners,
+    photoReset,
+    showPhotoControls,
     fieldsInert,
     intentFields,
     renderedFields,
@@ -383,6 +387,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     onReviewDismissed: recoverFailureFocus,
   });
   const resetSession = session.reset;
+  const reviewRequired = Boolean(reviewPanel ?? mediaReview);
   const context = request.context ?? {};
   const formId = useId();
   const error = [
@@ -484,6 +489,9 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       withRemoval={showImageRemoval}
       withReorder={showImageReorder}
       withPurposes={showImagePurposes}
+      photoIdOwners={photoIdOwners}
+      photoReset={photoReset}
+      showPhotoControls={showPhotoControls}
       onImagesPendingChange={setImagesPending}
       onDocumentsPendingChange={setDocumentsPending}
     />
@@ -514,7 +522,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     <FormWrapper
       form={session.form}
       id={formId}
-      hideActions={!anchored || Boolean(reviewPanel)}
+      hideActions={!anchored || reviewRequired}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
         if (saveBlocked) return;
@@ -585,6 +593,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     >
       {evidence}
       {reviewPanel && <DraftReviewPanel {...reviewPanel} />}
+      {mediaReview && <DraftMediaReviewPanel {...mediaReview} />}
       <div inert={fieldsInert} className="contents">
         {needsSuggestions ? (
           <LazyDialogFieldSuggestionProvider
@@ -653,7 +662,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             <div ref={formHostRef} className="space-y-2">
               {changes}
               {form}
-              {reviewPanel && (
+              {reviewRequired && (
                 <div className="flex justify-end">
                   <Button
                     type="button"

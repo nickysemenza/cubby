@@ -15,6 +15,7 @@ import {
 import { readRecordField } from "~/entity/entity-references";
 
 import type { EntityEditorPresentation } from "./editor-presentations";
+import type { PhotoIdOwners } from "./media-draft";
 import { mergeOwnedIds } from "./shared-id-field";
 import type { EditableEntity, EntityEditRecord } from "./types";
 import type { EntityEditSession } from "./use-entity-edit-session";
@@ -93,6 +94,9 @@ export function EntityEditorImages<E extends EditableEntity>({
   withRemoval,
   withReorder,
   withPurposes,
+  photoIdOwners,
+  photoReset = 0,
+  showPhotoControls = true,
   onImagesPendingChange,
   onDocumentsPendingChange,
 }: {
@@ -104,6 +108,9 @@ export function EntityEditorImages<E extends EditableEntity>({
   withRemoval: boolean;
   withReorder: boolean;
   withPurposes: boolean;
+  photoIdOwners: PhotoIdOwners;
+  photoReset?: number;
+  showPhotoControls?: boolean;
   onImagesPendingChange?: (pending: boolean) => void;
   onDocumentsPendingChange?: (pending: boolean) => void;
 }) {
@@ -111,18 +118,22 @@ export function EntityEditorImages<E extends EditableEntity>({
     useState<readonly PendingImage[]>(NO_IMAGES);
   const [existingPurposes, setExistingPurposes] =
     useState<ImagePurposes>(NO_PURPOSES);
+  const [lastPhotoReset, setLastPhotoReset] = useState(photoReset);
+  if (lastPhotoReset !== photoReset) {
+    setLastPhotoReset(photoReset);
+    setPendingImages(NO_IMAGES);
+    setExistingPurposes(NO_PURPOSES);
+  }
   const form = session.form;
   // A presentation's `media` extension (product's manuals dropzone) also
   // writes the shared image id fields; see `mergeOwnedIds`.
-  const ownPendingImageIds = useRef<readonly string[]>([]);
-  const ownRemovedImageIds = useRef<readonly string[]>([]);
   const sync = useCallback(
     (images: readonly PendingImage[], purposes: ImagePurposes) => {
       const values = imageFieldValues(images, purposes, withPurposes);
       mergeOwnedIds(
         form,
         "pendingImageIds",
-        ownPendingImageIds,
+        photoIdOwners.pending,
         values.pendingImageIds,
       );
       if (withPurposes) {
@@ -131,7 +142,7 @@ export function EntityEditorImages<E extends EditableEntity>({
         });
       }
     },
-    [form, withPurposes],
+    [form, photoIdOwners, withPurposes],
   );
   // The record's own gallery only matters for an update; a create has none.
   const recordImages = useStableValue(
@@ -161,45 +172,48 @@ export function EntityEditorImages<E extends EditableEntity>({
 
   return (
     <>
-      <PendingImageUpload
-        // SAFETY: the shell mounts this block only when the resolved intent's
-        // field roster carries `pendingImageIds`, which only an image-bearing
-        // entity declares.
-        entityKind={entityImageOf(entity as ImageEntity)}
-        existingImages={existingImages}
-        onPendingChange={onImagesPendingChange}
-        onImagesChange={(images) => {
-          setPendingImages(images);
-          sync(images, existingPurposes);
-        }}
-        onExistingImagesRemove={
-          withRemoval
-            ? (removedImageIds) =>
-                mergeOwnedIds(
-                  form,
-                  "removeImageIds",
-                  ownRemovedImageIds,
-                  removedImageIds,
-                )
-            : undefined
-        }
-        onExistingImagesPurposeChange={
-          withPurposes
-            ? (purposes) => {
-                setExistingPurposes(purposes);
-                sync(pendingImages, purposes);
-              }
-            : undefined
-        }
-        onExistingImagesReorder={
-          withReorder
-            ? (orderedImageIds) =>
-                form.setValue("imageOrder", orderedImageIds, {
-                  shouldDirty: true,
-                })
-            : undefined
-        }
-      />
+      {showPhotoControls && (
+        <PendingImageUpload
+          key={photoReset}
+          // SAFETY: the shell mounts this block only when the resolved intent's
+          // field roster carries `pendingImageIds`, which only an image-bearing
+          // entity declares.
+          entityKind={entityImageOf(entity as ImageEntity)}
+          existingImages={existingImages}
+          onPendingChange={onImagesPendingChange}
+          onImagesChange={(images) => {
+            setPendingImages(images);
+            sync(images, existingPurposes);
+          }}
+          onExistingImagesRemove={
+            withRemoval
+              ? (removedImageIds) =>
+                  mergeOwnedIds(
+                    form,
+                    "removeImageIds",
+                    photoIdOwners.removed,
+                    removedImageIds,
+                  )
+              : undefined
+          }
+          onExistingImagesPurposeChange={
+            withPurposes
+              ? (purposes) => {
+                  setExistingPurposes(purposes);
+                  sync(pendingImages, purposes);
+                }
+              : undefined
+          }
+          onExistingImagesReorder={
+            withReorder
+              ? (orderedImageIds) =>
+                  form.setValue("imageOrder", orderedImageIds, {
+                    shouldDirty: true,
+                  })
+              : undefined
+          }
+        />
+      )}
       {media?.actions}
       {media?.documents}
     </>

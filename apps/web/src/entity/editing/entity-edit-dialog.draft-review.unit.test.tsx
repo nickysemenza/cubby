@@ -1,4 +1,5 @@
 import { vendorDetailOut } from "@cubby/schemas/entities/vendor";
+import { imageOut } from "@cubby/schemas/image";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   act,
@@ -14,7 +15,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 import { setMutationAttemptActorScope } from "~/integrations/tanstack-query/mutation-attempt";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
@@ -115,6 +118,7 @@ afterEach(() => {
   setMutationAttemptActorScope(null);
   document.documentElement.removeAttribute("data-hosted-records");
   localStorage.clear();
+  vi.unstubAllGlobals();
 });
 
 function enableHostedDrafts(
@@ -424,6 +428,296 @@ it("preserves a narrowed unversioned Product draft and restores it on a compatib
     }),
   );
   await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+});
+
+const attachedPhotos = ["IMG-AAAA", "IMG-BBBB", "IMG-CCCC"].map(
+  (id, index) => ({
+    ...mock(imageOut, {
+      seed: index,
+      overrides: {
+        id,
+        filename: `existing-${index}.jpg`,
+        key: `existing-${index}.jpg`,
+        contentType: "image/jpeg",
+      },
+    }),
+    url: `https://storage.example.test/existing-${index}.jpg`,
+    capturedByName: "Test member",
+    purpose: null,
+  }),
+);
+const productGalleryRecord = getEntityDetailOutputSchema("product");
+
+function productGalleryRequest(revision?: string, images = attachedPhotos) {
+  return {
+    entity: "product",
+    operation: "update",
+    intent: "full",
+    record: {
+      ...mock(productGalleryRecord, {
+        seed: 27,
+        overrides: {
+          name: "Opening product",
+          notes: "Opening note",
+          labelImages: [],
+          fields: {
+            images: fieldValueFixture(
+              productGalleryRecord.shape.fields.shape.images,
+              images,
+            ),
+          },
+        },
+      }),
+      actions: [],
+      presentation: {
+        version: 1,
+        surface: "page",
+        actions: ["edit"],
+        sections: [],
+        editor: {
+          intents: {
+            full: [
+              "name",
+              "notes",
+              "pendingImageIds",
+              "pendingImagePurposes",
+              "removeImageIds",
+              "imageOrder",
+            ],
+          },
+        },
+        revision,
+      },
+    },
+  } as const;
+}
+
+async function mountProductGallery(revision?: string) {
+  await ensureEntityWebPlugin("product");
+  const request = productGalleryRequest(revision);
+  harness.queryClient.setQueryData(
+    entityDetailFor("product", "page").queryKey(request.record.id),
+    request.record,
+  );
+  return await act(async () =>
+    render(<EntityEditDialog open onOpenChange={vi.fn()} request={request} />, {
+      wrapper: harness.wrapper,
+    }),
+  );
+}
+
+const savedMedia = {
+  pendingImageIds: ["IMG-5678"],
+  pendingImagePurposes: { "IMG-5678": "label" },
+  removeImageIds: ["IMG-7654"],
+  imageOrder: ["IMG-8765", "IMG-6543"],
+};
+const manual = {
+  imageId: testShortcode("image", "IMG-9Q2X"),
+  key: "manual.pdf",
+  url: "https://storage.example.test/manual.pdf",
+  uploadUrl: "https://storage.example.test/upload",
+};
+
+async function uploadManual() {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null)));
+  fireEvent.change(await screen.findByLabelText("Choose file"), {
+    target: {
+      files: [new File(["test PDF"], manual.key, { type: "application/pdf" })],
+    },
+  });
+  expect(await screen.findByText(manual.key)).toBeVisible();
+}
+
+it.each([undefined, "opening"])(
+  "requires explicit removal of saved media with revision %s and preserves Notes",
+  async (revision) => {
+    const request = productGalleryRequest(revision);
+    const key = enableHostedDrafts(request);
+    saveHostedDraft(
+      key,
+      { notes: "Draft note", ...savedMedia },
+      { notes: request.record.notes },
+      undefined,
+      revision,
+    );
+    const write = vi.fn().mockResolvedValue(stale);
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "entity.mutate") return await write(input);
+      if (operation === "image.uploadDocument")
+        return { ok: true, data: manual };
+      throw new Error(`Unexpected operation: ${operation}`);
+    });
+    const first = await mountProductGallery(revision);
+    const notes = await screen.findByRole("textbox", { name: "Notes" });
+    expect(notes).toHaveValue("Draft note");
+    fireEvent.change(notes, { target: { value: "Edited draft note" } });
+    expect(save()).toBeDisabled();
+    const form = notes.closest("form");
+    if (!form) throw new Error("Missing editor form");
+    fireEvent.submit(form);
+    expect(write).not.toHaveBeenCalled();
+    expect(readHostedDraft(key, {})?.values).toEqual({
+      notes: "Edited draft note",
+      ...savedMedia,
+    });
+    first.unmount();
+
+    await mountProductGallery(revision);
+    expect(await screen.findByRole("textbox", { name: "Notes" })).toHaveValue(
+      "Edited draft note",
+    );
+    await uploadManual();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Discard saved media changes" }),
+    );
+    await screen.findByRole("button", { name: "Choose image" });
+    expect(screen.getByText(manual.key)).toBeVisible();
+    expect(readHostedDraft(key, {})?.values).toEqual({
+      notes: "Edited draft note",
+      pendingImageIds: [manual.imageId],
+    });
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(write).toHaveBeenCalledExactlyOnceWith({
+        action: "update",
+        entity: "product",
+        id: request.record.id,
+        data: { notes: "Edited draft note", pendingImageIds: [manual.imageId] },
+        ...(revision ? { expectedRevision: revision } : {}),
+      }),
+    );
+  },
+);
+
+it("reviews a stale saved draft after discarding its media group", async () => {
+  const request = productGalleryRequest("opening");
+  const key = enableHostedDrafts(request);
+  saveHostedDraft(
+    key,
+    { notes: "Draft note", ...savedMedia },
+    { notes: request.record.notes },
+    undefined,
+    "older",
+  );
+  const current = productGalleryRequest("current").record;
+  const write = vi.fn().mockResolvedValue(stale);
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "entity.detail") return { ok: true, data: current };
+    if (operation === "entity.mutate") return await write(input);
+    throw new Error(`Unexpected operation: ${operation}`);
+  });
+  await mountProductGallery("opening");
+  expect(save()).toBeDisabled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Discard saved media changes" }),
+  );
+  expect(readHostedDraft(key, {})?.values).toEqual({ notes: "Draft note" });
+  fireEvent.click(await load());
+  const table = await comparison();
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  expect(within(table).getByText("Draft note")).toBeVisible();
+  fireEvent.click(apply());
+  fireEvent.click(save());
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledExactlyOnceWith({
+      action: "update",
+      entity: "product",
+      id: current.id,
+      data: { notes: "Draft note" },
+      expectedRevision: "current",
+    }),
+  );
+});
+
+it("resets stale live photo changes and retains the visible manual through two rebases", async () => {
+  const request = productGalleryRequest("opening");
+  const key = enableHostedDrafts(request);
+  const photo = {
+    imageId: testShortcode("image", "IMG-4K7M"),
+    key: "photo.jpg",
+    filename: "photo.jpg",
+    url: "https://storage.example.test/photo.jpg",
+  };
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      data: productGalleryRequest("second", attachedPhotos.slice(0, 2)).record,
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      data: productGalleryRequest("third", attachedPhotos.slice(0, 2)).record,
+    });
+  const write = vi.fn().mockResolvedValue(stale);
+  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "image.importFromUrl") return { ok: true, data: photo };
+    if (operation === "image.uploadDocument") return { ok: true, data: manual };
+    if (operation === "entity.detail") return await read(input);
+    if (operation === "entity.mutate") return await write(input);
+    throw new Error(`Unexpected operation: ${operation}`);
+  });
+  await mountProductGallery("opening");
+  await uploadManual();
+  fireEvent.change(screen.getByRole("textbox", { name: "Notes" }), {
+    target: { value: "Draft note" },
+  });
+  fireEvent.change(await screen.findByRole("textbox", { name: "Photo URL" }), {
+    target: { value: photo.url },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  const photoRemoval = { name: "Remove photo.jpg" };
+  expect(await screen.findByRole("button", photoRemoval)).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Remove existing-0.jpg" }),
+  );
+  fireEvent.click(screen.getByTitle("Make cover"));
+  fireEvent.click(save());
+  const discard = await screen.findByRole("button", {
+    name: "Discard photo changes",
+  });
+  expect(save()).toBeDisabled();
+  expect(screen.getByRole("button", photoRemoval)).toBeVisible();
+  expect(write).toHaveBeenCalledExactlyOnceWith({
+    action: "update",
+    entity: "product",
+    id: request.record.id,
+    data: {
+      notes: "Draft note",
+      pendingImageIds: [manual.imageId, photo.imageId],
+      pendingImagePurposes: { [photo.imageId]: "item" },
+      removeImageIds: ["IMG-AAAA"],
+      imageOrder: ["IMG-CCCC", "IMG-BBBB"],
+    },
+    expectedRevision: "opening",
+  });
+  fireEvent.click(discard);
+  expect(screen.queryByRole("button", photoRemoval)).toBeNull();
+
+  const retained = { notes: "Draft note", pendingImageIds: [manual.imageId] };
+  for (const [index, revision] of ["second", "third"].entries()) {
+    fireEvent.click(await load());
+    await comparison();
+    fireEvent.click(apply());
+    expect(screen.getByText(manual.key)).toBeVisible();
+    expect(
+      await screen.findByRole("button", { name: "Remove existing-0.jpg" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Remove existing-2.jpg" }),
+    ).toBeNull();
+    expect(readHostedDraft(key, {})?.values).toEqual(retained);
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(write).toHaveBeenNthCalledWith(index + 2, {
+        action: "update",
+        entity: "product",
+        id: request.record.id,
+        data: retained,
+        expectedRevision: revision,
+      }),
+    );
+  }
 });
 
 const scopedPrice = {
