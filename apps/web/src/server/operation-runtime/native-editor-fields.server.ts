@@ -48,7 +48,7 @@ export async function nativeEditorFields(
   entity: Entity,
   operation: "create" | "update",
 ): Promise<string[] | undefined> {
-  const { editIntents } = await entityMetadataLoaders[entity]();
+  const { editIntents, summary } = await entityMetadataLoaders[entity]();
   const intent = editIntents?.[operation].includes("full") ? "full" : operation;
   const declared = editIntents?.[operation].includes(intent)
     ? editIntents.fields[intent]
@@ -59,11 +59,24 @@ export async function nativeEditorFields(
   const additions =
     operation === "create" ? nativeCreateFields : nativeUpdateFields;
   const writable = entityFieldModels[entity][operation];
-  return [
+  const keys = [
     ...new Set([
       ...declared,
       ...(sharedNativeFields[entity] ?? []),
       ...(additions[entity] ?? []),
     ]),
   ].filter((key) => writable.includes(key));
+
+  // Native renders consecutive fields as one section. Keep first appearance
+  // and within-section order, including controls added only on Apple.
+  const sections = new Map<string, string[]>();
+  for (const key of keys) {
+    const id =
+      summary.edit.sections.find((section) => section.fields.includes(key))
+        ?.id ?? "main";
+    const fields = sections.get(id);
+    if (fields) fields.push(key);
+    else sections.set(id, [key]);
+  }
+  return [...sections.values()].flat();
 }
