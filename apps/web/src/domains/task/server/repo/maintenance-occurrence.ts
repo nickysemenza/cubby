@@ -26,8 +26,10 @@ import {
   isNull,
   notExists,
   or,
+  type SQL,
   sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -97,6 +99,7 @@ const completionFields = {
   status: task.status,
 };
 const taskSnapshot = sql`to_jsonb(${sql.identifier("Task")})`;
+const parentTask = alias(task, "maintenanceParent");
 
 function held(
   projectId: Facts["projectId"],
@@ -230,22 +233,48 @@ async function sameDayCandidates(
   subjectId: ProductId | null,
   input: RecordInput,
 ) {
+  const productVersion = (id: ProductId | SQL<ProductId | null>) =>
+    tx
+      .select({
+        version: sql`jsonb_build_array(${product.id}, ${product.name}, ${product.updatedAt})`,
+      })
+      .from(product)
+      .where(and(eq(product.id, id), notDeleted(product)));
   // Two identified subjects can establish different work on the same day.
   // A missing subject, a different title or a different trade cannot.
   const sameOrUnknownSubject = subjectId
     ? or(
         eq(effectiveSubject, subjectId),
-        notExists(
-          tx
-            .select({ id: product.id })
-            .from(product)
-            .where(and(eq(product.id, effectiveSubject), notDeleted(product))),
-        ),
+        notExists(productVersion(effectiveSubject)),
       )
     : undefined;
+  const parentVersion = tx
+    .select({
+      version: sql`jsonb_build_array(${parentTask.name}, ${parentTask.updatedAt})`,
+    })
+    .from(parentTask)
+    .where(and(eq(parentTask.id, task.parentTaskId), notDeleted(parentTask)))
+    .for("share");
+  const projectVersion = tx
+    .select({
+      version: sql`jsonb_build_array(${project.name}, ${project.updatedAt})`,
+    })
+    .from(project)
+    .where(eq(project.id, projectId));
   return (
     tx
-      .select(completionFields)
+      .select({
+        ...completionFields,
+        // Stored hierarchy and edits matter even when the effective completion is identical.
+        snapshot: taskSnapshot,
+        parentVersion: sql`(${parentVersion})`,
+        projectVersion: sql`(${projectVersion})`,
+        // The requested Project and Product are already locked by the writer.
+        candidateProductVersion: sql`(${productVersion(effectiveSubject).for("share")})`,
+        reportedProductVersion: subjectId
+          ? sql`(${productVersion(subjectId)})`
+          : sql`NULL`,
+      })
       .from(task)
       .where(
         and(
@@ -315,7 +344,11 @@ async function checkCandidates(
   const distinctFrom = await Promise.all(
     candidates.map(async (candidate) => ({
       taskId: taskShortcode.parse(candidate.shortcode),
-      revision: await sha256CanonicalJson({ evidenceKey, request, candidate }),
+      revision: await sha256CanonicalJson({
+        evidenceKey,
+        request,
+        candidate: z.json().parse(candidate),
+      }),
     })),
   );
   return input.distinctFrom &&

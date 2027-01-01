@@ -4,6 +4,7 @@ import {
   type RecordMaintenanceOccurrenceInput,
   recordMaintenanceOccurrenceInput,
 } from "@cubby/schemas/household-maintenance";
+import { projectShortcode } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import {
@@ -13,6 +14,7 @@ import {
 } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { updateProject } from "~/domains/project/server/repo/crud";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
@@ -434,6 +436,156 @@ describe("maintenance occurrences", () => {
     });
     expect(await getDb(ctx.db).select().from(task)).toHaveLength(1);
   });
+
+  it("requires re-review after a completed subtask moves within its Project", async () => {
+    const facts = await input();
+    const { output: downstairs } = await createTask(
+      ctx.db,
+      { name: "Downstairs", projectId: facts.projectId, trade: facts.trade },
+      ctx.actor,
+    );
+    const { output: upstairs } = await createTask(
+      ctx.db,
+      { name: "Upstairs", projectId: facts.projectId, trade: facts.trade },
+      ctx.actor,
+    );
+    const { output: candidate } = await createTask(
+      ctx.db,
+      { name: facts.name, parentTaskId: downstairs.id, status: "done" },
+      ctx.actor,
+    );
+    const completedOn = candidate.completedOn;
+    if (!completedOn) throw new Error("Expected a default completion date");
+    const incoming = { ...facts, completedOn };
+    const review = (input: RecordMaintenanceOccurrenceInput) =>
+      recordMaintenanceOccurrence(ctx.db, input, ctx.actor);
+    const reviewed = await review(incoming);
+    expect(reviewed).toMatchObject({
+      status: "held",
+      reason: "ambiguous_same_day",
+      taskIds: [candidate.id],
+    });
+    if (reviewed.status !== "held" || !reviewed.distinctFrom)
+      throw new Error(JSON.stringify(reviewed));
+    expect(await readTask(ctx.db, candidate.id)).toMatchObject({
+      parentTaskId: downstairs.id,
+      projectId: facts.projectId,
+      completedOn,
+    });
+    expect(await review(incoming)).toEqual(reviewed);
+
+    const { loser: stale } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withTransaction(ctx.db, async (tx) => {
+          await moveTask(
+            tx,
+            candidate.id,
+            { parentTaskId: upstairs.id },
+            ctx.actor,
+          );
+          markWinnerReady();
+          await releaseSignal;
+        }),
+      loser: () => review({ ...incoming, distinctFrom: reviewed.distinctFrom }),
+    });
+    expect(await readTask(ctx.db, candidate.id)).toMatchObject({
+      parentTaskId: upstairs.id,
+      projectId: facts.projectId,
+      completedOn,
+    });
+    expect(stale).toMatchObject({
+      status: "held",
+      reason: "ambiguous_same_day",
+      taskIds: [candidate.id],
+    });
+    if (stale.status !== "held" || !stale.distinctFrom)
+      throw new Error(JSON.stringify(stale));
+    expect(stale.distinctFrom).not.toEqual(reviewed.distinctFrom);
+    expect(await getDb(ctx.db).select().from(task)).toHaveLength(3);
+    expect(await review(incoming)).toEqual(stale);
+
+    const separatelyVerified = await created({
+      ...incoming,
+      distinctFrom: stale.distinctFrom,
+    });
+    expect(await readTask(ctx.db, separatelyVerified.taskId)).toMatchObject({
+      projectId: facts.projectId,
+      completedOn,
+    });
+    expect(await getDb(ctx.db).select().from(task)).toHaveLength(4);
+  });
+
+  it.each(["parent", "project", "candidate Product", "reported Product"])(
+    "requires re-review when the %s changes without editing the candidate Task",
+    async (changed) => {
+      const subject = await seedEntity(ctx.db, "product", {
+        name: "Synthetic upstairs filter housing",
+      });
+      const facts = await input(
+        changed === "reported Product" ? { subjectProductId: subject.id } : {},
+      );
+      const { output: parent } = await createTask(
+        ctx.db,
+        { name: "Upstairs", projectId: facts.projectId, trade: facts.trade },
+        ctx.actor,
+      );
+      const { entityId, output: candidate } = await createTask(
+        ctx.db,
+        {
+          name: facts.name,
+          parentTaskId: parent.id,
+          subjectProductId: changed === "candidate Product" ? subject.id : null,
+          completedOn: facts.completedOn,
+          status: "done",
+        },
+        ctx.actor,
+      );
+      const review = (input: RecordMaintenanceOccurrenceInput) =>
+        recordMaintenanceOccurrence(ctx.db, input, ctx.actor);
+      const reviewed = await review(facts);
+      if (reviewed.status !== "held" || !reviewed.distinctFrom)
+        throw new Error(JSON.stringify(reviewed));
+      const readStoredCandidate = () =>
+        getDb(ctx.db).select().from(task).where(eq(task.id, entityId));
+      const before = await readStoredCandidate();
+      const { loser: stale } = await raceUniqueInsert(ctx, {
+        winner: ({ releaseSignal, markWinnerReady }) =>
+          withTransaction(ctx.db, async (tx) => {
+            if (changed === "parent") {
+              await moveTask(tx, parent.id, { name: "Downstairs" }, ctx.actor);
+            } else if (changed === "project") {
+              await updateProject.withOutput(
+                async () => undefined,
+                tx,
+                projectShortcode.parse(facts.projectId),
+                { name: "Synthetic maintenance in another building" },
+                ctx.actor,
+              );
+            } else {
+              await tx
+                .update(product)
+                .set({ name: "Synthetic downstairs filter housing" })
+                .where(eq(product.shortcode, subject.id));
+            }
+            markWinnerReady();
+            await releaseSignal;
+          }),
+        loser: () => review({ ...facts, distinctFrom: reviewed.distinctFrom }),
+      });
+      expect(await readStoredCandidate()).toEqual(before);
+
+      expect(stale).toMatchObject({
+        status: "held",
+        reason: "ambiguous_same_day",
+        taskIds: [candidate.id],
+      });
+      if (stale.status !== "held" || !stale.distinctFrom)
+        throw new Error(JSON.stringify(stale));
+      expect(stale.distinctFrom).not.toEqual(reviewed.distinctFrom);
+      expect(await review(facts)).toEqual(stale);
+      expect(await getDb(ctx.db).select().from(task)).toHaveLength(2);
+    },
+  );
 
   it("holds conflicting facts even when the same evidence arrives for a different Project", async () => {
     const facts = await input();

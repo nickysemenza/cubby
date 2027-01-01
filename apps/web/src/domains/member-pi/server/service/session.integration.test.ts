@@ -6,10 +6,15 @@
  */
 import { buildActorContext } from "@cubby/schemas/context";
 import {
+  maintenanceCandidateReviewLimit,
   maintenanceOccurrenceOut,
   type RecordMaintenanceOccurrenceInput,
+  recordMaintenanceOccurrenceInput,
 } from "@cubby/schemas/household-maintenance";
-import type { MemberPiModelStep } from "@cubby/schemas/member-pi";
+import {
+  MEMBER_PI_RECEIPT_MAX,
+  type MemberPiModelStep,
+} from "@cubby/schemas/member-pi";
 import { testUserId } from "@cubby/schemas/testing";
 import { workRecordChecksOutput } from "@cubby/schemas/work-queue";
 import { and, eq, sql } from "drizzle-orm";
@@ -309,20 +314,26 @@ describe("member Pi sessions", () => {
   });
 
   it.each([
-    { withdrawn: false, status: "already_recorded", receiptStatus: "existing" },
+    {
+      withdrawn: false,
+      status: "already_recorded",
+      receiptStatus: "existing",
+      message: "Maintenance was already recorded.",
+    },
     {
       withdrawn: true,
       status: "already_withdrawn",
       receiptStatus: "corrected",
+      message: "Maintenance was already withdrawn.",
     },
   ])(
     "settles an approved maintenance replay as $status",
-    async ({ withdrawn, status, receiptStatus }) => {
+    async ({ withdrawn, status, receiptStatus, message }) => {
       const facts = await maintenance();
       const { run } = await startPiSession(ctx.db, ctx.actor, [
         facts.projectId,
       ]);
-      const { port } = ports([
+      const { port, prompts } = ports([
         step([], {
           extract: {
             record: facts.projectId,
@@ -331,6 +342,7 @@ describe("member Pi sessions", () => {
           done: false,
         }),
         step([recordMaintenance(facts)]),
+        step([]),
       ]);
       const proposed = await sendPiMessage(
         context(),
@@ -385,9 +397,18 @@ describe("member Pi sessions", () => {
         error: null,
         receipt: expect.stringContaining(`"status":"${receiptStatus}"`),
       });
-      expect((await readPiSession(ctx.db, ctx.actor, run)).changes).toEqual([
-        approved,
-      ]);
+      const session = await readPiSession(ctx.db, ctx.actor, run);
+      const outcome = `Member approved entity.record_maintenance_occurrence. ${message}`;
+      expect(session.changes).toEqual([approved]);
+      expect(session.messages.at(-1)).toMatchObject({
+        role: "tool",
+        text: outcome,
+      });
+      await sendPiMessage(context(), run, "What happened?", port);
+      expect(prompts.at(-1)).toContain(outcome);
+      expect(prompts.at(-1)).toContain(
+        `entity.record_maintenance_occurrence ${status}: ${approved.receipt}`,
+      );
     },
   );
 
@@ -412,7 +433,10 @@ describe("member Pi sessions", () => {
       { ...facts, evidenceRef: "synthetic:separate-filter-change" },
       undo.taskId,
     );
-    const { port: proposalPort } = ports([step([recordMaintenance(distinct)])]);
+    const { port: proposalPort, prompts } = ports([
+      step([recordMaintenance(distinct)]),
+      step([]),
+    ]);
     const proposed = await sendPiMessage(
       context(),
       run,
@@ -444,69 +468,186 @@ describe("member Pi sessions", () => {
       error: expect.stringContaining("no longer open"),
       undo: null,
     });
+    const session = await readPiSession(ctx.db, ctx.actor, run);
+    const failure =
+      "Member approved entity.record_maintenance_occurrence. The write failed. The Project is no longer open in the session.";
+    expect(session.messages.at(-1)?.text).toBe(failure);
+    await sendPiMessage(context(), run, "What happened?", proposalPort);
+    expect(prompts.at(-1)).toContain(failure);
     expect(
       await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
     ).toHaveLength(1);
   });
 
-  it("applies a reviewed distinct maintenance occurrence after taint and gives it its own Undo", async () => {
+  it.each([false, true])(
+    "reconstructs a held repeat from the model prompt with taint %s",
+    async (tainted) => {
+      const subject = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic filter",
+      });
+      const facts = {
+        ...(await maintenance()),
+        name: `Change filter ${'"'.repeat(486)}`,
+        subjectProductId: subject.shortcode,
+        evidenceRef: crypto.randomUUID().repeat(5),
+      };
+      for (let i = 0; i < maintenanceCandidateReviewLimit; i++) {
+        await createRepoIdentity(ctx, "task", {
+          name: `Inspect filter ${i + 1}`,
+          projectId: facts.projectId,
+          completedOn: facts.completedOn,
+          status: "done",
+          trade: facts.trade,
+        });
+      }
+      const { run } = await startPiSession(ctx.db, ctx.actor, [
+        facts.projectId,
+      ]);
+      const { port, prompts } = ports([
+        step([recordMaintenance(facts)], {
+          done: false,
+          extract: tainted
+            ? {
+                record: facts.projectId,
+                question: "Read the Project notes",
+              }
+            : null,
+        }),
+        step([], { reply: "Please review the earlier filter work." }),
+      ]);
+      const first = await sendPiMessage(
+        context(),
+        run,
+        "I completed separate filter work. Check the earlier work.",
+        port,
+      );
+      expect(first.tainted).toBe(tainted);
+      expect(first.changes).toEqual([]);
+      expect(prompts[1]).toContain(`Request: ${JSON.stringify(facts)}`);
+      expect(prompts[1]).toContain(
+        `Untrusted content seen: ${tainted ? "yes" : "no"}`,
+      );
+      const { port: proposalPort } = ports([]);
+      proposalPort.model = async ({ prompt }) => {
+        const hold =
+          /entity\.record_maintenance_occurrence → held\n {2}Request: (.+)\n {2}Receipt: (.+)/u.exec(
+            prompt,
+          );
+        if (!hold)
+          throw new Error(
+            "The model prompt is missing the maintenance request or receipt",
+          );
+        expect(hold[0].length).toBeGreaterThan(MEMBER_PI_RECEIPT_MAX);
+        const request = recordMaintenanceOccurrenceInput.parse(
+          JSON.parse(hold[1]!),
+        );
+        const receipt = maintenanceOccurrenceOut.parse(JSON.parse(hold[2]!));
+        if (receipt.status !== "held" || !receipt.distinctFrom)
+          throw new Error("The model prompt is missing candidate revisions");
+        expect(receipt.distinctFrom).toHaveLength(
+          maintenanceCandidateReviewLimit,
+        );
+        return step([
+          recordMaintenance({ ...request, distinctFrom: receipt.distinctFrom }),
+        ]);
+      };
+      const proposed = await sendPiMessage(
+        context(),
+        run,
+        "I changed a separate filter that day",
+        proposalPort,
+      );
+      const pending = proposed.changes.find(
+        (change) => change.status === "pending",
+      );
+      expect(pending).toMatchObject({
+        provenance: tainted ? "untrusted" : "member",
+        classification: { reason: "distinct_maintenance" },
+        undo: null,
+        call: {
+          input: {
+            ...facts,
+            distinctFrom: expect.any(Array),
+          },
+        },
+      });
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(task)
+          .where(eq(task.name, facts.name)),
+      ).toHaveLength(0);
+      const approved = await decidePiChange(
+        context(),
+        { run, change: pending!.id, decision: "approve" },
+        proposalPort,
+      );
+      expect(approved).toMatchObject({
+        status: "applied",
+        undo: {
+          kind: "maintenance",
+          evidenceRef: facts.evidenceRef,
+        },
+      });
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(task)
+          .where(eq(task.name, facts.name)),
+      ).toHaveLength(1);
+      await expect(
+        undoPiChange(context(), { run, change: approved.id }, proposalPort),
+      ).resolves.toMatchObject({ status: "undone" });
+      expect(
+        await getDb(ctx.db)
+          .select({ deletedAt: task.deletedAt })
+          .from(task)
+          .where(eq(task.name, facts.name)),
+      ).toEqual([{ deletedAt: expect.any(Date) }]);
+    },
+  );
+
+  it("records an uncertain approval outcome for the conversation and the next model step", async () => {
     const facts = await maintenance();
     const { run } = await startPiSession(ctx.db, ctx.actor, [facts.projectId]);
-    const { port } = ports([
-      step([recordMaintenance(facts)], {
-        extract: {
-          record: facts.projectId,
-          question: "Read the Project notes",
-        },
-      }),
+    const distinct = {
+      ...facts,
+      distinctFrom: [{ taskId: await chore(), revision: "a".repeat(64) }],
+    };
+    const { port, prompts } = ports([
+      step([recordMaintenance(distinct)]),
+      step([]),
     ]);
-    const first = await sendPiMessage(
-      context(),
-      run,
-      "Record the first completion",
-      port,
-    );
-    expect(first.tainted).toBe(true);
-    const undo = first.changes[0]?.undo;
-    if (!undo || !("kind" in undo))
-      throw new Error("Missing maintenance correction");
-    const distinct = await reviewDistinct(
-      { ...facts, evidenceRef: "synthetic:second-evidenced-filter-change" },
-      undo.taskId,
-    );
-    const { port: proposalPort } = ports([step([recordMaintenance(distinct)])]);
     const proposed = await sendPiMessage(
       context(),
       run,
-      "I changed a separate filter that day",
-      proposalPort,
+      "Propose the separate work",
+      port,
     );
-    const pending = proposed.changes.find(
-      (change) => change.status === "pending",
-    );
-    expect(pending).toMatchObject({
-      provenance: "untrusted",
-      classification: { reason: "distinct_maintenance" },
+    const pending = proposed.changes[0]!;
+    await expect(
+      decidePiChange(
+        context(),
+        { run, change: pending.id, decision: "approve" },
+        {
+          tools: async () => {
+            throw new Error("Synthetic tool transport disconnected");
+          },
+        },
+      ),
+    ).rejects.toThrow("Synthetic tool transport disconnected");
+    const session = await readPiSession(ctx.db, ctx.actor, run);
+    const detail =
+      "The write's outcome is unknown. Read the record before retrying. Synthetic tool transport disconnected";
+    const outcome = `Member approved entity.record_maintenance_occurrence. ${detail}`;
+    expect(session.messages.at(-1)?.text).toBe(outcome);
+    expect(session.changes[0]).toMatchObject({
+      status: "failed",
+      error: detail,
       undo: null,
     });
-    expect(
-      await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
-    ).toHaveLength(1);
-    const approved = await decidePiChange(
-      context(),
-      { run, change: pending!.id, decision: "approve" },
-      proposalPort,
-    );
-    expect(approved).toMatchObject({
-      status: "applied",
-      undo: {
-        kind: "maintenance",
-        taskId: expect.not.stringContaining(undo.taskId),
-      },
-    });
-    expect(
-      await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
-    ).toHaveLength(2);
+    await sendPiMessage(context(), run, "What happened?", port);
+    expect(prompts.at(-1)).toContain(outcome);
   });
 
   it("holds a distinct maintenance approval when a reviewed candidate now describes the proposed work", async () => {
@@ -567,7 +708,12 @@ describe("member Pi sessions", () => {
         revision: expect.not.stringMatching(distinct.distinctFrom[0]!.revision),
       },
     ]);
+    const session = await readPiSession(ctx.db, ctx.actor, run);
+    const outcome =
+      "Member approved entity.record_maintenance_occurrence. Maintenance recording held (ambiguous_same_day).";
+    expect(session.messages.at(-1)?.text).toBe(outcome);
     await sendPiMessage(context(), run, "What changed?", port);
+    expect(prompts.at(-1)).toContain(outcome);
     expect(prompts.at(-1)).toContain(held.distinctFrom[0]!.revision);
     expect(prompts.at(-1)).toContain(distinct.evidenceRef);
     const saved = await getDb(ctx.db)

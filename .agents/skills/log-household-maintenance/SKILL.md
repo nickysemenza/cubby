@@ -1,18 +1,25 @@
 ---
 name: log-household-maintenance
-description: Log completed or planned household maintenance in Cubby, connect it to the right annual Project and durable Product, and receive inventory only when the user asks. Use when the user reports chores, cleaning, servicing, repair, upkeep, or a durable item encountered while recording that work.
+description: Log completed or planned household chores, cleaning, servicing and repairs in Cubby. Resolve the annual Project and durable Product. Receive Inventory only on request.
 ---
 
 # Log household maintenance
 
-Keep the maintenance record, product identity, and inventory receipt separate.
+Search annual Projects by action, subject and year. Resolve ambiguity before writing. Use the work date for `completedOn` and deadlines for `due`. Default cleaning to `other` and appliance upkeep to `appliances` unless a closer trade fits.
 
-1. Find the annual maintenance Project by action, subject, and year. Search first. Ask when multiple live Projects fit or the completion day cannot be established. Use the actual day of the work for `completedOn` and `due` for deadlines. Use `other` for cleaning and `appliances` for appliance upkeep when no closer trade fits.
-2. Resolve the durable Product by exact identity (`product_enrichment_read.bulk_product_candidates` for batches, or `entity_read` `{ action: "resolve", input: { entity: "product", ... } }`) before setting `subjectProductId`. Point to the item serviced. Covers, filters, cleaners, and accessories may be supplies for the work. Search manuals via `search_read.documents`, verify the passage and Product, and read details via `image_read.read_document_text` (`IMG-` code). Create a Product only when identity and ownership are established, in one `entity.create`, using verified identifiers and model. Create a `price` separately when there is a real offer.
-3. For a clear, authorized completion, call `entity.record_maintenance_occurrence` with `projectId`, `name`, `trade`, `completedOn`, optional `subjectProductId`, and an `evidenceRef` for this occurrence. Use a stable, opaque reference to the original member report or a source you already verified. Keep it with the request for retries. The reference identifies the request and grants no permission. Inspect `created`, `existing`, `held`, or `corrected`. Read back the Task independently for `created` or `existing` and keep the returned `correction` input when present. If Work Pi stages a card, leave the exact call for the member to decide.
-4. Use the actual date for each repeat. If the writer holds a possible same-day match, read the candidate Tasks. Reuse a Task when the evidence shows the same completion. When the evidence proves separate work from every candidate, retry with the original facts and the held result's `distinctFrom` unchanged. If a later hold shows changed candidates, review them again. Ask only for the missing fact, such as whether two reports describe the same job or when an undated Task was done.
-5. For a lost recording reply, re-read the Project Tasks and retry with the original facts and `evidenceRef` to recover the receipt. If the member asks to withdraw an erroneous occurrence, send its returned `correction` unchanged to `entity.correct_maintenance_occurrence` from a member session. Work Pi leaves this correction to the member. Read back the Task to verify it is no longer live after `corrected`. If the correction reply was lost, re-read the Task and resend that same correction if the outcome is still unclear. A held correction requires review of the changed Task or dependency. A Task reused from history can lack a correction input. Keep held and historical Tasks in place while resolving them.
-6. For planned work, list the Project's live Tasks once (`entity_read` `{ action: "list", input: { entity: "task", filters: { projectId } } }`) and compare actions and subjects before editing. Use ordinary Task writes for plans and member-confirmed undated records. Send independent Task writes in one `entity.commands` (or `cubby call --batch`) and inspect each ordered result. Resubmit `not_started`, review `failed`, and re-read Project Tasks before resending a write with an unknown outcome.
-7. Receive or move Inventory only when asked. Read the Product and Location (`entity_read` `{ action: "get", input: { entity, id } }`), avoid duplicates, and use `1 each` only when proved. Record an unknown-cost prior acquisition as an Expense with `cost: null` and no `date`.
+Resolve the serviced Product by exact identity with `entity_read.resolve` or `product_enrichment_read.bulk_product_candidates`. Distinguish supplies from the item serviced. Verify manuals via `search_read.documents` and `image_read.read_document_text`. Create an owned Product once with verified identifiers and model. Record Price separately for a real offer.
 
-Read back a completed Task with `entity_read.get` and `resultDetail: "full"`. Confirm `completedOn`, `status`, `projectId`, and `subjectProductId`. For a correction, use `missing: "null"` to verify absence. Read back other affected rows in batched `entity_read` (`action: "list"`, `filters: { ids }`) or Code Mode. Confirm Inventory quantity and Location. Report skipped inventory or unresolved identity plainly.
+## Completed work
+
+Call `entity.record_maintenance_occurrence` with `projectId`, `name`, `trade`, `completedOn`, optional `subjectProductId` and a stable opaque `evidenceRef` identifying the original verified report. Keep the request and returned `correction`. Leave staged Pi decisions to the member.
+
+- After a lost reply, reread Project Tasks and retry unchanged.
+- For `created` or `existing`, verify status, date, Project and Product via `entity_read.get` with `resultDetail: "full"`.
+- For `held`, read candidates. Reuse matching work. Only when evidence proves separate work from every candidate, retry the original request with the returned `distinctFrom` unchanged. Review changed candidates again. Ask only for missing facts.
+- Only on explicit member request, use a member session to send the exact correction to `entity.correct_maintenance_occurrence`. After `corrected`, verify absence with `missing: "null"`. If uncertain, reread and retry unchanged. Preserve held or historical Tasks without a safe correction.
+
+## Plans and supplies
+
+List Project Tasks first. Use ordinary Task writes for plans and confirmed undated work. Batch independent writes in `entity.commands`. Inspect each result, retry `not_started`, review failures and reread uncertain outcomes.
+
+Receive or move Inventory only when requested. Verify Product, Location and quantity before and after. Avoid duplicates. For unknown prior cost use an Expense with null cost and omit date. Report skipped Inventory or unresolved identity.

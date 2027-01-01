@@ -198,6 +198,31 @@ async function readFields(
 const operationOf = ({ tool, action, input }: MemberPiCall) =>
   recognizeSafeMemberOperation(`${tool}.${action}`, input);
 
+function maintenanceHoldDetails(
+  input: MemberPiCall["input"],
+  receipt: string | null,
+) {
+  // Reuse the occurrence facts with the writer's current revisions. Both are
+  // bounded by the maintenance schemas and fit in a single transcript message.
+  const { distinctFrom: _reviewed, ...facts } = input;
+  return `\n  Request: ${JSON.stringify(facts)}\n  Receipt: ${receipt}`;
+}
+
+function renderToolAnswer(
+  call: MemberPiCall,
+  operation: ReturnType<typeof operationOf>,
+  answer: CubbyToolAnswer,
+) {
+  const label = `${call.tool}.${call.action} →`;
+  if (!answer.ok)
+    return `${label} refused: ${answer.error.slice(0, MAX_TOOL_TEXT)}`;
+  if (operation?.kind !== "maintenance")
+    return `${label} ${textOf(answer.value)}`;
+  if (answer.value.status === "held")
+    return `${label} held${maintenanceHoldDetails(call.input, JSON.stringify(answer.value))}`;
+  return `${label} ${textOf(answer.value, MEMBER_PI_RECEIPT_MAX)}`;
+}
+
 type FailedToolAnswer = Extract<CubbyToolAnswer, { ok: false }>;
 
 class MaintenanceToolError extends Error {
@@ -437,9 +462,14 @@ function renderPrompt(input: {
     .slice(-20)
     .map((change) => {
       const label = `- ${change.id.slice(0, 8)} ${change.call.tool}.${change.call.action} ${change.status}`;
-      if (change.status !== "held") return `${label}: ${change.summary}`;
-      const { distinctFrom: _reviewed, ...facts } = change.call.input;
-      return `${label}\n  Request: ${textOf(facts)}\n  Receipt: ${change.receipt}`;
+      if (change.status === "held")
+        return `${label}${maintenanceHoldDetails(change.call.input, change.receipt)}`;
+      if (
+        change.status === "already_recorded" ||
+        change.status === "already_withdrawn"
+      )
+        return `${label}: ${change.receipt}`;
+      return `${label}: ${change.error ?? change.summary}`;
     })
     .join("\n");
   return [
@@ -603,7 +633,8 @@ export async function sendPiMessage(
         }
         summary = call.summary;
         const args = { action: call.action, input };
-        const operation = operationOf({ tool: call.tool, ...args });
+        const request = { tool: call.tool, ...args };
+        const operation = operationOf(request);
         const invokeLocked = (
           tx: HandlerContext["db"],
           maintenance?: MaintenanceRecord,
@@ -637,13 +668,9 @@ export async function sendPiMessage(
           answer = await callTool(call.tool, args);
         }
         summary = "";
-        const toolTextLimit =
-          operation?.kind === "maintenance"
-            ? MEMBER_PI_RECEIPT_MAX
-            : MAX_TOOL_TEXT;
         lines.push({
           role: "tool",
-          text: `${call.tool}.${call.action} → ${answer.ok ? textOf(answer.value, toolTextLimit) : `refused: ${answer.error.slice(0, MAX_TOOL_TEXT)}`}`,
+          text: renderToolAnswer(request, operation, answer),
         });
       }
       if (next.extract) lines.push(await extractFor(next.extract));
@@ -723,6 +750,23 @@ async function settleOnThrow<T>(
 const refusedApproval = (detail: string) =>
   createAppError("MACHINERY_DECISION_NOT_OFFERED", detail);
 
+function approvalOutcomeText(change: MemberPiChange) {
+  switch (change.status) {
+    case "applied":
+      return "The change was applied.";
+    case "already_recorded":
+      return "Maintenance was already recorded.";
+    case "already_withdrawn":
+      return "Maintenance was already withdrawn.";
+    case "held":
+      return change.error ?? "Maintenance recording held.";
+    default:
+      return change.error
+        ? `The write failed. ${change.error}`
+        : "The write failed.";
+  }
+}
+
 /** Apply or reject one pending card. The stored call runs exactly as staged. */
 export async function decidePiChange(
   context: HandlerContext,
@@ -773,6 +817,18 @@ export async function decidePiChange(
       status: "failed",
       error: error.slice(0, 2000),
     }));
+  const logOutcome = async (
+    change: MemberPiChange,
+    outcome = approvalOutcomeText(change),
+  ) => {
+    await appendPiMessages(db, session.runId, [
+      {
+        role: "tool",
+        text: `Member approved ${change.call.tool}.${change.call.action}. ${outcome}`,
+      },
+    ]);
+    return change;
+  };
   const change = await settleOnThrow(
     async () => {
       if (operation?.kind === "maintenance") {
@@ -878,18 +934,12 @@ export async function decidePiChange(
         }),
       );
     },
-    (error) =>
-      fail(
-        `The write's outcome is unknown; read the record before retrying. ${errorText(error)}`,
-      ),
-  );
-  await appendPiMessages(db, session.runId, [
-    {
-      role: "tool",
-      text: `Member ${change.status === "applied" ? "approved" : "approved, but the write failed:"} ${change.call.tool}.${change.call.action}${change.error ? ` ${change.error}` : ""}`,
+    async (error) => {
+      const detail = `The write's outcome is unknown. Read the record before retrying. ${errorText(error)}`;
+      await logOutcome(await fail(detail), detail);
     },
-  ]);
-  return change;
+  );
+  return logOutcome(change);
 }
 
 /**

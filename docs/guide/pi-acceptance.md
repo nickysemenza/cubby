@@ -269,6 +269,14 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Logging completed maintenance · G1, G2, G6, G8
+
+In a scripted local replay, two identical generic Task requests left Pi waiting on one approval. Two connected agents repeated the same work through single and batch creates and produced four Tasks. Generic creates still allow separate chores.
+
+With the maintenance operation, Pi recorded two dates without approval. Repeating the first request through Pi and both connected agents returned the same Task. A different report for that day paused for review. After correction, redelivery left the Task withdrawn. Independent reads checked each outcome.
+
+These cases exercised registered tools and disposable PostgreSQL. Model choice, total calls in a live conversation, latency, cost and comparative human effort remain unmeasured.
+
 ### Scheduled product research · J3–J5 and J7
 
 Use `5d778e89fd` as the baseline. Replay the same saved receipt, public
