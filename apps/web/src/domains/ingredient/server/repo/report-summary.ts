@@ -1,67 +1,41 @@
 import type { ReportBlock, ReportTime } from "@cubby/schemas/entity-report";
 import { minorToMoney } from "@cubby/schemas/values/money";
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { z } from "zod";
 
 import { unitPriceText } from "~/domains/price/server/repo/price";
 import type { Database } from "~/server/db";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { price, product, vendor } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-const rankedRow = z.object({
-  id: z.string(),
-  name: z.string(),
-  count: z.coerce.number().int().nonnegative(),
-  total: z.coerce.number().int().nonnegative(),
-  latest: z.string().nullable(),
-});
+import { rankedPurchaseRecords } from "~/server/lib/ranked-purchase-records";
+
 export async function ingredientSellersSummary(
   db: Database,
   code: string,
 ): Promise<ReportBlock[]> {
   const id = await resolveOrThrow(db, "ingredient", code);
-  const result = await unwrapDb(db).execute(
+  return rankedPurchaseRecords(
+    db,
+    "v",
     sql`
-    SELECT v."shortcode" AS id, v."name", count(DISTINCT p.id)::int AS count,
-      count(*) OVER ()::int AS total, max(p.date)::text AS latest
     FROM "Product" product
     JOIN "Expense" e ON e."productId" = product.id AND ${notDeleted("e")}
     JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
     JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
     WHERE product."ingredientId" = ${id} AND ${notDeleted("product")}
-      AND ${sql.raw(actualExpenseSql("e"))}
-    GROUP BY v.id, v."shortcode", v.name
-    ORDER BY count(DISTINCT p.id) DESC, max(p.date) DESC NULLS LAST, v."shortcode"
-    LIMIT 3
-  `,
-    "objects",
-  );
-  const rows = rankedRow.array().parse(result);
-  return [
+    `,
     {
-      kind: "records",
-      rows: rows.map((row) => ({
-        entity: "vendor",
-        id: row.id,
-        title: row.name,
-        trailing: countLabel(row.count, "purchase"),
-        time: row.latest
-          ? ({ kind: "date", value: row.latest } satisfies ReportTime)
-          : undefined,
-        lines: [
-          { text: row.latest ? "Last purchase" : "Purchase date not recorded" },
-        ],
-      })),
-      totalCount: rows[0]?.total ?? 0,
+      entity: "vendor",
+      dateLine: (latest) =>
+        latest ? "Last purchase" : "Purchase date not recorded",
       connection: {
         source: { entityKind: "ingredient", entityId: code },
         viewKey: "vendors",
       },
       empty: "No purchases of its products yet.",
     },
-  ];
+  );
 }
 
 /** What each seller asks for this ingredient's products, newest first. */

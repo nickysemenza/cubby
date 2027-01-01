@@ -4,7 +4,7 @@ import type {
   PlotQueryOutput,
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
-import { type ReactNode, useMemo, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useMemo, useState } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
 import { formatCount } from "~/lib/number-format";
@@ -852,6 +852,69 @@ function createPlotSelectionHandlers(opts: {
     canSelect,
     canDrillAny: Boolean(onInspect || onSeriesClick),
     interactive: Boolean(onSeriesClick || onInspect || onBucketClick),
+  };
+}
+
+/** Enter locks and highlights a bucket, then opens evidence on the next press. */
+function plotBucketKeyDown({
+  periods,
+  buckets,
+  index,
+  locked,
+  selection,
+  series,
+  hasSeriesClick,
+  onSelect,
+  onDrillSeries,
+  onDrill,
+  onBucketClick,
+}: {
+  periods: readonly string[];
+  buckets: PlotQueryOutput["buckets"];
+  index: number;
+  locked: boolean;
+  selection: SeriesCursor;
+  series: PlotSeriesOut | null;
+  hasSeriesClick: boolean;
+  onSelect?: (series: PlotSeriesOut, index: number) => void;
+  onDrillSeries?: (series: PlotSeriesOut, index: number) => void;
+  onDrill?: (index: number) => void;
+  onBucketClick?: (index: number, bucket: PlotBucket) => void;
+}) {
+  return (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key !== "Enter" ||
+      event.target instanceof HTMLButtonElement ||
+      event.target instanceof HTMLAnchorElement
+    ) {
+      return;
+    }
+    const targetIndex = index >= 0 ? index : periods.length - 1;
+    const period = periods[targetIndex];
+    if (period === undefined) return;
+
+    if (locked && index >= 0) {
+      if (series && onDrillSeries && canInspectPlotSeries(series)) {
+        event.preventDefault();
+        event.stopPropagation();
+        onDrillSeries(series, index);
+      } else if (onDrill) {
+        event.preventDefault();
+        event.stopPropagation();
+        onDrill(index);
+      }
+      return;
+    }
+
+    if (hasSeriesClick && series) {
+      event.preventDefault();
+      event.stopPropagation();
+      selection.lock(period);
+      onSelect?.(series, targetIndex);
+      return;
+    }
+    const bucket = buckets[targetIndex];
+    if (bucket) onBucketClick?.(targetIndex, bucket);
   };
 }
 
@@ -2179,51 +2242,19 @@ function PlotMainChart({
       className="relative h-[260px] min-w-0 rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring sm:h-(--plot-height)"
       style={{ ["--plot-height" as string]: `${height}px` }}
       onPointerLeave={timeAxis ? selection.leave : undefined}
-      onKeyDownCapture={(event) => {
-        if (event.key !== "Enter") return;
-        if (
-          event.target instanceof HTMLButtonElement ||
-          event.target instanceof HTMLAnchorElement
-        ) {
-          return;
-        }
-        const targetIndex = cursorAt >= 0 ? cursorAt : periods.length - 1;
-        const period = periods[targetIndex];
-        if (period === undefined) return;
-
-        // Enter on an already-locked bucket opens its records when inspectable.
-        if (locked && cursorAt >= 0) {
-          if (
-            keyboardTargetSeries &&
-            canInspectPlotSeries(keyboardTargetSeries) &&
-            onDrillSeries
-          ) {
-            event.preventDefault();
-            event.stopPropagation();
-            onDrillSeries(keyboardTargetSeries, cursorAt);
-            return;
-          }
-          if (onDrill) {
-            event.preventDefault();
-            event.stopPropagation();
-            onDrill(cursorAt);
-          }
-          return;
-        }
-
-        // First Enter on a highlight-first chart locks the bucket and highlights it.
-        if (hasSeriesClick && keyboardTargetSeries) {
-          event.preventDefault();
-          event.stopPropagation();
-          selection.lock(period);
-          select(keyboardTargetSeries, targetIndex);
-          return;
-        }
-        if (onBucketClick) {
-          const bucket = data.buckets[targetIndex];
-          if (bucket) onBucketClick(targetIndex, bucket);
-        }
-      }}
+      onKeyDownCapture={plotBucketKeyDown({
+        periods,
+        buckets: data.buckets,
+        index: cursorAt,
+        locked,
+        selection,
+        series: keyboardTargetSeries,
+        hasSeriesClick,
+        onSelect: select,
+        onDrillSeries,
+        onDrill,
+        onBucketClick,
+      })}
     >
       {highlightResolution.summary ? (
         <output aria-live="polite" className="sr-only">
@@ -2658,43 +2689,18 @@ function PlotLanesView({
       ) : (
         <div
           className="relative rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring"
-          onKeyDownCapture={(event) => {
-            if (event.key !== "Enter") return;
-            if (
-              event.target instanceof HTMLButtonElement ||
-              event.target instanceof HTMLAnchorElement
-            ) {
-              return;
-            }
-            const targetIndex = index >= 0 ? index : periods.length - 1;
-            const period = periods[targetIndex];
-            if (period === undefined) return;
-
-            if (locked && index >= 0) {
-              if (
-                keyboardTargetSeries &&
-                canInspectPlotSeries(keyboardTargetSeries) &&
-                onDrillSeries
-              ) {
-                event.preventDefault();
-                event.stopPropagation();
-                onDrillSeries(keyboardTargetSeries, index);
-              }
-              return;
-            }
-
-            if (hasSeriesClick && keyboardTargetSeries) {
-              event.preventDefault();
-              event.stopPropagation();
-              selection.lock(period);
-              onSelect?.(keyboardTargetSeries, targetIndex);
-              return;
-            }
-            if (onBucketClick) {
-              const targetBucket = data.buckets[targetIndex];
-              if (targetBucket) onBucketClick(targetIndex, targetBucket);
-            }
-          }}
+          onKeyDownCapture={plotBucketKeyDown({
+            periods,
+            buckets: data.buckets,
+            index,
+            locked,
+            selection,
+            series: keyboardTargetSeries,
+            hasSeriesClick,
+            onSelect,
+            onDrillSeries,
+            onBucketClick,
+          })}
         >
           {highlightResolution.summary ? (
             <output aria-live="polite" className="sr-only">

@@ -31,13 +31,11 @@ import type {
   RecipeYield,
   StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
-import { searchableEntitySchema } from "@cubby/schemas/search";
 import {
   and,
   asc,
   eq,
   getTableName,
-  ilike,
   inArray,
   isNotNull,
   isNull,
@@ -87,7 +85,6 @@ import {
   normalizeTitle,
 } from "~/lib/recipe-normalization";
 import { recipeOutSignature } from "~/lib/recipe-signature";
-import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   getDb,
@@ -100,7 +97,7 @@ import {
   galleryBinding,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
-import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   relations,
@@ -146,13 +143,16 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { recipeListLabels } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
-import { anyTokenTagMatchSql } from "~/server/generic/search/repo/search-lexical";
 import {
   resolveAllOrThrow,
   resolveAllPresent,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import {
+  findLexicalCandidatesBatch,
+  lexicalCandidateRow,
+} from "~/server/lib/lexical-candidate-batch";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import {
@@ -753,13 +753,7 @@ export const findHouseholdRecipesByExactTitles = async (
   }));
 };
 
-const LEXICAL_RECIPE_BATCH_CHUNK = 40;
-
-const lexicalRecipeRowSchema = z.object({
-  key: z.string(),
-  id: z.string(),
-  shortcode: z.string(),
-  name: z.string(),
+const lexicalRecipeRowSchema = lexicalCandidateRow.extend({
   cookbookId: z.string().nullable(),
 });
 
@@ -767,100 +761,30 @@ const lexicalRecipeRowSchema = z.object({
  * Batched Postgres trigram + FTS top-K recipe title shortlist for Stage 0
  * ambiguous sub-recipe resolution.
  */
-export const findLexicalRecipeCandidatesBatch = async (
+export const findLexicalRecipeCandidatesBatch = (
   db: Database | DrizzleTransaction,
   queries: readonly string[],
   limitPerQuery = 10,
   excludeRecipeId?: RecipeId,
-): Promise<Map<string, HouseholdRecipeMatch[]>> => {
-  const uniqueQueries = [
-    ...new Set(queries.map((q) => q.trim()).filter((q) => q.length > 0)),
-  ];
-  const byQuery = new Map<string, HouseholdRecipeMatch[]>();
-  if (uniqueQueries.length === 0) return byQuery;
-
-  for (
-    let offset = 0;
-    offset < uniqueQueries.length;
-    offset += LEXICAL_RECIPE_BATCH_CHUNK
-  ) {
-    const chunk = uniqueQueries.slice(
-      offset,
-      offset + LEXICAL_RECIPE_BATCH_CHUNK,
-    );
-    const arms = chunk.flatMap((query) => {
-      const normalized = normalizeSearchText(query);
-      if (!normalized) return [];
-      const tagMatch = anyTokenTagMatchSql(
-        "sd",
-        searchableEntitySchema.enum.recipe,
-        query,
-      );
-      const predicates = [
-        ilike(recipe.name, ilikeContains(normalized)),
-        sql`to_tsvector('english', ${recipe.name}) @@ plainto_tsquery('english', ${normalized})`,
-        sql`similarity(lower(${recipe.name}), ${normalized}) >= 0.3`,
-        ...(tagMatch
-          ? [
-              sql`EXISTS (
-                SELECT 1
-                FROM "SearchDocument" sd
-                WHERE ${notDeleted("sd")}
-                  AND sd."entityKind" = ${searchableEntitySchema.enum.recipe}
-                  AND sd."entityId" = ${recipe.id}
-                  AND ${tagMatch}
-              )`,
-            ]
-          : []),
-      ];
-      return [
-        sql`(
-          SELECT
-            ${query}::text AS "key",
-            ${recipe.id}::text AS "id",
-            ${recipe.shortcode} AS "shortcode",
-            ${recipe.name} AS "name",
-            ${recipe.cookbookId}::text AS "cookbookId",
-            row_number() OVER (
-              ORDER BY
-                (lower(btrim(${recipe.name})) = ${normalized}) DESC,
-                similarity(lower(${recipe.name}), ${normalized}) DESC,
-                ${recipe.name} ASC
-            ) AS "rank"
-          FROM ${recipe}
-          WHERE ${and(
-            notDeleted(recipe),
-            excludeRecipeId ? ne(recipe.id, excludeRecipeId) : undefined,
-            or(...predicates),
-          )}
-          ORDER BY "rank"
-          LIMIT ${limitPerQuery}
-        )`,
-      ];
-    });
-
-    if (arms.length === 0) continue;
-    const raw = await unwrapDb(db).execute(
-      sql`SELECT "key", "id", "shortcode", "name", "cookbookId" FROM (${sql.join(arms, sql` UNION ALL `)}) candidates ORDER BY "key", "rank"`,
-      "objects",
-    );
-    for (const row of z.array(lexicalRecipeRowSchema).parse(raw)) {
-      const candidate: HouseholdRecipeMatch = {
-        id: parseEntityId("recipe", row.id),
-        shortcode: parseShortcodeFor("recipe", row.shortcode),
-        name: row.name,
-        cookbookId: row.cookbookId
-          ? parseEntityId("cookbook", row.cookbookId)
-          : null,
-      };
-      const existing = byQuery.get(row.key);
-      if (existing) existing.push(candidate);
-      else byQuery.set(row.key, [candidate]);
-    }
-  }
-
-  return byQuery;
-};
+): Promise<Map<string, HouseholdRecipeMatch[]>> =>
+  findLexicalCandidatesBatch(db, queries, {
+    table: recipe,
+    kind: "recipe",
+    limitPerQuery,
+    minSimilarity: 0.3,
+    exactName: sql`lower(btrim(${recipe.name}))`,
+    filter: excludeRecipeId ? ne(recipe.id, excludeRecipeId) : undefined,
+    select: sql`${recipe.cookbookId}::text AS "cookbookId"`,
+    rowSchema: lexicalRecipeRowSchema,
+    toCandidate: (row) => ({
+      id: parseEntityId("recipe", row.id),
+      shortcode: parseShortcodeFor("recipe", row.shortcode),
+      name: row.name,
+      cookbookId: row.cookbookId
+        ? parseEntityId("cookbook", row.cookbookId)
+        : null,
+    }),
+  });
 
 /** Match totalsPreview exactly so hidden scalar previews never drive sorting.
  * Published legacy values stay readable while the catch-up job replaces them. */
