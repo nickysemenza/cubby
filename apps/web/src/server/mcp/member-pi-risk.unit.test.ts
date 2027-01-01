@@ -94,11 +94,26 @@ describe("member Pi risk", () => {
       classifyMemberPiCall(
         {
           ...request,
-          args: { ...maintenance, distinctFromTaskIds: ["TSK-2ABC"] },
+          args: {
+            ...maintenance,
+            distinctFrom: [{ taskId: "TSK-2ABC", revision: "a".repeat(64) }],
+          },
         },
         session,
       ),
     ).toMatchObject({ risk: "approve", reason: "distinct_maintenance" });
+    expect(
+      classifyMemberPiCall(
+        {
+          ...request,
+          args: {
+            ...maintenance,
+            distinctFrom: [{ taskId: "TSK-2ABC", revision: "stale-id-only" }],
+          },
+        },
+        session,
+      ),
+    ).toMatchObject({ risk: "never", reason: "unreviewed_field" });
     expect(
       classifyMemberPiCall({ ...request, declared: "approve" }, session).risk,
     ).toBe("approve");

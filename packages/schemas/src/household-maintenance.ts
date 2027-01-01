@@ -3,6 +3,7 @@ import { operationReceiptKey, plainDate } from "./base-entity";
 import {
   productShortcode,
   projectShortcode,
+  sha256HexSchema,
   taskShortcode,
 } from "./identifier-fields";
 import { tradeSchema } from "./task-fields";
@@ -14,6 +15,13 @@ const evidenceRef = operationReceiptKey.describe(
   "Stable reference to this occurrence's evidence. Identifies a replay and provides no authority.",
 );
 
+export const maintenanceCandidateReviewLimit = 50;
+
+const distinctFrom = z
+  .array(z.strictObject({ taskId: taskShortcode, revision: sha256HexSchema }))
+  .min(1)
+  .max(maintenanceCandidateReviewLimit);
+
 export const recordMaintenanceOccurrenceInput = z.strictObject({
   projectId: projectShortcode,
   name: z.string().trim().min(1).max(500),
@@ -21,13 +29,10 @@ export const recordMaintenanceOccurrenceInput = z.strictObject({
   completedOn: plainDate,
   subjectProductId: productShortcode.optional(),
   evidenceRef,
-  distinctFromTaskIds: z
-    .array(taskShortcode)
-    .min(1)
-    .max(50)
+  distinctFrom: distinctFrom
     .optional()
     .describe(
-      "When the evidence explicitly establishes separate same-day work, list every matching Task shortcode reviewed.",
+      "Copy the held result's distinctFrom unchanged after the evidence establishes separate work from every listed Task.",
     ),
 });
 
@@ -56,6 +61,7 @@ export const maintenanceOccurrenceOut = z.discriminatedUnion("status", [
     status: z.literal("held"),
     projectId: projectShortcode,
     taskIds: z.array(taskShortcode).optional(),
+    distinctFrom: distinctFrom.optional(),
     reason: z.enum([
       "project_missing",
       "subject_missing",

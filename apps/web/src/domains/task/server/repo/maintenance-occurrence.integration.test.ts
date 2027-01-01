@@ -33,7 +33,13 @@ import {
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
 
-import { createTask, deleteTasks, readTask, updateTask } from "./crud";
+import {
+  createTask,
+  deleteTasks,
+  moveTask,
+  readTask,
+  updateTask,
+} from "./crud";
 import {
   correctMaintenanceOccurrence,
   recordMaintenanceOccurrence,
@@ -106,6 +112,13 @@ describe("maintenance occurrences", () => {
     });
     if (winner.status !== "created") throw new Error(JSON.stringify(winner));
     expect(loser).toEqual({ ...winner, status: "existing" });
+    expect(
+      await recordMaintenanceOccurrence(
+        ctx.db,
+        { ...facts, name: facts.name.toUpperCase() },
+        actor("second-client"),
+      ),
+    ).toEqual(loser);
     expect(await readTask(ctx.db, winner.taskId)).toMatchObject({
       status: "done",
       name: facts.name,
@@ -237,20 +250,34 @@ describe("maintenance occurrences", () => {
         ),
     });
     if (winner.status !== "created") throw new Error(JSON.stringify(winner));
+    if (loser.status !== "held" || !loser.distinctFrom)
+      throw new Error(JSON.stringify(loser));
     expect(loser).toEqual({
       status: "held",
       projectId: facts.projectId,
       reason: "ambiguous_same_day",
       taskIds: [winner.taskId],
+      distinctFrom: [{ taskId: winner.taskId, revision: expect.any(String) }],
     });
     const nextDay = await created({
       ...facts,
       completedOn: "2030-03-03",
       evidenceRef: "evidence:next-day",
     });
+    const staleFacts = {
+      ...differentEvidence,
+      evidenceRef: "evidence:stale-distinction",
+    };
+    const stale = await recordMaintenanceOccurrence(
+      ctx.db,
+      staleFacts,
+      ctx.actor,
+    );
+    if (stale.status !== "held" || !stale.distinctFrom)
+      throw new Error(JSON.stringify(stale));
     const repeat = await created({
       ...differentEvidence,
-      distinctFromTaskIds: [winner.taskId],
+      distinctFrom: loser.distinctFrom,
     });
     expect(repeat.taskId).not.toBe(winner.taskId);
     expect(await readTask(ctx.db, repeat.taskId)).toMatchObject({
@@ -263,14 +290,149 @@ describe("maintenance occurrences", () => {
       await recordMaintenanceOccurrence(
         ctx.db,
         {
-          ...differentEvidence,
-          evidenceRef: "evidence:stale-distinction",
-          distinctFromTaskIds: [winner.taskId],
+          ...staleFacts,
+          distinctFrom: stale.distinctFrom,
         },
         ctx.actor,
       ),
     ).toMatchObject({ status: "held", reason: "ambiguous_same_day" });
     expect(await getDb(ctx.db).select().from(task)).toHaveLength(3);
+  });
+
+  it.each([
+    {
+      mismatch: "missing incoming subject",
+      omitSubject: "second",
+      trade: "mechanical",
+    },
+    {
+      mismatch: "missing existing subject",
+      omitSubject: "first",
+      trade: "mechanical",
+    },
+    { mismatch: "different trade", omitSubject: null, trade: "appliances" },
+  ] as const)(
+    "holds a simultaneous paraphrase with $mismatch",
+    async ({ omitSubject, trade }) => {
+      const subject = await seedEntity(ctx.db, "product", {
+        name: "Synthetic filter housing",
+      });
+      const facts = await input({
+        subjectProductId: omitSubject === "first" ? undefined : subject.id,
+      });
+      const paraphrase = {
+        ...facts,
+        name: "Fit a fresh cartridge",
+        trade,
+        evidenceRef: "evidence:cartridge-paraphrase",
+        subjectProductId: omitSubject === "second" ? undefined : subject.id,
+      };
+      const { winner, loser } = await raceUniqueInsert(ctx, {
+        winner: ({ releaseSignal, markWinnerReady }) =>
+          withTransaction(ctx.db, async (tx) => {
+            const result = await recordMaintenanceOccurrence(
+              tx,
+              facts,
+              actor("first-client"),
+            );
+            markWinnerReady();
+            await releaseSignal;
+            return result;
+          }),
+        loser: () =>
+          recordMaintenanceOccurrence(
+            ctx.db,
+            paraphrase,
+            actor("second-client"),
+          ),
+      });
+      if (winner.status !== "created") throw new Error(JSON.stringify(winner));
+      expect(loser).toMatchObject({
+        status: "held",
+        reason: "ambiguous_same_day",
+        taskIds: [winner.taskId],
+      });
+      expect(await getDb(ctx.db).select().from(task)).toHaveLength(1);
+    },
+  );
+
+  it("records same-day work on separately identified Products", async () => {
+    const firstSubject = await seedEntity(ctx.db, "product", {
+      name: "Synthetic first filter housing",
+    });
+    const secondSubject = await seedEntity(ctx.db, "product", {
+      name: "Synthetic second filter housing",
+    });
+    const facts = await input({ subjectProductId: firstSubject.id });
+    const first = await created(facts);
+    const second = await created({
+      ...facts,
+      evidenceRef: "evidence:separate-subject",
+      subjectProductId: secondSubject.id,
+    });
+    expect(first.taskId).not.toBe(second.taskId);
+    expect(await readTask(ctx.db, second.taskId)).toMatchObject({
+      completedOn: facts.completedOn,
+      subjectProductId: secondSubject.id,
+    });
+    expect(await getDb(ctx.db).select().from(task)).toHaveLength(2);
+  });
+
+  it("holds a stale separate-work decision across an ordinary Task rename", async () => {
+    const subject = await seedEntity(ctx.db, "product", {
+      name: "Synthetic filter housing",
+    });
+    const facts = await input({ subjectProductId: subject.id });
+    const logged = await created(facts);
+    const distinct = {
+      ...facts,
+      name: "Fit a fresh cartridge",
+      evidenceRef: "evidence:distinct-same-day",
+    };
+    const reviewed = await recordMaintenanceOccurrence(
+      ctx.db,
+      distinct,
+      ctx.actor,
+    );
+    if (reviewed.status !== "held" || !reviewed.distinctFrom)
+      throw new Error(JSON.stringify(reviewed));
+    expect(reviewed).toMatchObject({
+      status: "held",
+      reason: "ambiguous_same_day",
+      taskIds: [logged.taskId],
+    });
+    const retry = { ...distinct, distinctFrom: reviewed.distinctFrom };
+    const changedRequest = await recordMaintenanceOccurrence(
+      ctx.db,
+      { ...retry, evidenceRef: "evidence:other-distinct-request" },
+      ctx.actor,
+    );
+    expect(changedRequest).toMatchObject({
+      status: "held",
+      reason: "ambiguous_same_day",
+      taskIds: [logged.taskId],
+    });
+    const { loser: committed } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withTransaction(ctx.db, async (tx) => {
+          await moveTask(tx, logged.taskId, { name: distinct.name }, ctx.actor);
+          markWinnerReady();
+          await releaseSignal;
+        }),
+      loser: () => recordMaintenanceOccurrence(ctx.db, retry, ctx.actor),
+    });
+    expect(committed).toMatchObject({
+      status: "held",
+      reason: "ambiguous_same_day",
+      taskIds: [logged.taskId],
+    });
+    if (committed.status !== "held" || !committed.distinctFrom)
+      throw new Error(JSON.stringify(committed));
+    expect(committed.distinctFrom).not.toEqual(reviewed.distinctFrom);
+    expect(await readTask(ctx.db, logged.taskId)).toMatchObject({
+      name: distinct.name,
+    });
+    expect(await getDb(ctx.db).select().from(task)).toHaveLength(1);
   });
 
   it("holds conflicting facts even when the same evidence arrives for a different Project", async () => {
@@ -318,13 +480,19 @@ describe("maintenance occurrences", () => {
       projectId: facts.projectId,
       taskIds: [manual.id],
       reason: "ambiguous_same_day",
+      distinctFrom: [{ taskId: manual.id, revision: expect.any(String) }],
     };
-    expect(
-      await recordMaintenanceOccurrence(ctx.db, facts, actor("first-client")),
-    ).toEqual(expected);
+    const reviewed = await recordMaintenanceOccurrence(
+      ctx.db,
+      facts,
+      actor("first-client"),
+    );
+    expect(reviewed).toEqual(expected);
+    if (reviewed.status !== "held" || !reviewed.distinctFrom)
+      throw new Error(JSON.stringify(reviewed));
     expect(
       await recordMaintenanceOccurrence(ctx.db, facts, actor("second-client")),
-    ).toEqual(expected);
+    ).toEqual(reviewed);
     expect(
       await correctMaintenanceOccurrence(
         ctx.db,
@@ -347,7 +515,7 @@ describe("maintenance occurrences", () => {
     expect(await readTask(ctx.db, manual.id)).toMatchObject({ status: "done" });
     const distinct = await created({
       ...facts,
-      distinctFromTaskIds: [manual.id],
+      distinctFrom: reviewed.distinctFrom,
     });
     expect(distinct.taskId).not.toBe(manual.id);
     expect(

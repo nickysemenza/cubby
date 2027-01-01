@@ -259,7 +259,7 @@ function maintenanceRecord(
       "outside_session",
       "Select the Project in the session before recording maintenance.",
     );
-  if (maintenance.distinctFromTaskIds)
+  if (maintenance.distinctFrom)
     return decide(
       "approve",
       "distinct_maintenance",

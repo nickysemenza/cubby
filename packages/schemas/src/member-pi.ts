@@ -126,6 +126,9 @@ const memberPiChangeStatus = z.enum([
   /** Approved; its writer is running. A crash leaves the outcome to read back. */
   "applying",
   "applied",
+  "already_recorded",
+  "already_withdrawn",
+  "held",
   /** Undo is running. */
   "undoing",
   "rejected",
@@ -146,6 +149,9 @@ const memberPiCall = z.object({
 });
 export type MemberPiCall = z.infer<typeof memberPiCall>;
 
+/** Room for all revision tokens from a held maintenance request. */
+export const MEMBER_PI_RECEIPT_MAX = 6000;
+
 /** A change the member sees: an approval card while pending, an Undo row once applied. */
 export const memberPiChange = z.object({
   id: z.string(),
@@ -158,8 +164,8 @@ export const memberPiChange = z.object({
   records: z.array(z.string()).max(50),
   provenance: memberPiProvenance,
   undo: memberPiUndo.nullable(),
-  /** The writer's answer once applied, truncated. */
-  receipt: z.string().max(4000).nullable(),
+  /** The writer's answer after dispatch. */
+  receipt: z.string().max(MEMBER_PI_RECEIPT_MAX).nullable(),
   error: z.string().nullable(),
   createdAt: z.string(),
   decidedAt: z.string().nullable(),

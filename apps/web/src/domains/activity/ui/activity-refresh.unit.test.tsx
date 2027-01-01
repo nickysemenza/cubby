@@ -145,6 +145,84 @@ it("reports a failed end beside the End action after a failed send", async () =>
   expect(screen.getByText("Send was rejected")).toBeVisible();
 });
 
+it.each([
+  {
+    status: "already_recorded",
+    label: "Already recorded",
+    receiptStatus: "existing",
+    error: null,
+  },
+  {
+    status: "already_withdrawn",
+    label: "Already withdrawn",
+    receiptStatus: "corrected",
+    error: null,
+  },
+  {
+    status: "held",
+    label: "Held",
+    receiptStatus: "held",
+    error: "Maintenance recording held (ambiguous_same_day).",
+  },
+])(
+  "shows maintenance approval as $label without a Task link or Undo",
+  async ({ status, label, receiptStatus, error }) => {
+    const run = "RUN-AAA2";
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation !== "memberPi.read") throw new Error(operation);
+      return {
+        ok: true,
+        data: {
+          run,
+          status: "active",
+          records: [],
+          messages: [],
+          tainted: true,
+          changes: [
+            {
+              id: "synthetic-change",
+              status,
+              call: {
+                tool: "entity",
+                action: "record_maintenance_occurrence",
+                input: { name: "Change filter" },
+              },
+              classification: {
+                risk: "approve",
+                reason: "tainted_session",
+                detail: "The session read untrusted content.",
+              },
+              summary: "Recorded the filter change.",
+              records: [],
+              provenance: "untrusted",
+              undo: null,
+              receipt: JSON.stringify({
+                status: receiptStatus,
+                projectId: "PRJ-2ABC",
+                taskId: "TSK-2ABC",
+              }),
+              error,
+              createdAt: "2030-03-02",
+              decidedAt: "2030-03-02",
+            },
+          ],
+        },
+      };
+    });
+    render(<MemberPi run={run} records={[]} />, { wrapper: harness.wrapper });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "1 change in this session" }),
+    );
+    const card = within(screen.getByRole("article"));
+    expect(card.getByText(label)).toBeVisible();
+    expect(card.getByText("Change filter")).toBeVisible();
+    expect(card.queryByRole("alert")?.textContent ?? null).toBe(error);
+    expect(card.queryByText("Recorded the filter change.")).toBeNull();
+    expect(card.queryByRole("link")).toBeNull();
+    expect(card.queryByRole("button", { name: /Undo/u })).toBeNull();
+  },
+);
+
 it("returns a fallback retailer to its first page when the previous retailer disappears", async () => {
   let removed = false;
   const offsets: number[] = [];

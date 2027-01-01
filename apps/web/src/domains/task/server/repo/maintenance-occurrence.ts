@@ -4,6 +4,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   correctMaintenanceOccurrenceInput,
   type CorrectMaintenanceOccurrenceInput,
+  maintenanceCandidateReviewLimit,
   maintenanceNameKey as normalizedName,
   type MaintenanceOccurrenceOut,
   recordMaintenanceOccurrenceInput,
@@ -18,7 +19,15 @@ import {
   type TaskShortcode,
 } from "@cubby/schemas/identifiers";
 import type { Trade } from "@cubby/schemas/task-fields";
-import { and, eq, getColumnTable, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getColumnTable,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -48,6 +57,7 @@ type Tx = DrizzleTransaction;
 type OperationDb = Database | Tx;
 type Held = Extract<MaintenanceOccurrenceOut, { status: "held" }>;
 type RecordInput = z.output<typeof recordMaintenanceOccurrenceInput>;
+type DistinctFrom = NonNullable<RecordInput["distinctFrom"]>;
 
 const factsSchema = recordMaintenanceOccurrenceInput
   .pick({ name: true, trade: true, completedOn: true, projectId: true })
@@ -220,37 +230,98 @@ async function sameDayCandidates(
   subjectId: ProductId | null,
   input: RecordInput,
 ) {
-  return tx
-    .select(completionFields)
-    .from(task)
-    .where(
-      and(
-        notDeleted(task),
-        eq(effectiveProject, projectId),
-        or(
-          eq(task.completedOn, input.completedOn),
-          and(isNull(task.completedOn), eq(task.status, "done")),
+  // Two identified subjects can establish different work on the same day.
+  // A missing subject, a different title or a different trade cannot.
+  const sameOrUnknownSubject = subjectId
+    ? or(
+        eq(effectiveSubject, subjectId),
+        notExists(
+          tx
+            .select({ id: product.id })
+            .from(product)
+            .where(and(eq(product.id, effectiveSubject), notDeleted(product))),
         ),
-        or(
-          eq(sql`lower(btrim(${task.name}))`, normalizedName(input.name)),
-          subjectId
-            ? and(
-                eq(effectiveSubject, subjectId),
-                eq(effectiveTrade, input.trade),
-              )
-            : undefined,
+      )
+    : undefined;
+  return (
+    tx
+      .select(completionFields)
+      .from(task)
+      .where(
+        and(
+          notDeleted(task),
+          eq(effectiveProject, projectId),
+          or(
+            and(eq(task.completedOn, input.completedOn), sameOrUnknownSubject),
+            and(
+              isNull(task.completedOn),
+              eq(task.status, "done"),
+              or(
+                eq(sql`lower(btrim(${task.name}))`, normalizedName(input.name)),
+                subjectId
+                  ? and(
+                      eq(effectiveSubject, subjectId),
+                      eq(effectiveTrade, input.trade),
+                    )
+                  : undefined,
+              ),
+            ),
+          ),
         ),
-      ),
-    )
-    .orderBy(task.shortcode)
-    .limit(51);
+      )
+      .orderBy(task.shortcode)
+      .limit(maintenanceCandidateReviewLimit + 1)
+      // Ordinary edits use Task row locks independently of the Project lock.
+      .for("share")
+  );
 }
 
-function distinctFromCandidates(input: RecordInput, taskIds: TaskShortcode[]) {
-  const distinct = new Set(input.distinctFromTaskIds);
-  return (
-    distinct.size === taskIds.length && taskIds.every((id) => distinct.has(id))
+function reviewedSameCandidates(reviewed: DistinctFrom, current: DistinctFrom) {
+  const revisions = new Map(
+    reviewed.map(({ taskId, revision }) => [taskId, revision]),
   );
+  return (
+    reviewed.length === current.length &&
+    current.every(({ taskId, revision }) => revisions.get(taskId) === revision)
+  );
+}
+
+async function checkCandidates(
+  tx: Tx,
+  projectId: ProjectId,
+  subjectId: ProductId | null,
+  input: RecordInput,
+  facts: Facts,
+  evidenceKey: string,
+): Promise<Held | null> {
+  const candidates = await sameDayCandidates(tx, projectId, subjectId, input);
+  const taskIds = candidates.map(({ shortcode }) =>
+    taskShortcode.parse(shortcode),
+  );
+  if (candidates.some(({ completedOn }) => completedOn === null))
+    return held(input.projectId, "undated_candidate", taskIds);
+  if (!candidates.length)
+    return input.distinctFrom
+      ? held(
+          input.projectId,
+          "task_changed",
+          input.distinctFrom.map(({ taskId }) => taskId),
+        )
+      : null;
+
+  const result = held(input.projectId, "ambiguous_same_day", taskIds);
+  if (candidates.length > maintenanceCandidateReviewLimit) return result;
+  const request = { ...facts, name: normalizedName(facts.name) };
+  const distinctFrom = await Promise.all(
+    candidates.map(async (candidate) => ({
+      taskId: taskShortcode.parse(candidate.shortcode),
+      revision: await sha256CanonicalJson({ evidenceKey, request, candidate }),
+    })),
+  );
+  return input.distinctFrom &&
+    reviewedSameCandidates(input.distinctFrom, distinctFrom)
+    ? null
+    : { ...result, distinctFrom };
 }
 
 async function attachAuditMarker(
@@ -286,7 +357,7 @@ export async function recordMaintenanceOccurrence(
   actor: ActorContext,
 ): Promise<MaintenanceOccurrenceOut> {
   const input = recordMaintenanceOccurrenceInput.parse(rawInput);
-  const { evidenceRef, distinctFromTaskIds, ...fields } = input;
+  const { evidenceRef, distinctFrom: _reviewed, ...fields } = input;
   const facts = {
     ...fields,
     subjectProductId: fields.subjectProductId ?? null,
@@ -347,18 +418,15 @@ export async function recordMaintenanceOccurrence(
       };
     }
 
-    const candidates = await sameDayCandidates(tx, projectId, subjectId, input);
-    const taskIds = candidates.map(({ shortcode }) =>
-      taskShortcode.parse(shortcode),
+    const hold = await checkCandidates(
+      tx,
+      projectId,
+      subjectId,
+      input,
+      facts,
+      evidenceKey,
     );
-    if (candidates.some(({ completedOn }) => completedOn === null))
-      return held(input.projectId, "undated_candidate", taskIds);
-    if (
-      distinctFromTaskIds
-        ? !distinctFromCandidates(input, taskIds)
-        : candidates.length > 0
-    )
-      return held(input.projectId, "ambiguous_same_day", taskIds);
+    if (hold) return hold;
 
     const { entityId, shortcode } = await createTask.withOutput(
       async (receipt) => receipt,

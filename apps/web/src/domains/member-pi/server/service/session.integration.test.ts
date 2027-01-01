@@ -5,7 +5,10 @@
  * Every record and message is synthetic.
  */
 import { buildActorContext } from "@cubby/schemas/context";
-import type { RecordMaintenanceOccurrenceInput } from "@cubby/schemas/household-maintenance";
+import {
+  maintenanceOccurrenceOut,
+  type RecordMaintenanceOccurrenceInput,
+} from "@cubby/schemas/household-maintenance";
 import type { MemberPiModelStep } from "@cubby/schemas/member-pi";
 import { testUserId } from "@cubby/schemas/testing";
 import { workRecordChecksOutput } from "@cubby/schemas/work-queue";
@@ -22,6 +25,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { auditLog, run as runTable, task } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
+import { memberSessionAgent } from "~/server/lib/member-actor";
 import { withCubbyTools } from "~/server/mcp/member-pi-client";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -120,6 +124,56 @@ describe("member Pi sessions", () => {
       completedOn: "2030-03-02",
       evidenceRef: "synthetic:filter-change:2030-03-02",
     } satisfies RecordMaintenanceOccurrenceInput;
+  }
+
+  async function memberTool({ tool, action, input }: ScriptedCall) {
+    const { port } = ports([]);
+    const ctx = context();
+    const clientId = "synthetic-connected-client";
+    const answer = await port.tools(
+      {
+        channel: "mcp",
+        credential: "mcp-token",
+        context: {
+          ...ctx,
+          actorContext: {
+            ...ctx.actorContext,
+            channel: "mcp",
+            agentId: memberSessionAgent(clientId),
+            oauthClientId: clientId,
+          },
+        },
+        client: null,
+        delegation: null,
+        budget: null,
+        session: null,
+        responseHeaders: new Headers(),
+      },
+      "",
+      (call) => call(tool, { action, input }),
+    );
+    if (!answer.ok) throw new Error(answer.error);
+    return answer.value;
+  }
+
+  async function reviewDistinct(
+    facts: RecordMaintenanceOccurrenceInput,
+    taskId: string,
+  ) {
+    const hold = maintenanceOccurrenceOut.parse(
+      await memberTool(recordMaintenance(facts)),
+    );
+    expect(hold).toMatchObject({
+      status: "held",
+      reason: "ambiguous_same_day",
+      taskIds: [taskId],
+      distinctFrom: [
+        { taskId, revision: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+      ],
+    });
+    if (hold.status !== "held" || !hold.distinctFrom)
+      throw new Error("Missing review revisions");
+    return { ...facts, distinctFrom: hold.distinctFrom };
   }
 
   it("records maintenance once with Run attribution and lets the member undo the created Task", async () => {
@@ -254,6 +308,89 @@ describe("member Pi sessions", () => {
     expect(retried.changes[0]?.undo).toMatchObject({ kind: "maintenance" });
   });
 
+  it.each([
+    { withdrawn: false, status: "already_recorded", receiptStatus: "existing" },
+    {
+      withdrawn: true,
+      status: "already_withdrawn",
+      receiptStatus: "corrected",
+    },
+  ])(
+    "settles an approved maintenance replay as $status",
+    async ({ withdrawn, status, receiptStatus }) => {
+      const facts = await maintenance();
+      const { run } = await startPiSession(ctx.db, ctx.actor, [
+        facts.projectId,
+      ]);
+      const { port } = ports([
+        step([], {
+          extract: {
+            record: facts.projectId,
+            question: "Read the Project notes",
+          },
+          done: false,
+        }),
+        step([recordMaintenance(facts)]),
+      ]);
+      const proposed = await sendPiMessage(
+        context(),
+        run,
+        "Record the reported completion",
+        port,
+      );
+      expect(proposed.tainted).toBe(true);
+      expect(proposed.changes).toHaveLength(1);
+      const pending = proposed.changes[0]!;
+      expect(pending).toMatchObject({
+        status: "pending",
+        classification: { reason: "tainted_session" },
+        undo: null,
+      });
+
+      const recorded = maintenanceOccurrenceOut.parse(
+        await memberTool(recordMaintenance(facts)),
+      );
+      if (recorded.status !== "created")
+        throw new Error("Missing created Task");
+      const correction = withdrawn
+        ? await memberTool({
+            tool: "entity",
+            action: "correct_maintenance_occurrence",
+            input: recorded.correction,
+          })
+        : {};
+      expect(correction).toMatchObject(
+        withdrawn ? { status: "corrected", taskId: recorded.taskId } : {},
+      );
+
+      const approved = await decidePiChange(
+        context(),
+        { run, change: pending.id, decision: "approve" },
+        port,
+      );
+      const saved = await getDb(ctx.db)
+        .select({ shortcode: task.shortcode, deletedAt: task.deletedAt })
+        .from(task)
+        .where(eq(task.name, facts.name));
+      const deleted = expect.any(Date);
+      expect(saved).toEqual([
+        {
+          shortcode: recorded.taskId,
+          deletedAt: withdrawn ? deleted : null,
+        },
+      ]);
+      expect(approved).toMatchObject({
+        status,
+        undo: null,
+        error: null,
+        receipt: expect.stringContaining(`"status":"${receiptStatus}"`),
+      });
+      expect((await readPiSession(ctx.db, ctx.actor, run)).changes).toEqual([
+        approved,
+      ]);
+    },
+  );
+
   it("requires a member decision for a distinct repeat and refuses approval after the Project lease closes", async () => {
     const facts = await maintenance();
     const sibling = await chore();
@@ -271,15 +408,11 @@ describe("member Pi sessions", () => {
     const undo = first.changes[0]?.undo;
     if (!undo || !("kind" in undo))
       throw new Error("Missing maintenance correction");
-    const { port: proposalPort } = ports([
-      step([
-        recordMaintenance({
-          ...facts,
-          evidenceRef: "synthetic:separate-filter-change",
-          distinctFromTaskIds: [undo.taskId],
-        }),
-      ]),
-    ]);
+    const distinct = await reviewDistinct(
+      { ...facts, evidenceRef: "synthetic:separate-filter-change" },
+      undo.taskId,
+    );
+    const { port: proposalPort } = ports([step([recordMaintenance(distinct)])]);
     const proposed = await sendPiMessage(
       context(),
       run,
@@ -337,15 +470,11 @@ describe("member Pi sessions", () => {
     const undo = first.changes[0]?.undo;
     if (!undo || !("kind" in undo))
       throw new Error("Missing maintenance correction");
-    const { port: proposalPort } = ports([
-      step([
-        recordMaintenance({
-          ...facts,
-          evidenceRef: "synthetic:second-evidenced-filter-change",
-          distinctFromTaskIds: [undo.taskId],
-        }),
-      ]),
-    ]);
+    const distinct = await reviewDistinct(
+      { ...facts, evidenceRef: "synthetic:second-evidenced-filter-change" },
+      undo.taskId,
+    );
+    const { port: proposalPort } = ports([step([recordMaintenance(distinct)])]);
     const proposed = await sendPiMessage(
       context(),
       run,
@@ -378,6 +507,74 @@ describe("member Pi sessions", () => {
     expect(
       await getDb(ctx.db).select().from(task).where(eq(task.name, facts.name)),
     ).toHaveLength(2);
+  });
+
+  it("holds a distinct maintenance approval when a reviewed candidate now describes the proposed work", async () => {
+    const subject = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic filter",
+    });
+    const facts = {
+      ...(await maintenance()),
+      subjectProductId: subject.shortcode,
+    };
+    const candidate = maintenanceOccurrenceOut.parse(
+      await memberTool(
+        recordMaintenance({ ...facts, name: "Clean the filter housing" }),
+      ),
+    );
+    if (candidate.status !== "created")
+      throw new Error("Missing maintenance candidate");
+
+    const distinct = await reviewDistinct(
+      { ...facts, evidenceRef: "synthetic:separate-filter-work" },
+      candidate.taskId,
+    );
+    const { run } = await startPiSession(ctx.db, ctx.actor, [facts.projectId]);
+    const { port, prompts } = ports([
+      step([recordMaintenance(distinct)]),
+      step([]),
+    ]);
+    const proposed = await sendPiMessage(
+      context(),
+      run,
+      "Review the separate filter work",
+      port,
+    );
+    expect(proposed.changes).toHaveLength(1);
+    const pending = proposed.changes[0]!;
+    expect(pending).toMatchObject({
+      status: "pending",
+      classification: { reason: "distinct_maintenance" },
+    });
+
+    await memberTool(rename(candidate.taskId, distinct.name));
+    const approved = await decidePiChange(
+      context(),
+      { run, change: pending.id, decision: "approve" },
+      port,
+    );
+    expect(approved).toMatchObject({
+      status: "held",
+      error: "Maintenance recording held (ambiguous_same_day).",
+      undo: null,
+    });
+    const held = maintenanceOccurrenceOut.parse(JSON.parse(approved.receipt!));
+    if (held.status !== "held" || !held.distinctFrom)
+      throw new Error("Missing fresh review revisions");
+    expect(held.distinctFrom).toEqual([
+      {
+        taskId: candidate.taskId,
+        revision: expect.not.stringMatching(distinct.distinctFrom[0]!.revision),
+      },
+    ]);
+    await sendPiMessage(context(), run, "What changed?", port);
+    expect(prompts.at(-1)).toContain(held.distinctFrom[0]!.revision);
+    expect(prompts.at(-1)).toContain(distinct.evidenceRef);
+    const saved = await getDb(ctx.db)
+      .select({ shortcode: task.shortcode, deletedAt: task.deletedAt })
+      .from(task)
+      .where(eq(task.name, distinct.name));
+    expect(saved).toEqual([{ shortcode: candidate.taskId, deletedAt: null }]);
   });
 
   async function taskName(id: string) {

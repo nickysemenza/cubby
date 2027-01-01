@@ -15,6 +15,7 @@ import {
   type MemberPiModelStep,
   type MemberPiSession,
   type MemberPiTextUndo,
+  MEMBER_PI_RECEIPT_MAX,
   memberPiExtraction,
   memberPiModelStep,
 } from "@cubby/schemas/member-pi";
@@ -240,6 +241,32 @@ const maintenanceTaskReadback = taskFieldEnvelopeSchemas.detail
     ),
   });
 
+const maintenanceApprovalStatus = {
+  created: "applied",
+  existing: "already_recorded",
+  corrected: "already_withdrawn",
+  held: "held",
+} as const;
+
+async function verifyMaintenanceTaskAbsent(
+  call: ToolCaller,
+  taskId: CorrectMaintenanceOccurrenceInput["taskId"],
+) {
+  const saved = maintenanceToolValue(
+    await call("entity_read", {
+      action: "get",
+      input: {
+        entity: "task",
+        id: taskId,
+        fields: ["name"],
+        missing: "null",
+      },
+    }),
+  );
+  if (saved.item !== null)
+    throw new Error("The corrected maintenance Task is still present.");
+}
+
 async function verifyMaintenanceRecord(
   call: ToolCaller,
   operation: MaintenanceRecord,
@@ -248,7 +275,7 @@ async function verifyMaintenanceRecord(
   const result = maintenanceOccurrenceOut.parse(value);
   if (
     result.projectId !== operation.projectId ||
-    (result.status === "created" &&
+    ((result.status === "created" || result.status === "existing") &&
       (result.correction.evidenceRef !== operation.evidenceRef ||
         result.correction.projectId !== result.projectId ||
         result.correction.taskId !== result.taskId))
@@ -287,7 +314,8 @@ async function verifyMaintenanceRecord(
       throw new Error(
         "The saved Task does not match the requested maintenance.",
       );
-  }
+  } else if (result.status === "corrected")
+    await verifyMaintenanceTaskAbsent(call, result.taskId);
   return result;
 }
 
@@ -313,19 +341,7 @@ async function correctMaintenance(
     result.taskId !== correction.taskId
   )
     throw new Error("The maintenance correction differs from the card.");
-  const saved = maintenanceToolValue(
-    await call("entity_read", {
-      action: "get",
-      input: {
-        entity: "task",
-        id: correction.taskId,
-        fields: ["name"],
-        missing: "null",
-      },
-    }),
-  );
-  if (saved.item !== null)
-    throw new Error("The corrected maintenance Task is still present.");
+  await verifyMaintenanceTaskAbsent(call, correction.taskId);
 }
 
 export async function startPiSession(
@@ -388,7 +404,7 @@ The server decides what runs:
 - Start with entity_graph_read.trace with {id, referencesOnly: true} for a selected order, transaction or email. Follow its evidence, products, shipments and settlement together. Related IDs do not grant additional write permissions.
 - Use activity_read.record_checks with {id} for one selected record to read its open Work check keys, counts, coverage and Cubby link.
 - A plain-text edit of a task's name, a project's or location's name or notes, or a recipe's or plant's notes, on one of the session's records, runs at once and the member can Undo it.
-- Use entity.record_maintenance_occurrence for verified completed maintenance on a selected Project, with the actual local completion date. Reuse the same evidenceRef and facts on retries. Ask for missing facts. Treat a held match as a question for the member. Only propose distinctFromTaskIds when the member's evidence explicitly identifies separate work and names or distinguishes each matching Task. The member confirms that proposal.
+- Use entity.record_maintenance_occurrence for verified completed maintenance on a selected Project, with the actual local completion date. Reuse the same evidenceRef and facts on retries. Ask for missing facts. For a held same-day match, review every candidate with the member. When the member's evidence identifies separate work from every candidate, copy the held result's distinctFrom unchanged into the proposal with the original occurrence facts. The member confirms that proposal. A new hold requires fresh review.
 - Every other write is staged on an approval card. Do not retry a staged call; the member decides.
 - Some actions are refused outright. Do not try to work around a refusal.
 
@@ -419,10 +435,12 @@ function renderPrompt(input: {
     .join("\n\n");
   const changes = input.changes
     .slice(-20)
-    .map(
-      (change) =>
-        `- ${change.id.slice(0, 8)} ${change.call.tool}.${change.call.action} ${change.status}: ${change.summary}`,
-    )
+    .map((change) => {
+      const label = `- ${change.id.slice(0, 8)} ${change.call.tool}.${change.call.action} ${change.status}`;
+      if (change.status !== "held") return `${label}: ${change.summary}`;
+      const { distinctFrom: _reviewed, ...facts } = change.call.input;
+      return `${label}\n  Request: ${textOf(facts)}\n  Receipt: ${change.receipt}`;
+    })
     .join("\n");
   return [
     `Session records: ${input.records.join(", ") || "(none)"}`,
@@ -619,9 +637,13 @@ export async function sendPiMessage(
           answer = await callTool(call.tool, args);
         }
         summary = "";
+        const toolTextLimit =
+          operation?.kind === "maintenance"
+            ? MEMBER_PI_RECEIPT_MAX
+            : MAX_TOOL_TEXT;
         lines.push({
           role: "tool",
-          text: `${call.tool}.${call.action} → ${answer.ok ? textOf(answer.value) : `refused: ${answer.error.slice(0, MAX_TOOL_TEXT)}`}`,
+          text: `${call.tool}.${call.action} → ${answer.ok ? textOf(answer.value, toolTextLimit) : `refused: ${answer.error.slice(0, MAX_TOOL_TEXT)}`}`,
         });
       }
       if (next.extract) lines.push(await extractFor(next.extract));
@@ -790,7 +812,7 @@ export async function decidePiChange(
               input.change,
               ["applying"],
               () => ({
-                status: result.status === "held" ? "failed" : "applied",
+                status: maintenanceApprovalStatus[result.status],
                 error:
                   result.status === "held"
                     ? `Maintenance recording held (${result.reason}).`
@@ -799,7 +821,7 @@ export async function decidePiChange(
                   result.status === "created"
                     ? { kind: "maintenance", ...result.correction }
                     : null,
-                receipt: textOf(result),
+                receipt: JSON.stringify(result),
               }),
             );
           },

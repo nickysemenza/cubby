@@ -24,7 +24,7 @@ export const taskContract = defineContract(
     recordMaintenanceOccurrence: mutation({
       exposure: "capability",
       description:
-        "Record one verified, dated household maintenance completion in its Project. Reuse the same evidenceRef and facts on retry. When a same-day match is held, provide distinctFromTaskIds only after the original evidence establishes separate work and you have reviewed all matching Tasks. A created result includes a correction input. Read back the returned Task independently.",
+        "Record one verified, dated household maintenance completion in its Project. Reuse the same evidenceRef and facts on retry. When a same-day match is held, review every listed Task against the original evidence. If the evidence establishes separate work, retry with the returned distinctFrom unchanged. A created result includes a correction input. Read back the returned Task independently.",
       input: recordMaintenanceOccurrenceInput,
       output: maintenanceOccurrenceOut,
       invalidates: ["task"],

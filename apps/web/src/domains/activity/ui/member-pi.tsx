@@ -22,6 +22,9 @@ const STATUS_LABEL: Record<MemberPiChange["status"], string> = {
   pending: "Needs your approval",
   applying: "Applying",
   applied: "Applied",
+  already_recorded: "Already recorded",
+  already_withdrawn: "Already withdrawn",
+  held: "Held",
   undoing: "Undoing",
   rejected: "Rejected",
   undone: "Undone",
@@ -296,6 +299,11 @@ function ChangeCard({
   actions: React.ReactNode;
 }) {
   const undo = change.undo;
+  const maintenanceOutcome =
+    change.status === "already_recorded" ||
+    change.status === "already_withdrawn" ||
+    change.status === "held";
+  const name = change.call.input.name;
   return (
     <article className="flex flex-col gap-1.5 rounded-control border px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -310,11 +318,17 @@ function ChangeCard({
         ) : null}
       </div>
       <p>
-        <ShortcodeProse>{change.summary}</ShortcodeProse>
+        <ShortcodeProse>
+          {maintenanceOutcome && typeof name === "string"
+            ? name
+            : change.summary}
+        </ShortcodeProse>
       </p>
-      <p className="text-xs text-muted-foreground">
-        {change.classification.detail}
-      </p>
+      {maintenanceOutcome ? null : (
+        <p className="text-xs text-muted-foreground">
+          {change.classification.detail}
+        </p>
+      )}
       {undo && "kind" in undo ? (
         <p className="text-xs">
           Logged Task <EntityRefLink entity="task" id={undo.taskId} />
