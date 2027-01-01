@@ -1,3 +1,5 @@
+import type { Entity } from "@cubby/schemas/entity";
+
 /** Product action availability reads the inherited category family. */
 export const PRODUCT_CATEGORY_ACTION_READ_FIELDS = ["categoryFeature"] as const;
 
@@ -26,3 +28,33 @@ export const EXPENSE_RECEIVE_READ_FIELDS = [
   "productId",
   "productName",
 ] as const;
+
+interface WebListWorkflow {
+  actions: readonly string[];
+  readFields?: readonly string[];
+}
+
+const receiptActions = ["findReceipt", "investigateOnly"] as const;
+
+/** Existing browser workflows offered on an ordinary list page. Contextual
+ * commands such as linking an Email from a Purchase section stay with that section. */
+export const webListWorkflows: Readonly<
+  Partial<Record<Entity, WebListWorkflow>>
+> = {
+  email: { actions: ["reclassify"] },
+  expense: { actions: [...receiptActions, "markPurchased"] },
+  financialTransaction: { actions: receiptActions },
+  inventory: { actions: ["discard", "adjustAmount"] },
+  product: {
+    actions: [...receiptActions, "linkArtists", "recordSale"],
+    readFields: PRODUCT_CATEGORY_ACTION_READ_FIELDS,
+  },
+  purchase: { actions: receiptActions },
+  recipe: { actions: ["duplicate"] },
+  shipment: {
+    actions: [...receiptActions, "findPurchase"],
+    readFields: SHIPMENT_INVESTIGATION_READ_FIELDS,
+  },
+  shopOrder: { actions: receiptActions },
+  task: { actions: ["createProjectFrom"] },
+};

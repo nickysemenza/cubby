@@ -5,11 +5,7 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 
-import {
-  PRODUCT_CATEGORY_ACTION_READ_FIELDS,
-  SHIPMENT_INVESTIGATION_READ_FIELDS,
-} from "~/entity/actions/action-read-fields";
-import type { ActionVerbId } from "~/entity/actions/action-verbs";
+import { webListWorkflows } from "~/entity/actions/action-read-fields";
 import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
 import type {
   DetailPresentation,
@@ -104,36 +100,6 @@ export async function entityDetailPresentation(
     }),
   };
 }
-
-interface WebListWorkflow {
-  actions: readonly ActionVerbId[];
-  readFields?: readonly string[];
-}
-
-const receiptActions = ["findReceipt", "investigateOnly"] as const;
-
-/** Existing browser workflows offered on an ordinary list page. Contextual
- * commands such as linking an Email from a Purchase section stay with that section. */
-export const webListWorkflows: Readonly<
-  Partial<Record<Entity, WebListWorkflow>>
-> = {
-  email: { actions: ["reclassify"] },
-  expense: { actions: [...receiptActions, "markPurchased"] },
-  financialTransaction: { actions: receiptActions },
-  inventory: { actions: ["discard", "adjustAmount"] },
-  product: {
-    actions: [...receiptActions, "linkArtists", "recordSale"],
-    readFields: PRODUCT_CATEGORY_ACTION_READ_FIELDS,
-  },
-  purchase: { actions: receiptActions },
-  recipe: { actions: ["duplicate"] },
-  shipment: {
-    actions: [...receiptActions, "findPurchase"],
-    readFields: SHIPMENT_INVESTIGATION_READ_FIELDS,
-  },
-  shopOrder: { actions: receiptActions },
-  task: { actions: ["createProjectFrom"] },
-};
 
 async function detailEditor(
   entity: EntityKernelEntity,
