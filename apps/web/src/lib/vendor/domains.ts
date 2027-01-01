@@ -30,6 +30,7 @@ export const SHARED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   "sendinblue.com",
   "shopifyemail.com",
   "sparkpostmail.com",
+  "squarespace.info",
   ...SHARED_COMMERCE_PLATFORM_DOMAINS,
 ]);
 
