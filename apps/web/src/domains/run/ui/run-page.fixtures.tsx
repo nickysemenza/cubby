@@ -293,7 +293,7 @@ export function emptyRunPageRead(
     case "entity.connectedRecordsPreview":
       return ok({ views: [] });
     case "workQueue.forRecord":
-      return ok({ items: [], counts: { open: 0, snoozed: 0 } });
+      return ok({ items: [] });
     case "auditLog.list":
       return ok({ entries: [] });
     default:

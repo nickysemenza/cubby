@@ -401,7 +401,7 @@ it("keeps one repair workflow on the page, preserves drafts across tabs and run 
     if (operation === "entityMedia.displayImages")
       return { ok: true, data: {} };
     if (operation === "workQueue.forRecord")
-      return { ok: true, data: { items: [], counts: { open: 0, snoozed: 0 } } };
+      return { ok: true, data: { items: [] } };
     if (operation === "entity.list")
       return {
         ok: true,
