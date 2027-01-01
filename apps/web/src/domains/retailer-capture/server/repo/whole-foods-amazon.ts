@@ -510,8 +510,6 @@ export async function explainWholeFoodsCaptureAuthority(
   const scope =
     record.kind === "purchase" ? purchase.shortcode : product.shortcode;
   const acceptedOrderNumber = sql`(ln.extraction->'candidate'->>'orderId')`;
-  const authority = wholeFoodsAuthoritySession(db, member);
-  const explanations: WholeFoodsLineExplanation[] = [];
   type WholeFoodsExplanationRow = {
     purchaseId: PurchaseId;
     purchaseShortcode: PurchaseShortcode;
@@ -521,25 +519,13 @@ export async function explainWholeFoodsCaptureAuthority(
     observationVendorId: VendorId;
     merchant: string | null;
     orderNumber: string | null;
-    observedAtText: string;
   };
-  let cursor: { observedAtText: string; expenseShortcode: string } | null =
-    null;
 
-  while (explanations.length < WHOLE_FOODS_EXPLANATION_LIMIT) {
-    const batch: { rows: WholeFoodsExplanationRow[] } = await repositoryQueries(
-      db,
-    ).execute<WholeFoodsExplanationRow>(sql`
-      SELECT
-        ranked."purchaseId",
-        ranked."purchaseShortcode",
-        ranked."expenseShortcode",
-        ranked."sellerVendorId",
-        ranked."purchaseAccountId",
-        ranked."observationVendorId",
-        ranked.merchant,
-        ranked."orderNumber",
-        ranked."observedAt"::text AS "observedAtText"
+  const { rows } = await repositoryQueries(
+    db,
+  ).execute<WholeFoodsExplanationRow>(
+    sql`
+      SELECT *
       FROM (
         SELECT DISTINCT ON (${expense.id})
           ${purchase.id} AS "purchaseId",
@@ -563,25 +549,17 @@ export async function explainWholeFoodsCaptureAuthority(
           AND ${possibleWholeFoodsPurchaseSql}
         ORDER BY ${expense.id}, ${sourceOrderObservation.createdAt} DESC, ${sourceOrderObservation.id}, ln."lineKey"
       ) ranked
-      ${
-        cursor
-          ? sql`WHERE (
-              ranked."observedAt" < ${cursor.observedAtText}::timestamp
-              OR (
-                ranked."observedAt" = ${cursor.observedAtText}::timestamp
-                AND ranked."expenseShortcode" > ${cursor.expenseShortcode}
-              )
-            )`
-          : sql``
-      }
       ORDER BY ranked."observedAt" DESC, ranked."expenseShortcode"
-      LIMIT ${WHOLE_FOODS_EXPLANATION_LIMIT}
-    `);
+    `,
+  );
 
-    const { rows } = batch;
-    if (!rows.length) break;
-    await authority.preload(rows);
-    for (const row of rows) {
+  const authority = wholeFoodsAuthoritySession(db, member);
+  const explanations: WholeFoodsLineExplanation[] = [];
+  const batchSize = 64;
+  for (let start = 0; start < rows.length; start += batchSize) {
+    const batch = rows.slice(start, start + batchSize);
+    await authority.preload(batch);
+    for (const row of batch) {
       const decision = await authority.read(row);
       if (decision.kind === "not_applicable") continue;
       // A direct receipt with an eligible account doesn't need Amazon proof.
@@ -591,14 +569,9 @@ export async function explainWholeFoodsCaptureAuthority(
         expenseShortcode: row.expenseShortcode,
         decision,
       });
-      if (explanations.length >= WHOLE_FOODS_EXPLANATION_LIMIT) break;
+      if (explanations.length === WHOLE_FOODS_EXPLANATION_LIMIT)
+        return explanations;
     }
-    if (rows.length < WHOLE_FOODS_EXPLANATION_LIMIT) break;
-    const last = rows.at(-1)!;
-    cursor = {
-      observedAtText: last.observedAtText,
-      expenseShortcode: last.expenseShortcode,
-    };
   }
   return explanations;
 }

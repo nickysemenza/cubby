@@ -24,6 +24,7 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
+import { logTestDatabaseQueries } from "~/server/testing/log-database-queries";
 
 import { readWorkAttempts } from "./work-attempts";
 
@@ -77,9 +78,9 @@ describe("record casebook Run attempts", () => {
     });
   }
 
-  async function read(owner: CaptureMember, code: string) {
+  async function read(owner: CaptureMember, code: string, database = ctx.db) {
     return withTransactionDatabase(
-      ctx.db,
+      database,
       async (db) =>
         workAttemptsOutput.parse(await readWorkAttempts(db, owner, code)),
       { accessMode: "read only" },
@@ -543,7 +544,7 @@ describe("record casebook Run attempts", () => {
     ]);
   });
 
-  it("surfaces an older eligible Amazon observation behind 12 newer direct Whole Foods receipts", async () => {
+  it("surfaces an older eligible Amazon observation behind 13 newer direct Whole Foods receipts", async () => {
     const owner = await member();
     const other = await anotherMember();
     const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
@@ -592,7 +593,7 @@ describe("record casebook Run attempts", () => {
     });
 
     let newestDirectShortcode: string | null = null;
-    for (let index = 0; index < 12; index++) {
+    for (let index = 0; index < 13; index++) {
       const directOrder = await insert(ctx.db, "purchase", {
         vendorId: seller.id,
         vendorAccountId: directAccount.id,
@@ -622,7 +623,9 @@ describe("record casebook Run attempts", () => {
       newestDirectShortcode = directOrder.shortcode;
     }
 
-    expect((await read(owner, food.shortcode)).wholeFoods).toEqual([
+    const { loggedDb, executedSql } = logTestDatabaseQueries(ctx.db);
+    const { wholeFoods } = await read(owner, food.shortcode, loggedDb);
+    expect(wholeFoods).toEqual([
       expect.objectContaining({
         purchaseShortcode: olderOrder.shortcode,
         expenseShortcode: olderLine.shortcode,
@@ -630,6 +633,11 @@ describe("record casebook Run attempts", () => {
         missingProof: null,
       }),
     ]);
+    expect(
+      executedSql.filter((statement) =>
+        /\bSELECT DISTINCT ON \("Expense"\."id"\)/u.test(statement),
+      ),
+    ).toHaveLength(1);
     expect(
       (await read(owner, newestDirectShortcode!)).wholeFoods,
     ).toBeUndefined();
