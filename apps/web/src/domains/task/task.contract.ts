@@ -1,5 +1,10 @@
 import { taskFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/task";
-import { maintenanceHistoryOut } from "@cubby/schemas/household-maintenance";
+import {
+  correctMaintenanceOccurrenceInput,
+  maintenanceHistoryOut,
+  maintenanceOccurrenceOut,
+  recordMaintenanceOccurrenceInput,
+} from "@cubby/schemas/household-maintenance";
 import * as schemas from "@cubby/schemas/project";
 import { z } from "zod";
 
@@ -15,6 +20,24 @@ export const taskContract = defineContract(
       input: schemas.taskFiltersSchema,
       output: maintenanceHistoryOut,
       cache: { tags: [["task"], ["project"], ["product"]] },
+    }),
+    recordMaintenanceOccurrence: mutation({
+      exposure: "capability",
+      description:
+        "Record one verified, dated household maintenance completion in its Project. Reuse the same evidenceRef and facts on retry. When a same-day match is held, review every listed Task against the original evidence. If the evidence establishes separate work, retry with the returned distinctFrom unchanged. A created result includes a correction input. Read back the returned Task independently.",
+      input: recordMaintenanceOccurrenceInput,
+      output: maintenanceOccurrenceOut,
+      invalidates: ["task"],
+    }),
+    correctMaintenanceOccurrence: mutation({
+      exposure: "capability",
+      destructive: true,
+      piRisk: "never",
+      description:
+        "Withdraw an erroneous Task created by record_maintenance_occurrence when the member explicitly requests it. Send the correction input returned by that operation unchanged. The writer holds corrections if the Task changed or acquired dependencies. Read back the Task independently to verify removal.",
+      input: correctMaintenanceOccurrenceInput,
+      output: maintenanceOccurrenceOut,
+      invalidates: ["task"],
     }),
     listActionable: query({
       exposure: "capability",

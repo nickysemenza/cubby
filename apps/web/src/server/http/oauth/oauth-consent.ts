@@ -2,7 +2,6 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import type { ConnectedApp } from "@cubby/schemas/oauth";
 import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 
-import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/domains/run/server/repo/agent-auth";
 import type { Database } from "~/server/db";
 import {
   oauthAccessToken,
@@ -11,6 +10,7 @@ import {
   oauthRefreshToken,
 } from "~/server/db/auth.schema";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/agent-delegation-token";
 
 /**
  * OAuth clients the user has granted access to — the MCP connectors
@@ -29,6 +29,27 @@ const lastActiveExpr = sql<Date | null>`(
   where ${oauthRefreshToken.clientId} = ${oauthConsent.clientId}
     and ${oauthRefreshToken.userId} = ${oauthConsent.userId}
 )`.mapWith(oauthRefreshToken.createdAt);
+
+/** The standing permission removed by Disconnect, including access-only grants. */
+export async function hasConnectedAppGrant(
+  db: Database,
+  userId: UserId,
+  clientId: string,
+): Promise<boolean> {
+  const [grant] = await unwrapDb(db)
+    .select({ id: oauthConsent.id })
+    .from(oauthConsent)
+    .innerJoin(oauthClient, eq(oauthClient.clientId, oauthConsent.clientId))
+    .where(
+      and(
+        eq(oauthConsent.clientId, clientId),
+        eq(oauthConsent.userId, userId),
+        sql`${oauthClient.disabled} is not true`,
+      ),
+    )
+    .limit(1);
+  return grant !== undefined;
+}
 
 export async function listConnectedApps(
   db: Database,
@@ -72,8 +93,9 @@ export async function listConnectedApps(
  *
  * The plugin's own `/oauth2/delete-consent` deletes only the consent row, which
  * would leave the client's refresh token live — it could keep minting access
- * tokens indefinitely and the "revoke" button would be a lie. So this drops the
- * consent *and* kills every credential, in one transaction.
+ * tokens indefinitely and the "revoke" button would be a lie. So this drops
+ * the member's consent rows for the client and kills every credential in one
+ * transaction.
  *
  * Dynamically-registered clients (every MCP connector — they self-register via
  * RFC 7591 and have no owner) are deleted outright once nobody consents to
@@ -89,17 +111,32 @@ export async function revokeConnectedApp(
     const [consent] = await tx
       .select({ clientId: oauthConsent.clientId })
       .from(oauthConsent)
+      .innerJoin(oauthClient, eq(oauthClient.clientId, oauthConsent.clientId))
       .where(
         and(eq(oauthConsent.id, consentId), eq(oauthConsent.userId, userId)),
       )
       .limit(1)
-      .for("update");
+      // One lock covers revokes selected through different consent rows.
+      .for("update", { of: oauthClient });
 
     // Not found, or not this user's — same answer either way, so a guessed id
     // can't distinguish the two.
     if (!consent) return { revoked: false };
 
     const { clientId } = consent;
+    const [removed] = await tx
+      .delete(oauthConsent)
+      .where(
+        and(
+          eq(oauthConsent.clientId, clientId),
+          eq(oauthConsent.userId, userId),
+          // A simultaneous Disconnect may have removed the selected consent
+          // while this transaction waited for the client lock.
+          sql`exists (select 1 from ${oauthConsent} where ${oauthConsent.id} = ${consentId})`,
+        ),
+      )
+      .returning({ id: oauthConsent.id });
+    if (!removed) return { revoked: false };
 
     // Delete the credentials outright rather than stamping `revoked`. Both stop
     // the client dead (a token that isn't in the table fails lookup), but a
@@ -123,8 +160,6 @@ export async function revokeConnectedApp(
           eq(oauthRefreshToken.userId, userId),
         ),
       );
-    await tx.delete(oauthConsent).where(eq(oauthConsent.id, consentId));
-
     // Only drop the client once nothing at all references it — another user's
     // consent or leftover tokens would both make the delete fail. Anything left
     // behind is picked up later by pruneOrphanedOAuthClients.

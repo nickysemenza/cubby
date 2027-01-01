@@ -10,6 +10,7 @@ import {
   classifyMemberPiCall,
   type MemberPiCallFacts,
   type MemberPiSessionFacts,
+  recognizeSafeMemberOperation,
 } from "./member-pi-risk";
 
 const leased: MemberPiSessionFacts = {
@@ -37,7 +38,99 @@ const rename = (
   data: Record<string, unknown> = { name: "Synthetic chore" },
 ) => call("entity.update", { entity: "task", id, data });
 
+const maintenance = {
+  projectId: "PRJ-2ABC",
+  name: "Change filter",
+  trade: "mechanical",
+  completedOn: "2030-03-02",
+  evidenceRef: "synthetic:filter-change:2030-03-02",
+};
+
 describe("member Pi risk", () => {
+  it("recognizes only the maintenance contract and the plain-text edit shape", () => {
+    expect(
+      recognizeSafeMemberOperation(
+        "entity.record_maintenance_occurrence",
+        maintenance,
+      ),
+    ).toMatchObject({ kind: "maintenance", projectId: maintenance.projectId });
+    expect(
+      recognizeSafeMemberOperation(rename().name, rename().args),
+    ).toMatchObject({ kind: "textEdit" });
+    expect(
+      recognizeSafeMemberOperation("entity.record_maintenance_occurrence", {
+        ...maintenance,
+        approved: true,
+      }),
+    ).toBeNull();
+    expect(
+      recognizeSafeMemberOperation("entity.update", {
+        ...rename().args,
+        commands: [],
+      }),
+    ).toBeNull();
+    expect(
+      recognizeSafeMemberOperation("entity.commands", {
+        commands: [rename().args],
+      }),
+    ).toBeNull();
+  });
+
+  it("honors leases, taint, explicit decisions and tool ceilings for maintenance", () => {
+    const session = { ...leased, leased: new Set([maintenance.projectId]) };
+    const request = call("entity.record_maintenance_occurrence", maintenance);
+    expect(classifyMemberPiCall(request, session)).toMatchObject({
+      risk: "auto",
+      reason: "maintenance",
+    });
+    expect(classifyMemberPiCall(request, leased)).toMatchObject({
+      risk: "never",
+      reason: "outside_session",
+    });
+    expect(
+      classifyMemberPiCall(request, { ...session, tainted: true }),
+    ).toMatchObject({ risk: "approve", reason: "tainted_session" });
+    expect(
+      classifyMemberPiCall(
+        {
+          ...request,
+          args: {
+            ...maintenance,
+            distinctFrom: [{ taskId: "TSK-2ABC", revision: "a".repeat(64) }],
+          },
+        },
+        session,
+      ),
+    ).toMatchObject({ risk: "approve", reason: "distinct_maintenance" });
+    expect(
+      classifyMemberPiCall(
+        {
+          ...request,
+          args: {
+            ...maintenance,
+            distinctFrom: [{ taskId: "TSK-2ABC", revision: "stale-id-only" }],
+          },
+        },
+        session,
+      ),
+    ).toMatchObject({ risk: "never", reason: "unreviewed_field" });
+    expect(
+      classifyMemberPiCall({ ...request, declared: "approve" }, session).risk,
+    ).toBe("approve");
+    expect(
+      classifyMemberPiCall({ ...request, declared: "never" }, session).risk,
+    ).toBe("never");
+    expect(
+      classifyMemberPiCall(
+        call("entity.correct_maintenance_occurrence", maintenance),
+        session,
+      ).risk,
+    ).toBe("never");
+    expect(
+      classifyMemberPiCall({ ...rename(), declared: "approve" }, leased).risk,
+    ).toBe("approve");
+  });
+
   it("grants auto only to a reversible text edit of a leased record in a clean session", () => {
     const decision = classifyMemberPiCall(rename(), leased);
     expect(decision).toMatchObject({ risk: "auto", reason: "reversible_edit" });

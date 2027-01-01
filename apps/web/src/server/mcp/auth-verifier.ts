@@ -11,6 +11,7 @@ const verifiedMcpClaimsSchema = z.object({
   sub: z.string().min(1).optional(),
   sid: z.string().optional(),
   azp: z.string().optional(),
+  client_id: z.string().optional(),
   aud: z.union([z.string(), z.array(z.string())]).optional(),
 });
 
@@ -63,7 +64,7 @@ export interface McpActor {
   userId: UserId;
   /** `sid` claim — the better-auth session the grant hangs off, if present. */
   sessionId: string | null;
-  /** OAuth authorized-party claim; absent only on legacy access tokens. */
+  /** Verified OAuth client identity, if the token names its client. */
   clientId: string | null;
   /** Present only for the private purchase-agent delegation credential. */
   purchaseAgentRunId?: string;
@@ -136,7 +137,7 @@ export function createMcpTokenVerifier({
     return {
       userId: userId.parse(payload.sub),
       sessionId: payload.sid ?? null,
-      clientId: payload.azp ?? null,
+      clientId: payload.azp ?? payload.client_id ?? null,
     };
   };
 }

@@ -201,6 +201,13 @@ function publicAuditChanges(
     { from?: AuditJsonValue; to?: AuditJsonValue }
   > = {};
   for (const [field, diff] of Object.entries(changes)) {
+    // Recovery receipts are internal metadata, not edits to Task fields.
+    if (
+      entityKind === "task" &&
+      (field === "maintenanceOccurrence" ||
+        field === "maintenanceOccurrenceCorrection")
+    )
+      continue;
     if (
       (entityKind === "purchase" && field === "statedTotal") ||
       (entityKind === "expense" && field === "cost") ||

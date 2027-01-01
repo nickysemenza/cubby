@@ -55,6 +55,8 @@ const memberControls = new Set<string>([
   "nutrition.import_from_url",
   "nutrition_read.scrape_url",
   "entity.delete",
+  "entity.record_maintenance_occurrence",
+  "entity.correct_maintenance_occurrence",
   "entity.bulk_discard",
   "product_enrichment.discard",
 ] satisfies CubbyMcpToolAction[]);
