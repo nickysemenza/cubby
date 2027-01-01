@@ -1920,36 +1920,20 @@ async function prepareShipmentPacket(
   };
 }
 
-// fallow-override-threshold-next-line maxCyclomatic=95 -- Candidate locks, evidence revalidation, and write admission follow the shipment transaction order.
-async function admitAndWriteShipment(
+type PreparedShipmentPacket = NonNullable<
+  Awaited<ReturnType<typeof prepareShipmentPacket>>
+>;
+type ShipmentIdentityCandidates = Awaited<
+  ReturnType<typeof loadIdentityCandidates>
+>;
+
+async function resolvePacketShipmentCandidate(
   tdb: Database,
-  context: PacketContext,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareShipmentPacket>>>,
-  state: PacketState,
+  { capture, ownerId, notificationDate, purchaseId }: PacketContext,
+  prepared: PreparedShipmentPacket,
 ) {
-  const {
-    input,
-    actor,
-    capture,
-    sourceKey,
-    ownerId,
-    notificationDate,
-    purchaseId,
-    submitted,
-  } = context;
   const database = getDb(tdb);
-  const {
-    packet,
-    suggestion,
-    carrier,
-    number,
-    packageKey,
-    binding,
-    sourceBindingAmbiguous,
-    extraTrackingNumbers,
-    references,
-    effectiveObservations,
-  } = prepared;
+  const { packet, number, references, effectiveObservations } = prepared;
   let { row } = prepared;
   const identity = await loadIdentityCandidates(
     tdb,
@@ -2019,6 +2003,26 @@ async function admitAndWriteShipment(
       retainedPackageAmbiguous = true;
     }
   }
+  return { row, identity, retainedPackageAmbiguous };
+}
+
+async function reviewPacketCarrierProjection(
+  tdb: Database,
+  prepared: PreparedShipmentPacket,
+  row: ShipmentRow | undefined,
+  identity: ShipmentIdentityCandidates,
+  notificationDate: PacketContext["notificationDate"],
+) {
+  const database = getDb(tdb);
+  const {
+    suggestion,
+    carrier,
+    number,
+    sourceBindingAmbiguous,
+    extraTrackingNumbers,
+    references,
+    effectiveObservations,
+  } = prepared;
   const existingDates = row
     ? identityWindowSchema.parse(
         (
@@ -2091,39 +2095,23 @@ async function admitAndWriteShipment(
         candidate.id !== currentRowId && !candidate.carrier_conflict,
     );
   }
-  const { candidate, ambiguity } = evaluatePacketAdmission({
-    row,
-    identity,
-    references,
-    distinctPackageEvidence: packet.distinctPackageEvidence,
-    purchaseId,
+  return {
     existingDates,
     carrierIssue,
-    retainedPackageAmbiguous,
     correctingCarrier,
+    projection,
     projectedCollision,
-  });
-  if (
-    ambiguity ||
-    observationTrackingConflict(
-      projection ?? { trackingNumber: number, extraTrackingNumbers },
-      // Replay may store a submitted scan as superseded. Validate that scan
-      // even when period checks use the retained revision.
-      packet.observations,
-    )
-  ) {
-    state.unresolvedPackages.push({
-      sourceShipmentKey: packet.sourceShipmentKey,
-      reason:
-        ambiguity ??
-        "An observation names a tracking number outside this parcel. Check the parcel and its handoff numbers.",
-    });
-    return;
-  }
-  if (candidate)
-    return constraintViolation(
-      "The final Shipment candidate must pass source and identity checks before association.",
-    );
+  };
+}
+
+async function admitPacketPurchaseAssociation(
+  tdb: Database,
+  { capture, ownerId, purchaseId }: PacketContext,
+  { packet, number, extraTrackingNumbers }: PreparedShipmentPacket,
+  row: ShipmentRow | undefined,
+  identity: ShipmentIdentityCandidates,
+  correctingCarrier: boolean,
+) {
   if (
     row &&
     !row.purchaseAssociationReviewed &&
@@ -2188,6 +2176,91 @@ async function admitAndWriteShipment(
     if (!exactMerchantMatch)
       await assertShipmentAssociation(tdb, row.id, purchaseId);
   }
+  return carrierNotice;
+}
+
+async function admitAndWriteShipment(
+  tdb: Database,
+  context: PacketContext,
+  prepared: PreparedShipmentPacket,
+  state: PacketState,
+) {
+  const {
+    input,
+    actor,
+    sourceKey,
+    ownerId,
+    notificationDate,
+    purchaseId,
+    submitted,
+  } = context;
+  const database = getDb(tdb);
+  const {
+    packet,
+    suggestion,
+    carrier,
+    number,
+    packageKey,
+    binding,
+    extraTrackingNumbers,
+    references,
+  } = prepared;
+  const { row, identity, retainedPackageAmbiguous } =
+    await resolvePacketShipmentCandidate(tdb, context, prepared);
+  const {
+    existingDates,
+    carrierIssue,
+    correctingCarrier,
+    projection,
+    projectedCollision,
+  } = await reviewPacketCarrierProjection(
+    tdb,
+    prepared,
+    row,
+    identity,
+    notificationDate,
+  );
+  const { candidate, ambiguity } = evaluatePacketAdmission({
+    row,
+    identity,
+    references,
+    distinctPackageEvidence: packet.distinctPackageEvidence,
+    purchaseId,
+    existingDates,
+    carrierIssue,
+    retainedPackageAmbiguous,
+    correctingCarrier,
+    projectedCollision,
+  });
+  if (
+    ambiguity ||
+    observationTrackingConflict(
+      projection ?? { trackingNumber: number, extraTrackingNumbers },
+      // Replay may store a submitted scan as superseded. Validate that scan
+      // even when period checks use the retained revision.
+      packet.observations,
+    )
+  ) {
+    state.unresolvedPackages.push({
+      sourceShipmentKey: packet.sourceShipmentKey,
+      reason:
+        ambiguity ??
+        "An observation names a tracking number outside this parcel. Check the parcel and its handoff numbers.",
+    });
+    return;
+  }
+  if (candidate)
+    return constraintViolation(
+      "The final Shipment candidate must pass source and identity checks before association.",
+    );
+  const carrierNotice = await admitPacketPurchaseAssociation(
+    tdb,
+    context,
+    prepared,
+    row,
+    identity,
+    correctingCarrier,
+  );
   const acceptedPurchaseId =
     row && (row.purchaseAssociationReviewed || row.purchaseId)
       ? row.purchaseId

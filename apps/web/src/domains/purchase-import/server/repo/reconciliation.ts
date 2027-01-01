@@ -458,6 +458,15 @@ function partyCentTargets(
   return [...targets.values()];
 }
 
+function attributionCentsDiffer(
+  expected: ReadonlyMap<string, bigint>,
+  actual: ReadonlyMap<string, bigint>,
+) {
+  return [...new Set([...expected.keys(), ...actual.keys()])].some(
+    (key) => (expected.get(key) ?? 0n) !== (actual.get(key) ?? 0n),
+  );
+}
+
 // A reviewed money split must name the exact party; never fall back to
 // unattributed when a party is missing from the locked state.
 function partyShortcode(
@@ -520,14 +529,11 @@ function computeRecordedBeforeCents(
 }
 
 // The review policy keeps money, settlement and Product admission gates together.
-// fallow-override-threshold-next-line maxCyclomatic=93 -- Money, settlement and Product admission share one transaction snapshot.
-async function reviewResolution(
+async function reviewReconciliationCandidate(
   tx: DrizzleTransaction,
   state: ReconciliationState,
   fix: ReconciliationFix,
-  resolution: SourceOrderReconciliationResolution,
 ) {
-  resolution = await reviewPreparedNewProducts(tx, state, resolution);
   const candidate = fix.proposedExtraction.candidate;
   if (!candidate) throw new Error("Reconciliation needs a readable candidate.");
   if (candidate.currency !== "USD")
@@ -592,6 +598,14 @@ async function reviewResolution(
         "Proposed payment dates or card numbers disagree with existing statement allocations; resolve allocations explicitly.",
       );
   }
+  return candidate;
+}
+
+function assertReviewedLineBindings(
+  state: ReconciliationState,
+  candidate: ExtractedOrderCandidate,
+  resolution: SourceOrderReconciliationResolution,
+) {
   const bindings = resolution.lines;
   if (
     resolution.kind === "attach_only" &&
@@ -655,6 +669,258 @@ async function reviewResolution(
         "Attach-only evidence must preserve each reviewed ledger amount, line kind and Product.",
       );
   }
+}
+
+type ReplaceLinesResolution = Extract<
+  SourceOrderReconciliationResolution,
+  { kind: "replace_lines" }
+>;
+
+function reviewReplacementRoster(
+  state: ReconciliationState,
+  candidate: ExtractedOrderCandidate,
+  resolution: ReplaceLinesResolution,
+  unpricedIds: ReadonlySet<string>,
+) {
+  const bindings = resolution.lines;
+  const selectedIds = new Set<string>(resolution.expenseIds);
+  const selected = state.expenses.filter((row) =>
+    selectedIds.has(row.shortcode),
+  );
+  if (
+    selected.length !== selectedIds.size ||
+    selectedIds.size !== resolution.expenseIds.length ||
+    selected.some(
+      (row) =>
+        row.economicRole !== "vendor" ||
+        (row.cost === null && !unpricedIds.has(row.id)),
+    )
+  )
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_INVALID",
+      "Review live vendor Expenses with known costs for replacement.",
+    );
+  if (
+    unpricedIds.size &&
+    (selected.some((row) => unpricedIds.has(row.id)) ||
+      candidate.lines.some(
+        (line) =>
+          line.lineKind === "principal" &&
+          line.amount !== null &&
+          line.amount >= 0,
+      ))
+  ) {
+    if (
+      state.expenses.some(
+        (row) =>
+          (unpricedIds.has(row.id) || row.lineBasis === "allocation") &&
+          !selectedIds.has(row.shortcode),
+      )
+    )
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_INVALID",
+        "Review the foreign item roster and its USD aggregate together before pricing items.",
+      );
+    if (
+      bindings.some(
+        (binding) =>
+          candidate.lines[binding.lineIndex]?.lineKind === "principal" &&
+          !selected.some(
+            (row) =>
+              row.shortcode === binding.expenseId && unpricedIds.has(row.id),
+          ),
+      )
+    )
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_INVALID",
+        "USD itemization must reuse the original principal acquisitions.",
+      );
+    for (const row of selected.filter((item) => unpricedIds.has(item.id))) {
+      const binding = bindings.find((item) => item.expenseId === row.shortcode);
+      const line = binding && candidate.lines[binding.lineIndex];
+      const quantity =
+        row.productQuantity ?? originalExpenseQuantity(state, row.id);
+      if (
+        !line ||
+        !sameLineTitle(line.title, row.name) ||
+        line.lineKind !== row.lineKind ||
+        (line.quantity !== undefined &&
+          quantity !== null &&
+          line.quantity !== quantity) ||
+        (row.productQuantityUnit &&
+          line.quantityUnit &&
+          row.productQuantityUnit !== line.quantityUnit)
+      )
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_INVALID",
+          "USD pricing must preserve each source item's identity and supported quantity.",
+        );
+    }
+  }
+  if (
+    selected.some(
+      (row) =>
+        unpricedIds.has(row.id) &&
+        bindings.filter((binding) => binding.expenseId === row.shortcode)
+          .length !== 1,
+    )
+  )
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_INVALID",
+      "Reuse each unpriced foreign item exactly once when replacing its USD aggregate.",
+    );
+  if (bindings.some((row) => row.expenseId && !selectedIds.has(row.expenseId)))
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_INVALID",
+      "Each reused Expense must be in the reviewed replacement roster.",
+    );
+  if (selected.length && bindings.some((row) => row.expenseId === null))
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_INVALID",
+      "Choose the original Expense context for each replacement line, including a split line.",
+    );
+  const selectedInternal = new Set(selected.map((row) => row.id));
+  if (
+    state.ledgerClaims.some(
+      (claim) => claim.expenseId && selectedInternal.has(claim.expenseId),
+    )
+  )
+    throw new Error(
+      "Source-claimed Expenses need their existing explicit correction workflow.",
+    );
+  return { selected, selectedInternal };
+}
+
+async function reviewReplacementAttributions(
+  tx: DrizzleTransaction,
+  state: ReconciliationState,
+  fix: ReconciliationFix,
+  candidate: ExtractedOrderCandidate,
+  resolution: ReplaceLinesResolution,
+  originalAllocations: Awaited<ReturnType<typeof loadExpenseAllocations>>,
+  unpricedIds: ReadonlySet<string>,
+) {
+  if (
+    candidate.printedGrandTotal === null ||
+    candidate.orderedAt === null ||
+    fix.proposedExtraction.status !== "ready"
+  )
+    throw new Error(
+      "Expense corrections require reviewed complete USD order facts.",
+    );
+  const pricedCents = (row: (typeof candidate.lines)[number]) => {
+    if (row.amount === null)
+      throw new Error("Expense corrections require every line's price.");
+    return cents(row.amount);
+  };
+  const proposedTotal = candidate.lines.reduce(
+    (sum, row) => sum + pricedCents(row),
+    0,
+  );
+  if (proposedTotal !== cents(candidate.printedGrandTotal))
+    throw new Error("Proposed order lines do not conserve the printed total.");
+  const { selected, selectedInternal } = reviewReplacementRoster(
+    state,
+    candidate,
+    resolution,
+    unpricedIds,
+  );
+  const bindings = resolution.lines;
+  const selectedTotal = selected.reduce(
+    (sum, row) => sum + cents(row.cost ?? 0),
+    0,
+  );
+  if (selectedTotal !== proposedTotal && !resolution.attributionTargets)
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_INVALID",
+      "Changed total requires explicit reviewed beneficiary and funder cent targets.",
+    );
+  const targets: Pick<
+    ExpenseAllocationRow,
+    "role" | "ledgerPartyId" | "allocationKey" | "cents"
+  >[] = [];
+  if (resolution.attributionTargets) {
+    const keys = resolution.attributionTargets.map(
+      (row) => `${row.role}:${row.partyId ?? "~unattributed"}`,
+    );
+    if (new Set(keys).size !== keys.length)
+      throw createAppError(
+        "PURCHASE_IMPORT_REVIEW_INVALID",
+        "Attribution cent targets must be unique per party and role.",
+      );
+    for (const role of ["beneficiary", "funder"] as const)
+      if (
+        resolution.attributionTargets
+          .filter((row) => row.role === role)
+          .reduce((sum, row) => sum + cents(row.amount), 0) !== proposedTotal
+      )
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_INVALID",
+          "Reviewed attribution cent targets must conserve the proposed total for both roles.",
+        );
+    for (const target of resolution.attributionTargets) {
+      const id = target.partyId
+        ? await resolveOrThrow(tx, "ledgerParty", target.partyId)
+        : null;
+      targets.push({
+        role: target.role,
+        ledgerPartyId: id,
+        allocationKey: target.partyId ?? "~unattributed",
+        cents: BigInt(cents(target.amount)),
+      });
+    }
+    if (selectedTotal === proposedTotal) {
+      const original = partyCentTargets(
+        originalAllocations.filter((row) =>
+          selectedInternal.has(row.expenseId),
+        ),
+      );
+      const key = (row: Pick<ExpenseAllocationRow, "role" | "ledgerPartyId">) =>
+        `${row.role}:${row.ledgerPartyId ?? "~unattributed"}`;
+      const originalCents = new Map(
+        original.map((row) => [key(row), row.cents]),
+      );
+      const targetCents = new Map(targets.map((row) => [key(row), row.cents]));
+      if (attributionCentsDiffer(originalCents, targetCents))
+        throw createAppError(
+          "PURCHASE_IMPORT_REVIEW_INVALID",
+          "Same-total replacements must preserve each party's beneficiary and funder cents.",
+        );
+    }
+  }
+  const bound = redistributeBoundReplacementAttributions({
+    expenses: selected,
+    allocations: originalAllocations.filter((row) =>
+      selectedInternal.has(row.expenseId),
+    ),
+    lines: candidate.lines.map((line, lineIndex) => ({
+      ...line,
+      expenseId:
+        bindings.find((row) => row.lineIndex === lineIndex)?.expenseId ?? null,
+    })),
+    targets:
+      resolution.attributionTargets && selectedTotal !== proposedTotal
+        ? targets
+        : undefined,
+  });
+  if (!bound)
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_INVALID",
+      "Bind each replacement line to the original Expense it replaces with that Expense's exact cost; lines shared across differently attributed Expenses have no unambiguous beneficiary and funder.",
+    );
+  return { attributions: bound, proposedTotal, selectedTotal };
+}
+
+async function reviewResolution(
+  tx: DrizzleTransaction,
+  state: ReconciliationState,
+  fix: ReconciliationFix,
+  resolution: SourceOrderReconciliationResolution,
+) {
+  resolution = await reviewPreparedNewProducts(tx, state, resolution);
+  const candidate = await reviewReconciliationCandidate(tx, state, fix);
+  assertReviewedLineBindings(state, candidate, resolution);
+  const bindings = resolution.lines;
   const unpricedIds = new Set(
     state.unpricedForeignExpenses.map((row) => row.id),
   );
@@ -668,231 +934,20 @@ async function reviewResolution(
     includeFuture: true,
   });
   if (resolution.kind === "replace_lines") {
-    if (
-      candidate.printedGrandTotal === null ||
-      candidate.orderedAt === null ||
-      fix.proposedExtraction.status !== "ready"
-    )
-      throw new Error(
-        "Expense corrections require reviewed complete USD order facts.",
-      );
-    const pricedCents = (row: (typeof candidate.lines)[number]) => {
-      if (row.amount === null)
-        throw new Error("Expense corrections require every line's price.");
-      return cents(row.amount);
-    };
-    const proposedTotal = candidate.lines.reduce(
-      (sum, row) => sum + pricedCents(row),
-      0,
+    const reviewed = await reviewReplacementAttributions(
+      tx,
+      state,
+      fix,
+      candidate,
+      resolution,
+      originalAllocations,
+      unpricedIds,
     );
-    if (proposedTotal !== cents(candidate.printedGrandTotal))
-      throw new Error(
-        "Proposed order lines do not conserve the printed total.",
-      );
-    const selectedIds = new Set<string>(resolution.expenseIds);
-    const selected = state.expenses.filter((row) =>
-      selectedIds.has(row.shortcode),
-    );
-    if (
-      selected.length !== selectedIds.size ||
-      selectedIds.size !== resolution.expenseIds.length ||
-      selected.some(
-        (row) =>
-          row.economicRole !== "vendor" ||
-          (row.cost === null && !unpricedIds.has(row.id)),
-      )
-    )
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_INVALID",
-        "Review live vendor Expenses with known costs for replacement.",
-      );
-    if (
-      unpricedIds.size &&
-      (selected.some((row) => unpricedIds.has(row.id)) ||
-        candidate.lines.some(
-          (line) =>
-            line.lineKind === "principal" &&
-            line.amount !== null &&
-            line.amount >= 0,
-        ))
-    ) {
-      if (
-        state.expenses.some(
-          (row) =>
-            (unpricedIds.has(row.id) || row.lineBasis === "allocation") &&
-            !selectedIds.has(row.shortcode),
-        )
-      )
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_INVALID",
-          "Review the foreign item roster and its USD aggregate together before pricing items.",
-        );
-      if (
-        bindings.some(
-          (binding) =>
-            candidate.lines[binding.lineIndex]?.lineKind === "principal" &&
-            !selected.some(
-              (row) =>
-                row.shortcode === binding.expenseId && unpricedIds.has(row.id),
-            ),
-        )
-      )
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_INVALID",
-          "USD itemization must reuse the original principal acquisitions.",
-        );
-      for (const row of selected.filter((item) => unpricedIds.has(item.id))) {
-        const binding = bindings.find(
-          (item) => item.expenseId === row.shortcode,
-        );
-        const line = binding && candidate.lines[binding.lineIndex];
-        const quantity =
-          row.productQuantity ?? originalExpenseQuantity(state, row.id);
-        if (
-          !line ||
-          !sameLineTitle(line.title, row.name) ||
-          line.lineKind !== row.lineKind ||
-          (line.quantity !== undefined &&
-            quantity !== null &&
-            line.quantity !== quantity) ||
-          (row.productQuantityUnit &&
-            line.quantityUnit &&
-            row.productQuantityUnit !== line.quantityUnit)
-        )
-          throw createAppError(
-            "PURCHASE_IMPORT_REVIEW_INVALID",
-            "USD pricing must preserve each source item's identity and supported quantity.",
-          );
-      }
-    }
-    if (
-      selected.some(
-        (row) =>
-          unpricedIds.has(row.id) &&
-          bindings.filter((binding) => binding.expenseId === row.shortcode)
-            .length !== 1,
-      )
-    )
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_INVALID",
-        "Reuse each unpriced foreign item exactly once when replacing its USD aggregate.",
-      );
-    if (
-      bindings.some((row) => row.expenseId && !selectedIds.has(row.expenseId))
-    )
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_INVALID",
-        "Each reused Expense must be in the reviewed replacement roster.",
-      );
-    if (selected.length && bindings.some((row) => row.expenseId === null))
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_INVALID",
-        "Choose the original Expense context for each replacement line, including a split line.",
-      );
-    const selectedInternal = new Set(selected.map((row) => row.id));
-    if (
-      state.ledgerClaims.some(
-        (claim) => claim.expenseId && selectedInternal.has(claim.expenseId),
-      )
-    )
-      throw new Error(
-        "Source-claimed Expenses need their existing explicit correction workflow.",
-      );
-    const selectedTotal = selected.reduce(
-      (sum, row) => sum + cents(row.cost ?? 0),
-      0,
-    );
-    if (selectedTotal !== proposedTotal && !resolution.attributionTargets)
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_INVALID",
-        "Changed total requires explicit reviewed beneficiary and funder cent targets.",
-      );
-    const targets: Pick<
-      ExpenseAllocationRow,
-      "role" | "ledgerPartyId" | "allocationKey" | "cents"
-    >[] = [];
-    if (resolution.attributionTargets) {
-      const keys = resolution.attributionTargets.map(
-        (row) => `${row.role}:${row.partyId ?? "~unattributed"}`,
-      );
-      if (new Set(keys).size !== keys.length)
-        throw createAppError(
-          "PURCHASE_IMPORT_REVIEW_INVALID",
-          "Attribution cent targets must be unique per party and role.",
-        );
-      for (const role of ["beneficiary", "funder"] as const)
-        if (
-          resolution.attributionTargets
-            .filter((row) => row.role === role)
-            .reduce((sum, row) => sum + cents(row.amount), 0) !== proposedTotal
-        )
-          throw createAppError(
-            "PURCHASE_IMPORT_REVIEW_INVALID",
-            "Reviewed attribution cent targets must conserve the proposed total for both roles.",
-          );
-      for (const target of resolution.attributionTargets) {
-        const id = target.partyId
-          ? await resolveOrThrow(tx, "ledgerParty", target.partyId)
-          : null;
-        targets.push({
-          role: target.role,
-          ledgerPartyId: id,
-          allocationKey: target.partyId ?? "~unattributed",
-          cents: BigInt(cents(target.amount)),
-        });
-      }
-      if (selectedTotal === proposedTotal) {
-        const original = partyCentTargets(
-          originalAllocations.filter((row) =>
-            selectedInternal.has(row.expenseId),
-          ),
-        );
-        const key = (
-          row: Pick<ExpenseAllocationRow, "role" | "ledgerPartyId">,
-        ) => `${row.role}:${row.ledgerPartyId ?? "~unattributed"}`;
-        const originalCents = new Map(
-          original.map((row) => [key(row), row.cents]),
-        );
-        const targetCents = new Map(
-          targets.map((row) => [key(row), row.cents]),
-        );
-        if (
-          [...new Set([...originalCents.keys(), ...targetCents.keys()])].some(
-            (party) =>
-              (originalCents.get(party) ?? 0n) !==
-              (targetCents.get(party) ?? 0n),
-          )
-        )
-          throw createAppError(
-            "PURCHASE_IMPORT_REVIEW_INVALID",
-            "Same-total replacements must preserve each party's beneficiary and funder cents.",
-          );
-      }
-    }
-    const bound = redistributeBoundReplacementAttributions({
-      expenses: selected,
-      allocations: originalAllocations.filter((row) =>
-        selectedInternal.has(row.expenseId),
-      ),
-      lines: candidate.lines.map((line, lineIndex) => ({
-        ...line,
-        expenseId:
-          bindings.find((row) => row.lineIndex === lineIndex)?.expenseId ??
-          null,
-      })),
-      targets:
-        resolution.attributionTargets && selectedTotal !== proposedTotal
-          ? targets
-          : undefined,
-    });
-    if (!bound)
-      throw createAppError(
-        "PURCHASE_IMPORT_REVIEW_INVALID",
-        "Bind each replacement line to the original Expense it replaces with that Expense's exact cost; lines shared across differently attributed Expenses have no unambiguous beneficiary and funder.",
-      );
-    attributions = bound;
+    attributions = reviewed.attributions;
     afterCents =
-      beforeCents === null ? null : beforeCents - selectedTotal + proposedTotal;
+      beforeCents === null
+        ? null
+        : beforeCents - reviewed.selectedTotal + reviewed.proposedTotal;
   }
   return sourceOrderReconciliationReview.parse({
     reviewedFingerprint: await sourceReconciliationStateFingerprint(
@@ -1295,7 +1350,114 @@ export async function commitSourceOrderReconciliation(
   await applySourceOrderReconciliation(tx, state, approved, actor, current);
 }
 
-// fallow-override-threshold-next-line maxCyclomatic=61 -- exact Decisions and money read-back share one atomic publication.
+async function assertAppliedSourceReconciliation(
+  tx: DrizzleTransaction,
+  database: Database,
+  state: ReconciliationState,
+  current: z.infer<typeof sourceOrderReconciliationReview>,
+  lineExpenses: ReadonlyMap<number, string>,
+) {
+  const head = state.observation;
+  const target = state.target;
+  const checkedIds = [
+    ...new Set([
+      ...state.expenses.map((row) => row.id),
+      ...lineExpenses.values(),
+    ]),
+  ];
+  const after = await tx
+    .select({
+      cost: expense.cost,
+      lineBasis: expense.lineBasis,
+      unpricedForeign: unpricedForeignExpenseSql({
+        id: outer(expense.id),
+        purchaseId: outer(expense.purchaseId),
+        lineKind: outer(expense.lineKind),
+        cost: outer(expense.cost),
+      }),
+    })
+    .from(expense)
+    .where(
+      and(
+        inArray(
+          expense.id,
+          checkedIds.map((id) => parseEntityId("expense", id)),
+        ),
+        notDeleted(expense),
+      ),
+    );
+  const hasPricedAllocation = after.some(
+    (row) => row.lineBasis === "allocation" && row.cost !== null,
+  );
+  const afterTotal = after.some(
+    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
+  )
+    ? null
+    : after.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
+  if (afterTotal !== nullableWholeCentToMinor(current.spend.after))
+    throw new Error(
+      "The reviewed source correction did not preserve its exact spending result",
+    );
+  await assertBoundPurchaseIdentity(
+    repositoryQueries(database),
+    head.id,
+    target.id,
+    "The reviewed source correction did not retain its Purchase identity",
+  );
+  if (current.resolution.kind === "replace_lines") {
+    const actual = await loadExpenseAllocations(tx, {
+      expenseIds: [...lineExpenses.values()].map((id) =>
+        parseEntityId("expense", id),
+      ),
+      includeFuture: true,
+    });
+    const expectedCents = new Map<string, bigint>();
+    for (const share of current.attributions) {
+      const expenseId = lineExpenses.get(share.lineIndex);
+      if (!expenseId)
+        throw new Error("The reviewed attribution line is missing");
+      const partyId = share.partyId
+        ? state.parties.find((row) => row.shortcode === share.partyId)?.id
+        : null;
+      if (share.partyId && !partyId)
+        throw new Error("The reviewed attribution party is missing");
+      const shareKey = `${expenseId}:${share.role}:${partyId ?? "unattributed"}`;
+      expectedCents.set(
+        shareKey,
+        (expectedCents.get(shareKey) ?? 0n) + moneyToMinor(share.amount),
+      );
+    }
+    const actualCents = new Map(
+      actual.map((row) => [
+        `${row.expenseId}:${row.role}:${row.ledgerPartyId ?? "unattributed"}`,
+        row.cents,
+      ]),
+    );
+    if (attributionCentsDiffer(expectedCents, actualCents))
+      throw new Error(
+        "The source correction did not preserve its reviewed beneficiary and funder cents",
+      );
+  }
+  const afterAllocations = await tx
+    .select()
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, target.id),
+        notDeleted(financialTransactionAllocation),
+      ),
+    )
+    .orderBy(financialTransactionAllocation.id);
+  if (
+    (await reconciliationFingerprint(
+      afterAllocations.map(allocationDollars),
+    )) !== (await reconciliationFingerprint(state.allocations))
+  )
+    throw new Error(
+      "The reviewed source correction changed an accepted bank allocation",
+    );
+}
+
 async function applySourceOrderReconciliation(
   tx: DrizzleTransaction,
   state: ReconciliationState,
@@ -1648,109 +1810,13 @@ async function applySourceOrderReconciliation(
     throw new Error(
       failed.error ?? "The reviewed source correction did not reconcile",
     );
-  const checkedIds = [
-    ...new Set([
-      ...state.expenses.map((row) => row.id),
-      ...lineExpenses.values(),
-    ]),
-  ];
-  const after = await tx
-    .select({
-      cost: expense.cost,
-      lineBasis: expense.lineBasis,
-      unpricedForeign: unpricedForeignExpenseSql({
-        id: outer(expense.id),
-        purchaseId: outer(expense.purchaseId),
-        lineKind: outer(expense.lineKind),
-        cost: outer(expense.cost),
-      }),
-    })
-    .from(expense)
-    .where(
-      and(
-        inArray(
-          expense.id,
-          checkedIds.map((id) => parseEntityId("expense", id)),
-        ),
-        notDeleted(expense),
-      ),
-    );
-  const hasPricedAllocation = after.some(
-    (row) => row.lineBasis === "allocation" && row.cost !== null,
+  await assertAppliedSourceReconciliation(
+    tx,
+    database,
+    state,
+    current,
+    lineExpenses,
   );
-  const afterTotal = after.some(
-    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
-  )
-    ? null
-    : after.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
-  if (afterTotal !== nullableWholeCentToMinor(current.spend.after))
-    throw new Error(
-      "The reviewed source correction did not preserve its exact spending result",
-    );
-  await assertBoundPurchaseIdentity(
-    repositoryQueries(database),
-    head.id,
-    target.id,
-    "The reviewed source correction did not retain its Purchase identity",
-  );
-  if (plan.resolution.kind === "replace_lines") {
-    const actual = await loadExpenseAllocations(tx, {
-      expenseIds: [...lineExpenses.values()].map((id) =>
-        parseEntityId("expense", id),
-      ),
-      includeFuture: true,
-    });
-    const expectedCents = new Map<string, bigint>();
-    for (const share of current.attributions) {
-      const expenseId = lineExpenses.get(share.lineIndex);
-      if (!expenseId)
-        throw new Error("The reviewed attribution line is missing");
-      const partyId = share.partyId
-        ? state.parties.find((row) => row.shortcode === share.partyId)?.id
-        : null;
-      if (share.partyId && !partyId)
-        throw new Error("The reviewed attribution party is missing");
-      const shareKey = `${expenseId}:${share.role}:${partyId ?? "unattributed"}`;
-      expectedCents.set(
-        shareKey,
-        (expectedCents.get(shareKey) ?? 0n) + moneyToMinor(share.amount),
-      );
-    }
-    const actualCents = new Map(
-      actual.map((row) => [
-        `${row.expenseId}:${row.role}:${row.ledgerPartyId ?? "unattributed"}`,
-        row.cents,
-      ]),
-    );
-    if (
-      [...new Set([...expectedCents.keys(), ...actualCents.keys()])].some(
-        (shareKey) =>
-          (expectedCents.get(shareKey) ?? 0n) !==
-          (actualCents.get(shareKey) ?? 0n),
-      )
-    )
-      throw new Error(
-        "The source correction did not preserve its reviewed beneficiary and funder cents",
-      );
-  }
-  const afterAllocations = await tx
-    .select()
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        eq(financialTransactionAllocation.purchaseId, target.id),
-        notDeleted(financialTransactionAllocation),
-      ),
-    )
-    .orderBy(financialTransactionAllocation.id);
-  if (
-    (await reconciliationFingerprint(
-      afterAllocations.map(allocationDollars),
-    )) !== (await reconciliationFingerprint(state.allocations))
-  )
-    throw new Error(
-      "The reviewed source correction changed an accepted bank allocation",
-    );
   await recordReviewedSourceMetadata(
     tx,
     state,

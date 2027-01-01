@@ -903,143 +903,25 @@ function serializeGmailPublication() {
   };
 }
 
-// fallow-override-threshold-next-line maxCyclomatic=74 -- Routing and publication share the prepared original and its stale-evidence fence.
-async function acquireEligible(
+type GmailAcquisitionOriginal = {
+  message: GmailMessage;
+  identity: MessageIdentity;
+  normalized: GmailNormalizedMessage;
+  checksum: string;
+  prior: PriorMessage;
+};
+
+async function classifyAcquiredOriginal(
   db: Database,
   provider: GmailProvider,
   input: IngestInput,
-  message: GmailMessage,
-  identity: MessageIdentity,
-  storage: OrderMailAttachmentStorage,
-  executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
-  prior: PriorMessage,
-  serialize: ReturnType<typeof serializeGmailPublication>,
-  onPublishedEmailId: (emailId: string) => void,
+  { message, identity, normalized, checksum, prior }: GmailAcquisitionOriginal,
+  session: IngestInput["sessionClassification"],
+  unchanged: boolean,
   isolated?: ReturnType<typeof collectUncertainMail>["classify"],
-): Promise<GmailAcquisitionOutcome> {
-  const normalized = normalizeMessage(identity.mailboxId, message);
-  const checksum = await originalChecksum(normalized);
-  const session = input.sessionClassification;
-  if (
-    session &&
-    (!prior ||
-      session.checksum !== checksum ||
-      (prior.checksum !== null && prior.checksum !== checksum))
-  )
-    throw createAppError(
-      "MAIL_EVIDENCE_STALE",
-      "The assigned Gmail original changed. Read it again before classifying.",
-    );
-  if (
-    input.historyFallback &&
-    (!prior ||
-      prior.checksum !== checksum ||
-      !(await isHistoryClassificationAvailable(db, prior)))
-  )
-    return { kind: "skipped" };
-  const contentStorage =
-    input.contentStorage ?? productionOrderMailContentStorage;
-  const restored = session
-    ? null
-    : await restoreSearchedOriginal(
-        db,
-        input,
-        prior,
-        identity,
-        message,
-        normalized,
-        checksum,
-        contentStorage,
-        serialize,
-      );
-  if (restored) return restored;
-  if (
-    (!session &&
-      (await deferClassificationRefresh(db, executionPolicy, prior))) ||
-    prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
-  ) {
-    if (session) return { kind: "skipped" };
-    return serialize(() =>
-      publishOrDecline(
-        db,
-        {
-          ...identity,
-          runId: input.runId,
-          executionPolicy,
-          expected: prior,
-        },
-        async () => {
-          throw new Error("Email eligibility changed; retrying");
-        },
-      ),
-    );
-  }
-  const unchanged =
-    !session &&
-    !input.reclassify &&
-    (await unchangedClassification(db, prior, checksum));
-  const search = memberSearchOwnership(input, prior, executionPolicy);
-  const publication: Parameters<typeof publishGmailEvidence>[1] = {
-    ...identity,
-    runId: session?.runId ?? input.runId,
-    executionPolicy,
-    expected: prior,
-    ...(session && { sessionClassification: true as const }),
-    observationId: null,
-    beforeLocks: input.selectedSearch?.assertCurrent,
-  };
-  const metadata = {
-    ledgerPartyId: input.ledgerPartyId,
-    mail: normalized.mail,
-    checksum,
-    executionPolicy:
-      session || input.historyFallback
-        ? (prior?.executionPolicy ?? search.executionPolicy)
-        : search.executionPolicy,
-    memberSearch: search.memberSearch,
-  };
-  const replay =
-    search.replay ?? (unchanged ? unchangedRetainedOutcome(prior) : null);
-  if (replay)
-    return serialize(() =>
-      publishOrDecline(db, publication, async (tx) => {
-        await saveMailboxMetadata(tx, metadata);
-        if (
-          input.searchActor &&
-          prior?.classification === "uncertain" &&
-          (prior.classificationStage === "rule" ||
-            prior.classificationStage === null)
-        )
-          await queueSearchClassification(tx, input.searchActor, prior);
-        return replay;
-      }),
-    );
+) {
   let triageCall: GmailClassificationCall | null = null;
   let relevanceCall: GmailClassificationCall | null = null;
-  // Reclassify cannot change the Relevance of a held Email, so it is kept
-  // without asking either model: a member's resolution discards any answer
-  // (`reclassifyPublication`), and an unchanged related import with retained
-  // content and an accepted Purchase source or link waits for member
-  // acceptance whatever the answer.
-  const held =
-    input.reclassify && !input.searchActor && prior
-      ? prior.classificationStage === "resolution"
-        ? "resolution_kept"
-        : prior.classification === "related" &&
-            (prior.status === "completed" || prior.status === "researching") &&
-            prior.checksum === checksum &&
-            (await hasRetainedContent(db, prior)) &&
-            (await isEmailLinked(db, prior.id))
-          ? "awaiting_acceptance"
-          : null
-      : null;
-  if (held)
-    return serialize(() =>
-      publishOrDecline(db, publication, async (tx) => {
-        await saveMailboxMetadata(tx, metadata);
-        return { kind: "kept", reason: held };
-      }),
-    );
   const classifyOriginal = isolateClassificationFor(db, input, prior, isolated);
   const ports = routingPorts(db, input, prior?.id ?? null, (call) => {
     if (call.operation === "mailbox-triage") triageCall = call;
@@ -1138,22 +1020,52 @@ async function acquireEligible(
   const classification = selected
     ? { result: selected, inputs: [] }
     : await classify();
+  return {
+    classification,
+    deferred,
+    transientAttachments,
+    triageCall,
+    relevanceCall,
+    isolated: Boolean(classifyOriginal),
+  };
+}
+
+async function publishAcquiredOriginal(
+  db: Database,
+  provider: GmailProvider,
+  input: IngestInput,
+  { message, identity, normalized, checksum, prior }: GmailAcquisitionOriginal,
+  {
+    session,
+    unchanged,
+    publication,
+    metadata,
+    storage,
+    contentStorage,
+    serialize,
+    onPublishedEmailId,
+    classified,
+  }: {
+    session: IngestInput["sessionClassification"];
+    unchanged: boolean;
+    publication: Parameters<typeof publishGmailEvidence>[1];
+    metadata: Parameters<typeof saveMailboxMetadata>[1];
+    storage: OrderMailAttachmentStorage;
+    contentStorage: OrderMailContentStorage;
+    serialize: ReturnType<typeof serializeGmailPublication>;
+    onPublishedEmailId: (emailId: string) => void;
+    classified: Awaited<ReturnType<typeof classifyAcquiredOriginal>>;
+  },
+): Promise<GmailAcquisitionOutcome> {
+  const {
+    classification,
+    deferred,
+    transientAttachments,
+    triageCall,
+    relevanceCall,
+    isolated,
+  } = classified;
   const decision = classification.result;
-  if (
-    !session &&
-    (await deferClassificationRefresh(
-      db,
-      executionPolicy,
-      await readEmail(db, identity),
-    ))
-  ) {
-    await serialize(() =>
-      publishGmailEvidence(db, publication, async () => {
-        throw new Error("Email eligibility changed; retrying");
-      }),
-    );
-    return { kind: "skipped" };
-  }
   // History acquisition needs only the identity. A session reads its exact
   // original on demand and retains it when it establishes relevance.
   const retain =
@@ -1374,7 +1286,7 @@ async function acquireEligible(
             orderMailId,
             checksum,
             classification: decision.classification,
-            ...(classifyOriginal && { isolated: true as const }),
+            ...(isolated && { isolated: true as const }),
           };
         },
       );
@@ -1399,6 +1311,178 @@ async function acquireEligible(
   }
   if (outcome.kind === "failed") throw outcome.error;
   return outcome.value;
+}
+
+async function acquireEligible(
+  db: Database,
+  provider: GmailProvider,
+  input: IngestInput,
+  message: GmailMessage,
+  identity: MessageIdentity,
+  storage: OrderMailAttachmentStorage,
+  executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
+  prior: PriorMessage,
+  serialize: ReturnType<typeof serializeGmailPublication>,
+  onPublishedEmailId: (emailId: string) => void,
+  isolated?: ReturnType<typeof collectUncertainMail>["classify"],
+): Promise<GmailAcquisitionOutcome> {
+  const normalized = normalizeMessage(identity.mailboxId, message);
+  const checksum = await originalChecksum(normalized);
+  const session = input.sessionClassification;
+  if (
+    session &&
+    (!prior ||
+      session.checksum !== checksum ||
+      (prior.checksum !== null && prior.checksum !== checksum))
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "The assigned Gmail original changed. Read it again before classifying.",
+    );
+  if (
+    input.historyFallback &&
+    (!prior ||
+      prior.checksum !== checksum ||
+      !(await isHistoryClassificationAvailable(db, prior)))
+  )
+    return { kind: "skipped" };
+  const contentStorage =
+    input.contentStorage ?? productionOrderMailContentStorage;
+  const restored = session
+    ? null
+    : await restoreSearchedOriginal(
+        db,
+        input,
+        prior,
+        identity,
+        message,
+        normalized,
+        checksum,
+        contentStorage,
+        serialize,
+      );
+  if (restored) return restored;
+  if (
+    (!session &&
+      (await deferClassificationRefresh(db, executionPolicy, prior))) ||
+    prior?.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION
+  ) {
+    if (session) return { kind: "skipped" };
+    return serialize(() =>
+      publishOrDecline(
+        db,
+        {
+          ...identity,
+          runId: input.runId,
+          executionPolicy,
+          expected: prior,
+        },
+        async () => {
+          throw new Error("Email eligibility changed; retrying");
+        },
+      ),
+    );
+  }
+  const unchanged =
+    !session &&
+    !input.reclassify &&
+    (await unchangedClassification(db, prior, checksum));
+  const search = memberSearchOwnership(input, prior, executionPolicy);
+  const publication: Parameters<typeof publishGmailEvidence>[1] = {
+    ...identity,
+    runId: session?.runId ?? input.runId,
+    executionPolicy,
+    expected: prior,
+    ...(session && { sessionClassification: true as const }),
+    observationId: null,
+    beforeLocks: input.selectedSearch?.assertCurrent,
+  };
+  const metadata = {
+    ledgerPartyId: input.ledgerPartyId,
+    mail: normalized.mail,
+    checksum,
+    executionPolicy:
+      session || input.historyFallback
+        ? (prior?.executionPolicy ?? search.executionPolicy)
+        : search.executionPolicy,
+    memberSearch: search.memberSearch,
+  };
+  const replay =
+    search.replay ?? (unchanged ? unchangedRetainedOutcome(prior) : null);
+  if (replay)
+    return serialize(() =>
+      publishOrDecline(db, publication, async (tx) => {
+        await saveMailboxMetadata(tx, metadata);
+        if (
+          input.searchActor &&
+          prior?.classification === "uncertain" &&
+          (prior.classificationStage === "rule" ||
+            prior.classificationStage === null)
+        )
+          await queueSearchClassification(tx, input.searchActor, prior);
+        return replay;
+      }),
+    );
+  // Reclassify cannot change the Relevance of a held Email, so it is kept
+  // without asking either model: a member's resolution discards any answer
+  // (`reclassifyPublication`), and an unchanged related import with retained
+  // content and an accepted Purchase source or link waits for member
+  // acceptance whatever the answer.
+  const held =
+    input.reclassify && !input.searchActor && prior
+      ? prior.classificationStage === "resolution"
+        ? "resolution_kept"
+        : prior.classification === "related" &&
+            (prior.status === "completed" || prior.status === "researching") &&
+            prior.checksum === checksum &&
+            (await hasRetainedContent(db, prior)) &&
+            (await isEmailLinked(db, prior.id))
+          ? "awaiting_acceptance"
+          : null
+      : null;
+  if (held)
+    return serialize(() =>
+      publishOrDecline(db, publication, async (tx) => {
+        await saveMailboxMetadata(tx, metadata);
+        return { kind: "kept", reason: held };
+      }),
+    );
+  const original = { message, identity, normalized, checksum, prior };
+  const classified = await classifyAcquiredOriginal(
+    db,
+    provider,
+    input,
+    original,
+    session,
+    unchanged,
+    isolated,
+  );
+  if (
+    !session &&
+    (await deferClassificationRefresh(
+      db,
+      executionPolicy,
+      await readEmail(db, identity),
+    ))
+  ) {
+    await serialize(() =>
+      publishGmailEvidence(db, publication, async () => {
+        throw new Error("Email eligibility changed; retrying");
+      }),
+    );
+    return { kind: "skipped" };
+  }
+  return publishAcquiredOriginal(db, provider, input, original, {
+    session,
+    unchanged,
+    publication,
+    metadata,
+    storage,
+    contentStorage,
+    serialize,
+    onPublishedEmailId,
+    classified,
+  });
 }
 
 async function relatedEmailPreview(
