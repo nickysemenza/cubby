@@ -46,6 +46,7 @@ export const publicOperationErrorSchema = z.object({
   requestId: z.string().optional(),
   diagnostics: diagnosticsSchema,
   blockers: z.array(publicImpactItemSchema).optional(),
+  blockersIncomplete: z.boolean().optional(),
   validationIssues: z.array(publicStartValidationIssueSchema).optional(),
 });
 

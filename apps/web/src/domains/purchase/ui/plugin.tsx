@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { mergePurchasesOut } from "@cubby/schemas/purchase";
 import { lazy } from "react";
 import { z } from "zod";
 
@@ -31,15 +32,20 @@ import { implemented } from "~/entity/presentation-coverage";
 import { purchaseListRenderers } from "./list-renderers";
 
 const purchaseMergeRowSchema = z.object({ vendorId: z.string() }).passthrough();
+const purchaseMergeDonorsSchema = mergePurchasesOut.shape.mergeSummary.pick({
+  deletedIds: true,
+});
 
 function useMergePurchasesEntityAction(): EntityActionHandles {
   const mergeUndo = useMergeUndo();
   const mutation = useActionMutation({
     mutationFn: entityMergeMutationOptions("purchase"),
     onSuccess: (result: EntityMergeResult<"purchase">) => {
+      const donors = purchaseMergeDonorsSchema.safeParse(result.mergeSummary);
       void mergeUndo.notifyMergeSuccess({
         entity: "purchase",
         survivorId: result.item.id,
+        deletedIds: donors.data?.deletedIds,
         message: "Purchases merged",
       });
     },

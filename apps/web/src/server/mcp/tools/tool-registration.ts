@@ -1,3 +1,4 @@
+import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import {
   type AgentToolArguments,
@@ -13,6 +14,7 @@ import {
   repairImageText,
 } from "@cubby/schemas/purchase-agent-services";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   ProtocolError,
   type InputRequiredResult,
@@ -342,6 +344,9 @@ function structuredSuccess(
   };
 }
 
+const INTERNAL_UUID =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/iu;
+
 /**
  * Refusal details stay in `_meta`, not `structuredContent`. The reference SDK
  * validates structured content against the success schema even for `isError`,
@@ -375,6 +380,22 @@ function renderToolError(
   const message = paths.length
     ? `${detail.reason === "INVALID_OUTPUT" ? "Output does not match its schema" : "Invalid input"} at ${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ` and ${paths.length - 3} more` : ""}; see issues`
     : [detail.message, ...causes].join(": ");
+  const blockers = detail.blockers?.flatMap((item) => {
+    const parsed = publicImpactItemSchema.safeParse(item);
+    if (!parsed.success) return [];
+    const { byTargetId, code, description, edgeKey, label } = parsed.data;
+    if (
+      Object.keys(byTargetId).some((id) => !parseShortcode(id)) ||
+      [code, description, edgeKey ?? "", label].some((text) =>
+        INTERNAL_UUID.test(text),
+      )
+    )
+      return [];
+    return [parsed.data];
+  });
+  const blockersIncomplete =
+    detail.blockersIncomplete === true ||
+    blockers?.length !== detail.blockers?.length;
   const envelope = {
     code: detail.code,
     reason: detail.reason,
@@ -382,6 +403,8 @@ function renderToolError(
     issues,
     next: suffix?.(detail).trim(),
     requestId: detail.requestId,
+    ...(blockers && { blockers }),
+    ...(blockersIncomplete && { blockersIncomplete }),
   };
   return {
     content: [{ type: "text", text: JSON.stringify(envelope) }],

@@ -1,4 +1,5 @@
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
+import { purchaseSeparationExpectedState } from "@cubby/schemas/financial-booking";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
@@ -40,6 +41,7 @@ const undoMergeInput = z
       .describe(
         "Write receipt UUID linked on the survivor's `mergedFrom` audit entry or returned by `latestUndoableMerge`.",
       ),
+    expectedState: purchaseSeparationExpectedState.optional(),
   })
   .superRefine((value, ctx) => {
     if (!value.entity) return;
@@ -157,13 +159,14 @@ export const mergeUndoContract = defineContract(
   {
     undoMerge: mutation({
       description:
-        "Undo a previously merged record using its surviving shortcode and write receipt ID. Refuses and names changed or added records if anything touched or referencing the merge changed afterward, or if a later merge receipt overlaps the same rows. Replaying an already-undone receipt is idempotent. Entity types without receipt-backed merge undo report `unavailable`.",
+        "Undo a previously merged record using its surviving shortcode and write receipt ID. For Purchases, supply expectedState from finance_read.preview_purchase_separation for the same survivor and receipt. Refuses and names changed or added records if dependencies changed or a later merge overlaps the same rows. Purchase retries require their original expectedState. Entity types without receipt-backed merge undo report `unavailable`.",
       input: undoMergeInput,
       output: undoMergeOut,
       invalidates: [
         "vendor",
         "product",
         "purchase",
+        "expense",
         "financialTransaction",
         "problems",
         "connections",

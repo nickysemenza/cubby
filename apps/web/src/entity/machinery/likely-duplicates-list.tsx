@@ -20,7 +20,6 @@ import {
   MergeUndoRefusalNotice,
   type MergeUndoOperations,
   type MergeUndoState,
-  type MergeUndoTarget,
   useMergeUndo,
 } from "~/entity/merge/merge-undo";
 import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
@@ -232,7 +231,7 @@ function DuplicateSectionTable({
   busy: boolean;
   canInlineKeepChoice: boolean;
   undoStateFor: (receiptId: string) => MergeUndoState;
-  onUndoMerge: (target: MergeUndoTarget) => void;
+  onUndoMerge: ReturnType<typeof useMergeUndo>["undo"];
   onToggleRows?: (rows: readonly DuplicateRow[], checked: boolean) => void;
   onChooseKeep: (rowId: string, keepId: string) => void;
   onCompare: (row: DuplicateRow, trigger: HTMLElement | null) => void;
@@ -904,7 +903,7 @@ export function LikelyDuplicatesListView({
               busy={isBusy}
               canInlineKeepChoice={onMerge !== undefined}
               undoStateFor={mergeUndo.stateFor}
-              onUndoMerge={(target) => void mergeUndo.undo(target)}
+              onUndoMerge={mergeUndo.undo}
               headingLevel="h3"
               onChooseKeep={chooseKeep}
               onToggleRows={(rows, checked) =>
@@ -943,7 +942,7 @@ export function LikelyDuplicatesListView({
                   busy={isBusy}
                   canInlineKeepChoice={false}
                   undoStateFor={mergeUndo.stateFor}
-                  onUndoMerge={(target) => void mergeUndo.undo(target)}
+                  onUndoMerge={mergeUndo.undo}
                   headingLevel="h4"
                   onChooseKeep={chooseKeep}
                   onCompare={openCompare}

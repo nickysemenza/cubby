@@ -20,6 +20,7 @@ import {
   type MergeUndoOperations,
   useMergeUndo,
 } from "~/entity/merge/merge-undo";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { RecordList } from "~/ui/domain/record-list";
 import { Toaster } from "~/ui/primitives/sonner";
@@ -86,6 +87,173 @@ function ToastTriggerHarness({
 }
 
 describe("Shared merge undo hook, toast, and /work/handled audit row", () => {
+  it.each(["audit", "toast"] as const)(
+    "requires a fresh spending preview and confirmation for Purchase separation from %s",
+    async (surface) => {
+      harness = createBrowserTestHarness();
+      const latestUndoableMerge =
+        vi.fn<NonNullable<MergeUndoOperations["latestUndoableMerge"]>>();
+      const undoMerge = vi.fn(async (): Promise<UndoMergeOut> => ({
+        status: "undone",
+        entity: "purchase",
+        id: "PUR-2A3B",
+        receiptId: RECEIPT_VENDOR,
+        alreadyUndone: false,
+        restoredRows: 2,
+        deletedRows: 0,
+        reinsertedRows: 0,
+        restoredDecisions: 0,
+        appendedDecisions: 1,
+      }));
+      const operation = {
+        entity: "purchase",
+        survivorId: "PUR-2A3B",
+        receiptId: RECEIPT_VENDOR,
+      } as const;
+      const previews: unknown[] = [];
+      const restore = overrideOperationDispatch(async (name, input) => {
+        if (name !== "financialTransaction.previewPurchaseSeparation") {
+          throw new Error(`Unexpected operation: ${name}`);
+        }
+        previews.push(input);
+        return {
+          ok: true,
+          data: {
+            beforeMinor: "1250",
+            afterMinor: previews.length === 1 ? "2500" : "2550",
+            expectedState: `audit-preview-${previews.length}`,
+          },
+        };
+      });
+      try {
+        render(
+          <>
+            {surface === "audit" ? (
+              <RecordList variant="timeline" aria-label="Activity">
+                <AuditRecordRow
+                  showEntityLink
+                  group={[
+                    makeAuditEntry({
+                      entityKind: operation.entity,
+                      entityId: operation.survivorId,
+                      changes: {
+                        mergedFrom: { from: null, to: ["PUR-4C5D"] },
+                        mergeReceiptId: { from: null, to: operation.receiptId },
+                      },
+                    }),
+                  ]}
+                  mergeUndoOperations={{ undoMerge }}
+                />
+              </RecordList>
+            ) : (
+              <ToastTriggerHarness
+                operations={{ latestUndoableMerge, undoMerge }}
+                onTrigger={(api) => {
+                  // A generic Undo call must refuse a Purchase without a quote.
+                  void api.undo(operation);
+                  void api.notifyMergeSuccess({
+                    ...operation,
+                    message: "Purchases merged",
+                  });
+                }}
+              />
+            )}
+            <Toaster />
+          </>,
+          { wrapper: harness.wrapper },
+        );
+        if (surface === "toast") {
+          fireEvent.click(
+            screen.getByRole("button", { name: "Trigger toast" }),
+          );
+        }
+        const trigger = await screen.findByRole("button", {
+          name: "Separate purchases",
+        });
+        expect(previews).toEqual([]);
+        expect(undoMerge).not.toHaveBeenCalled();
+        fireEvent.click(trigger);
+        const dialog = within(await screen.findByRole("dialog"));
+        expect(
+          await dialog.findByText("Spending increases by $12.50."),
+        ).toBeVisible();
+        fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+        expect(undoMerge).not.toHaveBeenCalled();
+        fireEvent.click(trigger);
+        const reopened = within(await screen.findByRole("dialog"));
+        expect(await reopened.findByText("+$25.50")).toBeVisible();
+        expect(undoMerge).not.toHaveBeenCalled();
+        fireEvent.click(
+          reopened.getByRole("button", { name: "Separate purchases" }),
+        );
+        expect(await screen.findByText("Purchases separated.")).toBeVisible();
+        expect(undoMerge).toHaveBeenCalledExactlyOnceWith({
+          entity: "purchase",
+          id: operation.survivorId,
+          receiptId: operation.receiptId,
+          expectedState: "audit-preview-2",
+        });
+        expect(previews).toEqual(
+          Array.from({ length: 2 }, () => ({
+            purchaseId: operation.survivorId,
+            receiptId: operation.receiptId,
+          })),
+        );
+        expect(latestUndoableMerge).not.toHaveBeenCalled();
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it.each([
+    { donorIds: ["PUR-6E7F", "PUR-4C5D"], matches: true },
+    { donorIds: ["PUR-4C5D", "PUR-8G9H"], matches: false },
+    { donorIds: ["PUR-4C5D"], matches: false },
+    { donorIds: [], matches: false },
+  ])(
+    "offers Purchase separation only if the latest receipt matches the merge result ($donorIds)",
+    async ({ donorIds, matches }) => {
+      harness = createBrowserTestHarness();
+      const lookup = Promise.withResolvers<LatestUndoableMergeOut>();
+      const latestUndoableMerge = vi.fn(() => lookup.promise);
+      render(
+        <>
+          <ToastTriggerHarness
+            operations={{ latestUndoableMerge }}
+            onTrigger={(api) => {
+              void api.notifyMergeSuccess({
+                entity: "purchase",
+                survivorId: "PUR-2A3B",
+                message: "Purchases merged",
+                deletedIds: ["PUR-4C5D", "PUR-6E7F"],
+              });
+            }}
+          />
+          <Toaster />
+        </>,
+        { wrapper: harness.wrapper },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Trigger toast" }));
+      expect(latestUndoableMerge).toHaveBeenCalledExactlyOnceWith({
+        entity: "purchase",
+        id: "PUR-2A3B",
+      });
+      lookup.resolve({
+        status: "undoable",
+        entity: "purchase",
+        id: "PUR-2A3B",
+        receiptId: RECEIPT_PRODUCT,
+        createdAt: "2026-12-10T18:00:00.000Z",
+        donorIds,
+      });
+      expect(await screen.findByText("Purchases merged")).toBeVisible();
+      expect(
+        screen.queryAllByRole("button", { name: "Separate purchases" }),
+      ).toHaveLength(matches ? 1 : 0);
+    },
+  );
+
   it("adds Undo on merge dialog success toast via latestUndoableMerge for undoable types and omits Undo for non-undoable types", async () => {
     harness = createBrowserTestHarness();
     const latestUndoableMerge = vi.fn(

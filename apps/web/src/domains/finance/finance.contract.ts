@@ -30,6 +30,8 @@ import {
   financialConvergenceInput,
   financialConvergenceResult,
   financialSettlementAllocationInput,
+  purchaseSeparationPreview,
+  purchaseSeparationPreviewInput,
 } from "@cubby/schemas/financial-booking";
 import {
   financialTransactionSourceOptionsOut,
@@ -233,10 +235,16 @@ export const financialTransactionContract = defineContract(
         "sourceTransactionRecord",
       ],
     }),
+    previewPurchaseSeparation: query({
+      description:
+        "Preview signed Expense spend before and after separating Purchases. Pass the original survivor's Purchase shortcode and exactly one of receiptId (a Purchase merge) or reconcileId (a duplicate or joined charge), from its audit log. Pass the returned expectedState to entity.undo_merge or finance.undo_duplicate_fold with the same receipt. Preview leaves records unchanged.",
+      input: purchaseSeparationPreviewInput,
+      output: purchaseSeparationPreview,
+    }),
     undoDuplicateFold: mutation({
       description:
-        "Undo one fold of duplicate bank bookings into their order, which a member's answer to a duplicate-settlement question made. Restores the folded Purchases, their Expenses and allocations, and the order as it was. Take reconcileId from the order's audit log entry. Refuses when the order, a charge or a folded record changed since. Replays an identical Undo.",
-      command: { label: "Undo duplicate fold", confirmation: null },
+        "Separate a duplicate booking or joined charge from its order. Take reconcileId from the order's audit entry and supply expectedState from finance_read.preview_purchase_separation for the same Purchase and reconcileId. Refuses if the reviewed state changed. Replays a completed separation with its original expectedState.",
+      command: { label: "Separate purchases", confirmation: null },
       input: duplicateFoldUndoInput,
       output: duplicateFoldUndoResult,
       invalidates: ["financialTransaction", "purchase", "expense"],

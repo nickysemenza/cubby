@@ -4,8 +4,10 @@ import { LIKELY_DUPLICATES_CLUSTER_KEY } from "@cubby/schemas/duplicates";
 import type { EmailPurchaseDecisionValue } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
 import {
+  duplicateFoldUndoResult,
   financialBookingInput,
   financialSettlementAllocationInput,
+  purchaseSeparationPreview,
 } from "@cubby/schemas/financial-booking";
 import {
   parseShortcodeFor,
@@ -57,7 +59,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { entityIdentity } from "~/server/db/retained-tables";
+import { auditLog, entityIdentity } from "~/server/db/retained-tables";
 import {
   email,
   entityAttachment,
@@ -260,20 +262,55 @@ describe("a charge beside an order without a total", () => {
         ),
       );
 
-  const undo = (purchaseId: string, reconcileId: string) =>
+  type Fold = { purchaseId: PurchaseShortcode; reconcileId: string };
+
+  const callFinance = (
+    action: "preview_purchase_separation" | "undo_duplicate_fold",
+    input: Fold & { expectedState?: string },
+  ) =>
     callMcpTool(
       createMcpServer(),
-      "finance",
-      {
-        action: "undo_duplicate_fold",
-        input: { purchaseId, reconcileId },
-      },
+      action === "preview_purchase_separation" ? "finance_read" : "finance",
+      { action, input },
       requireActor(
         createTestRequestContext(ctx.db, {
           auth: { userId: ctx.actor.userId },
         }),
       ),
     );
+
+  const readFold = async (purchaseId: PurchaseShortcode): Promise<Fold> => ({
+    purchaseId,
+    reconcileId: (await readLiveDuplicateFold(ctx.db, purchaseId))!,
+  });
+
+  const preview = async (fold: Fold) => {
+    const result = await callFinance("preview_purchase_separation", fold);
+    expect(result.isError).toBeFalsy();
+    return purchaseSeparationPreview.parse(result.structuredContent);
+  };
+
+  const undo = (fold: Fold, expectedState: string) =>
+    callFinance("undo_duplicate_fold", { ...fold, expectedState });
+
+  const previewAndUndo = async (fold: Fold) =>
+    undo(fold, (await preview(fold)).expectedState);
+
+  const readBookRows = () => {
+    const db = getDb(ctx.db);
+    return Promise.all([
+      db.select().from(purchase).orderBy(purchase.id),
+      db.select().from(expense).orderBy(expense.id),
+      db.select().from(financialTransaction).orderBy(financialTransaction.id),
+      db
+        .select()
+        .from(financialTransactionAllocation)
+        .orderBy(financialTransactionAllocation.id),
+      db.select().from(decision).orderBy(decision.id),
+      db.select().from(auditLog).orderBy(auditLog.id),
+      db.select().from(needsYouQuestion).orderBy(needsYouQuestion.id),
+    ]);
+  };
 
   it("joins the only open order, and one Undo separates them for good", async () => {
     const w = await world();
@@ -293,19 +330,44 @@ describe("a charge beside an order without a total", () => {
     expect(stored).toEqual({ total: null });
     expect(await openQuestions()).toEqual([]);
 
-    const receipt = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
-    const undone = await undo(order.shortcode, receipt);
-    expect(undone.structuredContent).toMatchObject({ replayed: false });
+    const fold = await readFold(order.shortcode);
+    const joinedRows = await readBookRows();
+    const separation = await preview(fold);
+    expect(separation).toMatchObject({
+      beforeMinor: "4200",
+      afterMinor: "4200",
+    });
+    expect(await readBookRows()).toEqual(joinedRows);
+    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBe(
+      fold.reconcileId,
+    );
+
+    const undone = await undo(fold, separation.expectedState);
+    expect(undone.isError).toBeFalsy();
+    const result = duplicateFoldUndoResult.parse(undone.structuredContent);
     expect(await liveExpenseCents(ctx.db, order.id)).toEqual([]);
     const apart = await w.books(paid);
     expect(apart).toMatchObject({ held: [{ cents: 4200n }], purchases: 2 });
-    expect(apart.held[0]!.purchaseId).not.toBe(order.id);
+    const restoredId = apart.held[0]!.purchaseId;
+    expect(restoredId).not.toBe(order.id);
+    expect(await liveExpenseCents(ctx.db, restoredId)).toEqual([4200]);
+    const [restored] = await getDb(ctx.db)
+      .select({ shortcode: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, restoredId));
+    expect(result).toEqual({
+      purchaseId: order.shortcode,
+      restoredPurchaseIds: [restored!.shortcode],
+      replayed: false,
+    });
 
+    // callMcpTool opens a new client and server for the retry.
+    const separatedRows = await readBookRows();
+    const replay = await undo(fold, separation.expectedState);
+    expect(replay.isError).toBeFalsy();
+    expect(replay.structuredContent).toEqual({ ...result, replayed: true });
+    expect(await readBookRows()).toEqual(separatedRows);
     await w.reconcile(paid);
-    expect(await w.books(paid)).toEqual(apart);
-    expect(
-      (await undo(order.shortcode, receipt)).structuredContent,
-    ).toMatchObject({ replayed: true });
     expect(await w.books(paid)).toEqual(apart);
     expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
   });
@@ -315,13 +377,20 @@ describe("a charge beside an order without a total", () => {
     const order = await w.order("SYNTH-OPEN-1");
     const paid = await w.charge();
     await w.reconcile(paid);
-    const receipt = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+    const fold = await readFold(order.shortcode);
+    const { expectedState } = await preview(fold);
     await getDb(ctx.db)
       .update(expense)
       .set({ lineBasis: "item_line" })
       .where(eq(expense.purchaseId, order.id));
-    const refused = await undo(order.shortcode, receipt);
+    const editedRows = await readBookRows();
+    const refused = await undo(fold, expectedState);
     expect(refused.isError).toBe(true);
+    expect(await readBookRows()).toEqual(editedRows);
+    expect(await w.books(paid)).toEqual({
+      held: [{ purchaseId: order.id, cents: 4200n }],
+      purchases: 1,
+    });
     expect(await liveExpenseCents(ctx.db, order.id)).toEqual([4200]);
   });
 
@@ -514,7 +583,10 @@ describe("a charge beside an order without a total", () => {
       );
       if (!conflicts) return;
       // The other total shows the join was wrong, so its Undo still works.
-      const undone = await undo(order.shortcode, receipt);
+      const undone = await previewAndUndo({
+        purchaseId: order.shortcode,
+        reconcileId: receipt,
+      });
       expect(undone.isError).toBeFalsy();
       expect(await w.books(paid)).toMatchObject({
         held: [{ cents: 4200n }],
@@ -683,10 +755,8 @@ describe("a charge beside an order without a total", () => {
       async (w, paid) => {
         const order = await w.order("SYNTH-OPEN-1");
         await w.reconcile(paid);
-        await undo(
-          order.shortcode,
-          (await readLiveDuplicateFold(ctx.db, order.shortcode))!,
-        );
+        const undone = await previewAndUndo(await readFold(order.shortcode));
+        expect(undone.isError).toBeFalsy();
       },
     ],
     [
@@ -838,10 +908,7 @@ describe("a charge beside an order without a total", () => {
         );
     const press = async () => answer((await openQuestions())[0]!, "merge_same");
     const undoJoin = async (order: { shortcode: PurchaseShortcode }) =>
-      undo(
-        order.shortcode,
-        (await readLiveDuplicateFold(ctx.db, order.shortcode))!,
-      );
+      previewAndUndo(await readFold(order.shortcode));
     /** All that a join could change, but for when it was written. */
     const books = async () => {
       const db = getDb(ctx.db);
@@ -1148,6 +1215,8 @@ describe("a charge beside an order without a total", () => {
 
       await sweep();
       await press();
+      const fold = await readFold(order.shortcode);
+      const { expectedState } = await preview(fold);
       const [movedExpense] = await getDb(ctx.db)
         .select({ id: expense.id })
         .from(expense)
@@ -1164,7 +1233,7 @@ describe("a charge beside an order without a total", () => {
         quantity: 1,
       });
 
-      const undone = await undoJoin(order);
+      const undone = await undo(fold, expectedState);
       expect(undone.isError).toBe(true);
       expect(await liveExpenseCents(ctx.db, order.id)).toEqual([3140]);
     });
@@ -2402,9 +2471,11 @@ describe("a charge beside an order without a total", () => {
       await read(w, order, { total: 4.2 });
       await sweep();
       await press();
+      const fold = await readFold(order.shortcode);
+      const { expectedState } = await preview(fold);
       await change(w, order, image);
       const after = await books();
-      expect((await undoJoin(order)).isError).toBe(true);
+      expect((await undo(fold, expectedState)).isError).toBe(true);
       expect(await books()).toEqual(after);
     });
 
@@ -2556,10 +2627,7 @@ describe("a charge beside an order without a total", () => {
     ).rejects.toThrow("revision_order_unknown");
     expect(await w.books(paid)).toEqual(joined);
     expect(await liveExpenseCents(ctx.db, order.id)).toEqual([4200]);
-    const undone = await undo(
-      order.shortcode,
-      (await readLiveDuplicateFold(ctx.db, order.shortcode))!,
-    );
+    const undone = await previewAndUndo(await readFold(order.shortcode));
     expect(undone.isError).toBeFalsy();
     expect(await w.books(paid)).toMatchObject({
       held: [{ cents: 4200n }],

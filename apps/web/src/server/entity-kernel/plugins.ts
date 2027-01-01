@@ -1054,6 +1054,18 @@ export async function loadReceiptProductAutoCreateHooks() {
   return { ensureReceiptLineProducts };
 }
 
+export async function loadPurchaseMergeSeparation() {
+  const { commitPurchaseMergeSeparation } =
+    await import("~/domains/purchase-money/server/operations/purchase-separation");
+  return commitPurchaseMergeSeparation;
+}
+
+export async function loadGroupedMergeSeparation() {
+  const { GROUPED_DUPLICATE_SECTION, undoRecordedGroupedSeparation } =
+    await import("~/domains/purchase-money/server/repo/grouped-separation");
+  return { GROUPED_DUPLICATE_SECTION, undoRecordedGroupedSeparation };
+}
+
 export async function loadPurchaseOrderIdentityGuard() {
   const {
     assertPurchaseVendorOrderIdentity,

@@ -3,7 +3,7 @@
  * Drives all post-restore shared invariants purely from the SQL tables touched.
  */
 import type { AuditEntityKind } from "@cubby/schemas/audit";
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type {
   InventoryId,
@@ -22,6 +22,7 @@ import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
+  readWriteReceiptHeader,
   undoWriteReceipt,
   type UndoTouchedSummary,
   type UndoWriteReceiptHooks,
@@ -31,6 +32,7 @@ import {
 } from "~/server/db/write-recorder";
 import { entityKindForTableName } from "~/server/db/write-recorder-tables";
 import {
+  loadGroupedMergeSeparation,
   loadPurchaseOrderIdentityGuard,
   loadShipmentIdentityGuard,
   loadWriteRecorderInvariantHooks,
@@ -374,7 +376,10 @@ const TABLE_INVARIANT_REGISTRY: Readonly<
   },
 };
 
-function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
+function createInvariantHooks(
+  receiptId: string,
+  afterGroupedRestore?: (tx: DrizzleTransaction) => Promise<void>,
+): UndoWriteReceiptHooks {
   return {
     acquireLocks: async (tx, touchedIdsByTable) => {
       const seen = new Set<TableLockHandler>();
@@ -387,6 +392,7 @@ function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
       }
     },
     afterRestore: async (tx, summary) => {
+      await afterGroupedRestore?.(tx);
       const purchaseSnapshots = new Set<PurchaseId>();
       for (const table of [...summary.touchedIdsByTable.keys()].sort()) {
         const handler = TABLE_INVARIANT_REGISTRY[table]?.afterRestore;
@@ -518,11 +524,32 @@ function createInvariantHooks(receiptId: string): UndoWriteReceiptHooks {
   };
 }
 
-export function undoMergeWriteReceipt(
+export async function undoMergeWriteReceipt(
   db: WriteRecorderTx,
   receiptId: string,
   actor?: ActorContext,
 ): Promise<UndoWriteReceiptResult> {
+  const header = await readWriteReceiptHeader(db, receiptId);
+  if (header?.entityKind === "purchase" && header.survivorId) {
+    const { GROUPED_DUPLICATE_SECTION, undoRecordedGroupedSeparation } =
+      await loadGroupedMergeSeparation();
+    if (header.section === GROUPED_DUPLICATE_SECTION) {
+      const groupedActor = actor ?? systemActor();
+      return undoRecordedGroupedSeparation(
+        "rollback" in db ? databaseForTransaction(db) : db,
+        receiptId,
+        header.survivorId as PurchaseId,
+        groupedActor,
+        (tx, afterRestore) =>
+          undoWriteReceipt(
+            tx,
+            receiptId,
+            groupedActor,
+            createInvariantHooks(receiptId, afterRestore),
+          ),
+      );
+    }
+  }
   return undoWriteReceipt(
     db,
     receiptId,

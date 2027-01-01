@@ -1,4 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { it, expect } from "vite-plus/test";
 
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -241,10 +248,12 @@ it.each([
   }
 });
 
-it("separates a duplicate match only after confirmation", async () => {
+it("previews duplicate spending, requires reconfirmation when stale, and replays an uncertain commit", async () => {
   const harness = createBrowserTestHarness();
   const reconcileId = "3f0e6c1a-6a55-4c39-9c4e-0d6a2b1f7e88";
   const calls: unknown[] = [];
+  const previews: unknown[] = [];
+  let foldApplied = false;
   const restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "run.importUndoPreview")
       return {
@@ -252,30 +261,123 @@ it("separates a duplicate match only after confirmation", async () => {
         data: {
           receiptImport: null,
           repairWrites: [],
-          duplicateFold: calls.length ? null : reconcileId,
+          duplicateFold: foldApplied ? null : reconcileId,
         },
       };
+    if (operation === "financialTransaction.previewPurchaseSeparation") {
+      previews.push(input);
+      if (previews.length === 1) {
+        return {
+          ok: false,
+          error: {
+            code: "CONFLICT",
+            message: "Preview is unavailable.",
+            blockers: [
+              publicImpactItemSchema.parse({
+                code: "column_changed",
+                effect: "block",
+                label: "Changed charge",
+                description: "Edited after this match",
+                total: 1,
+                byTargetId: { "EXP-4K7M": 1 },
+              }),
+            ],
+          },
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          beforeMinor: "-2300",
+          afterMinor: previews.length === 2 ? "1234" : "2345",
+          expectedState: `preview-${previews.length}`,
+        },
+      };
+    }
     if (operation !== "financialTransaction.undoDuplicateFold")
       throw new Error(`Unexpected operation: ${operation}`);
     calls.push(input);
+    if (calls.length === 1) {
+      return {
+        ok: false,
+        error: { code: "CONFLICT", message: "The spending preview changed." },
+      };
+    }
+    if (calls.length <= 3) {
+      foldApplied = true;
+      return {
+        ok: false,
+        error: { code: "NETWORK_ERROR", message: "The connection dropped." },
+      };
+    }
     return {
       ok: true,
       data: {
         purchaseId: "PUR-4K7M",
         restoredPurchaseIds: ["PUR-5K7M"],
-        replayed: false,
+        replayed: true,
       },
     };
   });
   try {
     render(<ImportUndo id="PUR-4K7M" />, { wrapper: harness.wrapper });
-    fireEvent.click(await screen.findByText("Undo duplicate match"));
+    const trigger = await screen.findByRole("button", {
+      name: "Separate purchases",
+    });
+    expect(previews).toEqual([]);
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText("Preview is unavailable.")).toBeVisible();
+    expect(
+      dialog.getByRole("link", { name: "Changed charge" }),
+    ).toHaveAttribute("href", "/finance/expenses/EXP-4K7M");
+    expect(
+      dialog.queryByRole("button", { name: "Separate purchases" }),
+    ).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Refresh preview" }));
+    expect(
+      await dialog.findByText("Spending increases by $35.34."),
+    ).toBeVisible();
+    expect(dialog.getByText("−$23.00")).toBeVisible();
+    expect(dialog.getByText("+$12.34")).toBeVisible();
+    expect(dialog.getByText(/kept separate in future matching/)).toBeVisible();
     expect(calls).toEqual([]);
-    fireEvent.click(screen.getByText("Separate charges"));
+    fireEvent.click(dialog.getByRole("button", { name: "Separate purchases" }));
+    expect(
+      await dialog.findByText("The spending preview changed."),
+    ).toBeVisible();
+    expect(dialog.queryByText("+$12.34")).toBeNull();
+    expect(
+      dialog.queryByRole("button", { name: "Separate purchases" }),
+    ).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Refresh preview" }));
+    expect(await dialog.findByText("+$23.45")).toBeVisible();
+    expect(calls).toHaveLength(1);
+    fireEvent.click(dialog.getByRole("button", { name: "Separate purchases" }));
+    expect(await dialog.findByText("The connection dropped.")).toBeVisible();
+    expect(dialog.getByText("+$23.45")).toBeVisible();
+    expect(
+      dialog.queryByRole("button", { name: "Refresh preview" }),
+    ).toBeNull();
+    await invalidateOperationTags(harness.queryClient, ripple.purchase);
+    fireEvent.click(dialog.getByRole("button", { name: "Retry separation" }));
     await waitFor(() =>
-      expect(screen.queryByText("Separate charges")).toBeNull(),
+      expect(
+        screen.queryByRole("button", { name: "Separate purchases" }),
+      ).toBeNull(),
     );
-    expect(calls).toEqual([{ purchaseId: "PUR-4K7M", reconcileId }]);
+    expect(calls).toEqual([
+      { purchaseId: "PUR-4K7M", reconcileId, expectedState: "preview-2" },
+      { purchaseId: "PUR-4K7M", reconcileId, expectedState: "preview-3" },
+      { purchaseId: "PUR-4K7M", reconcileId, expectedState: "preview-3" },
+      { purchaseId: "PUR-4K7M", reconcileId, expectedState: "preview-3" },
+    ]);
+    expect(previews).toEqual(
+      Array.from({ length: 3 }, () => ({
+        purchaseId: "PUR-4K7M",
+        reconcileId,
+      })),
+    );
   } finally {
     restore();
     harness.dispose();

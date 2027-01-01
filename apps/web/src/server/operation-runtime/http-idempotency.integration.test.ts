@@ -1,12 +1,14 @@
+import { purchaseSeparationPreview } from "@cubby/schemas/financial-booking";
 import type { PurchaseId, UserId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import {
   failOperation,
   insertOperation,
@@ -27,9 +29,12 @@ import {
 import { OperationError } from "~/lib/operation-error";
 import { ATTEMPT_ACTOR_HEADER } from "~/lib/operation-observability";
 import { operationResultSchema } from "~/lib/operation-result";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { auditLog } from "~/server/db/retained-tables";
-import { purchase, runOperation, user } from "~/server/db/schema";
+import { expense, purchase, runOperation, user } from "~/server/db/schema";
+import { readWriteReceiptHeader } from "~/server/db/write-recorder";
 import {
   entityBrowserMutationCommandSchema,
   entityBrowserMutationResultSchema,
@@ -197,6 +202,154 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       })
       .from(runOperation)
       .where(eq(runOperation.operationId, operationId));
+
+  it("previews purchase separation and safely retries a lost undo reply", async () => {
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Vendor",
+    });
+    const date = "2026-09-12";
+    const keep = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date,
+    });
+    const donor = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date,
+    });
+    const line = await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: donor.id,
+      date,
+      name: "Synthetic shipping",
+      cost: 200n,
+      costType: "materials",
+      trade: "other",
+      lineKind: "shipping",
+    });
+    const { receiptId } = await mergePurchases(
+      ctx.db,
+      {
+        keepId: keep.shortcode,
+        mergeIds: [donor.shortcode],
+      },
+      ctx.actor,
+    );
+    if (!receiptId) throw new Error("Purchase merge did not write a receipt");
+    const readBook = async () => {
+      const db = getDb(ctx.db);
+      const [live, lines, receipt, audits, operations] = await Promise.all([
+        db
+          .select({ id: purchase.id })
+          .from(purchase)
+          .where(
+            and(
+              inArray(purchase.id, [keep.id, donor.id]),
+              notDeleted(purchase),
+            ),
+          )
+          .orderBy(purchase.id),
+        db
+          .select({ purchaseId: expense.purchaseId })
+          .from(expense)
+          .where(eq(expense.id, line.id)),
+        readWriteReceiptHeader(ctx.db, receiptId),
+        db.select({ id: auditLog.id }).from(auditLog),
+        db.select({ id: runOperation.operationId }).from(runOperation),
+      ]);
+      return {
+        live: live.map((row) => row.id),
+        lineOwner: lines[0]?.purchaseId,
+        closed: Boolean(receipt?.undoneAt),
+        audits: audits.length,
+        operations: operations.length,
+      };
+    };
+    const http = authenticatedHttp();
+    const keys: (string | null)[] = [];
+    const input = { id: keep.shortcode, receiptId };
+    const before = await readBook();
+    const previewResponse = await postThroughDispatch(
+      http,
+      "financialTransaction.previewPurchaseSeparation",
+      { purchaseId: keep.shortcode, receiptId },
+      {},
+      keys,
+    );
+    expect(previewResponse.status).toBe(200);
+    const previewResult = operationResultSchema.parse(
+      await previewResponse.json(),
+    );
+    expect(previewResult.ok).toBe(true);
+    if (!previewResult.ok) throw new Error("Preview failed");
+    const preview = purchaseSeparationPreview.parse(previewResult.data);
+    expect(await readBook()).toEqual(before);
+
+    const missingResponse = await postThroughDispatch(
+      http,
+      "mergeUndo.undoMerge",
+      input,
+      { headers: { "idempotency-key": `missing-${crypto.randomUUID()}` } },
+      keys,
+    );
+    expect(missingResponse.ok).toBe(false);
+    expect(await missingResponse.json()).toMatchObject({
+      reason: "INVALID_INPUT",
+    });
+    const beforeUndo = await readBook();
+    expect(beforeUndo.live).toEqual([keep.id]);
+    expect(beforeUndo.lineOwner).toBe(keep.id);
+    expect(beforeUndo.closed).toBe(false);
+
+    vi.stubGlobal("localStorage", createMemoryStorage());
+    let attempts = 0;
+    let firstStatus: number | undefined;
+    const undoKeys: (string | null)[] = [];
+    const restore = overrideOperationDispatch(
+      async (operation, dispatchInput, transport) => {
+        const response = await postThroughDispatch(
+          http,
+          operation,
+          dispatchInput,
+          transport,
+          undoKeys,
+        );
+        attempts += 1;
+        if (attempts === 1) {
+          firstStatus = response.status;
+          throw new OperationError({
+            code: "NETWORK_ERROR",
+            message: "Connection reset after commit",
+          });
+        }
+        return operationResultSchema.parse(await response.json());
+      },
+    );
+    try {
+      const undo = operationCall({
+        operation: "mergeUndo.undoMerge",
+        kind: "mutation",
+        parse: (result) =>
+          z
+            .object({ status: z.string(), alreadyUndone: z.boolean() })
+            .parse(result),
+      });
+      const result = await undo.call(
+        { ...input, expectedState: preview.expectedState },
+        { uncertainAckRetryDelayMs: 0 },
+      );
+      expect(firstStatus).toBe(200);
+      expect(result).toMatchObject({ status: "undone", alreadyUndone: false });
+      expect(attempts).toBe(2);
+      expect(undoKeys[0]).toBeTruthy();
+      expect(undoKeys[1]).toBe(undoKeys[0]);
+      expect(await receiptRowsFor(undoKeys[0]!)).toHaveLength(1);
+      const after = await readBook();
+      expect(after.live).toEqual([keep.id, donor.id].sort());
+      expect(after.lineOwner).toBe(donor.id);
+      expect(after.closed).toBe(true);
+    } finally {
+      restore();
+    }
+  });
 
   it("replays lost-ack purchase.update with one RunOperation, one applied mutation, and identical result", async () => {
     const { shortcode: purchaseId, uuid: purchaseUuid } =

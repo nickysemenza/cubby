@@ -1,5 +1,6 @@
 import { auditLogListOut } from "@cubby/schemas/audit";
 import { entityGraphRootSchema } from "@cubby/schemas/entity-graph";
+import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { PUBLIC_SHORTCODE_PREFIXES } from "@cubby/schemas/values/shortcode";
 import { Ajv } from "@modelcontextprotocol/client/validators/ajv";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -7,6 +8,7 @@ import { fromAny } from "@total-typescript/shoehorn";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { type JSONType, z } from "zod";
 
+import { createBlockedError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { encodeAuditCursor } from "~/server/generic/audit-log/repo/audit-log";
 import {
@@ -641,6 +643,9 @@ describe("MCP catalog schemas", () => {
       "machinery.decide_cluster.questionIds",
       // A duplicate fold is a Decision receipt; the audit log names it.
       "finance.undo_duplicate_fold.reconcileId",
+      // The preview accepts a Decision receipt or a write receipt from the audit log.
+      "finance_read.preview_purchase_separation.reconcileId",
+      "finance_read.preview_purchase_separation.receiptId",
       // A split has no shortcode; the split returns the id its undo takes.
       "finance.undo_split.splitId",
       // run_now takes the same Background Work md5 handle.
@@ -936,6 +941,98 @@ describe("MCP catalog schemas", () => {
     expect(shapeOf("rankings")).toEqual(
       expect.arrayContaining(["dateFrom", "dateTo", "scope"]),
     );
+  });
+
+  it("publishes one Purchase separation preview with exclusive receipt handles", () => {
+    const read = catalog.tools.find((tool) => tool.name === "finance_read");
+    expect(read?.description).toContain("preview_purchase_separation");
+    expect(read?.annotations?.readOnlyHint).toBe(true);
+
+    const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
+    const preview = tools
+      .find((tool) => tool.name === "finance_read")
+      ?.actions.get("preview_purchase_separation");
+    if (!preview) throw new Error("Missing Purchase separation preview");
+    const receipt = "00000000-0000-4000-8000-000000000001";
+    const purchaseId = "PUR-4K7M";
+    const schema = safeToJsonSchema(
+      preview.publishedInput ?? preview.input,
+      "input",
+    );
+    const accepts = new Ajv({ strict: false, validateFormats: true }).compile(
+      schema,
+    );
+    expect(accepts({ purchaseId, receiptId: receipt })).toBe(true);
+    expect(accepts({ purchaseId, reconcileId: receipt })).toBe(true);
+    expect(accepts({ purchaseId })).toBe(false);
+    expect(
+      accepts({ purchaseId, receiptId: receipt, reconcileId: receipt }),
+    ).toBe(false);
+    expect(accepts({ purchaseId: receipt, receiptId: receipt })).toBe(false);
+
+    for (const [toolName, actionName] of [
+      ["entity", "undo_merge"],
+      ["finance", "undo_duplicate_fold"],
+    ] as const) {
+      const action = tools
+        .find((tool) => tool.name === toolName)
+        ?.actions.get(actionName);
+      if (!action) throw new Error(`Missing ${toolName}.${actionName}`);
+      const input = safeToJsonSchema(
+        action.publishedInput ?? action.input,
+        "input",
+      );
+      expect(schemaProperties(input)?.expectedState).toMatchObject({
+        type: "string",
+        description: expect.stringContaining("preview_purchase_separation"),
+      });
+    }
+  });
+
+  it("returns validated public refusal details in the MCP error envelope", async () => {
+    const blocker = publicImpactItemSchema.parse({
+      code: "column_changed",
+      effect: "block",
+      label: "Expense",
+      description: "Edited after this merge",
+      total: 1,
+      byTargetId: { "EXP-4K7M": 1 },
+    });
+    const rawId = "00000000-0000-4000-8000-000000000001";
+    const rawBlocker = publicImpactItemSchema.parse({
+      ...blocker,
+      label: `DatabaseRow ${rawId}`,
+      byTargetId: { [rawId]: 1 },
+    });
+    const server = new McpServer({ name: "test", version: "1.0.0" });
+    registerTestTool(server, {
+      name: "blocked_preview",
+      kind: "query",
+      input: z.object({ includeInvalid: z.boolean() }),
+      output: z.object({ ok: z.boolean() }),
+      run: (_context, { includeInvalid }) => {
+        throw createBlockedError(
+          "RECORD_WORK_STALE",
+          "The purchase changed.",
+          includeInvalid ? [blocker, rawBlocker] : [blocker],
+          { incomplete: !includeInvalid },
+        );
+      },
+    });
+    for (const includeInvalid of [false, true]) {
+      const result = await callMcpTool(server, "blocked_preview", {
+        action: "run",
+        input: { includeInvalid },
+      });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(result._meta?.["cubby/error"]).toMatchObject({
+        reason: "RECORD_WORK_STALE",
+        blockers: [blocker],
+        blockersIncomplete: true,
+      });
+      expect(JSON.stringify(result)).not.toContain(rawId);
+    }
   });
 
   it("documents defaultSubstituteIngredientId override semantics on recipe create and update MCP schemas", () => {

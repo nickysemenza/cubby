@@ -2,7 +2,6 @@ import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/serv
 import { financialTransactionContract } from "~/domains/finance/finance.contract";
 import { financialTransactionSourceOptions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { acceptFinancialTransferPair } from "~/domains/financial-transaction/server/repo/financial-transfer-accept";
-import { undoDuplicateFold } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import {
   bookFinancialTransaction,
   previewFinancialBooking,
@@ -26,6 +25,11 @@ import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/ser
 import { undoExpenseSplit } from "~/domains/purchase-money/server/repo/split-undo";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+
+import {
+  runCommitDuplicateFold,
+  runPreviewPurchaseSeparation,
+} from "./purchase-separation";
 
 /**
  * A charge's member commands: booking, correction, settlement and evidence
@@ -64,8 +68,10 @@ export const financialTransactionHandlers = implementOperationDomain(
       commitFinancialAmountRevision(context.db, input, context.actorContext),
     undoAmountRevision: (context, input) =>
       undoFinancialAmountRevision(context.db, input, context.actorContext),
+    previewPurchaseSeparation: (context, input) =>
+      runPreviewPurchaseSeparation(context.db, input, context.actorContext),
     undoDuplicateFold: (context, input) =>
-      undoDuplicateFold(context.db, input, context.actorContext),
+      runCommitDuplicateFold(context.db, input, context.actorContext),
     undoSplit: async (context, input) => {
       const { priceAffectedProductIds, ...result } = await undoExpenseSplit(
         context.db,

@@ -9,6 +9,7 @@ import { useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
+import { PurchaseSeparation } from "~/entity/merge/purchase-separation";
 import { financialTransaction } from "~/integrations/tanstack-query/generated/domains/financialTransaction.gen";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatCurrency } from "~/lib/number-format";
@@ -19,6 +20,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 export function ImportUndo({ id }: { id: string }) {
+  const [reviewedFold, setReviewedFold] = useState<string | null>(null);
   const purchaseId = parseShortcodeFor("purchase", id);
   const previewOptions = run.importUndoPreview.queryOptions({ purchaseId });
   const preview = useQuery({
@@ -35,14 +37,12 @@ export function ImportUndo({ id }: { id: string }) {
       ],
     },
   });
-  if (preview.isError)
+  if (preview.isError && !reviewedFold)
     return <QueryError query={preview} title="import undo" />;
 
-  const {
-    receiptImport,
-    repairWrites = [],
-    duplicateFold,
-  } = preview.data ?? {};
+  const { receiptImport, repairWrites = [] } = preview.data ?? {};
+  // Settlement may refresh before the in-flight separation is acknowledged.
+  const duplicateFold = reviewedFold ?? preview.data?.duplicateFold;
   const undos = repairWrites.map((write) => (
     <RepairWriteUndo key={write.receiptRef} write={write} />
   ));
@@ -52,10 +52,19 @@ export function ImportUndo({ id }: { id: string }) {
         <ReceiptImportUndo purchaseId={purchaseId} receipt={receiptImport} />
       ) : null}
       {duplicateFold ? (
-        <DuplicateFoldUndo
+        <PurchaseSeparation
           key={duplicateFold}
-          purchaseId={purchaseId}
-          reconcileId={duplicateFold}
+          size="sm"
+          target={{ purchaseId, reconcileId: duplicateFold }}
+          onOpenChange={(open) => setReviewedFold(open ? duplicateFold : null)}
+          commit={async (expectedState) => {
+            await financialTransaction.undoDuplicateFold.call({
+              purchaseId,
+              reconcileId: duplicateFold,
+              expectedState,
+            });
+            return null;
+          }}
         />
       ) : null}
       {repairWrites.length > 1 ? (
@@ -136,29 +145,6 @@ function RepairWriteUndo({ write }: { write: PurchaseRunRepairWrite }) {
           <EntityRefLink entity="product" id={write.productShortcode} />
         ) : null
       }
-    />
-  );
-}
-
-/** The way back from a duplicate question that folded bookings into this order. */
-function DuplicateFoldUndo(input: {
-  purchaseId: PurchaseShortcode;
-  reconcileId: string;
-}) {
-  const undo = useMutation(
-    financialTransaction.undoDuplicateFold.mutationOptions(),
-  );
-  return (
-    <ConfirmedUndo
-      undo={undo}
-      words={{
-        button: "Undo duplicate match",
-        effect:
-          "Take the matched bank charges off this order and book them as separate purchases again?",
-        confirm: "Separate charges",
-        keep: "Keep match",
-      }}
-      onConfirm={() => undo.mutate(input)}
     />
   );
 }

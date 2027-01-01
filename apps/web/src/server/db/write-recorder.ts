@@ -8,6 +8,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -257,6 +259,7 @@ type WriteReceiptHeader = {
   createdAt: Date;
   sealedAt: Date | null;
   undoneAt: Date | null;
+  section: string | null;
   entityKind: string | null;
   survivorId: string | null;
   donorIds: string[];
@@ -759,6 +762,7 @@ type ReceiptRow = {
   createdAt: Date | string;
   sealedAt: Date | string | null;
   undoneAt: Date | string | null;
+  section: string | null;
   entityKind: string | null;
   survivorId: string | null;
   donorIds: string[] | null;
@@ -779,7 +783,7 @@ async function loadReceiptRow(
     : sql``;
   const res = await client.execute<ReceiptRow>(sql`
     SELECT id::text AS id, seq, "recorderVersion", "createdAt", "sealedAt", "undoneAt",
-      "entityKind", "survivorId"::text AS "survivorId", "donorIds"${extra}
+      section, "entityKind", "survivorId"::text AS "survivorId", "donorIds"${extra}
     FROM "WriteReceipt" WHERE id = ${receiptId}::uuid ${options.forUpdate ? sql`FOR UPDATE` : sql``}
   `);
   return res.rows[0] ?? null;
@@ -798,6 +802,7 @@ export async function readWriteReceiptHeader(
         createdAt: toDate(row.createdAt),
         sealedAt: row.sealedAt ? toDate(row.sealedAt) : null,
         undoneAt: row.undoneAt ? toDate(row.undoneAt) : null,
+        section: row.section,
         entityKind: row.entityKind,
         survivorId: row.survivorId,
         donorIds: row.donorIds ?? [],
@@ -1015,6 +1020,26 @@ async function prepareReceiptUndoPlan(
     referenceDigest: parsedDigest.data,
     sealedDecisions: parsedDecisions.data,
   };
+}
+
+async function requireReceiptUndoPlan(tx: ExecutableTx, receipt: ReceiptRow) {
+  // Require origin replication role so DecisionCurrentState / derived triggers run.
+  const role = await tx.execute<{ role: string }>(
+    sql`SELECT current_setting('session_replication_role') AS role`,
+  );
+  if (role.rows[0]?.role !== "origin") {
+    throw new WriteReceiptUndoConflictError(receipt.id, [
+      receiptConflict(
+        "constraint_violation",
+        "session_replication_role must be origin during undo",
+      ),
+    ]);
+  }
+  const prepared = await prepareReceiptUndoPlan(tx, receipt);
+  if (!prepared.ok) {
+    throw new WriteReceiptUndoConflictError(receipt.id, prepared.conflicts);
+  }
+  return prepared;
 }
 
 async function loadRecordedCollapsePlans(
@@ -1318,6 +1343,123 @@ export async function inspectWriteReceiptUndo(
       decisionPlan.physicalUpdateIds.length > 0 ||
         decisionPlan.allInsertedIds.length > 0,
     ),
+  };
+}
+
+/** Checks and locks the recorder side of a settlement fold before its import inverse. */
+export async function prepareSettlementFoldReceiptClosure(
+  db: Database,
+  input: {
+    receiptId: string | undefined;
+    survivorId: string;
+    donorIds: readonly string[];
+    foldId: string;
+    decisionId: string;
+    decisionSubject: string;
+    decisionSlot: string;
+    decisionValue: unknown;
+  },
+): Promise<(() => Promise<void>) | undefined> {
+  const tx = asBoundTransaction(db);
+  await acquireMoneyLock(tx);
+  const { receiptId, survivorId, donorIds, foldId, decisionId } = input;
+  const receipt = receiptId
+    ? await loadReceiptRow(tx, receiptId, { full: true, forUpdate: true })
+    : null;
+  const owners = await tx.execute<{ id: string; isOriginal: boolean }>(sql`
+    SELECT r.id::text AS id,
+      d.id = ${decisionId}::uuid
+        AND d.field = ${input.decisionSlot}
+        AND d.value = ${JSON.stringify(input.decisionValue)}::jsonb
+        AND e.after = to_jsonb(d)
+        AS "isOriginal"
+    FROM "Decision" d
+    JOIN "WriteReceiptEntry" e ON e."tableName" = 'Decision' AND e.op = 'INSERT'
+      AND md5(e.pk::text) = md5(jsonb_build_object('id', d.id)::text)
+      AND e.pk = jsonb_build_object('id', d.id)
+    JOIN "WriteReceipt" r ON r.id = e."receiptId"
+    WHERE d.subject = ${input.decisionSubject} AND d.channel = ${decisionChannel.enum.assignment}
+      AND d.slot = ${input.decisionSlot} AND d.kind = ${decisionKind.enum.set}
+      AND d.value ->> 'foldId' = ${foldId}
+      AND (
+        r.section = 'bank-order-set-fold' OR r.id = ${receiptId ?? null}::uuid
+        OR ${!receiptId && donorIds.length > 0}
+      )
+    LIMIT 2
+  `);
+  if (!receiptId && owners.rows.length === 0) return undefined;
+
+  const recordedDonors = new Set(receipt?.donorIds ?? []);
+  const owner = owners.rows[0];
+  if (
+    !receipt?.sealedAt ||
+    receipt.undoneAt ||
+    receipt.section !== "bank-order-set-fold" ||
+    receipt.entityKind !== "purchase" ||
+    receipt.survivorId !== survivorId ||
+    donorIds.length === 0 ||
+    new Set(donorIds).size !== donorIds.length ||
+    recordedDonors.size !== receipt.donorIds?.length ||
+    recordedDonors.size !== donorIds.length ||
+    !donorIds.every((id) => recordedDonors.has(id)) ||
+    owners.rows.length !== 1 ||
+    owner?.id !== receipt.id ||
+    !owner.isOriginal
+  ) {
+    throw new WriteReceiptUndoConflictError(receiptId ?? owner?.id ?? "", [
+      receiptConflict(
+        "receipt_tampered",
+        "settlement fold receipt ownership could not be verified",
+      ),
+    ]);
+  }
+
+  const prepared = await requireReceiptUndoPlan(tx, receipt);
+  const { conflicts } = await checkReceiptUndoState(
+    tx,
+    receipt,
+    prepared.recordedPlans,
+    prepared.referenceDigest,
+    prepared.sealedDecisions,
+    pairsForReceipt("purchase", survivorId, donorIds),
+    { forUpdate: true },
+  );
+  if (conflicts.length > 0) {
+    const blocking: UndoConflictMismatch[] = [];
+    for (const conflict of conflicts) {
+      // Import reversal leaves archived references alone. The recorder includes
+      // them in its digest even when the fold never touched them.
+      const { reason, tableName, entityId } = conflict;
+      if (reason === "reference_added" && entityId) {
+        const archivedReference =
+          tableName === "Shipment"
+            ? sql`SELECT id FROM "Shipment" WHERE id = ${entityId}::uuid
+                AND "purchaseId" = ${survivorId}::uuid AND "deletedAt" IS NOT NULL`
+            : tableName === "EntityAttachment"
+              ? sql`SELECT id FROM "EntityAttachment" WHERE id = ${entityId}::uuid
+                  AND "entityKind" = ${entitySchema.enum.purchase} AND "entityId" = ${survivorId}::uuid
+                  AND "deletedAt" IS NOT NULL`
+              : null;
+        if (
+          archivedReference &&
+          (await tx.execute<{ id: string }>(archivedReference)).rows.length > 0
+        ) {
+          continue;
+        }
+      }
+      blocking.push(conflict);
+    }
+    if (blocking.length > 0) {
+      throw new WriteReceiptUndoConflictError(receipt.id, blocking);
+    }
+  }
+
+  return async () => {
+    const updated = await tx.execute(sql`
+      UPDATE "WriteReceipt" SET "undoneAt" = now()
+      WHERE id = ${receipt.id}::uuid AND "undoneAt" IS NULL
+    `);
+    assertAffectedRows(updated, 1, "close", "WriteReceipt");
   };
 }
 
@@ -1639,24 +1781,8 @@ async function undoWriteReceiptLocked(
     };
   }
 
-  // Require origin replication role so DecisionCurrentState / derived triggers run.
-  const roleRes = await tx.execute<{ role: string }>(
-    sql`SELECT current_setting('session_replication_role') AS role`,
-  );
-  if (roleRes.rows[0]?.role !== "origin") {
-    throw new WriteReceiptUndoConflictError(receipt.id, [
-      receiptConflict(
-        "constraint_violation",
-        "session_replication_role must be origin during undo",
-      ),
-    ]);
-  }
-
-  const prepared = await prepareReceiptUndoPlan(tx, receipt);
-  if (!prepared.ok) {
-    throw new WriteReceiptUndoConflictError(receipt.id, prepared.conflicts);
-  }
-  const { recordedPlans, referenceDigest, sealedDecisions } = prepared;
+  const { recordedPlans, referenceDigest, sealedDecisions } =
+    await requireReceiptUndoPlan(tx, receipt);
 
   const touchedIdsByTable = new Map<string, readonly string[]>(
     recordedPlans.map((p) => [p.tableName, p.touchedIds]),

@@ -2,7 +2,9 @@
  * member chooses has a way back through MCP that restores every row. */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { purchaseSeparationPreview } from "@cubby/schemas/financial-booking";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,17 +13,38 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { readLiveDuplicateFold } from "~/domains/purchase-money/server/repo/duplicate-fold";
-import { openGroupedDuplicateSettlementReview } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  computeGroupedReconcileUndoDigest,
+  GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX,
+  groupedReconcileUndoReceiptSchema,
+} from "~/domains/purchase-money/server/repo/grouped-separation";
+import {
+  applyGroupedDuplicateSettlementReconcile,
+  loadDistinctPurchaseIds,
+  openGroupedDuplicateSettlementReview,
+  undoGroupedDuplicateSettlementReconcile,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { mergePurchases } from "~/domains/purchase/server/repo/purchase";
 import { householdDaysAgo } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { withDecisionScopeRekey } from "~/server/db/owned-columns";
 import {
+  auditLog,
+  decision,
   expense,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
   purchase,
 } from "~/server/db/schema";
+import { readWriteReceiptHeader } from "~/server/db/write-recorder";
+import {
+  writeReceipt,
+  writeReceiptEntry,
+} from "~/server/db/write-recorder-schema";
+import { runUndoMerge } from "~/server/generic/merge/operations/merge-undo.server";
+import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { requireActor } from "~/server/http/request-context";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -132,8 +155,8 @@ describe("duplicate fold of charges without a bank status", () => {
           .from(purchase)
           .where(eq(purchase.vendorId, vendor.id))
       ).map(({ id }) => id);
-    /** Every live row of the order and both charges, without write times. */
-    const books = async () => {
+    /** Every live row of the order and both charges. */
+    const books = async ({ keepWriteTimes = false } = {}) => {
       const db = getDb(ctx.db);
       const own = await ids();
       const rows = await Promise.all([
@@ -160,9 +183,11 @@ describe("duplicate fold of charges without a bank status", () => {
           )
           .orderBy(asc(financialTransactionAllocation.id)),
       ]);
-      return rows.map((table) =>
-        table.map(({ updatedAt: _updatedAt, ...row }) => row),
-      );
+      return keepWriteTimes
+        ? rows
+        : rows.map((table) =>
+            table.map(({ updatedAt: _updatedAt, ...row }) => row),
+          );
     };
     return { order, charges, books };
   }
@@ -190,17 +215,47 @@ describe("duplicate fold of charges without a bank status", () => {
       );
   }
 
-  const undo = (input: { purchaseId: string; reconcileId: string }) =>
+  type FoldInput = { purchaseId: string; reconcileId: string };
+  const finance = (
+    tool: "finance_read" | "finance",
+    action: "preview_purchase_separation" | "undo_duplicate_fold",
+    input: FoldInput & { expectedState?: string },
+  ) =>
     callMcpTool(
       createMcpServer(),
-      "finance",
-      { action: "undo_duplicate_fold", input },
+      tool,
+      { action, input },
       requireActor(
         createTestRequestContext(ctx.db, {
           auth: { userId: ctx.actor.userId },
         }),
       ),
     );
+
+  const readPreview = (input: FoldInput) =>
+    finance("finance_read", "preview_purchase_separation", input);
+  const preview = async (input: FoldInput) =>
+    purchaseSeparationPreview.parse(
+      (await readPreview(input)).structuredContent,
+    );
+  const undo = (input: FoldInput & { expectedState: string }) =>
+    finance("finance", "undo_duplicate_fold", input);
+
+  async function auditReceiptId(orderId: string, reconcileId: string) {
+    const [row] = await getDb(ctx.db)
+      .select({
+        id: sql<string>`${auditLog.changes} #>> '{mergeReceiptId,to}'`,
+      })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, orderId),
+          sql`${auditLog.changes} #>> '{reconcileId,to}' = ${reconcileId}`,
+        ),
+      );
+    expect(row?.id).toBeTruthy();
+    return row!.id;
+  }
 
   it("asks nothing while the charges are young", async () => {
     const { order } = await seed(5);
@@ -216,14 +271,27 @@ describe("duplicate fold of charges without a bank status", () => {
     expect(await books()).toEqual(before);
 
     await answer();
-    const [purchases, lines, allocations] = await books();
+    const folded = await books();
+    const [purchases, lines, allocations] = folded;
     expect(purchases).toHaveLength(1);
     expect(lines).toHaveLength(2);
     expect(allocations).toHaveLength(2);
 
     const reconcileId = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
     const input = { purchaseId: order.shortcode, reconcileId };
-    const undone = await undo(input);
+    const stateBeforePreview = await books({ keepWriteTimes: true });
+    const auditCount = await getDb(ctx.db).$count(auditLog);
+    const state = await preview(input);
+    expect(state).toMatchObject({ beforeMinor: "9000", afterMinor: "18000" });
+    expect(await books({ keepWriteTimes: true })).toEqual(stateBeforePreview);
+    expect(await getDb(ctx.db).$count(auditLog)).toBe(auditCount);
+    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBe(
+      reconcileId,
+    );
+    expect(await questions()).toEqual(["answered"]);
+
+    const reviewed = { ...input, expectedState: state.expectedState };
+    const undone = await undo(reviewed);
     expect(undone.structuredContent).toMatchObject({
       purchaseId: order.shortcode,
       replayed: false,
@@ -231,13 +299,13 @@ describe("duplicate fold of charges without a bank status", () => {
     expect(await books()).toEqual(before);
     expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
 
-    expect((await undo(input)).structuredContent).toMatchObject({
+    expect((await undo(reviewed)).structuredContent).toMatchObject({
       replayed: true,
     });
     expect(await books()).toEqual(before);
-    expect((await undo({ ...input, reconcileId: randomUUID() })).isError).toBe(
-      true,
-    );
+    expect(
+      (await readPreview({ ...input, reconcileId: randomUUID() })).isError,
+    ).toBe(true);
   });
 
   const questions = async () =>
@@ -248,35 +316,261 @@ describe("duplicate fold of charges without a bank status", () => {
         .orderBy(asc(needsYouQuestion.createdAt))
     ).map(({ status }) => status);
 
-  it("asks about the same charges again after each Undo", async () => {
+  it("separates grouped charges and lets an earlier merge be undone", async () => {
     const { order, books } = await seed(40);
+    const [donor] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      {
+        vendorId: order.vendorId,
+        date: order.date,
+        purchaserOverrideId: order.purchaserOverrideId,
+      },
+    ]);
+    const { receiptId } = await mergePurchases(
+      ctx.db,
+      { keepId: order.shortcode, mergeIds: [donor!.shortcode] },
+      ctx.actor,
+    );
+    expect(receiptId).toBeDefined();
     const before = await books();
-    for (const answered of [["answered"], ["answered", "answered"]]) {
-      const answer = await openCard(order.id);
-      await answer();
-      expect(await questions()).toEqual(answered);
-      const reconcileId = await readLiveDuplicateFold(ctx.db, order.shortcode);
-      await undo({ purchaseId: order.shortcode, reconcileId: reconcileId! });
-      expect(await books()).toEqual(before);
-      expect(await questions()).toEqual([...answered, "open"]);
-      // The next pass keeps that question and adds none.
-      await convergeFinanceDuplicatesPage(ctx.db);
-      expect(await questions()).toEqual([...answered, "open"]);
-    }
-  });
+    expect(before[0]).toHaveLength(3);
+    expect(before[1]).toHaveLength(4);
+    const chargeIds = before[0]!
+      .map(({ id }) => id)
+      .filter((id) => id !== order.id);
 
-  it("asks on the next pass about a pair undone without a new question", async () => {
-    const { order } = await seed(40);
     await (
       await openCard(order.id)
     )();
-    const reconcileId = await readLiveDuplicateFold(ctx.db, order.shortcode);
-    await undo({ purchaseId: order.shortcode, reconcileId: reconcileId! });
-    await getDb(ctx.db)
-      .delete(needsYouQuestion)
-      .where(eq(needsYouQuestion.status, "open"));
+    expect((await books())[1]).toHaveLength(2);
+    const reconcileId = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+    const foldReceiptId = await auditReceiptId(order.id, reconcileId);
+    const input = { purchaseId: order.shortcode, reconcileId };
+    const { expectedState } = await preview(input);
+    const undone = await undo({ ...input, expectedState });
+    expect(undone.structuredContent).toMatchObject({
+      purchaseId: order.shortcode,
+      replayed: false,
+    });
+    expect(await books()).toEqual(before);
+    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
+    expect(
+      await runUndoMerge(
+        ctx.db,
+        { id: order.shortcode, receiptId: foldReceiptId },
+        ctx.actor,
+      ),
+    ).toMatchObject({ status: "undone", alreadyUndone: true });
+
+    expect.soft(await questions()).toEqual(["answered"]);
+    expect
+      .soft(await loadDistinctPurchaseIds(ctx.db, [`purchase:${order.id}`]))
+      .toEqual(new Set(chargeIds));
+
+    const earlierUndo = await runUndoMerge(
+      ctx.db,
+      { id: order.shortcode, receiptId: receiptId! },
+      ctx.actor,
+    );
+    expect(earlierUndo).toMatchObject({
+      status: "undone",
+      alreadyUndone: false,
+    });
+    const [restoredPurchases] = await books();
+    expect(restoredPurchases!.map(({ id }) => id)).toContain(donor!.id);
+  });
+
+  it("keeps the charges distinct after the audit undo and its grouped replay", async () => {
+    const { order, books } = await seed(40);
+    const before = await books();
+    await (
+      await openCard(order.id)
+    )();
+    const reconcileId = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+    const receiptId = await auditReceiptId(order.id, reconcileId);
+    expect(
+      await runUndoMerge(ctx.db, { id: order.shortcode, receiptId }, ctx.actor),
+    ).toMatchObject({ status: "undone", alreadyUndone: false });
+    expect(
+      await undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+        orderPurchaseId: order.id,
+        reconcileId,
+      }),
+    ).toMatchObject({
+      replayed: true,
+      restoredAllocations: 2,
+      restoredBankPurchaseIds: expect.arrayContaining(
+        before[0]!
+          .filter((row) => row.id !== order.id)
+          .map((row) => ("shortcode" in row ? row.shortcode : null)),
+      ),
+    });
+    expect(await books()).toEqual(before);
+    expect(await questions()).toEqual(["answered"]);
     await convergeFinanceDuplicatesPage(ctx.db);
-    expect(await questions()).toEqual(["answered", "open"]);
+    expect(await questions()).toEqual(["answered"]);
+  });
+
+  it("retires a review the recorder restores while separating a direct fold", async () => {
+    const { order } = await seed(40);
+    await openCard(order.id);
+    const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      {
+        orderPurchaseId: order.id,
+      },
+    );
+    const { reconcileId } = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        expectedReviewDigest: group!.item.reviewDigest,
+        candidateKey: group!.item.candidates[0]!.candidateKey,
+      },
+    );
+    expect(await questions()).toEqual(["dismissed"]);
+    await undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+      orderPurchaseId: order.id,
+      reconcileId,
+    });
+    await convergeFinanceDuplicatesPage(ctx.db);
+    expect(await questions()).toEqual(["dismissed"]);
+  });
+
+  it.each(["legacy", "historical shared"] as const)(
+    "separates a %s receipt with its original evidence",
+    async (kind) => {
+      const { order, books } = await seed(40);
+      const before = await books();
+      await (
+        await openCard(order.id)
+      )();
+      const reconcileId = (await readLiveDuplicateFold(
+        ctx.db,
+        order.shortcode,
+      ))!;
+      const receiptId = await auditReceiptId(order.id, reconcileId);
+      const db = getDb(ctx.db);
+      const [original] = await db
+        .select()
+        .from(decision)
+        .where(
+          and(
+            eq(decision.subject, `purchase:${order.id}`),
+            eq(
+              decision.slot,
+              `${GROUPED_DUPLICATE_RECONCILE_SLOT_PREFIX}${reconcileId}`,
+            ),
+          ),
+        );
+      const { mergeReceiptId: _link, ...receipt } =
+        groupedReconcileUndoReceiptSchema.parse(original?.value);
+
+      // The pre-link writers sealed this dependency digest without the new
+      // recorder ID on their decision. The very first writer had only the audit.
+      const value = {
+        ...receipt,
+        afterDigest: await computeGroupedReconcileUndoDigest(ctx.db, {
+          orderId: order.id,
+          lumpIds: receipt.donors.map((donor) =>
+            parseEntityId("purchase", donor.lumpId),
+          ),
+          expenseIds: receipt.donors.map((donor) =>
+            parseEntityId("expense", donor.expenseId),
+          ),
+          allocationIds: receipt.donors.map((donor) => donor.allocationId),
+          transactionIds: receipt.donors.map((donor) =>
+            parseEntityId("financialTransaction", donor.transactionId),
+          ),
+          emailLinkIds: receipt.donors.flatMap((donor) => donor.emailLinkIds),
+          redirectedEntityIds: receipt.donors.flatMap(
+            (donor) => donor.redirectedEntityIds,
+          ),
+        }),
+      };
+      await withDecisionScopeRekey(() =>
+        db
+          .update(decision)
+          .set({ value })
+          .where(eq(decision.id, original!.id))
+          .execute(),
+      );
+      if (kind === "legacy") {
+        await db.delete(writeReceipt).where(eq(writeReceipt.id, receiptId));
+        await db
+          .update(auditLog)
+          .set({
+            changes: sql`${auditLog.changes} - 'mergeReceiptId' - 'mergedFrom'`,
+          })
+          .where(
+            sql`${auditLog.changes} #>> '{mergeReceiptId,to}' = ${receiptId}`,
+          );
+      } else {
+        await db
+          .update(writeReceiptEntry)
+          .set({
+            after: sql`jsonb_set(${writeReceiptEntry.after}, '{value}', ${JSON.stringify(value)}::jsonb)`,
+          })
+          .where(
+            and(
+              eq(writeReceiptEntry.receiptId, receiptId),
+              eq(writeReceiptEntry.tableName, "Decision"),
+              sql`${writeReceiptEntry.pk}->>'id' = ${original!.id}`,
+            ),
+          );
+        await db
+          .update(purchase)
+          .set({
+            displayLabel: "Later order label",
+            updatedAt: new Date(Date.now() + 5000),
+          })
+          .where(eq(purchase.id, order.id));
+      }
+
+      const input = { orderPurchaseId: order.id, reconcileId };
+      expect(
+        await undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, input),
+      ).toMatchObject({ replayed: false, restoredAllocations: 2 });
+      const expectedPurchases = before[0]!.map((row) =>
+        kind === "historical shared" && row.id === order.id
+          ? { ...row, displayLabel: "Later order label" }
+          : row,
+      );
+      expect(await books()).toEqual([expectedPurchases, ...before.slice(1)]);
+      const header = await readWriteReceiptHeader(ctx.db, receiptId);
+      expect(header?.undoneAt instanceof Date).toBe(
+        kind === "historical shared",
+      );
+      expect(
+        await undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, input),
+      ).toMatchObject({ replayed: true, restoredAllocations: 2 });
+      await convergeFinanceDuplicatesPage(ctx.db);
+      expect(await questions()).toEqual(["answered"]);
+    },
+  );
+
+  it("refuses when the shared receipt is missing and leaves the fold in place", async () => {
+    const { order, books } = await seed(40);
+    await (
+      await openCard(order.id)
+    )();
+    const reconcileId = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+    const receiptId = await auditReceiptId(order.id, reconcileId);
+    const folded = await books();
+    await getDb(ctx.db)
+      .delete(writeReceipt)
+      .where(eq(writeReceipt.id, receiptId));
+
+    await expect(
+      undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+        orderPurchaseId: order.id,
+        reconcileId,
+      }),
+    ).rejects.toThrow(/receipt could not be verified/u);
+    expect(await books()).toEqual(folded);
+    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBe(
+      reconcileId,
+    );
   });
 
   it("leaves Keep distinct answered", async () => {
