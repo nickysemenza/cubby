@@ -652,6 +652,117 @@ describe("composed Work queue engine", () => {
     expect(observed.at(-1)).toBeGreaterThan(10_000);
     expect(observed.at(-1)).toBeLessThanOrEqual(13_000);
   });
+
+  it("reads ledger batches holding deadline sources first while keeping stable order", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic deadline order member",
+      userId: ctx.actor.userId,
+    });
+    const observed: string[] = [];
+    const trackedSource = (
+      id: string,
+      entity: NonNullable<WorkSource["entity"]>,
+      rows: Row[] = [],
+    ): WorkSource => {
+      const base = fakeSource(id, rows, { entity });
+      return {
+        ...base,
+        candidates: async (db, scope) => {
+          observed.push(id);
+          return base.candidates(db, scope);
+        },
+      };
+    };
+    const filler = (
+      entity: NonNullable<WorkSource["entity"]>,
+      count: number,
+      extra: WorkSource[] = [],
+    ) => [
+      ...Array.from({ length: count }, (_, index) =>
+        trackedSource(`${entity}:${index}`, entity),
+      ),
+      ...extra,
+    ];
+    // 5 batches (>3 concurrent slots): 3 non-deadline batches followed by 2
+    // deadline batches (expense, then task+project).
+    const sources: WorkSource[] = [
+      ...filler("product", 4, [
+        trackedSource("product:row", "product", [
+          {
+            key: "prod-row",
+            recordId: "PRD-DRDAA",
+            reasons: ["a"],
+            shared: true,
+          },
+        ]),
+      ]),
+      ...filler("vendor", 5),
+      ...filler("purchase", 5),
+      ...filler("expense", 4, [
+        trackedSource("expense-past-due-plan", "expense", [
+          {
+            key: "exp-deadline",
+            recordId: "EXP-DRDAA",
+            date: "2025-01-01",
+            reasons: ["a"],
+            shared: true,
+          },
+        ]),
+      ]),
+      ...filler("task", 3, [
+        trackedSource("task-overdue", "task", [
+          {
+            key: "task-deadline",
+            recordId: "TSK-DRDAA",
+            date: "2025-01-01",
+            reasons: ["a"],
+            shared: true,
+          },
+        ]),
+      ]),
+      trackedSource("project:1", "project"),
+      trackedSource("project-missed-end", "project", [
+        {
+          key: "project-deadline",
+          recordId: "PRJ-DRDAA",
+          date: "2025-01-01",
+          reasons: ["a"],
+          shared: true,
+        },
+      ]),
+    ];
+
+    const result = await readLedgerCandidatesWith(
+      ctx.db,
+      { sources, deferrals: [] },
+      {
+        memberPartyId: member.id,
+        day: "2026-12-31",
+        limit: 24,
+        priorities: sql`SELECT NULL::text AS shortcode, NULL::text AS "check", NULL::text AS mode WHERE false`,
+      },
+    );
+
+    expect(observed.filter((id) => id.endsWith(":0"))).toEqual([
+      "expense:0",
+      "task:0",
+      "product:0",
+      "vendor:0",
+      "purchase:0",
+    ]);
+    expect(result.partial).toEqual([]);
+    expect(
+      result.candidates.map(({ item, urgent }) => [item.id, urgent]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["EXP-DRDAA", true],
+        ["TSK-DRDAA", true],
+        ["PRJ-DRDAA", true],
+        ["PRD-DRDAA", false],
+      ]),
+    );
+  });
   const read = (
     sources: WorkSource[],
     input: WorkQueueInput = {},

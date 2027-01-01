@@ -76,6 +76,7 @@ function mount(
   harness = createBrowserTestHarness();
   const ledgerInputs: OperationWireValue[] = [];
   const priorityInputs: OperationWireValue[] = [];
+  const backgroundInputs: OperationWireValue[] = [];
   let priority = initialPriority;
   type PriorityRead = "ready" | "timeout" | "missing" | "missing-with-timeout";
   let priorityRead: PriorityRead = initialPriorityRead;
@@ -147,9 +148,11 @@ function mount(
       case "workQueue.attempts":
         return { ok: true, data: { items: [], more: false } };
       case "machinery.backgroundWork":
+        backgroundInputs.push(input);
         return {
           ok: true,
           data: {
+            count: 1,
             groups: [],
             items: [
               {
@@ -268,6 +271,7 @@ function mount(
   return {
     ledgerInputs,
     priorityInputs,
+    backgroundInputs,
     setPriorityRead: (state: PriorityRead) => {
       priorityRead = state;
     },
@@ -537,10 +541,16 @@ it("requires a reason to move an outcome up and passes the returned revision to 
 });
 
 it("sends record search to the ledger operation and filters the live observations", async () => {
-  const { ledgerInputs } = mount();
+  const { ledgerInputs, backgroundInputs } = mount();
   expect(
     await screen.findByRole("button", { name: /Synthetic parcel check/ }),
   ).toBeVisible();
+  expect(backgroundInputs).toContainEqual({
+    includeItems: true,
+    limit: 50,
+    readOnly: true,
+  });
+  expect(screen.queryByText(/Showing the first .* live item/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Waiting" }));
   expect(
     screen.getByRole("button", { name: /Synthetic parcel check/ }),

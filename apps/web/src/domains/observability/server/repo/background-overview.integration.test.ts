@@ -196,6 +196,30 @@ describe("background overview and vendor account overview", () => {
       "Synthetic Member",
       mailboxId,
     );
+    const other = await seedMember(
+      ctx.db,
+      "work-read-only-other",
+      "Synthetic Other Member",
+      "other-read-only-mailbox",
+      { connectGoogleAccount: false, enableMailImport: false },
+    );
+    const seedRun = (owner: typeof member) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "purchase_repair",
+        trigger: "scheduled",
+        status: "running",
+        actorUserId: owner.userId,
+        actorName: "Synthetic Run Owner",
+        actorEmail: "run-owner@example.test",
+        actorLedgerPartyShortcode: owner.partyShortcode,
+        actorLedgerPartyName: "Synthetic Run Owner",
+        actorLedgerPartyKind: "member",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
+        ledgerPartyId: owner.partyId,
+      });
+    const firstRun = await seedRun(member);
+    const secondRun = await seedRun(member);
+    await seedRun(other);
     const [cursor] = await q
       .insert(mailboxCursor)
       .values({
@@ -254,17 +278,21 @@ describe("background overview and vendor account overview", () => {
     };
     const run = <T>(read: () => Promise<T>) =>
       withCfEnv(env, () => runWithExecutionCtx({ waitUntil }, read));
+    const readWork = (
+      data: Parameters<
+        typeof machineryHandlers.operations.backgroundWork
+      >[0]["data"],
+    ) => machineryHandlers.operations.backgroundWork({ data, request });
 
-    const [overview, work, jobs, status] = await run(() =>
+    const [overview, work, live, bounded, jobs, status] = await run(() =>
       Promise.all([
         observabilityHandlers.operations.backgroundOverview({
           data: { accountLimit: 1, readOnly: true },
           request,
         }),
-        machineryHandlers.operations.backgroundWork({
-          data: { readOnly: true },
-          request,
-        }),
+        readWork({ readOnly: true }),
+        readWork({ includeItems: true, readOnly: true }),
+        readWork({ includeItems: true, readOnly: true, limit: 1 }),
         machineryHandlers.operations.scheduledJobs({
           data: { readOnly: true },
           request,
@@ -287,7 +315,17 @@ describe("background overview and vendor account overview", () => {
     });
     expect(work).toMatchObject({
       ok: true,
-      data: { sources: { runsAvailable: true } },
+      data: { count: 2, items: [], sources: { runsAvailable: true } },
+    });
+    if (!work.ok || !live.ok) throw new Error("Background Work read failed");
+    expect(live.data.groups).toEqual(work.data.groups);
+    expect(live.data.count).toBe(2);
+    expect(new Set(live.data.items.map((item) => item.run?.id))).toEqual(
+      new Set([firstRun.shortcode, secondRun.shortcode]),
+    );
+    expect(bounded).toMatchObject({
+      ok: true,
+      data: { count: 2, items: live.data.items.slice(0, 1), nextCursor: null },
     });
     expect(jobs).toMatchObject({ ok: true, data: { runsAvailable: true } });
     expect(status).toMatchObject({

@@ -128,6 +128,12 @@ describe("shell badge sessionStorage snapshots", () => {
   it("keeps machinery.backgroundWork eligible for shell badge snapshots", async () => {
     const mod = await import("./shell-badge-snapshot");
     expect(mod.isShellBadgeRead("machinery.backgroundWork", {})).toBe(false);
+    expect(
+      mod.isShellBadgeSnapshotRead("machinery.backgroundWork", {
+        includeItems: true,
+        readOnly: true,
+      }),
+    ).toBe(false);
     expect(mod.isShellBadgeSnapshotRead("machinery.backgroundWork", {})).toBe(
       true,
     );
