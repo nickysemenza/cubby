@@ -6,6 +6,7 @@ import { cn } from "cn";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
+import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
@@ -822,11 +823,10 @@ export function WorkLedger({
   const { ledger, scoped, background, overview, schedule, decisions } = reads;
   const live = background.data?.items ?? [];
   const questions = decisions.data?.pages.flatMap((page) => page.items) ?? [];
+  const pages = ledger.data?.pages ?? [];
   const rows = [
     ...new Map(
-      ledger.data?.pages
-        .flatMap((page) => page.items)
-        .map((row) => [row.key, row]),
+      pages.flatMap((page) => page.items).map((row) => [row.key, row]),
     ).values(),
   ];
   const entries = workEntries({
@@ -846,6 +846,15 @@ export function WorkLedger({
   const selection = useLedgerSelection({ entries, shown, search, onSearch });
   const { selected, detailOpen, close, headingRef } = selection;
   const record = search.record ? parseShortcode(search.record) : null;
+  const priorityUnavailable =
+    selected?.kind === "record" &&
+    (pages.some(
+      (page) =>
+        page.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING) &&
+        (page.items.includes(selected.row) || !entries.includes(selected)),
+    ) ||
+      (selected.record?.id === search.record &&
+        scoped.data?.partial.includes(WORK_PRIORITY_TIMEOUT_WARNING)));
 
   return (
     <section className="min-w-0" aria-label="Work ledger">
@@ -879,6 +888,7 @@ export function WorkLedger({
               questions={questions}
               recent={overview.data?.data?.recentEvents ?? []}
               sourceObservation={overview.data ?? undefined}
+              priorityUnavailable={priorityUnavailable}
               recordReason={
                 selected.kind === "record" &&
                 selected.record?.id === search.record

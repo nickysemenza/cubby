@@ -4,12 +4,16 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { PURCHASE_REPAIR_PICK } from "~/domains/retailer-capture/server/repo/purchase-repair-priority";
+import * as repairRetry from "~/domains/retailer-capture/server/repo/repair-retry";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
-import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
+import * as workPriorityRepo from "~/domains/work/server/repo/work-priority";
+import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
 import { decision, project } from "~/server/db/schema";
+import * as storedQuality from "~/server/generic/data-quality/repo/stored";
+import * as shortcodeResolver from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { readMemberWorkLedger, readWorkLedgerWith } from "./work-ledger";
@@ -46,7 +50,7 @@ describe("member Work ledger", () => {
     });
     const check = "purchase_itemization";
     const now = new Date("2026-12-31T19:00:00Z");
-    await mutateWorkPriority(ctx.db, ctx.actor, member.id, {
+    await workPriorityRepo.mutateWorkPriority(ctx.db, ctx.actor, member.id, {
       id: historical.shortcode,
       check,
       intent: "boost",
@@ -177,7 +181,7 @@ describe("member Work ledger", () => {
       name: "Synthetic second project",
     });
     const outcome = { id: target.shortcode, check: "project_kind" };
-    await mutateWorkPriority(ctx.db, ctx.actor, member.id, {
+    await workPriorityRepo.mutateWorkPriority(ctx.db, ctx.actor, member.id, {
       ...outcome,
       intent: "boost",
       reason: "Synthetic priority",
@@ -248,6 +252,166 @@ describe("member Work ledger", () => {
       );
     } finally {
       execute.mockRestore();
+    }
+  });
+
+  it.each(["statement timeout", "expired budget"] as const)(
+    "keeps ranked rows on %s during enrichment after a source times out",
+    async (failure) => {
+      const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Synthetic ledger member",
+        userId: ctx.actor.userId,
+      });
+      const store = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic ledger store",
+        itemizationExpectation: "required",
+      });
+      const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: store.id,
+        ledgerPartyId: member.id,
+      });
+      const historical = await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: store.id,
+        vendorAccountId: account.id,
+        date: "2026-06-14",
+        displayLabel: "Synthetic historical purchase",
+      });
+      const overdue = await insertFieldsFixture(ctx.db, "project", {
+        name: "Synthetic overdue project",
+        status: "in_progress",
+        endDate: "2020-01-01",
+      });
+      const now = new Date("2026-12-31T19:00:00Z");
+      const check = "purchase_itemization";
+      await workPriorityRepo.mutateWorkPriority(ctx.db, ctx.actor, member.id, {
+        id: historical.shortcode,
+        check,
+        intent: "boost",
+        reason: "Synthetic priority",
+        revision: null,
+      });
+
+      const timeout = new Error("Synthetic statement timeout", {
+        cause: {
+          code: "57014",
+          message: "canceling statement due to statement timeout",
+        },
+      });
+      const db = getDb(ctx.db);
+      const executeQuery = db.execute.bind(db);
+      const dialect = new PgDialect();
+      const execute = vi
+        .spyOn(db, "execute")
+        .mockImplementation((statement, mode) => {
+          if (
+            typeof statement !== "string" &&
+            dialect
+              .sqlToQuery(statement.getSQL())
+              .sql.includes("product_rank AS MATERIALIZED")
+          )
+            throw timeout;
+          return executeQuery(statement, mode);
+        });
+      const quality = vi
+        .spyOn(storedQuality, "evaluateLiveQuality")
+        .mockRejectedValue(timeout);
+      const turn = vi
+        .spyOn(repairRetry, "hasHistoricalRepairTurn")
+        .mockRejectedValue(timeout);
+      const priorities = vi
+        .spyOn(workPriorityRepo, "readWorkPriorities")
+        .mockRejectedValue(timeout);
+      const resolve = vi.spyOn(shortcodeResolver, "resolveLiveShortcodes");
+      const clockNow = performance.now.bind(performance);
+      const clock = vi.spyOn(performance, "now");
+      try {
+        const composition = workQueueComposition();
+        const result = await withOperationReadBudget(true, 60_000, () =>
+          readWorkLedgerWith(
+            ctx.db,
+            {
+              ...composition,
+              incompleteDiagnosticSources: async () => {
+                const diagnostics =
+                  await composition.incompleteDiagnosticSources?.();
+                if (failure === "expired budget")
+                  clock.mockImplementation(() => clockNow() + 60_000);
+                return diagnostics ?? [];
+              },
+            },
+            member.id,
+            {},
+            now,
+          ),
+        );
+        const dispatchExpected = failure === "statement timeout";
+        expect(priorities).toHaveBeenCalledTimes(Number(dispatchExpected));
+        expect(turn).toHaveBeenCalledTimes(Number(dispatchExpected));
+        expect(resolve.mock.calls.length > 0).toBe(dispatchExpected);
+        expect(quality.mock.calls.length > 0).toBe(dispatchExpected);
+        expect(result.partial).toEqual(
+          expect.arrayContaining([
+            ...composition.sources
+              .filter(
+                (source) =>
+                  source.entity === "product" && !source.onlyInProblems,
+              )
+              .map(
+                (source) =>
+                  `${source.inputLabel ?? source.id} did not load in time.`,
+              ),
+            "Visible project quality did not load in time.",
+            "Today’s spare Chrome turn status did not load in time.",
+            WORK_PRIORITY_TIMEOUT_WARNING,
+          ]),
+        );
+        const order = result.items.find(
+          (row) => row.id === historical.shortcode && row.check === check,
+        );
+        expect(order?.priority).toBeNull();
+        expect(order?.rankReason).not.toMatch(
+          /spare (?:Chrome )?turn|Moved up/u,
+        );
+        expect(
+          result.items.find(
+            (row) =>
+              row.id === overdue.shortcode &&
+              row.check === "project-missed-end",
+          ),
+        ).toMatchObject({ dataQuality: null, scoreAfter: null });
+      } finally {
+        clock.mockRestore();
+        resolve.mockRestore();
+        priorities.mockRestore();
+        turn.mockRestore();
+        quality.mockRestore();
+        execute.mockRestore();
+      }
+    },
+  );
+
+  it("propagates unexpected enrichment errors", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic ledger member",
+      userId: ctx.actor.userId,
+    });
+    const target = await insertFieldsFixture(ctx.db, "project", {
+      name: "Synthetic project",
+      status: "in_progress",
+      endDate: "2020-01-01",
+    });
+    const error = new Error("Synthetic unexpected quality failure");
+    const quality = vi
+      .spyOn(storedQuality, "evaluateLiveQuality")
+      .mockRejectedValue(error);
+    try {
+      await expect(
+        readMemberWorkLedger(ctx.db, member.id, { id: target.shortcode }),
+      ).rejects.toBe(error);
+    } finally {
+      quality.mockRestore();
     }
   });
 

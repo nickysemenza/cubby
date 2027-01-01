@@ -10,6 +10,7 @@ import {
 import { useState } from "react";
 import { afterEach, expect, it } from "vite-plus/test";
 
+import { WORK_PRIORITY_TIMEOUT_WARNING } from "~/domains/work/work-ledger-warnings";
 import { hubTabForPath } from "~/entity/navigation/hubs";
 import { hubRowVisibility } from "~/entity/navigation/nav-items";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
@@ -75,6 +76,7 @@ function mount(
   const ledgerInputs: OperationWireValue[] = [];
   const priorityInputs: OperationWireValue[] = [];
   let priority = initialPriority;
+  let priorityRead: "ready" | "timeout" | "missing" = "ready";
   const fixtureRow = { ...row, executor };
   const secondCheck = {
     ...fixtureRow,
@@ -91,27 +93,34 @@ function mount(
       case "workQueue.ledger": {
         ledgerInputs.push(input);
         const { id, query } = input as WorkLedgerSearch & { id?: string };
+        const visiblePriority = priorityRead === "ready" ? priority : null;
         return {
           ok: true,
           data: {
             items:
-              id === scopedId
-                ? [
-                    {
-                      ...fixtureRow,
-                      key: `${scopedId}:${check}`,
-                      id: scopedId,
-                      name: "Scoped lamp",
-                    },
-                  ]
-                : id === itemId
-                  ? [{ ...scopedItem, priority }, secondCheck]
-                  : query && query !== "lamp"
-                    ? []
-                    : [{ ...fixtureRow, priority }],
+              priorityRead === "missing"
+                ? [secondCheck]
+                : id === scopedId
+                  ? [
+                      {
+                        ...fixtureRow,
+                        key: `${scopedId}:${check}`,
+                        id: scopedId,
+                        name: "Scoped lamp",
+                      },
+                    ]
+                  : id === itemId
+                    ? [
+                        { ...scopedItem, priority: visiblePriority },
+                        secondCheck,
+                      ]
+                    : query && query !== "lamp"
+                      ? []
+                      : [{ ...fixtureRow, priority: visiblePriority }],
             nextCursor: null,
             observedAt: now,
-            partial: [],
+            partial:
+              priorityRead === "ready" ? [] : [WORK_PRIORITY_TIMEOUT_WARNING],
           },
         };
       }
@@ -248,7 +257,13 @@ function mount(
     );
   }
   render(<StatefulLedger />, { wrapper: harness.wrapper });
-  return { ledgerInputs, priorityInputs };
+  return {
+    ledgerInputs,
+    priorityInputs,
+    setPriorityRead: (state: typeof priorityRead) => {
+      priorityRead = state;
+    },
+  };
 }
 
 it("uses the scoped reason for the selected check even when ranked rows include it", async () => {
@@ -347,6 +362,48 @@ it("offers dismissal for inherited priority using its revision", async () => {
       reason: "Dismiss priority change",
     }),
   );
+});
+
+it("hides priority controls when the read times out, including for a retained row", async () => {
+  const { setPriorityRead } = mount(
+    { record: itemId },
+    { mode: "boost", reason: "Synthetic boost", revision: "revision-1" },
+  );
+  const casebook = within(
+    screen.getByRole("complementary", { name: "Casebook" }),
+  );
+  const refresh = async (state: Parameters<typeof setPriorityRead>[0]) => {
+    setPriorityRead(state);
+    const button = screen.getByRole("button", { name: "Refresh Work" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+  };
+  const expectNoControls = async () => {
+    await waitFor(() => {
+      expect(
+        casebook.queryByRole("button", { name: "Undo move up" }),
+      ).toBeNull();
+      expect(
+        casebook.queryByRole("button", { name: "Dismiss boost" }),
+      ).toBeNull();
+      expect(casebook.queryByRole("button", { name: "Move up" })).toBeNull();
+    });
+    expect(
+      casebook.getByRole("heading", { name: "Synthetic lamp" }),
+    ).toBeVisible();
+  };
+
+  expect(
+    await casebook.findByRole("button", { name: "Undo move up" }),
+  ).toBeVisible();
+  await refresh("timeout");
+  await expectNoControls();
+  await refresh("ready");
+  expect(
+    await casebook.findByRole("button", { name: "Undo move up" }),
+  ).toBeVisible();
+  await refresh("missing");
+  await expectNoControls();
 });
 
 it("keeps a human check ineligible for move up", async () => {
