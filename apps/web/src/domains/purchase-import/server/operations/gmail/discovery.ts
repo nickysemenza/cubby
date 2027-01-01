@@ -380,14 +380,16 @@ async function discoveryPassScopes(
   const targets = coverage.scoped.filter(
     (q) => !q.completed && selected.get(q.key) === q.query,
   );
-  const priorities = await readMailboxSearchPriorities(
-    db,
-    ledgerPartyId.parse(identity.ledgerPartyId),
-    targets,
+  const priorities = targets.some((q) => !q.pageToken)
+    ? await readMailboxSearchPriorities(
+        db,
+        ledgerPartyId.parse(identity.ledgerPartyId),
+        targets,
+      )
+    : undefined;
+  return orderedMailSearches(coverage, targets, undefined, priorities).map(
+    ({ query }) => ({ kind: "query", key: query.key }),
   );
-  return orderedMailSearches(coverage, targets, undefined, priorities)
-    .filter(({ snoozed }) => !snoozed)
-    .map(({ query }) => ({ kind: "query", key: query.key }));
 }
 
 async function canCreateBroadDiscovery(
@@ -779,15 +781,7 @@ async function trySkipZeroWorkNewMail(
     if (historyEnabledAt) {
       const merged = mergeMailboxQueries(coverage, target.scopedQueries);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) return null;
-      if (
-        orderedMailSearches(
-          merged,
-          target.scopedQueries,
-          target.recentChargeKeys,
-          target.searchPriorities,
-        ).some(({ state, snoozed }) => state !== "done" && !snoozed)
-      )
-        return null;
+      if (merged.scoped.some((query) => !query.completed)) return null;
     }
     const decision = await mailDiscoveryAdmission(tx, {
       ...identity,
@@ -1010,7 +1004,7 @@ export async function advanceMailBackfill(
     target.recentChargeKeys,
     target.searchPriorities,
   )
-    .filter(({ state, snoozed }) => state !== "done" && !snoozed)
+    .filter(({ state }) => state !== "done")
     .slice(0, limit)
     .map(({ query }) => query);
   if (chosen.length === 0) {
@@ -1227,7 +1221,7 @@ export async function listMailDiscovery(
         return { kind: "relist" };
       coverage = merged;
     }
-    let mode: DiscoveryMode | "broad" = broad
+    const mode: DiscoveryMode | "broad" = broad
       ? "broad"
       : claimed.input.controlled || queryKey !== undefined
         ? "targeted"
@@ -1262,9 +1256,8 @@ export async function listMailDiscovery(
         targets,
         undefined,
         priorities,
-      ).filter(({ snoozed }) => !snoozed);
-      scopedKeys = pick ? [pick.query.key] : [];
-      if (!pick) mode = "new_mail";
+      );
+      if (pick) scopedKeys = [pick.query.key];
     }
     const page = await listGmailPage(
       provider,

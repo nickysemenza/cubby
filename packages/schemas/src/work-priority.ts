@@ -38,29 +38,26 @@ export function supportsWorkPriority(entity: string, check: string): boolean {
   return quality.success && dataCheckEntity[quality.data] === entity;
 }
 
-export const workPriorityMode = z.enum(["boost", "snooze"]);
+export const workPriorityMode = z.enum(["boost"]);
 export type WorkPriorityMode = z.infer<typeof workPriorityMode>;
 
 export const workPriority = z.object({
   mode: workPriorityMode,
-  until: z.iso.datetime().nullable(),
   reason: z.string().trim().min(1).max(280),
   revision: z.string().min(1).max(128),
 });
 export type WorkPriority = z.infer<typeof workPriority>;
 
-const workPriorityIntent = z.enum(["boost", "snooze", "undo", "dismiss"]);
+const workPriorityIntent = z.enum(["boost", "undo", "dismiss"]);
 
 /**
  * Plain strict object with no schema-level refinements so MCP member-action
  * publication (`publishMemberAction` calling `.omit(...)`) works cleanly.
- * Cross-field `until` rules are enforced in `mutateWorkPriority`.
  */
 export const workPriorityInput = z.strictObject({
   id: workOutcomeId,
   check: workOutcomeCheck,
   intent: workPriorityIntent,
-  until: z.iso.datetime().optional(),
   reason: z.string().trim().min(1).max(280),
   revision: z.string().min(1).max(128).nullable(),
 });

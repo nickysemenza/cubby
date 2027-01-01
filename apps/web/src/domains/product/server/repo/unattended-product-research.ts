@@ -704,22 +704,13 @@ async function rankResearchCandidates(
     db,
     member.ledgerPartyId,
     outcomes,
-    {
-      now,
-    },
   );
   const todayMs = Date.parse(householdLocalDate(now));
   const ranked: Array<{
     candidate: EligibleCandidate & { boosted: boolean; score: number };
   }> = [];
   for (const candidate of candidates) {
-    const unsnoozed = candidate.openChecks.filter(
-      (check) =>
-        priorities.get(workOutcomeKey({ id: candidate.shortcode, check }))
-          ?.mode !== "snooze",
-    );
-    if (!unsnoozed.length) continue;
-    const boosted = unsnoozed.some(
+    const boosted = candidate.openChecks.some(
       (check) =>
         priorities.get(workOutcomeKey({ id: candidate.shortcode, check }))
           ?.mode === "boost",
@@ -740,7 +731,7 @@ async function rankResearchCandidates(
       waitingDays,
       ageDays,
       amount: candidate.amount,
-      fixableWeight: unsnoozed.length,
+      fixableWeight: candidate.openChecks.length,
       boosted,
     });
     ranked.push({ candidate: { ...candidate, boosted, score } });
@@ -772,42 +763,10 @@ export async function readProductOpenResearchChecks(
   return result;
 }
 
-/**
- * Check whether every open researchable check on `productId` is currently
- * snoozed for `member`. Use ONLY during new admission lock rechecks, never
- * during continuation (`scheduledProductResearchAllowed`).
- */
-export async function isProductResearchSnoozed(
-  db: Database,
-  member: CaptureMember,
-  productId: ProductId,
-  now = new Date(),
-): Promise<boolean> {
-  const { rows } = await candidateRows(db, member, {
-    only: productId,
-    lane: "public",
-  });
-  const [row] = rows;
-  if (!row) return false;
-  const openChecks = openResearchChecksFor(row);
-  if (!openChecks.length) return false;
-  const priorities = await readWorkPriorities(
-    db,
-    member.ledgerPartyId,
-    openChecks.map((check) => ({ id: row.shortcode, check })),
-    { now },
-  );
-  return openChecks.every(
-    (check) =>
-      priorities.get(workOutcomeKey({ id: row.shortcode, check }))?.mode ===
-      "snooze",
-  );
-}
-
 /** A page at a time, with independent cursors for recent imports and backlog.
  * Return the cursor only if the caller exhausts the page without starting work.
- * Passing `only` bypasses snooze/boost ranking so in-progress continuations are
- * never interrupted; passing `advanceCursor: false` makes reads pure. */
+ * Passing `only` selects a specific Product without ranking it.
+ * Passing `advanceCursor: false` makes reads pure. */
 export async function* unattendedResearchCandidates(
   db: Database,
   member: CaptureMember,
@@ -885,8 +844,7 @@ export async function* unattendedResearchCandidates(
   };
 
   if (backlogReserved) {
-    // Protect the reserved backlog turn: boosted recent items cannot preempt
-    // eligible unsnoozed backlog work when backlog owns this turn.
+    // Give eligible backlog work its reserved turn before considering recent work.
     yield* yieldBoosted("backlog");
     if (boostedOnly) {
       const nextBacklog = await yieldTurnPage("backlog", false).next();

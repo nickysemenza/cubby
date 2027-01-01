@@ -542,4 +542,201 @@ describe("record casebook Run attempts", () => {
       }),
     ]);
   });
+
+  it("surfaces an older eligible Amazon observation behind 12 newer direct Whole Foods receipts", async () => {
+    const owner = await member();
+    const other = await anotherMember();
+    const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic Whole Foods Market",
+      website: "https://www.wholefoodsmarket.com",
+    });
+    const amazon = await insert(ctx.db, "vendor", {
+      name: "Synthetic Amazon",
+      website: "https://www.amazon.com",
+    });
+    await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: owner.ledgerPartyId,
+      vendorId: amazon.id,
+    });
+    const directAccount = await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: owner.ledgerPartyId,
+      vendorId: seller.id,
+    });
+
+    const olderOrder = await insert(ctx.db, "purchase", {
+      vendorId: seller.id,
+      vendorAccountId: null,
+      purchaserOverrideId: owner.ledgerPartyId,
+      orderId: "114-1234567-0000001",
+      date: "2026-12-01",
+      statedTotal: 300n,
+    });
+    const olderLine = await insert(ctx.db, "expense", {
+      purchaseId: olderOrder.id,
+      productId: food.id,
+      name: "Synthetic oats",
+      date: "2026-12-01",
+      cost: 300n,
+      lineBasis: "item_line",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    await observeLine({
+      owner,
+      order: olderOrder,
+      vendorId: amazon.id,
+      line: olderLine,
+      createdAt: new Date(now.getTime() - 60_000),
+    });
+
+    let newestDirectShortcode: string | null = null;
+    for (let index = 0; index < 12; index++) {
+      const directOrder = await insert(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: directAccount.id,
+        purchaserOverrideId: owner.ledgerPartyId,
+        orderId: `114-1234567-10000${String(index).padStart(2, "0")}`,
+        date: "2026-12-30",
+        statedTotal: 300n,
+      });
+      const directLine = await insert(ctx.db, "expense", {
+        purchaseId: directOrder.id,
+        productId: food.id,
+        name: "Synthetic oats",
+        date: "2026-12-30",
+        cost: 300n,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      await observeLine({
+        owner,
+        order: directOrder,
+        vendorId: seller.id,
+        line: directLine,
+        createdAt: new Date(now.getTime() + (index + 1) * 1000),
+      });
+      newestDirectShortcode = directOrder.shortcode;
+    }
+
+    expect((await read(owner, food.shortcode)).wholeFoods).toEqual([
+      expect.objectContaining({
+        purchaseShortcode: olderOrder.shortcode,
+        expenseShortcode: olderLine.shortcode,
+        status: "authorized",
+        missingProof: null,
+      }),
+    ]);
+    expect(
+      (await read(owner, newestDirectShortcode!)).wholeFoods,
+    ).toBeUndefined();
+    expect(await read(other, food.shortcode)).toEqual({
+      items: [],
+      more: false,
+    });
+  });
+
+  it("shows missing proof for a Whole Foods observation without a purchase account or Amazon locator", async () => {
+    const owner = await member();
+    const other = await anotherMember();
+    const food = await insert(ctx.db, "product", { name: "Synthetic oats" });
+    const seller = await insert(ctx.db, "vendor", {
+      name: "Synthetic Whole Foods Market",
+      website: "https://www.wholefoodsmarket.com",
+    });
+    const amazon = await insert(ctx.db, "vendor", {
+      name: "Synthetic Amazon",
+      website: "https://www.amazon.com",
+    });
+    await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: owner.ledgerPartyId,
+      vendorId: amazon.id,
+    });
+    const directAccount = await insert(ctx.db, "vendorAccount", {
+      ledgerPartyId: owner.ledgerPartyId,
+      vendorId: seller.id,
+    });
+
+    const unlinkedOrder = await insert(ctx.db, "purchase", {
+      vendorId: seller.id,
+      vendorAccountId: null,
+      purchaserOverrideId: owner.ledgerPartyId,
+      orderId: "114-1234567-2000001",
+      date: "2026-12-30",
+      statedTotal: 300n,
+    });
+    const unlinkedLine = await insert(ctx.db, "expense", {
+      purchaseId: unlinkedOrder.id,
+      productId: food.id,
+      name: "Synthetic oats",
+      date: "2026-12-30",
+      cost: 300n,
+      lineBasis: "item_line",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    await observeLine({
+      owner,
+      order: unlinkedOrder,
+      vendorId: seller.id,
+      line: unlinkedLine,
+    });
+
+    const directOrder = await insert(ctx.db, "purchase", {
+      vendorId: seller.id,
+      vendorAccountId: directAccount.id,
+      purchaserOverrideId: owner.ledgerPartyId,
+      orderId: "114-1234567-2000002",
+      date: "2026-12-30",
+      statedTotal: 300n,
+    });
+    const directLine = await insert(ctx.db, "expense", {
+      purchaseId: directOrder.id,
+      productId: food.id,
+      name: "Synthetic oats",
+      date: "2026-12-30",
+      cost: 300n,
+      lineBasis: "item_line",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    await observeLine({
+      owner,
+      order: directOrder,
+      vendorId: seller.id,
+      line: directLine,
+      createdAt: new Date(now.getTime() + 1000),
+    });
+
+    const expectedHeld = [
+      expect.objectContaining({
+        purchaseShortcode: unlinkedOrder.shortcode,
+        expenseShortcode: unlinkedLine.shortcode,
+        status: "held",
+        missingProof: "A verified Amazon order observation or saved order page",
+      }),
+    ];
+    expect((await read(owner, food.shortcode)).wholeFoods).toEqual(
+      expectedHeld,
+    );
+    expect((await read(owner, unlinkedOrder.shortcode)).wholeFoods).toEqual(
+      expectedHeld,
+    );
+    expect(
+      (await read(owner, directOrder.shortcode)).wholeFoods,
+    ).toBeUndefined();
+    expect(await read(other, food.shortcode)).toEqual({
+      items: [],
+      more: false,
+    });
+    expect(await read(other, unlinkedOrder.shortcode)).toEqual({
+      items: [],
+      more: false,
+    });
+  });
 });

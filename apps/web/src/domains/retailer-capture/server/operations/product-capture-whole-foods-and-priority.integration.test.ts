@@ -771,7 +771,7 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     expect((await subSetup.claim()).command).toBeNull();
   });
 
-  it("applies boosts and snoozes in public web product research without advancing read cursors, preserves continuation, and protects the reserved backlog turn", async () => {
+  it("applies boosts in public web product research without advancing read cursors, preserves continuation, and protects the reserved backlog turn", async () => {
     const home = await household();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const recentOrder = await home.order("SYN-PRI-REC", { daysAgo: 1 });
@@ -827,7 +827,6 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     );
 
     const now = new Date();
-    const snoozeUntil = new Date(now.getTime() + 7 * 86_400_000).toISOString();
 
     const beforeSnapshots = await q()
       .select({ key: observabilitySnapshot.key })
@@ -851,19 +850,13 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       );
     expect(afterSnapshots).toHaveLength(0);
 
-    const boosted = await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", recentB.shortcode),
-        check: "product_category",
-        intent: "boost",
-        reason: "Move up beta",
-        revision: null,
-      },
-      { now },
-    );
+    const boosted = await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", recentB.shortcode),
+      check: "product_category",
+      intent: "boost",
+      reason: "Move up beta",
+      revision: null,
+    });
     expect(boosted.priority?.mode).toBe("boost");
     expect(
       (
@@ -876,30 +869,21 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       )?.id,
     ).toBe(recentB.id);
 
-    await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", recentB.shortcode),
-        check: "product_category",
-        intent: "snooze",
-        until: snoozeUntil,
-        reason: "Wait on beta",
-        revision: boosted.priority!.revision,
-      },
-      { now },
-    );
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", recentB.shortcode),
+      check: "product_category",
+      intent: "dismiss",
+      reason: "Clear beta boost",
+      revision: boosted.priority!.revision,
+    });
     expect(
-      (
-        await peekUnattendedProductResearch(
-          ctx.db,
-          home.primary.member,
-          "public",
-          now,
-        )
-      )?.id,
-    ).toBe(recentA.id);
+      await nextUnattendedProductResearch(
+        ctx.db,
+        home.primary.member,
+        undefined,
+        { boostedOnly: true, advanceCursor: false, now },
+      ),
+    ).toBeNull();
 
     const continuationTarget = await nextUnattendedProductResearch(
       ctx.db,
@@ -915,19 +899,13 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       }),
     ).toBe(true);
 
-    await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", recentA.shortcode),
-        check: "product_category",
-        intent: "boost",
-        reason: "Move up alpha",
-        revision: null,
-      },
-      { now },
-    );
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", recentA.shortcode),
+      check: "product_category",
+      intent: "boost",
+      reason: "Move up alpha",
+      revision: null,
+    });
     for (let i = 0; i < 3; i++) {
       await recordProductResearchTurn(
         ctx.db,
@@ -956,19 +934,13 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     ).toBeNull();
 
     // Boosting backlogB wins within the reserved backlog turn (including boostedOnly)
-    const backlogBoost = await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", backlogB.shortcode),
-        check: "product_category",
-        intent: "boost",
-        reason: "Move up backlog B",
-        revision: null,
-      },
-      { now },
-    );
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", backlogB.shortcode),
+      check: "product_category",
+      intent: "boost",
+      reason: "Move up backlog B",
+      revision: null,
+    });
     expect(
       (
         await nextUnattendedProductResearch(
@@ -980,35 +952,14 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       )?.id,
     ).toBe(backlogB.id);
 
-    // When every backlog item is snoozed, boostedOnly may borrow the turn for boosted recentA
-    await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", backlogA.shortcode),
-        check: "product_category",
-        intent: "snooze",
-        until: snoozeUntil,
-        reason: "Snooze backlog A",
-        revision: null,
-      },
-      { now },
-    );
-    await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", backlogB.shortcode),
-        check: "product_category",
-        intent: "snooze",
-        until: snoozeUntil,
-        reason: "Snooze backlog B",
-        revision: backlogBoost.priority!.revision,
-      },
-      { now },
-    );
+    // Recent boosts can use the reserved turn once the backlog has no open checks.
+    for (const item of [backlogA, backlogB]) {
+      await publishChecks(item.id, {
+        product_brand: "pass",
+        product_category: "pass",
+        product_external_id: "pass",
+      });
+    }
     expect(
       (
         await nextUnattendedProductResearch(
@@ -1030,11 +981,10 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     ).toHaveLength(0);
   });
 
-  it("applies boosts, snoozes, cursor-free peeks, and reserved order turn in private Chrome capture", async () => {
+  it("applies boosts, cursor-free peeks, and the reserved order turn in private Chrome capture", async () => {
     const home = await household();
     const grant = { ...home.primary, unattended: true };
     const now = new Date();
-    const snoozeUntil = new Date(now.getTime() + 7 * 86_400_000).toISOString();
     await q()
       .update(vendor)
       .set({
@@ -1131,7 +1081,6 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
         reason: "Move up second capture",
         revision: null,
       },
-      { now },
     );
     const peeked = await peekProductCapturePlans(ctx.db, grant, now, 5);
     expect(peeked[0]?.line.productId).toBe(second.prod.id);
@@ -1150,22 +1099,17 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       );
     expect(cursorRows).toHaveLength(0);
 
-    await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", second.prod.shortcode),
-        check: "product_category",
-        intent: "snooze",
-        until: snoozeUntil,
-        reason: "Snooze second capture",
-        revision: boostRes.priority!.revision,
-      },
-      { now },
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", second.prod.shortcode),
+      check: "product_category",
+      intent: "dismiss",
+      reason: "Clear second capture boost",
+      revision: boostRes.priority!.revision,
+    });
+    const afterDismiss = await peekProductCapturePlans(ctx.db, grant, now, 5);
+    expect(afterDismiss.map((p) => p.line.productId).sort()).toEqual(
+      [first.prod.id, second.prod.id].sort(),
     );
-    const afterSnooze = await peekProductCapturePlans(ctx.db, grant, now, 5);
-    expect(afterSnooze.map((p) => p.line.productId)).toEqual([first.prod.id]);
     expect(
       await currentPublicCapturePrior(
         ctx.db,
@@ -1186,19 +1130,13 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
       publicItem.prod,
       new Date(now.getTime() - 60_000),
     );
-    await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("product", publicItem.prod.shortcode),
-        check: "product_category",
-        intent: "boost",
-        reason: "Boost public capture",
-        revision: null,
-      },
-      { now },
-    );
+    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+      id: parseShortcodeFor("product", publicItem.prod.shortcode),
+      check: "product_category",
+      intent: "boost",
+      reason: "Boost public capture",
+      revision: null,
+    });
 
     expect(
       (await peekProductCapturePlans(ctx.db, grant, now, 2))[0]?.line.productId,
@@ -1212,11 +1150,17 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
         true,
       );
     }
-    expect(
-      (await peekProductCapturePlans(ctx.db, grant, now, 2))[0]?.line.productId,
-    ).toBe(first.prod.id);
+    const reservedOrderPick = await peekProductCapturePlans(
+      ctx.db,
+      grant,
+      now,
+      2,
+    );
+    expect([first.prod.id, second.prod.id]).toContain(
+      reservedOrderPick[0]?.line.productId,
+    );
     // boostedOnly during a reserved order-only turn must NOT yield boosted publicItem
-    // while eligible unboosted order-only work (`first`) owns the turn.
+    // while eligible unboosted order-only work owns the turn.
     const boostedDuringReserved = await productCapturePlans(
       ctx.db,
       grant,
@@ -1437,19 +1381,13 @@ describe("Whole Foods via Amazon capture and outcome priority scheduling", () =>
     });
     const now = new Date();
     const boost = (shortcode: string) =>
-      mutateWorkPriority(
-        ctx.db,
-        ctx.actor,
-        setup.home.party.id,
-        {
-          id: parseShortcodeFor("product", shortcode),
-          check: "product_package_size",
-          intent: "boost",
-          reason: "Synthetic capture priority",
-          revision: null,
-        },
-        { now },
-      );
+      mutateWorkPriority(ctx.db, ctx.actor, setup.home.party.id, {
+        id: parseShortcodeFor("product", shortcode),
+        check: "product_package_size",
+        intent: "boost",
+        reason: "Synthetic capture priority",
+        revision: null,
+      });
 
     const decoys: Array<
       Pick<typeof product.$inferSelect, "id" | "shortcode" | "name">

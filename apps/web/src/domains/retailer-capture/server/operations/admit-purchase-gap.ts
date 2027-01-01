@@ -10,7 +10,6 @@ import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  isProductResearchSnoozed,
   nextUnattendedProductResearch,
   PRODUCT_RESEARCH_PREFIX,
   recordProductResearchTurn,
@@ -213,10 +212,6 @@ async function nextResearch(
       ),
     )
   )
-    return null;
-  // Scoped selection also serves in-progress Runs. Check snooze here, before
-  // a new Run starts. Boosted admission rechecks the reserved turn as well.
-  if (only && (await isProductResearchSnoozed(db, grant.member, only, now)))
     return null;
   const target = await nextUnattendedProductResearch(db, grant.member, only, {
     boostedOnly,

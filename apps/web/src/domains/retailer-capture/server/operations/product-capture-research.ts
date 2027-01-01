@@ -38,10 +38,7 @@ import {
   scheduledProductCapture,
 } from "~/domains/product/server/repo/product-research-facts";
 import { readPublicCaptureDisputes } from "~/domains/product/server/repo/public-product-research";
-import {
-  isProductResearchSnoozed,
-  recordProductResearchTurn,
-} from "~/domains/product/server/repo/unattended-product-research";
+import { recordProductResearchTurn } from "~/domains/product/server/repo/unattended-product-research";
 import {
   privateCaptureDecision,
   privateCaptureRequest,
@@ -379,16 +376,6 @@ export async function admitProductCaptureResearch(
             target.size &&
             target.color &&
             target.gtins.length > 0)
-        )
-          return null;
-        if (
-          !continuation &&
-          (await isProductResearchSnoozed(
-            current,
-            grant.member,
-            parseEntityId("product", productId),
-            now,
-          ))
         )
           return null;
         if (

@@ -45,6 +45,30 @@ import { memberOwnsPurchase } from "./purchase-scope";
 
 const WHOLE_FOODS_DOMAIN = "wholefoodsmarket.com";
 const AMAZON_DOMAIN = "amazon.com";
+const AMAZON_FRESH_MERCHANT_SQL_PATTERN =
+  "^[[:space:]]*amazon[[:space:]]+fresh\\y";
+const WHOLE_FOODS_EXPLANATION_LIMIT = 12;
+
+/** Accepted order-line joins shared by product capture and Whole Foods proof explanations. */
+export const acceptedCaptureOrderLineFromSql = sql`
+  FROM ${expense}
+  JOIN ${product} ON ${product.id} = ${expense.productId} AND ${notDeleted(product)}
+  JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId} AND ${notDeleted(purchase)}
+  JOIN LATERAL ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${purchase.id}`)} ln
+    ON ln."expenseId" = ${expense.id} AND ln."purchaseId" = ${purchase.id}
+  JOIN ${sourceOrderObservation} ON ${sourceOrderObservation.id} = ln."sourceOrderId"
+`;
+
+/** Member-scoped principal item-line predicates shared by capture and Whole Foods proof. */
+export function visibleAcceptedCaptureLineWhereSql(member: CaptureMember) {
+  return sql`${notDeleted(expense)}
+    AND NOT ${expense.future}
+    AND ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
+    AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
+    AND ${memberOwnsPurchase(member)}
+    AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
+    AND (ln."productId" IS NULL OR ln."productId" = ${product.id})`;
+}
 
 /** SQL prefilter. The authority reader validates the Seller's recorded domains. */
 export const possibleWholeFoodsPurchaseSql = sql`EXISTS (
@@ -117,15 +141,36 @@ type WholeFoodsAmazonInput = {
   orderNumber: string | null;
 };
 
-export function blocksDirectWholeFoodsCapture(
-  decision: WholeFoodsAmazonDecision,
-) {
+function blocksDirectWholeFoodsCapture(decision: WholeFoodsAmazonDecision) {
   return (
     decision.kind === "held" &&
     (decision.reason === "seller_conflict" ||
       decision.reason === "other_member_purchase_account" ||
       decision.reason === "unavailable_purchase_account")
   );
+}
+
+/**
+ * The seller-owned account that can capture this line directly without Amazon
+ * storefront proof, or null when direct capture is ineligible or superseded by
+ * an authorized Amazon storefront decision.
+ */
+export function directWholeFoodsCaptureAccountId(
+  input: Pick<
+    WholeFoodsAmazonInput,
+    "sellerVendorId" | "observationVendorId" | "purchaseAccountId"
+  >,
+  decision: WholeFoodsAmazonDecision,
+): string | null {
+  if (
+    decision.kind === "authorized" ||
+    blocksDirectWholeFoodsCapture(decision)
+  ) {
+    return null;
+  }
+  return input.observationVendorId === input.sellerVendorId
+    ? input.purchaseAccountId
+    : null;
 }
 
 async function verifiedAmazonOrderUrl(
@@ -152,61 +197,160 @@ async function verifiedAmazonOrderUrl(
   return (await namesOrder(page, orderRef, historyUrl ?? null)) ? url : null;
 }
 
-/** Reuse storefront and Amazon account reads for one scan. Purchase evidence
- * is scoped to this member and checked separately for each accepted order. */
-export function wholeFoodsAmazonAuthorityReader(
+type WholeFoodsPurchaseEvidence = {
+  freshConflict: boolean;
+  purchaseAccountOwner: string | null;
+  detailUrl: string | null;
+};
+
+type WholeFoodsEvidenceTarget = {
+  purchaseId: PurchaseId;
+  purchaseAccountId: string | null;
+  amazonVendorId: VendorId | null;
+};
+
+const EMPTY_EVIDENCE: WholeFoodsPurchaseEvidence = {
+  freshConflict: false,
+  purchaseAccountOwner: null,
+  detailUrl: null,
+};
+
+const evidenceKey = (target: WholeFoodsEvidenceTarget) =>
+  `${target.purchaseId}:${target.purchaseAccountId ?? ""}:${target.amazonVendorId ?? ""}`;
+
+async function loadWholeFoodsEvidence(
   db: Database,
   member: CaptureMember,
-) {
+  targets: readonly WholeFoodsEvidenceTarget[],
+): Promise<Map<string, WholeFoodsPurchaseEvidence>> {
+  if (!targets.length) return new Map();
+  const unique = new Map<string, WholeFoodsEvidenceTarget>();
+  for (const target of targets) {
+    unique.set(evidenceKey(target), target);
+  }
+  const payload = JSON.stringify(
+    [...unique.entries()].map(([key, target]) => ({ key, ...target })),
+  );
+  const { rows } = await repositoryQueries(db).execute<
+    WholeFoodsPurchaseEvidence & { key: string }
+  >(sql`
+    SELECT
+      req.key,
+      EXISTS (
+        SELECT 1 FROM ${sourceOrderObservation}
+        WHERE ${sourceOrderObservation.purchaseId} = req."purchaseId"
+          AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
+          AND coalesce(${sourceOrderObservation.extraction}->'candidate'->>'merchant', '') ~*
+            ${AMAZON_FRESH_MERCHANT_SQL_PATTERN}
+      ) AS "freshConflict",
+      (
+        SELECT ${vendorAccount.ledgerPartyId} FROM ${vendorAccount}
+        WHERE ${vendorAccount.id} = req."purchaseAccountId" AND ${notDeleted(vendorAccount)}
+      ) AS "purchaseAccountOwner",
+      (
+        SELECT ${browserOrderLocator.detailUrl} FROM ${browserOrderLocator}
+        WHERE ${browserOrderLocator.purchaseId} = req."purchaseId"
+          AND ${browserOrderLocator.ledgerPartyId} = ${member.ledgerPartyId}
+          AND ${browserOrderLocator.vendorId} = req."amazonVendorId"
+          AND ${browserOrderLocator.detailUrl} IS NOT NULL
+        ORDER BY ${browserOrderLocator.updatedAt} DESC LIMIT 1
+      ) AS "detailUrl"
+    FROM jsonb_to_recordset(${payload}::jsonb) AS req(
+      key text,
+      "purchaseId" uuid,
+      "purchaseAccountId" uuid,
+      "amazonVendorId" uuid
+    )
+  `);
+  return new Map(
+    rows.map((row) => [
+      row.key,
+      {
+        freshConflict: row.freshConflict,
+        purchaseAccountOwner: row.purchaseAccountOwner,
+        detailUrl: row.detailUrl,
+      },
+    ]),
+  );
+}
+
+function wholeFoodsAuthoritySession(db: Database, member: CaptureMember) {
   const storefronts = new Map<
     VendorId,
     ReturnType<typeof resolveAmazonStorefront>
   >();
   const accounts = new Map<VendorId, Promise<AccountRow[]>>();
-  const q = repositoryQueries(db);
+  const evidenceCache = new Map<string, Promise<WholeFoodsPurchaseEvidence>>();
 
-  return async (
-    input: WholeFoodsAmazonInput,
-  ): Promise<WholeFoodsAmazonDecision> => {
+  const storefrontFor = (sellerVendorId: VendorId) => {
     const lookup =
-      storefronts.get(input.sellerVendorId) ??
-      resolveAmazonStorefront(db, input.sellerVendorId);
-    storefronts.set(input.sellerVendorId, lookup);
-    const resolved = await lookup;
+      storefronts.get(sellerVendorId) ??
+      resolveAmazonStorefront(db, sellerVendorId);
+    storefronts.set(sellerVendorId, lookup);
+    return lookup;
+  };
+
+  const evidenceFor = (target: WholeFoodsEvidenceTarget) => {
+    const key = evidenceKey(target);
+    const cached = evidenceCache.get(key);
+    if (cached) return cached;
+    const lookup = loadWholeFoodsEvidence(db, member, [target]).then(
+      (rows) => rows.get(key) ?? EMPTY_EVIDENCE,
+    );
+    evidenceCache.set(key, lookup);
+    return lookup;
+  };
+
+  async function preload(inputs: readonly WholeFoodsAmazonInput[]) {
+    await Promise.all(
+      [...new Set(inputs.map((input) => input.sellerVendorId))].map(
+        storefrontFor,
+      ),
+    );
+    const missing = new Map<string, WholeFoodsEvidenceTarget>();
+    for (const input of inputs) {
+      const resolved = await storefrontFor(input.sellerVendorId);
+      if (resolved.kind === "not_applicable") continue;
+      const target: WholeFoodsEvidenceTarget = {
+        purchaseId: input.purchaseId,
+        purchaseAccountId: input.purchaseAccountId,
+        amazonVendorId:
+          resolved.kind === "resolved"
+            ? parseEntityId("vendor", resolved.storefront.id)
+            : null,
+      };
+      const key = evidenceKey(target);
+      if (!evidenceCache.has(key)) missing.set(key, target);
+    }
+    if (!missing.size) return;
+    const batch = loadWholeFoodsEvidence(db, member, [...missing.values()]);
+    for (const key of missing.keys()) {
+      evidenceCache.set(
+        key,
+        batch.then((rows) => rows.get(key) ?? EMPTY_EVIDENCE),
+      );
+    }
+    await batch;
+  }
+
+  async function read(
+    input: WholeFoodsAmazonInput,
+  ): Promise<WholeFoodsAmazonDecision> {
+    const resolved = await storefrontFor(input.sellerVendorId);
     if (resolved.kind === "not_applicable") return { kind: "not_applicable" };
 
     const amazonVendorId =
       resolved.kind === "resolved"
         ? parseEntityId("vendor", resolved.storefront.id)
         : null;
-    const {
-      rows: [evidence],
-    } = await q.execute<{
-      freshConflict: boolean;
-      purchaseAccountOwner: string | null;
-      detailUrl: string | null;
-    }>(sql`
-      SELECT EXISTS (
-        SELECT 1 FROM ${sourceOrderObservation}
-        WHERE ${sourceOrderObservation.purchaseId} = ${input.purchaseId}
-          AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
-          AND coalesce(${sourceOrderObservation.extraction}->'candidate'->>'merchant', '') ~*
-            ${"^[[:space:]]*amazon[[:space:]]+fresh\\y"}
-      ) AS "freshConflict", (
-        SELECT ${vendorAccount.ledgerPartyId} FROM ${vendorAccount}
-        WHERE ${vendorAccount.id} = ${input.purchaseAccountId} AND ${notDeleted(vendorAccount)}
-      ) AS "purchaseAccountOwner", (
-        SELECT ${browserOrderLocator.detailUrl} FROM ${browserOrderLocator}
-        WHERE ${browserOrderLocator.purchaseId} = ${input.purchaseId}
-          AND ${browserOrderLocator.ledgerPartyId} = ${member.ledgerPartyId}
-          AND ${browserOrderLocator.vendorId} = ${amazonVendorId}
-          AND ${browserOrderLocator.detailUrl} IS NOT NULL
-        ORDER BY ${browserOrderLocator.updatedAt} DESC LIMIT 1
-      ) AS "detailUrl"
-    `);
+    const evidence = await evidenceFor({
+      purchaseId: input.purchaseId,
+      purchaseAccountId: input.purchaseAccountId,
+      amazonVendorId,
+    });
     if (
       hasExplicitAmazonSubstoreMerchant(input.merchant) ||
-      evidence?.freshConflict
+      evidence.freshConflict
     ) {
       return {
         kind: "held",
@@ -216,7 +360,7 @@ export function wholeFoodsAmazonAuthorityReader(
         missingProof: ["unambiguous_whole_foods_seller"],
       };
     }
-    if (input.purchaseAccountId && !evidence?.purchaseAccountOwner) {
+    if (input.purchaseAccountId && !evidence.purchaseAccountOwner) {
       return {
         kind: "held",
         reason: "unavailable_purchase_account",
@@ -226,7 +370,7 @@ export function wholeFoodsAmazonAuthorityReader(
     }
     if (
       input.purchaseAccountId &&
-      evidence?.purchaseAccountOwner !== member.ledgerPartyId
+      evidence.purchaseAccountOwner !== member.ledgerPartyId
     ) {
       return {
         kind: "held",
@@ -290,7 +434,7 @@ export function wholeFoodsAmazonAuthorityReader(
     }
     const storefrontAccount = amazonAccounts[0]!;
     const detailUrl = await verifiedAmazonOrderUrl(
-      evidence?.detailUrl,
+      evidence.detailUrl,
       normalizedOrder,
       storefrontAccount,
     );
@@ -334,7 +478,18 @@ export function wholeFoodsAmazonAuthorityReader(
         "No verified Amazon order observation or saved Amazon order URL links this Whole Foods order to Amazon.",
       missingProof: ["verified_amazon_order_evidence"],
     };
-  };
+  }
+
+  return { read, preload };
+}
+
+/** Reuse storefront, Amazon account and per-purchase evidence reads for one scan.
+ * Purchase evidence is scoped to this member and checked separately per order. */
+export function wholeFoodsAmazonAuthorityReader(
+  db: Database,
+  member: CaptureMember,
+) {
+  return wholeFoodsAuthoritySession(db, member).read;
 }
 
 type WholeFoodsLineExplanation = {
@@ -344,7 +499,8 @@ type WholeFoodsLineExplanation = {
 };
 
 /**
- * Explain the newest accepted observation for each visible Whole Foods line.
+ * Explain the newest accepted observation for each visible Whole Foods line
+ * that is not eligible for direct seller-account capture.
  */
 export async function explainWholeFoodsCaptureAuthority(
   db: Database,
@@ -354,7 +510,9 @@ export async function explainWholeFoodsCaptureAuthority(
   const scope =
     record.kind === "purchase" ? purchase.shortcode : product.shortcode;
   const acceptedOrderNumber = sql`(ln.extraction->'candidate'->>'orderId')`;
-  const { rows } = await repositoryQueries(db).execute<{
+  const authority = wholeFoodsAuthoritySession(db, member);
+  const explanations: WholeFoodsLineExplanation[] = [];
+  type WholeFoodsExplanationRow = {
     purchaseId: PurchaseId;
     purchaseShortcode: PurchaseShortcode;
     expenseShortcode: ExpenseShortcode;
@@ -363,64 +521,84 @@ export async function explainWholeFoodsCaptureAuthority(
     observationVendorId: VendorId;
     merchant: string | null;
     orderNumber: string | null;
-  }>(sql`
-    SELECT ranked.*
-    FROM (
-      SELECT DISTINCT ON (${expense.id})
-        ${purchase.id} AS "purchaseId",
-        ${purchase.shortcode} AS "purchaseShortcode",
-        ${expense.shortcode} AS "expenseShortcode",
-        ${purchase.vendorId} AS "sellerVendorId",
-        ${purchase.vendorAccountId} AS "purchaseAccountId",
-        ${sourceOrderObservation.vendorId} AS "observationVendorId",
-        ln.extraction->'candidate'->>'merchant' AS merchant,
-        coalesce(${purchase.orderId}, ${acceptedOrderNumber}) AS "orderNumber",
-        ${sourceOrderObservation.createdAt} AS "observedAt"
-      FROM ${expense}
-      JOIN ${product} ON ${product.id} = ${expense.productId} AND ${notDeleted(product)}
-      JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId} AND ${notDeleted(purchase)}
-      JOIN LATERAL ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${purchase.id}`)} ln
-        ON ln."expenseId" = ${expense.id} AND ln."purchaseId" = ${purchase.id}
-      JOIN ${sourceOrderObservation} ON ${sourceOrderObservation.id} = ln."sourceOrderId"
-      WHERE ${scope} = ${record.shortcode}
-        AND ${notDeleted(expense)}
-        AND NOT ${expense.future}
-        AND ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
-        AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
-        AND ${memberOwnsPurchase(member)}
-        AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
-        AND ln.extraction->>'status' = ${"ready"}
-        AND (ln."productId" IS NULL OR ln."productId" = ${product.id})
-        AND (
-          nullif(${purchase.orderId}, '') IS NULL
-          OR nullif(${acceptedOrderNumber}, '') IS NULL
-          OR ${normalizedOrderIdSql(purchase.orderId)} = ${normalizedOrderIdSql(acceptedOrderNumber)}
-        )
-        AND ${possibleWholeFoodsPurchaseSql}
-      ORDER BY ${expense.id}, ${sourceOrderObservation.createdAt} DESC, ${sourceOrderObservation.id}, ln."lineKey"
-    ) ranked
-    ORDER BY ranked."observedAt" DESC, ranked."expenseShortcode"
-    LIMIT 12
-  `);
+    observedAtText: string;
+  };
+  let cursor: { observedAtText: string; expenseShortcode: string } | null =
+    null;
 
-  const readAuthority = wholeFoodsAmazonAuthorityReader(db, member);
-  const explanations: WholeFoodsLineExplanation[] = [];
-  for (const row of rows) {
-    const decision = await readAuthority(row);
-    if (decision.kind === "not_applicable") continue;
-    // A direct receipt doesn't need Amazon proof. Preserve holds that also
-    // apply to direct capture.
-    if (
-      row.observationVendorId === row.sellerVendorId &&
-      decision.kind === "held" &&
-      !blocksDirectWholeFoodsCapture(decision)
-    )
-      continue;
-    explanations.push({
-      purchaseShortcode: row.purchaseShortcode,
-      expenseShortcode: row.expenseShortcode,
-      decision,
-    });
+  while (explanations.length < WHOLE_FOODS_EXPLANATION_LIMIT) {
+    const batch: { rows: WholeFoodsExplanationRow[] } = await repositoryQueries(
+      db,
+    ).execute<WholeFoodsExplanationRow>(sql`
+      SELECT
+        ranked."purchaseId",
+        ranked."purchaseShortcode",
+        ranked."expenseShortcode",
+        ranked."sellerVendorId",
+        ranked."purchaseAccountId",
+        ranked."observationVendorId",
+        ranked.merchant,
+        ranked."orderNumber",
+        ranked."observedAt"::text AS "observedAtText"
+      FROM (
+        SELECT DISTINCT ON (${expense.id})
+          ${purchase.id} AS "purchaseId",
+          ${purchase.shortcode} AS "purchaseShortcode",
+          ${expense.shortcode} AS "expenseShortcode",
+          ${purchase.vendorId} AS "sellerVendorId",
+          ${purchase.vendorAccountId} AS "purchaseAccountId",
+          ${sourceOrderObservation.vendorId} AS "observationVendorId",
+          ln.extraction->'candidate'->>'merchant' AS merchant,
+          coalesce(${purchase.orderId}, ${acceptedOrderNumber}) AS "orderNumber",
+          ${sourceOrderObservation.createdAt} AS "observedAt"
+        ${acceptedCaptureOrderLineFromSql}
+        WHERE ${scope} = ${record.shortcode}
+          AND ${visibleAcceptedCaptureLineWhereSql(member)}
+          AND ln.extraction->>'status' = ${"ready"}
+          AND (
+            nullif(${purchase.orderId}, '') IS NULL
+            OR nullif(${acceptedOrderNumber}, '') IS NULL
+            OR ${normalizedOrderIdSql(purchase.orderId)} = ${normalizedOrderIdSql(acceptedOrderNumber)}
+          )
+          AND ${possibleWholeFoodsPurchaseSql}
+        ORDER BY ${expense.id}, ${sourceOrderObservation.createdAt} DESC, ${sourceOrderObservation.id}, ln."lineKey"
+      ) ranked
+      ${
+        cursor
+          ? sql`WHERE (
+              ranked."observedAt" < ${cursor.observedAtText}::timestamp
+              OR (
+                ranked."observedAt" = ${cursor.observedAtText}::timestamp
+                AND ranked."expenseShortcode" > ${cursor.expenseShortcode}
+              )
+            )`
+          : sql``
+      }
+      ORDER BY ranked."observedAt" DESC, ranked."expenseShortcode"
+      LIMIT ${WHOLE_FOODS_EXPLANATION_LIMIT}
+    `);
+
+    const { rows } = batch;
+    if (!rows.length) break;
+    await authority.preload(rows);
+    for (const row of rows) {
+      const decision = await authority.read(row);
+      if (decision.kind === "not_applicable") continue;
+      // A direct receipt with an eligible account doesn't need Amazon proof.
+      if (directWholeFoodsCaptureAccountId(row, decision)) continue;
+      explanations.push({
+        purchaseShortcode: row.purchaseShortcode,
+        expenseShortcode: row.expenseShortcode,
+        decision,
+      });
+      if (explanations.length >= WHOLE_FOODS_EXPLANATION_LIMIT) break;
+    }
+    if (rows.length < WHOLE_FOODS_EXPLANATION_LIMIT) break;
+    const last = rows.at(-1)!;
+    cursor = {
+      observedAtText: last.observedAtText,
+      expenseShortcode: last.expenseShortcode,
+    };
   }
   return explanations;
 }

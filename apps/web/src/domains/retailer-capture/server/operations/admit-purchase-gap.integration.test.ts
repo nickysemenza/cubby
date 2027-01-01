@@ -199,50 +199,32 @@ describe("a repair Run that Cubby starts by itself", () => {
     expect(await home.admit()).toBeNull();
   });
 
-  it("moves up an eligible purchase and skips a snoozed purchase", async () => {
+  it("moves up an eligible purchase and then resumes normal ranking", async () => {
     const home = await household();
     const newest = await home.order("SYN-1001");
     const displaced = await home.order("SYN-1002", { daysAgo: 5 });
     const raised = await home.order("SYN-1003", { daysAgo: 10 });
     await home.payAll();
     await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
-      id: parseShortcodeFor("purchase", newest.shortcode),
-      check: "purchase_itemization",
-      intent: "snooze",
-      until: new Date(Date.now() + 86_400_000).toISOString(),
-      reason: "Synthetic snooze",
-      revision: null,
-    });
-    const raisedPriority = await mutateWorkPriority(
-      ctx.db,
-      ctx.actor,
-      home.party.id,
-      {
-        id: parseShortcodeFor("purchase", raised.shortcode),
-        check: "purchase_itemization",
-        intent: "boost",
-        reason: "Synthetic priority",
-        revision: null,
-      },
-    );
-    const first = await home.admit();
-    expect((await orderOf(first)).id).toBe(raised.id);
-    await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
       id: parseShortcodeFor("purchase", raised.shortcode),
       check: "purchase_itemization",
-      intent: "snooze",
-      until: new Date(Date.now() + 86_400_000).toISOString(),
-      reason: "Synthetic snooze after admission",
-      revision: raisedPriority.priority?.revision ?? null,
+      intent: "boost",
+      reason: "Synthetic priority",
+      revision: null,
     });
+    const first = await home.admit();
+    expect((await orderOf(first)).id).toBe(raised.id);
     await visit(first, pageOf("SYN-1003"));
     expect(await claimed(home.primary)).toMatchObject({
       url: pageOf("SYN-1003"),
     });
     await finish(first);
     const second = await home.admit();
-    expect((await orderOf(second)).id).toBe(displaced.id);
+    expect((await orderOf(second)).id).toBe(newest.id);
     await finish(second);
+    const third = await home.admit();
+    expect((await orderOf(third)).id).toBe(displaced.id);
+    await finish(third);
     expect(await home.admit()).toBeNull();
   });
 

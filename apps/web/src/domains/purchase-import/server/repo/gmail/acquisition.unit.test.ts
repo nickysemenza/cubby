@@ -368,41 +368,32 @@ describe("durable Gmail page acquisition", () => {
     ).toEqual([targets[0]]);
   });
 
-  it("forecasts the same eligible Gmail searches while preserving continuations and snoozed positions", async () => {
+  it("forecasts boosted Gmail searches after existing continuations", async () => {
     const target = (key: string) => ({
       key: `merchant:${key}`,
       query: `"${key}"`,
     });
     const continuing = target("continuing");
-    const snoozed = target("snoozed");
     const ordinary = target("ordinary");
     const boosted = target("boosted");
-    const targets = [continuing, snoozed, ordinary, boosted];
+    const targets = [ordinary, continuing, boosted];
     const cursor = await initializeMailboxCoverage(gmail(), targets);
-    cursor.scoped[0]!.pageToken = "next-page";
-    const priorities: MailSearchPriority = new Map<
-      string,
-      { snoozed: true } | { score: number }
-    >([
-      [scopedPositionKey(continuing.key, continuing.query), { snoozed: true }],
-      [scopedPositionKey(snoozed.key, snoozed.query), { snoozed: true }],
-      [scopedPositionKey(boosted.key, boosted.query), { score: 240 }],
+    cursor.scoped[1]!.pageToken = "next-page";
+    const priorities: MailSearchPriority = new Map([
+      [scopedPositionKey(boosted.key, boosted.query), 240],
     ]);
     const pending = orderedMailSearches(cursor, targets, [], priorities)
-      .filter(({ state, snoozed }) => state !== "done" && !snoozed)
+      .filter(({ state }) => state !== "done")
       .map(({ query }) => query);
     expect(pending).toEqual([continuing, boosted, ordinary]);
     expect(
       summarizeMailSearchProgress(cursor, targets, [], priorities),
     ).toMatchObject({
-      charges: { completed: 0, total: 4 },
+      charges: { completed: 0, total: 3 },
       inProgress: continuing,
       nextPending: [boosted, ordinary],
     });
     expect(mergeMailboxQueries(cursor, targets)).toEqual(cursor);
-    expect(
-      orderedMailSearches(cursor, targets, [], priorities).at(-1)?.query,
-    ).toEqual(snoozed);
   });
 
   it("adds new scoped objectives while preserving broad and existing scoped checkpoints", async () => {

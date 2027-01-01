@@ -399,8 +399,7 @@ type ReceiptSearchLead = Awaited<ReturnType<typeof recentReceiptGaps>>[number];
 type SearchLeadFacts = { createdAt: Date; date: string | null; amount: bigint };
 type SearchLead = {
   query: MailboxScopedQuery;
-  independent: boolean;
-  outcomes: { outcome: WorkOutcome | null; row: SearchLeadFacts }[];
+  outcomes: { outcome: WorkOutcome; row: SearchLeadFacts }[];
 };
 const DAY_MS = 86_400_000;
 
@@ -426,8 +425,7 @@ function groupSearchLeads<T>(
   return new Map(Object.entries(groups));
 }
 
-/** Charges share a query by normalized merchant. General vendor scans have
- * independent reasons to run, even when every known receipt lead is snoozed. */
+/** Give a shared search the highest boost among its eligible outcomes. */
 async function mailSearchPriorities(
   db: Database,
   memberId: LedgerPartyId,
@@ -439,30 +437,31 @@ async function mailSearchPriorities(
   const chargesByKey = groupSearchLeads(charges, chargeSearchKey);
   const gapsByVendor = groupSearchLeads(gaps, (gap) => gap.vendorId);
   const leads = queries.flatMap<SearchLead>((query) => {
-    const charges = chargesByKey.get(query.key);
+    const matchingCharges = chargesByKey.get(query.key);
     if (
-      charges &&
+      matchingCharges &&
       query.query === quotedSearch(query.key.slice(query.key.indexOf(":") + 1))
     ) {
       return [
         {
           query,
-          independent: false,
-          outcomes: charges.map((charge) => ({
-            outcome:
-              charge.kind === "purchase" &&
-              (charge.status === "posted" || charge.status === "pending") &&
-              charge.amount > 0n
-                ? {
-                    id: charge.shortcode,
-                    check: "financial_transaction_allocation",
-                  }
-                : null,
-            row: {
-              ...charge,
-              date: charge.transactionDate ?? charge.postedDate,
-            },
-          })),
+          outcomes: matchingCharges
+            .filter(
+              (charge) =>
+                charge.kind === "purchase" &&
+                (charge.status === "posted" || charge.status === "pending") &&
+                charge.amount > 0n,
+            )
+            .map((charge) => ({
+              outcome: {
+                id: charge.shortcode,
+                check: "financial_transaction_allocation",
+              },
+              row: {
+                ...charge,
+                date: charge.transactionDate ?? charge.postedDate,
+              },
+            })),
         },
       ];
     }
@@ -474,7 +473,6 @@ async function mailSearchPriorities(
       ? [
           {
             query,
-            independent: true,
             outcomes: gaps.map((gap) => ({
               outcome: { id: gap.shortcode, check: "purchase_itemization" },
               row: gap,
@@ -486,26 +484,19 @@ async function mailSearchPriorities(
   const outcomes = new Map<string, WorkOutcome>();
   for (const lead of leads)
     for (const { outcome } of lead.outcomes)
-      if (outcome) outcomes.set(workOutcomeKey(outcome), outcome);
+      outcomes.set(workOutcomeKey(outcome), outcome);
   if (!outcomes.size) return new Map();
   const priorities = await readWorkPriorities(db, memberId, [
     ...outcomes.values(),
   ]);
-  const result = new Map<string, { score: number } | { snoozed: true }>();
-  for (const { query, independent, outcomes } of leads) {
-    let allSnoozed = !independent;
+  const result = new Map<string, number>();
+  for (const { query, outcomes } of leads) {
     let score = 0;
     for (const { outcome, row } of outcomes) {
-      const priority = outcome
-        ? priorities.get(workOutcomeKey(outcome))
-        : undefined;
-      if (priority?.mode !== "snooze") allSnoozed = false;
-      if (priority?.mode === "boost")
+      if (priorities.has(workOutcomeKey(outcome)))
         score = Math.max(score, mailSearchScore(row, today));
     }
-    const key = scopedPositionKey(query.key, query.query);
-    if (allSnoozed) result.set(key, { snoozed: true });
-    else if (score) result.set(key, { score });
+    if (score) result.set(scopedPositionKey(query.key, query.query), score);
   }
   return result;
 }

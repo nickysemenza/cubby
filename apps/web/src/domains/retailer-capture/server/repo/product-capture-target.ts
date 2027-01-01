@@ -1,8 +1,5 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
-import {
-  expenseLineBasisSchema,
-  expenseLineKindSchema,
-} from "@cubby/schemas/expense-line-kind";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   parseEntityId,
   type ProductId,
@@ -56,7 +53,6 @@ import {
   unattendedResearchCandidates,
 } from "~/domains/product/server/repo/unattended-product-research";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
-import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import {
   boostedWorkRecordIdsSql,
   readWorkPriorities,
@@ -95,8 +91,10 @@ import { isAccountInRedirectBackoff } from "./redirect-backoff";
 import { resolveStoreVendor } from "./store-resolver";
 import { latestProductCaptureStoreStop, stoppedAccounts } from "./store-stops";
 import {
-  blocksDirectWholeFoodsCapture,
+  acceptedCaptureOrderLineFromSql,
+  directWholeFoodsCaptureAccountId,
   possibleWholeFoodsPurchaseSql,
+  visibleAcceptedCaptureLineWhereSql,
   wholeFoodsAmazonAuthorityReader,
 } from "./whole-foods-amazon";
 
@@ -224,25 +222,16 @@ async function* captureProductLineBatches(
           FROM jsonb_array_elements(ln.extraction->'candidate'->'lines') WITH ORDINALITY AS siblings(sibling, position)
           WHERE position - 1 <> ln."lineIndex" AND sibling->>'title' IS NOT NULL
         ) AS siblings
-      FROM ${expense}
-      JOIN ${product} ON ${product.id} = ${expense.productId} AND ${notDeleted(product)}
-      JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId} AND ${notDeleted(purchase)}
-      JOIN LATERAL ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${purchase.id}`)} ln
-        ON ln."expenseId" = ${expense.id} AND ln."purchaseId" = ${purchase.id}
-      JOIN ${sourceOrderObservation} ON ${sourceOrderObservation.id} = ln."sourceOrderId"
+      ${acceptedCaptureOrderLineFromSql}
       CROSS JOIN LATERAL (
         SELECT ln.extraction->'candidate'->'lines'->ln."lineIndex" AS item
       ) source
-      WHERE ${expense.productId} = ${productId} AND ${notDeleted(expense)} AND NOT ${expense.future}
-        AND ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
-        AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
-        AND ${memberOwnsPurchase(member)}
-        AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
+      WHERE ${expense.productId} = ${productId}
+        AND ${visibleAcceptedCaptureLineWhereSql(member)}
         AND (
           (${sourceOrderObservation.vendorId} = ${purchase.vendorId} AND ${purchase.vendorAccountId} IS NOT NULL)
           OR ${possibleWholeFoodsPurchaseSql}
         )
-        AND (ln."productId" IS NULL OR ln."productId" = ${product.id})
         ${
           exact
             ? sql`AND ${expense.id} = ${exact.expenseId} AND ${purchase.id} = ${exact.purchaseId}
@@ -298,12 +287,19 @@ async function* captureProductLineBatches(
             savedUrl: wfm.detailUrl ?? base.savedUrl,
           };
         }
-        if (blocksDirectWholeFoodsCapture(wfm)) return null;
-        return observationVendorId === row.sellerVendorId && purchaseAccountId
+        const directAccountId = directWholeFoodsCaptureAccountId(
+          {
+            sellerVendorId: parseEntityId("vendor", row.sellerVendorId),
+            observationVendorId: parseEntityId("vendor", observationVendorId),
+            purchaseAccountId,
+          },
+          wfm,
+        );
+        return directAccountId
           ? {
               ...base,
               vendorId: row.sellerVendorId,
-              accountId: purchaseAccountId,
+              accountId: directAccountId,
             }
           : null;
       }),
@@ -782,53 +778,33 @@ async function rankCapturePlans(
     member,
     productIds,
   );
-  const outcomes: WorkOutcome[] = [];
-  for (const { plan } of entries) {
-    const id = parseEntityId("product", plan.line.productId);
-    const checks = openByProduct.get(id) ?? PRODUCT_RESEARCH_CHECKS;
-    for (const check of checks) {
-      outcomes.push({ id: plan.line.productShortcode, check });
-    }
-    outcomes.push({
-      id: plan.line.purchaseShortcode,
-      check: "purchase_itemization",
-    });
-  }
-  const priorities = await readWorkPriorities(
-    db,
-    member.ledgerPartyId,
-    outcomes,
-    {
-      now,
-    },
-  );
-  const todayMs = Date.parse(householdLocalDate(now));
-  const ranked: Array<{ plan: Plan; score: number }> = [];
-  for (const { plan, waitingSinceMs } of entries) {
+  const entriesWithOutcomes = entries.map((entry) => {
+    const { plan } = entry;
     const id = parseEntityId("product", plan.line.productId);
     const openChecks = openByProduct.get(id);
     const checks = openChecks?.length ? openChecks : PRODUCT_RESEARCH_CHECKS;
-    const unsnoozed = checks.filter(
-      (check) =>
-        priorities.get(
-          workOutcomeKey({ id: plan.line.productShortcode, check }),
-        )?.mode !== "snooze",
+    const outcomes: WorkOutcome[] = [
+      ...checks.map((check) => ({ id: plan.line.productShortcode, check })),
+      { id: plan.line.purchaseShortcode, check: "purchase_itemization" },
+    ];
+    return { ...entry, outcomes, fixableWeight: checks.length };
+  });
+  const priorities = await readWorkPriorities(
+    db,
+    member.ledgerPartyId,
+    entriesWithOutcomes.flatMap(({ outcomes }) => outcomes),
+  );
+  const todayMs = Date.parse(householdLocalDate(now));
+  const ranked: Array<{ plan: Plan; score: number }> = [];
+  for (const {
+    plan,
+    waitingSinceMs,
+    outcomes,
+    fixableWeight,
+  } of entriesWithOutcomes) {
+    const boosted = outcomes.some(
+      (outcome) => priorities.get(workOutcomeKey(outcome))?.mode === "boost",
     );
-    if (openChecks?.length && !unsnoozed.length) continue;
-    const directOrInheritedBoost = unsnoozed.some(
-      (check) =>
-        priorities.get(
-          workOutcomeKey({ id: plan.line.productShortcode, check }),
-        )?.mode === "boost",
-    );
-    const purchaseBoost =
-      priorities.get(
-        workOutcomeKey({
-          id: plan.line.purchaseShortcode,
-          check: "purchase_itemization",
-        }),
-      )?.mode === "boost";
-    const boosted = directOrInheritedBoost || purchaseBoost;
     if (options?.boostedOnly && !boosted) continue;
     const waitingDays = Math.max(
       0,
@@ -845,7 +821,7 @@ async function rankCapturePlans(
       waitingDays,
       ageDays,
       amount: plan.line.acceptedTotal,
-      fixableWeight: Math.max(1, unsnoozed.length),
+      fixableWeight,
       boosted,
     });
     ranked.push({ plan, score });

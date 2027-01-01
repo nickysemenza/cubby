@@ -16,7 +16,6 @@ import {
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -781,26 +780,6 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     expect(readSpy).toHaveBeenCalledTimes(2);
     expect(readSpy.mock.calls[0]?.[2]).toBeUndefined();
     expect(readSpy.mock.calls[1]?.[2]).toEqual({ purchaseId: target.id });
-  });
-
-  it("honors a receipt snooze applied before the locked recheck", async () => {
-    const home = await household();
-    const { target } = await charged(home);
-    const original = admission.receiptsToRead;
-    const readSpy = vi.spyOn(admission, "receiptsToRead");
-    readSpy.mockImplementationOnce(async (...args) => {
-      const rows = await original(...args);
-      await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
-        id: parseShortcodeFor("purchase", target.shortcode),
-        check: "purchase_itemization",
-        intent: "snooze",
-        until: new Date(Date.now() + 86_400_000).toISOString(),
-        reason: "Synthetic snooze before claim",
-        revision: null,
-      });
-      return rows;
-    });
-    expect(await admit()).toBeNull();
   });
 
   it.each<

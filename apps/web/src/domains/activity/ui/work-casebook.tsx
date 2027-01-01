@@ -521,20 +521,12 @@ export function WorkCasebook({
       <CaseCurrentStep entry={entry} />
       {entry.kind === "record" && (
         <CaseSection title="Open step">
-          {entry.next ? (
-            <p className="text-sm">
-              <ShortcodeProse>
-                {recordReason ?? entry.row.reason}
-              </ShortcodeProse>
-            </p>
-          ) : (
-            <WorkRecordNext
-              row={entry.row}
-              reason={recordReason ?? entry.row.reason}
-              live={live}
-              observation={sourceObservation}
-            />
-          )}
+          <WorkRecordNext
+            row={entry.row}
+            reason={recordReason ?? entry.row.reason}
+            live={live}
+            observation={sourceObservation}
+          />
         </CaseSection>
       )}
       {entry.kind === "decision" && (

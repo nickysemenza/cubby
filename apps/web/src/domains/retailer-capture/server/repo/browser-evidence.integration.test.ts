@@ -775,21 +775,13 @@ describe("browser evidence acquisition", () => {
         .from(shipment)
         .where(eq(shipment.purchaseId, buy.id));
       const outcome = { id: parcel!.code, check: "carrier_tracking" };
-      await mutateWorkPriority(
-        db,
-        actor,
-        party.id,
-        {
-          ...outcome,
-          intent: "boost",
-          reason: "Track this parcel",
-          revision: null,
-        },
-        { now },
-      );
-      expect(
-        (await readWorkPriorities(db, party.id, [outcome], { now })).size,
-      ).toBe(1);
+      await mutateWorkPriority(db, actor, party.id, {
+        ...outcome,
+        intent: "boost",
+        reason: "Track this parcel",
+        revision: null,
+      });
+      expect((await readWorkPriorities(db, party.id, [outcome])).size).toBe(1);
 
       if (source === "Chrome") {
         const claimed = await send({
@@ -830,9 +822,7 @@ describe("browser evidence acquisition", () => {
         await record([number], true);
       }
 
-      expect(
-        (await readWorkPriorities(db, party.id, [outcome], { now })).size,
-      ).toBe(0);
+      expect((await readWorkPriorities(db, party.id, [outcome])).size).toBe(0);
       const [release] = await repositoryQueries(db)
         .select({ value: decisionCurrentState.value })
         .from(decisionCurrentState)
@@ -841,7 +831,7 @@ describe("browser evidence acquisition", () => {
     },
   );
 
-  it("refreshes an out-for-delivery UPS parcel when due while its purchase is snoozed", async () => {
+  it("refreshes an out-for-delivery UPS parcel when due ahead of a newer purchase with a boost", async () => {
     const { db, actor, party, vendor, account, primary, send, now } =
       await setup();
     const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
@@ -890,33 +880,13 @@ describe("browser evidence acquisition", () => {
     ).toMatchObject({ verifiedStatus: "out_for_delivery" });
     const newer = await makePurchase(today);
     await parcelFixture(db, newer, carrier)(["1Z0000000000000002"]);
-    await mutateWorkPriority(
-      db,
-      actor,
-      party.id,
-      {
-        id: older.shortcode,
-        check: "purchase_itemization",
-        intent: "snooze",
-        until: at("2026-12-16T18:00:00Z").toISOString(),
-        revision: null,
-        reason: "Synthetic purchase snooze",
-      },
-      { now },
-    );
-    await mutateWorkPriority(
-      db,
-      actor,
-      party.id,
-      {
-        id: newer.shortcode,
-        check: "purchase_itemization",
-        intent: "boost",
-        revision: null,
-        reason: "Synthetic purchase boost",
-      },
-      { now },
-    );
+    await mutateWorkPriority(db, actor, party.id, {
+      id: newer.shortcode,
+      check: "purchase_itemization",
+      intent: "boost",
+      revision: null,
+      reason: "Synthetic purchase boost",
+    });
     const due = await send(poll, at("2026-12-15T19:00:00Z"));
     if (due.action !== "claim" || !due.claim)
       throw new Error("Expected the due UPS refresh");

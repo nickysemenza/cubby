@@ -51,23 +51,18 @@ export async function rankPurchaseRepairs<Row extends RepairFacts>(
   step: PurchaseRepairPick["step"],
   window: PurchaseRepairWindow,
   now: Date,
-  includeSnoozed = false,
 ) {
   if (!rows.length) return [];
   const priorities = await readWorkPriorities(
     db,
     member.ledgerPartyId,
     rows.map(({ shortcode }) => outcomeFor(shortcode)),
-    { now },
   );
   const day = Date.parse(householdLocalDate(now));
   return rows
-    .flatMap((row) => {
+    .map((row) => {
       const outcome = outcomeFor(row.shortcode);
-      const priority = priorities.get(workOutcomeKey(outcome));
-      const snoozed = priority?.mode === "snooze";
-      if (snoozed && !includeSnoozed) return [];
-      const boosted = priority?.mode === "boost";
+      const boosted = priorities.get(workOutcomeKey(outcome))?.mode === "boost";
       const historical = window === "historical";
       const pick: PurchaseRepairPick = {
         outcome,
@@ -95,11 +90,7 @@ export async function rankPurchaseRepairs<Row extends RepairFacts>(
         step,
         historical,
       };
-      return [{ row, pick, snoozed, boosted }];
+      return { row, pick, boosted };
     })
-    .sort(
-      (a, b) =>
-        Number(a.snoozed) - Number(b.snoozed) ||
-        compareRepairPicks(a.pick, b.pick),
-    );
+    .sort((a, b) => compareRepairPicks(a.pick, b.pick));
 }

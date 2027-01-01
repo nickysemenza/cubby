@@ -55,7 +55,7 @@ import { workQueueComposition } from "./work-queue-composition";
 
 const pageSize = 24;
 const ledgerPosition = z.object({
-  tier: z.int().min(0).max(3),
+  tier: z.int().min(0).max(2),
   score: z.number(),
   key: z.string(),
 });
@@ -123,8 +123,7 @@ function presentCandidate(
   } = candidate;
   const check = ownCheck({ entity: item.entity, check: candidate.check });
   const waiting = item.executor === "external";
-  const snoozed = priority?.mode === "snooze";
-  const boosted = priority?.mode === "boost";
+  const boosted = priority !== null;
   const gaps = check ? [{ check, message: dataCheckMessage[check] }] : [];
   const factors = [
     productResearch ? "Product research estimate" : null,
@@ -162,7 +161,6 @@ function presentCandidate(
     rankReason = boosted
       ? "Waiting for evidence · Moved up"
       : "Waiting for evidence";
-  if (snoozed) rankReason = "Snoozed";
   return {
     ...item,
     // No source-internal key or id is needed to identify the outcome.
@@ -216,8 +214,7 @@ async function attachVisibleQuality(
       if (
         !check ||
         live.checks[check] !== "gap" ||
-        item.executor === "external" ||
-        item.priority?.mode === "snooze"
+        item.executor === "external"
       )
         continue;
       const expected = dataChecksByEntity[entity].options.filter((code) =>
@@ -267,7 +264,7 @@ export async function readWorkLedgerWith(
       after: position?.after,
       limit: pageSize + 1,
       memberPartyId,
-      priorities: workLedgerPrioritiesSql(memberPartyId, now),
+      priorities: workLedgerPrioritiesSql(memberPartyId),
       productResearch: {
         checks: PRODUCT_RESEARCH_CHECKS,
         ctes: visibility.ctes,
@@ -306,7 +303,6 @@ export async function readWorkLedgerWith(
       db,
       memberPartyId,
       page.map(({ outcome }) => outcome),
-      { now },
     ),
     page.some(({ candidate }) => candidate.historicalRepair)
       ? hasHistoricalRepairTurn(db, memberPartyId, now)

@@ -1484,10 +1484,9 @@ async function readLedgerBatch(
     ),
     components AS (
       SELECT facts.*,
-        CASE WHEN priority_mode = ${workPriorityMode.enum.snooze} THEN 3
-             WHEN executor = ${workExecutor.enum.external} THEN 2
+        CASE WHEN executor = ${workExecutor.enum.external} THEN 2
              WHEN historical_repair THEN 1 ELSE 0 END AS tier,
-        CASE WHEN priority_mode = ${workPriorityMode.enum.snooze} OR executor = ${workExecutor.enum.external} THEN 0
+        CASE WHEN executor = ${workExecutor.enum.external} THEN 0
              ELSE coalesce((${ledgerCheckWeights}::jsonb ->> (entity || ':' || outcome_check))::int, 0)
         END AS fixable_weight
       FROM facts

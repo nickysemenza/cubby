@@ -8,7 +8,6 @@ import {
 } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
 import {
   hasDailyRetainedClassificationRoster,
-  readSnoozedRetainedClassificationIds,
   retainedClassificationKeyPrefix,
   selectRetainedClassificationTargets,
 } from "~/domains/purchase-import/server/repo/gmail/retained-classification-admission";
@@ -47,15 +46,13 @@ export async function admitRetainedMailClassification(
       JSON.stringify([item.ledgerPartyId, item.mailboxId]),
     );
     for (const [mailbox, group] of Object.entries(groups)) {
-      const snoozed = await readSnoozedRetainedClassificationIds(tx, group);
-      const ready = group.filter(({ id }) => !snoozed.has(id));
-      const [first] = ready;
+      const [first] = group;
       if (!first) continue;
       await startReclassifyRun(
         tx,
         buildActorContext(userId.parse(first.actorUserId), "system"),
         "relevance",
-        ready,
+        group,
         `${retainedClassificationKeyPrefix}${day}:${mailbox}`,
         undefined,
         true,

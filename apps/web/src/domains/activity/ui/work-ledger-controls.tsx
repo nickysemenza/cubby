@@ -11,18 +11,9 @@ import { observability } from "~/integrations/tanstack-query/generated/domains/o
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { rereadQueries } from "~/integrations/tanstack-query/operation-cache";
-import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
-
-import { at } from "./work-ledger-model";
-
-const snoozeWindows = [
-  { value: "hour", label: "1 hour", hours: 1 },
-  { value: "day", label: "24 hours", hours: 24 },
-  { value: "week", label: "7 days", hours: 168 },
-] as const;
 
 export function WorkPriorityControls({
   row,
@@ -34,9 +25,8 @@ export function WorkPriorityControls({
   allowNew: boolean;
 }) {
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useState<"boost" | "snooze">();
+  const [draft, setDraft] = useState(false);
   const [reason, setReason] = useState("");
-  const [duration, setDuration] = useState("day");
   const [settled, setSettled] = useState<{
     priority: WorkLedgerRow["priority"];
     against: string | null;
@@ -50,7 +40,7 @@ export function WorkPriorityControls({
     workQueue.priority.mutationOptions({
       onSuccess: async (result) => {
         setSettled({ ...result, against: revision });
-        setDraft(undefined);
+        setDraft(false);
         setReason("");
         await rereadQueries(
           queryClient,
@@ -62,12 +52,10 @@ export function WorkPriorityControls({
   const id = row.id;
   if (!id || (!priority && !allowNew)) return null;
 
-  function write(action: "boost" | "snooze" | "undo" | "dismiss") {
+  function write(action: "boost" | "undo" | "dismiss") {
     if (!id || change.isPending) return;
-    if ((action === "boost" || action === "snooze") && !allowNew) return;
+    if (action === "boost" && !allowNew) return;
     onRetain();
-    const hours =
-      snoozeWindows.find((option) => option.value === duration)?.hours ?? 24;
     change.mutate({
       id,
       check: row.check,
@@ -79,9 +67,6 @@ export function WorkPriorityControls({
             ? "Dismiss priority change"
             : reason.trim(),
       revision: priority?.revision ?? null,
-      ...(action === "snooze"
-        ? { until: new Date(Date.now() + hours * 3_600_000).toISOString() }
-        : {}),
     });
   }
 
@@ -90,13 +75,7 @@ export function WorkPriorityControls({
       {priority && (
         <output className="grid gap-1 text-sm">
           <span className="font-medium">
-            {inherited
-              ? "Inherited boost"
-              : priority.mode === "boost"
-                ? "Moved up"
-                : priority.until
-                  ? `Snoozed until ${at(priority.until)}`
-                  : "Snoozed"}
+            {inherited ? "Inherited boost" : "Moved up"}
           </span>
           <span className="break-words text-muted-foreground">
             {priority.reason}
@@ -118,76 +97,49 @@ export function WorkPriorityControls({
                 disabled={change.isPending}
                 onClick={() => write("undo")}
               >
-                Undo {priority.mode === "boost" ? "move up" : "snooze"}
+                Undo move up
               </Button>
             )}
-            {priority.mode === "boost" && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={change.isPending}
-                onClick={() => write("dismiss")}
-              >
-                Dismiss boost
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={change.isPending}
+              onClick={() => write("dismiss")}
+            >
+              Dismiss boost
+            </Button>
           </>
         ) : (
           <Button
             size="sm"
             variant="outline"
             disabled={change.isPending}
-            aria-expanded={draft === "boost"}
+            aria-expanded={draft}
             onClick={() => {
               onRetain();
               change.reset();
-              setDraft(draft === "boost" ? undefined : "boost");
+              setDraft((open) => !open);
             }}
           >
             Move up
           </Button>
         )}
-        {allowNew && priority?.mode !== "snooze" && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={change.isPending}
-            aria-expanded={draft === "snooze"}
-            onClick={() => {
-              onRetain();
-              change.reset();
-              setDraft(draft === "snooze" ? undefined : "snooze");
-            }}
-          >
-            Snooze
-          </Button>
-        )}
       </div>
-      {draft && allowNew && (
+      {draft && allowNew && !priority && (
         <form
           className="grid gap-2 rounded-well border border-hairline-soft bg-fill-1 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (reason.trim()) write(draft);
+            if (reason.trim()) write("boost");
           }}
         >
           <p
             className="text-sm text-muted-foreground"
             id={`${reasonId}-impact`}
           >
-            {draft === "boost"
-              ? "Raises this outcome within its resource until verified or dismissed. Deadlines, source limits and evidence still apply."
-              : "Delays work on this outcome. Any boost resumes when the snooze ends if the check is still open. Independent deadlines and delivery checks continue. A shared visit can still verify the outcome."}
+            Raises this outcome within its resource until verified or dismissed.
+            Deadlines, source limits and evidence still apply.
           </p>
-          {draft === "snooze" && (
-            <Picker
-              mode="choose"
-              label="Snooze for"
-              options={snoozeWindows}
-              value={duration}
-              onValueChange={(value) => setDuration(value ?? "day")}
-            />
-          )}
           <label htmlFor={reasonId} className="text-sm font-medium">
             Reason
           </label>
@@ -205,7 +157,7 @@ export function WorkPriorityControls({
               size="sm"
               disabled={change.isPending || !reason.trim()}
             >
-              {draft === "boost" ? "Save priority" : "Snooze outcome"}
+              Save priority
             </Button>
             <Button
               type="button"
@@ -214,7 +166,7 @@ export function WorkPriorityControls({
               disabled={change.isPending}
               onClick={() => {
                 change.reset();
-                setDraft(undefined);
+                setDraft(false);
               }}
             >
               Cancel

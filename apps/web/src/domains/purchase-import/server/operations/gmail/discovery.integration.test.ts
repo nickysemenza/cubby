@@ -531,7 +531,7 @@ describe("scheduled Gmail discovery", () => {
       expect(searches.length > 1).toBe(history);
     },
   );
-  it("uses the mailbox forecast to pick a boosted search and keeps shared evidence eligible", async () => {
+  it("uses the mailbox forecast to pick a boosted search and counts shared searches once", async () => {
     const party = await connectMailbox({ targeted: false });
     const card = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Synthetic card",
@@ -548,24 +548,16 @@ describe("scheduled Gmail discovery", () => {
         status: "posted",
       });
     await charge("First Shop");
-    const shared = await charge("Shared Shop");
     await charge("Shared Shop");
-    const asleep = await charge("Sleeping Shop");
+    await charge("Shared Shop");
     const boosted = await charge("Urgent Shop");
-    const change = async (id: string, intent: "boost" | "snooze") =>
-      mutateWorkPriority(ctx.db, ctx.actor, party.id, {
-        id,
-        check: "financial_transaction_allocation",
-        intent,
-        ...(intent === "snooze" && {
-          until: new Date(Date.now() + 86_400_000).toISOString(),
-        }),
-        reason: "Synthetic priority.",
-        revision: null,
-      });
-    await change(asleep.shortcode, "snooze");
-    await change(shared.shortcode, "snooze");
-    await change(boosted.shortcode, "boost");
+    await mutateWorkPriority(ctx.db, ctx.actor, party.id, {
+      id: boosted.shortcode,
+      check: "financial_transaction_allocation",
+      intent: "boost",
+      reason: "Synthetic priority.",
+      revision: null,
+    });
     const mailboxId = "synthetic-google-subject";
     const [forecast] = await withMailSearchProgress(ctx.db, party.id, [
       { mailboxId },
@@ -575,7 +567,7 @@ describe("scheduled Gmail discovery", () => {
       '"first shop"',
       '"shared shop"',
     ]);
-    expect(forecast?.searches.charges).toEqual({ completed: 0, total: 4 });
+    expect(forecast?.searches.charges).toEqual({ completed: 0, total: 3 });
     await startMailDiscovery(ctx.db);
     const [first] = await created();
     const listMessages = vi.fn(async () => ({ messages: [] }));

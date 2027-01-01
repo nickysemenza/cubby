@@ -74,12 +74,14 @@ import {
   product,
   purchase,
   run,
+  runOperation,
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { reserveBrowserMedia } from "../repo/media-reservations";
+import { PURCHASE_REPAIR_PICK } from "../repo/purchase-repair-priority";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   discardSyntheticAdmission,
@@ -686,18 +688,12 @@ Visa ending in 4242 $45.00`;
         return { home, bought, code: await home.admit() };
       }
 
-      it("uses a boosted search to share a visit with a snoozed purchase", async () => {
+      it("records the purchases that share a boosted history search", async () => {
         const home = await searchable();
-        const snoozed = await unnumbered(home);
-        await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
-          id: snoozed,
-          check: "purchase_itemization",
-          intent: "snooze",
-          until: new Date(Date.now() + 86_400_000).toISOString(),
-          reason: "Synthetic snooze",
-          revision: null,
-        });
-        expect(await home.admit()).toBeNull();
+        const shared = await unnumbered(home);
+        const admitBoosted = () =>
+          admitPurchaseGap(ctx.db, home.primary, new Date(), "boosted");
+        expect(await admitBoosted()).toBeNull();
 
         const raised = await unnumbered(home, 2500n);
         await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
@@ -709,14 +705,27 @@ Visa ending in 4242 $45.00`;
         });
         await home.order("SYN-1002");
         await home.payAll();
-        const found = await load(await home.admit());
+        const found = await load(await admitBoosted());
         expect(found.input).toMatchObject({
           search: {
             wanted: [
               expect.objectContaining({ purchaseShortcode: raised }),
-              expect.objectContaining({ purchaseShortcode: snoozed }),
+              expect.objectContaining({ purchaseShortcode: shared }),
             ],
           },
+        });
+        const [receipt] = await q()
+          .select({ result: runOperation.result })
+          .from(runOperation)
+          .where(
+            and(
+              eq(runOperation.runId, found.id),
+              eq(runOperation.kind, PURCHASE_REPAIR_PICK),
+            ),
+          );
+        expect(receipt?.result).toMatchObject({
+          outcome: { id: raised, check: "purchase_itemization" },
+          incidental: [{ id: shared, check: "purchase_itemization" }],
         });
       });
       /** The browser reads the page of the known order. */

@@ -108,7 +108,7 @@ export const workQueueContract = defineContract(
       exposure: "capability",
       native: { method: "priority" },
       description:
-        "Move up, snooze, undo or dismiss a member-scoped Work outcome priority on a visible active check. Stale-safe on revision; does not waive checks or change source authority.",
+        "Move up a visible Work outcome for the current member, undo a move up, or dismiss a boost. A boost lasts through verification or dismissal. Requires the current revision and leaves checks and source authority intact.",
       input: workPriorityInput,
       output: workPriorityOutput,
       invalidates: ["connections"],

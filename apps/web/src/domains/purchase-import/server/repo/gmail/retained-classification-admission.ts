@@ -1,8 +1,4 @@
-import {
-  priorityScore,
-  workOutcomeKey,
-  type WorkPriority,
-} from "@cubby/schemas/work-priority";
+import { priorityScore, workOutcomeKey } from "@cubby/schemas/work-priority";
 import { sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
@@ -25,7 +21,7 @@ import { householdDaySql } from "~/server/db/helpers/query";
 import { email, run } from "~/server/db/schema";
 
 const MODEL_REQUESTS_PER_DAY = 256;
-export const MAIL_SORT_NEXT_ITEM_RULE = `Newest eligible saved mail from enabled mailboxes sets each member’s turns. Moved-up emails get that member’s first turns and snoozed emails wait (up to ${MODEL_REQUESTS_PER_DAY} classifier requests/day).`;
+export const MAIL_SORT_NEXT_ITEM_RULE = `Newest eligible saved mail from enabled mailboxes sets each member’s turns. Moved-up emails get that member’s first turns (up to ${MODEL_REQUESTS_PER_DAY} classifier requests/day).`;
 export const retainedClassificationKeyPrefix = "retained-mail-classification:";
 
 type Target = Parameters<typeof startReclassifyRun>[3][number] & {
@@ -35,9 +31,7 @@ type Target = Parameters<typeof startReclassifyRun>[3][number] & {
   proofRetry: boolean | null;
 };
 
-type PriorityTarget = Pick<Target, "id" | "ledgerPartyId" | "shortcode">;
-
-const relevanceOutcome = ({ shortcode }: PriorityTarget) => ({
+const relevanceOutcome = ({ shortcode }: Pick<Target, "shortcode">) => ({
   id: shortcode,
   check: "email_relevance_undecided",
 });
@@ -56,7 +50,7 @@ const stoppedClassification = (sourceRunId: SQL) => sql`EXISTS (
 
 export async function readRetainedClassificationQuestion(
   db: Database,
-  original: PriorityTarget & Pick<typeof email.$inferSelect, "checksum">,
+  original: Pick<typeof email.$inferSelect, "id" | "checksum">,
   inputHash: string,
 ) {
   const {
@@ -74,14 +68,6 @@ export async function readRetainedClassificationQuestion(
     WHERE ${email.id}=${original.id} AND ${email.checksum}=${original.checksum}
       AND ${retainedMailClassificationPending()}
   `);
-  // A snooze blocks a new request. A saved Answer can still be published.
-  if (
-    question?.mayRequest &&
-    (await readSnoozedRetainedClassificationIds(db, [original])).has(
-      original.id,
-    )
-  )
-    return { ...question, mayRequest: false };
   return question;
 }
 
@@ -119,56 +105,16 @@ const retainedClassificationCandidates = (
     ORDER BY "Email"."receivedAt" DESC NULLS LAST, "Email".shortcode DESC
   `;
 
-const priorityFor = (
-  priorities: ReadonlyMap<string, WorkPriority>,
-  row: PriorityTarget,
-) => priorities.get(workOutcomeKey(relevanceOutcome(row)));
-
-export async function readSnoozedRetainedClassificationIds(
-  db: Database,
-  targets: readonly PriorityTarget[],
-  now = new Date(),
-) {
-  const snoozed = new Set<PriorityTarget["id"]>();
-  for (const group of Object.values(
-    groupBy(targets, (row) => row.ledgerPartyId),
-  )) {
-    const [first] = group;
-    if (!first) continue;
-    const priorities = await readWorkPriorities(
-      db,
-      first.ledgerPartyId,
-      group.map(relevanceOutcome),
-      { now },
-    );
-    for (const row of group) {
-      if (priorityFor(priorities, row)?.mode === "snooze") snoozed.add(row.id);
-    }
-  }
-  return snoozed;
-}
-
 /** This is a read-only forecast as well as the roster frozen by admission.
  * Moving a saved email up can use its owner's turn, never another member's. */
 export async function selectRetainedClassificationTargets(db: Database) {
   const { enabledMailboxes } = await readMailImportSettings(db);
-  const eligible: Target[] = [];
-  if (!enabledMailboxes.length) return eligible;
+  if (!enabledMailboxes.length) return [];
   const now = new Date();
-  for (
-    let offset = 0;
-    eligible.length < MODEL_REQUESTS_PER_DAY;
-    offset += MODEL_REQUESTS_PER_DAY
-  ) {
-    const { rows } = await getDb(db).execute<Target>(sql`
-      ${retainedClassificationCandidates(enabledMailboxes)}
-      LIMIT ${MODEL_REQUESTS_PER_DAY} OFFSET ${offset}
-    `);
-    const snoozed = await readSnoozedRetainedClassificationIds(db, rows, now);
-    eligible.push(...rows.filter(({ id }) => !snoozed.has(id)));
-    if (rows.length < MODEL_REQUESTS_PER_DAY) break;
-  }
-  const turns = eligible.slice(0, MODEL_REQUESTS_PER_DAY);
+  const { rows: turns } = await getDb(db).execute<Target>(sql`
+    ${retainedClassificationCandidates(enabledMailboxes)}
+    LIMIT ${MODEL_REQUESTS_PER_DAY}
+  `);
   const rankedByMember = new Map<string, Target[]>();
   for (const memberTurns of Object.values(
     groupBy(turns, (row) => row.ledgerPartyId),
@@ -191,11 +137,10 @@ export async function selectRetainedClassificationTargets(db: Database) {
       db,
       memberId,
       movedUp.map(relevanceOutcome),
-      { now },
     );
     const boosted = movedUp
       .flatMap((row) => {
-        if (priorityFor(priorities, row)?.mode !== "boost") return [];
+        if (!priorities.has(workOutcomeKey(relevanceOutcome(row)))) return [];
         const age =
           row.receivedAt === null
             ? null

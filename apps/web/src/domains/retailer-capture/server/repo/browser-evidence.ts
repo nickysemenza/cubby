@@ -664,7 +664,6 @@ async function discoverEvidence(
     tx,
     grant.member.ledgerPartyId,
     candidates.map(({ code }) => ({ id: code, check: CARRIER_TRACKING_CHECK })),
-    { now },
   );
   const ranked = rankCarrierCandidates(
     candidates,

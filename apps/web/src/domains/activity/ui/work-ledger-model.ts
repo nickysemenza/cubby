@@ -78,11 +78,8 @@ export function workRecordContext(row: WorkLedgerRow) {
 
 function recordEntry(row: WorkLedgerRow, rank?: number): WorkEntry {
   const check = dataCheck.safeParse(row.check).data;
-  const snoozed = row.priority?.mode === "snooze";
   const waiting =
-    snoozed ||
-    row.executor === "external" ||
-    row.cause?.workClass === "evidence_wait";
+    row.executor === "external" || row.cause?.workClass === "evidence_wait";
   const member =
     row.executor === "human" || row.cause?.workClass === "member_hold";
   return {
@@ -94,17 +91,9 @@ function recordEntry(row: WorkLedgerRow, rank?: number): WorkEntry {
     step: check ? dataCheckLabel[check] : row.reason,
     resource: row.resource,
     state: waiting ? "waiting" : member ? "decision" : "open",
-    stateLabel: snoozed
-      ? "Snoozed"
-      : waiting
-        ? "Waiting"
-        : member
-          ? "Member review"
-          : "Open",
+    stateLabel: waiting ? "Waiting" : member ? "Member review" : "Open",
     explanation: row.rankReason,
-    next: row.priority?.until
-      ? `Snoozed until ${at(row.priority.until)}`
-      : null,
+    next: null,
     record:
       row.entity && row.id
         ? { entity: row.entity, id: row.id, name: row.name }

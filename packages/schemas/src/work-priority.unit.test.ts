@@ -54,26 +54,27 @@ describe("work-priority schemas", () => {
       }).success,
     ).toBe(false);
 
-    const parsedSnooze = workPriorityInput.parse({
+    const parsedBoost = workPriorityInput.parse({
       id: "PUR-2ABC",
       check: "purchase_itemization",
-      intent: "snooze",
-      until: "2027-01-05T00:00:00.000Z",
-      reason: "  Waiting on return window  ",
+      intent: "boost",
+      reason: "  Review before the return deadline  ",
       revision: "rev-1",
     });
-    expect(parsedSnooze.reason).toBe("Waiting on return window");
-    expect(parsedSnooze.intent).toBe("snooze");
+    expect(parsedBoost.reason).toBe("Review before the return deadline");
+    expect(parsedBoost.intent).toBe("boost");
 
     const out = workPriorityOutput.parse({
       priority: workPriority.parse({
         mode: "boost",
-        until: null,
         reason: "Moved up",
         revision: "rev-2",
       }),
     });
     expect(out.priority?.mode).toBe("boost");
+    expect(workPriorityOutput.parse({ priority: null })).toEqual({
+      priority: null,
+    });
   });
 });
 

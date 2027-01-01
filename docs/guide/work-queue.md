@@ -50,10 +50,8 @@ can use a spare browser turn once per member per household day. A failed
 attempt waits for a retry opportunity or new evidence.
 
 - **Move up** follows the outcome into later steps until it's verified or
-  dismissed. Other checks on the same record keep their place.
-- **Snooze** stops new work just for this outcome. A shared visit can still
-  resolve it. Delivery checks and independent deadlines continue. If you
-  moved the outcome up, it regains that priority when the snooze ends.
+  dismissed. Give a reason and use **Undo move up** to restore its usual
+  priority. Other checks on the same record keep their place.
 - **Pause source** shows which mail searches will stop. Check the scope
   before confirming. Undo uses the saved setting and checks for later edits.
 

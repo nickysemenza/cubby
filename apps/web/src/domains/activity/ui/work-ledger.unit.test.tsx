@@ -105,14 +105,10 @@ function mount(
                     },
                   ]
                 : id === itemId
-                  ? priority?.mode === "snooze"
-                    ? [secondCheck, { ...scopedItem, priority }]
-                    : [{ ...scopedItem, priority }, secondCheck]
+                  ? [{ ...scopedItem, priority }, secondCheck]
                   : query && query !== "lamp"
                     ? []
-                    : priority?.mode === "snooze"
-                      ? [secondCheck]
-                      : [{ ...fixtureRow, priority }],
+                    : [{ ...fixtureRow, priority }],
             nextCursor: null,
             observedAt: now,
             partial: [],
@@ -121,17 +117,14 @@ function mount(
       }
       case "workQueue.priority": {
         priorityInputs.push(input);
-        const { intent, reason, until } = input as {
+        const { intent, reason } = input as {
           intent: string;
           reason: string;
-          until?: string;
         };
         priority =
           intent === "boost"
-            ? { mode: "boost", reason, until: null, revision: "revision-2" }
-            : intent === "snooze" && until
-              ? { mode: "snooze", reason, until, revision: "revision-3" }
-              : null;
+            ? { mode: "boost", reason, revision: "revision-2" }
+            : null;
         return { ok: true, data: { priority } };
       }
       case "workQueue.attempts":
@@ -334,7 +327,6 @@ it("offers dismissal for inherited priority using its revision", async () => {
     {
       mode: "boost",
       reason: "Work inherited from the original order.",
-      until: null,
       revision: "inherited:original-revision",
     },
   );
@@ -357,102 +349,15 @@ it("offers dismissal for inherited priority using its revision", async () => {
   );
 });
 
-it("can snooze a moved-up outcome using its boost revision", async () => {
-  const { priorityInputs } = mount(
-    { record: itemId },
-    {
-      mode: "boost",
-      reason: "Needed tomorrow",
-      until: null,
-      revision: "revision-2",
-    },
-  );
+it("keeps a human check ineligible for move up", async () => {
+  mount({}, null, "human");
   const casebook = screen.getByRole("complementary", { name: "Casebook" });
-  fireEvent.click(
-    await within(casebook).findByRole("button", { name: "Snooze" }),
-  );
-  expect(within(casebook).getByText(/Any boost resumes/u)).toBeVisible();
-  fireEvent.change(within(casebook).getByRole("textbox", { name: "Reason" }), {
-    target: { value: "Waiting for the source" },
-  });
-  fireEvent.click(
-    within(casebook).getByRole("button", { name: "Snooze outcome" }),
-  );
-  await waitFor(() =>
-    expect(priorityInputs).toEqual([
-      {
-        id: itemId,
-        check,
-        intent: "snooze",
-        revision: "revision-2",
-        reason: "Waiting for the source",
-        until: expect.any(String),
-      },
-    ]),
-  );
   expect(
-    await within(casebook).findByRole("button", { name: "Undo snooze" }),
-  ).toBeVisible();
-});
-
-it("keeps a boosted human check ineligible for snooze", async () => {
-  mount(
-    {},
-    {
-      mode: "boost",
-      reason: "Needed tomorrow",
-      until: null,
-      revision: "revision-2",
-    },
-    "human",
-  );
-  const casebook = screen.getByRole("complementary", { name: "Casebook" });
-  expect(await within(casebook).findByText("Moved up")).toBeVisible();
-  expect(within(casebook).queryByRole("button", { name: "Snooze" })).toBeNull();
-});
-
-it("keeps a deep-linked check selected and undoable after snooze moves it off the main page", async () => {
-  const { ledgerInputs, priorityInputs } = mount({ record: itemId });
-  const casebook = screen.getByRole("complementary", { name: "Casebook" });
-  fireEvent.click(
-    await within(casebook).findByRole("button", { name: "Snooze" }),
-  );
-  expect(
-    within(casebook).getByText(
-      /Independent deadlines and delivery checks continue/u,
-    ),
-  ).toBeVisible();
-  fireEvent.change(within(casebook).getByRole("textbox", { name: "Reason" }), {
-    target: { value: "Awaiting evidence" },
-  });
-  fireEvent.click(
-    within(casebook).getByRole("button", { name: "Snooze outcome" }),
-  );
-  const undo = await within(casebook).findByRole("button", {
-    name: "Undo snooze",
-  });
-  await waitFor(() => expect(undo).toBeEnabled());
-  expect(
-    ledgerInputs.filter(
-      (input) => JSON.stringify(input) === JSON.stringify({ id: itemId }),
-    ).length,
-  ).toBeGreaterThan(1);
-  expect(
-    within(casebook).getByText(/The retailer asked for sign-in/u),
+    await within(casebook).findByRole("heading", { name: "Synthetic lamp" }),
   ).toBeVisible();
   expect(
-    within(casebook).queryByText("The catalogue has no verified package size."),
+    within(casebook).queryByRole("button", { name: "Move up" }),
   ).toBeNull();
-  fireEvent.click(undo);
-  await waitFor(() =>
-    expect(priorityInputs).toContainEqual({
-      id: itemId,
-      check,
-      intent: "undo",
-      revision: "revision-3",
-      reason: "Undo priority change",
-    }),
-  );
 });
 
 it("reads a deep-linked record outside the current page and keeps the ranked work available", async () => {

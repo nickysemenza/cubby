@@ -1328,10 +1328,7 @@ export const mailSearchProgress = z.strictObject({
 });
 export type MailSearchProgress = z.infer<typeof mailSearchProgress>;
 
-export type MailSearchPriority = ReadonlyMap<
-  string,
-  { score: number } | { snoozed: true }
->;
+export type MailSearchPriority = ReadonlyMap<string, number>;
 
 /** Rank only existing targets. Preserve the order of page continuations.
  * Untouched queries return to current roster order when a charge gap closes. */
@@ -1354,18 +1351,16 @@ export function orderedMailSearches<Q extends MailboxScopedQuery>(
       const position =
         saved?.entry.query === query.query ? saved.entry : undefined;
       const state = scopedPositionState(position);
-      const priority =
+      const score =
         state === "not_started"
-          ? priorities?.get(scopedPositionKey(query.key, query.query))
-          : undefined;
-      const snoozed = priority !== undefined && "snoozed" in priority;
+          ? (priorities?.get(scopedPositionKey(query.key, query.query)) ?? 0)
+          : 0;
       const rank =
         state === "in_progress" ? -1 : (ranks.get(query.key) ?? ranks.size);
       return {
         query,
         state,
-        snoozed,
-        score: priority && "score" in priority ? priority.score : 0,
+        score,
         rank,
         order: state === "in_progress" ? (saved?.index ?? index) : index,
       };
@@ -1373,7 +1368,6 @@ export function orderedMailSearches<Q extends MailboxScopedQuery>(
     .sort(
       (a, b) =>
         Number(b.state === "in_progress") - Number(a.state === "in_progress") ||
-        Number(a.snoozed) - Number(b.snoozed) ||
         b.score - a.score ||
         a.rank - b.rank ||
         a.order - b.order,
@@ -1414,7 +1408,7 @@ export const summarizeMailSearchProgress = (
     senders: count("sender"),
     inProgress,
     nextPending: states
-      .filter(({ state, snoozed }) => state === "not_started" && !snoozed)
+      .filter(({ state }) => state === "not_started")
       .slice(0, PENDING_SAMPLE)
       .map(({ query }) => query),
   };

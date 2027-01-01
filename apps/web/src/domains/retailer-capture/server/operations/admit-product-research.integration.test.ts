@@ -245,32 +245,6 @@ describe("unattended public Product research", () => {
     },
   );
 
-  it("honors newly snoozed public Product work during locked admission", async () => {
-    const { home, good, stock } = await inventoryItem();
-    await stock({
-      ownershipMode: "explicit",
-      ownerLedgerPartyId: home.party.id,
-    });
-    const pick = research.nextUnattendedProductResearch;
-    vi.spyOn(research, "nextUnattendedProductResearch").mockImplementationOnce(
-      async (...args) => {
-        const candidate = await pick(...args);
-        expect(candidate?.id).toBe(good.id);
-        await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
-          id: parseShortcodeFor("product", good.shortcode),
-          check: "product_category",
-          intent: "snooze",
-          until: new Date(Date.now() + 86_400_000).toISOString(),
-          reason: "Synthetic snooze before claim",
-          revision: null,
-        });
-        return candidate;
-      },
-    );
-    expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
-    expect(await q().$count(run)).toBe(0);
-  });
-
   it("admits an unsupported title with a local GTIN only to check its trusted direct listing", async () => {
     const { home, good, stock } = await inventoryItem();
     await stock({

@@ -2110,8 +2110,8 @@ export function buildCoverageRowShells(params: {
     // Positions count all pending targeted queries, including unmatched-charge queries.
     const pendingPositions = new Map<string, number>();
     let pendingCount = 0;
-    for (const { query, state, snoozed } of ordered) {
-      if (state === "done" || snoozed) continue;
+    for (const { query, state } of ordered) {
+      if (state === "done") continue;
       const id = scopedQueryCacheKey(query);
       pendingCount += 1;
       if (!pendingPositions.has(id)) pendingPositions.set(id, pendingCount);

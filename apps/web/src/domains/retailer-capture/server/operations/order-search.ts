@@ -138,7 +138,6 @@ export async function nextOrderSearch(
     );
     const wanted: OrderSearch["wanted"] = [];
     let pick: PurchaseRepairPick | undefined;
-    let oldestEligibleDate: string | undefined;
     const ranked = await rankPurchaseRepairs(
       db,
       member,
@@ -146,23 +145,16 @@ export async function nextOrderSearch(
       "search",
       window,
       now,
-      window === "recent",
     );
     const incidental: PurchaseRepairPick["outcome"][] = [];
     for (const {
       row: { id, shortcode, date, money },
       pick: rankedPick,
-      snoozed,
       boosted,
     } of ranked) {
       if (wanted.length === (window === "historical" ? 1 : CANDIDATE_LIMIT))
         break;
-      // A snoozed purchase can use the history already in scope for the
-      // eligible purchases. It cannot extend the search farther back.
-      if (!pick && (snoozed || (boostedOnly && !boosted))) continue;
-      if (!date) continue;
-      if (snoozed && (!oldestEligibleDate || date < oldestEligibleDate))
-        continue;
+      if (!date || (!pick && boostedOnly && !boosted)) continue;
       const facts = await searchFacts(
         start,
         account.vendorAccountId,
@@ -188,10 +180,8 @@ export async function nextOrderSearch(
         cards: [...new Set(payments.flatMap(({ known: cards }) => cards))],
         facts,
       });
-      pick ??= rankedPick;
-      if (snoozed) incidental.push(rankedPick.outcome);
-      else if (!oldestEligibleDate || date < oldestEligibleDate)
-        oldestEligibleDate = date;
+      if (pick) incidental.push(rankedPick.outcome);
+      else pick = rankedPick;
     }
     if (!pick || (best && compareRepairPicks(pick, best.pick) >= 0)) continue;
     const known = await provingOrder(db, member, account);

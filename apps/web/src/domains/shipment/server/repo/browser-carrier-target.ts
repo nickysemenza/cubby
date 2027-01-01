@@ -311,25 +311,17 @@ export function rankCarrierCandidates(
   priorities: ReadonlyMap<string, WorkPriority>,
 ) {
   const today = householdLocalDate();
-  const live = candidates.map((row) => {
-    const { state } = row;
-    const outForDelivery =
-      state.status === "out_for_delivery" ||
-      outForDeliveryBindings.has(row.binding);
-    const dueEta = state.etaDay && state.etaDay <= today ? state.etaDay : null;
-    return {
-      ...row,
-      outForDelivery,
-      dueEta,
-      outcome: { id: row.code, check: CARRIER_TRACKING_CHECK },
-    };
-  });
-  return live
-    .flatMap((row) => {
-      const mode = priorities.get(workOutcomeKey(row.outcome))?.mode;
-      // A parcel's independent delivery deadline can still justify a visit.
-      if (mode === "snooze" && !row.outForDelivery && !row.dueEta) return [];
-      return [{ ...row, boosted: mode === "boost" }];
+  return candidates
+    .map((row) => {
+      const { state } = row;
+      const outForDelivery =
+        state.status === "out_for_delivery" ||
+        outForDeliveryBindings.has(row.binding);
+      const dueEta =
+        state.etaDay && state.etaDay <= today ? state.etaDay : null;
+      const outcome = { id: row.code, check: CARRIER_TRACKING_CHECK };
+      const boosted = priorities.get(workOutcomeKey(outcome))?.mode === "boost";
+      return { ...row, outForDelivery, dueEta, boosted };
     })
     .sort(
       (a, b) =>

@@ -260,37 +260,35 @@ describe("proof-retry eligibility count", () => {
     };
     const newer = await original("newer", 0);
     const otherMail = await original("other-member", 1, true);
-    const asleep = await original("sleeping", 2);
+    const older = await original("older", 2);
     const boosted = await original("moved-up", 3);
-    const change = async (mail: RetainedMail, intent: "boost" | "snooze") => {
-      const [row] = await getDb(ctx.db)
-        .select({ shortcode: email.shortcode })
-        .from(email)
-        .where(eq(email.id, mail.emailId));
-      return mutateWorkPriority(ctx.db, ctx.actor, party.id, {
-        id: row!.shortcode,
-        check: "email_relevance_undecided",
-        intent,
-        ...(intent === "snooze" && {
-          until: new Date(Date.now() + 86_400_000).toISOString(),
-        }),
-        reason: "Synthetic priority.",
-        revision: null,
-      });
-    };
     expect(
       (await selectRetainedClassificationTargets(ctx.db)).map(({ id }) => id),
     ).toEqual([
       newer.emailId,
       otherMail.emailId,
-      asleep.emailId,
+      older.emailId,
       boosted.emailId,
     ]);
-    await change(asleep, "snooze");
-    await change(boosted, "boost");
+    const [row] = await getDb(ctx.db)
+      .select({ shortcode: email.shortcode })
+      .from(email)
+      .where(eq(email.id, boosted.emailId));
+    await mutateWorkPriority(ctx.db, ctx.actor, party.id, {
+      id: row!.shortcode,
+      check: "email_relevance_undecided",
+      intent: "boost",
+      reason: "Synthetic priority.",
+      revision: null,
+    });
     expect(
       (await selectRetainedClassificationTargets(ctx.db)).map(({ id }) => id),
-    ).toEqual([boosted.emailId, otherMail.emailId, newer.emailId]);
+    ).toEqual([
+      boosted.emailId,
+      otherMail.emailId,
+      newer.emailId,
+      older.emailId,
+    ]);
     await setMailImport(ctx.db, {
       mailboxId: "synthetic-mailbox",
       enabled: false,
