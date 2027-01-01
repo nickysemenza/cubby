@@ -37,7 +37,6 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
-import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
 import { createAppError } from "~/server/errors/app-error";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
@@ -51,7 +50,7 @@ import {
   readLedgerCandidatesWith,
   type WorkQueueComposition,
 } from "~/server/generic/work-queue/repo/work-queue";
-import { workReadFailure } from "~/server/generic/work-queue/repo/work-read";
+import { readEnrichment } from "~/server/generic/work-queue/repo/work-read";
 import { jsonCursor } from "~/server/lib/json-cursor";
 
 import { workQueueComposition } from "./work-queue-composition";
@@ -177,22 +176,6 @@ function presentCandidate(
     reason:
       !preserveReason && !waiting && gaps[0] ? gaps[0].message : item.reason,
   };
-}
-
-async function readEnrichment<T>(
-  partial: string[],
-  warning: string,
-  read: () => Promise<T>,
-): Promise<T | undefined> {
-  // An exhausted interactive budget is clamped to 1 ms.
-  if (interactiveStatementTimeoutMs() !== 1) {
-    try {
-      return await read();
-    } catch (error) {
-      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-    }
-  }
-  partial.push(warning);
 }
 
 async function attachVisibleQuality(
