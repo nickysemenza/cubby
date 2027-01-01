@@ -349,6 +349,7 @@ function excludeUnrelatedSeparationDecisions(
   } = decisionCurrentState;
   const orderSubject = `purchase:${orderId}`;
   const counterpart = sql`CASE WHEN ${subject} = ${orderSubject} THEN ${slot} ELSE ${subject} END`;
+  const otherId = sql`split_part(${counterpart}, ':', 2)`;
   // Undo appends a distinct decision for each declared merge pair. An empty
   // sealed slot and a single row in its history identify that append. Keep any
   // pairs with prior or subsequent decisions in the dependency check.
@@ -358,15 +359,17 @@ function excludeUnrelatedSeparationDecisions(
     AND ${field} IS NULL AND ${value} IS NULL AND ${proposalHash} IS NULL
     AND (${subject} = ${orderSubject} OR ${slot} = ${orderSubject})
     AND ${counterpart} LIKE 'purchase:%'
-    AND split_part(${counterpart}, ':', 2) <> ALL(${textArrayParam(relatedIds)})
+    AND ${otherId} <> ALL(${textArrayParam(relatedIds)})
     AND EXISTS (
       SELECT 1 FROM ${writeReceipt}
       WHERE ${eq(writeReceipt.entityKind, "purchase")}
-        AND ${writeReceipt.survivorId} = ${orderId}
+        AND (
+          (${writeReceipt.survivorId} = ${orderId} AND ${writeReceipt.donorIds} ? ${otherId})
+          OR (${writeReceipt.survivorId}::text = ${otherId} AND ${writeReceipt.donorIds} ? ${orderId}::text)
+        )
         AND ${writeReceipt.seq} > ${foldReceiptSeq}
         AND ${writeReceipt.sealedAt} IS NOT NULL
         AND ${writeReceipt.undoneAt} <= ${at}
-        AND ${writeReceipt.donorIds} ? split_part(${counterpart}, ':', 2)
         AND ${writeReceipt.sealedDecisions} @> jsonb_build_array(jsonb_build_object(
           'subject', ${subject}, 'channel', ${channel}, 'slot', ${slot}, 'sealedWinnerId', NULL
         ))
