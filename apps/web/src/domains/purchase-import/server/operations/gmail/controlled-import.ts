@@ -25,6 +25,7 @@ import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/v
 import {
   mailSearchDateRange,
   eligibleMailSearchQuery,
+  genericSenderMailQueries,
   vendorMailQueries,
 } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -136,10 +137,13 @@ function selectedVendorSearches(sellers: (typeof vendor.$inferSelect)[]) {
     { key: string; query: string; vendorIds: VendorId[] }
   >();
   for (const seller of sellers) {
-    const queries = vendorMailQueries(seller.id, vendorSearchTerms(seller));
+    const queries = [
+      ...vendorMailQueries(seller.id, vendorSearchTerms(seller)),
+      ...genericSenderMailQueries(seller),
+    ];
     if (!queries.length)
       throw new Error(
-        `${sellers.length === 1 ? "This Vendor" : seller.name} has no verified sender or website domain to search.`,
+        `${sellers.length === 1 ? "This Vendor" : seller.name} has no verified sender, website domain or searchable name.`,
       );
     for (const { key, query } of queries) {
       const shared = searches.get(query);

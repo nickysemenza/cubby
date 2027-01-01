@@ -2,12 +2,14 @@
  * The exact sender/domain searches automatic discovery runs for a known Vendor.
  * Verified receipt senders and the Vendor's website domain seed them; a Vendor
  * name never does, so discovery never widens into free-text or all-history
- * search. A domain is a discovery hint: classification still decides each
- * message and attribution still gates its import.
+ * search. Only a member's request adds the name, and only at generic senders.
+ * A domain is a discovery hint: classification still decides each message and
+ * attribution still gates its import.
  */
 import type { VendorId } from "@cubby/schemas/identifiers";
 import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
+import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
 
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 
@@ -104,4 +106,34 @@ export function vendorMailQueries(
       key: `vendor:${vendorId}:${term.includes("@") ? "from" : "domain"}:${term}`,
       query: term.includes("@") ? `from:${term}` : `"${term}"`,
     }));
+}
+
+/**
+ * Generic senders write for many shops, so this search also requires the
+ * Vendor's name or alias. Only a member's request for the Vendor runs it:
+ * automatic discovery would add one search per Vendor to every mailbox.
+ */
+export function genericSenderMailQueries(vendor: {
+  id: VendorId;
+  name: string;
+  aliases: readonly string[];
+}): MailboxScopedQuery[] {
+  const names = [
+    ...new Set(
+      [vendor.name, ...vendor.aliases].map((name) =>
+        name.replace(/["\\\s]+/gu, " ").trim(),
+      ),
+    ),
+    // Gmail ignores punctuation, so a phrase without words would match all mail.
+  ].filter((name) => (name.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 3);
+  if (names.length === 0) return [];
+  const senders = [...GENERIC_SENDER_ADDRESSES].map(
+    (address) => `from:${address}`,
+  );
+  return [
+    {
+      key: `vendor:${vendor.id}:generic-senders`,
+      query: `{${senders.join(" ")}} {${names.map((name) => `"${name}"`).join(" ")}}`,
+    },
+  ];
 }

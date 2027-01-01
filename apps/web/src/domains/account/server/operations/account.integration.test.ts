@@ -574,7 +574,7 @@ describe("cross-member household settings operations", () => {
     // Direct session passes authorization for mailMatchPreview on another member's mailbox
     // (proceeding past member/mailbox checks into Gmail OAuth/vendor search).
     const unsearchableVendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Unsearchable Vendor",
+      name: "Q&",
       website: null,
     });
     const previewDirect =
@@ -587,7 +587,7 @@ describe("cross-member household settings operations", () => {
     expect(previewDirect.ok).toBe(false);
     if (previewDirect.ok) throw new Error("expected vendor-identity error");
     expect(previewDirect.error.message).toContain(
-      "no verified sender or website domain",
+      "no verified sender, website domain or searchable name",
     );
   });
 });

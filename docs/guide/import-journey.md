@@ -181,7 +181,10 @@ attribution records an exclusion that automatic learning cannot reverse.
 Conflicting receipts mark a learned mapping disputed without rewriting earlier
 Purchases. An Email from such an address still imports when nearly all of the
 address's accepted mail is the mapped Vendor's, the Email prints that Vendor's
-name, and nothing in it mentions another store the address wrote for.
+name, and nothing in it mentions another store the address wrote for. Known
+generic addresses, such as a store builder's order sender, never belong to one
+Vendor. Importing one Vendor's mail also searches them for its name or aliases;
+automatic discovery does not.
 
 Mail coverage lists each Vendor once per mailbox, gaps first: purchase charges
 with no order, order Email Cubby kept but never linked to an order, Vendors
