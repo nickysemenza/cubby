@@ -1,3 +1,7 @@
+import {
+  entityFieldByKey,
+  entityFieldModels,
+} from "@cubby/schemas/entity-fields";
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
 import { shipmentExtraTrackingNumbers } from "@cubby/schemas/shipment-fields";
@@ -12,22 +16,37 @@ import { entityMetadataLoaders } from "./metadata/loaders";
 import { loadShipmentIdentityGuard } from "./plugins";
 import { lockMutationReceiptFields } from "./repo/mutation-receipt";
 
-// Admission requires the detail and the locked row to expose the same authored
-// values. A row lock alone does not protect fields managed by other writers.
-function guardedEditor(
-  entity: EntityKernelEntity,
-): entity is "price" | "shipment" | "purchase" {
-  return entity === "price" || entity === "shipment" || entity === "purchase";
-}
-
 const shipmentTrackingFields = ["trackingNumber", "extraTrackingNumbers"];
-const historicalReferences = {
+const historicalReferences: Partial<
+  Record<EntityKernelEntity, readonly string[]>
+> = {
   price: [],
   shipment: ["carrierId"],
   purchase: ["vendorId", "purchaserOverrideId"],
 };
+// These editors persist their whole form on the record row, and their writers
+// need no preceding lock. Compare reference identities even for a retired
+// target so a hidden foreign key cannot compare equal to an empty picker.
+const storedEditors = new Set<EntityKernelEntity>(["device", "wishlistItem"]);
 
-async function editorFields(entity: "price" | "shipment" | "purchase") {
+function readsStoredField(entity: EntityKernelEntity, key: string) {
+  const field = entityFieldByKey(entity, key);
+  return (
+    field &&
+    (field.readKey ?? field.key) === key &&
+    !field.reference?.multiple &&
+    entityFieldModels[entity].storage.some(
+      (column) => column.key === key && column.column === key,
+    )
+  );
+}
+
+async function editorFields(entity: EntityKernelEntity) {
+  if (
+    !Object.hasOwn(historicalReferences, entity) &&
+    !storedEditors.has(entity)
+  )
+    return undefined;
   const { editIntents } = await entityMetadataLoaders[entity]();
   if (!editIntents?.update.length)
     throw new Error(`Missing ${entity} update intents for editor revisions`);
@@ -35,19 +54,27 @@ async function editorFields(entity: "price" | "shipment" | "purchase") {
     editIntents.update.flatMap((intent) => editIntents.fields[intent] ?? []),
   );
   const compare = [...editable];
+  if (storedEditors.has(entity)) {
+    const unsupported = compare.find((key) => !readsStoredField(entity, key));
+    if (unsupported !== undefined)
+      throw new Error(
+        `Expected ${entity}.${unsupported} to read its own stored field`,
+      );
+  }
   if (entity === "shipment") compare.push(...shipmentTrackingFields);
   return { editable, compare };
 }
 
+const revisionInstant = z.union([
+  z.date(),
+  z.iso.datetime({ offset: true }).pipe(z.coerce.date()),
+  // PostgreSQL's timestamp column stores UTC without a zone. Its JSON form
+  // needs the UTC marker that the regular column decoder already supplies.
+  z.iso.datetime({ local: true }).transform((value) => new Date(`${value}Z`)),
+]);
 const revisionIdentity = z.looseObject({
   id: z.string(),
-  updatedAt: z.union([
-    z.date(),
-    z.iso.datetime({ offset: true }).pipe(z.coerce.date()),
-    // PostgreSQL's timestamp column stores UTC without a zone. Its JSON form
-    // needs the UTC marker that the regular column decoder already supplies.
-    z.iso.datetime({ local: true }).transform((value) => new Date(`${value}Z`)),
-  ]),
+  updatedAt: revisionInstant,
 });
 
 /** Derive an editor revision from a complete, validated server detail. */
@@ -55,12 +82,17 @@ export async function editorRevision(
   entity: EntityKernelEntity,
   detail: unknown,
 ): Promise<string | undefined> {
-  if (!guardedEditor(entity)) return undefined;
-  const { compare } = await editorFields(entity);
-  return revisionDigest(entity, detail, compare);
+  const fields = await editorFields(entity);
+  return fields && revisionDigest(entity, detail, fields.compare);
 }
 
-function revisionValue(field: string, value: unknown) {
+function revisionValue(
+  entity: EntityKernelEntity,
+  field: string,
+  value: unknown,
+) {
+  if (value !== null && entityFieldByKey(entity, field)?.kind === "timestamp")
+    return revisionInstant.parse(value);
   if (field !== "extraTrackingNumbers") return value;
   // The carrier edit can absorb an extra tracking reference into the primary
   // one. Bind the reference identities without binding their display names.
@@ -85,7 +117,7 @@ async function revisionDigest(
         value = assignment.kind === "value" ? assignment.value : null;
       if (value === undefined)
         throw new Error(`Missing ${entity} editor revision field ${field}`);
-      return [field, revisionValue(field, value)];
+      return [field, revisionValue(entity, field, value)];
     }),
   );
   return `1.${await sha256CanonicalJson(jsonSnapshot.parse([entity, id, updatedAt, values]))}`;
@@ -98,12 +130,13 @@ export async function prepareEditorRevisionCheck(
   submitted: Readonly<Record<string, unknown>>,
 ) {
   if (expectedRevision === undefined) return undefined;
-  if (!guardedEditor(entity))
+  const fields = await editorFields(entity);
+  if (!fields)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `${ENTITY_LABEL[entity]} does not support editor revisions.`,
     );
-  const { editable, compare } = await editorFields(entity);
+  const { editable, compare } = fields;
   if (
     Object.entries(submitted).some(
       ([field, value]) => value !== undefined && !editable.has(field),

@@ -13,6 +13,7 @@ import {
   sql,
   type AnyColumn,
   type SQL,
+  type Table,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -35,7 +36,7 @@ const tables = new Map(Object.entries(SHORTCODE_TABLE));
 type ReceiptItem = z.infer<typeof entityMutationItem>;
 type ReceiptOptions = {
   includeStoredCollections?: boolean;
-  liveReferencesExcept?: readonly string[];
+  referencePolicy?: readonly string[] | "stored-identities";
   scaffold?: EntityListScaffold;
   saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
 };
@@ -79,6 +80,22 @@ export function canCarryReceiptFields(
     }
   }
   return true;
+}
+
+function receiptReferenceSql(
+  target: Table,
+  uuid: SQL,
+  field: string,
+  policy: ReceiptOptions["referencePolicy"],
+) {
+  const liveOnly = Array.isArray(policy) && !policy.includes(field);
+  const shortcode = sql`(SELECT ref.shortcode FROM ${target} ref WHERE ref.id=${uuid}
+    ${liveOnly ? sql`AND ${notDeleted("ref")}` : sql.empty()})`;
+  // After waiting for the owner row PostgreSQL can see its new FK, but the
+  // reference lookup still uses the statement's older snapshot.
+  return policy === "stored-identities"
+    ? sql`coalesce(${shortcode}, ${uuid}::text)`
+    : shortcode;
 }
 
 /**
@@ -133,8 +150,7 @@ function receiptSelection(
         ? tables.get(field.reference.entity)
         : undefined;
     const value = target
-      ? sql`(SELECT ref.shortcode FROM ${target} ref WHERE ref.id=${own}
-        ${options.liveReferencesExcept && !options.liveReferencesExcept.includes(key) ? sql`AND ${notDeleted("ref")}` : sql.empty()})`
+      ? receiptReferenceSql(target, own, key, options.referencePolicy)
       : own;
     selected.push({ key, value });
   }
@@ -178,11 +194,11 @@ export function lockMutationReceiptFields(
   entity: ShortcodeEntity,
   shortcode: string,
   requested: readonly string[],
-  historicalReferences: readonly string[],
+  historicalReferences?: readonly string[],
 ) {
   return selectMutationReceiptFields(db, entity, { shortcode }, requested, {
     includeStoredCollections: true,
-    liveReferencesExcept: historicalReferences,
+    referencePolicy: historicalReferences ?? "stored-identities",
   });
 }
 

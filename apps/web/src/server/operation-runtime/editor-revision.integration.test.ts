@@ -1,6 +1,8 @@
+import { deviceDetailOut } from "@cubby/schemas/entities/device";
 import { priceDetailOut } from "@cubby/schemas/entities/price";
 import { purchaseDetailOut } from "@cubby/schemas/entities/purchase";
 import { shipmentDetailOut } from "@cubby/schemas/entities/shipment";
+import { wishlistItemDetailOut } from "@cubby/schemas/entities/wishlistItem";
 import { and, eq } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -19,12 +21,17 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   auditLog,
+  device,
   price,
   purchase,
   shipment,
   vendor,
+  wishlistItem,
 } from "~/server/db/schema";
-import { entityMcpUpdateCommandSchema } from "~/server/entity-kernel/contracts";
+import {
+  entityMcpUpdateCommandSchema,
+  type EntityKernelEntity,
+} from "~/server/entity-kernel/contracts";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -90,10 +97,9 @@ describe("HTTP editor revisions", () => {
     return { status: response.status, json };
   };
 
-  const openDetail = async <T>(
-    entity: "price" | "shipment" | "purchase",
+  const openPresentedDetail = async (
+    entity: EntityKernelEntity,
     shortcode: string,
-    schema: { parse(input: unknown): T },
   ) => {
     const response = await request("entity.detail", {
       entity,
@@ -106,13 +112,22 @@ describe("HTTP editor revisions", () => {
     const { presentation } = z
       .object({ presentation: detailPresentationSchema })
       .parse(result.data);
+    return { data: result.data, presentation };
+  };
+
+  const openDetail = async <T>(
+    entity: EntityKernelEntity,
+    shortcode: string,
+    schema: { parse(input: unknown): T },
+  ) => {
+    const { data, presentation } = await openPresentedDetail(entity, shortcode);
     expect(presentation.revision).toEqual(expect.any(String));
-    return { ...schema.parse(result.data), presentation };
+    return { ...schema.parse(data), presentation };
   };
   const detail = (shortcode: string) =>
     openDetail("price", shortcode, priceDetailOut);
 
-  const audits = (entity: "price" | "shipment" | "purchase", id: string) =>
+  const audits = (entity: EntityKernelEntity, id: string) =>
     getDb(ctx.db)
       .select({ changes: auditLog.changes })
       .from(auditLog)
@@ -124,6 +139,28 @@ describe("HTTP editor revisions", () => {
         ),
       );
   const priceAudits = (id: string) => audits("price", id);
+
+  const seedWishlist = async () => {
+    const product = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic wish",
+    });
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic recipient",
+      kind: "guest",
+    });
+    return insertFieldsFixture(ctx.db, "wishlistItem", {
+      productId: product.id,
+      ledgerPartyId: party.id,
+      tags: ["Original"],
+      boughtAt: new Date("2026-04-10T17:09:15.123Z"),
+    });
+  };
+
+  const seedDevice = () =>
+    insertFieldsFixture(ctx.db, "device", {
+      name: "Synthetic phone",
+      platform: "ios",
+    });
 
   async function raceEditorSaves(edit: object, secondData: object) {
     const attempt = crypto.randomUUID();
@@ -155,6 +192,110 @@ describe("HTTP editor revisions", () => {
     expect(await request("entity.mutate", edit, { attempt })).toEqual(winner);
     return attempt;
   }
+
+  it("serializes Wishlist edits of stored tags and accepts the reloaded form", async () => {
+    const saved = await seedWishlist();
+    const open = () =>
+      openDetail("wishlistItem", saved.shortcode, wishlistItemDetailOut);
+    const opened = await open();
+    const edit = {
+      action: "update",
+      entity: "wishlistItem",
+      id: saved.shortcode,
+    };
+    await raceEditorSaves(
+      {
+        ...edit,
+        expectedRevision: opened.presentation.revision,
+        data: { tags: ["Keep", "keep", "Second"] },
+      },
+      { tags: [] },
+    );
+    const current = await open();
+    expect(current.tags).toEqual(["Keep", "Second"]);
+    expect(current.boughtAt).toEqual(opened.boughtAt);
+    expect(await audits("wishlistItem", saved.id)).toEqual([
+      { changes: { tags: { from: ["Original"], to: ["Keep", "Second"] } } },
+    ]);
+    expect(
+      await request("entity.mutate", {
+        ...edit,
+        expectedRevision: current.presentation.revision,
+        data: { tags: [], boughtAt: null },
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(await open()).toMatchObject({ tags: [], boughtAt: null });
+    const [row] = await getDb(ctx.db)
+      .select({ tags: wishlistItem.tags, boughtAt: wishlistItem.boughtAt })
+      .from(wishlistItem)
+      .where(eq(wishlistItem.id, saved.id));
+    expect(row).toEqual({ tags: [], boughtAt: null });
+  });
+
+  it("checks a Device link created behind the lock without a new timestamp", async () => {
+    const saved = await seedDevice();
+    const open = () => openDetail("device", saved.shortcode, deviceDetailOut);
+    const opened = await open();
+    const edit = {
+      action: "update",
+      entity: "device",
+      id: saved.shortcode,
+      data: { name: "Synthetic renamed phone", productId: null },
+    };
+    const { winner: hardware, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ markWinnerReady, releaseSignal }) =>
+        withTransactionDatabase(ctx.db, async (db) => {
+          const product = await insertFieldsFixture(db, "product", {
+            name: "Synthetic hardware",
+          });
+          await getDb(db)
+            .update(device)
+            .set({ productId: product.id, updatedAt: saved.updatedAt })
+            .where(eq(device.id, saved.id));
+          markWinnerReady();
+          await releaseSignal;
+          return product;
+        }),
+      loser: () =>
+        request(
+          "entity.mutate",
+          { ...edit, expectedRevision: opened.presentation.revision },
+          { attempt: null },
+        ),
+    });
+    expect(loser).toMatchObject({
+      status: 409,
+      json: { reason: "RECORD_EDIT_STALE" },
+    });
+    const current = await open();
+    expect(current).toMatchObject({
+      fields: {
+        productId: {
+          current: { assignment: { kind: "value", value: hardware.shortcode } },
+        },
+      },
+      updatedAt: opened.updatedAt,
+      name: opened.name,
+    });
+    expect(await audits("device", saved.id)).toEqual([]);
+    expect(
+      await request("entity.mutate", {
+        ...edit,
+        expectedRevision: current.presentation.revision,
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(await open()).toMatchObject({
+      name: edit.data.name,
+      fields: {
+        productId: { current: { assignment: { kind: "inherit" } } },
+      },
+    });
+    const [row] = await getDb(ctx.db)
+      .select({ name: device.name, productId: device.productId })
+      .from(device)
+      .where(eq(device.id, saved.id));
+    expect(row).toEqual(edit.data);
+  });
 
   it("rejects a stale edit after an unguarded save and accepts a fresh detail revision", async () => {
     const saved = await seedPrice();
@@ -627,7 +768,7 @@ describe("HTTP editor revisions", () => {
     ]);
   });
 
-  it("adds no database queries to the negotiated Shipment or Purchase detail", async () => {
+  it("adds no database queries to negotiated details", async () => {
     const seller = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic query-count seller",
     });
@@ -638,9 +779,13 @@ describe("HTTP editor revisions", () => {
       vendorId: seller.id,
       date: "2026-04-10",
     });
+    const wish = await seedWishlist();
+    const phone = await seedDevice();
     for (const [entity, shortcode] of [
       ["shipment", parcel.shortcode],
       ["purchase", receipt.shortcode],
+      ["wishlistItem", wish.shortcode],
+      ["device", phone.shortcode],
     ]) {
       await request("entity.detail", { entity, shortcode });
       const countQueries = (input: unknown) =>
@@ -658,6 +803,58 @@ describe("HTTP editor revisions", () => {
       });
       expect(plain).toBeGreaterThan(0);
       expect(negotiated).toBe(plain);
+    }
+  });
+
+  it("uses one more database query for a guarded stored save", async () => {
+    const wish = await seedWishlist();
+    const phone = await seedDevice();
+    for (const [entity, id, first, second] of [
+      [
+        "wishlistItem",
+        wish.shortcode,
+        { tags: ["First"] },
+        { tags: ["Second"] },
+      ],
+      ["device", phone.shortcode, { name: "First" }, { name: "Second" }],
+    ] as const) {
+      const countQueries = (input: unknown) =>
+        withDatabaseOperationMetrics(async (metrics) => {
+          expect(
+            await request("entity.mutate", input, { attempt: null }),
+          ).toMatchObject({ status: 200 });
+          return metrics.queryCount;
+        });
+      const edit = { action: "update", entity, id };
+      const plain = await countQueries({ ...edit, data: first });
+      const { presentation } = await openPresentedDetail(entity, id);
+      expect(presentation.revision).toEqual(expect.any(String));
+      const guarded = await countQueries({
+        ...edit,
+        expectedRevision: presentation.revision,
+        data: second,
+      });
+      expect(guarded).toBe(plain + 1);
+    }
+  });
+
+  it("keeps link and gallery edits outside the stored-row revision", async () => {
+    for (const entity of ["artist", "plant"] as const) {
+      const { shortcode } = await insertFieldsFixture(ctx.db, entity, {
+        name: "Synthetic record",
+      });
+      const { presentation } = await openPresentedDetail(entity, shortcode);
+      expect(presentation.editor).toBeDefined();
+      expect(presentation.revision).toBeUndefined();
+      expect(
+        await request("entity.mutate", {
+          action: "update",
+          entity,
+          id: shortcode,
+          expectedRevision: "synthetic-revision",
+          data: { name: "Synthetic changed name" },
+        }),
+      ).toMatchObject({ status: 400 });
     }
   });
 });
