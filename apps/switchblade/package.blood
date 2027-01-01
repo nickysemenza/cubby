@@ -1,0 +1,6 @@
+/// Cubby shortcode lookup for Switchblade.
+Package {
+    name: "cubby"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}

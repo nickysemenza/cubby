@@ -1,0 +1,564 @@
+/// Resolves Cubby shortcodes in Root search, searches records in its own view, and stores the
+/// member's API key.
+namespace cubby
+
+priv const ORIGIN: str = "https://cubby.nickysemenza.com"
+priv const FIND_URL: str = "https://cubby.nickysemenza.com/api/operations/search.find"
+priv const KEY: str = "api_key"
+/// Switchblade shows at most five inline rows per plugin.
+priv const MAX_INLINE_CODES: u64 = 5
+/// One request per code, under Switchblade's limit of 16 in flight.
+priv const MAX_SEARCH_CODES: u64 = 10
+priv const MAX_JSON_DEPTH: u64 = 32
+priv const SEARCH_LIMIT: u64 = 20
+/// Cubby refuses longer searches.
+priv const MAX_QUERY_BYTES: u64 = 100
+/// A valid code used only to check that a new key is accepted.
+priv const PROBE_CODE: str = "PRD-2222"
+
+@derive(Eq, Copy)
+pub enum Status {
+    Loading
+    Found
+    Missing
+    Failed
+}
+
+pub struct Record {
+    pub code: str
+    /// Typed like a code (a digit or all capitals), so a miss is worth a row.
+    pub deliberate: bool
+    pub req: Option<plugin.ReqId> = .None
+    pub status: Status = .Loading
+    pub title: str = ""
+    /// The record type Cubby reported, such as "Vendor account".
+    pub label: str = ""
+    pub subtitle: str = ""
+    pub facts: Vec<str> = []
+    pub image: str = ""
+    pub error: str = ""
+}
+
+pub struct State {
+    pub inline: bool = false
+    pub searching: bool = false
+    pub query: str = ""
+    pub hits: Vec<Record> = []
+    pub search_req: Option<plugin.ReqId> = .None
+    pub search_error: str = ""
+    pub needs_key: bool = false
+    pub shown: Vec<str> = []
+    pub records: Vec<Record> = []
+    pub key_problem: str = ""
+    pub connect_req: Option<plugin.ReqId> = .None
+    pub connected: bool = false
+    pub form_error: str = ""
+}
+
+priv fn upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
+}
+
+priv fn upper_str(s: str) -> str {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    for i in 0..s.len() { raw.push(upper(s.byte(i))) }
+    std.text.from_utf8_lossy(raw)
+}
+
+/// Cubby's code alphabet: digits and capitals without 0, 1, I, L and O.
+priv fn is_code_byte(b: u8) -> bool {
+    let c = upper(b)
+    if c >= '2' && c <= '9' { return true }
+    c >= 'A' && c <= 'Z' && c != 'I' && c != 'L' && c != 'O'
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '-' || b == '_'
+}
+
+/// "vendorAccount" and "usda-food" read as "Vendor account" and "Usda food".
+priv fn type_label(kind: str) -> str {
+    let raw: Vec<u8> = []
+    for i in 0..kind.len() {
+        let b = kind.byte(i)
+        if i == 0 {
+            raw.push(upper(b))
+        } else if b >= 'A' && b <= 'Z' {
+            raw.push(' ')
+            raw.push(b + 32)
+        } else {
+            raw.push(if b == '-' { ' ' } else { b })
+        }
+    }
+    std.text.from_utf8_lossy(raw)
+}
+
+/// Accepts anything shaped like a code: `[A-Z]{2,5}-[code alphabet]{4,5}`, in any case. Cubby
+/// decides whether the prefix exists and says what type the record is.
+priv fn parse_token(token: str) -> Option<Record> {
+    let dash = (try std.text.find(token, "-")).ok() ?? return .None
+    let body_len = token.len() - dash - 1
+    if body_len < 4 || body_len > 5 { return .None }
+    let has_digit = false
+    let all_caps = true
+    for i in 0..token.len() {
+        let b = token.byte(i)
+        if i < dash && !std.text.is_ascii_alpha(b) { return .None }
+        if i > dash {
+            if !is_code_byte(b) { return .None }
+            if std.text.is_ascii_digit(b) { has_digit = true }
+        }
+        if b >= 'a' && b <= 'z' { all_caps = false }
+    }
+    let prefix = upper_str(token[0..dash].clone())
+    // Codes printed on old labels. Search only knows the current form.
+    if prefix == "P" { prefix = "PRD" }
+    if prefix == "L" { prefix = "LOC" }
+    let body = upper_str(token[(dash + 1)..token.len()].clone())
+    if prefix.len() < 2 || prefix.len() > 5 { return .None }
+    .Some(Record { code: "$prefix-$body", deliberate: has_digit || all_caps })
+}
+
+/// Every distinct code in `text`, in order, up to `max`.
+priv fn find_codes(text: str, max: u64) -> Vec<Record> {
+    let out: Vec<Record> = []
+    let i: u64 = 0
+    while i < text.len() && out.len() < max {
+        if !is_word_byte(text.byte(i)) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < text.len() && is_word_byte(text.byte(i)) { i += 1 }
+        if parse_token(text[start..i].clone()) is .Some(found) {
+            let seen = false
+            for r in out { if r.code == found.code { seen = true } }
+            if !seen { out.push(found) }
+        }
+    }
+    out
+}
+
+priv fn json_get(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    (try value.get(key)).ok()
+}
+
+priv fn json_str(value: std.json.Value, key: str) -> str {
+    match json_get(value, key) {
+        .Some(std.json.Value.Str { value: text }) => std.text.trim(text),
+        _ => "",
+    }
+}
+
+priv fn json_escape(text: str) -> str {
+    let raw: Vec<u8> = []
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < ' ' {
+            raw.push(' ')
+            continue
+        }
+        if b == '"' || b == '\\' { raw.push('\\') }
+        raw.push(b)
+    }
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn send_find(query: str, limit: u64) -> plugin.ReqId needs { plugin.Http } fails { plugin.Error } {
+    let safe = json_escape(query)
+    let body = "{\"operation\":\"search.find\",\"input\":{\"query\":\"$safe\",\"limit\":$limit}}"
+    plugin.Http.send(plugin.HttpRequest {
+        method: "POST",
+        url: FIND_URL,
+        headers: [
+            plugin.Header { name: "Content-Type", value: "application/json" },
+            plugin.Header { name: "User-Agent", value: "cubby-switchblade" },
+        ],
+        body: std.bytes.of_str(body),
+        secret_header: "x-api-key",
+        secret_key: KEY,
+    })?
+}
+
+/// Read one `search.find` hit. Cubby supplies the record type, so new types need no plugin change.
+priv fn fill_from_hit(mut r: Record, hit: std.json.Value) {
+    let emoji = json_str(hit, "emoji")
+    let title = json_str(hit, "title")
+    r.title = if emoji.is_empty() { title } else { "$emoji $title" }
+    r.label = type_label(json_str(hit, "entityKind"))
+    r.subtitle = json_str(hit, "subtitle")
+    r.image = json_str(hit, "imageUrl")
+    r.facts = []
+    if json_get(hit, "facts") is .Some(std.json.Value.List { items: facts }) {
+        for j in 0..facts.len() {
+            if facts[j] is std.json.Value.Str { value: fact } { r.facts.push(fact.clone()) }
+        }
+    }
+    r.status = .Found
+}
+
+priv fn parse_hits(body: [u8]) -> Result<Vec<std.json.Value>, str> {
+    let root = match try std.json.decode_value_bytes(body, MAX_JSON_DEPTH) {
+        .Ok(parsed) => parsed,
+        .Err(_) => return .Err("Cubby sent a reply this plugin can't read"),
+    }
+    match json_get(root, "data") {
+        .Some(std.json.Value.List { items }) => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(items[i].clone()) }
+            .Ok(move out)
+        }
+        _ => .Err("Cubby sent a reply this plugin can't read"),
+    }
+}
+
+priv fn fill_record(mut r: Record, body: [u8]) {
+    match parse_hits(body) {
+        .Ok(hits) => {
+            r.status = .Missing
+            for hit in hits {
+                if json_str(hit, "matchField") == "shortcode" {
+                    fill_from_hit(mut r, hit)
+                    return
+                }
+            }
+        }
+        .Err(message) => {
+            r.status = .Failed
+            r.error = message
+        }
+    }
+}
+
+/// Text holding several codes looks up each one. Anything else is a single search.
+priv fn start_search(mut s: State, text: str) needs { plugin.Http } {
+    if s.search_req is .Some(previous) {
+        plugin.Http.cancel(previous)
+        s.search_req = .None
+    }
+    let trimmed = std.text.trim(text)
+    s.query = trimmed.clone()
+    s.search_error = ""
+    s.shown = []
+    let codes: Vec<Record> = []
+    for found in find_codes(trimmed, MAX_SEARCH_CODES) { if found.deliberate { codes.push(found.clone()) } }
+    if codes.len() > 1 {
+        s.hits = []
+        lookup(mut s, codes)
+        if !s.key_problem.is_empty() { s.needs_key = true }
+        return
+    }
+    if trimmed.len() > MAX_QUERY_BYTES {
+        trimmed = trimmed[0..std.text.floor_char_boundary(trimmed, MAX_QUERY_BYTES)].clone()
+    }
+    if trimmed.is_empty() {
+        s.hits = []
+        return
+    }
+    match try send_find(trimmed, SEARCH_LIMIT) {
+        .Ok(id) => s.search_req = .Some(id),
+        .Err(err) => if err.kind is .NotFound {
+            s.needs_key = true
+        } else {
+            s.search_error = err.message("Couldn't reach Cubby")
+        },
+    }
+}
+
+priv fn finish_search(mut s: State, result: Result<plugin.HttpResponse, plugin.Error>) {
+    s.search_req = .None
+    match result {
+        .Ok(response) => {
+            if response.status == 401 || response.status == 403 {
+                s.needs_key = true
+                s.form_error = "Cubby rejected your saved key. Paste a new one."
+            } else if response.status < 200 || response.status >= 300 {
+                s.search_error = "Cubby returned HTTP ${response.status}"
+            } else {
+                match parse_hits(response.body) {
+                    .Ok(hits) => {
+                        let out: Vec<Record> = []
+                        for hit in hits {
+                            let found = Record { code: json_str(hit, "id"), deliberate: true }
+                            fill_from_hit(mut found, hit)
+                            out.push(found)
+                        }
+                        s.hits = move out
+                    }
+                    .Err(message) => s.search_error = message,
+                }
+            }
+        }
+        .Err(err) => s.search_error = err.message("Couldn't reach Cubby"),
+    }
+}
+
+priv fn lookup(mut s: State, codes: Vec<Record>) needs { plugin.Http } {
+    s.shown = []
+    s.key_problem = ""
+    for found in codes {
+        s.shown.push(found.code.clone())
+        let known = false
+        for i in 0..s.records.len() {
+            if s.records[i].code == found.code && !(s.records[i].status is .Failed) {
+                known = true
+                if found.deliberate { s.records[i].deliberate = true }
+            }
+        }
+        if known { continue }
+        let kept: Vec<Record> = []
+        for r in s.records { if r.code != found.code { kept.push(r.clone()) } }
+        let fresh = found.clone()
+        match try send_find(found.code, 5) {
+            .Ok(id) => fresh.req = .Some(id),
+            .Err(err) => {
+                fresh.status = .Failed
+                if err.kind is .NotFound {
+                    s.key_problem = "Add your API key to look up shortcodes"
+                } else {
+                    fresh.error = err.message("Couldn't reach Cubby")
+                }
+            }
+        }
+        kept.push(fresh)
+        s.records = move kept
+    }
+}
+
+priv fn finish_lookup(mut s: State, id: plugin.ReqId, result: Result<plugin.HttpResponse, plugin.Error>) {
+    for i in 0..s.records.len() {
+        if s.records[i].req != .Some(id) { continue }
+        s.records[i].req = .None
+        match result {
+            .Ok(response) => {
+                if response.status == 401 || response.status == 403 {
+                    s.records[i].status = .Failed
+                    s.key_problem = "Cubby rejected your API key"
+                    if s.searching {
+                        s.needs_key = true
+                        s.form_error = "Cubby rejected your saved key. Paste a new one."
+                    }
+                } else if response.status < 200 || response.status >= 300 {
+                    s.records[i].status = .Failed
+                    s.records[i].error = "Cubby returned HTTP ${response.status}"
+                } else {
+                    fill_record(mut s.records[i], response.body)
+                }
+            }
+            .Err(err) => {
+                s.records[i].status = .Failed
+                s.records[i].error = err.message("Couldn't reach Cubby")
+            }
+        }
+        return
+    }
+}
+
+priv fn save_key(mut s: State, fields: Vec<plugin.FieldEntry>) needs { plugin.Http, plugin.Secrets } {
+    let key: str = ""
+    for f in fields {
+        if f.id == KEY {
+            key = match f.value { .Text(text) => std.text.trim(text), _ => "" }
+        }
+    }
+    if key.is_empty() {
+        s.form_error = "Paste an API key"
+        return
+    }
+    match try plugin.Secrets.set(KEY, key) {
+        .Ok(_) => (),
+        .Err(err) => {
+            s.form_error = err.message("Couldn't save the key")
+            return
+        }
+    }
+    match try send_find(PROBE_CODE, 1) {
+        .Ok(id) => { s.connect_req = .Some(id); s.form_error = "" }
+        .Err(err) => s.form_error = err.message("Couldn't reach Cubby"),
+    }
+}
+
+priv fn finish_connect(mut s: State, result: Result<plugin.HttpResponse, plugin.Error>) needs { plugin.Http, plugin.Secrets } {
+    s.connect_req = .None
+    match result {
+        .Ok(response) => {
+            if response.status >= 200 && response.status < 300 {
+                s.connected = true
+                if s.searching {
+                    s.needs_key = false
+                    let current = s.query.clone()
+                    start_search(mut s, current)
+                }
+            } else if response.status == 401 || response.status == 403 {
+                let _ = try plugin.Secrets.delete(KEY)
+                s.form_error = "Cubby rejected that key. Copy it again, or create a new one."
+            } else {
+                s.form_error = "Key saved, but Cubby returned HTTP ${response.status}"
+            }
+        }
+        .Err(err) => s.form_error = err.message("Key saved, but Cubby couldn't be reached"),
+    }
+}
+
+priv fn act(mut s: State, id: str, item_id: str) needs { plugin.Shell, plugin.Clipboard, plugin.Notify } {
+    if item_id.is_empty() || item_id == "connect" { return }
+    let link = "$ORIGIN/$item_id"
+    if id == "open" {
+        match try plugin.Shell.open(link) {
+            .Ok(_) => plugin.Shell.close(),
+            .Err(err) => plugin.Notify.toast(err.message("Couldn't open Cubby")),
+        }
+    } else if id == "copy-code" || id == "copy-link" {
+        let text = if id == "copy-code" { item_id.clone() } else { link }
+        match try plugin.Clipboard.copy(text) {
+            .Ok(_) => plugin.Notify.toast(if id == "copy-code" { "Copied code" } else { "Copied link" }),
+            .Err(err) => plugin.Notify.toast(err.message("Couldn't copy")),
+        }
+    }
+}
+
+pub fn on(mut s: State, ev: plugin.Event)
+    needs { plugin.Http, plugin.Secrets, plugin.Shell, plugin.Clipboard, plugin.Notify }
+{
+    match ev {
+        .Launch { trigger, .. } => {
+            s.inline = trigger is .Inline { .. }
+            s.searching = trigger is .Command { name, .. } && name == "search"
+        }
+        .Query { text, composing } => {
+            if composing { return }
+            if s.inline { lookup(mut s, find_codes(text, MAX_INLINE_CODES)) } else if s.searching && !s.needs_key { start_search(mut s, text) }
+        }
+        .HttpDone { id, result } => {
+            if s.connect_req == .Some(id) {
+                finish_connect(mut s, result)
+            } else if s.search_req == .Some(id) {
+                finish_search(mut s, result)
+            } else {
+                finish_lookup(mut s, id, result)
+            }
+        }
+        .Submit { fields } => if s.connect_req is .None { save_key(mut s, fields) },
+        .Action { id, item_id } => act(mut s, id, item_id),
+        _ => (),
+    }
+}
+
+priv fn record_actions() -> Vec<plugin.Action> {
+    [
+        plugin.action("open", "Open in Cubby", icon: "arrow.up.right"),
+        plugin.action("copy-code", "Copy Code", icon: "doc.on.doc"),
+        plugin.action("copy-link", "Copy Link", icon: "link"),
+    ]
+}
+
+/// Switchblade hides right-hand labels by default ("Hide Row Types"), so the subtitle carries the
+/// type, and the code too when several rows need telling apart.
+priv fn record_row(r: Record, several: bool) -> plugin.ListItem {
+    let title = match r.status {
+        .Found => r.title.clone(),
+        .Loading => "Looking up ${r.code}…",
+        .Missing => "No match for ${r.code}",
+        .Failed => "Couldn't look up ${r.code}",
+    }
+    let extra = match r.status {
+        .Found => r.subtitle.clone(),
+        .Failed => r.error.clone(),
+        _ => "",
+    }
+    let subtitle = if r.label.is_empty() { "Cubby" } else { r.label.clone() }
+    if several && r.status is .Found { subtitle.push(" · ${r.code}") }
+    if !extra.is_empty() { subtitle.push(" · $extra") }
+    for fact in r.facts { subtitle.push(" · $fact") }
+    plugin.item(r.code, title,
+        subtitle: subtitle,
+        accessory: r.code.clone(),
+        actions: record_actions())
+}
+
+priv fn draw_inline(s: State) -> plugin.View {
+    let items: Vec<plugin.ListItem> = []
+    let any_deliberate = false
+    let loading = false
+    for code in s.shown {
+        for r in s.records {
+            if r.code != code { continue }
+            if r.deliberate { any_deliberate = true }
+            if r.status is .Loading { loading = true }
+            if !r.deliberate && !(r.status is .Found) { continue }
+            items.push(record_row(r, s.shown.len() > 1))
+        }
+    }
+    if !s.key_problem.is_empty() {
+        if !any_deliberate { return plugin.inline([]) }
+        return plugin.inline([
+            plugin.item("connect", s.key_problem,
+                subtitle: "Press Tab, then open Connect Cubby",
+                icon: "key",
+                completion: "Connect Cubby"),
+        ])
+    }
+    plugin.inline(items, loading: loading)
+}
+
+priv fn search_row(r: Record) -> plugin.ListItem {
+    let second = r.label.clone()
+    if !r.subtitle.is_empty() { second.push(" · ${r.subtitle}") }
+    let rows: Vec<plugin.MetaRow> = [plugin.meta("Type", r.label)]
+    if !r.subtitle.is_empty() { rows.push(plugin.meta("About", r.subtitle)) }
+    if !r.facts.is_empty() { rows.push(plugin.meta_tags("Facts", r.facts)) }
+    rows.push(plugin.meta_sep())
+    rows.push(plugin.meta_link("Code", r.code, "$ORIGIN/${r.code}"))
+    plugin.item(r.code, r.title,
+        subtitle: second,
+        image: r.image.clone(),
+        metadata: rows,
+        actions: record_actions())
+}
+
+priv fn draw_search(s: State) -> plugin.View {
+    let items: Vec<plugin.ListItem> = []
+    let loading = s.search_req is .Some(_)
+    for r in s.hits { items.push(search_row(r)) }
+    for code in s.shown {
+        for r in s.records {
+            if r.code != code { continue }
+            if r.status is .Loading { loading = true }
+            items.push(if r.status is .Found { search_row(r) } else { record_row(r, true) })
+        }
+    }
+    let empty = if s.query.is_empty() {
+        plugin.empty("Search Cubby", icon: "magnifyingglass", message: "Type a name or a shortcode.")
+    } else if loading {
+        plugin.empty("Searching…", icon: "magnifyingglass")
+    } else {
+        plugin.empty("No matches", icon: "magnifyingglass", message: "Nothing in Cubby matches \"${s.query}\".")
+    }
+    plugin.list(
+        items: items,
+        placeholder: "Search Cubby…",
+        loading: loading,
+        error: s.search_error.clone(),
+        empty: .Some(empty),
+        detail: true)
+}
+
+pub fn draw(s: State) -> plugin.View {
+    if s.inline { return draw_inline(s) }
+    if s.searching && !s.needs_key { return draw_search(s) }
+    if s.connected {
+        return plugin.detail("Press Esc, then type or paste a shortcode in the main search.",
+            title: "Cubby connected")
+    }
+    plugin.form(
+        [.Secret {
+            id: KEY,
+            label: "API key",
+            placeholder: "cubby_…",
+            error: "",
+        }],
+        title: "Connect Cubby",
+        submit_label: "Connect",
+        loading: s.connect_req is .Some(_),
+        error: s.form_error.clone())
+}

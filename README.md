@@ -174,6 +174,7 @@ beside the code they exercise. See [how the layers fit together](docs/adr/0019-d
 | [apps/web](apps/web)                             | Web UI, operation HTTP API, CalDAV and MCP server          |
 | [apps/apple](apps/apple)                         | iOS and macOS apps, CubbyKit and the native CLI            |
 | [apps/chrome](apps/chrome)                       | Capture extension sources and the Chrome and Safari builds |
+| [apps/switchblade](apps/switchblade)             | Switchblade launcher plugin for shortcodes and search      |
 | [packages/schemas](packages/schemas)             | Wire schemas, cross-client values and shared test vectors  |
 | [packages/design-tokens](packages/design-tokens) | Colors, spacing and other design values                    |
 | [crates](crates)                                 | Rust libraries, Swift bindings and WASM entry points       |
