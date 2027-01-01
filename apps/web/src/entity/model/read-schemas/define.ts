@@ -18,6 +18,7 @@ import { compileListReadSchema } from "~/entity/model/list-read-fields";
 import {
   detailPresentationSchema,
   entityListMetaSchema,
+  listInlineEditSchema,
   presentationRequestSchema,
   type DetailPresentation,
 } from "~/entity/model/read-presentation";
@@ -95,6 +96,7 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
     items: z.array(
       listItem.extend({
         actions: entityActionStates,
+        inlineEdit: listInlineEditSchema.optional(),
         groupFold: listGroupFoldSchema,
         groupDiff: listGroupDiffSchema,
       }),
@@ -110,6 +112,7 @@ function buildEntityReadContracts<const D extends Definition>(definition: D) {
         id: listItem.shape.id,
         fields: listFields.partial(),
         actions: entityActionStates.optional(),
+        inlineEdit: listInlineEditSchema.optional(),
         // The browser parses its rows with this; a folded page needs both.
         groupFold: listGroupFoldSchema,
         groupDiff: listGroupDiffSchema,

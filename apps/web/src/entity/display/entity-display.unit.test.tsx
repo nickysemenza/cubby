@@ -210,7 +210,7 @@ it("renders proposed multiple references without borrowing current nested record
 });
 
 /**
- * Narrows a column's `cell` to a callable renderer taking only `{ row }` —
+ * Narrows a column's `cell` to a callable renderer taking the row and list actions —
  * every plain-scalar column `createEntityDisplayColumns` builds itself.
  * Generic over `TValue` (matching `CubbyColumnDef`'s own shape) so this can
  * be called from inside a `CubbyColumnCollection.visit()` callback, where a
@@ -218,9 +218,14 @@ it("renders proposed multiple references without borrowing current nested record
  * rather than the default `CellData` — see `materializeCubbyColumns`'s doc
  * in table-features.ts on why that capture can't be widened after the fact.
  */
+type RowRenderContext<TRecord> = {
+  row: { original: TRecord };
+  table: { options: { meta?: { listActions?: readonly string[] } } };
+};
+
 function isRowRenderer<TRecord extends object, TValue extends CellData>(
   cell: CubbyColumnDef<TRecord, TValue>["cell"],
-): cell is (context: { row: { original: TRecord } }) => ReactNode {
+): cell is (context: RowRenderContext<TRecord>) => ReactNode {
   return typeof cell === "function";
 }
 
@@ -231,7 +236,7 @@ function renderRowCell<TRecord extends object, TValue extends CellData>(
   if (!isRowRenderer<TRecord, TValue>(cell)) {
     throw new Error("Expected a row cell renderer.");
   }
-  return cell({ row: { original: record } });
+  return cell({ row: { original: record }, table: { options: { meta: {} } } });
 }
 
 function fieldOf(entity: Entity, key: string) {

@@ -134,11 +134,20 @@ describe("negotiated HTTP entity presentation", () => {
       presentation: presentationFor(surface),
     });
     expect(legacy.queries).toBeGreaterThan(0);
-    expect(offered.queries).toBe(legacy.queries);
+    const priceEditorPage =
+      operation === "entity.list" &&
+      input.entity === "price" &&
+      surface === "page";
+    // One receipt projection per page plus the snapshot's BEGIN and COMMIT.
+    expect(offered.queries).toBe(legacy.queries + (priceEditorPage ? 3 : 0));
     const { presentation: _, ...body } = wireRecord.parse(offered.data);
     if (operation === "entity.list") {
       const { presentation: _list, ...meta } = wireRecord.parse(body.meta);
       body.meta = meta;
+      body.items = z
+        .array(wireRecord)
+        .parse(body.items)
+        .map(({ inlineEdit: _edit, ...row }) => row);
     }
     expect(body).toEqual(legacy.data);
     console.info("HTTP presentation", {
@@ -226,6 +235,12 @@ describe("negotiated HTTP entity presentation", () => {
       expect(page?.createFields).toBeUndefined();
       expect(items).toHaveLength(1);
       expect(readPathValue(items[0], "price")).toBe(0);
+      expect(items[0]).toMatchObject({
+        inlineEdit: {
+          fields: presentation?.editor?.intents.full,
+          revision: presentation?.revision,
+        },
+      });
       expect(items[0]).not.toHaveProperty("presentation");
     }
 
@@ -428,9 +443,14 @@ describe("negotiated HTTP entity presentation", () => {
       ...input,
       fields: [...input.fields, "purchaseId"],
     });
-    expect(pageRead.queries).toBe(withPurchase.queries);
+    // A guarded page adds BEGIN, one batched revision read and COMMIT.
+    expect(pageRead.queries).toBe(withPurchase.queries + 3);
+    expect(page.items[0]).toMatchObject({
+      inlineEdit: { revision: expect.any(String) },
+    });
     for (const read of [legacy, native, suppressed, agent]) {
       const result = listPage.parse(read.data);
+      expect(result.items[0]).not.toHaveProperty("inlineEdit");
       for (const action of workflows) {
         expect(result.meta.presentation?.actions ?? []).not.toContain(action);
         expect(result.items[0]?.actions ?? []).not.toContainEqual(

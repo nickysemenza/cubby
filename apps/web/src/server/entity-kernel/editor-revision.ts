@@ -7,6 +7,7 @@ import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
 import { shipmentExtraTrackingNumbers } from "@cubby/schemas/shipment-fields";
 import { z } from "zod";
 
+import { hasEditorRevision } from "~/entity/model/read-presentation";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
@@ -14,7 +15,10 @@ import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 import type { EntityKernelEntity } from "./contracts";
 import { entityMetadataLoaders } from "./metadata/loaders";
 import { loadShipmentIdentityGuard } from "./plugins";
-import { lockMutationReceiptFields } from "./repo/mutation-receipt";
+import {
+  lockMutationReceiptFields,
+  readEditorReceiptFields,
+} from "./repo/mutation-receipt";
 
 const shipmentTrackingFields = ["trackingNumber", "extraTrackingNumbers"];
 const historicalReferences: Partial<
@@ -27,8 +31,6 @@ const historicalReferences: Partial<
 // These editors persist their whole form on the record row, and their writers
 // need no preceding lock. Compare reference identities even for a retired
 // target so a hidden foreign key cannot compare equal to an empty picker.
-const storedEditors = new Set<EntityKernelEntity>(["device", "wishlistItem"]);
-
 function readsStoredField(entity: EntityKernelEntity, key: string) {
   const field = entityFieldByKey(entity, key);
   return (
@@ -42,11 +44,7 @@ function readsStoredField(entity: EntityKernelEntity, key: string) {
 }
 
 async function editorFields(entity: EntityKernelEntity) {
-  if (
-    !Object.hasOwn(historicalReferences, entity) &&
-    !storedEditors.has(entity)
-  )
-    return undefined;
+  if (!hasEditorRevision(entity)) return undefined;
   const { editIntents } = await entityMetadataLoaders[entity]();
   if (!editIntents?.update.length)
     throw new Error(`Missing ${entity} update intents for editor revisions`);
@@ -54,7 +52,7 @@ async function editorFields(entity: EntityKernelEntity) {
     editIntents.update.flatMap((intent) => editIntents.fields[intent] ?? []),
   );
   const compare = [...editable];
-  if (storedEditors.has(entity)) {
+  if (historicalReferences[entity] === undefined) {
     const unsupported = compare.find((key) => !readsStoredField(entity, key));
     if (unsupported !== undefined)
       throw new Error(
@@ -84,6 +82,31 @@ export async function editorRevision(
 ): Promise<string | undefined> {
   const fields = await editorFields(entity);
   return fields && revisionDigest(entity, detail, fields.compare);
+}
+
+/** Call within the list's read snapshot so the tokens describe the shown rows. */
+export async function listEditorRevisions(
+  db: Database,
+  entity: EntityKernelEntity,
+  shortcodes: readonly string[],
+) {
+  const fields = await editorFields(entity);
+  if (!fields || !shortcodes.length) return new Map<string, string>();
+  const rows = await readEditorReceiptFields(
+    db,
+    entity,
+    shortcodes,
+    [...fields.compare, "updatedAt"],
+    historicalReferences[entity],
+  );
+  return new Map(
+    await Promise.all(
+      rows.map(
+        async (row) =>
+          [row.id, await revisionDigest(entity, row, fields.compare)] as const,
+      ),
+    ),
+  );
 }
 
 function revisionValue(

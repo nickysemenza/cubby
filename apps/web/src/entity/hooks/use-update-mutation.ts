@@ -3,6 +3,10 @@ import type { UseMutationOptions } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import type { EditableFieldValue } from "~/entity/display/entity-display";
+import {
+  canEditInlineField,
+  inlineEditRevision,
+} from "~/entity/editing/inline-edit";
 import type { EntityMutationPort } from "~/entity/editing/types";
 import { entityLabel } from "~/entity/entities";
 import type { EntityMutationData } from "~/entity/entity-contracts";
@@ -78,13 +82,19 @@ export function useEntityFieldSave(
             field: string,
             value: EditableFieldValue,
           ) => {
+            if (!canEditInlineField(entity, row, field))
+              throw new Error(
+                "This field is unavailable for editing. Reload the record.",
+              );
+            const expectedRevision = inlineEditRevision(row);
             await mutateAsync({
               id: row.id,
               data: { [field]: value },
+              ...(expectedRevision === undefined ? {} : { expectedRevision }),
             });
           }
         : undefined,
-    [standard, mutateAsync],
+    [entity, standard, mutateAsync],
   );
 }
 

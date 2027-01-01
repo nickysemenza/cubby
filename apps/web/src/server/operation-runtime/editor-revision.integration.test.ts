@@ -13,7 +13,10 @@ import {
   lockShipmentWrites,
   updateShipmentRowWithIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
-import { detailPresentationSchema } from "~/entity/model/read-presentation";
+import {
+  detailPresentationSchema,
+  listInlineEditSchema,
+} from "~/entity/model/read-presentation";
 import { operationResultSchema } from "~/lib/operation-result";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
@@ -28,14 +31,19 @@ import {
   vendor,
   wishlistItem,
 } from "~/server/db/schema";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
   entityMcpUpdateCommandSchema,
   type EntityKernelEntity,
 } from "~/server/entity-kernel/contracts";
+import { listOperations } from "~/server/entity-kernel/list-operations";
+import { withEntityActionStates } from "~/server/generic/actions/entity-action-states";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import { entityListPresentation } from "./entity-presentation.server";
+import { readListWithInlineEdit } from "./list-inline-edit.server";
 import { createOperationDispatch } from "./operation-dispatch.server";
 
 describe("HTTP editor revisions", () => {
@@ -62,7 +70,7 @@ describe("HTTP editor revisions", () => {
   };
 
   const request = async (
-    operation: "entity.detail" | "entity.mutate",
+    operation: "entity.detail" | "entity.list" | "entity.mutate",
     input: unknown,
     options: { attempt?: string | null; db?: Database } = {},
   ) => {
@@ -163,6 +171,192 @@ describe("HTTP editor revisions", () => {
       name: "Synthetic phone",
       platform: "ios",
     });
+
+  const presentedList = async (
+    entity: EntityKernelEntity,
+    ids: string[],
+    options?: {
+      full?: boolean;
+      surface?: "page" | "native";
+      includeActions?: boolean;
+    },
+  ) => {
+    const response = await request("entity.list", {
+      entity,
+      filters: { ids },
+      presentation: { version: 1, surface: options?.surface ?? "page" },
+      includeCount: false,
+      includeTotals: false,
+      includeActions: options?.includeActions,
+      ...(options?.full ? {} : { fields: ["id"] }),
+    });
+    expect(response).toMatchObject({ status: 200 });
+    const result = operationResultSchema.parse(response.json);
+    if (!result.ok) throw new Error(result.error.message);
+    return z
+      .object({
+        items: z.array(
+          z.object({
+            id: z.string(),
+            inlineEdit: listInlineEditSchema.optional(),
+          }),
+        ),
+      })
+      .parse(result.data).items;
+  };
+
+  it("uses the same opening revisions in browser lists and details", async () => {
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic inline seller",
+    });
+    const receipt = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-04-10",
+    });
+    const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+      name: "Synthetic inline shipment",
+    });
+    const quote = await seedPrice();
+    const wish = await seedWishlist();
+    const phone = await seedDevice();
+    for (const [entity, id, field] of [
+      ["price", quote.shortcode, "note"],
+      ["purchase", receipt.shortcode, "notes"],
+      ["shipment", parcel.shortcode, "purpose"],
+      ["wishlistItem", wish.shortcode, "note"],
+      ["device", phone.shortcode, "name"],
+    ] as const) {
+      const { presentation } = await openPresentedDetail(entity, id);
+      expect(presentation.revision).toEqual(expect.any(String));
+      const [row] = await presentedList(entity, [id]);
+      expect(row).toEqual({
+        id,
+        inlineEdit: {
+          fields: presentation.editor?.intents.full,
+          revision: presentation.revision,
+        },
+      });
+      expect(row?.inlineEdit?.fields).toContain(field);
+    }
+    expect(
+      await presentedList("device", [phone.shortcode], { full: true }),
+    ).toEqual(await presentedList("device", [phone.shortcode]));
+    for (const options of [
+      { surface: "native" },
+      { includeActions: false },
+    ] as const)
+      expect(await presentedList("device", [phone.shortcode], options)).toEqual(
+        [{ id: phone.shortcode }],
+      );
+  });
+
+  it("batches list revisions and refuses a stale Device name after a same-timestamp change", async () => {
+    const phones = await Promise.all([
+      seedDevice(),
+      seedDevice(),
+      seedDevice(),
+    ]);
+    const ids = phones.map(({ shortcode }) => shortcode);
+    const load = (ids: string[]) =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const rows = await presentedList("device", ids);
+        expect(rows).toHaveLength(ids.length);
+        return { rows, queryCount: metrics.queryCount };
+      });
+    const one = await load(ids.slice(0, 1));
+    const many = await load(ids);
+    expect(one.queryCount).toBeGreaterThan(0);
+    expect(many.queryCount).toBe(one.queryCount);
+    const phone = phones[0];
+    const expectedRevision = many.rows.find(({ id }) => id === phone.shortcode)
+      ?.inlineEdit?.revision;
+    expect(expectedRevision).toEqual(expect.any(String));
+    await getDb(ctx.db)
+      .update(device)
+      .set({ name: "Synthetic newer device name", updatedAt: phone.updatedAt })
+      .where(eq(device.id, phone.id));
+    const command = {
+      entity: "device",
+      action: "update",
+      id: phone.shortcode,
+      data: { name: "Synthetic older Device draft" },
+    };
+    expect(
+      await request("entity.mutate", { ...command, expectedRevision }),
+    ).toMatchObject({ status: 409, json: { reason: "RECORD_EDIT_STALE" } });
+    expect(
+      await openDetail("device", phone.shortcode, deviceDetailOut),
+    ).toMatchObject({
+      name: "Synthetic newer device name",
+      updatedAt: phone.updatedAt,
+    });
+    const [current] = await presentedList("device", [phone.shortcode]);
+    expect(current?.inlineEdit?.revision).not.toBe(expectedRevision);
+    expect(
+      await request("entity.mutate", {
+        ...command,
+        expectedRevision: current?.inlineEdit?.revision,
+      }),
+    ).toMatchObject({ status: 200 });
+  });
+
+  it("binds the list revision to the row read before an intervening commit", async () => {
+    const phone = await seedDevice();
+    const opened = await openPresentedDetail("device", phone.shortcode);
+    const context = entityKernelContextSchema.parse(
+      requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      ),
+    );
+    const presentation = await entityListPresentation(
+      "device",
+      { version: 1, surface: "page" },
+      ctx.actor,
+      true,
+    );
+    const operations = await listOperations("device");
+    const page = await readListWithInlineEdit(
+      context,
+      "device",
+      presentation,
+      async (snapshot) => {
+        const listing = await operations.listFields(
+          snapshot,
+          {
+            filters: { ids: [phone.shortcode] },
+            includeCount: false,
+          },
+          ["id", "name"],
+        );
+        await getDb(ctx.db)
+          .update(device)
+          .set({
+            name: "Synthetic concurrent name",
+            updatedAt: phone.updatedAt,
+          })
+          .where(eq(device.id, phone.id));
+        return { items: withEntityActionStates("device", listing.items) };
+      },
+    );
+    expect(page.items).toMatchObject([
+      {
+        id: phone.shortcode,
+        name: phone.name,
+        inlineEdit: { revision: opened.presentation.revision },
+      },
+    ]);
+    const current = await openDetail(
+      "device",
+      phone.shortcode,
+      deviceDetailOut,
+    );
+    expect(current.name).toBe("Synthetic concurrent name");
+    expect(current.presentation.revision).not.toBe(
+      opened.presentation.revision,
+    );
+  });
 
   async function raceEditorSaves(edit: object, secondData: object) {
     const attempt = crypto.randomUUID();

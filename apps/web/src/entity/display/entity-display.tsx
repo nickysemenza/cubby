@@ -23,6 +23,7 @@ import {
   allowGroupOnlyReferenceField,
   isInlineEditableListField,
 } from "~/entity/editing/field-edit-policy";
+import { canEditInlineField } from "~/entity/editing/inline-edit";
 import { referenceScopeFor } from "~/entity/editing/reference-scope";
 import {
   fieldQualityChecks,
@@ -1342,10 +1343,11 @@ export function createEntityDisplayColumns<TRecord extends object>(
             );
           if (
             meta.editsValue &&
-            !canEditListRow(
+            (!canEditListRow(
               context.table.options.meta?.listActions,
               context.row.original,
-            )
+            ) ||
+              !canEditInlineField(entity, context.row.original, field.key))
           ) {
             return renderCompactFieldValue(
               queryClient,

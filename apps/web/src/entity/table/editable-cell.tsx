@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -180,8 +181,8 @@ export function EditableCell(props: EditableDateCellProps): React.ReactNode;
 export function EditableCell(props: EditableCurrencyCellProps): React.ReactNode;
 export function EditableCell(props: EditableCellProps) {
   const { autoOpen = false, trigger = "wrap" } = props;
-  const [isEditing, setIsEditing] = useState(autoOpen);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const edit = useCellEditState(props, autoOpen);
+  const opening = edit.session?.baseline;
   const presentation = useCellEditTriggerPresentation();
 
   return (
@@ -189,21 +190,21 @@ export function EditableCell(props: EditableCellProps) {
       {renderCellEditDisplay(
         {
           mode: trigger,
-          ref: triggerRef,
-          onStartEdit: () => setIsEditing(true),
+          ref: edit.triggerRef,
+          onStartEdit: edit.open,
           highlightCoarsePencil: true,
           children: renderEditableValue(props),
         },
         presentation,
       )}
-      {autoOpen && <AutoOpenEditor setIsEditing={setIsEditing} />}
-      {isEditing && (
+      {autoOpen && <AutoOpenEditor open={edit.open} />}
+      {opening && (
         <ActiveCellEditor
-          triggerRef={triggerRef}
-          setIsEditing={setIsEditing}
-          cancelOnOutside={props.config.type !== "date"}
+          triggerRef={edit.triggerRef}
+          requestCancel={edit.requestCancel}
+          cancelOnOutside={opening.config.type !== "date"}
         >
-          {(cancel) => renderEditableEditor(props, cancel)}
+          {(cancel) => renderEditableEditor(opening, cancel)}
         </ActiveCellEditor>
       )}
     </>
@@ -286,23 +287,28 @@ function renderEditableEditor(props: EditableCellProps, cancel: () => void) {
   );
 }
 
-export function useCellEditState() {
-  const [isEditing, setIsEditing] = useState(false);
+export function useCellEditState<T>(baseline?: T, autoOpen = false) {
+  // The displayed value and its save callback belong to the same opening
+  // record. A refetch can update the display while the editor keeps its draft.
+  const [session, setSession] = useState(() =>
+    autoOpen ? { baseline } : null,
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const open = useCallback(() => {
-    setIsEditing(true);
-  }, []);
+    setSession((current) => current ?? { baseline });
+  }, [baseline]);
 
   const requestCancel = useCallback((focusOptions?: FocusOptions) => {
-    setIsEditing(false);
+    setSession(null);
     triggerRef.current?.focus(focusOptions);
   }, []);
   // Commit handlers pass the saved value; it must never become focus options.
   const cancel = useCallback(() => requestCancel(), [requestCancel]);
 
   return {
-    isEditing,
+    isEditing: session !== null,
+    session,
     open,
     triggerRef,
     cancel,
@@ -374,23 +380,20 @@ export function useEditorCommit<T>(args: {
   return { isPending, commit, clearFailure: () => reportFailure(null) };
 }
 
-function AutoOpenEditor({
-  setIsEditing,
-}: {
-  setIsEditing: (editing: boolean) => void;
-}) {
-  useEffect(() => setIsEditing(true), [setIsEditing]);
+function AutoOpenEditor({ open }: { open: () => void }) {
+  const openOnMount = useEffectEvent(open);
+  useEffect(() => openOnMount(), []);
   return null;
 }
 
 export function ActiveCellEditor({
   triggerRef,
-  setIsEditing,
+  requestCancel,
   cancelOnOutside = true,
   children,
 }: {
   triggerRef: React.RefObject<HTMLButtonElement | null>;
-  setIsEditing: (editing: boolean) => void;
+  requestCancel: (focusOptions?: FocusOptions) => void;
   cancelOnOutside?: boolean;
   children: (cancel: () => void) => React.ReactNode;
 }) {
@@ -400,13 +403,6 @@ export function ActiveCellEditor({
     setAnchor(triggerRef.current);
   }, [triggerRef]);
 
-  const requestCancel = useCallback(
-    (focusOptions?: FocusOptions) => {
-      setIsEditing(false);
-      triggerRef.current?.focus(focusOptions);
-    },
-    [setIsEditing, triggerRef],
-  );
   const cancel = useCallback(() => requestCancel(), [requestCancel]);
 
   return (
@@ -455,10 +451,6 @@ function EditableInputEditor<T>({
     onCommit,
     onCancel,
   });
-
-  useEffect(() => {
-    setInputValue(value !== null ? String(value) : "");
-  }, [value]);
 
   const handleSave = useCallback(async () => {
     const trimmed = inputValue.trim();
@@ -832,7 +824,8 @@ export function EditableDateRangeCell({
   renderValue: () => React.ReactNode;
   semantics: "deadline" | "period";
 }) {
-  const edit = useCellEditState();
+  const edit = useCellEditState({ value, onSave });
+  const opening = edit.session?.baseline;
   const presentation = useCellEditTriggerPresentation();
   return (
     <>
@@ -845,15 +838,15 @@ export function EditableDateRangeCell({
         },
         presentation,
       )}
-      {edit.isEditing && (
+      {opening && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}
           onRequestCancel={edit.requestCancel}
           cancelOnOutside={false}
         >
           <DateRangeCellEditor
-            value={value}
-            onSave={onSave}
+            value={opening.value}
+            onSave={opening.onSave}
             onCancel={edit.cancel}
             semantics={semantics}
           />

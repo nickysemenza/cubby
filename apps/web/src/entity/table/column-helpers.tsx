@@ -37,6 +37,7 @@ import {
   recordGlyphOf,
 } from "~/entity/components/record-emoji";
 import { ListRefLink } from "~/entity/components/ref-link/list";
+import { canEditInlineField } from "~/entity/editing/inline-edit";
 import type { EntityDetailParams, EntityDetailRoute } from "~/entity/entities";
 import {
   browserEntityDetailLink,
@@ -438,7 +439,8 @@ export function createNameColumn<T extends BaseRow>(
 
       if (
         editable &&
-        canEditListRow(info.table.options.meta?.listActions, row.original)
+        canEditListRow(info.table.options.meta?.listActions, row.original) &&
+        canEditInlineField(entity, row.original, String(resolvedFieldName))
       ) {
         const editValue = editable.getValue
           ? editable.getValue(info.row.original)

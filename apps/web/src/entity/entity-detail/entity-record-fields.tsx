@@ -8,7 +8,7 @@ import {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
 import {
@@ -26,6 +26,7 @@ import {
   explicitEditorDetailKeys,
   inlineEditableDetailKeys,
 } from "~/entity/editing/field-edit-policy";
+import { canEditInlineField } from "~/entity/editing/inline-edit";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import {
@@ -35,6 +36,7 @@ import {
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
+import { negotiatedDetail } from "~/entity/presentation/negotiated-detail";
 import { clickEditsValue } from "~/ui/data-ink/table/cell-edit-trigger";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
@@ -61,9 +63,8 @@ function useInlineFieldOverrides(
   const crud = isGeneratedBrowserCrudEntity(entity) ? entity : null;
   // The one field-save owner list cells use; undefined for non-CRUD entities.
   const save = useEntityFieldSave(entity);
-  const keys = useMemo(
-    () => inlineEditableDetailKeys(queryClient, entity, fields),
-    [queryClient, entity, fields],
+  const keys = inlineEditableDetailKeys(queryClient, entity, fields).filter(
+    (field) => canEditInlineField(entity, record, field),
   );
   if (crud === null || save === undefined || keys.length === 0) return {};
   return editableFieldOverrides(
@@ -73,7 +74,7 @@ function useInlineFieldOverrides(
     keys,
     async (variables) => {
       for (const [field, value] of Object.entries(variables.data)) {
-        await save({ id: variables.id }, field, value);
+        await save(record, field, value);
       }
     },
   );
@@ -240,6 +241,7 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
     }),
     ...drawnByDomain,
   ]) {
+    if (!canEditInlineField(entity, record, key)) continue;
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;
     const drawn = overrides[key];
@@ -258,9 +260,12 @@ function useDetailFieldOverrides<E extends GenericDetailEntity>(
       };
     };
   }
-  for (const [key, Editor] of Object.entries(
-    getEntityWebPlugin(entity)?.fieldEditors ?? {},
-  )) {
+  const presentation = negotiatedDetail(record);
+  const specialized =
+    !presentation || presentation.actions.includes("edit")
+      ? (getEntityWebPlugin(entity)?.fieldEditors ?? {})
+      : {};
+  for (const [key, Editor] of Object.entries(specialized)) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field || !fields.includes(key)) continue;
     const drawn = overrides[key];

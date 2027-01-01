@@ -2,7 +2,7 @@
 
 import { cn } from "cn";
 import type React from "react";
-import { useCallback, useContext, useRef, useState } from "react";
+import { useCallback, useContext, useState } from "react";
 
 import { entityLabel } from "~/entity/entities";
 import { Picker } from "~/entity/picker/picker";
@@ -25,7 +25,11 @@ import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 
 import type { SearchProviderProps } from "../picker/with-search-hook";
-import { ActiveCellEditor, useEditorCommit } from "./editable-cell";
+import {
+  ActiveCellEditor,
+  useCellEditState,
+  useEditorCommit,
+} from "./editable-cell";
 
 const pencilRailButtonClass = cn(CELL_RAIL_BUTTON_CLASS, "justify-center p-0");
 
@@ -78,8 +82,8 @@ export function EditableEntityCell<TId extends string>({
   trigger = "wrap",
   suggest,
 }: EditableEntityCellProps<TId>) {
-  const [isEditing, setIsEditing] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const edit = useCellEditState({ value, onSave });
+  const opening = edit.session?.baseline;
   const cell = useContext(DenseCellContext);
   const presentation = useCellEditTriggerPresentation();
   const display = renderValue(value);
@@ -87,14 +91,15 @@ export function EditableEntityCell<TId extends string>({
     trigger === "pencil"
       ? `Edit ${entityLabel(label).toLowerCase()}`
       : undefined;
-  const open = () => setIsEditing(true);
-
-  const editor = isEditing && (
-    <ActiveCellEditor triggerRef={triggerRef} setIsEditing={setIsEditing}>
+  const editor = opening && (
+    <ActiveCellEditor
+      triggerRef={edit.triggerRef}
+      requestCancel={edit.requestCancel}
+    >
       {(cancel) => (
         <EditableEntityEditor
-          value={value}
-          onSave={onSave}
+          value={opening.value}
+          onSave={opening.onSave}
           SearchProvider={SearchProvider}
           scope={scope}
           label={label}
@@ -117,8 +122,8 @@ export function EditableEntityCell<TId extends string>({
             trailing: () =>
               renderCellEditTrigger(
                 {
-                  ref: triggerRef,
-                  onStartEdit: open,
+                  ref: edit.triggerRef,
+                  onStartEdit: edit.open,
                   hidePencilIcon: true,
                   "aria-label": pencilLabel,
                   className: pencilRailButtonClass,
@@ -132,8 +137,8 @@ export function EditableEntityCell<TId extends string>({
       : renderCellEditDisplay(
           {
             mode: trigger,
-            ref: triggerRef,
-            onStartEdit: open,
+            ref: edit.triggerRef,
+            onStartEdit: edit.open,
             children: display,
             pencilLabel,
           },

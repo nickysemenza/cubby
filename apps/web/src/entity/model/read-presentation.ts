@@ -26,6 +26,23 @@ export const detailPresentationSchema = presentationRequestSchema.extend({
 });
 export type DetailPresentation = z.infer<typeof detailPresentationSchema>;
 
+export const listInlineEditSchema = z.object({
+  fields: z.array(z.string()),
+  revision: z.string().optional(),
+});
+
+/** The editors whose saves compare an opening revision under the write lock. */
+const revisionEditors = new Set([
+  "price",
+  "purchase",
+  "shipment",
+  "device",
+  "wishlistItem",
+]);
+export function hasEditorRevision(entity: string): boolean {
+  return revisionEditors.has(entity);
+}
+
 const listPresentationSchema = presentationRequestSchema.extend({
   columns: z.array(z.string()),
   hiddenColumns: z.array(z.string()),

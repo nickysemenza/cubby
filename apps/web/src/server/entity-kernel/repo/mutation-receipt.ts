@@ -20,7 +20,11 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  canonicalUuids,
+  textArrayParam,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import { storedScalarSql } from "~/server/db/helpers/transform";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
@@ -204,6 +208,36 @@ export function lockMutationReceiptFields(
     includeStoredCollections: true,
     referencePolicy: historicalReferences ?? "stored-identities",
   });
+}
+
+/** Read the same authored fields used by the lock check for a page of shortcodes. */
+export async function readEditorReceiptFields(
+  db: Database,
+  entity: ShortcodeEntity,
+  shortcodes: readonly string[],
+  requested: readonly string[],
+  historicalReferences?: readonly string[],
+): Promise<ReceiptItem[]> {
+  if (!shortcodes.length) return [];
+  const { table, name, savedColumn, jsonValues } = receiptSelection(
+    entity,
+    requested,
+    {
+      includeStoredCollections: true,
+      referencePolicy: historicalReferences ?? "stored-identities",
+    },
+  );
+  const result = await getDb(db).execute(
+    sql`SELECT ${savedColumn("shortcode")} AS id, ${jsonValues} AS values
+    FROM ${table}
+    WHERE ${savedColumn("shortcode")} = ANY(${textArrayParam(shortcodes)})
+    AND ${notDeleted(name)}`,
+    "objects",
+  );
+  return z
+    .array(rowSchema)
+    .parse(result)
+    .map(({ id, values }) => ({ ...values, id }));
 }
 
 async function selectMutationReceiptFields(
