@@ -8,6 +8,8 @@ import {
 import {
   AMOUNT_REVISION_TIP_CEILING_PERCENT,
   FINANCIAL_BOOKING_BATCH_LIMIT,
+  duplicateFoldReceipt,
+  duplicateFoldReceiptInput,
   duplicateFoldUndoInput,
   duplicateFoldUndoResult,
   expenseSplitUndoInput,
@@ -235,15 +237,21 @@ export const financialTransactionContract = defineContract(
         "sourceTransactionRecord",
       ],
     }),
+    duplicateFoldReceipt: query({
+      description:
+        "Find the live reconcileId for a duplicate booking folded into an order or a charge joined to an order. In a member session, pass the order's Purchase shortcode. Returns a null reconcileId when there is no live receipt and refuses when more than one is live. Use the same Purchase and reconcileId in finance_read.preview_purchase_separation before separating.",
+      input: duplicateFoldReceiptInput,
+      output: duplicateFoldReceipt,
+    }),
     previewPurchaseSeparation: query({
       description:
-        "Preview signed Expense spend before and after separating Purchases. Pass the original survivor's Purchase shortcode and exactly one of receiptId (a Purchase merge) or reconcileId (a duplicate or joined charge), from its audit log. Pass the returned expectedState to entity.undo_merge or finance.undo_duplicate_fold with the same receipt. Preview leaves records unchanged.",
+        "Preview signed Expense spend before and after separating Purchases. Pass the original survivor's Purchase shortcode and exactly one receipt. Use receiptId from the audit log for a Purchase merge, or reconcileId from finance_read.duplicate_fold_receipt for a duplicate booking or joined charge. Pass the returned expectedState to entity.undo_merge or finance.undo_duplicate_fold with the same receipt. Preview leaves records unchanged.",
       input: purchaseSeparationPreviewInput,
       output: purchaseSeparationPreview,
     }),
     undoDuplicateFold: mutation({
       description:
-        "Separate a duplicate booking or joined charge from its order. Take reconcileId from the order's audit entry and supply expectedState from finance_read.preview_purchase_separation for the same Purchase and reconcileId. Refuses if the reviewed state changed. Replays a completed separation with its original expectedState.",
+        "Separate a duplicate booking or joined charge from its order. Find reconcileId with finance_read.duplicate_fold_receipt and supply expectedState from finance_read.preview_purchase_separation for the same Purchase and reconcileId. Refuses if the reviewed state changed. Replays a completed separation with its original expectedState.",
       command: { label: "Separate purchases", confirmation: null },
       input: duplicateFoldUndoInput,
       output: duplicateFoldUndoResult,

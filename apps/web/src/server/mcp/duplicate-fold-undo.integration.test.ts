@@ -316,8 +316,12 @@ describe("duplicate fold of charges without a bank status", () => {
         .orderBy(asc(needsYouQuestion.createdAt))
     ).map(({ status }) => status);
 
-  it("separates grouped charges and lets an earlier merge be undone", async () => {
-    const { order, books } = await seed(40);
+  async function emptyMergeDonor(
+    order: Pick<
+      typeof purchase.$inferSelect,
+      "vendorId" | "date" | "purchaserOverrideId"
+    >,
+  ) {
     const [donor] = await createPurchaseEventRecords(ctx.db, "purchase", [
       {
         vendorId: order.vendorId,
@@ -325,9 +329,15 @@ describe("duplicate fold of charges without a bank status", () => {
         purchaserOverrideId: order.purchaserOverrideId,
       },
     ]);
+    return donor!;
+  }
+
+  it("separates grouped charges and lets an earlier merge be undone", async () => {
+    const { order, books } = await seed(40);
+    const donor = await emptyMergeDonor(order);
     const { receiptId } = await mergePurchases(
       ctx.db,
-      { keepId: order.shortcode, mergeIds: [donor!.shortcode] },
+      { keepId: order.shortcode, mergeIds: [donor.shortcode] },
       ctx.actor,
     );
     expect(receiptId).toBeDefined();
@@ -376,7 +386,10 @@ describe("duplicate fold of charges without a bank status", () => {
       alreadyUndone: false,
     });
     const [restoredPurchases] = await books();
-    expect(restoredPurchases!.map(({ id }) => id)).toContain(donor!.id);
+    expect(restoredPurchases!.map(({ id }) => id)).toContain(donor.id);
+    expect(
+      await loadDistinctPurchaseIds(ctx.db, [`purchase:${order.id}`]),
+    ).toEqual(new Set([donor.id, ...chargeIds]));
   });
 
   it("keeps the charges distinct after the audit undo and its grouped replay", async () => {
@@ -409,6 +422,129 @@ describe("duplicate fold of charges without a bank status", () => {
     await convergeFinanceDuplicatesPage(ctx.db);
     expect(await questions()).toEqual(["answered"]);
   });
+
+  it("separates grouped charges after undoing a later unrelated merge", async () => {
+    const { order, books } = await seed(40);
+    const donor = await emptyMergeDonor(order);
+    const before = await books();
+    const chargeIds = before[0]!
+      .filter(({ id }) => id !== order.id && id !== donor.id)
+      .map(({ id }) => id);
+
+    const q = getDb(ctx.db);
+    await (
+      await openCard(order.id)
+    )();
+    const reconcileId = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+    const foldReceiptId = await auditReceiptId(order.id, reconcileId);
+    const input = { purchaseId: order.shortcode, reconcileId };
+    const { receiptId } = await mergePurchases(
+      ctx.db,
+      { keepId: order.shortcode, mergeIds: [donor.shortcode] },
+      ctx.actor,
+    );
+    const merged = await books({ keepWriteTimes: true });
+    expect((await readPreview(input)).isError).toBe(true);
+    expect(await books({ keepWriteTimes: true })).toEqual(merged);
+
+    expect(
+      await runUndoMerge(
+        ctx.db,
+        { id: order.shortcode, receiptId: receiptId! },
+        ctx.actor,
+      ),
+    ).toMatchObject({ status: "undone", alreadyUndone: false });
+    expect(
+      await loadDistinctPurchaseIds(ctx.db, [`purchase:${order.id}`]),
+    ).toEqual(new Set([donor.id]));
+
+    const beforePreview = await books({ keepWriteTimes: true });
+    const decisionCount = await q.$count(decision);
+    const separated = await preview(input);
+    expect(separated).toMatchObject({
+      beforeMinor: "9000",
+      afterMinor: "18000",
+    });
+    expect(await books({ keepWriteTimes: true })).toEqual(beforePreview);
+    expect(await q.$count(decision)).toBe(decisionCount);
+    expect(
+      (await undo({ ...input, expectedState: separated.expectedState }))
+        .structuredContent,
+    ).toMatchObject({ purchaseId: order.shortcode, replayed: false });
+    expect(await books()).toEqual(before);
+    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
+    expect(
+      (await readWriteReceiptHeader(ctx.db, foldReceiptId))?.undoneAt,
+    ).toBeInstanceOf(Date);
+    expect(
+      await loadDistinctPurchaseIds(ctx.db, [`purchase:${order.id}`]),
+    ).toEqual(new Set([donor.id, ...chargeIds]));
+  });
+
+  it.each(["unrelated decision", "folded pair", "order expense"] as const)(
+    "blocks grouped separation after a later merge undo if the %s changed",
+    async (changed) => {
+      const { order, books } = await seed(40);
+      const donor = await emptyMergeDonor(order);
+      const charge = (await books())[0]!.find(
+        ({ id }) => id !== order.id && id !== donor.id,
+      )!;
+      await (
+        await openCard(order.id)
+      )();
+      const reconcileId = (await readLiveDuplicateFold(
+        ctx.db,
+        order.shortcode,
+      ))!;
+      const foldReceiptId = await auditReceiptId(order.id, reconcileId);
+      const input = { purchaseId: order.shortcode, reconcileId };
+      const { receiptId } = await mergePurchases(
+        ctx.db,
+        { keepId: order.shortcode, mergeIds: [donor.shortcode] },
+        ctx.actor,
+      );
+      expect(
+        await runUndoMerge(
+          ctx.db,
+          { id: order.shortcode, receiptId: receiptId! },
+          ctx.actor,
+        ),
+      ).toMatchObject({ status: "undone" });
+      const { expectedState } = await preview(input);
+
+      const db = getDb(ctx.db);
+      if (changed === "order expense") {
+        await db
+          .update(expense)
+          .set({ cost: 5100n })
+          .where(eq(expense.name, "Synthetic lamp"));
+      } else {
+        const counterpart = changed === "folded pair" ? charge.id : donor.id;
+        const [subject, other] = [order.id, counterpart]
+          .sort()
+          .map((id) => `purchase:${id}`);
+        await db.insert(decision).values({
+          subject: subject!,
+          channel: "identity",
+          slot: other!,
+          other,
+          kind: "distinct",
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+        });
+      }
+      const before = await books({ keepWriteTimes: true });
+      expect((await readPreview(input)).isError).toBe(true);
+      expect((await undo({ ...input, expectedState })).isError).toBe(true);
+      expect(await books({ keepWriteTimes: true })).toEqual(before);
+      expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBe(
+        reconcileId,
+      );
+      expect(
+        (await readWriteReceiptHeader(ctx.db, foldReceiptId))?.undoneAt,
+      ).toBeNull();
+    },
+  );
 
   it("retires a review the recorder restores while separating a direct fold", async () => {
     const { order } = await seed(40);

@@ -100,7 +100,11 @@ import {
   previewFinancialBookingBatch,
 } from "./financial-booking-batch";
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
-import { refusedPurchases, refusedPurchasesSql } from "./open-order-charge";
+import {
+  recordOpenOrderJoin,
+  refusedPurchases,
+  refusedPurchasesSql,
+} from "./open-order-charge";
 import { mailFitsVendorSql, normalizedOrderIdSql } from "./order-identity-sql";
 import { bookUnconfirmedOrder } from "./order-purchase-review";
 import {
@@ -265,12 +269,19 @@ describe("a charge beside an order without a total", () => {
   type Fold = { purchaseId: PurchaseShortcode; reconcileId: string };
 
   const callFinance = (
-    action: "preview_purchase_separation" | "undo_duplicate_fold",
-    input: Fold & { expectedState?: string },
+    action:
+      | "duplicate_fold_receipt"
+      | "preview_purchase_separation"
+      | "undo_duplicate_fold",
+    input: {
+      purchaseId: PurchaseShortcode;
+      reconcileId?: string;
+      expectedState?: string;
+    },
   ) =>
     callMcpTool(
       createMcpServer(),
-      action === "preview_purchase_separation" ? "finance_read" : "finance",
+      action === "undo_duplicate_fold" ? "finance" : "finance_read",
       { action, input },
       requireActor(
         createTestRequestContext(ctx.db, {
@@ -279,10 +290,19 @@ describe("a charge beside an order without a total", () => {
       ),
     );
 
-  const readFold = async (purchaseId: PurchaseShortcode): Promise<Fold> => ({
-    purchaseId,
-    reconcileId: (await readLiveDuplicateFold(ctx.db, purchaseId))!,
-  });
+  const discoverFold = (purchaseId: PurchaseShortcode) =>
+    callFinance("duplicate_fold_receipt", { purchaseId });
+
+  const readFold = async (purchaseId: PurchaseShortcode): Promise<Fold> => {
+    const result = await discoverFold(purchaseId);
+    expect(result.isError).toBeFalsy();
+    return {
+      purchaseId,
+      ...z
+        .strictObject({ reconcileId: z.uuid() })
+        .parse(result.structuredContent),
+    };
+  };
 
   const preview = async (fold: Fold) => {
     const result = await callFinance("preview_purchase_separation", fold);
@@ -330,17 +350,25 @@ describe("a charge beside an order without a total", () => {
     expect(stored).toEqual({ total: null });
     expect(await openQuestions()).toEqual([]);
 
-    const fold = await readFold(order.shortcode);
+    // Existing joins have a Decision receipt without a matching audit entry.
+    const auditReceipts = await getDb(ctx.db)
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, order.id),
+          sql`${auditLog.changes} ? 'reconcileId'`,
+        ),
+      );
+    expect(auditReceipts).toEqual([]);
     const joinedRows = await readBookRows();
+    const fold = await readFold(order.shortcode);
     const separation = await preview(fold);
     expect(separation).toMatchObject({
       beforeMinor: "4200",
       afterMinor: "4200",
     });
     expect(await readBookRows()).toEqual(joinedRows);
-    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBe(
-      fold.reconcileId,
-    );
 
     const undone = await undo(fold, separation.expectedState);
     expect(undone.isError).toBeFalsy();
@@ -369,7 +397,49 @@ describe("a charge beside an order without a total", () => {
     expect(await readBookRows()).toEqual(separatedRows);
     await w.reconcile(paid);
     expect(await w.books(paid)).toEqual(apart);
-    expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBeNull();
+    expect((await discoverFold(order.shortcode)).structuredContent).toEqual({
+      reconcileId: null,
+    });
+  });
+
+  it("scopes discovery, preview, and Undo to the selected Purchase", async () => {
+    const w = await world();
+    const order = await w.order("SYNTH-OPEN-1");
+    await w.reconcile(await w.charge());
+    const other = await w.order("SYNTH-OPEN-2");
+    const joinedRows = await readBookRows();
+
+    expect((await discoverFold(other.shortcode)).structuredContent).toEqual({
+      reconcileId: null,
+    });
+    const fold = await readFold(order.shortcode);
+    const wrong = { ...fold, purchaseId: other.shortcode };
+    const wrongPreview = await callFinance(
+      "preview_purchase_separation",
+      wrong,
+    );
+    expect(wrongPreview._meta?.["cubby/error"]).toMatchObject({
+      reason: "RECORD_WORK_STALE",
+    });
+    const wrongUndo = await undo(wrong, (await preview(fold)).expectedState);
+    expect(wrongUndo.isError).toBe(true);
+    expect(await readBookRows()).toEqual(joinedRows);
+  });
+
+  it("refuses to choose between multiple live charge fold receipts", async () => {
+    const w = await world();
+    const order = await w.order("SYNTH-OPEN-1");
+    await w.reconcile(await w.charge());
+    expect(await recordOpenOrderJoin(ctx.db, ctx.actor, order.id)).toBe(true);
+    const joinedRows = await readBookRows();
+
+    const refused = await discoverFold(order.shortcode);
+    expect(refused.isError).toBe(true);
+    expect(refused._meta?.["cubby/error"]).toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+    });
+    expect(refused.structuredContent).toBeUndefined();
+    expect(await readBookRows()).toEqual(joinedRows);
   });
 
   it("refuses the Undo once the spending was edited", async () => {
@@ -564,7 +634,7 @@ describe("a charge beside an order without a total", () => {
       const order = await w.order("SYNTH-OPEN-1");
       const paid = await w.charge();
       await w.reconcile(paid);
-      const receipt = (await readLiveDuplicateFold(ctx.db, order.shortcode))!;
+      const fold = await readFold(order.shortcode);
       const outcome = await printLater(w, total, byMail);
       const conflicts = total !== 42;
       expect(outcome).toBe(conflicts ? "conflict" : "updated");
@@ -578,15 +648,12 @@ describe("a charge beside an order without a total", () => {
       );
       // A total that disagrees changes no money and stays with the member.
       expect(await reviewsOf(w)).toEqual(conflicts ? [order.shortcode] : []);
-      expect(await readLiveDuplicateFold(ctx.db, order.shortcode)).toBe(
-        conflicts ? receipt : null,
-      );
+      expect((await discoverFold(order.shortcode)).structuredContent).toEqual({
+        reconcileId: conflicts ? fold.reconcileId : null,
+      });
       if (!conflicts) return;
       // The other total shows the join was wrong, so its Undo still works.
-      const undone = await previewAndUndo({
-        purchaseId: order.shortcode,
-        reconcileId: receipt,
-      });
+      const undone = await previewAndUndo(fold);
       expect(undone.isError).toBeFalsy();
       expect(await w.books(paid)).toMatchObject({
         held: [{ cents: 4200n }],

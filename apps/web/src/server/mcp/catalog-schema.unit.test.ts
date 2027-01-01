@@ -641,9 +641,9 @@ describe("MCP catalog schemas", () => {
       "machinery.decide.actionId",
       "machinery.decide_cluster.actionId",
       "machinery.decide_cluster.questionIds",
-      // A duplicate fold is a Decision receipt; the audit log names it.
+      // A duplicate fold is a Decision receipt from finance_read.duplicate_fold_receipt.
       "finance.undo_duplicate_fold.reconcileId",
-      // The preview accepts a Decision receipt or a write receipt from the audit log.
+      // The preview also accepts a Purchase merge receipt from the audit log.
       "finance_read.preview_purchase_separation.reconcileId",
       "finance_read.preview_purchase_separation.receiptId",
       // A split has no shortcode; the split returns the id its undo takes.
@@ -943,18 +943,31 @@ describe("MCP catalog schemas", () => {
     );
   });
 
-  it("publishes one Purchase separation preview with exclusive receipt handles", () => {
+  it("publishes Purchase fold discovery and one separation preview with exclusive receipt handles", () => {
     const read = catalog.tools.find((tool) => tool.name === "finance_read");
+    expect(read?.description).toContain("duplicate_fold_receipt");
     expect(read?.description).toContain("preview_purchase_separation");
     expect(read?.annotations?.readOnlyHint).toBe(true);
 
     const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
-    const preview = tools
-      .find((tool) => tool.name === "finance_read")
-      ?.actions.get("preview_purchase_separation");
+    const actions = tools.find((tool) => tool.name === "finance_read")?.actions;
+    const discovery = actions?.get("duplicate_fold_receipt");
+    if (!discovery) throw new Error("Missing Purchase fold receipt discovery");
+    const preview = actions?.get("preview_purchase_separation");
     if (!preview) throw new Error("Missing Purchase separation preview");
     const receipt = "00000000-0000-4000-8000-000000000001";
     const purchaseId = "PUR-4K7M";
+    const acceptsDiscovery = new Ajv({
+      strict: false,
+      validateFormats: true,
+    }).compile(
+      safeToJsonSchema(discovery.publishedInput ?? discovery.input, "input"),
+    );
+    expect(acceptsDiscovery({ purchaseId })).toBe(true);
+    expect(acceptsDiscovery({ purchaseId: receipt })).toBe(false);
+    expect(acceptsDiscovery({ purchaseId, reconcileId: receipt })).toBe(false);
+    expect(discovery.spec.description).toContain("preview_purchase_separation");
+    expect(preview.spec.description).toContain("duplicate_fold_receipt");
     const schema = safeToJsonSchema(
       preview.publishedInput ?? preview.input,
       "input",

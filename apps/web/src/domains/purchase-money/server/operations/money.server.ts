@@ -2,6 +2,7 @@ import { recomputeRecipesForPriceAffectedProducts } from "~/domains/expense/serv
 import { financialTransactionContract } from "~/domains/finance/finance.contract";
 import { financialTransactionSourceOptions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { acceptFinancialTransferPair } from "~/domains/financial-transaction/server/repo/financial-transfer-accept";
+import { readLiveDuplicateFold } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import {
   bookFinancialTransaction,
   previewFinancialBooking,
@@ -24,6 +25,8 @@ import {
 import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/server/repo/financial-settlement-allocation";
 import { undoExpenseSplit } from "~/domains/purchase-money/server/repo/split-undo";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
+import { createAppError } from "~/server/errors/app-error";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import {
@@ -68,6 +71,21 @@ export const financialTransactionHandlers = implementOperationDomain(
       commitFinancialAmountRevision(context.db, input, context.actorContext),
     undoAmountRevision: (context, input) =>
       undoFinancialAmountRevision(context.db, input, context.actorContext),
+    duplicateFoldReceipt: async (context, { purchaseId }) => {
+      if (
+        !isDirectMember(context.actorContext) ||
+        !(await context.currentParty())
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Read a charge fold receipt from a member session linked to a member ledger party.",
+        );
+      return {
+        reconcileId: await readLiveDuplicateFold(context.db, purchaseId, {
+          requireUnique: true,
+        }),
+      };
+    },
     previewPurchaseSeparation: (context, input) =>
       runPreviewPurchaseSeparation(context.db, input, context.actorContext),
     undoDuplicateFold: (context, input) =>

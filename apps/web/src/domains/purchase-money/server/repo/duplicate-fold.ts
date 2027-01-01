@@ -45,10 +45,11 @@ import {
   undoGroupedDuplicateSettlementReconcile,
 } from "./reconcile-purchase-order";
 
-/** The latest fold into this order that is not undone, for its Undo button. */
+/** Read a live fold into this order. Discovery can require an unambiguous receipt. */
 export async function readLiveDuplicateFold(
   db: Database,
   purchaseId: PurchaseShortcode,
+  { requireUnique = false }: { requireUnique?: boolean } = {},
 ): Promise<string | null> {
   const orderId = await resolveOrThrow(db, "purchase", purchaseId);
   // includes-deleted: grouped undo digest includes post-fold tombstoned itemization expenses,
@@ -58,7 +59,7 @@ export async function readLiveDuplicateFold(
     WHERE x."purchaseId" = ${orderId}
       AND x.id <> (${decisionCurrentState.value}->'donors'->0->>'expenseId')::uuid
       AND (${notDeleted("x")} OR x."createdAt" >= ${decisionCurrentState.at}))`;
-  const [fold] = await getDb(db)
+  const [fold, another] = await getDb(db)
     .select({
       reconcileId: sql<string>`${decisionCurrentState.value}->>'reconcileId'`,
     })
@@ -90,7 +91,12 @@ export async function readLiveDuplicateFold(
       ),
     )
     .orderBy(desc(decisionCurrentState.at))
-    .limit(1);
+    .limit(requireUnique ? 2 : 1);
+  if (another)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This Purchase has multiple live charge fold receipts. Identify the intended receipt before previewing separation.",
+    );
   return fold?.reconcileId ?? null;
 }
 

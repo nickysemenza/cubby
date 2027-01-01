@@ -5101,9 +5101,14 @@ export async function hasUnsupportedDonorDependencies(
   tx: Database,
   lumpIds: readonly PurchaseId[],
   lumpExpenseIds: readonly ExpenseId[],
-  options?: { allowDonorShipments?: boolean },
+  options?: {
+    allowDonorShipments?: boolean;
+    retiringCreatedOrder?: { ownedExternalIds: readonly string[] };
+  },
 ): Promise<boolean> {
   const q = repositoryQueries(tx);
+  const retiring = options?.retiringCreatedOrder;
+  const linkedIds = retiring ? [...lumpIds, ...lumpExpenseIds] : [...lumpIds];
   const [
     donorShipments,
     donorShopOrders,
@@ -5114,6 +5119,7 @@ export async function hasUnsupportedDonorDependencies(
     donorExternalIds,
     donorPaymentEvidence,
     donorUtilityBills,
+    otherLiveExpenses,
   ] = await Promise.all([
     options?.allowDonorShipments
       ? []
@@ -5177,7 +5183,12 @@ export async function hasUnsupportedDonorDependencies(
       .from(entityLink)
       .where(
         and(
-          inArray(entityLink.fromEntityId, [...lumpIds]),
+          retiring
+            ? or(
+                inArray(entityLink.fromEntityId, linkedIds),
+                inArray(entityLink.toEntityId, linkedIds),
+              )
+            : inArray(entityLink.fromEntityId, linkedIds),
           notDeleted(entityLink),
         ),
       )
@@ -5187,7 +5198,10 @@ export async function hasUnsupportedDonorDependencies(
       .from(entityExternalId)
       .where(
         and(
-          inArray(entityExternalId.entityId, [...lumpIds]),
+          inArray(entityExternalId.entityId, linkedIds),
+          retiring?.ownedExternalIds.length
+            ? notInArray(entityExternalId.id, [...retiring.ownedExternalIds])
+            : undefined,
           notDeleted(entityExternalId),
         ),
       )
@@ -5207,6 +5221,21 @@ export async function hasUnsupportedDonorDependencies(
       .from(utilityBill)
       .where(inArray(utilityBill.purchaseId, [...lumpIds]))
       .limit(1),
+    retiring
+      ? q
+          .select({ id: expense.id })
+          .from(expense)
+          .where(
+            and(
+              inArray(expense.purchaseId, [...lumpIds]),
+              notDeleted(expense),
+              lumpExpenseIds.length
+                ? notInArray(expense.id, [...lumpExpenseIds])
+                : undefined,
+            ),
+          )
+          .limit(1)
+      : [],
   ]);
   return (
     donorShipments.length > 0 ||
@@ -5217,7 +5246,8 @@ export async function hasUnsupportedDonorDependencies(
     donorEntityLinks.length > 0 ||
     donorExternalIds.length > 0 ||
     donorPaymentEvidence.length > 0 ||
-    donorUtilityBills.length > 0
+    donorUtilityBills.length > 0 ||
+    otherLiveExpenses.length > 0
   );
 }
 
@@ -11971,6 +12001,7 @@ const settlementFoldReceiptSchema = z.object({
    */
   digestIncludesFx: z.boolean().optional(),
   expenseDigestVersion: z.literal(1).optional(),
+  createdSurvivorDigest: z.string().optional(),
   afterDigest: z.string(),
 });
 
@@ -11990,6 +12021,162 @@ type UndoOrderSettlementSetFoldResult = {
   removedAllocationIds: string[];
   replayed: boolean;
 };
+
+async function digestCreatedSettlementSurvivor(
+  q: Queries,
+  survivor: typeof purchase.$inferSelect,
+  subjects: string[],
+): Promise<string> {
+  const {
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    statedTotal,
+    ...row
+  } = survivor;
+  const decisions = await q
+    .select({ id: decisionCurrentState.decisionId })
+    .from(decisionCurrentState)
+    .where(
+      or(
+        inArray(decisionCurrentState.subject, subjects),
+        inArray(decisionCurrentState.other, subjects),
+      ),
+    )
+    .orderBy(asc(decisionCurrentState.decisionId));
+  return digestValue({
+    row,
+    statedTotal: statedTotal?.toString() ?? null,
+    decisions,
+  });
+}
+
+async function verifyLegacyCreatedSettlementSurvivor(
+  q: Queries,
+  survivor: typeof purchase.$inferSelect,
+  subjects: string[],
+  foldAuditId: string,
+): Promise<boolean> {
+  // The original fold audit and its writes share the Postgres transaction
+  // timestamp. Use the audit's exact precision rather than the JS Date.
+  const foldedAt = sql`(SELECT ${auditLog.createdAt} FROM ${auditLog} WHERE ${auditLog.id} = ${foldAuditId})`;
+  const [audits, laterDecisions] = await Promise.all([
+    q
+      .select({ action: auditLog.action, changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "purchase"),
+          eq(auditLog.entityId, survivor.id),
+          eq(auditLog.createdAt, foldedAt),
+        ),
+      ),
+    q
+      .select({ id: decision.id })
+      .from(decision)
+      .where(
+        and(
+          or(
+            inArray(decision.subject, subjects),
+            inArray(decision.other, subjects),
+          ),
+          or(
+            sql`${decision.at} > ${foldedAt}`,
+            and(eq(decision.at, foldedAt), ne(decision.actorKind, "system")),
+          ),
+        ),
+      )
+      .limit(1),
+  ]);
+  if (laterDecisions.length > 0) return false;
+  const creations = audits.filter((row) => row.action === "create");
+  const creation = creations[0]?.changes;
+  if (creations.length !== 1 || !creation) return false;
+
+  // The original digest covers the other business columns. Recover these
+  // omitted values from creation and any field carry recorded during the fold.
+  return (
+    [
+      "displayLabel",
+      "defaultOutingId",
+      "itemizationExpectation",
+      "spendingCategoryOrigin",
+      "runId",
+    ] as const
+  ).every((field) => {
+    const initial = creation[field]?.to ?? null;
+    const updates = audits.flatMap(({ action, changes }) =>
+      action === "update" && changes?.[field] ? [changes[field]] : [],
+    );
+    if (updates.length === 0) return survivor[field] === initial;
+    return (
+      updates.length === 1 &&
+      updates[0]!.from === initial &&
+      updates[0]!.to === survivor[field]
+    );
+  });
+}
+
+async function assertCreatedSettlementSurvivorUnchanged(
+  q: Queries,
+  input: {
+    survivorPurchaseId: PurchaseId;
+    createdExpenseIds: ExpenseId[];
+    receipt: Pick<
+      z.infer<typeof settlementFoldReceiptSchema>,
+      "expenseDigestVersion" | "createdSurvivorDigest"
+    >;
+    foldAuditId: string;
+  },
+): Promise<void> {
+  const { survivorPurchaseId, createdExpenseIds, receipt, foldAuditId } = input;
+  if (createdExpenseIds.length) {
+    if (!receipt.expenseDigestVersion) {
+      constraintViolation(
+        "This older settlement fold did not record a complete snapshot of its new Expenses. Review the Expenses and their source links before reversing the fold.",
+      );
+    }
+    await q
+      .select({ id: expense.id })
+      .from(expense)
+      .where(inArray(expense.id, createdExpenseIds))
+      .orderBy(asc(expense.id))
+      .for("update");
+  }
+  // Link writers hold a share lock on the live identity through commit.
+  await q
+    .select({ id: entityIdentity.id })
+    .from(entityIdentity)
+    .where(
+      inArray(entityIdentity.id, [survivorPurchaseId, ...createdExpenseIds]),
+    )
+    .orderBy(asc(entityIdentity.id))
+    .for("update");
+  const [survivor] = await q
+    .select()
+    .from(purchase)
+    .where(and(eq(purchase.id, survivorPurchaseId), notDeleted(purchase)))
+    .for("update");
+  const subjects = [
+    `purchase:${survivorPurchaseId}`,
+    ...createdExpenseIds.map((id) => `expense:${id}`),
+  ];
+  const unchanged =
+    survivor &&
+    (receipt.createdSurvivorDigest
+      ? (await digestCreatedSettlementSurvivor(q, survivor, subjects)) ===
+        receipt.createdSurvivorDigest
+      : await verifyLegacyCreatedSettlementSurvivor(
+          q,
+          survivor,
+          subjects,
+          foldAuditId,
+        ));
+  if (!unchanged) {
+    constraintViolation(
+      "The newly created purchase or its decisions changed after the fold. Review those changes before undoing.",
+    );
+  }
+}
 
 async function computeSettlementFoldDependencyDigest(
   tx: Database,
@@ -12510,14 +12697,14 @@ export async function restoreFoldedPurchases(
         );
 }
 
-async function readVerifiedSettlementFoldWriteReceiptId(
+async function readVerifiedSettlementFoldAudit(
   q: ReturnType<typeof repositoryQueries>,
   survivorPurchaseId: PurchaseId,
   receipt: { foldId: string; survivorPurchaseId: string },
   lumpPurchaseIds: readonly PurchaseId[],
-): Promise<string | undefined> {
+): Promise<{ receiptId: string | undefined; foldAuditId: string }> {
   const foldAudits = await q
-    .select({ changes: auditLog.changes })
+    .select({ id: auditLog.id, changes: auditLog.changes })
     .from(auditLog)
     .where(
       and(
@@ -12562,7 +12749,10 @@ async function readVerifiedSettlementFoldWriteReceiptId(
       "This settlement fold's receipt could not be verified.",
     );
   }
-  return audit.data.mergeReceiptId?.to;
+  return {
+    receiptId: audit.data.mergeReceiptId?.to,
+    foldAuditId: foldAudits[0]!.id,
+  };
 }
 
 /**
@@ -12623,7 +12813,7 @@ export async function undoOrderSettlementSetFold(
     const lumpPurchaseIds = receipt.retiredLumps.map((l) =>
       parseEntityId("purchase", l.purchaseId),
     );
-    const receiptId = await readVerifiedSettlementFoldWriteReceiptId(
+    const { receiptId, foldAuditId } = await readVerifiedSettlementFoldAudit(
       q,
       survivorPurchaseId,
       receipt,
@@ -12649,18 +12839,13 @@ export async function undoOrderSettlementSetFold(
     const createdExpenseIds = receipt.createdExpenseIds.map((id) =>
       parseEntityId("expense", id),
     );
-    if (receipt.createdNewSurvivor && createdExpenseIds.length) {
-      if (!receipt.expenseDigestVersion) {
-        return constraintViolation(
-          "This older settlement fold did not record a complete snapshot of its new Expenses. Review the Expenses and their source links before reversing the fold.",
-        );
-      }
-      await q
-        .select({ id: expense.id })
-        .from(expense)
-        .where(inArray(expense.id, createdExpenseIds))
-        .orderBy(asc(expense.id))
-        .for("update");
+    if (receipt.createdNewSurvivor) {
+      await assertCreatedSettlementSurvivorUnchanged(q, {
+        survivorPurchaseId,
+        createdExpenseIds,
+        receipt,
+        foldAuditId,
+      });
     }
     const includeFx = receipt.digestIncludesFx === true;
     const fxAffectedExpenseIds = includeFx
@@ -12685,6 +12870,23 @@ export async function undoOrderSettlementSetFold(
     if (currentDigest !== receipt.afterDigest) {
       return constraintViolation(
         "The converged purchase, folded bank lumps, allocations, or sources changed after the fold. Review those changes instead of undoing.",
+      );
+    }
+    if (
+      receipt.createdNewSurvivor &&
+      (await hasUnsupportedDonorDependencies(
+        tx,
+        [survivorPurchaseId],
+        createdExpenseIds,
+        {
+          retiringCreatedOrder: {
+            ownedExternalIds: receipt.createdOrderAliasIds,
+          },
+        },
+      ))
+    ) {
+      return constraintViolation(
+        "A shipment, utility bill, stock record, or other dependent record is linked to the newly created purchase or its expenses. Unlink it before undoing.",
       );
     }
 
@@ -13408,6 +13610,20 @@ async function applyBankOrderSetFold(
         emailId: row.subject.slice("email:".length),
       }));
 
+    let createdSurvivorDigest: string | undefined;
+    if (createdNewSurvivor) {
+      const [fresh] = await readPurchases(q, [survivorRow.id]);
+      if (!fresh)
+        throw createAppError(
+          "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+          "The newly created settlement purchase is unavailable.",
+        );
+      createdSurvivorDigest = await digestCreatedSettlementSurvivor(q, fresh, [
+        `purchase:${survivorRow.id}`,
+        ...createdExpenseIds.map((id) => `expense:${id}`),
+      ]);
+    }
+
     const afterDigest = await computeSettlementFoldDependencyDigest(tx, {
       survivorPurchaseId: survivorRow.id,
       lumpPurchaseIds,
@@ -13451,6 +13667,7 @@ async function applyBankOrderSetFold(
         createdEmailLinkDecisions,
         digestIncludesFx: true,
         expenseDigestVersion: 1,
+        ...(createdSurvivorDigest ? { createdSurvivorDigest } : {}),
         afterDigest,
       },
       other: null,

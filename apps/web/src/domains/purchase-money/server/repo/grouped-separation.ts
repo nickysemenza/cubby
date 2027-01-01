@@ -44,7 +44,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { columnArrayParam } from "~/server/db/helpers/query";
+import { columnArrayParam, textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
@@ -75,7 +75,10 @@ import {
   type UndoWriteReceiptResult,
   WriteReceiptUndoConflictError,
 } from "~/server/db/write-recorder";
-import { writeReceiptEntry } from "~/server/db/write-recorder-schema";
+import {
+  writeReceipt,
+  writeReceiptEntry,
+} from "~/server/db/write-recorder-schema";
 import {
   repointEntityMergeRedirects,
   restoreEntityIdentities,
@@ -327,6 +330,57 @@ type GroupedReconcileReceipt = z.infer<
   typeof groupedReconcileUndoReceiptSchema
 >;
 
+function excludeUnrelatedSeparationDecisions(
+  orderId: PurchaseId,
+  relatedIds: readonly string[],
+  foldReceiptSeq: number,
+) {
+  const {
+    subject,
+    slot,
+    other,
+    channel,
+    decisionId,
+    kind,
+    at,
+    field,
+    value,
+    proposalHash,
+  } = decisionCurrentState;
+  const orderSubject = `purchase:${orderId}`;
+  const counterpart = sql`CASE WHEN ${subject} = ${orderSubject} THEN ${slot} ELSE ${subject} END`;
+  // Undo appends a distinct decision for each declared merge pair. An empty
+  // sealed slot and a single row in its history identify that append. Keep any
+  // pairs with prior or subsequent decisions in the dependency check.
+  return sql`(
+    ${kind} = ${decisionKind.enum.distinct}
+    AND ${other} = ${slot}
+    AND ${field} IS NULL AND ${value} IS NULL AND ${proposalHash} IS NULL
+    AND (${subject} = ${orderSubject} OR ${slot} = ${orderSubject})
+    AND ${counterpart} LIKE 'purchase:%'
+    AND split_part(${counterpart}, ':', 2) <> ALL(${textArrayParam(relatedIds)})
+    AND EXISTS (
+      SELECT 1 FROM ${writeReceipt}
+      WHERE ${eq(writeReceipt.entityKind, "purchase")}
+        AND ${writeReceipt.survivorId} = ${orderId}
+        AND ${writeReceipt.seq} > ${foldReceiptSeq}
+        AND ${writeReceipt.sealedAt} IS NOT NULL
+        AND ${writeReceipt.undoneAt} <= ${at}
+        AND ${writeReceipt.donorIds} ? split_part(${counterpart}, ':', 2)
+        AND ${writeReceipt.sealedDecisions} @> jsonb_build_array(jsonb_build_object(
+          'subject', ${subject}, 'channel', ${channel}, 'slot', ${slot}, 'sealedWinnerId', NULL
+        ))
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ${decision}
+      WHERE ${decision.subject} = ${subject}
+        AND ${decision.channel} = ${channel}
+        AND ${decision.slot} = ${slot}
+        AND ${decision.id} <> ${decisionId}
+    )
+  ) IS NOT TRUE`;
+}
+
 export async function computeGroupedReconcileUndoDigest(
   tx: Database,
   ids: {
@@ -339,6 +393,7 @@ export async function computeGroupedReconcileUndoDigest(
     shipmentIds?: readonly ShipmentId[];
     redirectedEntityIds: readonly string[];
     shared?: { retiredSurvivorExpenseIds: readonly ExpenseId[] };
+    foldReceiptSeq?: number;
     historicalSurvivor?: Pick<
       typeof purchase.$inferSelect,
       "displayLabel" | "updatedAt"
@@ -492,6 +547,13 @@ export async function computeGroupedReconcileUndoDigest(
             inArray(decisionCurrentState.subject, identitySubjects),
             inArray(decisionCurrentState.other, identitySubjects),
           ),
+          ids.foldReceiptSeq === undefined
+            ? undefined
+            : excludeUnrelatedSeparationDecisions(
+                ids.orderId,
+                allEntityIds,
+                ids.foldReceiptSeq,
+              ),
         ),
       )
       .orderBy(
@@ -1138,8 +1200,10 @@ async function matchesFoldDependencies(
     header,
   }: Awaited<ReturnType<typeof resolveGroupedFoldReceipt>>,
 ) {
+  const dependencies = { ...ids, foldReceiptSeq: header?.seq };
   if (
-    (await computeGroupedReconcileUndoDigest(tx, ids)) === receipt.afterDigest
+    (await computeGroupedReconcileUndoDigest(tx, dependencies)) ===
+    receipt.afterDigest
   )
     return true;
   if (!header || ids.shared) return false;
@@ -1167,7 +1231,7 @@ async function matchesFoldDependencies(
   if (!entry) return false;
   return (
     (await computeGroupedReconcileUndoDigest(tx, {
-      ...ids,
+      ...dependencies,
       historicalSurvivor: {
         displayLabel: receipt.orderBefore.displayLabel,
         updatedAt: entry.updatedAt,
