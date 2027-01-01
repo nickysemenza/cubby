@@ -36,6 +36,7 @@ import {
   CellEditorPendingContext,
 } from "~/ui/data-ink/table/cell-editor-overlay";
 import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
+import { CellSaveConflict } from "~/ui/data-ink/table/cell-save-conflict";
 import { InlineEditActions } from "~/ui/forms/inline-edit-actions";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
@@ -348,13 +349,18 @@ export function useEditorCommit<T>(args: {
     return () => reportPending(false);
   }, [isPending, reportPending]);
   const pendingRef = useRef(false);
+  const needsReview = useRef(false);
 
   const commit = useCallback(
-    async function save(next: T, opts?: { unchanged?: boolean }) {
+    async function save(
+      next: T,
+      opts?: { unchanged?: boolean },
+      reviewedSave?: () => Promise<void>,
+    ) {
       // Hard re-entrancy guard: a widget that closes synchronously on commit
       // (e.g. a combobox pick) could otherwise dispatch a second commit before
       // the first save resolves.
-      if (pendingRef.current) return;
+      if (pendingRef.current || (needsReview.current && !reviewedSave)) return;
       if (opts?.unchanged) {
         onCancel();
         return;
@@ -362,13 +368,25 @@ export function useEditorCommit<T>(args: {
 
       pendingRef.current = true;
       setIsPending(true);
-      reportFailure(null);
+      if (!needsReview.current) reportFailure(null);
       try {
-        await onSave(next);
+        await (reviewedSave ? reviewedSave() : onSave(next));
         onCommit(next);
       } catch (err) {
         // Stay open with state intact so the user can retry or cancel.
-        reportFailure({ error: err, retry: () => void save(next) });
+        if (err instanceof CellSaveConflict) {
+          needsReview.current = true;
+          reportFailure({
+            conflict: err,
+            submit: (write) => void save(next, undefined, write),
+          });
+        } else {
+          reportFailure({
+            error: err,
+            retry: () => void save(next, undefined, reviewedSave),
+            holdDraft: needsReview.current,
+          });
+        }
       } finally {
         pendingRef.current = false;
         setIsPending(false);
@@ -377,7 +395,13 @@ export function useEditorCommit<T>(args: {
     [onSave, onCommit, onCancel, reportFailure],
   );
 
-  return { isPending, commit, clearFailure: () => reportFailure(null) };
+  return {
+    isPending,
+    commit,
+    clearFailure: () => {
+      if (!needsReview.current) reportFailure(null);
+    },
+  };
 }
 
 function AutoOpenEditor({ open }: { open: () => void }) {

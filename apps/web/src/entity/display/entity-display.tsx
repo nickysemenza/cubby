@@ -35,6 +35,7 @@ import { WhyValueContents } from "~/entity/fields/explanation/why-value";
 import { NotApplicableField } from "~/entity/fields/field-applicability";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { entityMetadata, listFieldPresentation } from "~/entity/metadata";
+import { hasEditorRevision } from "~/entity/model/read-presentation";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { fieldGuessSource } from "~/entity/suggestions/field-suggestion";
@@ -975,7 +976,7 @@ function renderEditableField<TRecord extends object>(
       const own = asBoolean(editValue);
       return (
         <span className="inline-flex flex-wrap items-center gap-x-2">
-          {surface === "detail" ? (
+          {surface === "detail" || hasEditorRevision(entity) ? (
             // A fact reads as a word; choosing the other one is a decision,
             // so it opens an editor instead of flipping on a stray click.
             <EditableCell

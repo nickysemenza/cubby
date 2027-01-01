@@ -1,5 +1,5 @@
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import type { UseMutationOptions } from "@tanstack/react-query";
+import { useQueryClient, type UseMutationOptions } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import type { EditableFieldValue } from "~/entity/display/entity-display";
@@ -7,6 +7,7 @@ import {
   canEditInlineField,
   inlineEditRevision,
 } from "~/entity/editing/inline-edit";
+import { readInlineEditReview } from "~/entity/editing/inline-edit-review";
 import type { EntityMutationPort } from "~/entity/editing/types";
 import { entityLabel } from "~/entity/entities";
 import type { EntityMutationData } from "~/entity/entity-contracts";
@@ -16,7 +17,9 @@ import {
   type EntityMutationOptionsFactory,
   type StandardEntity,
 } from "~/entity/entity-contracts";
+import { getAppErrorDetails } from "~/lib/error-utils";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
+import { CellSaveConflict } from "~/ui/data-ink/table/cell-save-conflict";
 
 import {
   useActionMutation,
@@ -45,7 +48,9 @@ export function useUpdateMutation<E extends StandardEntity>({
     success: (data: EntityMutationData<E, "update">) =>
       savedWithBackgroundWork(data.sideEffects, `${label} updated`),
     error: (error) =>
-      getErrorMessage(error) || `Failed to update ${label.toLowerCase()}`,
+      getAppErrorDetails(error).reason === "RECORD_EDIT_STALE"
+        ? "This record changed while you were editing."
+        : getErrorMessage(error) || `Failed to update ${label.toLowerCase()}`,
   });
 }
 
@@ -67,6 +72,7 @@ export function useEntityFieldSave(
   entity: string,
   options?: { mutationPort?: EntityMutationPort },
 ): EntityFieldSave | undefined {
+  const queryClient = useQueryClient();
   const standard = isGeneratedBrowserCrudEntity(entity);
   const mutationEntity: StandardEntity = standard ? entity : "product";
   const { mutateAsync } = useUpdateMutation({
@@ -86,15 +92,38 @@ export function useEntityFieldSave(
               throw new Error(
                 "This field is unavailable for editing. Reload the record.",
               );
-            const expectedRevision = inlineEditRevision(row);
-            await mutateAsync({
-              id: row.id,
-              data: { [field]: value },
-              ...(expectedRevision === undefined ? {} : { expectedRevision }),
-            });
+            const save = async (expectedRevision?: string): Promise<void> => {
+              try {
+                await mutateAsync({
+                  id: row.id,
+                  data: { [field]: value },
+                  ...(expectedRevision === undefined
+                    ? {}
+                    : { expectedRevision }),
+                });
+              } catch (error) {
+                if (
+                  expectedRevision === undefined ||
+                  getAppErrorDetails(error).reason !== "RECORD_EDIT_STALE"
+                )
+                  throw error;
+                throw new CellSaveConflict(error, expectedRevision, () =>
+                  readInlineEditReview(
+                    queryClient,
+                    entity,
+                    row,
+                    field,
+                    value,
+                    expectedRevision,
+                    save,
+                  ),
+                );
+              }
+            };
+            await save(inlineEditRevision(row));
           }
         : undefined,
-    [entity, standard, mutateAsync],
+    [entity, standard, mutateAsync, queryClient],
   );
 }
 
