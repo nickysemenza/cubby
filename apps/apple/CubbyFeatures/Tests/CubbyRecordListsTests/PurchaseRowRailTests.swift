@@ -1,8 +1,8 @@
 import CubbyDesignSystem
 import CubbyKit
-@testable import CubbyRecordUI
 import Foundation
 import Testing
+@testable import CubbyRecordUI
 
 @Suite("Purchase row rail")
 struct PurchaseRowRailTests {
