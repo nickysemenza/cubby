@@ -73,12 +73,25 @@ struct EntityPhotoSelectionTests {
         var selected: [PhotoSelectionItem] = []
         let binding = EntityEditorSheet.photoSelectionBinding(
             Binding(get: { selected }, set: { selected = $0 }), model: model)
-        binding.wrappedValue = [try item("one", imageID: "IMG-5678")]
+        var photo = try item("one", imageID: "IMG-5678")
+        photo.existingImageID = nil
+        binding.wrappedValue.append(photo)
+        binding.wrappedValue.append(photo)
+        var uploads = 0
+        func upload(_: PhotoSelectionItem, _: Int, _: Int) async throws -> ImageCode? {
+            uploads += 1
+            return ImageCode("IMG-5678")
+        }
+        try await EntityEditorSheet.uploadSelections(binding, upload: upload)
         #expect(model.pendingUploads == [ImageCode("IMG-5678")])
         #expect(await model.save() == false)
         await model.readLatestAfterConflict()
         #expect(model.canKeepEditsOnLatest)
         model.keepEditsOnLatest()
+        binding.wrappedValue.append(photo)
+        try await EntityEditorSheet.uploadSelections(binding, upload: upload)
+        #expect(selected.count == 1)
+        #expect(uploads == 1)
         binding.wrappedValue.removeAll()
         #expect(model.pendingUploads.isEmpty)
         #expect(await model.save())

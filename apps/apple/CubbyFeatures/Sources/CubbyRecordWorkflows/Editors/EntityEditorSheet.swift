@@ -641,9 +641,14 @@ package struct EntityEditorSheet: View {
         Binding(
             get: { selections.wrappedValue },
             set: { items in
-                selections.wrappedValue = items
+                // A later picker session can return the same asset. Keep its first upload receipt.
+                var assets: Set<String> = []
+                let unique = items.filter { assets.insert($0.id).inserted }
+                selections.wrappedValue = unique
                 var seen: Set<ImageCode> = []
-                model.pendingUploads = items.compactMap(\.existingImageID).filter { seen.insert($0).inserted }
+                model.pendingUploads = unique.compactMap(\.existingImageID).filter {
+                    seen.insert($0).inserted
+                }
             })
     }
 
