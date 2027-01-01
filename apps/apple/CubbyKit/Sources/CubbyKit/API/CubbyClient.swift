@@ -420,7 +420,9 @@ public actor CubbyClient {
                 .init(
                     targetLocationId: target,
                     moves: moves.map {
-                        .init(entryId: $0.entryId, quantity: $0.quantity.map { PositiveAmount($0) })
+                        .init(
+                            entryId: $0.entryId,
+                            quantity: $0.quantity.map { PositivePointAmount(value: $0, unit: "each") })
                     })
         )
     }

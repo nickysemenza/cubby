@@ -92,12 +92,16 @@ describe("recipe line edits", () => {
         ],
       }),
     );
+    const amounts = [
+      { value: 20, upperValue: 30, unit: "g" },
+      { value: 40, unit: "g" },
+    ];
     await Promise.all(
       item.sections[0]!.ingredients.map((line, index) =>
         patchRecipeLine(kernel, {
           recipeId: item.id,
           lineId: line.id,
-          patch: { amounts: [{ value: 20 * (index + 1), unit: "g" }] },
+          patch: { amounts: [amounts[index]!] },
         }),
       ),
     );
@@ -107,8 +111,8 @@ describe("recipe line edits", () => {
       missing: "error",
     });
     expect(
-      read.item?.sections[0]?.ingredients.map((line) => line.amounts[0]?.value),
-    ).toEqual([20, 40]);
+      read.item?.sections[0]?.ingredients.map((line) => line.amounts[0]),
+    ).toEqual(amounts);
   });
 
   it("rejects an unknown line ID and preserves the previous section", async () => {

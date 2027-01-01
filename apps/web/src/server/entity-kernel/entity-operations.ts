@@ -81,6 +81,7 @@ import {
   entityQueryResultSchema,
 } from "./contracts";
 import { defineEntityGet } from "./detail-read";
+import { prepareEditorRevisionCheck } from "./editor-revision";
 import { parseListFilters } from "./filter-tokens";
 import {
   parseGroupBy,
@@ -367,6 +368,7 @@ const buildUpdateOperation =
     input: {
       id: string;
       data: unknown;
+      expectedRevision?: string | undefined;
     } & MutationReadDemand<Read>,
   ) => {
     const schema = binding.schemas.updateInput;
@@ -383,6 +385,11 @@ const buildUpdateOperation =
     const submittedFields = Object.keys(submitted);
     const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
     const idString = z.string().parse(id);
+    const checkRevision = prepareEditorRevisionCheck(
+      binding.entity,
+      idString,
+      input.expectedRevision,
+    );
     const updateSchema = presentSchema<S["updateInput"]>(schema);
     const validatedData = parseSchema(
       updateSchema,
@@ -424,6 +431,7 @@ const buildUpdateOperation =
       const runColumnUpdate = async (
         transactionDb: EntityKernelContext["db"],
       ) => {
+        await checkRevision?.(transactionDb);
         const writeContext = bindEntityKernelContext(context, transactionDb);
         if (
           !canUpdateColumns(
@@ -535,6 +543,7 @@ const buildUpdateOperation =
               context,
               binding,
               async (writeContext) => {
+                await checkRevision?.(writeContext.db);
                 await adoptStagedUploads(writeContext.db);
                 const existingId = canDeferBefore
                   ? null

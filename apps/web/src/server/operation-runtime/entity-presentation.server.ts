@@ -1,0 +1,154 @@
+import type { EntityActionState } from "@cubby/schemas/action-availability";
+import type { ActorContext } from "@cubby/schemas/context";
+import type { Entity } from "@cubby/schemas/entity";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
+import { entitySummary } from "@cubby/schemas/entity-summary";
+
+import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
+import type {
+  DetailPresentation,
+  ListPresentation,
+  PresentationRequest,
+} from "~/entity/model/read-presentation";
+import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
+import { editorRevision } from "~/server/entity-kernel/editor-revision";
+import { entityMetadataLoaders } from "~/server/entity-kernel/metadata/loaders";
+import { isDirectMember } from "~/server/lib/member-actor";
+
+type Section = DetailPresentation["sections"][number];
+
+/** Project placement from the existing planner. Read state still belongs to each renderer. */
+function detailPlacement(
+  entity: Entity,
+  surface: PresentationRequest["surface"],
+  allowed: ReadonlySet<string>,
+): Pick<DetailPresentation, "actions" | "sections"> {
+  const input = {
+    page: entitySummary[entity].page,
+    surface,
+    // The subtree filter only changes the view. It has no mutation action state.
+    can: (id: string) => id === "include-descendants" || allowed.has(id),
+  };
+  const pending = planDetailPage({ ...input, loadOf: () => undefined });
+  const empty = planDetailPage({
+    ...input,
+    loadOf: () => ({ state: "empty" }),
+  });
+  const section = (
+    id: string,
+    place: Section["place"],
+    emptyActions: string[],
+  ): Section => ({
+    id,
+    place,
+    folded: pending.linkTargets[id]?.folded ?? false,
+    keepWhenEmpty: empty.linkTargets[id]?.place === place,
+    emptyActions,
+  });
+  return {
+    actions: [...pending.header.actions],
+    sections: [
+      ...pending.main.map(({ id, emptyActions }) =>
+        section(id, "main", [...emptyActions]),
+      ),
+      ...pending.side.map(({ id, emptyActions }) =>
+        section(id, "side", [...emptyActions]),
+      ),
+      ...[...pending.tabs, ...pending.moreTabs].map(({ id, emptyActions }) =>
+        section(id, "tab", [...emptyActions]),
+      ),
+      ...pending.more.flatMap((item) =>
+        item.kind === "section" &&
+        pending.linkTargets[item.id]?.place === "record"
+          ? [section(item.id, "record", [])]
+          : [],
+      ),
+    ],
+  };
+}
+
+export async function entityDetailPresentation(
+  entity: EntityKernelEntity,
+  request: PresentationRequest,
+  actor: ActorContext,
+  actions: readonly EntityActionState[],
+  detail: unknown,
+): Promise<DetailPresentation> {
+  const allowed = new Set(
+    isDirectMember(actor)
+      ? actions.filter(({ enabled }) => enabled).map(({ id }) => id)
+      : [],
+  );
+  const placement = detailPlacement(entity, request.surface, allowed);
+  const intents = placement.actions.includes("edit")
+    ? (await entityMetadataLoaders[entity]()).editIntents
+    : null;
+  return {
+    ...request,
+    ...placement,
+    ...(intents?.update.length && {
+      revision: await editorRevision(entity, detail),
+      editor: {
+        intents: Object.fromEntries(
+          intents.update.map((id) => [id, [...(intents.fields[id] ?? [])]]),
+        ),
+      },
+    }),
+  };
+}
+
+export function entityListPresentation(
+  entity: Entity,
+  request: PresentationRequest,
+  actor: ActorContext,
+  includeActions: boolean,
+): ListPresentation {
+  const { list, page } = entitySummary[entity];
+  const fields = entityFieldModels[entity].fields;
+  const columns = fields
+    .filter(({ display }) => display.list)
+    .sort(
+      (a, b) =>
+        (a.display.listOrder ?? Infinity) - (b.display.listOrder ?? Infinity),
+    );
+  const columnId = ({ key, display }: (typeof fields)[number]) =>
+    display.columnId ?? key;
+  const embedded =
+    request.surface === "inspector" ? list.embeddedColumns : null;
+  const mobileFields = fields.toSorted(
+    (a, b) =>
+      (a.display.mobile?.priority ?? Infinity) -
+      (b.display.mobile?.priority ?? Infinity),
+  );
+  const mobileColumns = (slot: keyof ListPresentation["mobile"]) =>
+    mobileFields
+      .filter(({ display }) => display.mobile?.slot === slot)
+      .map(columnId);
+  const actions =
+    includeActions && isDirectMember(actor)
+      ? [
+          ...new Set([
+            ...(entityKernelFacts[entity].kernelActions.includes("create")
+              ? ["create"]
+              : []),
+            ...(page.actions.includes("edit") ? ["edit"] : []),
+            ...list.actions,
+          ]),
+        ]
+      : [];
+  return {
+    ...request,
+    columns: embedded ? [...embedded] : columns.map(columnId),
+    hiddenColumns: embedded
+      ? []
+      : columns.filter(({ display }) => display.listHidden).map(columnId),
+    mobile: {
+      title: mobileColumns("title"),
+      subtitle: mobileColumns("subtitle"),
+      meta: mobileColumns("meta"),
+      trailing: mobileColumns("trailing"),
+    },
+    actions,
+  };
+}

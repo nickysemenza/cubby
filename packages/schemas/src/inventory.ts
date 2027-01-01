@@ -13,7 +13,7 @@ import { rawReceivingInventoryStock } from "./inventory-raw-read";
 import { z } from "zod";
 import { plainDate } from "./base-entity";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
-import { positiveAmount } from "./codec";
+import { positivePointAmount } from "./codec";
 import {
   expenseShortcode,
   inventoryShortcode,
@@ -128,7 +128,7 @@ export const inventoryCreatePayloadData = z
 /** One product to stock at a shared location; every item lands at the payload `locationId`. */
 const inventoryBulkAddItem = z.object({
   productId: productShortcode,
-  amount: positiveAmount,
+  amount: positivePointAmount,
   placement: inventoryPlacement
     .optional()
     .describe("Defaults to 'stock'; pass 'installed' for a fixed fixture."),
@@ -164,13 +164,6 @@ export const inventoryBulkAddOut = z.object({
 });
 
 /** Explicit receiving of one live Expense Product; purchasing never stocks inventory. */
-const inventoryReceiveAmount = positiveAmount.refine(
-  (amount) => amount.upperValue === undefined,
-  {
-    error: "Inventory receiving requires a point amount, not a range",
-    path: ["upperValue"],
-  },
-);
 export const inventoryReceiveExpenseInput = z.object({
   expenseId: expenseShortcode,
   expectedProductId: productShortcode,
@@ -180,9 +173,9 @@ export const inventoryReceiveExpenseInput = z.object({
     z.object({
       kind: z.literal("add"),
       entryId: inventoryShortcode,
-      amount: inventoryReceiveAmount,
+      amount: positivePointAmount,
     }),
-    z.object({ kind: z.literal("create"), amount: inventoryReceiveAmount }),
+    z.object({ kind: z.literal("create"), amount: positivePointAmount }),
   ]),
 });
 export type InventoryReceiveExpenseInput = z.infer<
@@ -324,7 +317,7 @@ export const inventoryBulkDiscardOut = z.object({
 const moveInventoryItem = z.object({
   inventoryEntryId: inventoryShortcode,
   targetLocationId: locationShortcode,
-  quantity: positiveAmount.optional(),
+  quantity: positivePointAmount.optional(),
 });
 
 export const moveInventoryEntriesPayload = z.object({
@@ -344,9 +337,8 @@ const inventorySessionResolution = z
     z.object({
       kind: z.literal("adjust"),
       inventoryEntryId: inventoryShortcode,
-      // positiveAmount (not amount): a recount to zero is a Remove, not an
-      // adjust — this keeps the value > 0 invariant every other write enforces.
-      amount: positiveAmount,
+      // A recount to zero uses the remove resolution.
+      amount: positivePointAmount,
     }),
     z.object({
       kind: z.literal("remove"),

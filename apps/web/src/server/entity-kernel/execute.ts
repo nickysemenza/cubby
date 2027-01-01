@@ -313,6 +313,7 @@ export async function executeEntity(
       return operations.update(ctx, {
         id: command.id,
         data: command.data,
+        expectedRevision: command.expectedRevision,
       });
     }
 

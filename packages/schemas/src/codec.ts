@@ -71,6 +71,15 @@ export const positiveAmount = withNativeMeta(
   { swiftNominal: true },
 );
 
+/** Write boundary for a positive quantity stored in a value/unit column pair. */
+export const positivePointAmount = withNativeMeta(
+  positiveAmount.refine((a) => a.upperValue === undefined, {
+    error: "Enter a single amount instead of a range",
+    path: ["upperValue"],
+  }),
+  { swiftNominal: true },
+);
+
 // Section names must be 2+ chars to satisfy recipeSectionInput validation
 // downstream; drop anything shorter (or blank) to an unnamed section. Shared by
 // the URL scraper and the EPUB cookbook adapter so they apply one rule.

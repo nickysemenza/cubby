@@ -293,12 +293,15 @@ export function buildCreateCommandSchema<
 export function buildUpdateCommandSchema<
   const Bindings extends SchemaBindingsRecord,
   const Entities extends readonly (keyof Bindings & ShortcodeEntity)[],
+  const TransportFields extends z.ZodRawShape,
 >(
   bindings: Bindings,
   entities: Entities,
+  transportFields: TransportFields,
 ): z.ZodType<
-  UpdateCommandOutput<Bindings, Entities>,
-  UpdateCommandInput<Bindings, Entities>
+  UpdateCommandOutput<Bindings, Entities> &
+    z.output<z.ZodObject<TransportFields>>,
+  UpdateCommandInput<Bindings, Entities> & z.input<z.ZodObject<TransportFields>>
 > {
   const variants = entities.map((entity) => {
     const schema = bindings[entity]?.updateInput;
@@ -308,12 +311,15 @@ export function buildUpdateCommandSchema<
       entity: z.literal(entity),
       id: shortcodeSchema(entity),
       data: schema,
+      ...transportFields,
     });
   });
   // SAFETY: every variant correlates `entity`, branded `id`, and its `updateInput` schema.
   return discriminatedOrNever(variants) as z.ZodType<
-    UpdateCommandOutput<Bindings, Entities>,
-    UpdateCommandInput<Bindings, Entities>
+    UpdateCommandOutput<Bindings, Entities> &
+      z.output<z.ZodObject<TransportFields>>,
+    UpdateCommandInput<Bindings, Entities> &
+      z.input<z.ZodObject<TransportFields>>
   >;
 }
 

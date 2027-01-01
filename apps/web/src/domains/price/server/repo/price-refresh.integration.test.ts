@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -6,7 +6,7 @@ import { z } from "zod";
 import { readProduct } from "~/domains/product/server/repo/crud";
 import { loadProductPriceSum } from "~/domains/product/server/repo/pricing";
 import { getDb } from "~/server/db/helpers/core";
-import { price, product, recipe } from "~/server/db/schema";
+import { auditLog, price, product, recipe } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -82,6 +82,51 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
       sum: await loadProductPriceSum(ctx.db, eq(product.shortcode, item.id)),
     };
   };
+
+  it("audits Price edits as dollars, separate amount columns, and scalar values", async () => {
+    const catalog = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic audit kettle" }),
+      ctx.actor,
+    );
+    const id = await createPriceRecord(catalog.id, 7.5, { note: "Shelf tag" });
+    await kernel({
+      action: "update",
+      entity: "price",
+      id,
+      data: { price: 0, amount: { value: 2, unit: "lb" }, note: null },
+    });
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(price)
+      .where(eq(price.shortcode, id));
+    expect(saved).toMatchObject({
+      price: 0n,
+      amountValue: 2,
+      amountUnit: "lb",
+      note: null,
+    });
+    const updates = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "price"),
+          eq(auditLog.entityId, saved!.id),
+          eq(auditLog.action, "update"),
+        ),
+      );
+    expect(updates).toEqual([
+      {
+        changes: {
+          price: { from: 7.5, to: 0 },
+          amountValue: { from: 1, to: 2 },
+          amountUnit: { from: "each", to: "lb" },
+          note: { from: "Shelf tag", to: null },
+        },
+      },
+    ]);
+  });
 
   it("refreshes product read models on Price create, edit (price, seenOn, estimated, unit), move to another product, delete, and restore", async () => {
     const shelf = await createLocationFixture(

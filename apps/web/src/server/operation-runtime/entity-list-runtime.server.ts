@@ -11,6 +11,7 @@ import {
   entityActionReadFields,
   withEntityActionStates,
 } from "~/server/generic/actions/entity-action-states";
+import { entityListPresentation } from "~/server/operation-runtime/entity-presentation.server";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 /**
@@ -69,14 +70,15 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           "INVALID_LIST_INPUT",
           "Pending Email relevance uses shortcode ascending and includeCount: false.",
         );
+      const { presentation, ...readInput } = input;
       const parsed = schemas.listInput.safeParse(
         pendingEmail
           ? {
-              ...input,
+              ...readInput,
               sort: input.sort ?? [{ orderBy: "shortcode", direction: "asc" }],
               includeCount: input.includeCount ?? false,
             }
-          : input,
+          : readInput,
       );
       if (!parsed.success)
         throw createAppError(
@@ -88,6 +90,15 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
         schemas.listInput,
         parsed.data,
       );
+      const includeActions = input.includeActions !== false;
+      const pagePresentation = presentation && {
+        presentation: entityListPresentation(
+          input.entity,
+          presentation,
+          context.actorContext,
+          includeActions,
+        ),
+      };
       if (input.fields !== undefined) {
         if (
           !(schemas.listItem instanceof z.ZodObject) ||
@@ -106,7 +117,6 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
               `Unknown list field: ${input.entity}.${field}`,
             );
         }
-        const includeActions = input.includeActions !== false;
         const result = await (
           await listOperations(input.entity)
         ).listFields(context, resolved, [
@@ -123,7 +133,7 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
           items: includeActions
             ? withEntityActionStates(input.entity, [...result.items])
             : result.items,
-          meta: result.meta,
+          meta: { ...result.meta, ...pagePresentation },
           selectedFields: input.fields,
         } as unknown as z.output<typeof schemas.selectedListOutput>;
       }
@@ -148,7 +158,7 @@ export const entityListHandlers = implementOperationDomain(entityListContract, {
       // SAFETY: as above, the kernel list returns validated public envelopes.
       return {
         items: withEntityActionStates(input.entity, [...result.items]),
-        meta: result.meta,
+        meta: { ...result.meta, ...pagePresentation },
       } as z.output<typeof schemas.listOutput>;
     },
   },

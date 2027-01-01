@@ -23,7 +23,7 @@ import {
 import { garmentType } from "@cubby/schemas/garment";
 import { inventoryReadSchemas } from "../inventory-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
-import { amount, positiveAmount } from "@cubby/schemas/codec";
+import { amount, positivePointAmount } from "@cubby/schemas/codec";
 import {
   expenseShortcode,
   inventoryShortcode,
@@ -495,8 +495,8 @@ const { definition, readSchemas } = defineEntityModel(
           },
           validation: {
             read: amount.describe("Quantity on hand"),
-            create: positiveAmount,
-            update: positiveAmount.optional(),
+            create: positivePointAmount,
+            update: positivePointAmount.optional(),
           },
         },
         {

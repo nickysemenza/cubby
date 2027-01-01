@@ -17,7 +17,7 @@ import {
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
 import { storedScalarSql } from "~/server/db/helpers/transform";
@@ -35,6 +35,7 @@ const tables = new Map(Object.entries(SHORTCODE_TABLE));
 type ReceiptItem = z.infer<typeof entityMutationItem>;
 type ReceiptOptions = {
   includeStoredCollections?: boolean;
+  liveReferencesOnly?: boolean;
   scaffold?: EntityListScaffold;
   saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
 };
@@ -132,7 +133,8 @@ function receiptSelection(
         ? tables.get(field.reference.entity)
         : undefined;
     const value = target
-      ? sql`(SELECT ref.shortcode FROM ${target} ref WHERE ref.id=${own})`
+      ? sql`(SELECT ref.shortcode FROM ${target} ref WHERE ref.id=${own}
+        ${options.liveReferencesOnly ? sql`AND ${notDeleted("ref")}` : sql.empty()})`
       : own;
     selected.push({ key, value });
   }
@@ -159,24 +161,56 @@ export async function readMutationReceiptFields(
   requested: readonly string[],
   options: ReceiptOptions = {},
 ) {
+  const item = await selectMutationReceiptFields(
+    db,
+    entity,
+    { entityId },
+    requested,
+    options,
+  );
+  if (!item) throw new Error(`Saved ${entity} is no longer live: ${entityId}`);
+  return { item };
+}
+
+/** Read authored values and live references from the row this transaction will update. */
+export function lockMutationReceiptFields(
+  db: Database,
+  entity: ShortcodeEntity,
+  shortcode: string,
+  requested: readonly string[],
+) {
+  return selectMutationReceiptFields(db, entity, { shortcode }, requested, {
+    liveReferencesOnly: true,
+  });
+}
+
+async function selectMutationReceiptFields(
+  db: Database,
+  entity: ShortcodeEntity,
+  target: { entityId: string } | { shortcode: string },
+  requested: readonly string[],
+  options: ReceiptOptions,
+): Promise<ReceiptItem | null> {
   const { table, name, carried, selected, savedColumn, jsonValues } =
     receiptSelection(entity, requested, options);
   if (options.saved && !selected.length)
-    return { item: { ...carried, id: options.saved.id } };
-  const result = await getDb(db).execute(
+    return { ...carried, id: options.saved.id };
+  const lock = "shortcode" in target;
+  const client = lock ? boundTransaction(db) : getDb(db);
+  if (!client)
+    throw new Error("Expected a transaction for the record edit check");
+  const identity = lock
+    ? sql`${savedColumn("shortcode")}=${target.shortcode}`
+    : sql`${savedColumn("id")}=${target.entityId}::uuid`;
+  const result = await client.execute(
     sql`SELECT ${savedColumn("shortcode")} AS id,
     ${jsonValues} AS values
-    FROM ${table} WHERE ${savedColumn("id")}=${entityId}::uuid AND ${notDeleted(name)} LIMIT 1`,
+    FROM ${table} WHERE ${identity} AND ${notDeleted(name)} LIMIT 1
+    ${lock ? sql`FOR NO KEY UPDATE` : sql.empty()}`,
     "objects",
   );
   const [row] = z.array(rowSchema).parse(result);
-  if (!row) throw new Error(`Saved ${entity} is no longer live: ${entityId}`);
-  const item: ReceiptItem = {
-    ...carried,
-    ...row.values,
-    id: row.id,
-  };
-  return { item };
+  return row ? { ...carried, ...row.values, id: row.id } : null;
 }
 
 /**

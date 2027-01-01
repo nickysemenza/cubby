@@ -6,15 +6,19 @@ import {
   MAX_PAGE_SIZE,
   MAX_SORTS,
 } from "@cubby/schemas/pagination";
-import type { buildPaginatedResponse } from "@cubby/schemas/pagination";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
+
+import {
+  type entityListMetaSchema,
+  presentationRequestSchema,
+} from "./read-presentation";
+
 export type EntityListResultByEntity = {
-  [E in ListEntity]: ReturnType<
-    typeof buildPaginatedResponse<
-      z.output<(typeof entityFieldEnvelopeSchemas)[E]["list"]>
-    >
-  >;
+  [E in ListEntity]: {
+    items: z.output<(typeof entityFieldEnvelopeSchemas)[E]["list"]>[];
+    meta: z.output<typeof entityListMetaSchema>;
+  };
 };
 export type SelectedListItem<T extends { id: string; fields: object }> =
   Partial<Omit<T, "id" | "fields">> &
@@ -68,6 +72,7 @@ export const listReadPlan = {
 const entityListPlan = z.object({
   filters: z.record(z.string(), filterValue),
   ...listReadPlan,
+  presentation: presentationRequestSchema.optional(),
   nesting: listNestingSchema.optional(),
   /** Selected rows can omit action states and the fields needed to evaluate them. */
   includeActions: z.boolean().optional(),

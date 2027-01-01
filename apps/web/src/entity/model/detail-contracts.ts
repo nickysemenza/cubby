@@ -2,16 +2,26 @@ import type { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-env
 import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
+
+import {
+  presentationRequestSchema,
+  type DetailPresentation,
+} from "./read-presentation";
+
 export type EntityDetailByEntity = {
   [E in DetailEntity]: z.output<
     (typeof entityFieldEnvelopeSchemas)[E]["detail"]
-  >;
+  > & { presentation?: DetailPresentation };
 };
 import { detailEntities } from "../generated/entity-read-keys.gen";
 export { detailEntities };
 export type DetailEntity = (typeof detailEntities)[number];
 const detailVariant = (entity: DetailEntity) =>
-  z.object({ entity: z.literal(entity), shortcode: shortcodeSchema(entity) });
+  z.object({
+    entity: z.literal(entity),
+    shortcode: shortcodeSchema(entity),
+    presentation: presentationRequestSchema.optional(),
+  });
 const [firstDetailEntity, ...otherDetailEntities] = detailEntities;
 const rawEntityDetailInputSchema = z.discriminatedUnion("entity", [
   detailVariant(firstDetailEntity),
