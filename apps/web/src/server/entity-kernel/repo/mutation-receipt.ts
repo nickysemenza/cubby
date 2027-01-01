@@ -35,7 +35,7 @@ const tables = new Map(Object.entries(SHORTCODE_TABLE));
 type ReceiptItem = z.infer<typeof entityMutationItem>;
 type ReceiptOptions = {
   includeStoredCollections?: boolean;
-  liveReferencesOnly?: boolean;
+  liveReferencesExcept?: readonly string[];
   scaffold?: EntityListScaffold;
   saved?: { id: string; columns?: Readonly<Record<string, unknown>> };
 };
@@ -134,7 +134,7 @@ function receiptSelection(
         : undefined;
     const value = target
       ? sql`(SELECT ref.shortcode FROM ${target} ref WHERE ref.id=${own}
-        ${options.liveReferencesOnly ? sql`AND ${notDeleted("ref")}` : sql.empty()})`
+        ${options.liveReferencesExcept && !options.liveReferencesExcept.includes(key) ? sql`AND ${notDeleted("ref")}` : sql.empty()})`
       : own;
     selected.push({ key, value });
   }
@@ -172,15 +172,17 @@ export async function readMutationReceiptFields(
   return { item };
 }
 
-/** Read authored values and live references from the row this transaction will update. */
+/** Read authored values using the detail's reference policy, then hold the row until commit. */
 export function lockMutationReceiptFields(
   db: Database,
   entity: ShortcodeEntity,
   shortcode: string,
   requested: readonly string[],
+  historicalReferences: readonly string[],
 ) {
   return selectMutationReceiptFields(db, entity, { shortcode }, requested, {
-    liveReferencesOnly: true,
+    includeStoredCollections: true,
+    liveReferencesExcept: historicalReferences,
   });
 }
 

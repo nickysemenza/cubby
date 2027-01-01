@@ -385,10 +385,11 @@ const buildUpdateOperation =
     const submittedFields = Object.keys(submitted);
     const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
     const idString = z.string().parse(id);
-    const checkRevision = prepareEditorRevisionCheck(
+    const checkRevision = await prepareEditorRevisionCheck(
       binding.entity,
       idString,
       input.expectedRevision,
+      submitted,
     );
     const updateSchema = presentSchema<S["updateInput"]>(schema);
     const validatedData = parseSchema(

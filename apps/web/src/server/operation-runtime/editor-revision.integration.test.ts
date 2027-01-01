@@ -1,17 +1,30 @@
 import { priceDetailOut } from "@cubby/schemas/entities/price";
+import { purchaseDetailOut } from "@cubby/schemas/entities/purchase";
+import { shipmentDetailOut } from "@cubby/schemas/entities/shipment";
 import { and, eq } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import {
+  lockShipmentWrites,
+  updateShipmentRowWithIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { detailPresentationSchema } from "~/entity/model/read-presentation";
 import { operationResultSchema } from "~/lib/operation-result";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { auditLog, price, vendor } from "~/server/db/schema";
+import {
+  auditLog,
+  price,
+  purchase,
+  shipment,
+  vendor,
+} from "~/server/db/schema";
 import { entityMcpUpdateCommandSchema } from "~/server/entity-kernel/contracts";
-import { editorRevision } from "~/server/entity-kernel/editor-revision";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -77,9 +90,13 @@ describe("HTTP editor revisions", () => {
     return { status: response.status, json };
   };
 
-  const detail = async (shortcode: string) => {
+  const openDetail = async <T>(
+    entity: "price" | "shipment" | "purchase",
+    shortcode: string,
+    schema: { parse(input: unknown): T },
+  ) => {
     const response = await request("entity.detail", {
-      entity: "price",
+      entity,
       shortcode,
       presentation: { version: 1, surface: "page" },
     });
@@ -90,20 +107,54 @@ describe("HTTP editor revisions", () => {
       .object({ presentation: detailPresentationSchema })
       .parse(result.data);
     expect(presentation.revision).toEqual(expect.any(String));
-    return { ...priceDetailOut.parse(result.data), presentation };
+    return { ...schema.parse(result.data), presentation };
   };
+  const detail = (shortcode: string) =>
+    openDetail("price", shortcode, priceDetailOut);
 
-  const priceAudits = (id: string) =>
+  const audits = (entity: "price" | "shipment" | "purchase", id: string) =>
     getDb(ctx.db)
       .select({ changes: auditLog.changes })
       .from(auditLog)
       .where(
         and(
-          eq(auditLog.entityKind, "price"),
+          eq(auditLog.entityKind, entity),
           eq(auditLog.entityId, id),
           eq(auditLog.action, "update"),
         ),
       );
+  const priceAudits = (id: string) => audits("price", id);
+
+  async function raceEditorSaves(edit: object, secondData: object) {
+    const attempt = crypto.randomUUID();
+    const { winner, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ markWinnerReady, releaseSignal }) =>
+        withTransactionDatabase(ctx.db, async (db) => {
+          const response = await request("entity.mutate", edit, {
+            attempt,
+            db,
+          });
+          expect(response).toMatchObject({ status: 200 });
+          markWinnerReady();
+          await releaseSignal;
+          return response;
+        }),
+      // Omit the loser's attempt key so receipt locking cannot mask
+      // contention on the record's mutation locks.
+      loser: () =>
+        request(
+          "entity.mutate",
+          { ...edit, data: secondData },
+          { attempt: null },
+        ),
+    });
+    expect(loser).toMatchObject({
+      status: 409,
+      json: { code: "CONFLICT", reason: "RECORD_EDIT_STALE" },
+    });
+    expect(await request("entity.mutate", edit, { attempt })).toEqual(winner);
+    return attempt;
+  }
 
   it("rejects a stale edit after an unguarded save and accepts a fresh detail revision", async () => {
     const saved = await seedPrice();
@@ -209,33 +260,9 @@ describe("HTTP editor revisions", () => {
       expectedRevision,
       data: { note: "First guarded note" },
     };
-    const attempt = crypto.randomUUID();
-    const { winner, loser } = await raceUniqueInsert(ctx, {
-      winner: ({ markWinnerReady, releaseSignal }) =>
-        withTransactionDatabase(ctx.db, async (db) => {
-          const response = await request("entity.mutate", edit, {
-            attempt,
-            db,
-          });
-          expect(response).toMatchObject({ status: 200 });
-          markWinnerReady();
-          await releaseSignal;
-          return response;
-        }),
-      loser: () =>
-        // Receipt insertion also locks its Run. Omit the second key to expose
-        // contention on the Price row itself.
-        request(
-          "entity.mutate",
-          { ...edit, data: { note: "Second guarded note" } },
-          { attempt: null },
-        ),
+    const attempt = await raceEditorSaves(edit, {
+      note: "Second guarded note",
     });
-    expect(loser).toMatchObject({
-      status: 409,
-      json: { reason: "RECORD_EDIT_STALE" },
-    });
-    expect(await request("entity.mutate", edit, { attempt })).toEqual(winner);
     const current = await detail(saved.shortcode);
     expect(current.note).toBe("First guarded note");
     expect(
@@ -253,7 +280,7 @@ describe("HTTP editor revisions", () => {
     ]);
   });
 
-  it("keeps MCP input and rejects a guard on a Purchase explicitly", async () => {
+  it("keeps the MCP schema and the unguarded Purchase update compatible", async () => {
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic purchase seller",
     });
@@ -271,12 +298,366 @@ describe("HTTP editor revisions", () => {
     expect(entityMcpUpdateCommandSchema.parse(guarded)).toEqual(
       entityMcpUpdateCommandSchema.parse(edit),
     );
-    expect(await editorRevision("purchase", saved)).toBeUndefined();
     expect(await request("entity.mutate", guarded)).toMatchObject({
-      status: 400,
-      json: { reason: "CONSTRAINT_VIOLATION" },
+      status: 409,
+      json: { reason: "RECORD_EDIT_STALE" },
     });
     const response = await request("entity.mutate", edit);
     expect(response).toMatchObject({ status: 200 });
+  });
+
+  it("serializes a Shipment carrier handoff, preserving unrelated tracking identities and replaying its attempt", async () => {
+    const seedCarrier = (name: string) =>
+      insertFieldsFixture(ctx.db, "vendor", { name });
+    const [first, second, third] = await Promise.all([
+      seedCarrier("First carrier"),
+      seedCarrier("Handoff carrier"),
+      seedCarrier("Other carrier"),
+    ]);
+    const primary = "SYNTHETIC1001";
+    const absorbed = {
+      carrierId: second.shortcode,
+      carrierName: second.name,
+      trackingNumber: primary,
+    };
+    const retained = {
+      carrierId: third.shortcode,
+      carrierName: third.name,
+      trackingNumber: "SYNTHETIC1002",
+    };
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/parcel",
+          externalKey: "editor-test-scan",
+          capturedAt: "2026-04-10T09:00:00Z",
+          content: "Synthetic scan",
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: primary,
+            distinctPackageEvidence: null,
+            carrierId: first.shortcode,
+            carrierName: first.name,
+            trackingNumber: primary,
+            extraTrackingNumbers: [absorbed, retained],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "editor-test-scan",
+                kind: "in_transit",
+                timeBasis: "stated_event",
+                time: { kind: "date", value: "2026-04-10" },
+                rawStatus: "Synthetic transit",
+                location: null,
+                carrierId: first.shortcode,
+                carrierName: first.name,
+                trackingNumber: primary,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(shipment)
+      .where(eq(shipment.trackingNumber, primary));
+    if (!saved)
+      throw new Error("Synthetic shipment evidence did not create a parcel");
+    const before = await audits("shipment", saved.id);
+    const opened = await openDetail(
+      "shipment",
+      saved.shortcode,
+      shipmentDetailOut,
+    );
+    expect(opened.extraTrackingNumbers).toEqual([absorbed, retained]);
+    const edit = {
+      action: "update",
+      entity: "shipment",
+      id: saved.shortcode,
+      expectedRevision: opened.presentation.revision,
+      data: { carrierId: second.shortcode, purpose: "return" },
+    };
+    await raceEditorSaves(edit, {
+      carrierId: third.shortcode,
+      purpose: "outgoing",
+    });
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(shipment)
+      .where(eq(shipment.id, saved.id));
+    expect(row).toMatchObject({
+      carrierId: second.id,
+      purpose: "return",
+      trackingNumber: primary,
+      extraTrackingNumbers: [retained],
+    });
+    const current = await openDetail(
+      "shipment",
+      saved.shortcode,
+      shipmentDetailOut,
+    );
+    expect(current).toMatchObject({
+      carrierId: second.shortcode,
+      purpose: "return",
+      extraTrackingNumbers: [retained],
+    });
+    const after = await audits("shipment", saved.id);
+    expect(after.map(({ changes }) => changes)).toEqual(
+      expect.arrayContaining([
+        {
+          carrierId: { from: first.id, to: second.id },
+          extraTrackingNumbers: { from: [absorbed, retained], to: [retained] },
+        },
+        { purpose: { from: "incoming", to: "return" } },
+      ]),
+    );
+    expect(after).toHaveLength(before.length + 2);
+
+    // The independent keyed removal still rejects a reference that no longer exists.
+    const removed = await request("entity.mutate", {
+      action: "update",
+      entity: "shipment",
+      id: saved.shortcode,
+      data: {
+        extraTrackingNumbers: [
+          {
+            op: "remove",
+            key: { carrierId: second.shortcode, trackingNumber: primary },
+          },
+        ],
+      },
+    });
+    expect(removed).toMatchObject({
+      json: { reason: "COLLECTION_PATCH_PRECONDITION_FAILED" },
+    });
+    expect(await audits("shipment", saved.id)).toEqual(after);
+
+    // Exercise the identity advisory lock independently of the money gate.
+    // The fixture takes only that lock and touches the row after the HTTP
+    // writer waits. Taking the row first would reverse these two locks.
+    const evidenceChange = await raceUniqueInsert(ctx, {
+      winner: ({ markWinnerReady, releaseSignal }) =>
+        withTransactionDatabase(ctx.db, async (db) => {
+          await lockShipmentWrites(db);
+          markWinnerReady();
+          await releaseSignal;
+          await updateShipmentRowWithIdentity(db, saved.id, {
+            extraTrackingNumbers: [],
+            updatedAt: current.updatedAt,
+          });
+        }),
+      loser: () =>
+        request(
+          "entity.mutate",
+          {
+            ...edit,
+            expectedRevision: current.presentation.revision,
+            data: { purpose: "incoming" },
+          },
+          { attempt: null },
+        ),
+    });
+    expect(evidenceChange.loser).toMatchObject({
+      status: 409,
+      json: { reason: "RECORD_EDIT_STALE" },
+    });
+    const updated = await openDetail(
+      "shipment",
+      saved.shortcode,
+      shipmentDetailOut,
+    );
+    expect(updated).toMatchObject({
+      purpose: "return",
+      updatedAt: current.updatedAt,
+      extraTrackingNumbers: [],
+    });
+    expect(await audits("shipment", saved.id)).toEqual(after);
+  });
+
+  it("serializes scoped and exclusive Purchase edits, replays the winner, and saves zero from a reload", async () => {
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic seller",
+    });
+    const saved = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-04-10",
+      statedTotal: 1000n,
+      notes: "Original note",
+    });
+    const open = () =>
+      openDetail("purchase", saved.shortcode, purchaseDetailOut);
+    const opened = await open();
+    const update = {
+      action: "update",
+      entity: "purchase",
+      id: saved.shortcode,
+    };
+    const edit = {
+      ...update,
+      expectedRevision: opened.presentation.revision,
+      data: { notes: "Scoped edit" },
+    };
+    await raceEditorSaves(edit, {
+      notes: "Stale edit",
+      statedTotal: 0,
+    });
+    expect(await audits("purchase", saved.id)).toEqual([
+      { changes: { notes: { from: "Original note", to: "Scoped edit" } } },
+    ]);
+    const current = await open();
+    expect(current).toMatchObject({ notes: "Scoped edit", statedTotal: 10 });
+    expect(
+      await request("entity.mutate", {
+        ...update,
+        expectedRevision: current.presentation.revision,
+        data: { statedTotal: 0, notes: null },
+      }),
+    ).toMatchObject({ status: 200 });
+    expect(await open()).toMatchObject({ notes: null, statedTotal: 0 });
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, saved.id));
+    expect(row).toMatchObject({ statedTotal: 0n, notes: null });
+    expect(await audits("purchase", saved.id)).toHaveLength(2);
+
+    // A current editor token conveys no authority to undo a cancellation.
+    const correction = {
+      ...update,
+      data: { undoCancellation: "synthetic-receipt" },
+    };
+    expect(
+      await request("entity.mutate", {
+        ...correction,
+        expectedRevision: (await open()).presentation.revision,
+      }),
+    ).toMatchObject({ status: 400, json: { reason: "CONSTRAINT_VIOLATION" } });
+    expect(await request("entity.mutate", correction)).toMatchObject({
+      status: 409,
+      json: { reason: "RECORD_WORK_STALE" },
+    });
+    expect(await audits("purchase", saved.id)).toHaveLength(2);
+  });
+
+  it("uses Purchase assignments rather than inherited policy and checks stored values at the same timestamp", async () => {
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic order seller",
+      itemizationExpectation: "required",
+    });
+    const category = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic category",
+    });
+    const points = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic points program",
+      identity: { kind: "other" },
+    });
+    const saved = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-04-10",
+      statedTotal: 1000n,
+      sourceCurrency: "CAD",
+      sourceStatedTotalMinor: 800,
+      fxStatus: "manual",
+      fxRate: 1.25,
+      fxRateDate: "2026-04-10",
+      pointsAccountId: points.id,
+      pointsUsed: 10000,
+      spendingCategoryId: category.id,
+    });
+    const open = () =>
+      openDetail("purchase", saved.shortcode, purchaseDetailOut);
+    const opened = await open();
+    expect(opened.fields.itemizationExpectation).toMatchObject({
+      current: { assignment: { kind: "inherit" } },
+      result: { decision: { outcome: { value: "required" } } },
+    });
+    expect(opened.fields.spendingCategoryId.current.assignment).toMatchObject({
+      kind: "value",
+      value: category.shortcode,
+    });
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ itemizationExpectation: "not_expected" })
+      .where(eq(vendor.id, seller.id));
+    const inherited = await open();
+    expect(inherited.fields.itemizationExpectation.result).toMatchObject({
+      decision: { outcome: { value: "not_expected" } },
+    });
+    expect(inherited.presentation.revision).toBe(opened.presentation.revision);
+    const edit = {
+      action: "update",
+      entity: "purchase",
+      id: saved.shortcode,
+      expectedRevision: opened.presentation.revision,
+      data: { itemizationExpectation: "unknown" },
+    };
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({
+        itemizationExpectation: "required",
+        updatedAt: saved.updatedAt,
+      })
+      .where(eq(purchase.id, saved.id));
+    const current = await open();
+    expect(current.updatedAt).toEqual(opened.updatedAt);
+    expect(await request("entity.mutate", edit)).toMatchObject({
+      status: 409,
+      json: { reason: "RECORD_EDIT_STALE" },
+    });
+    expect(
+      await request("entity.mutate", {
+        ...edit,
+        expectedRevision: current.presentation.revision,
+        data: { itemizationExpectation: null },
+      }),
+    ).toMatchObject({ status: 200 });
+    expect((await open()).fields.itemizationExpectation).toMatchObject({
+      current: { assignment: { kind: "inherit" } },
+      result: { decision: { outcome: { value: "not_expected" } } },
+    });
+    expect(await audits("purchase", saved.id)).toEqual([
+      { changes: { itemizationExpectation: { from: "required", to: null } } },
+    ]);
+  });
+
+  it("adds no database queries to the negotiated Shipment or Purchase detail", async () => {
+    const seller = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic query-count seller",
+    });
+    const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+      name: "Synthetic query-count shipment",
+    });
+    const receipt = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-04-10",
+    });
+    for (const [entity, shortcode] of [
+      ["shipment", parcel.shortcode],
+      ["purchase", receipt.shortcode],
+    ]) {
+      await request("entity.detail", { entity, shortcode });
+      const countQueries = (input: unknown) =>
+        withDatabaseOperationMetrics(async (metrics) => {
+          expect(await request("entity.detail", input)).toMatchObject({
+            status: 200,
+          });
+          return metrics.queryCount;
+        });
+      const plain = await countQueries({ entity, shortcode });
+      const negotiated = await countQueries({
+        entity,
+        shortcode,
+        presentation: { version: 1, surface: "page" },
+      });
+      expect(plain).toBeGreaterThan(0);
+      expect(negotiated).toBe(plain);
+    }
   });
 });

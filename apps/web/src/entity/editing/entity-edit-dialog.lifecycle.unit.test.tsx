@@ -20,7 +20,9 @@ import {
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { entityDetailFor } from "~/entity/entity-detail";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
+import { entityMetadata } from "~/entity/metadata";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
@@ -29,6 +31,8 @@ import { mock } from "~/lib/test/mock-schema";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 
 import { EntityEditDialog } from "./entity-edit-dialog";
+import { lazyEntityFieldExtensions } from "./entity-field-extensions";
+import { unsupportedSpecializedFields } from "./entity-primitive-fields-core";
 import type { EntityMutationPort } from "./types";
 import { createEntityMutationPort } from "./use-entity-commands";
 
@@ -48,14 +52,44 @@ afterEach(() => {
 });
 
 it(
-  "keeps the Price draft and its opening revision through a disconnect and a newer record",
+  "keeps a complete Price editor's draft and opening revision through a disconnect and a newer record",
   { timeout: 15_000 },
   async () => {
+    const fullFields = [
+      ...(entityMetadata(harness.queryClient, "price").editIntents?.fields
+        .full ?? []),
+    ];
+    expect(fullFields).toEqual(
+      expect.arrayContaining(["productId", "vendorId", "amount", "note"]),
+    );
+    const productId = testShortcode("product", "negotiated-edit");
+    const vendorId = testShortcode("vendor", "negotiated-edit");
+    harness.queryClient.setQueryData(
+      entityDetailFor("product").queryKey(productId),
+      mock(getEntityDetailOutputSchema("product"), {
+        seed: 11,
+        overrides: { id: productId, name: "Synthetic fixture" },
+      }),
+    );
+    harness.queryClient.setQueryData(
+      entityDetailFor("vendor").queryKey(vendorId),
+      mock(getEntityDetailOutputSchema("vendor"), {
+        seed: 11,
+        overrides: { id: vendorId, name: "Synthetic seller" },
+      }),
+    );
     const price = {
       ...mock(getEntityDetailOutputSchema("price"), {
         seed: 11,
         overrides: {
           id: testShortcode("price", "negotiated-edit"),
+          productId,
+          vendorId,
+          seenOn: "2026-10-04",
+          price: 0,
+          amount: { value: 1, unit: "each" },
+          estimated: false,
+          sourceUrl: null,
           note: "Shelf label",
         },
       }),
@@ -64,7 +98,7 @@ it(
         surface: "page" as const,
         actions: ["edit", "future-verb"],
         sections: [],
-        editor: { intents: { full: ["note"] } },
+        editor: { intents: { full: fullFields } },
         revision: "opening-revision",
       },
     };
@@ -104,7 +138,9 @@ it(
         { name: "Note" },
         { timeout: 10_000 },
       );
-      expect(screen.queryByText("Seen")).not.toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Product" })).toBeVisible();
+      expect(screen.getByRole("combobox", { name: "Seller" })).toBeVisible();
+      expect(screen.getByLabelText("Seen")).toBeVisible();
       fireEvent.change(note, { target: { value: "Draft shelf label" } });
       mounted.rerender(
         editor({
@@ -134,6 +170,49 @@ it(
     }
   },
 );
+
+it("admits generic reference pickers across records and refuses an unimplemented non-reference control", () => {
+  for (const entity of ["price", "purchase", "expense"] as const) {
+    const references = entityMetadata(
+      harness.queryClient,
+      entity,
+    ).fields.fields.filter(
+      ({ reference, control }) =>
+        reference !== null &&
+        !reference.multiple &&
+        control?.kind === "specialized",
+    );
+    expect(references.length).toBeGreaterThan(0);
+    expect(
+      unsupportedSpecializedFields(
+        entity,
+        references,
+        lazyEntityFieldExtensions,
+      ),
+    ).toEqual([]);
+  }
+  const amount = entityMetadata(
+    harness.queryClient,
+    "price",
+  ).fields.fields.find(({ key }) => key === "amount");
+  if (!amount || amount.control?.kind !== "specialized")
+    throw new Error("Price must have an amount control.");
+  expect(
+    unsupportedSpecializedFields(
+      "price",
+      [
+        {
+          ...amount,
+          control: {
+            ...amount.control,
+            renderer: "unimplemented-fixture-control",
+          },
+        },
+      ],
+      lazyEntityFieldExtensions,
+    ),
+  ).toEqual(["amount"]);
+});
 
 function editorPort(beforeWrite: () => Promise<void> = async () => undefined) {
   const transport = vi.fn(async () => {
