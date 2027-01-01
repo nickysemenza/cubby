@@ -346,7 +346,8 @@ export const expenseSlices = (
     {
       one: "expense",
       many: "expenses",
-      order: "largest first. A split expense shows its full amount.",
+      // The chart leaves out what guests' shares cost; a row is the whole price.
+      order: "largest first. Full prices, including any guest’s share.",
     },
     {
       entity: "expense",
