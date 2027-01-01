@@ -33,7 +33,7 @@ export const LEGACY_CONTROLLED_MAIL_WAIT = "controlled_mail_queued";
 export const MAIL_DISCOVERY_NEW_MAIL_RULE =
   "Scans each connected Gmail mailbox for newly arrived messages on schedule.";
 export const MAIL_DISCOVERY_HISTORICAL_RULE =
-  "Runs vendor-sender and unmatched-charge queries only when historical search is on or started by a member.";
+  "Resumes searches already in progress. Member priority can move up eligible new searches. Historical search runs when enabled or requested by a member.";
 
 /**
  * A queued discovery's place in line. Earlier releases saved none for a parked

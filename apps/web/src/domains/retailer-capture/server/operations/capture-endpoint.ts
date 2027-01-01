@@ -611,7 +611,53 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     }
   }
 
-  /** One session-authenticated JSON POST. */
+  type TokenPostOptions = { limit?: number; status?: number; fresh?: boolean };
+
+  /** One session-authenticated JSON POST. Validate route parameters before the body. */
+  function tokenPostRoute<Params, Value, T, Out>(
+    schema: ParseableSchema<T>,
+    out: ParseableSchema<Out>,
+    readParams: (
+      params: Params,
+      headers: Headers,
+    ) => { value: Value } | Response,
+    run: (
+      grant: ActiveGrant,
+      input: T,
+      request: Request,
+      headers: Headers,
+      param: Value,
+    ) => Promise<Out | Response>,
+    options: TokenPostOptions,
+  ): HttpRouteHandlers<Params, "POST" | "OPTIONS"> {
+    return {
+      OPTIONS: preflight,
+      POST: async ({ request, params }) => {
+        const headers = corsHeaders(request);
+        const grant = await activeGrant(request, headers, {
+          fresh: options.fresh ?? true,
+        });
+        if (!grant.ok) return grant.refusal;
+        const parsed = readParams(params, headers);
+        if (parsed instanceof Response) return parsed;
+        const body = await parseBody(request, schema, headers, options.limit);
+        if (!body.ok) return body.response;
+        return guarded(headers, async () => {
+          const result = await run(
+            grant.grant,
+            body.value,
+            request,
+            headers,
+            parsed.value,
+          );
+          return result instanceof Response
+            ? result
+            : json(out.parse(result), options.status ?? 200, headers);
+        });
+      },
+    };
+  }
+
   function tokenPost<T, Out>(
     schema: ParseableSchema<T>,
     out: ParseableSchema<Out>,
@@ -621,26 +667,15 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       request: Request,
       headers: Headers,
     ) => Promise<Out | Response>,
-    options: { limit?: number; status?: number; fresh?: boolean } = {},
+    options: TokenPostOptions = {},
   ): HttpRouteHandlers<Record<never, never>, "POST" | "OPTIONS"> {
-    return {
-      OPTIONS: preflight,
-      POST: async ({ request }) => {
-        const headers = corsHeaders(request);
-        const grant = await activeGrant(request, headers, {
-          fresh: options.fresh ?? true,
-        });
-        if (!grant.ok) return grant.refusal;
-        const body = await parseBody(request, schema, headers, options.limit);
-        if (!body.ok) return body.response;
-        return guarded(headers, async () => {
-          const result = await run(grant.grant, body.value, request, headers);
-          return result instanceof Response
-            ? result
-            : json(out.parse(result), options.status ?? 200, headers);
-        });
-      },
-    };
+    return tokenPostRoute(
+      schema,
+      out,
+      () => ({ value: undefined }),
+      run,
+      options,
+    );
   }
 
   /** `DELETE /api/capture/grant`: disable this Chrome installation. */
@@ -862,6 +897,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         );
       const response = await deps.browserEvidence(grant, {
         ...evidence,
+        ...(input?.evidenceShipment && { includeShipment: true }),
         ...(input?.trackingOrigins && {
           trackingOrigins: input.trackingOrigins,
         }),
@@ -930,41 +966,27 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   );
 
   /** `POST /api/capture/commands/$commandId/result`. */
-  const commandResult: HttpRouteHandlers<
-    { commandId: string },
-    "POST" | "OPTIONS"
-  > = {
-    OPTIONS: preflight,
-    POST: async ({ request, params }) => {
-      const headers = corsHeaders(request);
-      const grant = await activeGrant(request, headers);
-      if (!grant.ok) return grant.refusal;
-      if (!z.uuid().safeParse(params.commandId).success)
-        return refuse("invalid_payload", "Not a command id.", headers);
-      const body = await parseBody(
-        request,
-        browserAgentCommandResultInput,
-        headers,
-        512 * 1024,
-      );
-      if (!body.ok) return body.response;
-      return guarded(headers, async () => {
-        if (!deps.reportAgentCommand) {
-          return refuse(
-            "not_found",
-            "Browser agent command reporting is unavailable.",
-            headers,
-          );
-        }
-        const out = await deps.reportAgentCommand(
-          grant.grant,
-          params.commandId,
-          body.value,
-        );
-        return json(browserAgentCommandResultOut.parse(out), 200, headers);
-      });
+  const commandIdSchema = z.uuid();
+  const commandResult = tokenPostRoute(
+    browserAgentCommandResultInput,
+    browserAgentCommandResultOut,
+    ({ commandId }: { commandId: string }, headers) => {
+      const id = commandIdSchema.safeParse(commandId);
+      return id.success
+        ? { value: id.data }
+        : refuse("invalid_payload", "Not a command id.", headers);
     },
-  };
+    async (grant, input, _request, headers, commandId) => {
+      if (!deps.reportAgentCommand)
+        return refuse(
+          "not_found",
+          "Browser agent command reporting is unavailable.",
+          headers,
+        );
+      return deps.reportAgentCommand(grant, commandId, input);
+    },
+    { limit: 512 * 1024 },
+  );
 
   const researchHandoffResume: HttpRouteHandlers<
     { id: string },
@@ -1011,44 +1033,28 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   };
 
   /** `POST /api/capture/runs/$shortcode/intervention`: Side Panel sign-in/captcha handoff. */
-  const runIntervention: HttpRouteHandlers<
-    { shortcode: string },
-    "POST" | "OPTIONS"
-  > = {
-    OPTIONS: preflight,
-    POST: async ({ request, params }) => {
-      const headers = corsHeaders(request);
-      const grant = await activeGrant(request, headers);
-      if (!grant.ok) return grant.refusal;
-      const parsed = runShortcode.safeParse(params.shortcode);
-      if (!parsed.success)
-        return refuse("invalid_payload", "Not a Run shortcode.", headers);
-      const body = await parseBody(
-        request,
-        browserRunInterventionInput,
-        headers,
-      );
-      if (!body.ok) return body.response;
-      return guarded(headers, async () => {
-        if (!deps.runIntervention) {
-          return refuse(
-            "not_found",
-            "Run intervention is unavailable.",
-            headers,
-          );
-        }
-        const out = await deps.runIntervention(
-          grant.grant,
-          parsed.data,
-          body.value,
-          request.headers.get("origin")?.startsWith("chrome-extension://") ===
-            true &&
-            request.headers.get(BROWSER_GRANT_HEADER) === grant.grant.grantId,
-        );
-        return json(browserRunInterventionOut.parse(out), 200, headers);
-      });
+  const runIntervention = tokenPostRoute(
+    browserRunInterventionInput,
+    browserRunInterventionOut,
+    ({ shortcode }: { shortcode: string }, headers) => {
+      const parsed = runShortcode.safeParse(shortcode);
+      return parsed.success
+        ? { value: parsed.data }
+        : refuse("invalid_payload", "Not a Run shortcode.", headers);
     },
-  };
+    async (grant, input, request, headers, shortcode) => {
+      if (!deps.runIntervention)
+        return refuse("not_found", "Run intervention is unavailable.", headers);
+      return deps.runIntervention(
+        grant,
+        shortcode,
+        input,
+        request.headers.get("origin")?.startsWith("chrome-extension://") ===
+          true && request.headers.get(BROWSER_GRANT_HEADER) === grant.grantId,
+      );
+    },
+    {},
+  );
 
   const search = tokenPost(
     browserSearchInput,

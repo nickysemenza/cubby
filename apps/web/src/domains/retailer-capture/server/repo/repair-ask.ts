@@ -4,24 +4,16 @@ import {
 } from "@cubby/schemas/identifier-fields";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { productChoice } from "@cubby/schemas/repair-writes";
-import { and, eq, like, sql } from "drizzle-orm";
+import { and, eq, like } from "drizzle-orm";
 import { z } from "zod";
 
-import { memberClearedProductLink } from "~/domains/expense/server/repo/product-link-hold";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import type { Database } from "~/server/db";
-import { browserOrderLocator } from "~/server/db/browser-companion-schema";
 import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, purchase, runOperation } from "~/server/db/schema";
-import {
-  needsYouQuestion,
-  type NeedsYouQuestionAction,
-} from "~/server/db/tables/needs-you";
+import { runOperation } from "~/server/db/schema";
+import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 
-import { captureProductExpectedSql } from "./product-link-policy";
-import { memberOwnsPurchase } from "./purchase-scope";
 import { ASKED } from "./repair-retry";
 
 /** What a member can answer: save the order's page, choose the item's
@@ -164,36 +156,4 @@ export async function readRunAsks(
   return rows.map(({ asked }) => askedAbout.parse(asked));
 }
 
-/**
- * Whether a repair question's ask is still unsettled, while its member still
- * owns the purchase. False for a question that has closed by itself or for
- * any non-repair question.
- */
-export const openRepairAsk = () => sql<boolean>`EXISTS (
-  SELECT 1
-  FROM ${purchase}
-  LEFT JOIN ${expense} ON ${expense.id}::text = ${needsYouQuestion.metadata}->'repairAsk'->${"item"}->>'id'
-    AND ${expense.purchaseId} = ${purchase.id} AND ${notDeleted("Expense")}
-  WHERE (${needsYouQuestion.metadata} ? 'repairAsk')
-    AND ${purchase.id} = ${needsYouQuestion.primaryEntityId}
-    AND ${notDeleted("Purchase")}
-    AND ${memberOwnsPurchase({ ledgerPartyId: sql`${needsYouQuestion.memberPartyId}` })}
-    AND CASE WHEN (${needsYouQuestion.metadata}->'repairAsk') ? ${"item"} THEN ${expense.id} IS NOT NULL
-      AND ${expense.productId} IS NULL
-      AND ${captureProductExpectedSql(memberClearedProductLink)}
-    ELSE ${purchase.orderId} IS NOT DISTINCT FROM ${needsYouQuestion.metadata}->'repairAsk'->'order'->>'had'
-      AND (${purchase.orderId} IS NULL OR NOT EXISTS (
-        SELECT FROM ${browserOrderLocator}
-        WHERE ${browserOrderLocator.ledgerPartyId} = ${needsYouQuestion.memberPartyId}
-          AND ${browserOrderLocator.purchaseId} = ${purchase.id}
-          AND ${browserOrderLocator.detailUrl} = ${needsYouQuestion.metadata}->'repairAsk'->'order'->>'url'
-          AND ${browserOrderLocator.verifiedAt} IS NOT NULL))
-      AND NOT EXISTS (
-        SELECT FROM ${browserOrderLocator}
-        WHERE ${browserOrderLocator.ledgerPartyId} = ${needsYouQuestion.memberPartyId}
-          AND ${browserOrderLocator.vendorId} = ${purchase.vendorId}
-          AND ${browserOrderLocator.orderKey} = ${needsYouQuestion.metadata}->'repairAsk'->'order'->>'orderKey'
-          AND ${browserOrderLocator.detailUrl} <> ${needsYouQuestion.metadata}->'repairAsk'->'order'->>'url'
-          AND ${browserOrderLocator.detailUrl} IS DISTINCT FROM ${needsYouQuestion.metadata}->'repairAsk'->'order'->>'saved')
-    END
-)`;
+export { openRepairAsk } from "./repair-ask-open";

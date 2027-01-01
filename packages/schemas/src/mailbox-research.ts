@@ -1222,7 +1222,8 @@ export type ScopedPositionIndex = {
   readonly completedByKeyQuery: ReadonlyMap<string, MailboxScopedPosition>;
 };
 
-const scopedPositionKey = (key: string, query: string) => `${key}\0${query}`;
+export const scopedPositionKey = (key: string, query: string) =>
+  `${key}\0${query}`;
 
 /** Pre-index `coverage.scoped` once for O(1) repeated `currentScopedPositionFromIndex` lookups. */
 export const indexScopedPositions = (
@@ -1327,12 +1328,18 @@ export const mailSearchProgress = z.strictObject({
 });
 export type MailSearchProgress = z.infer<typeof mailSearchProgress>;
 
+export type MailSearchPriority = ReadonlyMap<
+  string,
+  { score: number } | { snoozed: true }
+>;
+
 /** Rank only existing targets. Preserve the order of page continuations.
  * Untouched queries return to current roster order when a charge gap closes. */
 export function orderedMailSearches<Q extends MailboxScopedQuery>(
   coverage: MailboxCoverage | null,
   targets: readonly Q[],
   recentChargeKeys: readonly string[] = [],
+  priorities?: MailSearchPriority,
 ) {
   const stored = new Map(
     (coverage?.scoped ?? []).map((entry, index) => [
@@ -1347,24 +1354,44 @@ export function orderedMailSearches<Q extends MailboxScopedQuery>(
       const position =
         saved?.entry.query === query.query ? saved.entry : undefined;
       const state = scopedPositionState(position);
+      const priority =
+        state === "not_started"
+          ? priorities?.get(scopedPositionKey(query.key, query.query))
+          : undefined;
+      const snoozed = priority !== undefined && "snoozed" in priority;
       const rank =
         state === "in_progress" ? -1 : (ranks.get(query.key) ?? ranks.size);
       return {
         query,
         state,
+        snoozed,
+        score: priority && "score" in priority ? priority.score : 0,
         rank,
         order: state === "in_progress" ? (saved?.index ?? index) : index,
       };
     })
-    .sort((a, b) => a.rank - b.rank || a.order - b.order);
+    .sort(
+      (a, b) =>
+        Number(b.state === "in_progress") - Number(a.state === "in_progress") ||
+        Number(a.snoozed) - Number(b.snoozed) ||
+        b.score - a.score ||
+        a.rank - b.rank ||
+        a.order - b.order,
+    );
 }
 
 export const summarizeMailSearchProgress = (
   coverage: MailboxCoverage | null,
   targets: readonly MailboxScopedQuery[],
   recentChargeKeys?: readonly string[],
+  priorities?: MailSearchPriority,
 ): MailSearchProgress => {
-  const states = orderedMailSearches(coverage, targets, recentChargeKeys);
+  const states = orderedMailSearches(
+    coverage,
+    targets,
+    recentChargeKeys,
+    priorities,
+  );
   const count = (kind: "vendor" | "charge" | "sender") => {
     const group = states.filter(({ query }) =>
       kind === "vendor"
@@ -1387,7 +1414,7 @@ export const summarizeMailSearchProgress = (
     senders: count("sender"),
     inProgress,
     nextPending: states
-      .filter(({ state }) => state === "not_started")
+      .filter(({ state, snoozed }) => state === "not_started" && !snoozed)
       .slice(0, PENDING_SAMPLE)
       .map(({ query }) => query),
   };

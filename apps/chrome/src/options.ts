@@ -23,6 +23,12 @@ import {
   CAPTURE_ORIGINS,
 } from "./capture-origins.ts";
 import { clipRunScope, type ClipResult, type ClipTargets } from "./clip.ts";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import {
+  TAB_WORK_PREFIX,
+  tabWorkKey,
+  type DocumentTabWork,
+} from "./background-tab-work.ts";
 import {
   carrierEligibility,
   isDenied,
@@ -579,6 +585,7 @@ async function render() {
   await Promise.all([
     renderWaiting(ready && !question && !page?.detected?.challenge, version),
     renderAccess(state),
+    renderTabWork(state, grantId, () => version === revision),
     renderEvidenceControls(
       state,
       grantId,
@@ -587,6 +594,81 @@ async function render() {
       evidenceControls.signal,
     ),
   ]);
+}
+
+async function renderTabWork(
+  state: ExtensionState,
+  grant: string | null,
+  current: () => boolean,
+) {
+  const section = byId("browser-work");
+  section.hidden = true;
+  if (!state.connection || !grant) return;
+  const tab = await currentTab();
+  if (
+    tab?.id === undefined ||
+    !tab.url ||
+    tab.pendingUrl ||
+    isDenied(tab.url, state)
+  )
+    return;
+  const key = tabWorkKey(tab.id);
+  const trace = (await chrome.storage.session.get(key))[key] as
+    | DocumentTabWork
+    | undefined;
+  if (!trace || trace.grantId !== grant || !current()) return;
+  if ((await sha256Hex(tab.url)) !== trace.locationHash) return;
+  // Chrome proves the same main-frame document, even when a reload kept the URL.
+  const [frame] = await chrome.scripting
+    .executeScript({
+      target: { tabId: tab.id, documentIds: [trace.documentId] },
+      func: () => null,
+    })
+    .catch(() => []);
+  const live = await currentTab();
+  if (
+    !current() ||
+    !frame ||
+    live?.id !== tab.id ||
+    live.url !== tab.url ||
+    live.pendingUrl
+  )
+    return;
+  const origin = state.connection.origin;
+  const actions = element("div", { className: "actions" });
+  actions.append(
+    link(
+      new URL(`/runs/${encodeURIComponent(trace.run)}`, origin).href,
+      "Open Run",
+    ),
+  );
+  if (trace.target)
+    actions.append(
+      link(
+        new URL(`/${encodeURIComponent(trace.target.shortcode)}`, origin).href,
+        trace.target.label,
+      ),
+    );
+  section.replaceChildren(
+    element("strong", { text: trace.step }),
+    element("span", { text: "You control this tab" }),
+    actions,
+  );
+  if (trace.lastCarrierEventDay !== undefined)
+    section.append(
+      element("small", {
+        text: `Last tracking event: ${shortDate(trace.lastCarrierEventDay) ?? "None recorded"}`,
+      }),
+    );
+  if (trace.commandId) {
+    const step = element("details");
+    step.append(
+      element("summary", { text: "Browser step ID" }),
+      element("code", { text: trace.commandId }),
+    );
+    section.append(step);
+  }
+  section.hidden = false;
 }
 
 let waitingUrl = "";
@@ -2021,6 +2103,7 @@ function activityRows(
   const shown = [purchase, product, recipe, page && actionNote(page)];
   const saved = state.activity.map((record) => {
     const { entityShortcode: shortcode, orderId, retryOrigin } = record;
+    const browserCheck = shortcode && record.key === "evidence:" + shortcode;
     return {
       at: Date.parse(record.at),
       title: record.title,
@@ -2036,12 +2119,14 @@ function activityRows(
       problem: isProblem(record),
       facts: [
         record.kind === "background" &&
-        isProblem(record) &&
+        (isProblem(record) || browserCheck) &&
         record.detail &&
         !record.title.includes(record.detail)
           ? record.detail
           : null,
-        shortDate(record.at),
+        browserCheck
+          ? `${record.outcome === "saved" ? "Checked" : "Attempted"} ${new Date(record.at).toLocaleString()}`
+          : shortDate(record.at),
         money(record.total),
         record.enrichment,
         record.previews?.map((preview) => preview.title).join(", "),
@@ -2125,7 +2210,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
       )) ||
     (area === "session" &&
       Object.keys(changes).some(
-        (key) => key === "evidenceHandoff" || key.startsWith(SIGN_IN_TAB),
+        (key) =>
+          key === "evidenceHandoff" ||
+          key.startsWith(SIGN_IN_TAB) ||
+          key.startsWith(TAB_WORK_PREFIX),
       ))
   ) {
     if (renderQueued) return;
@@ -2203,6 +2291,7 @@ if (isSidePanel) {
   chrome.tabs.onActivated.addListener(() => scheduleTabRefresh());
   chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
     if (tab.active && (changeInfo.status === "complete" || changeInfo.url)) {
+      void render();
       scheduleTabRefresh();
     }
   });

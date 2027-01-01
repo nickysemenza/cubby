@@ -24,6 +24,7 @@ import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/pu
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { listRunTargetOutcomes } from "~/domains/run/server/repo/run-target";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import * as runFeature from "~/server/ai/run-feature";
 import { setCfEnv } from "~/server/cf-env";
@@ -1698,7 +1699,7 @@ describe("Capture Product research from a member’s accepted order", () => {
   });
 
   it.each(["recent", "backlog"] as const)(
-    "gives new public research a turn before serving reserved %s Capture work",
+    "gives public research three turns, then serves reserved %s Capture work ahead of a move up",
     async (age) => {
       const { grant, kettle, publicRun, item, itemOrder, otherProduct } =
         await setup(true);
@@ -1776,6 +1777,19 @@ describe("Capture Product research from a member’s accepted order", () => {
           .where(eq(run.id, started.id));
       }
       expect(recent.size).toBe(1);
+      const [remainingId] = recent;
+      const [remaining] = await q()
+        .select({ shortcode: product.shortcode })
+        .from(product)
+        .where(eq(product.id, parseEntityId("product", remainingId)));
+      if (!remaining) throw new Error("Expected one more public Product");
+      await mutateWorkPriority(ctx.db, ctx.actor, grant.member.ledgerPartyId, {
+        id: parseShortcodeFor("product", remaining.shortcode),
+        check: "product_category",
+        intent: "boost",
+        reason: "Synthetic priority",
+        revision: null,
+      });
       const reserved = await nextStart();
       expect(productCaptureInput.parse(reserved.input)).toMatchObject({
         publicRunId: null,

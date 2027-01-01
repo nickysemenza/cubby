@@ -48,6 +48,10 @@ const scheduledJobHistory = z.object({
     z.object({
       outcome: z.enum(["done", "failed"]),
       durationMs: z.number().nonnegative().nullable(),
+      /** Recorded finish, or start when the outcome has no finish time. */
+      at: z.iso.datetime().optional(),
+      /** Household maintenance receipt. Other jobs only expose aggregate Run history. */
+      runId: z.string().optional(),
     }),
   ),
   failed: z.number().int().nonnegative(),

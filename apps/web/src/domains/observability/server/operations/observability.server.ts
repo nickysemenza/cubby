@@ -49,6 +49,7 @@ import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
 import {
   readLiveWithNightSnapshot,
   readWithNightSnapshot,
+  type ScheduleRefresh,
 } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
@@ -105,16 +106,32 @@ export function memberPulse(
   forceRefresh = false,
   snapshotOptions?: Parameters<typeof readHouseholdPulse>[6],
 ) {
+  // A cold Calendar Feed object may schedule a refresh during initialization.
   return readHouseholdPulse(
     ctx.auth.userId,
     () => ctx.db,
-    () => inspectCalendarFeed(ctx.headers),
+    () =>
+      snapshotOptions?.readOnly
+        ? Promise.resolve(null)
+        : inspectCalendarFeed(ctx.headers),
     forceRefresh,
     !forceRefresh,
     isDirectMember(ctx.actorContext),
     snapshotOptions,
   );
 }
+
+function backgroundSnapshotResult<T>(snapshot: {
+  data: T;
+  meta: { computedAt: string | null; stale?: boolean };
+}) {
+  return {
+    data: snapshot.data,
+    computedAt: snapshot.meta.computedAt,
+    stale: snapshot.meta.stale,
+  };
+}
+
 export const observabilityHandlers = implementOperationDomain(
   observabilityContract,
   {
@@ -196,98 +213,67 @@ export const observabilityHandlers = implementOperationDomain(
         { nightForceRefresh: false },
       ),
     projectionFreshness: (ctx) => readProjectionFreshness(ctx.db),
-    backgroundOverview: (ctx, input) =>
-      readBackgroundOverview(
+    backgroundOverview: (ctx, input) => {
+      const snapshotOptions = (scheduleRefresh?: ScheduleRefresh) => ({
+        scheduleRefresh,
+        keepLastGood: true,
+        readOnly: input?.readOnly,
+      });
+      const snapshotPort =
+        <T>(key: string, schema: z.ZodType<T>, read: () => Promise<T>) =>
+        async (scheduleRefresh?: ScheduleRefresh) =>
+          backgroundSnapshotResult(
+            await readWithNightSnapshot(
+              key,
+              schema,
+              read,
+              input?.forceRefresh,
+              true,
+              ctx.db,
+              {
+                ...snapshotOptions(scheduleRefresh),
+                nightForceRefresh: false,
+              },
+            ),
+          );
+
+      return readBackgroundOverview(
         ctx.db,
         ctx.actorContext,
         {
-          readSources: async (scheduleRefresh) => {
-            const snap = await readWithNightSnapshot(
-              "sources",
-              sourcesOverviewData,
-              () =>
-                readSourcesOverview(ctx.db, {
-                  shopGate,
-                  parcelAccount,
-                  readProviderGates: () =>
-                    readAllProviderGates(ctx.db, () =>
-                      inspectCalendarFeed(ctx.headers),
-                    ),
-                }),
-              input?.forceRefresh,
-              true,
-              ctx.db,
-              {
-                nightForceRefresh: false,
-                scheduleRefresh,
-                keepLastGood: true,
-              },
-            );
-            return {
-              data: snap.data,
-              computedAt: snap.meta.computedAt,
-              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
-            };
-          },
-          readQuality: async (scheduleRefresh) => {
-            const snap = await readWithNightSnapshot(
-              "quality",
-              qualityOverviewData,
-              () => readQualityOverview(ctx.db),
-              input?.forceRefresh,
-              true,
-              ctx.db,
-              {
-                nightForceRefresh: false,
-                scheduleRefresh,
-                keepLastGood: true,
-              },
-            );
-            return {
-              data: snap.data,
-              computedAt: snap.meta.computedAt,
-              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
-            };
-          },
-          readPulse: async (scheduleRefresh) => {
-            const snap = await memberPulse(ctx, input?.forceRefresh, {
-              scheduleRefresh,
-              keepLastGood: true,
-              vitalsOnly: true,
-            });
-            return {
-              data: snap.data,
-              computedAt: snap.meta.computedAt,
-              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
-            };
-          },
-          readMailSearches: async (scheduleRefresh) => {
-            const snap = await readWithNightSnapshot(
-              "mail-searches",
-              mailboxSearchesSchema,
-              () => readMailboxSearches(ctx.db),
-              input?.forceRefresh,
-              true,
-              ctx.db,
-              {
-                nightForceRefresh: false,
-                scheduleRefresh,
-                keepLastGood: true,
-              },
-            );
-            return {
-              data: snap.data,
-              computedAt: snap.meta.computedAt,
-              stale: "stale" in snap.meta ? snap.meta.stale : undefined,
-            };
-          },
+          readSources: snapshotPort("sources", sourcesOverviewData, () =>
+            readSourcesOverview(ctx.db, {
+              shopGate,
+              parcelAccount,
+              readProviderGates: () =>
+                readAllProviderGates(
+                  ctx.db,
+                  input?.readOnly
+                    ? undefined
+                    : () => inspectCalendarFeed(ctx.headers),
+                ),
+            }),
+          ),
+          readQuality: snapshotPort("quality", qualityOverviewData, () =>
+            readQualityOverview(ctx.db),
+          ),
+          readPulse: async (scheduleRefresh) =>
+            backgroundSnapshotResult(
+              await memberPulse(ctx, input?.forceRefresh, {
+                ...snapshotOptions(scheduleRefresh),
+                vitalsOnly: true,
+              }),
+            ),
+          readMailSearches: snapshotPort(
+            "mail-searches",
+            mailboxSearchesSchema,
+            () => readMailboxSearches(ctx.db),
+          ),
           resolveParty: () => ctx.currentParty(),
         },
-        {
-          accountLimit: input?.accountLimit,
-          forceRefresh: input?.forceRefresh,
-        },
-      ),
+        input,
+      );
+    },
     vendorAccountOverview: (ctx, input) =>
       readVendorAccountOverview(
         ctx.db,

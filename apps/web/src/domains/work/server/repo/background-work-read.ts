@@ -318,6 +318,7 @@ type BackgroundWorkInput = {
   summary?: boolean;
   itemId?: string;
   groupKey?: string;
+  readOnly?: boolean;
 };
 
 const backgroundWorkSnapshotKey = (viewer: ActorContext) =>
@@ -352,6 +353,7 @@ export async function readBackgroundWorkSnapshot(
       backgroundWorkSnapshotKey(viewer),
       backgroundWorkDbSnapshotSchema,
       () => loadBackgroundWorkDbInputs(db, viewer, now),
+      { readOnly: input.readOnly },
     ),
   ]);
   return projectBackgroundWork(

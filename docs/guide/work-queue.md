@@ -1,7 +1,8 @@
 # One view of the work
 
-**Work** opens on **Decide** (`/work`). **Laptop** (`/work?tab=laptop`)
-groups unresolved orders by verified retailer account. **Engineering**
+**Work** opens the ledger (`/work`). Choose **Decide** (`/work?tab=decide`)
+for questions that need a member. **Chrome** (`/work?tab=laptop`) groups
+unresolved orders by verified retailer account. **Engineering**
 (`/work?tab=engineering`) shows extraction failures.
 **Changes** (`/work/handled`) remains available.
 `workQueue.status` gives Work its Priority badge (`alertCount`, as on Apple)
@@ -12,13 +13,15 @@ actions in place. Stuck work, schedules, shared limits, recent activity and
 goal progress live in **Background work** (`/system/background`).
 See [open work](#open-work) for routing.
 
-Work loads **Priority** first and groups optional questions below it. The
+Decide loads **Priority** first and groups optional questions below it. The
 inbox requests 50 groups at a time and keeps loading while you review. You
 can skip a group for this visit. Open **Record checks** to see missing
 evidence by cause. Opening one cause loads the affected records. A partial
 read leaves a retry option.
 
-Use **Review in Work** on a record to open its exact question. If that
+Under **How Cubby knows this**, choose **View work for this record** to open
+its ledger casebook (`/work?record=<shortcode>`). Use **Review in Work** on a
+question to open it directly. If that
 question closes or you lose access, the link stops there. **Copy for MCP**
 copies a read-only request with the question ID. The receiving client must
 sign in and read the current question with its own access. Copying the
@@ -26,13 +29,35 @@ request grants no permissions.
 
 | Surface                                | Purpose                                                                                                                                                          |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Decide (`/work`)                       | Member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.                                                                                    |
+| Ledger (`/work`)                       | Work in progress, open checks, waits, and work linked to a record.                                                                                               |
+| Decide (`/work?tab=decide`)            | Member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.                                                                                    |
 | Changes (`/work/handled`)              | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                                                                                  |
 | Background work (`/system/background`) | Shared limits, goal ledger, recent activity with "why" panel, stuck items, and drill-downs (`view=queue`, `mail`, `reconciliation`, `providers`, `jobs`, `map`). |
 | System → Runs (`/system/runs`)         | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                                                                                       |
 | Settings → Maintenance                 | Upkeep and one-off repairs.                                                                                                                                      |
 
-Work shows the next eligible time or the prerequisite it needs.
+## Reading the ledger
+
+Select a row to see why it ranked there, what evidence is missing and which
+attempts ran. The rank is a forecast. Mail and Chrome can run at the same
+time. Each checks its own permissions, limits and prerequisites before it
+starts. A completed store visit can leave an order open if the page didn't
+identify the exact order or item.
+
+Deadlines come first. Within a turn, Cubby weighs time waiting, purchase
+recency, capped value and the checks the step could resolve. Older orders
+can use a spare browser turn once per member per household day. A failed
+attempt waits for a retry opportunity or new evidence.
+
+- **Move up** follows the outcome into later steps until it's verified or
+  dismissed. Other checks on the same record keep their place.
+- **Snooze** stops new work just for this outcome. A shared visit can still
+  resolve it. Delivery checks and independent deadlines continue.
+- **Pause source** shows which mail searches will stop. Check the scope
+  before confirming. Undo uses the saved setting and checks for later edits.
+
+The score belongs to the record. A possible gain assumes the named check
+passes. Exemptions alone don't schedule work.
 
 ## Needs you questions (`NeedsYouQuestion`)
 
@@ -81,7 +106,7 @@ already exists, inspect its extraction or pending reconciliation. Check
 A conflicting or unproven account stays unassigned. Payment ownership cannot
 establish who placed the order.
 
-In Laptop, preview an Amazon order-history export or eBay transaction report.
+In Work → Chrome, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
 payouts, fees and refunds supply settlement evidence only.
 

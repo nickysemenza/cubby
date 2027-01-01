@@ -39,6 +39,7 @@ import {
 } from "~/domains/run/server/repo/run-control";
 import { preparedImportWaitingSql } from "~/domains/run/server/repo/run-execution";
 import { failOperationsForRun } from "~/domains/run/server/repo/run-operation";
+import { reconcileWorkPrioritiesAfterRepairRun } from "~/domains/work/server/repo/work-priority";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
@@ -251,6 +252,7 @@ async function reconcileSettledRunOnce(
             updatedAt: now,
           })
           .where(eq(runTable.id, scope.public.runId));
+        await reconcileWorkPrioritiesAfterRepairRun(tx, scope.public.runId);
         return "completed" as const;
       }
       const { failed } = await markRunFailed(txDb, {

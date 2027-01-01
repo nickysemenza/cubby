@@ -882,7 +882,8 @@ function summarizeQueue({
   pending,
   position,
   active,
-  enabled,
+  admitted,
+  unavailableReason,
 }: {
   controlledRun: MailCoverageRow["controlledRun"];
   running: boolean;
@@ -891,7 +892,8 @@ function summarizeQueue({
   /** Its place in the mailbox's queue, or null when the read did not rank it. */
   position: number | null;
   active: { id: MailCoverageRow["queue"]["runId"]; status: string } | undefined;
-  enabled: boolean;
+  admitted: boolean;
+  unavailableReason: string | null;
 }): MailCoverageRow["queue"] {
   const controlledActive =
     controlledRun &&
@@ -904,14 +906,14 @@ function summarizeQueue({
     (controlledRun.status === "running" || controlledRun.imports.running > 0);
   const controlledPaused =
     controlledActive && !controlledRunning && !controlledRun.queued;
+  const paused = active && active.status !== "running" && (pending || admitted);
   return {
     state:
       running || controlledRunning
         ? "running"
         : controlledActive && controlledRun.queued
           ? "queued"
-          : controlledPaused ||
-              (pending && active && active.status !== "running")
+          : controlledPaused || paused
             ? "paused"
             : pending
               ? "queued"
@@ -919,17 +921,17 @@ function summarizeQueue({
     position: controlledActive && controlledRun.queued ? 1 : position,
     runId: controlledActive
       ? controlledRun.id
-      : running || (pending && active?.status !== "running")
+      : running || paused
         ? (active?.id ?? null)
         : null,
     reason: controlledPaused
       ? "Selected work is paused; open its Run for recovery."
-      : !enabled && !controlledActive
-        ? "Automatic import is off; discovery can still search and classify mail."
-        : active && active.status !== "running"
-          ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
-          : controlledActive && controlledRun.queued
-            ? "Waiting for active work to finish."
+      : paused
+        ? `Discovery is ${active.status.replaceAll("_", " ")}; open its Run for recovery.`
+        : controlledActive && controlledRun.queued
+          ? "Waiting for active work to finish."
+          : unavailableReason && !controlledActive
+            ? unavailableReason
             : position !== null
               ? "Position among pending targeted queries in this mailbox; new-mail checks may run between searches."
               : pending
@@ -1193,7 +1195,8 @@ export async function loadMailSearchState(
       failureCode: run.failureCode,
       activeQueryKey: sql<
         string | null
-      >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,
+      >`coalesce(${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey',
+        ${run.progress} #>> '{discoveryScope,key}')`,
     })
     .from(run)
     .where(
@@ -1232,7 +1235,7 @@ async function loadMailCoverage(
 
   // Run coverage reads sequentially so MCP's 1-connection bounded-stale pool
   // (3s acquire timeout) never queues parallel scans into connection timeouts.
-  const allMembers = await listMemberMailboxes(db);
+  const allMembers = await listMemberMailboxes(db, true);
   const members = input.mailboxId
     ? allMembers.filter((member) => member.mailboxId === input.mailboxId)
     : allMembers;
@@ -2090,24 +2093,31 @@ export function buildCoverageRowShells(params: {
     const active = activeRun
       ? { ...activeRun, id: runShortcode.parse(activeRun.id) }
       : undefined;
-
-    const ordered = orderedMailSearches(
-      coverage,
-      target?.scopedQueries ?? [],
-      target?.recentChargeKeys,
-    );
+    const enabled = settings.enabledMailboxes.includes(member.mailboxId);
+    const unavailableReason = !enabled
+      ? "Automatic discovery is off for this mailbox."
+      : settings.historyEnabledAt === null
+        ? "Automatic mail history is off."
+        : null;
+    const ordered = unavailableReason
+      ? []
+      : orderedMailSearches(
+          coverage,
+          target?.scopedQueries ?? [],
+          target?.recentChargeKeys,
+          target?.searchPriorities,
+        );
     // Positions count all pending targeted queries, including unmatched-charge queries.
     const pendingPositions = new Map<string, number>();
     let pendingCount = 0;
-    for (const { query, state } of ordered) {
-      if (state === "done") continue;
+    for (const { query, state, snoozed } of ordered) {
+      if (state === "done" || snoozed) continue;
       const id = scopedQueryCacheKey(query);
       pendingCount += 1;
       if (!pendingPositions.has(id)) pendingPositions.set(id, pendingCount);
     }
     // A pending cursor is not proof that the worker is processing this query now.
     const activeQueryKey = active?.activeQueryKey;
-    const enabled = settings.enabledMailboxes.includes(member.mailboxId);
     // Charges belong to the member; one mailbox row carries them so totals add up.
     const firstMailbox = isFirstMailbox(member);
     return vendors.map((row) => {
@@ -2159,17 +2169,19 @@ export function buildCoverageRowShells(params: {
         if (p !== undefined && (position === null || p < position))
           position = p;
       }
-      const running =
-        active?.status === "running" &&
+      const admitted =
         !!activeQueryKey &&
         queries.some((query) => query.key === activeQueryKey);
       const queue = summarizeQueue({
         controlledRun,
-        running,
-        pending: ranked ? position !== null : complete < queries.length,
+        running: admitted && active?.status === "running",
+        pending:
+          !unavailableReason &&
+          (ranked ? position !== null : complete < queries.length),
         position,
         active,
-        enabled,
+        admitted,
+        unavailableReason,
       });
       const charges = firstMailbox
         ? vendorCharges.get(`${row.shortcode}/${member.ledgerPartyId}`)

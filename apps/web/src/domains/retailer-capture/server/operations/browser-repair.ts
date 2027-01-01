@@ -86,6 +86,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
@@ -127,6 +128,7 @@ import {
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { reconcileWorkPrioritiesAfterRepairRun } from "~/domains/work/server/repo/work-priority";
 import { encodeBase64 } from "~/lib/base64";
 import { runDecisionChoice } from "~/server/ai/decision-model";
 import { EMBEDDED_IMAGE_MAX_BYTES } from "~/server/ai/policy/decision-choice";
@@ -234,6 +236,10 @@ import { refuseUnderLaterReceipt } from "../repo/order-number-guard";
 import { addTrackingFindings } from "../repo/order-tracking";
 import { ORDER_READING } from "../repo/printed-counts";
 import { repairProductSources } from "../repo/product-evidence";
+import {
+  PURCHASE_REPAIR_PICK,
+  type PurchaseRepairPick,
+} from "../repo/purchase-repair-priority";
 import {
   currentRepairTarget,
   isOrderRepair,
@@ -537,6 +543,7 @@ type RepairStartOptions = {
     admission?: RepairAdmission;
     search?: OrderSearch;
     researchGrantId?: string;
+    pick?: PurchaseRepairPick;
   };
 };
 
@@ -608,6 +615,15 @@ function admitRepairRun(
       clientKey: scheduled?.clientKey ?? null,
       seeded: options?.initialObservation,
     });
+    if (scheduled?.pick)
+      await insertOperation(tx, {
+        runId,
+        operationId: PURCHASE_REPAIR_PICK,
+        kind: PURCHASE_REPAIR_PICK,
+        inputFingerprint: scheduled.clientKey,
+        state: "completed",
+        result: scheduled.pick,
+      });
     return { runId, runShortcode, created: true };
   });
 }
@@ -1758,31 +1774,29 @@ async function loadProductRepairContextBranch(
 ): Promise<PurchaseRepairContextResult> {
   const q = repositoryQueries(db);
   const productId = parseEntityId("product", input.productId);
+  const brandName = q
+    .select({ name: vendor.name })
+    .from(vendor)
+    .where(and(eq(vendor.id, product.brandId), notDeleted(vendor)));
   const [prodRow] = await q
     .select({
       id: product.id,
       shortcode: product.shortcode,
       name: product.name,
-      brandId: product.brandId,
+      brand: sql<string | null>`(${brandName})`,
       notes: product.notes,
       hasImage: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
     })
     .from(product)
-    .where(and(eq(product.id, productId), notDeleted(product)))
-    .limit(1);
+    .where(and(eq(product.id, productId), notDeleted(product)));
   if (!prodRow) {
     throw createAppError("PRODUCT_NOT_FOUND", "Target Product was not found.");
   }
-  const [[brandRow], [extRows, evRows]] = await Promise.all([
-    prodRow.brandId
-      ? q
-          .select({ name: vendor.name })
-          .from(vendor)
-          .where(and(eq(vendor.id, prodRow.brandId), notDeleted(vendor)))
-          .limit(1)
-      : Promise.resolve([]),
-    repairProductSources(db, member.ledgerPartyId, productId),
-  ]);
+  const [extRows, evRows] = await repairProductSources(
+    db,
+    member.ledgerPartyId,
+    productId,
+  );
   const listingUrls = [
     ...new Set(
       [
@@ -1801,7 +1815,7 @@ async function loadProductRepairContextBranch(
       id: prodRow.id,
       shortcode: prodRow.shortcode,
       name: prodRow.name,
-      brand: brandRow?.name ?? null,
+      brand: prodRow.brand,
       notes: prodRow.notes ?? null,
       hasImage: Boolean(prodRow.hasImage),
       listingUrls,
@@ -2712,29 +2726,16 @@ export async function repairImageSources(
   const ids = await resolveLiveShortcodes(db, keys, "image");
   if (ids.size !== keys.length)
     throw unsupported("Some staged media is no longer available.");
-  const reservations = await repositoryQueries(db)
-    .select({
-      imageId: browserMediaReservation.imageId,
-      grantId: browserMediaReservation.grantId,
-      key: imageTable.key,
-      contentType: browserMediaReservation.contentType,
-      byteLength: browserMediaReservation.byteLength,
-    })
-    .from(browserMediaReservation)
+  const reservations = await liveMemberReservations(db, {
+    ...reservationMediaFields,
+    imageId: browserMediaReservation.imageId,
+    key: imageTable.key,
+  })
     .innerJoin(imageTable, eq(imageTable.id, browserMediaReservation.imageId))
-    .innerJoin(
-      browserCompanionGrant,
-      eq(browserCompanionGrant.id, browserMediaReservation.grantId),
-    )
     .where(
       and(
+        liveReservationFor(loaded.member),
         inArray(browserMediaReservation.imageId, [...ids.values()]),
-        eq(browserCompanionGrant.userId, loaded.member.userId),
-        eq(browserCompanionGrant.ledgerPartyId, loaded.member.ledgerPartyId),
-        eq(browserMediaReservation.userId, loaded.member.userId),
-        eq(browserMediaReservation.ledgerPartyId, loaded.member.ledgerPartyId),
-        isNull(browserMediaReservation.consumedAt),
-        isNull(browserCompanionGrant.revokedAt),
         notDeleted(imageTable),
       ),
     );
@@ -3564,36 +3565,54 @@ type BoundCover = {
   linked: boolean;
 };
 
-/** The unused upload of a photo by this member, while its browser may write. */
-const liveReservation = (
+const reservationMediaFields = {
+  grantId: browserMediaReservation.grantId,
+  contentType: browserMediaReservation.contentType,
+  byteLength: browserMediaReservation.byteLength,
+};
+
+function liveMemberReservations<T extends SelectedFields>(
   db: Database,
-  member: CaptureMember,
-  imageId: ImageId,
-) =>
-  repositoryQueries(db)
-    .select({
-      id: browserMediaReservation.id,
-      grantId: browserMediaReservation.grantId,
-      contentType: browserMediaReservation.contentType,
-      byteLength: browserMediaReservation.byteLength,
-    })
+  fields: T,
+) {
+  return repositoryQueries(db)
+    .select(fields)
     .from(browserMediaReservation)
     .innerJoin(
       browserCompanionGrant,
       eq(browserCompanionGrant.id, browserMediaReservation.grantId),
-    )
+    );
+}
+
+function liveReservationFor(member: CaptureMember) {
+  return and(
+    eq(browserMediaReservation.userId, member.userId),
+    eq(browserMediaReservation.ledgerPartyId, member.ledgerPartyId),
+    isNull(browserMediaReservation.consumedAt),
+    eq(browserCompanionGrant.userId, member.userId),
+    eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
+    isNull(browserCompanionGrant.revokedAt),
+  );
+}
+
+/** The unused upload of a photo by this member, while its browser may write. */
+function liveReservation(
+  db: Database,
+  member: CaptureMember,
+  imageId: ImageId,
+) {
+  return liveMemberReservations(db, {
+    id: browserMediaReservation.id,
+    ...reservationMediaFields,
+  })
     .where(
       and(
+        liveReservationFor(member),
         eq(browserMediaReservation.imageId, imageId),
-        eq(browserMediaReservation.userId, member.userId),
-        eq(browserMediaReservation.ledgerPartyId, member.ledgerPartyId),
-        isNull(browserMediaReservation.consumedAt),
-        eq(browserCompanionGrant.userId, member.userId),
-        eq(browserCompanionGrant.ledgerPartyId, member.ledgerPartyId),
-        isNull(browserCompanionGrant.revokedAt),
       ),
     )
     .limit(1);
+}
 
 /** Null when the staged photo is gone or cannot be bound any more. */
 export async function bindCoverPhoto(
@@ -4642,6 +4661,14 @@ export const purchaseRepairLifecycle: RunPurposeLifecycle = {
   targets: async () => [],
   handOff: async () => {},
   beforeCoordinatorAdmission: carrySavedPage,
-  cancelled: (tx, { runId }) => closeOpenRepairWork(tx, runId),
-  failed: (tx, { runId }) => closeOpenRepairWork(tx, runId),
+  cancelled: settleStoppedRepair,
+  failed: settleStoppedRepair,
 };
+
+async function settleStoppedRepair(
+  tx: Parameters<typeof closeOpenRepairWork>[0],
+  { runId }: { runId: RunId },
+) {
+  await closeOpenRepairWork(tx, runId);
+  await reconcileWorkPrioritiesAfterRepairRun(tx, runId);
+}

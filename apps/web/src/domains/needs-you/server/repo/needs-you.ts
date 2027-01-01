@@ -3,6 +3,7 @@ import type { NeedsYouDomain } from "@cubby/schemas/needs-you";
 import {
   and,
   eq,
+  getTableColumns,
   gte,
   inArray,
   like,
@@ -14,11 +15,19 @@ import {
 } from "drizzle-orm";
 
 import { openRepairAsk } from "~/domains/retailer-capture/server/repo/repair-ask";
+import { reconcilePublishedWorkPriorities } from "~/domains/work/server/repo/work-priority";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { boundTransaction } from "~/server/db/helpers/core";
+import {
+  repositoryQueries,
+  repositoryTransactionOn,
+  repositoryTryEnrollBeforeCommitValidation,
+  type RepositoryQueryTransaction,
+} from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
+  isRepairQuestion,
   openQuestionForMember,
   needsYouQuestion,
   needsYouQuestionStatus,
@@ -128,27 +137,73 @@ export async function dismissNeedsYouByDedupeKeys(
   return (await closeNeedsYouQuestions(db, keys)).length;
 }
 
+const closedRepairTarget = {
+  repair: isRepairQuestion,
+  primaryEntity: needsYouQuestion.primaryEntity,
+  primaryEntityId: needsYouQuestion.primaryEntityId,
+};
+
+async function settleClosedRepairQuestions(
+  tx: RepositoryQueryTransaction,
+  rows: readonly {
+    repair: boolean;
+    primaryEntity: string;
+    primaryEntityId: string;
+  }[],
+) {
+  const purchases = rows.flatMap((row) =>
+    row.repair && row.primaryEntity === "purchase" ? [row.primaryEntityId] : [],
+  );
+  if (!purchases.length) return;
+  // A repair can replace an old question in the same transaction. Recheck
+  // after its final set of follow-ups has been written.
+  const enrolled = repositoryTryEnrollBeforeCommitValidation(tx, {
+    key: "work-priority-repair-questions",
+    items: purchases,
+    flush: settlePurchasePriorities,
+  });
+  if (!enrolled) await settlePurchasePriorities(tx, purchases);
+}
+
+const settlePurchasePriorities = (
+  tx: RepositoryQueryTransaction,
+  purchases: readonly string[],
+) => reconcilePublishedWorkPriorities(tx, "purchase", [...new Set(purchases)]);
+
+async function dismissOpenQuestions(db: Database, match: SQL | undefined) {
+  return repositoryTransactionOn(boundTransaction(db) ?? db, async (tx) => {
+    const rows = await tx
+      .update(needsYouQuestion)
+      .set({
+        status: needsYouQuestionStatus.enum.dismissed,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          match,
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      )
+      .returning({
+        id: needsYouQuestion.id,
+        updatedAt: needsYouQuestion.updatedAt,
+        ...closedRepairTarget,
+      });
+    await settleClosedRepairQuestions(tx, rows);
+    return rows;
+  });
+}
+
 /** Closes the open ones and says which, for {@link reopenNeedsYouQuestion}. */
 export async function closeNeedsYouQuestions(
   db: Database,
   keys: readonly string[],
 ) {
-  const rows = await repositoryQueries(db)
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        sql`${needsYouQuestion.dedupeKey} = ANY(${textArrayParam(keys)})`,
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning({
-      id: needsYouQuestion.id,
-      updatedAt: needsYouQuestion.updatedAt,
-    });
+  if (!keys.length) return [];
+  const rows = await dismissOpenQuestions(
+    db,
+    sql`${needsYouQuestion.dedupeKey} = ANY(${textArrayParam(keys)})`,
+  );
   return rows.map(({ id, updatedAt }) => ({
     id,
     updatedAt: updatedAt.toISOString(),
@@ -232,7 +287,6 @@ export async function dismissNeedsYouForRecord(
   const includeAlerts = options.includeAlerts ?? !guarded;
   const includeMissingFacts = options.includeMissingFacts ?? !guarded;
   const conditions = [
-    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
     or(
       and(
         eq(needsYouQuestion.primaryEntity, entity),
@@ -258,15 +312,7 @@ export async function dismissNeedsYouForRecord(
     conditions.push(
       sql`NOT coalesce(${needsYouQuestion.metadata} ? 'missingFact', false)`,
     );
-  const rows = await repositoryQueries(db)
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.dismissed,
-      updatedAt: new Date(),
-    })
-    .where(and(...conditions))
-    .returning({ id: needsYouQuestion.id });
-  return rows.length;
+  return (await dismissOpenQuestions(db, and(...conditions))).length;
 }
 
 /** Which open questions a member's read or answer covers. */
@@ -355,32 +401,41 @@ export async function countOpenNeedsYouQuestions(
   };
 }
 
-/** Marks a question answered by a member. */
+/** Records a member's answer or dismissal of a question. */
 export async function markNeedsYouAnswered(
   db: Database,
   input: {
     id: string;
     actionId: string;
     userId: string;
+    status?: "answered" | "dismissed";
   },
 ): Promise<NeedsYouQuestionRow | null> {
-  const [row] = await repositoryQueries(db)
-    .update(needsYouQuestion)
-    .set({
-      status: needsYouQuestionStatus.enum.answered,
-      answeredActionId: input.actionId,
-      answeredByUserId: input.userId,
-      answeredAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(needsYouQuestion.id, input.id),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    )
-    .returning();
-  return row ?? null;
+  return repositoryTransactionOn(boundTransaction(db) ?? db, async (tx) => {
+    const [closed] = await tx
+      .update(needsYouQuestion)
+      .set({
+        status: input.status ?? needsYouQuestionStatus.enum.answered,
+        answeredActionId: input.actionId,
+        answeredByUserId: input.userId,
+        answeredAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(needsYouQuestion.id, input.id),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      )
+      .returning({
+        ...getTableColumns(needsYouQuestion),
+        repair: isRepairQuestion,
+      });
+    if (!closed) return null;
+    await settleClosedRepairQuestions(tx, [closed]);
+    const { repair: _repair, ...row } = closed;
+    return row;
+  });
 }
 
 export function purchaseSettlementReviews(tx: Database, purchaseId: string) {

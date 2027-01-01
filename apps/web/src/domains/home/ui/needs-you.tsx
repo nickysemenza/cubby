@@ -178,6 +178,7 @@ function NeedsYouRows() {
           </span>
           <Link
             to="/work"
+            search={{ tab: "decide" }}
             className="shrink-0 rounded-chip text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           >
             Review in Work
@@ -188,7 +189,11 @@ function NeedsYouRows() {
           {summary.isFetching ? (
             "Updating questions…"
           ) : (
-            <Link to="/work" className="text-link hover:underline">
+            <Link
+              to="/work"
+              search={{ tab: "decide" }}
+              className="text-link hover:underline"
+            >
               Open Work to review remaining questions.
             </Link>
           )}
@@ -197,6 +202,7 @@ function NeedsYouRows() {
       {priority.length > 0 && laterGroups > 0 ? (
         <Link
           to="/work"
+          search={{ tab: "decide" }}
           className="w-fit rounded-chip px-0.5 text-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-md:inline-flex max-md:min-h-11 max-md:items-center"
         >
           {countLabel(laterGroups, "more group", { formatted: true })} in Work

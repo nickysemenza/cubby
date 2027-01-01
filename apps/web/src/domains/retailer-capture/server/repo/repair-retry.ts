@@ -1,9 +1,11 @@
 import { browserCommandStatus } from "@cubby/schemas/browser-repair";
 import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
-import { and, eq, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, notInArray, sql, type SQL } from "drizzle-orm";
 
 import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import { householdDateTime, householdLocalDate } from "~/lib/household-date";
+import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
   browserCompanionGrant,
@@ -11,6 +13,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialTransactionAllocation,
   purchase,
@@ -19,13 +22,40 @@ import {
 } from "~/server/db/schema";
 
 import { unattendedSwitchHint } from "./itemization-switch";
+import { PURCHASE_REPAIR_PICK } from "./purchase-repair-priority";
 
 /** No browser took the page, unlike one that was slow or failed. */
 export const BROWSER_AWAY = "browser_away";
 /** The kind of the operation that keeps what a repair Run asked. */
 export const ASKED = "browser.repair_ask";
 
-export const WINDOW_DAYS = 30;
+const WINDOW_DAYS = 30;
+export const recentPurchase = sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`;
+export const historicalPick = sql`EXISTS (SELECT 1 FROM ${runOperation} pick
+  WHERE pick."runId" = ${outer(run.id)} AND pick.kind = ${PURCHASE_REPAIR_PICK}
+    AND pick.result @> '{"resource":"browser","historical":true}'::jsonb)`;
+
+/** One older browser attempt per member and household day. Check again
+ * under the existing purchase admission lock before creating the Run. */
+export async function hasHistoricalRepairTurn(
+  db: Database,
+  member: LedgerPartyId,
+  now: Date,
+) {
+  const [used] = await repositoryQueries(db)
+    .select({ id: run.id })
+    .from(run)
+    .where(
+      and(
+        eq(run.ledgerPartyId, member),
+        gte(run.createdAt, householdDateTime(householdLocalDate(now))),
+        historicalPick,
+      ),
+    )
+    .limit(1);
+  return !used;
+}
+
 /** Whether a payment for the purchase is recorded. */
 export const paid = sql<boolean>`EXISTS (SELECT 1 FROM ${financialTransactionAllocation} paid
   WHERE paid."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("paid")})`;
@@ -69,7 +99,7 @@ export const repairsKeepStopping = (member: SQL | LedgerPartyId) =>
     SELECT ${householdDaySql(run.createdAt)} = ${today}
       AND (${notInArray(run.status, [running, completed, cancelled])}
         OR (${eq(run.status, completed)} AND ${readNothing})) AS stopped
-    FROM ${run} WHERE ${startedRepairs(member)}
+    FROM ${run} WHERE ${startedRepairs(member)} AND NOT ${historicalPick}
     ORDER BY ${run.createdAt} DESC, ${run.id} DESC LIMIT 2) recent)`;
 /** Each purchase with a lost Run. Cubby tries it again twice, `due` at the next
  * poll and then on a later day. After that, or once its member started one that
@@ -103,11 +133,13 @@ export const waitingForChromeFor = (
 ) => sql`(SELECT ${outer(purchase.id)}, tried."lastRun",
     CASE WHEN NOT tried.over AND ${unattendedSwitchHint(sql`tried.member`)} AND (${paid} OR tried.confirmed)
       AND (tried.found OR ${outer(purchase.orderId)} IS NOT NULL)
-      AND ${outer(purchase.date)} >= current_date - ${WINDOW_DAYS}::int
+      AND ${outer(purchase.date)} IS NOT NULL
       AND cardinality(tried.browsers) < 2 AND NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} gone
         WHERE gone.id::text = ANY(tried.browsers) AND gone."revokedAt" IS NOT NULL)
     THEN 'Waiting for Chrome. It was away when Cubby went to read this order, so no items were saved. Cubby tries again by itself '
-      || CASE WHEN tried.due AND NOT ${repairsKeepStopping(sql`tried.member`)}
+      || CASE WHEN ${outer(purchase.date)} < current_date - ${WINDOW_DAYS}::int
+        THEN 'when Chrome has a spare daily turn for an older purchase. '
+        WHEN tried.due AND NOT ${repairsKeepStopping(sql`tried.member`)}
         THEN 'the next time Chrome is open between 7:00 and 22:45. '
         ELSE 'tomorrow, or the next time Chrome is open after that. ' END
       || 'To go sooner, open Chrome and choose Reconcile now on this purchase. '

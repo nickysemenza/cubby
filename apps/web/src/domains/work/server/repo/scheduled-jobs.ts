@@ -11,7 +11,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
-import { sql, type SQL } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -35,6 +35,7 @@ import {
 } from "~/lib/schedule-descriptors";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isoTimestampSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {
   CronGateJobRecord,
@@ -54,10 +55,6 @@ const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
 ];
 
 const ERROR_TEXT_MAX_CHARS = 16 * 1024;
-
-/** A `timestamp` as ISO text with `Z`; raw driver strings carry no zone. */
-const isoText = (expression: SQL): SQL =>
-  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /** Credentials are scrubbed before the diagnostic length cap. */
 const errorText = (raw: string | null | undefined) =>
@@ -331,7 +328,15 @@ function jobHistory(
           ? "failed"
           : runOutcome(run.status);
       if (outcome !== "done" && outcome !== "failed") continue;
-      samples.push({ outcome, durationMs: run.durationMs });
+      const at = run.endedAt ?? run.startedAt;
+      samples.push({
+        outcome,
+        durationMs: run.durationMs,
+        ...(at ? { at } : {}),
+        ...(run.purpose === runPurpose.enum.maintenance
+          ? { runId: parseShortcodeFor("run", run.shortcode) }
+          : {}),
+      });
       if (samples.length === 10) break;
     }
     return samples.length > 0
@@ -348,12 +353,14 @@ function jobHistory(
     return null;
   const projected = projectCronJob(record);
   const failed = record.lastStatus === "error";
+  const at = msIso(record.lastFinishedAtMs ?? record.lastStartedAtMs);
   return {
     basis: "scheduler",
     samples: [
       {
         outcome: failed ? "failed" : "done",
         durationMs: projected.lastDurationMs,
+        ...(at ? { at } : {}),
       },
     ],
     failed: Number(failed),
@@ -370,7 +377,7 @@ export async function loadScheduledJobRuns(
       SELECT purpose, shortcode, status,
         CASE WHEN status = ${runStatus.enum.running} THEN "liveProgress"->>'phase' END AS "livePhase",
         CASE WHEN status = ${runStatus.enum.running} THEN coalesce("liveProgress"->>'detail', "liveProgress"->>'currentItem') END AS "liveDetail",
-        ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
+        ${isoTimestampSql(sql`"startedAt"`)} AS "startedAt", ${isoTimestampSql(sql`"endedAt"`)} AS "endedAt",
         "failureCode", "dispatchError", progress->>'waitingUntil' AS "waitingUntil",
         CASE WHEN "endedAt" IS NOT NULL
           THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs",
@@ -727,6 +734,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
  */
 export async function readScheduledJobsSnapshot(
   db: Database,
+  options?: { readOnly?: boolean },
 ): Promise<ScheduledJobs> {
   const now = new Date();
   const [gate, runsSnap] = await Promise.all([
@@ -735,6 +743,7 @@ export async function readScheduledJobsSnapshot(
       "scheduled-jobs:runs",
       scheduledJobRunsSnapshotSchema,
       async () => ({ runs: await loadScheduledJobRuns(db) }),
+      options,
     ),
   ]);
   const observedAt = runsSnap.meta.fromCache

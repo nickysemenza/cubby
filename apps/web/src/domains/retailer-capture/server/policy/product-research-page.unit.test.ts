@@ -6,6 +6,8 @@ import {
   exactListingFacts,
   exactProductHistoryOrder,
   observedProductHistoryViews,
+  orderLineHasSubstitution,
+  orderListingAsinConflicts,
   orderedProductListing,
   orderVariantHints,
 } from "./product-research-page";
@@ -473,5 +475,151 @@ describe("Capture Product evidence", () => {
     expect(
       exactListingFacts(blue, listing, expected, sku, {}, confirmed),
     ).toContainEqual(expect.objectContaining({ field: "identifier" }));
+  });
+
+  it("holds substituted order lines (including Substitution:, Replacement for, and cues above the title) and conflicting Amazon ASIN links", () => {
+    const substituted = page(order, {
+      kind: "order",
+      text: `${title}\nSubstituted with Rival Kettle\nSynthetic Mug\nCast Iron Pan`,
+    });
+    expect(
+      orderLineHasSubstitution(substituted, title, [
+        "Synthetic Mug",
+        "Cast Iron Pan",
+      ]),
+    ).toBe(true);
+    // Adjacent item sharing an ambiguous substitution line is held conservatively.
+    expect(
+      orderLineHasSubstitution(substituted, "Synthetic Mug", [
+        title,
+        "Cast Iron Pan",
+      ]),
+    ).toBe(true);
+    // Non-adjacent item in the same order is unaffected.
+    expect(
+      orderLineHasSubstitution(substituted, "Cast Iron Pan", [
+        title,
+        "Synthetic Mug",
+      ]),
+    ).toBe(false);
+
+    const colonSubstitution = page(order, {
+      kind: "order",
+      text: `${title}\nSubstitution: Rival Kettle`,
+    });
+    expect(orderLineHasSubstitution(colonSubstitution, title, [])).toBe(true);
+
+    const replacementFor = page(order, {
+      kind: "order",
+      text: `Replacement for ${title}`,
+    });
+    expect(orderLineHasSubstitution(replacementFor, title, [])).toBe(true);
+
+    const cueAboveTitle = page(order, {
+      kind: "order",
+      text: `Substituted item\n${title}`,
+    });
+    expect(orderLineHasSubstitution(cueAboveTitle, title, [])).toBe(true);
+
+    expect(
+      orderListingAsinConflicts(
+        "https://www.amazon.com/dp/B0SYNWFM02",
+        "B0SYNWFM01",
+      ),
+    ).toBe(true);
+    expect(
+      orderListingAsinConflicts(
+        "https://www.amazon.com/dp/B0SYNWFM01",
+        "B0SYNWFM01",
+      ),
+    ).toBe(false);
+    expect(orderListingAsinConflicts(listing, "B0SYNWFM01")).toBe(false);
+  });
+
+  it("verifies package net weight and Amazon ASIN while protecting weighted items from size writes", () => {
+    const amazonListing = "https://www.amazon.com/dp/B0SYNWFM01";
+    const groceryNode = {
+      "@type": "Product",
+      name: "Synthetic Rolled Oats",
+      brand: { name: "Synthetic Harvest" },
+      sku: "B0SYNWFM01",
+      size: "32 oz",
+      gtin14: gtin,
+    };
+    const groceryPage = page(amazonListing, {
+      origin: "https://www.amazon.com",
+      title: "Synthetic Rolled Oats",
+      headings: ["Synthetic Rolled Oats"],
+      text: [
+        "Brand: Synthetic Harvest",
+        "Net Weight: 32 oz",
+        "ASIN: B0SYNWFM01",
+        "UPC: 036000291452",
+      ].join("\n"),
+      jsonLdSummary: JSON.stringify(groceryNode),
+    });
+    const packaged = exactListingFacts(
+      groceryPage,
+      amazonListing,
+      {
+        title: "Synthetic Rolled Oats",
+        color: null,
+        size: null,
+        sku: "B0SYNWFM01",
+        gtin: null,
+      },
+      { sku: "B0SYNWFM01" },
+    );
+    expect(packaged).toContainEqual(
+      expect.objectContaining({
+        field: "size",
+        value: "32 oz",
+        proof: "exact_variant",
+        excerpt: "Net Weight: 32 oz",
+      }),
+    );
+
+    const conflictingWeight = page(amazonListing, {
+      ...groceryPage,
+      text: groceryPage.text + "\nSize: 16 oz",
+    });
+    expect(
+      exactListingFacts(
+        conflictingWeight,
+        amazonListing,
+        {
+          title: "Synthetic Rolled Oats",
+          color: null,
+          size: null,
+          sku: "B0SYNWFM01",
+          gtin: null,
+        },
+        { sku: "B0SYNWFM01" },
+      ),
+    ).not.toContainEqual(expect.objectContaining({ field: "size" }));
+
+    const weighted = exactListingFacts(
+      groceryPage,
+      amazonListing,
+      {
+        title: "Synthetic Rolled Oats",
+        color: null,
+        size: null,
+        sku: "B0SYNWFM01",
+        gtin: null,
+        weighted: true,
+      },
+      { sku: "B0SYNWFM01" },
+    );
+    expect(weighted).not.toContainEqual(
+      expect.objectContaining({ field: "size" }),
+    );
+    expect(weighted).toContainEqual(
+      expect.objectContaining({
+        field: "brand",
+        value: "Synthetic Harvest",
+        proof: "exact_variant",
+      }),
+    );
   });
 });

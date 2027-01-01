@@ -44,7 +44,11 @@ import {
   RecordAiSummary,
   recordOpeningOf,
 } from "../record-header";
-import { RecordQualityProvider, useQualityAssessment } from "../record-quality";
+import {
+  QualityTally,
+  RecordQualityProvider,
+  useQualityAssessment,
+} from "../record-quality";
 import { similarSection } from "../record-relations";
 import { isTracedEntity } from "../record-trace-strip";
 import { sectionActionsFor } from "../section-actions";
@@ -851,6 +855,11 @@ function PageSheet<E extends GenericDetailEntity>({
                     />
                   </div>
                 ))}
+                {entity === "product" ? (
+                  <div className="record-page-side-block">
+                    <QualityTally />
+                  </div>
+                ) : null}
                 <div id={sideId} className="contents">
                   {sideSections}
                   <div

@@ -1,10 +1,14 @@
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import {
+  mailImportControlsMetadata,
   mailImportSettings,
   type MailImportSettings,
+  type MailSourceChange,
+  type SetHouseholdReceiptLookupInput,
   type SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { account } from "~/server/db/auth.schema";
@@ -20,25 +24,63 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { appSettings, email, ledgerParty } from "~/server/db/retained-tables";
+import { createAppError } from "~/server/errors/app-error";
 import {
   requestDerivedRefresh,
   requestTargetSweep,
 } from "~/server/generic/derived/repo/write-capture";
 
 const HISTORICAL_EMAIL_QUALITY_REFRESH_LIMIT = 250;
+const MAIL_IMPORT_CONTROLS_ID = "2ac935c1-a30a-4f15-b9d6-b17ecbb54b57";
+const mailSettingsId = eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID);
+const controlsRow = alias(appSettings, "mailImportControls");
+// A previous worker can save the same switch values in the same millisecond.
+// The row's writing transaction distinguishes those saves too.
+const settingsRevision = sql<string>`extract(epoch from ${appSettings.updatedAt})::text || '/' || ${appSettings}.xmin::text`;
+
+function validateSourceChange(
+  enabled: boolean,
+  wasEnabled: boolean,
+  current: { revision: string; pauseReason: string | null } | undefined,
+  change: MailSourceChange | undefined,
+) {
+  if (!change) return;
+  if ((current?.revision ?? null) !== change.revision || enabled === wasEnabled)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The source setting changed. Refresh it and try again.",
+    );
+  if (change.intent === "pause" ? enabled : !enabled || !current?.pauseReason)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The source has no matching pause to undo.",
+    );
+}
 
 export async function readMailImportSettings(
   db: RepositoryQueryInput,
   lock = false,
 ): Promise<MailImportSettings> {
   const query = getDb(db)
-    .select({ metadata: appSettings.metadata })
+    .select({ metadata: appSettings.metadata, controls: controlsRow.metadata })
     .from(appSettings)
-    .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
-  const [row] = lock ? await query.for("update") : await query;
-  return row
-    ? mailImportSettings.parse(row.metadata)
-    : mailImportSettings.parse({ enabledMailboxes: [] });
+    .leftJoin(
+      controlsRow,
+      and(
+        eq(controlsRow.id, MAIL_IMPORT_CONTROLS_ID),
+        eq(sql`${controlsRow.metadata}->>'settingsRevision'`, settingsRevision),
+      ),
+    )
+    .where(mailSettingsId);
+  const [row] = lock
+    ? await query.for("update", { of: appSettings })
+    : await query;
+  const settings = mailImportSettings.parse(
+    row ? row.metadata : { enabledMailboxes: [] },
+  );
+  return row?.controls
+    ? { ...settings, ...mailImportControlsMetadata.parse(row.controls) }
+    : settings;
 }
 
 export const mailImportEnabled = async (
@@ -48,24 +90,58 @@ export const mailImportEnabled = async (
 ) =>
   (await readMailImportSettings(db, lock)).enabledMailboxes.includes(mailboxId);
 
+async function lockMailImportSettings(db: Database) {
+  await getDb(db)
+    .insert(appSettings)
+    .values({ id: MAIL_IMPORT_SETTINGS_ID, metadata: { enabledMailboxes: [] } })
+    .onConflictDoNothing();
+  await getDb(db)
+    .select({ id: appSettings.id })
+    .from(appSettings)
+    .where(mailSettingsId)
+    .for("update");
+  // Read both rows after acquiring the lock. A joined locking read could see
+  // an older controls row if it had to wait for a concurrent write to commit.
+  return readMailImportSettings(db);
+}
+
+async function writeMailImportSettings(
+  tx: Database,
+  { mailboxControls, historyControl, ...settings }: MailImportSettings,
+) {
+  const [row] = await getDb(tx)
+    .update(appSettings)
+    .set({ metadata: settings, updatedAt: new Date() })
+    .where(mailSettingsId)
+    .returning({ settingsRevision });
+  if (!mailboxControls && !historyControl) return;
+  const metadata = {
+    settingsRevision: row!.settingsRevision,
+    ...(mailboxControls && { mailboxControls }),
+    ...(historyControl && { historyControl }),
+  };
+  await getDb(tx)
+    .insert(appSettings)
+    .values({ id: MAIL_IMPORT_CONTROLS_ID, metadata })
+    .onConflictDoUpdate({
+      target: appSettings.id,
+      set: { metadata, updatedAt: new Date() },
+    });
+}
+
 export async function setMailImport(
   db: Database,
   input: SetMailImportInput,
 ): Promise<MailImportSettings> {
   return withTransactionDatabase(db, async (tx) => {
-    await getDb(tx)
-      .insert(appSettings)
-      .values({
-        id: MAIL_IMPORT_SETTINGS_ID,
-        metadata: { enabledMailboxes: [] },
-      })
-      .onConflictDoNothing();
-    const [row] = await getDb(tx)
-      .select({ metadata: appSettings.metadata })
-      .from(appSettings)
-      .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID))
-      .for("update");
-    const current = mailImportSettings.parse(row?.metadata);
+    const current = await lockMailImportSettings(tx);
+    const change = input.sourceControl;
+    validateSourceChange(
+      input.enabled,
+      current.enabledMailboxes.includes(input.mailboxId),
+      current.mailboxControls?.[input.mailboxId],
+      change,
+    );
     const others = current.enabledMailboxes.filter(
       (id) => id !== input.mailboxId,
     );
@@ -74,36 +150,55 @@ export async function setMailImport(
       enabledMailboxes: input.enabled
         ? [...others, input.mailboxId].sort()
         : others,
+      mailboxControls: {
+        ...current.mailboxControls,
+        [input.mailboxId]: {
+          revision: crypto.randomUUID(),
+          pauseReason: change?.intent === "pause" ? change.reason : null,
+        },
+      },
     };
-    await getDb(tx)
-      .update(appSettings)
-      .set({ metadata: next, updatedAt: new Date() })
-      .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
+    await writeMailImportSettings(tx, next);
     return next;
   });
 }
 
-export async function setHistoricalMailImport(db: Database, enabled: boolean) {
+export async function setHistoricalMailImport(
+  db: Database,
+  enabled: boolean,
+  change?: MailSourceChange,
+) {
   await withTransactionDatabase(db, async (tx) => {
-    await getDb(tx)
-      .insert(appSettings)
-      .values({
-        id: MAIL_IMPORT_SETTINGS_ID,
-        metadata: { enabledMailboxes: [] },
-      })
-      .onConflictDoNothing();
-    const settings = await readMailImportSettings(tx, true);
-    const historyEnabledAt = enabled
+    const settings = await lockMailImportSettings(tx);
+    validateSourceChange(
+      enabled,
+      settings.historyEnabledAt !== null,
+      settings.historyControl,
+      change,
+    );
+    let historyEnabledAt = enabled
       ? (settings.historyEnabledAt ?? new Date().toISOString())
       : null;
+    if (change?.intent === "undo") {
+      const previousEnabledAt = settings.historyControl?.previousEnabledAt;
+      if (!previousEnabledAt)
+        throw createAppError(
+          "MAIL_REQUEST_REFUSED",
+          "The previous mail history setting could not be verified.",
+        );
+      historyEnabledAt = previousEnabledAt;
+    }
+    await writeMailImportSettings(tx, {
+      ...settings,
+      historyEnabledAt,
+      historyControl: {
+        revision: crypto.randomUUID(),
+        pauseReason: change?.intent === "pause" ? change.reason : null,
+        previousEnabledAt:
+          change?.intent === "pause" ? settings.historyEnabledAt : null,
+      },
+    });
     if (historyEnabledAt !== settings.historyEnabledAt) {
-      await getDb(tx)
-        .update(appSettings)
-        .set({
-          metadata: { ...settings, historyEnabledAt },
-          updatedAt: new Date(),
-        })
-        .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
       const affected = await getDb(tx)
         .select({ id: email.id })
         .from(email)
@@ -177,7 +272,7 @@ export function supportsReceiptLookup(connection: { scope: string | null }) {
 
 export async function setHouseholdReceiptLookup(
   db: Database,
-  input: SetMailImportInput,
+  input: SetHouseholdReceiptLookupInput,
   owner: { userId: UserId; ledgerPartyId: LedgerPartyId },
 ): Promise<void> {
   await withTransactionDatabase(db, async (tx) => {
@@ -198,14 +293,7 @@ export async function setHouseholdReceiptLookup(
       .for("share");
     if (!party)
       throw new Error("This Gmail mailbox is not connected to this member.");
-    await getDb(tx)
-      .insert(appSettings)
-      .values({
-        id: MAIL_IMPORT_SETTINGS_ID,
-        metadata: { enabledMailboxes: [] },
-      })
-      .onConflictDoNothing();
-    const current = await readMailImportSettings(tx, true);
+    const current = await lockMailImportSettings(tx);
     const [connection, duplicate] = await receiptLookupConnections(
       tx,
       input.mailboxId,
@@ -222,15 +310,9 @@ export async function setHouseholdReceiptLookup(
     const granted = new Set(current.householdReceiptLookupConnections);
     if (input.enabled) granted.add(connection.connectionId);
     else granted.delete(connection.connectionId);
-    await getDb(tx)
-      .update(appSettings)
-      .set({
-        metadata: {
-          ...current,
-          householdReceiptLookupConnections: [...granted].sort(),
-        },
-        updatedAt: new Date(),
-      })
-      .where(eq(appSettings.id, MAIL_IMPORT_SETTINGS_ID));
+    await writeMailImportSettings(tx, {
+      ...current,
+      householdReceiptLookupConnections: [...granted].sort(),
+    });
   });
 }

@@ -47,9 +47,9 @@ it("uses recorded settled runs as the failure denominator and preserves missing 
     failed: 2,
     settled: 3,
     samples: [
-      { outcome: "done", durationMs: 500 },
-      { outcome: "failed", durationMs: null },
-      { outcome: "failed", durationMs: 500 },
+      { outcome: "done", durationMs: 500, at: "2026-03-04T12:00:00.500Z" },
+      { outcome: "failed", durationMs: null, at: "2026-03-04T12:01:00.000Z" },
+      { outcome: "failed", durationMs: 500, at: "2026-03-04T12:02:00.500Z" },
     ],
   });
   const orphan = result.jobs.find((job) => job.key === "orphan-run-reconcile");

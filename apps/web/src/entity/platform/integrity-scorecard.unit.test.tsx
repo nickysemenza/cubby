@@ -147,7 +147,7 @@ describe("IntegrityScorecard", () => {
       .closest("tr") as HTMLElement;
     expect(
       within(orderConflict).getByRole("link", { name: "Review in Work" }),
-    ).toHaveAttribute("href", "/work");
+    ).toHaveAttribute("href", "/work?tab=decide");
     const livenessRow = within(invariantsTable)
       .getByText("Referential liveness")
       .closest("tr") as HTMLElement;
@@ -164,7 +164,7 @@ describe("IntegrityScorecard", () => {
     expect(within(vendorRow).getByText("5")).toBeVisible();
     expect(
       within(vendorRow).getByRole("link", { name: "Review in Work" }),
-    ).toHaveAttribute("href", "/work");
+    ).toHaveAttribute("href", "/work?tab=decide");
 
     const coverageTable = screen.getByRole("table", {
       name: "Coverage backlogs",

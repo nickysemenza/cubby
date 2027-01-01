@@ -8,8 +8,15 @@ import {
   browserHostMatchesDomain,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
-import { eq, and, asc, desc, isNotNull, sql } from "drizzle-orm";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import {
+  CARRIER_TRACKING_CHECK,
+  workOutcomeKey,
+  type WorkPriority,
+} from "@cubby/schemas/work-priority";
+import { eq, and, asc, desc, isNotNull, sql, type SQL } from "drizzle-orm";
 
+import { isForbiddenBrowserHost } from "~/domains/retailer-capture/server/policy/browser-policy";
 import { registrableDomain } from "~/domains/retailer-capture/server/policy/domain-scope";
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
 import { memberOwnsPurchase } from "~/domains/retailer-capture/server/repo/purchase-scope";
@@ -33,6 +40,29 @@ import {
 const trackingTemplateSql = sql<
   string | null
 >`${vendor.agentHints}->>'trackingUrlTemplate'`;
+
+export { CARRIER_TRACKING_CHECK };
+
+/** Keep the approval fingerprint stable across discovery, claims and readback. */
+export function carrierTargetBinding(row: {
+  shipmentId: string;
+  purchaseId: string;
+  carrierId: string;
+  carrierName: string;
+  trackingNumber: string | null;
+}) {
+  const { shipmentId, purchaseId, carrierId, carrierName, trackingNumber } =
+    row;
+  return sha256Hex(
+    JSON.stringify({
+      shipmentId,
+      purchaseId,
+      carrierId,
+      carrierName,
+      trackingNumber,
+    }),
+  );
+}
 
 // A historical import can create a new row for an expired tracking number.
 // Prefer the parcel's own dates. The purchase dates an otherwise undated label.
@@ -83,41 +113,66 @@ function resolveCarrierDestination(
   };
 }
 
-/** Only a live, member-owned Purchase shipment with a configured carrier template can be read. */
-export async function readBrowserCarrierTarget(
+const carrierTargetFields = {
+  shipmentId: shipment.id,
+  purchaseId: purchase.id,
+  carrierId: vendor.id,
+  carrierName: vendor.name,
+  trackingNumber: shipment.trackingNumber,
+  purchaseDate: purchase.date,
+  trackingUrlTemplate: trackingTemplateSql,
+};
+
+function memberCarrierTargets(
   db: Database,
   member: CaptureMember,
-  shipmentCode: string,
-  scope: { origin?: string },
+  filter: SQL | undefined,
 ) {
-  if (!scope.origin) return null;
-  const [record] = await repositoryQueries(db)
+  return repositoryQueries(db)
     .select({
-      purchaseDate: purchase.date,
-      trackingUrlTemplate: trackingTemplateSql,
-      shipmentId: shipment.id,
-      purchaseId: purchase.id,
-      carrierId: vendor.id,
-      carrierName: vendor.name,
-      trackingNumber: shipment.trackingNumber,
+      ...carrierTargetFields,
+      code: shipment.shortcode,
+      label: shipment.name,
     })
     .from(shipment)
     .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
     .innerJoin(vendor, eq(shipment.carrierId, vendor.id))
     .where(
       and(
-        eq(shipment.shortcode, shipmentCode),
-        eq(shipment.purpose, "incoming"),
         memberOwnsPurchase(member),
         notDeleted(shipment),
         notDeleted(purchase),
         notDeleted(vendor),
+        eq(shipment.purpose, "incoming"),
+        filter,
       ),
-    )
-    .for("share", { of: [shipment, purchase, vendor] })
-    .limit(1);
+    );
+}
+
+/** Only a live, member-owned Purchase shipment with a configured carrier template can be read. */
+export async function readBrowserCarrierTarget(
+  db: Database,
+  member: CaptureMember,
+  shipmentCode: string,
+  scope: { origin?: string; inspect?: true },
+) {
+  if (!scope.origin) return null;
+  const lookup = memberCarrierTargets(
+    db,
+    member,
+    eq(shipment.shortcode, shipmentCode),
+  ).limit(1);
+  const [record] = await (scope.inspect
+    ? lookup
+    : lookup.for("share", { of: [shipment, purchase, vendor] }));
   if (!record || !record.trackingNumber) return null;
-  const { purchaseDate, trackingUrlTemplate, ...row } = record;
+  const {
+    code: _code,
+    label: _label,
+    purchaseDate,
+    trackingUrlTemplate,
+    ...row
+  } = record;
   const resolved = resolveCarrierDestination(
     row.carrierName,
     trackingUrlTemplate,
@@ -128,17 +183,17 @@ export async function readBrowserCarrierTarget(
   const state = (await loadShipmentDeliveryStates(db, [row.shipmentId])).get(
     row.shipmentId,
   );
-  if (
-    !currentParcel(
-      state,
-      purchaseDate,
-      shiftPlainDate(householdLocalDate(), -30),
-    )
-  )
-    return null;
+  const eligible = currentParcel(
+    state,
+    purchaseDate,
+    shiftPlainDate(householdLocalDate(), -30),
+  );
+  if (!eligible && !scope.inspect) return null;
   return {
     row,
+    eligible,
     origin: resolved.origin,
+    lastEventDay: state?.lastEventDay ?? null,
     target: {
       kind: "carrier_tracking" as const,
       destinationUrl: resolved.destination.href,
@@ -179,57 +234,51 @@ export async function carrierCandidates(
   member: CaptureMember,
   filter: {
     origins: readonly string[];
+    shipmentCode?: string;
   },
 ) {
-  const origins = new Set(filter.origins);
+  const origins = new Set(
+    filter.origins.filter(
+      (origin) => !isForbiddenBrowserHost(new URL(origin).hostname),
+    ),
+  );
   if (!origins.size) return [];
-  const cutoff = shiftPlainDate(householdLocalDate(), -30);
-  const rows = await repositoryQueries(db)
-    .select({
-      id: shipment.id,
-      code: shipment.shortcode,
-      purchaseDate: purchase.date,
-      name: vendor.name,
-      trackingUrlTemplate: trackingTemplateSql,
-      number: shipment.trackingNumber,
-    })
-    .from(shipment)
-    .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
-    .innerJoin(vendor, eq(shipment.carrierId, vendor.id))
-    .where(
-      and(
-        memberOwnsPurchase(member),
-        notDeleted(shipment),
-        notDeleted(purchase),
-        notDeleted(vendor),
-        eq(shipment.purpose, "incoming"),
-        isNotNull(shipment.trackingNumber),
-        sql`${trackingTemplateSql} is not null`,
-        // Keep an old order when a later scan or forecast can still qualify
-        // it. The shared lifecycle below decides which event actually counts.
-        sql`(${purchase.date} >= ${cutoff}::date or exists (
-          select 1 from "ShipmentObservation" o
-          where o."shipmentId" = ${shipment.id} and o."supersededById" is null
-            and ${shipmentObservationDaySql} >= ${cutoff}::date))`,
-      ),
-    )
-    .orderBy(desc(purchase.date), desc(shipment.id));
+  const today = householdLocalDate();
+  const cutoff = shiftPlainDate(today, -30);
+  const rows = await memberCarrierTargets(
+    db,
+    member,
+    and(
+      isNotNull(shipment.trackingNumber),
+      filter.shipmentCode === undefined
+        ? undefined
+        : eq(shipment.shortcode, filter.shipmentCode),
+      sql`${trackingTemplateSql} is not null`,
+      // Keep an old order when a later scan or forecast can still qualify
+      // it. The shared lifecycle below decides which event actually counts.
+      sql`(${purchase.date} >= ${cutoff}::date or exists (
+        select 1 from "ShipmentObservation" o
+        where o."shipmentId" = ${shipment.id} and o."supersededById" is null
+          and ${shipmentObservationDaySql} >= ${cutoff}::date))`,
+    ),
+  ).orderBy(desc(purchase.date), desc(shipment.id));
   // A page of newer closed or unsupported shipments must not hide open ones.
   // Batch lifecycle reads before applying the 30-day window. The grant fence
   // still revalidates the selected parcel and its number under lock.
   const candidates = rows.flatMap(
-    ({ id, code, name, trackingUrlTemplate, number, purchaseDate }) => {
-      if (!number) return [];
+    ({ code, label, trackingUrlTemplate, purchaseDate, ...row }) => {
+      if (!row.trackingNumber) return [];
       const resolved = resolveCarrierDestination(
-        name,
+        row.carrierName,
         trackingUrlTemplate,
-        number,
+        row.trackingNumber,
       );
       if (!resolved || !origins.has(resolved.origin)) return [];
       return [
         {
-          id,
+          row,
           code,
+          label,
           origin: resolved.origin,
           purchaseDate,
         },
@@ -238,11 +287,58 @@ export async function carrierCandidates(
   );
   const states = await loadShipmentDeliveryStates(
     db,
-    candidates.map((row) => row.id),
+    candidates.map(({ row }) => row.shipmentId),
   );
-  return candidates.filter((row) =>
-    currentParcel(states.get(row.id), row.purchaseDate, cutoff),
+  return Promise.all(
+    candidates.flatMap(({ row, ...candidate }) => {
+      const state = states.get(row.shipmentId);
+      if (!state || !currentParcel(state, candidate.purchaseDate, cutoff))
+        return [];
+      return [
+        carrierTargetBinding(row).then((binding) => ({
+          ...candidate,
+          binding,
+          state,
+        })),
+      ];
+    }),
   );
+}
+
+export function rankCarrierCandidates(
+  candidates: Awaited<ReturnType<typeof carrierCandidates>>,
+  outForDeliveryBindings: ReadonlySet<string>,
+  priorities: ReadonlyMap<string, WorkPriority>,
+) {
+  const today = householdLocalDate();
+  const live = candidates.map((row) => {
+    const { state } = row;
+    const outForDelivery =
+      state.status === "out_for_delivery" ||
+      outForDeliveryBindings.has(row.binding);
+    const dueEta = state.etaDay && state.etaDay <= today ? state.etaDay : null;
+    return {
+      ...row,
+      outForDelivery,
+      dueEta,
+      outcome: { id: row.code, check: CARRIER_TRACKING_CHECK },
+    };
+  });
+  return live
+    .flatMap((row) => {
+      const mode = priorities.get(workOutcomeKey(row.outcome))?.mode;
+      // A parcel's independent delivery deadline can still justify a visit.
+      if (mode === "snooze" && !row.outForDelivery && !row.dueEta) return [];
+      return [{ ...row, boosted: mode === "boost" }];
+    })
+    .sort(
+      (a, b) =>
+        Number(b.outForDelivery || !!b.dueEta) -
+          Number(a.outForDelivery || !!a.dueEta) ||
+        Number(b.boosted) - Number(a.boosted) ||
+        Number(b.outForDelivery) - Number(a.outForDelivery) ||
+        (a.dueEta ?? "9999").localeCompare(b.dueEta ?? "9999"),
+    );
 }
 
 function domainFromVendorWebsite(website: string | null): string | null {

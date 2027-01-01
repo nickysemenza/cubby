@@ -5,7 +5,9 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import type {
+  historicalMailImportInput,
   MailImportStatus,
+  SetHouseholdReceiptLookupInput,
   SetMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
 import { runStatus } from "@cubby/schemas/run-fields";
@@ -60,6 +62,12 @@ export async function mailImportStatusFor(
   );
   return {
     historicalEnabled: settings.historyEnabledAt !== null,
+    ...(settings.historyControl && {
+      historyControl: {
+        revision: settings.historyControl.revision,
+        pauseReason: settings.historyControl.pauseReason,
+      },
+    }),
     mailboxes: await withMailSearchProgress(
       context.db,
       target.party.id,
@@ -67,6 +75,7 @@ export async function mailImportStatusFor(
         mailboxId,
         label: `${name} · Gmail${connected.length > 1 ? ` ${index + 1}` : ""}`,
         enabled: settings.enabledMailboxes.includes(mailboxId),
+        control: settings.mailboxControls?.[mailboxId],
         householdReceiptLookup:
           settings.householdReceiptLookupConnections.includes(connectionId),
       })),
@@ -159,7 +168,7 @@ export async function startMemberControlledMailImport(
 
 export async function changeHouseholdReceiptLookup(
   context: AuthenticatedRequestContext,
-  input: SetMailImportInput,
+  input: SetHouseholdReceiptLookupInput,
 ): Promise<MailImportStatus> {
   requireMemberControl(context.actorContext);
   const target = await resolveTargetMemberLogin(context, input.member);
@@ -173,12 +182,12 @@ export async function changeHouseholdReceiptLookup(
 /** Parks or enables mailbox-history acquisition and wakes the discovery Pass. */
 export async function setMailHistory(
   context: AuthenticatedRequestContext,
-  enabled: boolean,
+  { enabled, sourceControl }: z.output<typeof historicalMailImportInput>,
 ): Promise<MailImportStatus> {
   requireMemberControl(context.actorContext);
   await memberParty(context);
   await withTransactionDatabase(context.db, async (tx) => {
-    await setHistoricalMailImport(tx, enabled);
+    await setHistoricalMailImport(tx, enabled, sourceControl);
   });
   return mailImportStatusFor(context);
 }

@@ -5,6 +5,7 @@ import {
   normalizeGtin,
 } from "@cubby/schemas/external-id";
 import type { ProductCaptureInput } from "@cubby/schemas/product-capture-research";
+import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
 
@@ -148,6 +149,7 @@ const orderedProduct = z.strictObject({
   size: z.string().nullable(),
   sku: z.string().nullable(),
   gtin: z.string().nullable(),
+  weighted: z.boolean().optional(),
 });
 type OrderedProduct = z.infer<typeof orderedProduct>;
 
@@ -215,6 +217,44 @@ export function orderedProductAxes(
     if (normalized) out[field] = normalized;
   }
   return out;
+}
+
+const SUBSTITUTION_CUE =
+  /\b(?:substituted(?:\s+(?:with|for|item))?|substitutions?|substitute(?:\s+(?:for|with|item))?|replaced(?:\s+(?:with|by))?|replacement(?:\s+(?:item|for))?|item\s+substituted|unavailable\s+item|out\s+of\s+stock)\b/iu;
+
+/**
+ * Whether the order page's section around this item shows a substitution or
+ * unavailability notice (above, on, or below the item line). Holding
+ * substituted lines avoids attributing another product's detail page.
+ */
+export function orderLineHasSubstitution(
+  page: BrowserCommandObservation,
+  title: string,
+  otherTitles: readonly string[],
+): boolean {
+  const evidence = orderItemEvidence(page, [page], title, otherTitles);
+  return [
+    ...evidence.own,
+    ...evidence.lines,
+    ...evidence.mine,
+    ...evidence.shared,
+  ].some((line) => SUBSTITUTION_CUE.test(line));
+}
+
+const ASIN_CODE = /^[A-Z0-9]{10}$/u;
+
+/**
+ * Whether an Amazon listing link's ASIN conflicts with an accepted ASIN SKU on
+ * the order line. Returns false when either side is not an Amazon ASIN.
+ */
+export function orderListingAsinConflicts(
+  listingUrl: string,
+  sku: string | null | undefined,
+): boolean {
+  const urlAsin = extractUrlAsin(listingUrl);
+  const candidate = sku?.trim().toUpperCase();
+  if (!urlAsin || !candidate || !ASIN_CODE.test(candidate)) return false;
+  return urlAsin !== candidate;
 }
 
 /** One exact label may authorize one listing. A shared link or a link in
@@ -332,6 +372,22 @@ export function exactListingFacts(
 
   const shown = (field: ListingField, value: string) =>
     visibleListingField(lines, field, value, { unique: false });
+  const shownAmazonAsin = (value: string) => {
+    const urlAsin = extractUrlAsin(address);
+    if (!urlAsin || urlAsin !== value.trim().toUpperCase()) return undefined;
+    const matches = lines.flatMap((line) => {
+      const printed = /^(?:- )?ASIN\s*(?::|\||#)\s*(.+?)\s*\|?$/iu
+        .exec(line)?.[1]
+        ?.trim();
+      return printed ? [{ printed, line }] : [];
+    });
+    const [first] = matches;
+    return first &&
+      first.line.length <= 300 &&
+      matches.every(({ printed }) => sameListingText(printed, value))
+      ? first.line
+      : undefined;
+  };
   const agrees =
     !!product &&
     !hints.ambiguous &&
@@ -343,7 +399,7 @@ export function exactListingFacts(
     listing.sku &&
     axes.sku &&
     sameListingText(listing.sku, axes.sku) &&
-    shown("sku", listing.sku) &&
+    (shown("sku", listing.sku) || shownAmazonAsin(listing.sku)) &&
     (["color", "size"] as const).every((field) => {
       const expected = knownVariant?.[field];
       return !expected || shown(field, expected);
@@ -371,6 +427,9 @@ export function exactListingFacts(
       });
   }
   for (const field of ["size", "color"] as const) {
+    // Weighted items (sold by variable weight such as produce in lb) never
+    // stamp a variable order weight onto a Product's fixed package size.
+    if (field === "size" && ordered.weighted) continue;
     const value = listing[field];
     const excerpt = value && shown(field, value);
     const orderedValue = axes[field];

@@ -41,8 +41,8 @@ async function requireDirectParty(
 
 export const machineryHandlers = implementOperationDomain(machineryContract, {
   healthDigest: async (ctx) => healthDigest.parse(await memberPulse(ctx)),
-  scheduledJobs: (context) =>
-    workRead(context.db, (db) => readScheduledJobsSnapshot(db)),
+  scheduledJobs: (context, input) =>
+    workRead(context.db, (db) => readScheduledJobsSnapshot(db, input)),
   backgroundWork: (context, input) =>
     workRead(context.db, async (db) => {
       try {

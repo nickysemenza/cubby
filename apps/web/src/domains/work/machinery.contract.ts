@@ -51,6 +51,7 @@ export const machineryContract = defineContract(
           .optional(),
         limit: z.number().int().min(1).max(100).default(50),
         cursor: z.string().max(256).optional(),
+        readOnly: z.boolean().optional(),
       }),
       output: backgroundWork,
       cache: { tags: [["machinery"], ["run"], ["workQueue"]] },
@@ -58,7 +59,7 @@ export const machineryContract = defineContract(
     scheduledJobs: query({
       description:
         "Read scheduled and recurring household jobs, their last observed outcomes, quiet-hours gates, and estimated Pacific cadence slots.",
-      input: z.strictObject({}),
+      input: z.strictObject({ readOnly: z.boolean().optional() }),
       output: scheduledJobs,
       cache: { tags: [], profile: "live-status" },
     }),

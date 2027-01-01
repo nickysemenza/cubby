@@ -11,6 +11,7 @@ import {
   retainedClassificationKeyPrefix,
   selectRetainedClassificationTargets,
 } from "~/domains/purchase-import/server/repo/gmail/retained-classification-admission";
+import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 
@@ -26,19 +27,24 @@ export async function admitRetainedMailClassification(
   if (await hasDailyRetainedClassificationRoster(db, day)) return;
   const targets = await selectRetainedClassificationTargets(db);
   if (!targets.length) return;
-  const allTargetIds = targets.map((item) => item.id);
-  const groups = groupBy(targets, (item) =>
-    JSON.stringify([item.ledgerPartyId, item.mailboxId]),
-  );
   await transaction(async (tx) => {
     if (
       quietHoursEnd() ||
       (await hasDailyRetainedClassificationRoster(tx, day))
     )
       return;
+    const { enabledMailboxes } = await readMailImportSettings(tx, true);
+    const enabled = new Set(enabledMailboxes);
+    const eligible = targets.filter(({ mailboxId }) => enabled.has(mailboxId));
+    const groups = groupBy(eligible, (item) =>
+      JSON.stringify([item.ledgerPartyId, item.mailboxId]),
+    );
     // Acquire all email-reconcile advisory locks in global sorted order before
     // any per-group Email row lock to preserve canonical lock ordering.
-    await lockReclassifyTargetEmails(tx, allTargetIds);
+    await lockReclassifyTargetEmails(
+      tx,
+      eligible.map((item) => item.id),
+    );
     for (const [mailbox, group] of Object.entries(groups)) {
       const [first] = group;
       if (!first) continue;

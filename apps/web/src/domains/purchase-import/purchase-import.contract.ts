@@ -314,7 +314,7 @@ export const purchaseImportContract = defineContract(
     setHouseholdReceiptLookup: mutation({
       description:
         "Allow targeted receipt lookup in one of your own connected Gmail mailboxes during a household member’s one-off investigation. Off by default. This setting is independent of daily import and history crawls.",
-      input: setMailImportInput,
+      input: setMailImportInput.omit({ sourceControl: true }),
       output: mailImportStatus,
       invalidates: ["runOnly"],
     }),

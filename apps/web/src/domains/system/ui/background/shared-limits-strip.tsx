@@ -286,6 +286,7 @@ export function SharedLimitsStrip({
           <span>Questions for you</span>
           <Link
             to="/work"
+            search={{ tab: "decide" }}
             className="rounded-chip text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             Decide

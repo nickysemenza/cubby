@@ -151,9 +151,11 @@ export function relationColumnVisibility(
         ];
       }),
   );
+  // Product rows carry their own quality beside the relationship evidence.
+  if (plan.target === "product") visibility.dataQuality = true;
   if (!declaredOnly || plan.columns === null) return visibility;
   const added = [
-    "dataQuality",
+    ...(plan.target === "product" ? [] : ["dataQuality"]),
     "machineryStage",
     ...relatedViews.map((view) => `related:${view.key}`),
   ].filter((id) => !plan.columns?.includes(id));
@@ -335,6 +337,7 @@ const EMBEDDED_TABLE_STATE = {
 } as const;
 
 const PURCHASED_COLUMN_PRIORITY = ["purchased", "dataQuality"] as const;
+const PRODUCT_COLUMN_PRIORITY = ["dataQuality"] as const;
 
 /** Where a receipt's totals sit, always in view. */
 const RECEIPT_COST_COLUMN = "cost";
@@ -403,8 +406,8 @@ type EntityRelationTableProps = {
   /** Whether rows from deeper levels show too: one switch for every view of the section. */
   descendants?: { included: boolean; setIncluded: (include: boolean) => void };
   /**
-   * Opens on the declared columns alone; quality, stage and preview columns
-   * wait in the column menu of the full view.
+   * Opens on the declared columns and Product quality. Other standard and
+   * preview columns wait in the column menu of the full view.
    */
   declaredOnly?: boolean;
   /**
@@ -887,7 +890,9 @@ function LiveEntityRelationTable({
       ? PURCHASED_COLUMN_PRIORITY
       : isReceipt
         ? (plan.columns ?? undefined)
-        : undefined,
+        : target === "product"
+          ? PRODUCT_COLUMN_PRIORITY
+          : undefined,
     overviewRowsOf: (total) => overviewRows(overviewLimit, total),
     tableStateOptions,
     hiddenFilterColumns,
@@ -1133,6 +1138,7 @@ function RelationPhoneRows({
         ? flexRender(cell.column.columnDef.cell, cell.getContext())
         : null;
     };
+    const quality = target === "product" ? drawn("dataQuality") : null;
     return {
       kind: "row",
       id,
@@ -1143,6 +1149,9 @@ function RelationPhoneRows({
         label
       ),
       detail: [
+        ...(quality === null
+          ? []
+          : [{ id: "dataQuality", node: <>Quality {quality}</> }]),
         ...facts
           .filter(
             ({ key }) =>

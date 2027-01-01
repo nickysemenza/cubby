@@ -30,7 +30,7 @@ export function HandledRoutePage() {
 const workRoute = getRouteApi("/_authenticated/work/");
 
 export function WorkRoutePage() {
-  const { from, cluster, question, tab, domain, piRecord, piRun } =
+  const { from, cluster, question, tab, domain, piRecord, piRun, ...ledger } =
     workRoute.useSearch();
   const navigate = workRoute.useNavigate();
   const isDuplicatesView = isLikelyDuplicatesCluster(cluster);
@@ -53,7 +53,7 @@ export function WorkRoutePage() {
         <>
           <Link
             to="/work"
-            search={domain ? { domain } : {}}
+            search={{ tab: "decide", domain }}
             className="text-link hover:underline"
           >
             Back to Needs you
@@ -93,14 +93,23 @@ export function WorkRoutePage() {
             })
           }
           onStarted={(run) =>
-            void navigate({ search: { piRun: runShortcode.parse(run) } })
+            void navigate({
+              search: { tab: "decide", piRun: runShortcode.parse(run) },
+            })
           }
           fromRetiredJobs={from === "jobs"}
-          tab={tab ?? "decide"}
+          tab={tab ?? (piRecord || piRun || domain ? "decide" : "ledger")}
+          ledger={ledger}
+          setLedger={(patch, replace) =>
+            void navigate({
+              replace,
+              search: (previous) => ({ ...previous, ...patch }),
+            })
+          }
           setTab={(next) =>
             void navigate({
               search: {
-                tab: next === "decide" ? undefined : next,
+                tab: next === "ledger" ? undefined : next,
                 ...(next === "decide" && domain ? { domain } : {}),
               },
             })

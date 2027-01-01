@@ -59,7 +59,7 @@ const fieldLabels = {
   brand: "Brand",
   category: "Category",
   model: "Model(?:\\s+(?:No\\.?|Number))?",
-  size: "Size",
+  size: "Size|Net\\s+(?:Weight|Wt\\.?)|Package\\s+Size",
   color: "Colou?r",
   sku: "(?:(?:Seller|Retailer)\\s+)?SKU",
   mpn: "(?:Manufacturer\\s+)?Part Number|MPN",

@@ -39,6 +39,7 @@ import {
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
+  browserTrackingRefreshIntervalMs,
   type BrowserCaptureMs,
   browserCaptureMs,
   type BrowserEvidenceClaim,
@@ -50,6 +51,11 @@ import {
   readEvidenceDocument,
   supportsBrowserEvidence,
 } from "./background-evidence.ts";
+import {
+  tabWorkKey,
+  type DocumentTabWork,
+  type TabWork,
+} from "./background-tab-work.ts";
 import {
   bareUrl,
   cubby,
@@ -313,8 +319,12 @@ export function relinquishTab(tabId: number) {
 }
 
 // Once a member visits the tab, returning to another tab never hands it back.
-if (typeof chrome !== "undefined")
+if (typeof chrome !== "undefined") {
   chrome.tabs?.onActivated?.addListener(({ tabId }) => relinquishTab(tabId));
+  chrome.tabs?.onRemoved?.addListener((tabId) => {
+    void chrome.storage.session.remove(tabWorkKey(tabId)).catch(() => {});
+  });
+}
 
 async function currentDocument(tabId: number) {
   const [frame] = await chrome.scripting
@@ -326,6 +336,20 @@ async function currentDocument(tabId: number) {
   return frame?.documentId
     ? { documentId: frame.documentId, url: frame.result }
     : null;
+}
+
+async function identifyTabWork(tabId: number, url: string, work: TabWork) {
+  const document = await currentDocument(tabId);
+  if (!document || document.url !== url) return;
+  const trace: DocumentTabWork = {
+    ...work,
+    documentId: document.documentId,
+    locationHash: await sha256Hex(url),
+  };
+  await chrome.storage.session.set({ [tabWorkKey(tabId)]: trace });
+  // A tab may have closed while its document identity was being calculated.
+  if (!(await chrome.tabs.get(tabId).catch(() => null)))
+    await chrome.storage.session.remove(tabWorkKey(tabId));
 }
 
 async function stillOwnDocument(tabId: number, documentId?: string) {
@@ -901,6 +925,7 @@ async function openGuardedBackgroundTab(options: {
   allowLoadingParcel?: boolean;
   beforeNavigate?: () => Promise<boolean>;
   command?: ClaimedAgentCommand;
+  work?: TabWork;
   evidenceTab?: {
     register: (id: number) => Promise<void>;
     owns: (id: number) => boolean;
@@ -1045,6 +1070,10 @@ async function openGuardedBackgroundTab(options: {
   ): Promise<GuardedTabOutcome> => {
     const arrived = await checkUrl(at, id);
     if (!arrived.ok) return arrived;
+    if (options.work && (options.evidenceTab?.owns(id) ?? agentTab === id)) {
+      // Diagnostics are independent of execution and never confer ownership.
+      await identifyTabWork(id, at, options.work).catch(() => {});
+    }
     if (!options.exactUrl)
       await waitForTabDom(
         id,
@@ -2152,6 +2181,18 @@ async function observeAgentPage(
       exactUrl: productResearchAddressCheck(command),
       claimToken,
       grantId: initiatingGrantId,
+      work: {
+        grantId: initiatingGrantId,
+        run: command.runShortcode,
+        commandId: command.id,
+        step:
+          command.kind === "reread"
+            ? "Reread page"
+            : command.kind === "follow"
+              ? "Follow link"
+              : "Read page",
+        ...(command.target && { target: command.target }),
+      },
       maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
     });
     if (!(await stillBound(command.url))) return false;
@@ -2299,7 +2340,7 @@ async function observeAgentPage(
           at: new Date().toISOString(),
           title: commandActivityTitle(command),
           outcome: "saved",
-          detail: bundle.title || command.url,
+          detail: bundle.title || displayDomain(command.url),
           entityShortcode: command.runShortcode,
         },
         initiatingGrantId,
@@ -2473,6 +2514,15 @@ async function executeEvidenceClaim(
     run: claim.run,
     lease: claim.lease,
   };
+  const work: TabWork = {
+    grantId,
+    run: claim.run,
+    step: "Check delivery progress",
+    ...(claim.shipment && {
+      target: { label: "Shipment", shortcode: claim.shipment.shortcode },
+      lastCarrierEventDay: claim.shipment.lastEventDay,
+    }),
+  };
   const localGrant = async (pausedHere = false) => {
     const state = await readState();
     return (
@@ -2532,6 +2582,19 @@ async function executeEvidenceClaim(
     outcome.acknowledged = true;
     if (!(await localGrant(paused))) return;
     outcome.verified = result.kind === "parcel_page" && !!ack.verifiedStatus;
+    const checkedAt = Date.now();
+    const status = result.kind === "parcel_page" ? ack.verifiedStatus : null;
+    const refreshMs = status ? browserTrackingRefreshIntervalMs(status) : null;
+    const next =
+      refreshMs === null
+        ? status === "delivered"
+          ? "Automatic checks ended"
+          : null
+        : "Earliest next check " +
+          new Date(checkedAt + refreshMs).toLocaleString() +
+          (status === "out_for_delivery"
+            ? " (out for delivery)"
+            : " (parcel still open)");
     const detail =
       result.kind === "parcel_page"
         ? (ack.verifiedStatus?.replaceAll("_", " ") ??
@@ -2555,10 +2618,10 @@ async function executeEvidenceClaim(
             ? scope
             : null,
         kind: "background",
-        at: new Date().toISOString(),
+        at: new Date(checkedAt).toISOString(),
         title: displayDomain(url) + " · " + detail,
         outcome: outcome.verified ? "saved" : "needs_human",
-        detail,
+        detail: next ?? detail,
         entityShortcode: claim.run,
       },
       grantId,
@@ -2598,6 +2661,7 @@ async function executeEvidenceClaim(
         await chrome.storage.session.remove(evidenceTabKey(slot));
         handedOff = true;
         await chrome.tabs.ungroup?.(ownedTab).catch(() => {});
+        await identifyTabWork(ownedTab, tab.url, work).catch(() => {});
         await rememberVerificationTab(grantId, ownedTab, tab.url, scope);
       }
     }
@@ -2632,6 +2696,7 @@ async function executeEvidenceClaim(
         taskId: `evidence:${claim.run}`,
         claimToken: claim.lease,
         grantId,
+        work,
         exactUrl,
         allowLoadingParcel: true,
         allowRootRedirect: true,
@@ -2894,6 +2959,7 @@ function claimAgentCommand(
     // Without skipImages Cubby hands out only what a member asked for.
     body: {
       ...evidence,
+      ...(evidence && { evidenceShipment: true }),
       skipImages: true,
       ...(supportsBrowserEvidence && { productResearch: true }),
       ...(BROWSER_TARGET === "chrome" && { researchHandoff: true }),
@@ -3092,7 +3158,9 @@ export async function runAgentCommands(
     }
     const outcome = await next.done;
     if (outcome?.acknowledged) reported += 1;
-    if (!outcome?.verified || resumeParcel) break;
+    // The server recorded this attempt and owns its retry timing. Other
+    // eligible parcels can still use this poll when its status was unclear.
+    if (!outcome?.acknowledged || resumeParcel) break;
   }
   return reported;
 }

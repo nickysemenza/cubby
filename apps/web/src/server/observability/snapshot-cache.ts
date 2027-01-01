@@ -85,9 +85,10 @@ async function readPostgresSnapshot(
 async function readDoSnapshot(
   port: NonNullable<ReturnType<typeof getDatabaseFreshnessPort>>,
   key: string,
+  readOnly?: boolean,
 ): Promise<StoredSnapshot | null> {
   try {
-    const doSnap = await port.readObservabilitySnapshot(key);
+    const doSnap = await port.readObservabilitySnapshot(key, readOnly);
     if (!doSnap) return null;
     return {
       version: doSnap.version,
@@ -149,6 +150,8 @@ export async function readWithNightSnapshot<T>(
     readonly scheduleRefresh?: ScheduleRefresh;
     /** A failed forced refresh serves the last good copy instead of throwing. */
     readonly keepLastGood?: boolean;
+    /** Compute stale or missing daytime data without refreshing either store. */
+    readonly readOnly?: boolean;
   },
 ) {
   const now = new Date();
@@ -167,7 +170,7 @@ export async function readWithNightSnapshot<T>(
     snapshotDb && !serveNightSnapshot
       ? readPostgresSnapshot(snapshotDb, key)
       : Promise.resolve(null),
-    port ? readDoSnapshot(port, key) : Promise.resolve(null),
+    port ? readDoSnapshot(port, key, options?.readOnly) : Promise.resolve(null),
   ]);
   const version = 1;
   const readCached = (acceptsStale: boolean) => {
@@ -193,7 +196,9 @@ export async function readWithNightSnapshot<T>(
   const cached =
     forceRefresh && !serveNightSnapshot
       ? null
-      : readCached(serveNightSnapshot || preferSnapshot);
+      : readCached(
+          serveNightSnapshot || (preferSnapshot && !options?.readOnly),
+        );
   const flags = {
     nightMode,
     quietHoursActive: nightMode,
@@ -226,6 +231,7 @@ export async function readWithNightSnapshot<T>(
   if (serveNightSnapshot || cached !== null) {
     const backoffUntil = failedUntil.get(key) ?? 0;
     if (
+      !options?.readOnly &&
       preferSnapshot &&
       !nightMode &&
       cached?.stale &&
@@ -273,7 +279,9 @@ export async function readWithNightSnapshot<T>(
     data = schema.parse(await compute());
   } catch (error) {
     const lastGood =
-      forceRefresh && options?.keepLastGood ? readCached(true) : null;
+      (forceRefresh || options?.readOnly) && options?.keepLastGood
+        ? readCached(true)
+        : null;
     if (!lastGood) throw error;
     log.warn("Observability snapshot refresh failed", { key, error });
     return {
@@ -286,10 +294,12 @@ export async function readWithNightSnapshot<T>(
       },
     };
   }
-  failedUntil.delete(key);
   // An older, slower scan cannot supersede a more recent result.
   const computedDate = now;
   const computedAt = computedDate.toISOString();
+  const meta = { ...flags, computedAt, fromCache: false };
+  if (options?.readOnly) return { data, meta };
+  failedUntil.delete(key);
   // The response does not wait on the snapshot write.
   if (snapshotDb || port)
     await afterResponse(async () => {
@@ -300,7 +310,7 @@ export async function readWithNightSnapshot<T>(
         log.warn("Observability snapshot write failed", { key, error });
       }
     });
-  return { data, meta: { ...flags, computedAt, fromCache: false } };
+  return { data, meta };
 }
 
 /**
@@ -312,7 +322,10 @@ export async function readLiveWithNightSnapshot<T>(
   key: string,
   schema: z.ZodType<T>,
   compute: () => Promise<T>,
-  options?: { readonly minWriteIntervalMs?: number },
+  options?: {
+    readonly minWriteIntervalMs?: number;
+    readonly readOnly?: boolean;
+  },
 ) {
   const now = new Date();
   const until = quietHoursEnd(now);
@@ -325,7 +338,9 @@ export async function readLiveWithNightSnapshot<T>(
   };
 
   if (nightMode) {
-    const doSnap = port ? await readDoSnapshot(port, key) : null;
+    const doSnap = port
+      ? await readDoSnapshot(port, key, options?.readOnly)
+      : null;
     let cached: { data: T; computedAt: string; stale: boolean } | null = null;
     if (doSnap && doSnap.version === SNAPSHOT_VERSION) {
       const stale =
@@ -357,7 +372,7 @@ export async function readLiveWithNightSnapshot<T>(
 
   const data = schema.parse(await compute());
   const computedAt = now.toISOString();
-  if (port) {
+  if (port && !options?.readOnly) {
     const minInterval =
       options?.minWriteIntervalMs ?? LIVE_SNAPSHOT_MIN_WRITE_INTERVAL_MS;
     await afterResponse(async () => {

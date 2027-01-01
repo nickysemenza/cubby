@@ -17,7 +17,7 @@ import {
 import { testUserId } from "@cubby/schemas/testing";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import type { withTestDb } from "tooling/test/test-setup";
 
@@ -25,6 +25,7 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
@@ -38,11 +39,13 @@ import {
   orderMailEvent,
   purchase,
   run,
+  runOperation,
 } from "~/server/db/schema";
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { resolveBrowserInstance } from "../repo/grants";
 import * as writesSwitch from "../repo/itemization-switch";
+import { PURCHASE_REPAIR_PICK } from "../repo/purchase-repair-priority";
 import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
   claimNextBrowserCommand,
@@ -61,6 +64,25 @@ export const pageOf = (orderId: string) => `${ORIGIN}/orders/${orderId}`;
 export const today = () => householdLocalDate(new Date());
 
 type TestContext = ReturnType<typeof withTestDb>;
+
+/** Discard synthetic attempts whose fixtures need to change after admission. */
+export async function discardSyntheticAdmission(db: Database, where: SQL) {
+  await withTransactionDatabase(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    await q
+      .delete(runOperation)
+      .where(
+        and(
+          eq(runOperation.kind, PURCHASE_REPAIR_PICK),
+          inArray(
+            runOperation.runId,
+            q.select({ id: run.id }).from(run).where(where),
+          ),
+        ),
+      );
+    await q.delete(run).where(where);
+  });
+}
 
 /** A member's store, its unattended repair Runs, and the pages they read.
  * Test files share one fork, so this holds no hooks and no module state: each

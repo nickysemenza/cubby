@@ -50,6 +50,7 @@ import {
 } from "~/domains/purchase-agent/server/service/browser-tools";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
@@ -79,7 +80,9 @@ import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-q
 
 import { claimAsExtraction } from "../policy/ai-receipt-extraction";
 import { reserveBrowserMedia } from "../repo/media-reservations";
+import { admitPurchaseGap } from "./admit-purchase-gap";
 import {
+  discardSyntheticAdmission,
   purchaseGapFixture,
   ORIGIN,
   pageOf,
@@ -659,7 +662,7 @@ Visa ending in 4242 $45.00`;
             }),
           });
       }
-      async function searching(proven = true) {
+      async function searchable(proven = true) {
         const home = await household();
         await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
         if (proven) await knownOrder(home);
@@ -675,9 +678,47 @@ Visa ending in 4242 $45.00`;
             },
           })
           .where(eq(vendorTable.id, home.vendor.id));
+        return home;
+      }
+      async function searching(proven = true) {
+        const home = await searchable(proven);
         const bought = await unnumbered(home);
         return { home, bought, code: await home.admit() };
       }
+
+      it("uses a boosted search to share a visit with a snoozed purchase", async () => {
+        const home = await searchable();
+        const snoozed = await unnumbered(home);
+        await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+          id: snoozed,
+          check: "purchase_itemization",
+          intent: "snooze",
+          until: new Date(Date.now() + 86_400_000).toISOString(),
+          reason: "Synthetic snooze",
+          revision: null,
+        });
+        expect(await home.admit()).toBeNull();
+
+        const raised = await unnumbered(home, 2500n);
+        await mutateWorkPriority(ctx.db, ctx.actor, home.party.id, {
+          id: raised,
+          check: "purchase_itemization",
+          intent: "boost",
+          reason: "Synthetic priority",
+          revision: null,
+        });
+        await home.order("SYN-1002");
+        await home.payAll();
+        const found = await load(await home.admit());
+        expect(found.input).toMatchObject({
+          search: {
+            wanted: [
+              expect.objectContaining({ purchaseShortcode: raised }),
+              expect.objectContaining({ purchaseShortcode: snoozed }),
+            ],
+          },
+        });
+      });
       /** The browser reads the page of the known order. */
       async function readKnown(
         grant: ActiveGrant,
@@ -1148,7 +1189,7 @@ Visa ending in 4242 $45.00`;
 
       it("drops an order that may be another purchase's from before the list", async () => {
         const { home, bought, code } = await searching();
-        await q().delete(run).where(eq(run.shortcode, code!));
+        await discardSyntheticAdmission(ctx.db, eq(run.shortcode, code!));
         // The list reaches back 20 days, and this one may be of 27 days ago.
         const early = await unnumbered(home, 2000n, 20);
         const both = await home.admit();
@@ -1334,7 +1375,8 @@ Visa ending in 5555 $20.00`;
 
       it("searches for no purchase that another member paid or made", async () => {
         const { home, bought, code } = await searching();
-        const again = () => q().delete(run).where(eq(run.trigger, "scheduled"));
+        const again = () =>
+          discardSyntheticAdmission(ctx.db, eq(run.trigger, "scheduled"));
         await again();
         const { card, partner } = await payWith(
           home,
@@ -1532,6 +1574,47 @@ Visa ending in 5555 $20.00`;
         },
       );
 
+      it.each(["timeout", "other_login"] as const)(
+        "preserves the shared history budget after an older search ends with %s",
+        async (errorCode) => {
+          const home = await searchable();
+          await unnumbered(home, 2000n, 45);
+          const historical = await admitPurchaseGap(
+            ctx.db,
+            home.primary,
+            undefined,
+            "historical",
+          );
+          expect((await load(historical)).input).toHaveProperty("search");
+          await readKnown(home.primary, historical);
+          await q()
+            .update(browserAgentCommand)
+            .set({ status: "failed", errorCode })
+            .where(eq(browserAgentCommand.runId, (await load(historical)).id));
+          await finish(historical, "failed");
+
+          const recent = await unnumbered(home);
+          expect(
+            await admitPurchaseGap(ctx.db, home.primary, undefined, "current"),
+          ).toBeNull();
+          await nextDay();
+          const current = await admitPurchaseGap(
+            ctx.db,
+            home.primary,
+            undefined,
+            "current",
+          );
+          const recentSearch = expect.objectContaining({
+            search: expect.objectContaining({
+              wanted: [expect.objectContaining({ purchaseShortcode: recent })],
+            }),
+          });
+          expect(current && (await load(current)).input).toEqual(
+            errorCode === "other_login" ? null : recentSearch,
+          );
+        },
+      );
+
       it("reads no order history after a sign-in page, and says so", async () => {
         const { home, code } = await searching();
         expect(
@@ -1561,7 +1644,7 @@ Visa ending in 5555 $20.00`;
         await change({ date: shiftPlainDate(today(), -1) });
         expect(await home.admit()).toBeNull();
         // Without the newer search the first lead would hold again.
-        await q().delete(run).where(eq(run.shortcode, again!));
+        await discardSyntheticAdmission(ctx.db, eq(run.shortcode, again!));
         expect((await load(await home.admit())).input).toMatchObject({
           initialUrl: pageOf("SYN-1001"),
         });
@@ -1590,22 +1673,25 @@ Visa ending in 5555 $20.00`;
         expect(await home.admit()).toBeNull();
       });
 
-      it("searches for the purchases after the first 50 the next day", async () => {
+      it("searches past 100 previously tried purchases in daily batches of 50", async () => {
         const { home, bought, code } = await searching();
-        await q().delete(run).where(eq(run.shortcode, code!));
-        for (let i = 0; i < 50; i++)
+        await discardSyntheticAdmission(ctx.db, eq(run.shortcode, code!));
+        for (let i = 0; i < 100; i++)
           await unnumbered(home, 3000n + BigInt(i), 0);
         const wanted = async (from: RunShortcode | null) => {
           const input = (await load(from)).input as PurchaseRepairRunInput;
           if (input.targetKind !== "vendor_account") throw new Error("Wrong");
           return input.search?.wanted.map((one) => one.purchaseShortcode);
         };
-        const newest = await home.admit();
-        expect(await wanted(newest)).toHaveLength(50);
-        expect(await wanted(newest)).not.toContain(bought);
-        await readList(home.primary, newest, ["SYN-1001"]);
-        await finish(newest);
-        await nextDay();
+        for (const _ of [0, 1]) {
+          const newest = await home.admit();
+          const batch = await wanted(newest);
+          expect(batch).toHaveLength(50);
+          expect(batch).not.toContain(bought);
+          await readList(home.primary, newest, ["SYN-1001"]);
+          await finish(newest);
+          await nextDay();
+        }
         expect(await wanted(await home.admit())).toEqual([bought]);
       });
 

@@ -1,22 +1,30 @@
 import { testUserId } from "@cubby/schemas/testing";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import {
+  priorityScore,
+  type PriorityScoreInput,
+  workPriorityInput,
+  workPriorityMode,
+} from "@cubby/schemas/work-priority";
+import {
   workQueueInput,
   type WorkQueueInput,
   type WorkFamily,
   type WorkExecutor,
 } from "@cubby/schemas/work-queue";
 import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { writeProductConversionCoverageProjection } from "~/domains/product/server/repo/conversion-coverage";
 import { loadWorkDiagnosticFacts } from "~/domains/work/server/repo/work-diagnostic-facts";
 import { diagnosticWorkSources } from "~/domains/work/server/service/work-diagnostics";
+import { readWorkLedgerWith } from "~/domains/work/server/service/work-ledger";
 import { decodeBase64UrlText } from "~/lib/base64";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -28,7 +36,12 @@ import { readWorkQueueFixture as readComposedQueue } from "~/server/testing/work
 import { readMemberWorkRecordsFixture as readMemberWorkRecordsWith } from "~/server/testing/work-queue.fixtures";
 import { readWorkQueueFixtureWith as readWorkQueueWith } from "~/server/testing/work-queue.fixtures";
 
-import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
+import { priorityScoreSql } from "./priority-score-sql";
+import {
+  readLedgerCandidatesWith,
+  readRecordWorkQueueWith,
+  readWorkCausesWith,
+} from "./work-queue";
 import { selectWorkCandidates, type WorkSource } from "./work-source";
 
 type Row = {
@@ -96,6 +109,286 @@ const fakeSource = (
 
 describe("composed Work queue engine", () => {
   const ctx = withTestDb();
+
+  it("matches the shared priority calculation in PostgreSQL", async () => {
+    const base: PriorityScoreInput = {
+      urgent: false,
+      boosted: false,
+      waitingDays: 0,
+      ageDays: null,
+      amount: null,
+      fixableWeight: 0,
+    };
+    const entries = [
+      base,
+      { ...base, waitingDays: 90 },
+      { ...base, waitingDays: 180, ageDays: 3_650 },
+      { ...base, ageDays: 0, amount: 4.59, fixableWeight: 1 },
+      {
+        ...base,
+        ageDays: 13,
+        amount: -125.42,
+        fixableWeight: 3,
+        waitingDays: 30,
+      },
+      {
+        ...base,
+        ageDays: 800,
+        amount: 11_000,
+        waitingDays: 800,
+        boosted: true,
+      },
+      {
+        ...base,
+        ageDays: -1,
+        waitingDays: -3,
+        fixableWeight: -1,
+        urgent: true,
+      },
+      {
+        ...base,
+        ageDays: 0,
+        amount: 1e120,
+        waitingDays: 43,
+        urgent: true,
+        boosted: true,
+      },
+    ];
+    const score = priorityScoreSql({
+      urgent: sql`input.urgent`,
+      boosted: sql`input.boosted`,
+      amount: sql`input.amount`,
+      ageDays: sql`input."ageDays"`,
+      waitingDays: sql`input."waitingDays"`,
+      fixableWeight: sql`input."fixableWeight"`,
+    });
+    const rows = await getDb(ctx.db).execute(
+      sql`
+      SELECT ${score} AS score
+      FROM jsonb_to_recordset(${JSON.stringify(entries.map((entry, index) => ({ ...entry, index })))}::jsonb)
+        AS input(index int, urgent boolean, boosted boolean, amount float8, "ageDays" float8, "waitingDays" float8, "fixableWeight" float8)
+      ORDER BY input.index`,
+      "objects",
+    );
+    expect(rows.map((row) => row.score)).toEqual(entries.map(priorityScore));
+  });
+
+  it("ranks fair aging and exact boosts before the candidate limit, then seeks every ledger page", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic Work member",
+      userId: ctx.actor.userId,
+    });
+    const older = await insertWithShortcode(ctx.db, "product", {
+      name: "Old open outcome",
+      createdAt: new Date("2020-01-01T12:00:00Z"),
+    });
+    const ids = Array.from(
+      { length: 77 },
+      (_, index) =>
+        `PRD-AAA${"ABCDEFGHJK"[Math.floor(index / 10)]}${"ABCDEFGHJK"[index % 10]}`,
+    );
+    ids.push(older.shortcode);
+    const boosted = ids[76]!;
+    const source = fakeSource(
+      "ledger-fixture",
+      ids.map((recordId) => ({
+        key: crypto.randomUUID(),
+        recordId,
+        reasons: [recordId === boosted ? "b" : "a"],
+        shared: true,
+        date: recordId === older.shortcode ? "2020-01-01" : "2025-01-01",
+      })),
+      { entity: "product" },
+    );
+    const optedIn = fakeSource(
+      "separate-check",
+      [{ key: "boosted", recordId: boosted, reasons: ["a"], shared: true }],
+      { entity: "product" },
+    );
+    const urgent = fakeSource(
+      "task-overdue",
+      [
+        {
+          key: "deadline",
+          recordId: "TSK-AAAAA",
+          date: "2025-01-01",
+          reasons: ["a"],
+          shared: true,
+        },
+      ],
+      { entity: "task" },
+    );
+    const query = { sources: [source, optedIn, urgent], deferrals: [] };
+    const options = {
+      memberPartyId: member.id,
+      day: "2026-12-31",
+      limit: 32,
+      priorities: sql`
+        SELECT ${boosted}::text AS shortcode, 'a'::text AS "check", ${workPriorityMode.enum.boost}::text AS mode
+        UNION ALL SELECT ${boosted}::text, NULL::text, ${workPriorityMode.enum.boost}::text
+        UNION ALL SELECT ${boosted}::text, 'b'::text, ${workPriorityInput.shape.intent.enum.dismiss}::text`,
+    };
+    const firstBatch = await withTransactionDatabase(
+      ctx.db,
+      (db) => readLedgerCandidatesWith(db, query, options),
+      { accessMode: "read only" },
+    );
+    expect(
+      firstBatch.candidates.filter(({ item }) => item.entity === "product"),
+    ).toHaveLength(32);
+    expect(
+      firstBatch.candidates.find(({ item }) => item.id === older.shortcode)
+        ?.waitingDays,
+    ).toBeGreaterThan(1_000);
+    const exactBoost = firstBatch.candidates.find(
+      ({ item, check }) => item.id === boosted && check === "a",
+    );
+    expect(exactBoost?.score).toBeGreaterThan(250);
+    expect(
+      firstBatch.candidates.find(
+        ({ item, check }) => item.id === boosted && check === "b",
+      ),
+    ).toBeUndefined();
+    const deadline = firstBatch.candidates.find(({ urgent }) => urgent);
+    expect(deadline?.score).toBeGreaterThan(exactBoost?.score ?? 0);
+    const solelyOtherCheck = await readLedgerCandidatesWith(
+      ctx.db,
+      { sources: [source], deferrals: [] },
+      { ...options, id: boosted },
+    );
+    expect(solelyOtherCheck.candidates[0]?.score).toBeLessThan(250);
+
+    const composition = { sources: [source], deferrals: [] };
+    const ledgerPage = (cursor?: string, query?: string) =>
+      readWorkLedgerWith(ctx.db, composition, member.id, { cursor, query });
+    const first = await ledgerPage();
+    expect(first.items).toHaveLength(24);
+    await expect(
+      ledgerPage(first.nextCursor!, "different scope"),
+    ).rejects.toThrow("This cursor belongs to another Work ledger or filter.");
+    const returned = first.items.map((row) => row.id);
+    let cursor = first.nextCursor;
+    for (let pageIndex = 0; cursor && pageIndex < 8; pageIndex += 1) {
+      const page = await ledgerPage(cursor);
+      returned.push(...page.items.map((row) => row.id));
+      cursor = page.nextCursor;
+    }
+    expect(cursor).toBeNull();
+    expect(returned).toHaveLength(ids.length);
+    expect(new Set(returned)).toEqual(new Set(ids));
+  });
+
+  it("applies the member fence before ranking canonical ledger checks or counting coverage", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic Work member",
+      userId: ctx.actor.userId,
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic second member",
+    });
+    const id = "PUR-AAAAA";
+    const hidden = "PUR-BBBBB";
+    const specialist = {
+      ...fakeSource(
+        "purchase-missing-items",
+        [
+          {
+            key: "assigned",
+            recordId: id,
+            reasons: ["a"],
+            owners: [member.id],
+          },
+          {
+            key: "foreign",
+            recordId: hidden,
+            reasons: ["a"],
+            owners: [other.id],
+          },
+        ],
+        { entity: "purchase" },
+      ),
+      outcomeCheck: "purchase_itemization" as const,
+    };
+    const waiting = fakeSource(
+      "waiting:purchase",
+      [
+        {
+          key: "wait",
+          recordId: id,
+          reasons: ["purchase_itemization"],
+          owners: [member.id],
+        },
+      ],
+      { entity: "purchase", executor: "external" },
+    );
+    const incomplete = fakeSource(
+      "missing-foreign-input",
+      [
+        {
+          key: "missing",
+          recordId: hidden,
+          reasons: ["a"],
+          owners: [other.id],
+        },
+      ],
+      { entity: "purchase" },
+    );
+    const sources = [
+      specialist,
+      waiting,
+      {
+        ...incomplete,
+        candidates: async (
+          db: Parameters<WorkSource["candidates"]>[0],
+          scope: Parameters<WorkSource["candidates"]>[1],
+        ) => {
+          const candidates = await incomplete.candidates(db, scope);
+          return (
+            candidates && { ...candidates, missingInputs: candidates.query }
+          );
+        },
+      },
+    ];
+    const options = {
+      memberPartyId: member.id,
+      priorities: sql`SELECT ${hidden}::text AS shortcode, 'purchase_itemization'::text AS "check", ${workPriorityMode.enum.boost}::text AS mode`,
+      day: "2026-12-31",
+      limit: 24,
+    };
+    const execute = vi.spyOn(getDb(ctx.db), "execute");
+    try {
+      const result = await readLedgerCandidatesWith(
+        ctx.db,
+        { sources, deferrals: [] },
+        options,
+      );
+      const statement = execute.mock.calls[0]?.[0];
+      if (!statement || typeof statement === "string")
+        throw new Error("Expected the ledger SQL statement");
+      const { params } = new PgDialect().sqlToQuery(statement.getSQL());
+      expect(params.length).toBeLessThan(128);
+      expect(result.partial).toEqual([]);
+      expect(
+        result.candidates.map(({ item, check }) => [
+          item.id,
+          check,
+          item.executor,
+        ]),
+      ).toEqual([[id, "purchase_itemization", "human"]]);
+      const detail = await readLedgerCandidatesWith(
+        ctx.db,
+        { sources, deferrals: [] },
+        { ...options, id: hidden },
+      );
+      expect(detail.candidates).toEqual([]);
+      expect(detail.partial).toEqual([]);
+    } finally {
+      execute.mockRestore();
+    }
+  });
   const read = (
     sources: WorkSource[],
     input: WorkQueueInput = {},

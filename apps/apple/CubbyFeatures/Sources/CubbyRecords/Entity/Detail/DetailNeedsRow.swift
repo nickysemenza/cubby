@@ -407,7 +407,7 @@ private struct RecordNeedsYouQuestionRow: View {
                         label: "Review in Work")
                 } else {
                     OpenOnWebButton(
-                        target: .route(path: "/work"),
+                        target: .route(path: "/work", query: ["tab": "decide"]),
                         label: "Review in Work")
                 }
             }
@@ -431,14 +431,13 @@ private struct RecordNeedsYouQuestionRow: View {
     }
 }
 
-/// The foot under Properties: the record's quality score, its checks as one proportional strip
-/// and, once its breakdown is read, how many checks it is scored on. Opens the check list (Why
-/// this value for `dataQuality`).
+/// The record's quality score and check counts. Opens the check list for `dataQuality`.
 struct DetailQualityFoot: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var quality: DetailQualityModel?
     var scopesToPurchase = false
+    var compact = false
     @Environment(InspectorDock.self) private var dock: InspectorDock?
     @State private var opened: InspectionTrail?
 
@@ -448,18 +447,20 @@ struct DetailQualityFoot: View {
     /// Use published counts even before the explanation loads.
     static func label(row: EntityRow, checkCount: Int?, scopesToPurchase: Bool = false) -> String? {
         guard let value = row.raw.recordValue(DetailQualityModel.fieldKey) else { return nil }
+        let title = scopesToPurchase ? "Purchase quality" : "Quality"
         var words: [String]
         if let score = value["score"]?.doubleValue {
-            words = ["\(scopesToPurchase ? "Purchase quality" : "Quality") \(ValueFormat.count(score))/100"]
+            words = ["\(title) \(ValueFormat.count(score))/100"]
             if let passed = value["passed"]?.doubleValue, let missing = value["missing"]?.doubleValue {
                 let fraction = "\(ValueFormat.count(passed)) of \(ValueFormat.count(passed + missing))"
                 words.append(scopesToPurchase ? "\(fraction) checks passed" : fraction)
             }
             if value["status"]?.stringValue == "defect" { words.append("Problem") }
         } else if let exempt = value["exempt"]?.doubleValue, exempt > 0 {
-            words = ["All exempt"]
+            words = [title, "All exempt"]
+            if value["status"]?.stringValue == "defect" { words.append("Problem") }
         } else if let status = value["status"]?.stringValue {
-            words = ["Quality", FieldEnvelopePresentation.dataQualityLabel(status)]
+            words = [title, FieldEnvelopePresentation.dataQualityLabel(status)]
         } else {
             return nil
         }
@@ -489,7 +490,7 @@ struct DetailQualityFoot: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    if let segments = (quality?.score ?? QualityScore(row: row.raw))?.segments,
+                    if !compact, let segments = (quality?.score ?? QualityScore(row: row.raw))?.segments,
                         !segments.isEmpty
                     {
                         SegmentedScoreBar(segments: segments, label: "Quality checks")

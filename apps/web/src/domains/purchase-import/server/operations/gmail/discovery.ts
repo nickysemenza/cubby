@@ -62,6 +62,7 @@ import {
 import {
   listGmailSyncTargets,
   listMemberMailboxes,
+  readMailboxSearchPriorities,
   type GmailSyncTarget,
 } from "~/domains/purchase-import/server/repo/gmail/targets";
 import {
@@ -371,15 +372,22 @@ async function discoveryPassScopes(
       .map(({ query }) => ({ kind: "query", key: query.key }));
   }
   if (!coverage) return [{ kind: "mailbox" }];
+  if (input.planning || discoveryMode(coverage) === "new_mail")
+    return [newMail];
   const selected = new Map(
     input.frozen.scopedQueries.map((q) => [q.key, q.query]),
   );
-  const queries: MailboxDiscoveryScope[] = coverage.scoped
-    .filter((q) => !q.completed && selected.get(q.key) === q.query)
-    .map((q) => ({ kind: "query", key: q.key }));
-  return input.planning || discoveryMode(coverage) === "new_mail"
-    ? [newMail, ...queries]
-    : queries;
+  const targets = coverage.scoped.filter(
+    (q) => !q.completed && selected.get(q.key) === q.query,
+  );
+  const priorities = await readMailboxSearchPriorities(
+    db,
+    ledgerPartyId.parse(identity.ledgerPartyId),
+    targets,
+  );
+  return orderedMailSearches(coverage, targets, undefined, priorities)
+    .filter(({ snoozed }) => !snoozed)
+    .map(({ query }) => ({ kind: "query", key: query.key }));
 }
 
 async function canCreateBroadDiscovery(
@@ -458,7 +466,17 @@ async function createDiscoveryPasses(
       mailboxId: input.frozen.mailboxId,
     };
     await lockMailDiscoveryAdmission(tx, identity);
-    const { historyEnabledAt } = await readMailImportSettings(tx);
+    const automatic =
+      input.trigger === "scheduled" &&
+      !input.memberRequested &&
+      !input.frozen.backfillStep;
+    const { enabledMailboxes, historyEnabledAt } = await readMailImportSettings(
+      tx,
+      automatic,
+    );
+    const mayStart =
+      !automatic || enabledMailboxes.includes(identity.mailboxId);
+    if (!mayStart && !input.clientKey) return [];
     if (!(await canCreateBroadDiscovery(tx, identity, input, historyEnabledAt)))
       return [];
 
@@ -538,11 +556,26 @@ async function createDiscoveryPasses(
       }));
     if (input.broad && (coverage?.broad.completed || (await broadOwner())))
       return [];
+    // A scheduled continuation can finish previously started pages after a
+    // pause. Its untouched roster positions need fresh admission.
+    const eligibleCoverage =
+      !mayStart && coverage
+        ? {
+            ...coverage,
+            scoped: coverage.scoped.filter((q) => q.pageToken !== null),
+          }
+        : coverage;
+    if (
+      !mayStart &&
+      !eligibleCoverage?.history.pageToken &&
+      !eligibleCoverage?.scoped.length
+    )
+      return [];
     const scopes = await discoveryPassScopes(
       tx,
       identity,
       input,
-      coverage,
+      eligibleCoverage,
       broadOwner,
       allowHistoryQueries,
     );
@@ -738,13 +771,23 @@ async function trySkipZeroWorkNewMail(
     mailboxId: target.mailboxId,
   };
   const precheck = await transaction(async (tx) => {
-    const { historyEnabledAt } = await readMailImportSettings(tx);
+    const { enabledMailboxes, historyEnabledAt } =
+      await readMailImportSettings(tx);
+    if (!enabledMailboxes.includes(identity.mailboxId)) return "disabled";
     const { coverage } = await loadGmailCursor(tx, identity);
     if (!coverage || coverage.history.pageToken) return null;
     if (historyEnabledAt) {
       const merged = mergeMailboxQueries(coverage, target.scopedQueries);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) return null;
-      if (merged.scoped.some((query) => !query.completed)) return null;
+      if (
+        orderedMailSearches(
+          merged,
+          target.scopedQueries,
+          target.recentChargeKeys,
+          target.searchPriorities,
+        ).some(({ state, snoozed }) => state !== "done" && !snoozed)
+      )
+        return null;
     }
     const decision = await mailDiscoveryAdmission(tx, {
       ...identity,
@@ -755,6 +798,7 @@ async function trySkipZeroWorkNewMail(
     if (decision !== "available") return null;
     return coverage;
   });
+  if (precheck === "disabled") return true;
   if (!precheck) return false;
 
   try {
@@ -964,8 +1008,9 @@ export async function advanceMailBackfill(
     coverage,
     target.scopedQueries,
     target.recentChargeKeys,
+    target.searchPriorities,
   )
-    .filter(({ state }) => state !== "done")
+    .filter(({ state, snoozed }) => state !== "done" && !snoozed)
     .slice(0, limit)
     .map(({ query }) => query);
   if (chosen.length === 0) {
@@ -1182,25 +1227,51 @@ export async function listMailDiscovery(
         return { kind: "relist" };
       coverage = merged;
     }
+    let mode: DiscoveryMode | "broad" = broad
+      ? "broad"
+      : claimed.input.controlled || queryKey !== undefined
+        ? "targeted"
+        : scope?.kind === "mailbox" && scope.mode === "new_mail"
+          ? "new_mail"
+          : !(await readMailImportSettings(db)).historyEnabledAt
+            ? "new_mail"
+            : discoveryMode(coverage);
+    let scopedKeys = claimed.input.controlled
+      ? claimed.input.scopedQueries.map((query) => query.key)
+      : queryKey !== undefined
+        ? coverage.scoped.filter(isFrozenQuery).map((query) => query.key)
+        : undefined;
+    // An admitted scope owns its selected query. The original mailbox pass
+    // has no scope selection yet, so choose from its current untouched targets.
+    if (
+      mode === "targeted" &&
+      queryKey === undefined &&
+      !claimed.input.controlled &&
+      !claimed.input.backfillStep
+    ) {
+      const targets = coverage.scoped.filter((q) => !q.completed);
+      const priorities = targets.some((q) => !q.pageToken)
+        ? await readMailboxSearchPriorities(
+            db,
+            ledgerPartyId.parse(claimed.ledgerPartyId),
+            targets,
+          )
+        : undefined;
+      const [pick] = orderedMailSearches(
+        coverage,
+        targets,
+        undefined,
+        priorities,
+      ).filter(({ snoozed }) => !snoozed);
+      scopedKeys = pick ? [pick.query.key] : [];
+      if (!pick) mode = "new_mail";
+    }
     const page = await listGmailPage(
       provider,
       claimed.input.mailboxId,
       coverage,
-      broad
-        ? "broad"
-        : claimed.input.controlled || queryKey !== undefined
-          ? "targeted"
-          : claimed.progress.discoveryScope?.kind === "mailbox" &&
-              claimed.progress.discoveryScope.mode === "new_mail"
-            ? "new_mail"
-            : !(await readMailImportSettings(db)).historyEnabledAt
-              ? "new_mail"
-              : discoveryMode(coverage),
-      claimed.input.controlled
-        ? claimed.input.scopedQueries.map((query) => query.key)
-        : queryKey !== undefined
-          ? coverage.scoped.filter(isFrozenQuery).map((query) => query.key)
-          : undefined,
+      mode,
+      scopedKeys,
     );
     if (broad && page.messageIds.length) {
       const known = await readExistingGmailMessageIds(db, {
@@ -1333,6 +1404,10 @@ export async function saveMailDiscoveryBatch(
       storage: ports.storage,
     });
     const scope = claimed.progress.discoveryScope;
+    const mailboxEmail = and(
+      eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+      eq(emailTable.mailboxId, claimed.input.mailboxId),
+    );
     if (
       !page.broad &&
       !claimed.input.controlled &&
@@ -1346,8 +1421,7 @@ export async function saveMailDiscoveryBatch(
         .from(emailTable)
         .where(
           and(
-            eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
-            eq(emailTable.mailboxId, claimed.input.mailboxId),
+            mailboxEmail,
             inArray(emailTable.messageId, messageIds),
             isNotNull(emailTable.threadId),
             notDeleted(emailTable),
@@ -1358,8 +1432,7 @@ export async function saveMailDiscoveryBatch(
         .from(emailTable)
         .where(
           and(
-            eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
-            eq(emailTable.mailboxId, claimed.input.mailboxId),
+            mailboxEmail,
             eq(emailTable.provider, "gmail"),
             historyDeferredEmailSql(),
             inArray(emailTable.threadId, threads),
@@ -1400,8 +1473,7 @@ export async function saveMailDiscoveryBatch(
                 .from(emailTable)
                 .where(
                   and(
-                    eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
-                    eq(emailTable.mailboxId, claimed.input.mailboxId),
+                    mailboxEmail,
                     inArray(emailTable.messageId, controlledReplayIds),
                     eq(emailTable.classification, "related"),
                     inArray(emailTable.status, CONTROLLED_MAIL_SOURCE_STATUSES),

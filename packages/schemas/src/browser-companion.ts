@@ -559,6 +559,8 @@ export const browserAgentCommandClaimInput = z
   .object({
     trackingOrigins: evidenceClaimRequest.shape.trackingOrigins,
     evidence: evidenceClaimRequest.optional(),
+    /** Opt in outside the strict evidence request so older Workers still accept the poll. */
+    evidenceShipment: z.literal(true).optional(),
     /** This build leaves pictures alone when a command says so. */
     skipImages: z.literal(true).optional(),
     /** This Chrome build can execute read-only Product research commands. */

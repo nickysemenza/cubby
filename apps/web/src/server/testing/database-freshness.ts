@@ -37,8 +37,8 @@ export class DatabaseFreshnessFake implements DatabaseFreshnessRpc {
   private readonly invalidated = new Map<string, number>();
   private readonly snapshots = new Map<string, ObservabilitySnapshot>();
 
-  async readObservabilitySnapshot(key: string) {
-    if (!this.invalidated.has(key)) this.invalidated.set(key, 0);
+  async readObservabilitySnapshot(key: string, readOnly = false) {
+    if (!readOnly && !this.invalidated.has(key)) this.invalidated.set(key, 0);
     return this.snapshots.get(key) ?? null;
   }
 

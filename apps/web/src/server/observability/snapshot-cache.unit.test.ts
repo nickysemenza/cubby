@@ -88,6 +88,25 @@ it("returns stale snapshots while one daytime refresh is running", async () => {
   expect(compute).not.toHaveBeenCalled();
 
   vi.advanceTimersByTime(300_001);
+  const scheduleRefresh = vi.fn(async () => {});
+  const readOnly = await readWithNightSnapshot(
+    "quality",
+    z.object({ count: z.int() }),
+    async () => ({ count: 99 }),
+    false,
+    true,
+    undefined,
+    { readOnly: true, scheduleRefresh },
+  );
+  expect(readOnly).toMatchObject({
+    data: { count: 99 },
+    meta: { fromCache: false },
+  });
+  expect(scheduleRefresh).not.toHaveBeenCalled();
+  expect(
+    (await owner.readObservabilitySnapshot("quality", true))?.payload,
+  ).toBe('{"count":1}');
+
   const results = await Promise.all([read(), read()]);
   for (const result of results)
     expect(result).toMatchObject({

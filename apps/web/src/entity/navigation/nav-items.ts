@@ -240,8 +240,16 @@ export function useCurrentSidebarItem(): NavItem | undefined {
 type HubRowVisibility = "always" | "unlabelled" | "never";
 
 function listsEveryTab({ root, visible, more }: NavSection, hub: Hub) {
-  const paths = new Set([root, ...visible, ...more].map((item) => item.to));
-  return hub.tabs.every((tab) => paths.has(tab.to));
+  const items = [root, ...visible, ...more];
+  return hub.tabs.every((tab) => {
+    const search = Object.entries(tab.search ?? {});
+    return items.some(
+      (item) =>
+        item.to === tab.to &&
+        Object.keys(item.search ?? {}).length === search.length &&
+        search.every(([key, value]) => item.search?.[key] === value),
+    );
+  });
 }
 
 export function hubRowVisibility(pathname: string): HubRowVisibility {

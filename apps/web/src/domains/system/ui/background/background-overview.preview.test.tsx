@@ -277,6 +277,44 @@ async function shoot(
 }
 
 describe("Background work browser preview", () => {
+  it("shows a completed Run's outcome and warning beside a distinct browser failure", async () => {
+    const width = 1440;
+    const baseHeight = 1000;
+    await page.viewport(width, baseHeight);
+    const overview = buildSyntheticBackgroundOverview();
+    const failedRead = overview.data?.recentEvents[0];
+    if (!overview.data || !failedRead)
+      throw new Error("Missing activity fixture");
+    const warning = "The history did not show the exact synthetic order.";
+    overview.data.recentEvents.unshift({
+      ...failedRead,
+      id: "evt-completed-research",
+      kind: "run",
+      subject: "Synthetic Product research retry",
+      status: "completed",
+      outcome: "Nothing changed",
+      error: warning,
+      redirectOrigin: null,
+    });
+    await mountPage({ overview });
+    const activity = screen.getByRole("region", { name: "Recent activity" });
+    activity.scrollIntoView();
+    await shoot("run-activity", { width, baseHeight, fullPage: false });
+
+    const list = within(within(activity).getByRole("list"));
+    const completed = list
+      .getByRole("button", {
+        name: "Synthetic Product research retry",
+      })
+      .closest("li");
+    if (!completed) throw new Error("Missing completed Run row");
+    expect(within(completed).getByText("Completed")).toBeTruthy();
+    expect(within(completed).getByText("Nothing changed")).toBeTruthy();
+    const details = within(screen.getByTestId("why-panel"));
+    expect(details.getByText(`Warning: ${warning}`)).toBeTruthy();
+    expect(list.getByText("Browser read failed")).toBeTruthy();
+  });
+
   it("renders desktop 1440 light/dark account inspector at viewport height", async () => {
     const width = 1440;
     const baseHeight = 1000;
@@ -328,6 +366,14 @@ describe("Background work browser preview", () => {
 
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       expect(screen.getByTestId("why-panel")).toBeVisible();
+      for (const section of [
+        screen.getByRole("navigation", { name: "Background work drill-downs" }),
+        screen.getByRole("region", { name: "Shared limits" }),
+      ]) {
+        expect(
+          within(section).getByRole("link", { name: "Decide" }),
+        ).toHaveAttribute("href", "/work?tab=decide");
+      }
 
       // Measured compact tables have 28px body rows and 24px headers at 1440.
       const importTable = screen.getByRole("table", {

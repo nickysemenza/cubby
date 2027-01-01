@@ -466,6 +466,9 @@ struct RecordPageContent: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
                         RecordPageNoticeStack(notices: effectiveNotices)
+                        if descriptor.key == .product {
+                            DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                        }
                         if usesCompactInventory {
                             compactInventoryOverview
                             compactInventoryHistory(plan: plan)
@@ -1097,9 +1100,11 @@ struct RecordPageContent: View {
         SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
             DisclosureGroup(isExpanded: $machineryExpanded) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    DetailQualityFoot(
-                        descriptor: descriptor, row: row, quality: quality,
-                        scopesToPurchase: usesInlinePurchaseReceipt)
+                    if descriptor.key != .product {
+                        DetailQualityFoot(
+                            descriptor: descriptor, row: row, quality: quality,
+                            scopesToPurchase: usesInlinePurchaseReceipt)
+                    }
                     DetailSystemGroup(descriptor: descriptor, row: row)
                     if RecordTraceModel.isTraced(descriptor.key) {
                         DetailTraceSection(model: trace) {
@@ -1129,7 +1134,7 @@ struct RecordPageContent: View {
                         Text("\(latest.label) · \(DatePresentation.format(date, as: .monthDayTime))")
                             .font(.caption)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    } else if !usesInlinePurchaseReceipt, !machineryExpanded,
+                    } else if descriptor.key != .product, !usesInlinePurchaseReceipt, !machineryExpanded,
                         let summary = DetailQualityFoot.label(row: row, checkCount: quality?.checkCount)
                     {
                         Text(summary)

@@ -13,11 +13,13 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readDiscoveryEmailAudit } from "~/domains/email/server/repo/discovery-email-audit";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { withMailSearchProgress } from "~/domains/purchase-import/server/repo/gmail/search-progress";
 import {
   setHistoricalMailImport,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import * as runProgress from "~/domains/run/server/repo/run-progress";
+import { mutateWorkPriority } from "~/domains/work/server/repo/work-priority";
 import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -175,6 +177,95 @@ describe("scheduled Gmail discovery", () => {
     if (!row) throw new Error("Synthetic run missing");
     return row;
   };
+
+  it.each([false, true])(
+    "honors a mailbox switch turned off after planning (broad: %s)",
+    async (broad) => {
+      const party = await connectMailbox();
+      const mailboxId = "synthetic-google-subject";
+      let planned = false;
+      await startMailDiscovery(ctx.db, {
+        ...(broad && {
+          broad: true,
+          scheduledBroad: true,
+          target: {
+            ledgerPartyId: party.id,
+            userId: ctx.actor.userId,
+            mailboxId,
+          },
+        }),
+        pageTransaction: async (work) => {
+          const result = await work(ctx.db);
+          if (
+            !planned &&
+            Array.isArray(result) &&
+            result.length > 0 &&
+            result[0]?.mailboxId === mailboxId
+          ) {
+            planned = true;
+            await setMailImport(ctx.db, { mailboxId, enabled: false });
+          }
+          return result;
+        },
+      });
+      expect(planned).toBe(true);
+      expect(await created()).toEqual([]);
+      expect(await getDb(ctx.db).select().from(mailboxCursor)).toEqual([]);
+    },
+  );
+
+  it("finishes an admitted search after disabling the mailbox without starting the next search", async () => {
+    await connectMailbox();
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Second Seed",
+      orderEmailSenders: ["orders@second.example.test"],
+    });
+    await insertWithShortcode(ctx.db, "vendor", {
+      name: "Third Seed",
+      orderEmailSenders: ["orders@third.example.test"],
+    });
+    await startMailDiscovery(ctx.db);
+    const [catchup] = await created();
+    const empty = ports(
+      gmail({ listMessages: async () => ({ messages: [] }) }),
+    );
+    await listMailDiscovery(ctx.db, catchup!, empty);
+    await saveMailDiscoveryBatch(ctx.db, catchup!, 0, empty);
+    await finishMailDiscovery(ctx.db, catchup!);
+    await continueMailDiscovery(ctx.db, catchup!);
+    const [, first] = await created();
+    const listMessages = vi
+      .fn<GmailProvider["listMessages"]>()
+      .mockResolvedValueOnce({ messages: [], nextPageToken: "page-two" })
+      .mockResolvedValueOnce({ messages: [] });
+    const provider = ports(gmail({ listMessages }));
+    expect(await listMailDiscovery(ctx.db, first!, provider)).toEqual({
+      kind: "listed",
+      more: true,
+    });
+    await setMailImport(ctx.db, {
+      mailboxId: "synthetic-google-subject",
+      enabled: false,
+    });
+    await saveMailDiscoveryBatch(ctx.db, first!, 0, provider);
+    expect(await listMailDiscovery(ctx.db, first!, provider)).toEqual({
+      kind: "listed",
+      more: false,
+    });
+    await saveMailDiscoveryBatch(ctx.db, first!, 1, provider);
+    await finishMailDiscovery(ctx.db, first!);
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(cursor?.coverage?.scoped).toContainEqual(
+      expect.objectContaining({
+        completed: false,
+        pageToken: null,
+      }),
+    );
+    await continueMailDiscovery(ctx.db, first!);
+    expect(listMessages).toHaveBeenCalledTimes(2);
+    expect((await readRun(first!.runId)).status).toBe("completed");
+    expect(await created()).toHaveLength(2);
+  });
   const ports = (provider: GmailProvider): DiscoveryPorts => ({
     providerForUser: async () => provider,
     triage: async () => "related",
@@ -440,6 +531,62 @@ describe("scheduled Gmail discovery", () => {
       expect(searches.length > 1).toBe(history);
     },
   );
+  it("uses the mailbox forecast to pick a boosted search and keeps shared evidence eligible", async () => {
+    const party = await connectMailbox({ targeted: false });
+    const card = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = (merchant: string) =>
+      insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId: card.id,
+        kind: "purchase",
+        merchant,
+        amount: 1000n,
+        postedDate: householdLocalDate(),
+        status: "posted",
+      });
+    await charge("First Shop");
+    const shared = await charge("Shared Shop");
+    await charge("Shared Shop");
+    const asleep = await charge("Sleeping Shop");
+    const boosted = await charge("Urgent Shop");
+    const change = async (id: string, intent: "boost" | "snooze") =>
+      mutateWorkPriority(ctx.db, ctx.actor, party.id, {
+        id,
+        check: "financial_transaction_allocation",
+        intent,
+        ...(intent === "snooze" && {
+          until: new Date(Date.now() + 86_400_000).toISOString(),
+        }),
+        reason: "Synthetic priority.",
+        revision: null,
+      });
+    await change(asleep.shortcode, "snooze");
+    await change(shared.shortcode, "snooze");
+    await change(boosted.shortcode, "boost");
+    const mailboxId = "synthetic-google-subject";
+    const [forecast] = await withMailSearchProgress(ctx.db, party.id, [
+      { mailboxId },
+    ]);
+    expect(forecast?.searches.nextPending.map(({ query }) => query)).toEqual([
+      '"urgent shop"',
+      '"first shop"',
+      '"shared shop"',
+    ]);
+    expect(forecast?.searches.charges).toEqual({ completed: 0, total: 4 });
+    await startMailDiscovery(ctx.db);
+    const [first] = await created();
+    const listMessages = vi.fn(async () => ({ messages: [] }));
+    await listMailDiscovery(ctx.db, first!, ports(gmail({ listMessages })));
+    expect(listMessages).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        query: expect.stringContaining('"urgent shop"'),
+      }),
+    );
+  });
+
   it("queues the second selected search behind an intervening new-mail pass", async () => {
     const party = await connectMailbox();
     await setHistoricalMailImport(ctx.db, false);

@@ -269,6 +269,35 @@ describe("database notification Durable Object", () => {
     expect(await stub.getCachedDoorbellSession(hashC)).toBeNull();
   });
 
+  it("reads retained snapshots without creating a table or registering a missing key", async () => {
+    const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const getTables = () =>
+      runInDurableObject(port, (_instance, { storage }) =>
+        storage.sql
+          .exec(
+            "SELECT name FROM sqlite_schema WHERE name = 'observability_snapshots'",
+          )
+          .toArray(),
+      );
+    expect(await port.readObservabilitySnapshot("missing", true)).toBeNull();
+    expect(await getTables()).toEqual([]);
+
+    const computedAt = "2026-12-03T18:00:00.000Z";
+    await port.writeObservabilitySnapshot("sources", 1, "{}", computedAt);
+    await evictDurableObject(port);
+    expect(await port.readObservabilitySnapshot("sources", true)).toEqual({
+      version: 1,
+      computedAt,
+      payload: "{}",
+      dirty: 0,
+    });
+    expect(await port.readObservabilitySnapshot("missing", true)).toBeNull();
+    const keys = await runInDurableObject(port, (_instance, { storage }) =>
+      storage.sql.exec("SELECT key FROM observability_snapshots").toArray(),
+    );
+    expect(keys).toEqual([{ key: "sources" }]);
+  });
+
   it("retains snapshots through eviction, dirty marking and out-of-order writers", async () => {
     const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
     expect(await port.readObservabilitySnapshot("sources")).toBeNull();

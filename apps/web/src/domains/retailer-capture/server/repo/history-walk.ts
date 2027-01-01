@@ -8,7 +8,7 @@ import {
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { runTrigger } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
 import { sumBy, uniqBy } from "es-toolkit";
 
 import {
@@ -106,39 +106,22 @@ const heldNumbers = (db: Database, vendorId: string, keys: string[]) =>
     );
 
 /**
- * The page of a known order of this account, if it proves by itself whose login
- * shows it, as a repair Cubby starts has to: the order's number and
- * day, and its whole recorded payment by the one card that only this member uses.
+ * Verify that an observed order page proves the member's login against a
+ * loaded Purchase's recorded payment (order number, day, and whole recorded
+ * payment by the member's proving card).
  */
-export async function proveAccountOrderPage(
+export async function proveOrderPaymentPage(
   db: Database,
   { ledgerPartyId }: CaptureMember,
-  {
-    vendorAccountId,
-    vendorId,
-  }: Pick<AccountRow, "vendorAccountId" | "vendorId">,
-  known: { purchaseId: string; url: string },
+  target: typeof purchase.$inferSelect,
+  url: string,
   observed: BrowserCommandObservation,
+  existingPayments?: Awaited<ReturnType<typeof recordedPayments>>,
 ) {
-  const [target] = await repositoryQueries(db)
-    .select()
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.id, parseEntityId("purchase", known.purchaseId)),
-        eq(purchase.vendorId, parseEntityId("vendor", vendorId)),
-        eq(
-          purchase.vendorAccountId,
-          parseEntityId("vendorAccount", vendorAccountId),
-        ),
-        sql`(${purchase.purchaserOverrideId} IS NULL OR ${purchase.purchaserOverrideId} = ${ledgerPartyId})`,
-        notDeleted(purchase),
-      ),
-    );
-  if (!target?.orderId || !target.date) return null;
-  const { page } = unattendedPage(observed, known.url, target.orderId);
+  if (!target.orderId || !target.date) return null;
+  const { page } = unattendedPage(observed, url, target.orderId);
   if (!page) return null;
-  const payments = await recordedPayments(db, target.id);
+  const payments = existingPayments ?? (await recordedPayments(db, target.id));
   const totalMinor = payments.reduce((sum, one) => sum + one.amountMinor, 0n);
   const card = provenCard([page], totalMinor);
   if (!card) return null;
@@ -158,6 +141,61 @@ export async function proveAccountOrderPage(
     if (error instanceof ItemizationRefused) return null;
     throw error;
   }
+}
+
+/** Look up the live Purchase for the exact seller using the caller's ownership rule. */
+export async function readOrderProofPurchase(
+  db: Database,
+  {
+    purchaseId,
+    vendorId,
+    vendorAccountId,
+  }: { purchaseId: string; vendorId: string; vendorAccountId?: string },
+  ownership: SQL,
+) {
+  const [target] = await repositoryQueries(db)
+    .select()
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", purchaseId)),
+        eq(purchase.vendorId, parseEntityId("vendor", vendorId)),
+        vendorAccountId === undefined
+          ? undefined
+          : eq(
+              purchase.vendorAccountId,
+              parseEntityId("vendorAccount", vendorAccountId),
+            ),
+        ownership,
+        notDeleted(purchase),
+      ),
+    );
+  return target ?? null;
+}
+
+/**
+ * The page of a known order of this account, if it proves by itself whose login
+ * shows it, as a repair Cubby starts has to: the order's number and
+ * day, and its whole recorded payment by the one card that only this member uses.
+ */
+export async function proveAccountOrderPage(
+  db: Database,
+  member: CaptureMember,
+  {
+    vendorAccountId,
+    vendorId,
+  }: Pick<AccountRow, "vendorAccountId" | "vendorId">,
+  known: { purchaseId: string; url: string },
+  observed: BrowserCommandObservation,
+) {
+  const target = await readOrderProofPurchase(
+    db,
+    { purchaseId: known.purchaseId, vendorId, vendorAccountId },
+    sql`(${purchase.purchaserOverrideId} IS NULL OR ${purchase.purchaserOverrideId} = ${member.ledgerPartyId})`,
+  );
+  return target
+    ? proveOrderPaymentPage(db, member, target, known.url, observed)
+    : null;
 }
 
 /** What Cubby keeps of a page a search read. The first has to prove the login,

@@ -973,7 +973,11 @@ struct RecordPageSectionView: View {
     ) -> some View {
         let target = model.target
         let supplied = model.suppliedContextFields
-        let agreed = model.spec.columns ?? EntityRowPresentation.defaultColumns(descriptor: target)
+        let columns = model.spec.columns ?? EntityRowPresentation.defaultColumns(descriptor: target)
+        let agreed =
+            target.key == .product
+            ? [DetailQualityModel.fieldKey] + columns.filter { $0 != DetailQualityModel.fieldKey }
+            : columns
         let fields = agreed.compactMap { id in
             target.fields.first { ($0.columnId ?? $0.key) == id || $0.key == id }
         }
@@ -1045,6 +1049,10 @@ struct RecordPageSectionView: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier(
                                 "relation.row.\(model.target.key.rawValue).\(item.id)")
+                        }
+                        if model.target.key == .product {
+                            DetailQualityFoot(descriptor: model.target, row: item, compact: true)
+                                .accessibilityIdentifier("relation.quality.\(item.id)")
                         }
                         indirectPathsView(for: item, in: model)
                         if usesInlinePurchaseReceipt && model.target.key == .product {

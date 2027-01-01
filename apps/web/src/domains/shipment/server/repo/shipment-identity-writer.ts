@@ -12,6 +12,7 @@ import {
   shipmentTrackingKeySql,
   shipmentTrackingRefsSql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
+import { reconcileShipmentTrackingPriorities } from "~/domains/work/server/repo/work-priority";
 import { sleep } from "~/lib/retry";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -386,6 +387,10 @@ export function insertShipmentObservationsWithIdentity(
       tx,
       created.map((row) => row.shipmentId),
     );
+    await reconcileShipmentTrackingPriorities(
+      tx,
+      created.map(({ shipmentId }) => shipmentId),
+    );
     return created;
   });
 }
@@ -405,15 +410,20 @@ export function updateShipmentObservationsWithIdentity(
   where: SQL | undefined,
   values: Partial<ObservationInsert>,
 ): Promise<ObservationRow[]> {
-  return inShipmentTransaction(db, (tx) =>
-    writeShipmentIdentityRows(
+  return inShipmentTransaction(db, async (tx) => {
+    const updated = await writeShipmentIdentityRows(
       tx,
       "ShipmentObservation",
       { op: "update", where, patch: values },
       (target) =>
         tx.update(shipmentObservation).set(values).where(target).returning(),
-    ),
-  );
+    );
+    await reconcileShipmentTrackingPriorities(
+      tx,
+      updated.map(({ shipmentId }) => shipmentId),
+    );
+    return updated;
+  });
 }
 
 /** Widen when these observations were seen to include `at`. */

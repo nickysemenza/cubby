@@ -1,14 +1,14 @@
 import { createProduct, gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("Work opens on decisions and preserves the active queue across reloads", async ({
+test("Work keeps decisions and other queues reachable across reloads", async ({
   page,
 }) => {
-  await gotoAuthenticatedPage(page, "/work");
+  await gotoAuthenticatedPage(page, "/work?tab=decide");
   await expect(
     page.getByRole("heading", { name: "Needs you", level: 2 }),
   ).toBeVisible();
-  await page.getByText("Laptop", { exact: true }).click();
+  await page.getByRole("link", { name: "Chrome", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: /Retailer visits/ }),
   ).toBeVisible();

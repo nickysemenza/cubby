@@ -7,7 +7,6 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type RefObject, useRef, useState } from "react";
-import { z } from "zod";
 
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -64,28 +63,9 @@ import { NutritionRepair } from "./nutrition-repair";
 import { OrderExportImport } from "./order-export-import";
 import { RetailerSessions } from "./retailer-sessions";
 import { RecentShipmentChecks, WorkChecks } from "./work-checks";
-
-/** Load the first screen independently of the rest of the inbox. */
-const GROUPS_PER_PAGE = 50;
-function inboxOptions(band: NeedsYouBand, domain?: NeedsYouDomain) {
-  const urgency = bandUrgency(band);
-  return machinery.needsYou.infiniteQueryOptions(
-    {
-      limit: GROUPS_PER_PAGE,
-      ...(urgency ? { urgency } : {}),
-      ...(domain ? { domain } : {}),
-    },
-    {
-      pageParamSchema: z.number().int().nonnegative(),
-      initialPageParam: 0,
-      page: (input, offset) => ({ ...input, offset }),
-      getNextPageParam: (last, _pages, offset) =>
-        offset + GROUPS_PER_PAGE < last.clusterCount
-          ? offset + GROUPS_PER_PAGE
-          : undefined,
-    },
-  );
-}
+import { workDecisionsQuery } from "./work-decisions-query";
+import { WorkLedger } from "./work-ledger";
+import type { WorkLedgerSearch } from "./work-ledger-model";
 
 const DOMAIN_FILTER_OPTIONS = [
   { value: "all", label: "Everything" },
@@ -260,7 +240,9 @@ function NeedsYouInbox({
   const now = useDisplayNow();
   const compact = useMediaQuery(STACKED_QUERY);
   const [band, setBand] = useState<NeedsYouBand>("all");
-  const needs = useInfiniteQuery(inboxOptions(band, domain));
+  const needs = useInfiniteQuery(
+    workDecisionsQuery({ domain, urgency: bandUrgency(band) }),
+  );
   useLoadAllPages(needs);
   const first = needs.data?.pages[0];
   const decision = useNeedsYouDecision();
@@ -861,13 +843,7 @@ Recheck the question before reporting. Return a supported answer or the remainin
   );
 }
 
-const workTabs = [
-  { value: "decide", label: "Decide" },
-  { value: "laptop", label: "Laptop" },
-  { value: "engineering", label: "Engineering" },
-] as const;
-
-type WorkTab = (typeof workTabs)[number]["value"];
+type WorkTab = "ledger" | "decide" | "laptop" | "engineering";
 export function WorkPage({
   fromRetiredJobs,
   piRecord,
@@ -877,6 +853,8 @@ export function WorkPage({
   onStarted,
   tab,
   setTab,
+  ledger = {},
+  setLedger = () => {},
 }: {
   fromRetiredJobs: boolean;
   piRecord?: string;
@@ -886,6 +864,8 @@ export function WorkPage({
   onStarted: (run: string) => void;
   tab: WorkTab;
   setTab: (next: WorkTab) => void;
+  ledger?: WorkLedgerSearch;
+  setLedger?: (patch: Partial<WorkLedgerSearch>, replace?: boolean) => void;
 }) {
   const [localDomain, setLocalDomain] = useState<NeedsYouDomain | undefined>(
     controlledDomain,
@@ -896,28 +876,19 @@ export function WorkPage({
     <div className="flex min-w-0 flex-col gap-3 pb-6">
       {fromRetiredJobs ? (
         <p className="max-w-prose text-muted-foreground">
-          Jobs moved: each record now shows its own background work.
+          Jobs moved to Work. See Maintenance for recurring jobs and their last
+          results.
         </p>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Picker
-          mode="segmented"
-          label="Work queue"
-          compact
-          options={workTabs}
-          value={tab}
-          onValueChange={(value) => {
-            const next = workTabs.find((option) => option.value === value);
-            if (next) setTab(next.value);
-          }}
-        />
+      {tab !== "ledger" && (
         <Link
           to="/system/background"
-          className="text-xs text-link hover:underline"
+          className="w-fit self-end text-xs text-link hover:underline"
         >
           Background work
         </Link>
-      </div>
+      )}
+      {tab === "ledger" && <WorkLedger search={ledger} onSearch={setLedger} />}
       {tab === "decide" &&
         (piRun || piRecord ? (
           <>

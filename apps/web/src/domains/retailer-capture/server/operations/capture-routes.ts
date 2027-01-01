@@ -35,6 +35,7 @@ import {
   stageBrowserUploads,
 } from "~/domains/image/server/repo/image-storage";
 import { upsertOutingSet } from "~/domains/outing/server/repo/outing";
+import { reserveCaptureForOrder } from "~/domains/product/server/repo/unattended-product-research";
 import { attachProjectResources } from "~/domains/project/server/repo/tools";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
@@ -1471,18 +1472,23 @@ export function captureDepsForDatabase(
         after: cursor ? parseEntityId("run", cursor) : null,
       };
       try {
+        const now = new Date();
+        const admitBoosted = () => admitPurchaseGap(db, grant, now, "boosted");
+        // Order-only Capture can claim its reserved turn before new boosted work.
+        const orderFirst =
+          productResearch && (await reserveCaptureForOrder(db, grant.member));
+        if (productResearch && !orderFirst && (await admitBoosted()))
+          return scan.next;
         let purchaseGap: ReturnType<typeof admitPurchaseGap> | undefined;
-        const admitGap = () => (purchaseGap ??= admitPurchaseGap(db, grant));
+        const admitGap = () =>
+          (purchaseGap ??= (async () =>
+            (orderFirst ? await admitBoosted() : null) ??
+            admitPurchaseGap(db, grant, now, "current"))());
         const admitted =
           productResearch &&
-          (await admitProductCaptureResearch(
-            db,
-            grant,
-            undefined,
-            scan,
-            admitGap,
-          ));
-        if (!admitted) await admitGap();
+          (await admitProductCaptureResearch(db, grant, now, scan, admitGap));
+        if (!admitted && !(await admitGap()))
+          await admitPurchaseGap(db, grant, now, "historical");
       } catch (error) {
         gapLog.warn("admission failed", { error });
       }

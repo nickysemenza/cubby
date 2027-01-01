@@ -22,7 +22,13 @@ import { SIZE_LABEL_MAX } from "@cubby/schemas/size";
 import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
+import {
+  priorityScore,
+  workOutcomeKey,
+  type WorkOutcome,
+} from "@cubby/schemas/work-priority";
 import {
   and,
   asc,
@@ -34,22 +40,31 @@ import {
   lte,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
 
 import { readProductResearchTarget } from "~/domains/product/server/repo/product-research-facts";
 import { completedPublicResearchResultForRun } from "~/domains/product/server/repo/public-product-research";
 import {
+  advanceUuidCursor,
+  PRODUCT_RESEARCH_CHECKS,
   PRODUCT_RESEARCH_PREFIX,
+  readProductOpenResearchChecks,
+  readUuidCursor,
   reserveCaptureForOrder,
   unattendedResearchCandidates,
 } from "~/domains/product/server/repo/unattended-product-research";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import {
+  boostedWorkRecordIdsSql,
+  readWorkPriorities,
+} from "~/domains/work/server/repo/work-priority";
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -69,12 +84,17 @@ import {
 } from "../policy/printed-order";
 import { namesOrder } from "../policy/unattended-repair";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
-import { proveAccountOrderPage, provingOrder } from "./history-walk";
+import {
+  proveOrderPaymentPage,
+  provingOrder,
+  readOrderProofPurchase,
+} from "./history-walk";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { recordedPayments } from "./recorded-payments";
 import { isAccountInRedirectBackoff } from "./redirect-backoff";
 import { resolveStoreVendor } from "./store-resolver";
 import { latestProductCaptureStoreStop, stoppedAccounts } from "./store-stops";
+import { resolveWholeFoodsAmazonAuthority } from "./whole-foods-amazon";
 
 const CAPTURE_PRODUCT_KEY = "product-capture-research:";
 export const CAPTURE_PRODUCT_EVIDENCE = "product_capture_evidence";
@@ -115,12 +135,15 @@ const capturesForProduct = (member: CaptureMember, productId: string) =>
   );
 const CAPTURE_RETRY_DELAY_MS = 5 * 60_000;
 const RESUME_PAGE_SIZE = 12;
-const resumeCursor = z.object({ after: z.uuid() });
 
-const candidateLine = captureProductLineBinding.extend({
+const rawCandidateLine = captureProductLineBinding.extend({
   productId: z.uuid(),
-  vendorId: z.uuid(),
-  accountId: z.uuid(),
+  productShortcode: z.string(),
+  purchaseShortcode: z.string(),
+  sellerVendorId: z.uuid(),
+  observationVendorId: z.uuid(),
+  purchaseAccountId: z.uuid().nullable(),
+  merchant: z.string().nullable(),
   orderNumber: z.string(),
   knownOrderNumber: z.string().nullable(),
   acceptedOrderNumber: z.string().nullable(),
@@ -133,80 +156,194 @@ const candidateLine = captureProductLineBinding.extend({
   color: z.string().trim().max(100).nullable(),
   size: z.string().trim().max(SIZE_LABEL_MAX).nullable(),
   sku: z.string().trim().max(120).nullable(),
+  weighted: z.boolean(),
   siblings: z.array(z.string()),
 });
-type CaptureLine = z.infer<typeof candidateLine>;
+type RawCaptureLine = z.infer<typeof rawCandidateLine>;
+
+type CaptureLine = Omit<
+  RawCaptureLine,
+  "purchaseAccountId" | "observationVendorId" | "merchant"
+> & {
+  /** Storefront Vendor where Chrome opens the order (equals `sellerVendorId` except verified Whole Foods via Amazon). */
+  vendorId: string;
+  /** Storefront VendorAccount used to access the order page. */
+  accountId: string;
+};
+
+const wholeFoodsPurchaseSql = sql`EXISTS (
+  SELECT 1 FROM "Vendor" pv
+  WHERE pv.id = ${purchase.vendorId}
+    AND ${notDeleted("pv")}
+    AND (
+      lower(coalesce(pv.website, '')) LIKE '%wholefoodsmarket.com%'
+      OR EXISTS (
+        SELECT 1 FROM unnest(pv."browserDomains") d
+        WHERE lower(d) LIKE '%wholefoodsmarket.com%'
+      )
+    )
+)`;
+
+const CAPTURE_LINE_BATCH = 12;
+const CAPTURE_LINE_MAX_PAGES = 4;
 
 async function captureProductLines(
   db: Database,
   member: CaptureMember,
   productId: ProductId,
   exact?: CaptureLineBinding,
-) {
-  const { rows } = await repositoryQueries(db).execute<
-    Record<string, unknown>
-  >(sql`
-    SELECT ${purchase.id} AS "purchaseId", ${expense.id} AS "expenseId",
-      ${sourceOrderObservation.id} AS "observationId", ln."lineKey",
-      ${product.id} AS "productId", ${purchase.vendorId} AS "vendorId",
-      ${purchase.vendorAccountId} AS "accountId", ${purchase.orderId} AS "knownOrderNumber",
-      ln.extraction->'candidate'->>'orderId' AS "acceptedOrderNumber",
-      ln.extraction->'candidate'->>'orderedAt' AS "acceptedDay",
-      ln.extraction->'candidate'->'printedGrandTotal' AS "acceptedTotal",
-      ln.extraction->'candidate'->>'currency' AS "acceptedCurrency",
-      coalesce(${purchase.orderId}, ln.extraction->'candidate'->>'orderId') AS "orderNumber",
-      ${sourceOrderObservation.checksum}, (
-        SELECT locator."detailUrl" FROM "BrowserOrderLocator" locator
-        WHERE locator."purchaseId" = ${purchase.id}
-          AND locator."ledgerPartyId" = ${member.ledgerPartyId}
-          AND locator."vendorId" = ${purchase.vendorId}
-          AND locator."detailUrl" IS NOT NULL
-        ORDER BY locator."updatedAt" DESC LIMIT 1
-      ) AS "savedUrl",
-      item->>'title' AS title, item->>'color' AS color, item->>'size' AS size, item->>'sku' AS sku,
-      ARRAY(
-        SELECT sibling->>'title'
-        FROM jsonb_array_elements(ln.extraction->'candidate'->'lines') WITH ORDINALITY AS siblings(sibling, position)
-        WHERE position - 1 <> ln."lineIndex" AND sibling->>'title' IS NOT NULL
-      ) AS siblings
-    FROM ${expense}
-    JOIN ${product} ON ${product.id} = ${expense.productId} AND ${notDeleted(product)}
-    JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId} AND ${notDeleted(purchase)}
-    JOIN LATERAL ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${purchase.id}`)} ln
-      ON ln."expenseId" = ${expense.id} AND ln."purchaseId" = ${purchase.id}
-    JOIN ${sourceOrderObservation} ON ${sourceOrderObservation.id} = ln."sourceOrderId"
-    CROSS JOIN LATERAL (
-      SELECT ln.extraction->'candidate'->'lines'->ln."lineIndex" AS item
-    ) source
-    WHERE ${expense.productId} = ${productId} AND ${notDeleted(expense)} AND NOT ${expense.future}
-      AND ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
-      AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
-      AND ${memberOwnsPurchase(member)}
-      AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
-      AND ${sourceOrderObservation.vendorId} = ${purchase.vendorId}
-      AND (ln."productId" IS NULL OR ln."productId" = ${product.id})
-      AND ${purchase.vendorAccountId} IS NOT NULL
-      ${
-        exact
-          ? sql`AND ${expense.id} = ${exact.expenseId} AND ${purchase.id} = ${exact.purchaseId}
-        AND ${sourceOrderObservation.id} = ${exact.observationId} AND ln."lineKey" = ${exact.lineKey}`
-          : sql``
+): Promise<CaptureLine[]> {
+  const lines: CaptureLine[] = [];
+  let cursor: {
+    createdAt: Date;
+    observationId: string;
+    lineKey: string;
+  } | null = null;
+  const maxPages = exact ? 1 : CAPTURE_LINE_MAX_PAGES;
+
+  type RawCaptureQueryRow = Record<string, unknown> & {
+    observationCreatedAt: Date | string;
+  };
+  for (let page = 0; page < maxPages; page++) {
+    const batch: { rows: RawCaptureQueryRow[] } = await repositoryQueries(db)
+      .execute<RawCaptureQueryRow>(sql`
+      SELECT ${purchase.id} AS "purchaseId", ${expense.id} AS "expenseId",
+        ${sourceOrderObservation.id} AS "observationId", ln."lineKey",
+        ${sourceOrderObservation.createdAt} AS "observationCreatedAt",
+        ${product.id} AS "productId", ${product.shortcode} AS "productShortcode",
+        ${purchase.shortcode} AS "purchaseShortcode",
+        ${purchase.vendorId} AS "sellerVendorId",
+        ${sourceOrderObservation.vendorId} AS "observationVendorId",
+        ${purchase.vendorAccountId} AS "purchaseAccountId",
+        ln.extraction->'candidate'->>'merchant' AS merchant,
+        ${purchase.orderId} AS "knownOrderNumber",
+        ln.extraction->'candidate'->>'orderId' AS "acceptedOrderNumber",
+        ln.extraction->'candidate'->>'orderedAt' AS "acceptedDay",
+        ln.extraction->'candidate'->'printedGrandTotal' AS "acceptedTotal",
+        ln.extraction->'candidate'->>'currency' AS "acceptedCurrency",
+        coalesce(${purchase.orderId}, ln.extraction->'candidate'->>'orderId') AS "orderNumber",
+        ${sourceOrderObservation.checksum}, (
+          SELECT locator."detailUrl" FROM "BrowserOrderLocator" locator
+          WHERE locator."purchaseId" = ${purchase.id}
+            AND locator."ledgerPartyId" = ${member.ledgerPartyId}
+            AND locator."vendorId" = ${purchase.vendorId}
+            AND locator."detailUrl" IS NOT NULL
+          ORDER BY locator."updatedAt" DESC LIMIT 1
+        ) AS "savedUrl",
+        item->>'title' AS title, item->>'color' AS color, item->>'size' AS size, item->>'sku' AS sku,
+        (${expense.productQuantityUnit} IS NOT NULL OR item->>'quantityUnit' IS NOT NULL) AS weighted,
+        ARRAY(
+          SELECT sibling->>'title'
+          FROM jsonb_array_elements(ln.extraction->'candidate'->'lines') WITH ORDINALITY AS siblings(sibling, position)
+          WHERE position - 1 <> ln."lineIndex" AND sibling->>'title' IS NOT NULL
+        ) AS siblings
+      FROM ${expense}
+      JOIN ${product} ON ${product.id} = ${expense.productId} AND ${notDeleted(product)}
+      JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId} AND ${notDeleted(purchase)}
+      JOIN LATERAL ${acceptedOrderLinesBoundToSql((id) => sql`${id} = ${purchase.id}`)} ln
+        ON ln."expenseId" = ${expense.id} AND ln."purchaseId" = ${purchase.id}
+      JOIN ${sourceOrderObservation} ON ${sourceOrderObservation.id} = ln."sourceOrderId"
+      CROSS JOIN LATERAL (
+        SELECT ln.extraction->'candidate'->'lines'->ln."lineIndex" AS item
+      ) source
+      WHERE ${expense.productId} = ${productId} AND ${notDeleted(expense)} AND NOT ${expense.future}
+        AND ${expense.lineKind} = ${expenseLineKindSchema.enum.principal}
+        AND ${expense.lineBasis} = ${expenseLineBasisSchema.enum.item_line}
+        AND ${memberOwnsPurchase(member)}
+        AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
+        AND (
+          (${sourceOrderObservation.vendorId} = ${purchase.vendorId} AND ${purchase.vendorAccountId} IS NOT NULL)
+          OR ${wholeFoodsPurchaseSql}
+        )
+        AND (ln."productId" IS NULL OR ln."productId" = ${product.id})
+        ${
+          exact
+            ? sql`AND ${expense.id} = ${exact.expenseId} AND ${purchase.id} = ${exact.purchaseId}
+          AND ${sourceOrderObservation.id} = ${exact.observationId} AND ln."lineKey" = ${exact.lineKey}`
+            : cursor
+              ? sql`AND (
+                  ${sourceOrderObservation.createdAt} < ${cursor.createdAt}
+                  OR (
+                    ${sourceOrderObservation.createdAt} = ${cursor.createdAt}
+                    AND (${sourceOrderObservation.id} > ${cursor.observationId}
+                      OR (${sourceOrderObservation.id} = ${cursor.observationId} AND ln."lineKey" > ${cursor.lineKey}))
+                  )
+                )`
+              : sql``
+        }
+      ORDER BY ${sourceOrderObservation.createdAt} DESC, ${sourceOrderObservation.id}, ln."lineKey"
+      LIMIT ${exact ? 1 : CAPTURE_LINE_BATCH}
+    `);
+    const { rows } = batch;
+    if (!rows.length) break;
+
+    const parsed = rows.flatMap((entry) => {
+      const row: Record<string, unknown> = { ...entry };
+      delete row.observationCreatedAt;
+      const found = rawCandidateLine.safeParse(row).data;
+      if (!found) return [];
+      if (
+        found.knownOrderNumber &&
+        found.acceptedOrderNumber &&
+        normalizeOrderKey(found.knownOrderNumber) !==
+          normalizeOrderKey(found.acceptedOrderNumber)
+      )
+        return [];
+      return [found];
+    });
+    for (const row of parsed) {
+      const { purchaseAccountId, observationVendorId, merchant, ...base } = row;
+      const sameVendor =
+        observationVendorId === row.sellerVendorId &&
+        purchaseAccountId !== null;
+      const wfm = await resolveWholeFoodsAmazonAuthority(db, member, {
+        purchaseId: parseEntityId("purchase", row.purchaseId),
+        sellerVendorId: parseEntityId("vendor", row.sellerVendorId),
+        purchaseAccountId,
+        observationVendorId: parseEntityId("vendor", observationVendorId),
+        merchant,
+        orderNumber: row.orderNumber,
+      });
+      if (wfm.kind === "authorized") {
+        lines.push({
+          ...base,
+          vendorId: wfm.storefrontVendorId,
+          accountId: wfm.storefrontAccount.vendorAccountId,
+          savedUrl: wfm.detailUrl ?? base.savedUrl,
+        });
+        continue;
       }
-    ORDER BY ${sourceOrderObservation.createdAt} DESC, ${sourceOrderObservation.id}, ln."lineKey"
-    LIMIT ${exact ? 1 : 12}
-  `);
-  return rows.flatMap((row) => {
-    const found = candidateLine.safeParse(row).data;
-    if (!found) return [];
-    if (
-      found.knownOrderNumber &&
-      found.acceptedOrderNumber &&
-      normalizeOrderKey(found.knownOrderNumber) !==
-        normalizeOrderKey(found.acceptedOrderNumber)
-    )
-      return [];
-    return [found];
-  });
+      // Never fall through to a direct Whole Foods storefront capture when an
+      // explicit Amazon Fresh seller conflict or other-member account exists.
+      if (
+        wfm.kind === "held" &&
+        (wfm.reason === "seller_conflict" ||
+          wfm.reason === "other_member_purchase_account")
+      ) {
+        continue;
+      }
+      if (sameVendor) {
+        lines.push({
+          ...base,
+          vendorId: row.sellerVendorId,
+          accountId: purchaseAccountId,
+        });
+      }
+    }
+
+    if (lines.length > 0 || rows.length < CAPTURE_LINE_BATCH) break;
+    const last = rows.at(-1)!;
+    const lastCreatedAt =
+      last.observationCreatedAt instanceof Date
+        ? last.observationCreatedAt
+        : new Date(String(last.observationCreatedAt));
+    cursor = {
+      createdAt: lastCreatedAt,
+      observationId: String(last.observationId),
+      lineKey: String(last.lineKey),
+    };
+  }
+  return lines;
 }
 
 export async function captureOrderTitles(db: Database, line: CaptureLine) {
@@ -233,20 +370,16 @@ export async function productOrderAccountProof(
   page: BrowserCommandObservation,
   priorLoginProof: boolean,
 ) {
-  const [target] = await repositoryQueries(db)
-    .select()
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.id, parseEntityId("purchase", line.purchaseId)),
-        eq(
-          purchase.vendorAccountId,
-          parseEntityId("vendorAccount", account.vendorAccountId),
-        ),
-        memberOwnsPurchase(member),
-        notDeleted(purchase),
-      ),
-    );
+  const crossStorefront = line.sellerVendorId !== line.vendorId;
+  const target = await readOrderProofPurchase(
+    db,
+    {
+      purchaseId: line.purchaseId,
+      vendorId: line.sellerVendorId,
+      vendorAccountId: crossStorefront ? undefined : account.vendorAccountId,
+    },
+    memberOwnsPurchase(member),
+  );
   if (!target) return "unproven";
   const emails = new Set(
     [
@@ -281,12 +414,13 @@ export async function productOrderAccountProof(
 
   const paid = await recordedPayments(db, target.id);
   if (paid.length) {
-    const proof = await proveAccountOrderPage(
+    const proof = await proveOrderPaymentPage(
       db,
       member,
-      account,
-      { purchaseId: target.id, url: page.finalUrl },
+      target,
+      page.finalUrl,
       page,
+      paid,
     );
     return proof ? "proved" : "unproven";
   }
@@ -417,6 +551,9 @@ const captureLineKey = (line: CaptureLine) =>
     line.size,
     line.sku,
     line.siblings,
+    ...(line.sellerVendorId !== line.vendorId
+      ? [line.sellerVendorId, "wholefoods_via_amazon"]
+      : []),
   ]);
 
 export async function liveProductCaptureSource(
@@ -586,6 +723,16 @@ async function planLine(
     (await captureStoreAllows(db, member, account, historyUrl))
       ? historyUrl
       : null;
+  const historyIndex = history ? new URL(history) : null;
+  const orderRef = {
+    orderNumber,
+    ...(historyIndex && {
+      history: {
+        origin: historyIndex.origin,
+        key: await sha256Hex(historyIndex.origin + historyIndex.pathname),
+      },
+    }),
+  };
   let directUrl: string | null = null;
   for (const start of line.knownOrderNumber
     ? [
@@ -597,7 +744,7 @@ async function planLine(
     if (
       url &&
       (await captureStoreAllows(db, member, account, url)) &&
-      (await namesOrder(new URL(url), { orderNumber }, history))
+      (await namesOrder(new URL(url), orderRef, history))
     ) {
       directUrl = url;
       break;
@@ -637,59 +784,119 @@ type CapturePlanRequest = {
   expectedEvidenceKey?: string;
 };
 
-export async function* productCapturePlans(
+type CapturePlanOptions = {
+  /** Set false for read-only previews so cursors are never advanced. */
+  advanceCursor?: boolean;
+  /** Yield only explicitly or inherited-boosted plans without advancing cursors. */
+  boostedOnly?: boolean;
+};
+
+const DAY_MS = 86_400_000;
+
+async function rankCapturePlans(
+  db: Database,
+  member: CaptureMember,
+  entries: readonly { plan: Plan; waitingSinceMs: number }[],
+  now: Date,
+  options?: { boostedOnly?: boolean },
+): Promise<Plan[]> {
+  if (!entries.length) return [];
+  const productIds = [
+    ...new Set(
+      entries.map(({ plan }) => parseEntityId("product", plan.line.productId)),
+    ),
+  ];
+  const openByProduct = await readProductOpenResearchChecks(
+    db,
+    member,
+    productIds,
+  );
+  const outcomes: WorkOutcome[] = [];
+  for (const { plan } of entries) {
+    const id = parseEntityId("product", plan.line.productId);
+    const checks = openByProduct.get(id) ?? PRODUCT_RESEARCH_CHECKS;
+    for (const check of checks) {
+      outcomes.push({ id: plan.line.productShortcode, check });
+    }
+    outcomes.push({
+      id: plan.line.purchaseShortcode,
+      check: "purchase_itemization",
+    });
+  }
+  const priorities = await readWorkPriorities(
+    db,
+    member.ledgerPartyId,
+    outcomes,
+    {
+      now,
+    },
+  );
+  const todayMs = Date.parse(householdLocalDate(now));
+  const ranked: Array<{ plan: Plan; score: number }> = [];
+  for (const { plan, waitingSinceMs } of entries) {
+    const id = parseEntityId("product", plan.line.productId);
+    const openChecks = openByProduct.get(id);
+    const checks = openChecks?.length ? openChecks : PRODUCT_RESEARCH_CHECKS;
+    const unsnoozed = checks.filter(
+      (check) =>
+        priorities.get(
+          workOutcomeKey({ id: plan.line.productShortcode, check }),
+        )?.mode !== "snooze",
+    );
+    if (openChecks?.length && !unsnoozed.length) continue;
+    const directOrInheritedBoost = unsnoozed.some(
+      (check) =>
+        priorities.get(
+          workOutcomeKey({ id: plan.line.productShortcode, check }),
+        )?.mode === "boost",
+    );
+    const purchaseBoost =
+      priorities.get(
+        workOutcomeKey({
+          id: plan.line.purchaseShortcode,
+          check: "purchase_itemization",
+        }),
+      )?.mode === "boost";
+    const boosted = directOrInheritedBoost || purchaseBoost;
+    if (options?.boostedOnly && !boosted) continue;
+    const waitingDays = Math.max(
+      0,
+      Math.floor((now.getTime() - waitingSinceMs) / DAY_MS),
+    );
+    const acceptedMs = plan.line.acceptedDay
+      ? Date.parse(plan.line.acceptedDay)
+      : Number.NaN;
+    const ageDays = Number.isFinite(acceptedMs)
+      ? Math.max(0, (todayMs - acceptedMs) / DAY_MS)
+      : null;
+    const score = priorityScore({
+      urgent: false,
+      waitingDays,
+      ageDays,
+      amount: plan.line.acceptedTotal,
+      fixableWeight: Math.max(1, unsnoozed.length),
+      boosted,
+    });
+    ranked.push({ plan, score });
+  }
+  ranked.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.plan.line.productShortcode.localeCompare(b.plan.line.productShortcode),
+  );
+  return ranked.map(({ plan }) => plan);
+}
+
+async function buildProvenPlans(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
-  only?: CapturePlanRequest,
-  scan?: { after: RunId | null; next?: RunId | null },
-  now = new Date(),
+  rows: readonly { id: RunId; productId: string; endedAt: Date | null }[],
+  only: CapturePlanRequest | undefined,
+  now: Date,
 ) {
   const { member } = grant;
-  if (only?.publicRunId === null) {
-    yield* orderOnlyCapturePlans(db, grant, only, now);
-    return;
-  }
-  const orderFirst = !only && (await reserveCaptureForOrder(db, member));
-  if (orderFirst) yield* orderOnlyCapturePlans(db, grant, undefined, now);
-
-  const proven = await repositoryQueries(db)
-    .select({
-      id: run.id,
-      productId: sql<string>`${run.input}->>'productId'`,
-    })
-    .from(run)
-    .where(
-      and(
-        readyResearch(),
-        eq(run.actorUserId, member.userId),
-        eq(run.ledgerPartyId, member.ledgerPartyId),
-        scan?.after
-          ? sql`NOT EXISTS (
-              SELECT 1 FROM "Run" cursor
-              WHERE cursor.id = ${scan.after}
-                AND cursor."actorUserId" = ${member.userId}
-                AND cursor."ledgerPartyId" = ${member.ledgerPartyId}
-                AND starts_with(cursor."clientKey", ${PRODUCT_RESEARCH_PREFIX})
-                AND ${notDeleted("cursor")}
-                AND (cursor."endedAt", cursor.id) <= (${run.endedAt}, ${run.id})
-            )`
-          : undefined,
-        only
-          ? eq(run.id, only.publicRunId)
-          : sql`NOT EXISTS (
-      SELECT 1 FROM "Run" captured
-      WHERE captured."ledgerPartyId" = ${member.ledgerPartyId}
-        AND captured.input->>'publicRunId' = ${run.id}::text
-        AND starts_with(captured."clientKey", ${CAPTURE_PRODUCT_KEY})
-        AND ${notDeleted("captured")}
-        AND ${inArray(sql`captured.input->>'result'`, captureFinishedResults)}
-    )`,
-      ),
-    )
-    .orderBy(desc(run.endedAt), desc(run.id))
-    .limit(only ? 1 : PAGE_SIZE);
-  for (const prior of proven) {
-    if (scan) scan.next = prior.id;
+  const built: Array<{ plan: Plan; waitingSinceMs: number }> = [];
+  for (const prior of rows) {
     const productId = parseEntityId("product", prior.productId);
     const lines = await captureProductLines(
       db,
@@ -701,15 +908,220 @@ export async function* productCapturePlans(
       const plan = await planLine(db, line, grant, prior.id, only, now);
       if (!plan) continue;
       if (!only && (await staleCaptureAlreadyTried(db, member, plan))) continue;
+      built.push({
+        plan,
+        waitingSinceMs: prior.endedAt?.getTime() ?? now.getTime(),
+      });
+    }
+  }
+  return built;
+}
+
+function uncapturedProvenWhere(member: CaptureMember) {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM "Run" captured
+    WHERE captured."ledgerPartyId" = ${member.ledgerPartyId}
+      AND captured.input->>'publicRunId' = ${run.id}::text
+      AND starts_with(captured."clientKey", ${CAPTURE_PRODUCT_KEY})
+      AND ${notDeleted("captured")}
+      AND ${inArray(sql`captured.input->>'result'`, captureFinishedResults)}
+  )`;
+}
+
+function readProvenRuns(
+  db: Database,
+  member: CaptureMember,
+  filters: readonly (SQL | undefined)[],
+  limit: number,
+) {
+  return repositoryQueries(db)
+    .select({
+      id: run.id,
+      productId: sql<string>`${run.input}->>'productId'`,
+      endedAt: run.endedAt,
+    })
+    .from(run)
+    .where(
+      and(
+        readyResearch(),
+        eq(run.actorUserId, member.userId),
+        eq(run.ledgerPartyId, member.ledgerPartyId),
+        ...filters,
+      ),
+    )
+    .orderBy(desc(run.endedAt), desc(run.id))
+    .limit(limit);
+}
+
+export async function* productCapturePlans(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  only?: CapturePlanRequest,
+  scan?: { after: RunId | null; next?: RunId | null },
+  now = new Date(),
+  options?: CapturePlanOptions,
+) {
+  const { member } = grant;
+  const advanceCursor = options?.advanceCursor ?? true;
+  const boostedOnly = options?.boostedOnly ?? false;
+  if (only?.publicRunId === null) {
+    yield* orderOnlyCapturePlans(db, grant, only, now, { advanceCursor });
+    return;
+  }
+  if (only) {
+    const proven = await readProvenRuns(
+      db,
+      member,
+      [eq(run.id, only.publicRunId)],
+      1,
+    );
+    for (const { plan } of await buildProvenPlans(db, grant, proven, only, now))
+      yield plan;
+    return;
+  }
+
+  const orderFirst = await reserveCaptureForOrder(db, member);
+  const seen = new Set<string>();
+  const keyOf = (plan: Plan) =>
+    `${plan.publicRunId ?? "order"}:${plan.evidenceKey}`;
+
+  const boostedProvenEntries = async () => {
+    const rows = await readProvenRuns(
+      db,
+      member,
+      [
+        uncapturedProvenWhere(member),
+        sql`${run.input}->>'productId' IN (
+          SELECT ${product.id}::text FROM ${product}
+          WHERE ${notDeleted(product)}
+            AND ${product.shortcode} IN (${boostedWorkRecordIdsSql(member.ledgerPartyId)})
+        )`,
+      ],
+      PAGE_SIZE,
+    );
+    return buildProvenPlans(db, grant, rows, undefined, now);
+  };
+
+  const yieldProvenPage = async function* () {
+    const proven = await readProvenRuns(
+      db,
+      member,
+      [
+        scan?.after
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM "Run" cursor
+              WHERE cursor.id = ${scan.after}
+                AND cursor."actorUserId" = ${member.userId}
+                AND cursor."ledgerPartyId" = ${member.ledgerPartyId}
+                AND starts_with(cursor."clientKey", ${PRODUCT_RESEARCH_PREFIX})
+                AND ${notDeleted("cursor")}
+                AND (cursor."endedAt", cursor.id) <= (${run.endedAt}, ${run.id})
+            )`
+          : undefined,
+        uncapturedProvenWhere(member),
+      ],
+      PAGE_SIZE,
+    );
+    const built = await buildProvenPlans(db, grant, proven, undefined, now);
+    for (const plan of await rankCapturePlans(db, member, built, now)) {
+      const k = keyOf(plan);
+      if (seen.has(k)) continue;
+      seen.add(k);
       yield plan;
     }
-  }
-  if (scan && proven.length < PAGE_SIZE) scan.next = null;
-  if (!only && !orderFirst) {
-    for await (const plan of orderOnlyCapturePlans(db, grant, undefined, now)) {
-      yield { ...plan, tryPurchaseGapFirst: true as const };
+    if (scan && advanceCursor) {
+      scan.next =
+        proven.length < PAGE_SIZE ? null : (proven.at(-1)?.id ?? null);
     }
+  };
+
+  if (orderFirst) {
+    // Protect the reserved order-only turn before serving public-result captures.
+    for await (const plan of orderOnlyCapturePlans(db, grant, undefined, now, {
+      advanceCursor: boostedOnly ? false : advanceCursor,
+      boostedOnly,
+    })) {
+      const k = keyOf(plan);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      yield plan;
+    }
+    if (boostedOnly) {
+      const nextOrderOnly = await orderOnlyCapturePlans(
+        db,
+        grant,
+        undefined,
+        now,
+        { advanceCursor: false },
+      ).next();
+      if (!nextOrderOnly.done) return;
+    }
+    for (const plan of await rankCapturePlans(
+      db,
+      member,
+      await boostedProvenEntries(),
+      now,
+      { boostedOnly: true },
+    )) {
+      const k = keyOf(plan);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      yield plan;
+    }
+    if (!boostedOnly) yield* yieldProvenPage();
+    return;
   }
+
+  // Non-reserved turn: evaluate boosted public-result and order-only captures
+  // together before normal unboosted work, without advancing cursors.
+  const boostedEntries = await boostedProvenEntries();
+  for await (const plan of orderOnlyCapturePlans(db, grant, undefined, now, {
+    advanceCursor: false,
+    boostedOnly: true,
+  })) {
+    boostedEntries.push({ plan, waitingSinceMs: now.getTime() });
+  }
+  for (const plan of await rankCapturePlans(db, member, boostedEntries, now, {
+    boostedOnly: true,
+  })) {
+    const k = keyOf(plan);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    yield plan;
+  }
+  if (boostedOnly) return;
+
+  yield* yieldProvenPage();
+  for await (const plan of orderOnlyCapturePlans(db, grant, undefined, now, {
+    advanceCursor,
+  })) {
+    const k = keyOf(plan);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    yield { ...plan, tryPurchaseGapFirst: true as const };
+  }
+}
+
+/** Pure read-only preview of eligible private Chrome Product capture plans; never advances cursors. */
+export async function peekProductCapturePlans(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  now = new Date(),
+  limit = 10,
+): Promise<Plan[]> {
+  const plans: Plan[] = [];
+  for await (const plan of productCapturePlans(
+    db,
+    grant,
+    undefined,
+    undefined,
+    now,
+    { advanceCursor: false },
+  )) {
+    plans.push(plan);
+    if (plans.length >= limit) break;
+  }
+  return plans;
 }
 
 /** Settled work follows the accepted line and the Product revision. A newer
@@ -767,6 +1179,7 @@ async function* orderOnlyCapturePlans(
   grant: { member: CaptureMember; grantId: string },
   only?: CapturePlanRequest,
   now = new Date(),
+  options?: CapturePlanOptions,
 ) {
   if (only && !only.productId) return;
   for await (const candidate of unattendedResearchCandidates(
@@ -774,6 +1187,13 @@ async function* orderOnlyCapturePlans(
     grant.member,
     "order",
     only?.productId ? parseEntityId("product", only.productId) : undefined,
+    only
+      ? undefined
+      : {
+          advanceCursor: options?.advanceCursor,
+          boostedOnly: options?.boostedOnly,
+          now,
+        },
   )) {
     const lines = await captureProductLines(
       db,
@@ -903,32 +1323,19 @@ export async function* pendingProductCaptureResumes(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
   now: Date,
+  options?: { advanceCursor?: boolean },
 ) {
-  const q = repositoryQueries(db);
   const key = `product-capture-resumes:${grant.grantId}`;
-  const [position] = await q
-    .select({ payload: observabilitySnapshot.payload })
-    .from(observabilitySnapshot)
-    .where(eq(observabilitySnapshot.key, key));
-  const after = resumeCursor.safeParse(position?.payload).data?.after;
+  const after = await readUuidCursor(db, key);
   const rows = await readProductCaptureResumes(db, grant, now, { after });
   for (const row of rows) {
     const resume = resumeProductCapture(row);
     if (resume) yield resume;
   }
+  if (options?.advanceCursor === false) return;
   // A stale source or an edited Product can exhaust the page. Advance on
   // the next poll so later due work cannot sit behind this page indefinitely.
-  const last = rows.length === RESUME_PAGE_SIZE ? rows.at(-1) : undefined;
-  if (last || after) {
-    const payload = last ? { after: last.id } : {};
-    await q
-      .insert(observabilitySnapshot)
-      .values({ key, payload })
-      .onConflictDoUpdate({
-        target: observabilitySnapshot.key,
-        set: { payload },
-      });
-  }
+  await advanceUuidCursor(db, key, rows, RESUME_PAGE_SIZE, after);
 }
 
 /** Recheck under the admission lock. A member stop covers the whole revision.

@@ -35,6 +35,8 @@ import {
   itemizedByRun,
 } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import { purchaseMissesItems } from "~/domains/purchase/server/repo/work-sources";
+import { boostedWorkRecordIdsSql } from "~/domains/work/server/repo/work-priority";
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
   browserCompanionGrant,
@@ -66,16 +68,25 @@ import { unattendedEnabled, unattendedSwitchHint } from "./itemization-switch";
 import { undoneBillingFillPurchaseIdsSql } from "./open-charges";
 import { orderConfirmation } from "./order-mail";
 import {
+  rankPurchaseRepairs,
+  type PurchaseRepairWindow,
+} from "./purchase-repair-priority";
+import {
   isUnclaimed,
   mailedOnlyTo,
   memberOwnsPurchase,
 } from "./purchase-scope";
 import { isAccountInRedirectBackoff } from "./redirect-backoff";
 import { repairReceiptSourcesSql } from "./repair-receipt";
-import { lostRepairs, paid, WINDOW_DAYS } from "./repair-retry";
+import { lostRepairs, paid, recentPurchase } from "./repair-retry";
 import { resolveStoreVendor } from "./store-resolver";
 
 export const CANDIDATE_LIMIT = 50;
+const SCAN_LIMIT = 100;
+type PurchaseRepairScan = { window: PurchaseRepairWindow; now: Date };
+
+const boostFirst = (member: CaptureMember) =>
+  sql`(${purchase.shortcode} IN (${boostedWorkRecordIdsSql(member.ledgerPartyId)})) DESC`;
 
 /** Whether the member's mail gave Cubby this order. `orderConfirmation` then
  * decides if it can stand in for a payment. */
@@ -126,18 +137,21 @@ export const mayOpen = (
     ),
   );
 
-/** The member's recent purchases at these accounts that lack their items. */
+/** Purchases at these accounts that lack their items. Current purchases are
+ * date-bounded. The older scan samples a different set each day. */
 export function purchasesToRepair(
   db: Database,
   { grantId, member }: Browser,
   accounts: readonly AccountRow[],
   which: SQL | undefined,
   own?: { runId: RunId; purchaseId: PurchaseId },
+  scan?: PurchaseRepairScan,
 ) {
+  const older = scan?.window === "historical";
   const purchaseId = outer(purchase.id);
   const repairs = sql`FROM ${run} WHERE ${run.purpose} = ${runPurpose.enum.purchase_repair}
     AND ${run.input}->>'purchaseId' = ${purchaseId}::text AND ${notDeleted(run)}`;
-  return repositoryQueries(db)
+  const query = repositoryQueries(db)
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
@@ -145,6 +159,10 @@ export function purchasesToRepair(
       vendorId: purchase.vendorId,
       vendorAccountId: purchase.vendorAccountId,
       statedTotal: purchase.statedTotal,
+      createdMs: sql<number>`(extract(epoch from ${purchase.createdAt}) * 1000)::float8`,
+      amount: sql<number | null>`(coalesce(${purchase.statedTotal},
+        (SELECT sum(a."amountMinor") FROM ${financialTransactionAllocation} a
+          WHERE a."purchaseId" = ${purchaseId} AND ${notDeleted("a")})) / 100.0)::float8`,
       paid,
       // An allocation or a total that arrives later is new evidence.
       money: sql<string>`jsonb_build_array(${purchase.statedTotal},
@@ -178,7 +196,11 @@ export function purchasesToRepair(
         purchaseMissesItems(own && itemizedByRun(purchase.id, own.runId)),
         memberOwnsPurchase(member),
         isNull(purchase.sourceCurrency),
-        sql`${purchase.date} >= current_date - ${WINDOW_DAYS}::int`,
+        own
+          ? isNotNull(purchase.date)
+          : older
+            ? sql`NOT (${recentPurchase})`
+            : recentPurchase,
         which,
         itemizationNeverUndone(purchase.id),
         connected(grantId),
@@ -200,7 +222,17 @@ export function purchasesToRepair(
         ),
       ),
     )
-    .orderBy(sql`${purchase.date} DESC`, asc(purchase.id));
+    .orderBy(
+      ...(older
+        ? [
+            boostFirst(member),
+            // Rotate the bounded older scan so spent evidence cannot pin its first page.
+            sql`md5(${purchase.shortcode} || ${householdLocalDate(scan.now)})`,
+          ]
+        : [sql`${purchase.date} DESC`]),
+      asc(purchase.id),
+    );
+  return older ? query.limit(SCAN_LIMIT) : query;
 }
 
 /** One Purchase, and the Run whose own items it may already hold. */
@@ -209,6 +241,9 @@ type ReceiptScope = { purchaseId: PurchaseId; runId?: RunId };
 type ReceiptToReadRow = {
   id: PurchaseId;
   shortcode: string;
+  date: string | null;
+  createdMs: number;
+  amount: number | null;
   mails: string[] | null;
   /** Its charge and the cents, or null when it was paid in parts. */
   paid: string | null;
@@ -236,7 +271,9 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
     WITH base_lacking AS MATERIALIZED (
       SELECT ${purchase.id} AS id,
         ${purchase.shortcode} AS shortcode,
-        ${purchase.date} AS date,
+        ${purchase.date}::text AS date,
+        (extract(epoch from ${purchase.createdAt}) * 1000)::float8 AS "createdMs",
+        ${purchase.statedTotal} AS stated,
         (${memberOwnsPurchase(member)}) IS TRUE AS "isMemberOwned"
       FROM ${purchase}
       WHERE ${lackingWhere}
@@ -245,17 +282,18 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
       SELECT a."purchaseId",
         count(*) AS n,
         max(a."transactionId"::text) || ':' || max(a."amountMinor") AS paid,
+        sum(a."amountMinor") AS amount,
         max(a."createdAt") AS "lastAt"
       FROM ${financialTransactionAllocation} a
       WHERE ${notDeleted("a")}
-        AND EXISTS (SELECT 1 FROM base_lacking)
-        ${scope ? sql`AND a."purchaseId" = ${scope.purchaseId}` : sql``}
+        AND a."purchaseId" IN (SELECT id FROM base_lacking)
       GROUP BY 1
     ),
     paid_lacking AS MATERIALIZED (
       SELECT b.*,
         alloc.n AS "allocCount",
         alloc.paid,
+        (coalesce(b.stated, alloc.amount) / 100.0)::float8 AS amount,
         alloc."lastAt"
       FROM base_lacking b
       JOIN paid_allocs alloc ON alloc."purchaseId" = b.id
@@ -303,6 +341,9 @@ function receiptsToReadSql(member: CaptureMember, scope?: ReceiptScope): SQL {
     SELECT
       l.id,
       l.shortcode,
+      l.date,
+      l."createdMs",
+      l.amount,
       receipt.checksums AS mails,
       CASE WHEN l."allocCount" = 1 THEN l.paid END AS paid,
       coalesce(
@@ -348,7 +389,7 @@ export async function receiptsToRead(
 }
 
 /**
- * The purchases a Run nobody asked for may itemize, newest first, each with
+ * The purchases a Run nobody asked for may itemize, each with
  * the page to start on and a recorded payment for that page to match. Before
  * the payment, a mail that confirms the order takes its place, and the caller
  * has to see that its store sent it. A purchase without a number needs the
@@ -361,12 +402,14 @@ export async function* repairableOrders(
   browser: Browser,
   own?: { runId: RunId; purchaseId: PurchaseId; url: string | null },
   now = new Date(),
+  window: PurchaseRepairWindow = "recent",
+  boostedOnly = false,
 ) {
   const { grantId, member } = browser;
   const accounts = await memberAccounts(db, member);
   if (!accounts.length) return;
   const leads = await orderLeads(db, grantId, accounts);
-  const rows = await purchasesToRepair(
+  const purchases = await purchasesToRepair(
     db,
     browser,
     accounts,
@@ -375,10 +418,26 @@ export async function* repairableOrders(
       and(paid, inArray(purchase.shortcode, [...leads.keys()])),
     ),
     own,
+    own ? undefined : { window, now },
   );
+  const rows = own
+    ? purchases.map((row) => ({ row, pick: undefined }))
+    : await rankPurchaseRepairs(
+        db,
+        member,
+        purchases.filter(
+          ({ open, lost, askedAt }) =>
+            !open && (lost === null ? !askedAt : Boolean(lost)),
+        ),
+        "order",
+        window,
+        now,
+      );
 
   const canOpen = new Map<string, boolean>();
-  for (const row of rows) {
+  for (const ranked of rows) {
+    const { row, pick } = ranked;
+    if (boostedOnly && !("boosted" in ranked && ranked.boosted)) continue;
     // A member has at most one live account at a store.
     const account = accounts.find(({ vendorAccountId, vendorId }) =>
       row.vendorAccountId
@@ -476,6 +535,7 @@ export async function* repairableOrders(
     if (row.paid || confirmation)
       yield {
         ...row,
+        pick,
         key,
         confirmation,
         admission: {

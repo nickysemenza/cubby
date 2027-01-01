@@ -20,6 +20,10 @@ import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import {
+  setHistoricalMailImport,
+  setMailImport,
+} from "../mail-import-settings";
 import { readMailCoverage } from "./mail-coverage";
 
 const mcpCoverageOut = z.looseObject({
@@ -73,6 +77,54 @@ describe("mail coverage bounding, pagination and filtering", () => {
       { entityKernel: entityKernelContextSchema.parse(request) },
     );
   };
+
+  it("reports coverage without automatic queue positions while either source switch is off", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic coverage member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: "synthetic-coverage-account",
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic coverage vendor",
+      orderEmailSenders: ["orders@coverage.example.test"],
+    });
+    const coverage = async () =>
+      (
+        await readMailCoverage(ctx.db, ctx.actor.userId, resolveVendorNames, {
+          vendorId: vendor.shortcode,
+        })
+      ).rows[0];
+
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    expect(await coverage()).toMatchObject({
+      state: "not_started",
+      queue: {
+        state: "idle",
+        position: null,
+        reason: "Automatic mail history is off.",
+      },
+    });
+    await setHistoricalMailImport(ctx.db, true);
+    expect(await coverage()).toMatchObject({
+      state: "not_started",
+      queue: { state: "queued", position: 1 },
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: false });
+    expect(await coverage()).toMatchObject({
+      state: "not_started",
+      queue: {
+        state: "idle",
+        position: null,
+        reason: "Automatic discovery is off for this mailbox.",
+      },
+    });
+  });
 
   it("bounds MCP mail_coverage under 100 KB with cursor pagination, filters, and full web parity", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {

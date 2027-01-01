@@ -85,6 +85,8 @@ export interface WorkCandidates {
 export interface WorkSource {
   /** Unique across composed sources; rows carry it as `source`. */
   readonly id: string;
+  /** Canonical outcome for a specialist row whose reason key has its own routing semantics. */
+  readonly outcomeCheck?: DataCheck;
   /** Preserve source reasons and keys when record quality adds gap details. */
   readonly preserveReason?: boolean;
   /** Checks with the same record authority as this source, including resolved ones. */
