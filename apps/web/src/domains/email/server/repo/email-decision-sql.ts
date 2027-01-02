@@ -84,6 +84,31 @@ const decisionPurchaseId = (alias: string) =>
 const linkFields = (alias: string) =>
   sql`${sql.identifier(alias)}.field LIKE 'link:%'`;
 
+const emailLinkDecisionColumnsSql = ({
+  targetAlias,
+  holderAlias,
+  activeExpr,
+}: {
+  targetAlias: string;
+  holderAlias: string;
+  activeExpr: SQL;
+}) => {
+  const target = sql.identifier(targetAlias);
+  const holder = sql.identifier(holderAlias);
+  return sql`d.id, (d.value->>'eventId')::uuid AS "eventId",
+    coalesce(${target}."mergedIntoId", ${target}.id, ${decisionPurchaseId("d")}) AS "purchaseId",
+    d.value->>${"decision"} AS decision, d.value->>'evidenceChecksum' AS "evidenceChecksum",
+    d."actorId" AS "decidedByUserId", d.value->>'proposedBy' AS "proposedBy",
+    coalesce(d.value->>${"authority"}, CASE WHEN d."actorKind"=${"member"}
+      THEN ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.member)}
+      ELSE ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.automatic)} END) AS authority,
+    coalesce((SELECT status.value#>>'{}' FROM "DecisionCurrentState" status WHERE status.subject=d.subject
+      AND status.channel=${"assignment"} AND status.slot='review-status:'||d.id), d.value->>${"status"}, ${"resolved"}) AS status,
+    (${activeExpr}) AS active,
+    ${holder}.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
+    d.value->'producer' AS producer, d.at AS "createdAt", d.at AS "updatedAt"`;
+};
+
 /** One slot per original event and target. Decisions retain absorbed ids. */
 const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
   WITH latest AS MATERIALIZED (
@@ -117,20 +142,14 @@ const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
         )`
       }
   ), current AS (
-    SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
-      coalesce(target."mergedIntoId", target.id, ${decisionPurchaseId("d")}) AS "purchaseId",
-      d.value->>${"decision"} AS decision, d.value->>'evidenceChecksum' AS "evidenceChecksum",
-      d."actorId" AS "decidedByUserId", d.value->>'proposedBy' AS "proposedBy",
-      coalesce(d.value->>'authority', CASE WHEN d."actorKind"=${"member"}
-        THEN ${feedbackAuthority.enum.member} ELSE ${feedbackAuthority.enum.automatic} END) AS authority,
-      coalesce((SELECT d2.value#>>'{}' FROM "DecisionCurrentState" d2 WHERE d2.subject=d.subject
-        AND d2.channel=d.channel AND d2.slot='review-status:'||d.id), d.value->>'status', ${"resolved"}) AS status,
-      ((d.value->>'active')::boolean IS DISTINCT FROM false AND
+    SELECT ${emailLinkDecisionColumnsSql({
+      targetAlias: "target",
+      holderAlias: "holder",
+      activeExpr: sql`(d.value->>'active')::boolean IS DISTINCT FROM false AND
          live_purchase.id IS NOT NULL AND holder.id IS NOT NULL AND
          (d."actorKind"=${"member"} OR
-           (event.id IS NOT NULL AND event."supersededAt" IS NULL))) AS active,
-      holder.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
-      d.value->'producer' AS producer, d.at AS "createdAt", d.at AS "updatedAt"
+           (event.id IS NOT NULL AND event."supersededAt" IS NULL))`,
+    })}
     FROM latest d
     LEFT JOIN "Entity" target ON target.id=${decisionPurchaseId("d")}
     LEFT JOIN "OrderMailEvent" event ON event.id=(d.value->>'eventId')::uuid
@@ -202,16 +221,11 @@ const emailLinkDecisionHistoryProjection = (
       ? emailLinkDecisionsForDecisionSql(scope.decisionId)
       : emailLinkDecisionsForEmailSql(scope.emailId);
   return sql`(
-  SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
-    coalesce(history_target."mergedIntoId",history_target.id,${decisionPurchaseId("d")}) AS "purchaseId", d.value->>${"decision"} AS decision,
-    d.value->>'evidenceChecksum' AS "evidenceChecksum", d."actorId" AS "decidedByUserId",
-    d.value->>'proposedBy' AS "proposedBy",
-    coalesce(d.value->>${"authority"}, CASE WHEN d."actorKind"=${"member"} THEN ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.member)} ELSE ${sqlEnumConstant(feedbackAuthority, feedbackAuthority.enum.automatic)} END) AS authority,
-    coalesce((SELECT status.value#>>'{}' FROM "DecisionCurrentState" status WHERE status.subject=d.subject
-      AND status.channel=${"assignment"} AND status.slot='review-status:'||d.id),d.value->>${"status"},${"resolved"}) AS status,
-    EXISTS (SELECT 1 FROM ${liveLinks} live WHERE live.id=d.id AND live.active) AS active,
-    owner.id AS "emailId", (d.value->>'originalId')::uuid AS "originalId",
-    d.value->'producer' AS producer, d.at AS "createdAt",d.at AS "updatedAt"
+  SELECT ${emailLinkDecisionColumnsSql({
+    targetAlias: "history_target",
+    holderAlias: "owner",
+    activeExpr: sql`EXISTS (SELECT 1 FROM ${liveLinks} live WHERE live.id=d.id AND live.active)`,
+  })}
   FROM "Decision" d LEFT JOIN "Entity" history_target ON history_target.id=CASE WHEN d.field LIKE 'link:%' THEN ${decisionPurchaseId("d")} END
   LEFT JOIN "Email" owner ON owner.id=CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END AND ${notDeleted("owner")}
   WHERE d.channel=${"assignment"} AND d.kind=${"set"}

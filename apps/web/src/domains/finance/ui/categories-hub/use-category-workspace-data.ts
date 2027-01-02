@@ -3,6 +3,11 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import {
+  CATEGORY_FLAT_LIST_INPUT,
+  type CategoryAnalyzeCellLike,
+  walkCategorySubtreeCells,
+} from "~/domains/finance/ui/use-category-spending";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
@@ -60,18 +65,7 @@ function addNestedMetric(
   addMetric(inner, innerKey, delta);
 }
 
-interface AnalyzeCellLike {
-  rowKey: string;
-  columnKey?: string | null;
-  current: {
-    net: number;
-    count: number;
-    unpricedCount: number;
-    suggestedNet?: number;
-  };
-}
-
-const suggestedCentsOf = ({ current }: AnalyzeCellLike) =>
+const suggestedCentsOf = ({ current }: CategoryAnalyzeCellLike) =>
   current.suggestedNet === undefined
     ? undefined
     : Math.round(current.suggestedNet * 100);
@@ -84,7 +78,7 @@ interface RollupProductNode {
 export function rollupCategoryMatrixCells(input: {
   products: ReadonlyMap<string, RollupProductNode>;
   spendings: Pick<ReadonlySet<string>, "has">;
-  cells: readonly AnalyzeCellLike[];
+  cells: readonly CategoryAnalyzeCellLike[];
   isSpendingDescendant: (
     id: string | null | undefined,
     ancestorId: string,
@@ -156,27 +150,26 @@ export function rollupCategoryMatrixCells(input: {
 
 function rollupSpendingSubtreeMetrics(
   spendingById: ReadonlyMap<string, SpendingCategoryRow>,
-  cells: readonly AnalyzeCellLike[],
+  cells: readonly CategoryAnalyzeCellLike[],
 ) {
   const spendingSubtreeMetrics = new Map<string, CategoryCellMetric>();
-  for (const cell of cells) {
-    if (!spendingById.has(cell.rowKey)) continue;
-    const delta: CategoryCellMetric = {
-      netCents: Math.round(cell.current.net * 100),
-      count: cell.current.count,
-      unpricedCount: cell.current.unpricedCount,
-      suggestedCents: suggestedCentsOf(cell),
-      divergedCount: 0,
-      unmappedCount: 0,
-    };
-    const seen = new Set<string>();
-    let cursor: string | null | undefined = cell.rowKey;
-    while (cursor && !seen.has(cursor)) {
-      seen.add(cursor);
-      addMetric(spendingSubtreeMetrics, cursor, delta);
-      cursor = spendingById.get(cursor)?.parentId;
-    }
-  }
+  const parents = new Map<string, string | null | undefined>(
+    [...spendingById].map(([id, row]) => [id, row.parentId]),
+  );
+  walkCategorySubtreeCells(
+    parents,
+    cells,
+    (cursor, cell, netCents, suggestedCents) => {
+      addMetric(spendingSubtreeMetrics, cursor, {
+        netCents,
+        count: cell.current.count,
+        unpricedCount: cell.current.unpricedCount,
+        suggestedCents,
+        divergedCount: 0,
+        unmappedCount: 0,
+      });
+    },
+  );
   return spendingSubtreeMetrics;
 }
 
@@ -218,22 +211,13 @@ function computeMappedProductsBySpending(
  * expense counts, product counts, mapping divergences, and policy gaps.
  */
 export function useCategoryWorkspaceData() {
-  const listInput = useMemo(
-    () => ({
-      filters: {},
-      nesting: { scope: "flat" as const },
-      pagination: { pageIndex: 0, pageSize: 500 },
-    }),
-    [],
-  );
-
   const productCategoriesQuery = useAllEntityRecords(
     "productCategory",
-    listInput,
+    CATEGORY_FLAT_LIST_INPUT,
   );
   const spendingCategoriesQuery = useAllEntityRecords(
     "spendingCategory",
-    listInput,
+    CATEGORY_FLAT_LIST_INPUT,
   );
 
   const matrixQuery = useQuery(

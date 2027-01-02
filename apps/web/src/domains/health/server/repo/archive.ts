@@ -90,6 +90,8 @@ import {
   drainPendingHealthArchiveDeletions,
   ensureHealthOrigins,
   findCandidateLiveSegmentsForUuids,
+  isColdSampleMasked,
+  loadColdSampleMasks,
   monthKeyBounds,
   readArchiveSegmentRecords,
   recomputeCoverageBounds,
@@ -597,44 +599,20 @@ async function loadColdArchivedSamples(
   }
   if (candidates.length === 0) return [];
 
-  const uniqueUuids = [...new Set(candidates.map((c) => c.sample.uuid))];
-  const hotSet = new Set<string>();
-  const tombstoneByUuid = new Map<string, string | null>();
-  for (let i = 0; i < uniqueUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
-    const chunk = uniqueUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
-    const [hotRows, tombstoneRows] = await Promise.all([
-      client
-        .select({ uuid: reading.uuid })
-        .from(reading)
-        .where(
-          and(eq(reading.streamId, streamId), inArray(reading.uuid, chunk)),
-        ),
-      client
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, chunk),
-          ),
-        ),
-    ]);
-    for (const row of hotRows) hotSet.add(row.uuid.toLowerCase());
-    for (const row of tombstoneRows) {
-      tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-    }
-  }
+  const { hotSet, tombstoneByUuid } = await loadColdSampleMasks(
+    client,
+    streamId,
+    candidates.map((c) => c.sample.uuid),
+  );
 
   const loaded: ArchivedHealthSample[] = [];
   const seen = new Set<string>();
   for (const { monthKey, sample } of candidates) {
-    if (seen.has(sample.uuid) || hotSet.has(sample.uuid)) continue;
-    if (tombstoneByUuid.has(sample.uuid)) {
-      const activeMonth = tombstoneByUuid.get(sample.uuid);
-      if (activeMonth === null || activeMonth !== monthKey) continue;
+    if (
+      seen.has(sample.uuid) ||
+      isColdSampleMasked(sample.uuid, monthKey, hotSet, tombstoneByUuid)
+    ) {
+      continue;
     }
     seen.add(sample.uuid);
     loaded.push(sample);
@@ -3010,12 +2988,16 @@ async function readHealthPage(
 
     for (const rec of records) {
       const normalizedUuid = rec.uuid.toLowerCase();
-      if (byUuid.has(normalizedUuid) || hotShadowSet.has(normalizedUuid)) {
+      if (
+        byUuid.has(normalizedUuid) ||
+        isColdSampleMasked(
+          normalizedUuid,
+          seg.monthKey,
+          hotShadowSet,
+          tombstoneByUuid,
+        )
+      ) {
         continue;
-      }
-      if (tombstoneByUuid.has(normalizedUuid)) {
-        const activeMonth = tombstoneByUuid.get(normalizedUuid);
-        if (activeMonth === null || activeMonth !== seg.monthKey) continue;
       }
       if (!matchesArchivedFilter(rec, filterOpts)) continue;
       byUuid.set(normalizedUuid, {
@@ -3696,10 +3678,16 @@ export async function readSleepingHeartRate(
     for (const rec of records) {
       if (rec.value === null || rec.value <= 0) continue;
       const uuid = rec.uuid.toLowerCase();
-      if (seenColdUuids.has(uuid) || snapshot.hotShadowSet.has(uuid)) continue;
-      if (snapshot.tombstoneByUuid.has(uuid)) {
-        const activeMonth = snapshot.tombstoneByUuid.get(uuid);
-        if (activeMonth === null || activeMonth !== seg.monthKey) continue;
+      if (
+        seenColdUuids.has(uuid) ||
+        isColdSampleMasked(
+          uuid,
+          seg.monthKey,
+          snapshot.hotShadowSet,
+          snapshot.tombstoneByUuid,
+        )
+      ) {
+        continue;
       }
       const sMs = Date.parse(rec.start);
       if (sMs < minStartMs || sMs >= maxEndMs) continue;

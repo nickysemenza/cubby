@@ -38,7 +38,6 @@ import {
   type SourceAuthorityTier,
 } from "~/domains/financial-transaction/server/policy/fungible-dedup";
 import {
-  isStoredValueP2pAccount,
   matchHouseholdMemberP2p,
   paymentAppVendorName,
   planP2pBooking,
@@ -665,6 +664,30 @@ export function otherHouseholdMemberNames(
  * valid member kind Decision, caller kind/sign-kind option, historical
  * attach-only pass, or non-standard loan movement class.
  */
+const automaticStoredValueP2pApp = (input: {
+  resolvedAccount: Pick<
+    BankAccountPolicyInfo,
+    "name" | "identity" | "institutions" | "sourceAliases"
+  >;
+  movementClass: StatementEffectiveMovement["movementClass"];
+  kindHint?: FinancialTransactionKind | null;
+  allowSignKind?: boolean;
+  requireHistoricalAttach?: boolean;
+  hasExplicitMemberKind?: boolean;
+}): { automatic: boolean; p2pApp: PaymentAppVendorName | null } => {
+  const automatic =
+    !input.hasExplicitMemberKind &&
+    !input.kindHint &&
+    !input.allowSignKind &&
+    !input.requireHistoricalAttach &&
+    input.movementClass === "standard";
+  const p2pApp =
+    automatic && input.resolvedAccount.identity.kind === "stored_value"
+      ? paymentAppVendorName(bankAccountNames(input.resolvedAccount))
+      : null;
+  return { automatic, p2pApp };
+};
+
 export function evaluateBankTriageGate(input: {
   decisions: readonly BankDecisionRecord[];
   resolvedAccount: Pick<
@@ -684,14 +707,15 @@ export function evaluateBankTriageGate(input: {
   clusterKey: string;
   p2pApp: PaymentAppVendorName | null;
 } {
-  const automatic =
-    latestBankMemberKind(input.decisions) === null &&
-    !input.kindHint &&
-    !input.allowSignKind &&
-    !input.requireHistoricalAttach &&
-    input.movementClass === "standard";
+  const { automatic, p2pApp } = automaticStoredValueP2pApp({
+    resolvedAccount: input.resolvedAccount,
+    movementClass: input.movementClass,
+    kindHint: input.kindHint,
+    allowSignKind: input.allowSignKind,
+    requireHistoricalAttach: input.requireHistoricalAttach,
+    hasExplicitMemberKind: latestBankMemberKind(input.decisions) !== null,
+  });
   const direction = input.effectiveAmount > 0n ? "outflow" : "inflow";
-  const names = bankAccountNames(input.resolvedAccount);
   return {
     direction,
     automatic,
@@ -700,10 +724,7 @@ export function evaluateBankTriageGate(input: {
       descriptor: input.merchant ?? input.observationDescription,
       direction,
     }),
-    p2pApp:
-      automatic && input.resolvedAccount.identity.kind === "stored_value"
-        ? paymentAppVendorName(names)
-        : null,
+    p2pApp,
   };
 }
 
@@ -836,8 +857,8 @@ export function settleFungibleDuplicate(input: {
 /**
  * The book-always fallback for a duplicate no tier settled: the closest-dated
  * candidate (then earliest, then lowest id) at the row's normalized merchant
- * that neither the row's snapshot nor its source already books, or null to
- * book the row as its own assumed charge.
+ * that the row's source does not already book, or null to book the row as its
+ * own assumed charge.
  */
 export function closestFungibleCandidate(
   row: FungibleDuplicateRow,
@@ -845,17 +866,13 @@ export function closestFungibleCandidate(
 ): BankDedupCandidate | null {
   const merchantKey = fungibleMerchantKey(row.merchant, row.rawDescription);
   if (!merchantKey) return null;
-  const snapshot = snapshotKeyOf(row);
   const ranked = candidates.flatMap((candidate) => {
     const date = candidate.transactionDate ?? candidate.postedDate;
     if (
       !date ||
       fungibleMerchantKey(candidate.merchant, candidate.rawDescription) !==
         merchantKey ||
-      candidate.owners.some(
-        (owner) =>
-          snapshotKeyOf(owner) === snapshot || owner.source === row.source,
-      )
+      candidate.owners.some((owner) => owner.source === row.source)
     ) {
       return [];
     }
@@ -1185,40 +1202,33 @@ export function resolvePriorityBankCreatePlan(input: {
     };
   }
 
-  if (
-    !input.kindHint &&
-    !input.allowSignKind &&
-    input.movementClass === "standard"
-  ) {
-    const names = bankAccountNames(input.resolvedAccount);
-    const p2pApp = isStoredValueP2pAccount({
-      kind: input.resolvedAccount.identity.kind,
-      names,
-    })
-      ? paymentAppVendorName(names)
-      : null;
-    if (p2pApp) {
-      const members = otherHouseholdMemberNames(
-        input.accounts,
-        input.resolvedAccount,
-      );
-      const memberMatch = matchHouseholdMemberP2p({
-        merchant: input.record.merchant,
-        rawDescription: input.observationDescription,
-        memberFullNames: members.fullNames,
-        memberShortNames: members.shortNames,
-      });
-      if (memberMatch) {
-        return {
-          createKind: { kind: "create", transactionKind: "account_transfer" },
-          proofTier: "proven",
-          kindSource: "p2p_member_match",
-          notes: memberMatch.memo
-            ? `${memberMatch.memberName} — ${memberMatch.memo}`
-            : null,
-          merchantOverride: p2pApp,
-        };
-      }
+  const { p2pApp } = automaticStoredValueP2pApp({
+    resolvedAccount: input.resolvedAccount,
+    movementClass: input.movementClass,
+    kindHint: input.kindHint,
+    allowSignKind: input.allowSignKind,
+  });
+  if (p2pApp) {
+    const members = otherHouseholdMemberNames(
+      input.accounts,
+      input.resolvedAccount,
+    );
+    const memberMatch = matchHouseholdMemberP2p({
+      merchant: input.record.merchant,
+      rawDescription: input.observationDescription,
+      memberFullNames: members.fullNames,
+      memberShortNames: members.shortNames,
+    });
+    if (memberMatch) {
+      return {
+        createKind: { kind: "create", transactionKind: "account_transfer" },
+        proofTier: "proven",
+        kindSource: "p2p_member_match",
+        notes: memberMatch.memo
+          ? `${memberMatch.memberName} — ${memberMatch.memo}`
+          : null,
+        merchantOverride: p2pApp,
+      };
     }
   }
 

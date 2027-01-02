@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { walkCategorySubtreeCells } from "~/domains/finance/ui/use-category-spending";
+
 import {
   rollupCategoryMatrixCells,
   UNCATEGORIZED_SPENDING_KEY,
@@ -149,5 +151,58 @@ describe("rollupCategoryMatrixCells", () => {
       divergedCount: 1,
       unmappedCount: 0,
     });
+  });
+
+  it("walkCategorySubtreeCells rolls up rounded cents across ancestors while skipping remainders and guarding cycles", () => {
+    const parents = new Map<string, string | null>([
+      ["SPC-root", null],
+      ["SPC-child", "SPC-root"],
+      ["SPC-cycle-a", "SPC-cycle-b"],
+      ["SPC-cycle-b", "SPC-cycle-a"],
+    ]);
+    const totals = new Map<string, number>();
+    const suggestedTotals = new Map<string, number>();
+    walkCategorySubtreeCells(
+      parents,
+      [
+        {
+          rowKey: "SPC-child",
+          current: {
+            net: 12.34,
+            count: 2,
+            unpricedCount: 0,
+            suggestedNet: 5.5,
+          },
+        },
+        {
+          rowKey: "__uncategorized__",
+          current: { net: 99, count: 1, unpricedCount: 0 },
+        },
+        {
+          rowKey: "SPC-unknown",
+          current: { net: 42, count: 1, unpricedCount: 0 },
+        },
+        {
+          rowKey: "SPC-cycle-a",
+          current: { net: 3, count: 1, unpricedCount: 0 },
+        },
+      ],
+      (id, _cell, amountCents, suggestedCents) => {
+        totals.set(id, (totals.get(id) ?? 0) + amountCents);
+        if (suggestedCents !== undefined) {
+          suggestedTotals.set(
+            id,
+            (suggestedTotals.get(id) ?? 0) + suggestedCents,
+          );
+        }
+      },
+    );
+    expect(totals.get("SPC-child")).toBe(1234);
+    expect(totals.get("SPC-root")).toBe(1234);
+    expect(suggestedTotals.get("SPC-root")).toBe(550);
+    expect(totals.get("SPC-cycle-a")).toBe(300);
+    expect(totals.get("SPC-cycle-b")).toBe(300);
+    expect(totals.has("__uncategorized__")).toBe(false);
+    expect(totals.has("SPC-unknown")).toBe(false);
   });
 });

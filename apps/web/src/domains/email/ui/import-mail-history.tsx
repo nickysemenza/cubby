@@ -1,6 +1,6 @@
 import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -17,18 +17,9 @@ type ImportMailHistoryScope = Pick<
   "vendorId" | "vendorAccountId"
 >;
 
-/** Controlled mail history import dialog (no trigger); confirmation stays identical to the account page. */
-function ImportMailHistoryDialog({
-  scope,
-  open,
-  onOpenChange,
-  trigger,
-}: {
-  scope: ImportMailHistoryScope;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  trigger?: ReactNode;
-}) {
+/** Controlled mail history import trigger + dialog; confirmation stays identical to the account page. */
+function ImportMailHistory({ scope }: { scope: ImportMailHistoryScope }) {
+  const [open, setOpen] = useState(false);
   const [selectedMailbox, setSelectedMailbox] = useState("");
   const mail = useQuery({
     ...purchaseImport.mailImport.queryOptions({}),
@@ -41,7 +32,7 @@ function ImportMailHistoryDialog({
   });
   const changeOpen = (nextOpen: boolean) => {
     if (!nextOpen) start.reset();
-    onOpenChange(nextOpen);
+    setOpen(nextOpen);
   };
   const mailboxes = mail.data?.mailboxes ?? [];
   const mailboxId =
@@ -53,7 +44,11 @@ function ImportMailHistoryDialog({
       onOpenChange={changeOpen}
       title="Import mail history"
       description={`Searches this ${scope.vendorAccountId ? "account’s Vendor" : "Vendor’s history"} in the selected mailbox, after any search already running there. Automatic imports keep running. Paid AI uses the household budget.`}
-      trigger={trigger}
+      trigger={
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+          Import mail history
+        </Button>
+      }
       primary={
         start.data
           ? undefined
@@ -91,22 +86,6 @@ function ImportMailHistoryDialog({
       ) : null}
       {start.data ? <EntityRefLink entity="run" id={start.data.run} /> : null}
     </Overlay>
-  );
-}
-
-function ImportMailHistory({ scope }: { scope: ImportMailHistoryScope }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <ImportMailHistoryDialog
-      scope={scope}
-      open={open}
-      onOpenChange={setOpen}
-      trigger={
-        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-          Import mail history
-        </Button>
-      }
-    />
   );
 }
 

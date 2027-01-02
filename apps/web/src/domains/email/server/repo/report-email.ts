@@ -44,7 +44,10 @@ import {
 import { groupBy } from "es-toolkit";
 
 import { operationCommandRequest } from "~/contracts/define";
-import { readEmailAssociations } from "~/domains/email/server/repo/email";
+import {
+  readEmailAssociations,
+  readEmailAssociationsForOwnedEmail,
+} from "~/domains/email/server/repo/email";
 import {
   emailReviewsReadForEmail,
   type EmailReviewRow,
@@ -1194,6 +1197,7 @@ export async function emailReviewReport(
       rawChecksum: orderMail.rawChecksum,
       ownerUserId: ledgerParty.userId,
       ownerName: ledgerParty.name,
+      ownerDeletedAt: ledgerParty.deletedAt,
     })
     .from(emailTable)
     .innerJoin(ledgerParty, eq(ledgerParty.id, emailTable.ledgerPartyId))
@@ -1300,7 +1304,14 @@ export async function emailReviewReport(
     mailImportEnabled(db, email.mailboxId),
     readMailboxLabels(db, [email.mailboxId]),
   ]);
-  const associations = await readEmailAssociations(db, code, actor);
+  if (email.deletedAt !== null || selected.ownerDeletedAt !== null) {
+    throw new Error("Email was not found for this member.");
+  }
+  const associations = await readEmailAssociationsForOwnedEmail(
+    db,
+    email,
+    actor,
+  );
   // Per-stage results for the current original, newest first.
   const currentPredictions = predictions.filter(
     (item) => item.checksum === email.checksum,

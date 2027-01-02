@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   UUID_BLOOM_K,
   createMemoryR2Bucket,
+  isColdSampleMasked,
   streamArchiveSegmentRecords,
   streamMergeAndUploadHealthArchiveSegment,
   uuidBloomHashes,
@@ -237,5 +238,29 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
     ).rejects.toThrow("Simulated R2 uploadPart failure");
     expect(uploadPartCalls).toBe(1);
     expect(abortCalls).toBe(1);
+  });
+
+  it("masks cold samples shadowed by hot readings, deleted tombstones, or tombstones active in another month", () => {
+    const hotSet = new Set(["uuid-hot"]);
+    const tombstones = new Map<string, string | null>([
+      ["uuid-deleted", null],
+      ["uuid-moved", "2025-02"],
+      ["uuid-active-here", "2025-01"],
+    ]);
+    expect(isColdSampleMasked("uuid-hot", "2025-01", hotSet, tombstones)).toBe(
+      true,
+    );
+    expect(
+      isColdSampleMasked("uuid-deleted", "2025-01", hotSet, tombstones),
+    ).toBe(true);
+    expect(
+      isColdSampleMasked("uuid-moved", "2025-01", hotSet, tombstones),
+    ).toBe(true);
+    expect(
+      isColdSampleMasked("uuid-active-here", "2025-01", hotSet, tombstones),
+    ).toBe(false);
+    expect(
+      isColdSampleMasked("uuid-unmasked", "2025-01", hotSet, tombstones),
+    ).toBe(false);
   });
 });

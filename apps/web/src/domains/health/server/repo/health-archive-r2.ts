@@ -876,14 +876,9 @@ async function writeArchiveBytes(
   }
 }
 
-/**
- * Stream-decompress a gzipped NDJSON segment and incrementally split/validate
- * lines without holding the full uncompressed NDJSON text in memory.
- */
-async function streamDecodeHealthArchiveSegment(
+async function* iterateDecodedArchiveSegmentChunks(
   source: ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer,
-  onRecord: (record: ArchivedHealthSample) => void,
-): Promise<void> {
+): AsyncGenerator<ArchivedHealthSample[], void, void> {
   const decompression = new DecompressionStream(
     "gzip",
   ) as unknown as TransformStream<Uint8Array, Uint8Array>;
@@ -901,14 +896,16 @@ async function streamDecodeHealthArchiveSegment(
   const reader = readable.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let carry = "";
+  let finishedReading = false;
 
-  const processLines = (chunkText: string) => {
+  const parseChunkLines = (chunkText: string): ArchivedHealthSample[] => {
+    const parsed: ArchivedHealthSample[] = [];
     let startIdx = 0;
     while (true) {
       const nlIdx = chunkText.indexOf("\n", startIdx);
       if (nlIdx === -1) {
         carry += chunkText.slice(startIdx);
-        return;
+        return parsed;
       }
       const line =
         startIdx === 0 && carry.length > 0
@@ -916,36 +913,61 @@ async function streamDecodeHealthArchiveSegment(
           : chunkText.slice(startIdx, nlIdx);
       carry = "";
       if (line.length > 0) {
-        onRecord(archivedHealthSampleSchema.parse(JSON.parse(line)));
+        parsed.push(archivedHealthSampleSchema.parse(JSON.parse(line)));
       }
       startIdx = nlIdx + 1;
     }
   };
 
-  const readPromise = (async () => {
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          processLines(decoder.decode(value, { stream: true }));
-        }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        finishedReading = true;
+        break;
       }
-      const tail = decoder.decode();
-      if (tail.length > 0) processLines(tail);
-      if (carry.length > 0) {
-        onRecord(archivedHealthSampleSchema.parse(JSON.parse(carry)));
-        carry = "";
+      if (value && value.byteLength > 0) {
+        const parsed = parseChunkLines(decoder.decode(value, { stream: true }));
+        if (parsed.length > 0) yield parsed;
       }
-    } finally {
-      reader.releaseLock();
     }
-  })();
+    const tail = decoder.decode();
+    const trailing = tail.length > 0 ? parseChunkLines(tail) : [];
+    if (carry.length > 0) {
+      trailing.push(archivedHealthSampleSchema.parse(JSON.parse(carry)));
+      carry = "";
+    }
+    if (trailing.length > 0) {
+      yield trailing;
+    }
+    if (writePromise) {
+      await writePromise;
+    }
+  } finally {
+    if (!finishedReading) {
+      await reader.cancel().catch(() => {
+        // SILENT: best-effort stream reader cancellation on early termination.
+      });
+    }
+    reader.releaseLock();
+    if (writePromise && !finishedReading) {
+      await writePromise.catch(() => {
+        // SILENT: prevent unhandled rejection after cancelling reader.
+      });
+    }
+  }
+}
 
-  if (writePromise) {
-    await Promise.all([writePromise, readPromise]);
-  } else {
-    await readPromise;
+/**
+ * Stream-decompress a gzipped NDJSON segment and incrementally split/validate
+ * lines without holding the full uncompressed NDJSON text in memory.
+ */
+async function streamDecodeHealthArchiveSegment(
+  source: ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer,
+  onRecord: (record: ArchivedHealthSample) => void,
+): Promise<void> {
+  for await (const chunk of iterateDecodedArchiveSegmentChunks(source)) {
+    for (const record of chunk) onRecord(record);
   }
 }
 
@@ -995,100 +1017,81 @@ async function* iterateArchiveSegmentRecordBatches(
     return;
   }
 
-  const decompression = new DecompressionStream(
-    "gzip",
-  ) as unknown as TransformStream<Uint8Array, Uint8Array>;
-
-  let readable: ReadableStream<Uint8Array>;
-  let writePromise: Promise<void> | null = null;
-  if (
+  const source: ReadableStream<Uint8Array> | ArrayBuffer =
     obj.body &&
     isReadableStream(obj.body as unknown as ReadableStream<Uint8Array>)
-  ) {
-    readable = (obj.body as unknown as ReadableStream<Uint8Array>).pipeThrough(
-      decompression,
-    );
-  } else {
-    const view = new Uint8Array(await obj.arrayBuffer());
-    writePromise = writeArchiveBytes(decompression.writable.getWriter(), view);
-    readable = decompression.readable;
-  }
+      ? (obj.body as unknown as ReadableStream<Uint8Array>)
+      : await obj.arrayBuffer();
 
-  const reader = readable.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let carry = "";
   let batch: ArchivedHealthSample[] = [];
-  let finishedReading = false;
-
-  const parseChunkLines = (
-    chunkText: string,
-    ready: ArchivedHealthSample[][],
-  ) => {
-    let startIdx = 0;
-    while (true) {
-      const nlIdx = chunkText.indexOf("\n", startIdx);
-      if (nlIdx === -1) {
-        carry += chunkText.slice(startIdx);
-        return;
+  for await (const chunk of iterateDecodedArchiveSegmentChunks(source)) {
+    for (const record of chunk) {
+      batch.push(record);
+      if (batch.length >= batchSize) {
+        yield batch;
+        batch = [];
       }
-      const line =
-        startIdx === 0 && carry.length > 0
-          ? carry + chunkText.slice(0, nlIdx)
-          : chunkText.slice(startIdx, nlIdx);
-      carry = "";
-      if (line.length > 0) {
-        batch.push(archivedHealthSampleSchema.parse(JSON.parse(line)));
-        if (batch.length >= batchSize) {
-          ready.push(batch);
-          batch = [];
-        }
-      }
-      startIdx = nlIdx + 1;
-    }
-  };
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        finishedReading = true;
-        break;
-      }
-      if (value && value.byteLength > 0) {
-        const ready: ArchivedHealthSample[][] = [];
-        parseChunkLines(decoder.decode(value, { stream: true }), ready);
-        for (const fullBatch of ready) yield fullBatch;
-      }
-    }
-    const tail = decoder.decode();
-    if (tail.length > 0) {
-      const ready: ArchivedHealthSample[][] = [];
-      parseChunkLines(tail, ready);
-      for (const fullBatch of ready) yield fullBatch;
-    }
-    if (carry.length > 0) {
-      batch.push(archivedHealthSampleSchema.parse(JSON.parse(carry)));
-      carry = "";
-    }
-    if (batch.length > 0) {
-      yield batch;
-    }
-    if (writePromise) {
-      await writePromise;
-    }
-  } finally {
-    if (!finishedReading) {
-      await reader.cancel().catch(() => {
-        // SILENT: best-effort stream reader cancellation on early termination.
-      });
-    }
-    reader.releaseLock();
-    if (writePromise && !finishedReading) {
-      await writePromise.catch(() => {
-        // SILENT: prevent unhandled rejection after cancelling reader.
-      });
     }
   }
+  if (batch.length > 0) {
+    yield batch;
+  }
+}
+
+export function isColdSampleMasked(
+  uuid: string,
+  monthKey: string,
+  hotSet: ReadonlySet<string>,
+  tombstoneByUuid: ReadonlyMap<string, string | null>,
+): boolean {
+  if (hotSet.has(uuid)) return true;
+  if (!tombstoneByUuid.has(uuid)) return false;
+  const activeMonth = tombstoneByUuid.get(uuid);
+  return activeMonth === null || activeMonth !== monthKey;
+}
+
+export async function loadColdSampleMasks(
+  client: ReturnType<typeof getDb>,
+  streamId: number,
+  uuids: readonly string[],
+): Promise<{
+  hotSet: Set<string>;
+  tombstoneByUuid: Map<string, string | null>;
+}> {
+  const uniqueUuids = [...new Set(uuids.map((uuid) => uuid.toLowerCase()))];
+  const hotSet = new Set<string>();
+  const tombstoneByUuid = new Map<string, string | null>();
+  for (let i = 0; i < uniqueUuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+    const chunk = uniqueUuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+    const [hotRows, tombstoneRows] = await Promise.all([
+      client
+        .select({ uuid: healthReading.uuid })
+        .from(healthReading)
+        .where(
+          and(
+            eq(healthReading.streamId, streamId),
+            inArray(healthReading.uuid, chunk),
+          ),
+        ),
+      client
+        .select({
+          uuid: healthReadingTombstone.uuid,
+          activeMonthKey: healthReadingTombstone.activeMonthKey,
+        })
+        .from(healthReadingTombstone)
+        .where(
+          and(
+            eq(healthReadingTombstone.streamId, streamId),
+            inArray(healthReadingTombstone.uuid, chunk),
+          ),
+        ),
+    ]);
+    for (const row of hotRows) hotSet.add(row.uuid.toLowerCase());
+    for (const row of tombstoneRows) {
+      tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
+    }
+  }
+  return { hotSet, tombstoneByUuid };
 }
 
 export async function readArchiveSegmentRecords(
@@ -1483,42 +1486,16 @@ export async function recomputeCoverageBounds(
       UUID_QUERY_CHUNK_SIZE,
       { throwIfMissing: true },
     )) {
-      const batchUuids = [...new Set(batch.map((r) => r.uuid.toLowerCase()))];
-      const [hotRows, tombstoneRows] = await Promise.all([
-        client
-          .select({ uuid: healthReading.uuid })
-          .from(healthReading)
-          .where(
-            and(
-              eq(healthReading.streamId, streamId),
-              inArray(healthReading.uuid, batchUuids),
-            ),
-          ),
-        client
-          .select({
-            uuid: healthReadingTombstone.uuid,
-            activeMonthKey: healthReadingTombstone.activeMonthKey,
-          })
-          .from(healthReadingTombstone)
-          .where(
-            and(
-              eq(healthReadingTombstone.streamId, streamId),
-              inArray(healthReadingTombstone.uuid, batchUuids),
-            ),
-          ),
-      ]);
-      const hotSet = new Set(hotRows.map((row) => row.uuid.toLowerCase()));
-      const tombstoneByUuid = new Map<string, string | null>();
-      for (const row of tombstoneRows) {
-        tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-      }
+      const { hotSet, tombstoneByUuid } = await loadColdSampleMasks(
+        client,
+        streamId,
+        batch.map((r) => r.uuid),
+      );
 
       for (const rec of batch) {
         const uuid = rec.uuid.toLowerCase();
-        if (hotSet.has(uuid)) continue;
-        if (tombstoneByUuid.has(uuid)) {
-          const activeMonth = tombstoneByUuid.get(uuid);
-          if (activeMonth === null || activeMonth !== seg.monthKey) continue;
+        if (isColdSampleMasked(uuid, seg.monthKey, hotSet, tombstoneByUuid)) {
+          continue;
         }
         const ms = Date.parse(rec.start);
         if (!Number.isFinite(ms)) continue;
@@ -2107,47 +2084,14 @@ async function* iteratePredecessorSamples(
       ...rec,
       uuid: rec.uuid.toLowerCase(),
     }));
-    const batchUuids = normalized.map((rec) => rec.uuid);
-    const [hotShadowed, tombstoneRows] = await Promise.all([
-      txClient
-        .select({ uuid: healthReading.uuid })
-        .from(healthReading)
-        .where(
-          and(
-            eq(healthReading.streamId, streamId),
-            inArray(healthReading.uuid, batchUuids),
-          ),
-        ),
-      txClient
-        .select({
-          uuid: healthReadingTombstone.uuid,
-          activeMonthKey: healthReadingTombstone.activeMonthKey,
-        })
-        .from(healthReadingTombstone)
-        .where(
-          and(
-            eq(healthReadingTombstone.streamId, streamId),
-            inArray(healthReadingTombstone.uuid, batchUuids),
-          ),
-        ),
-    ]);
-    const shadowedSet = new Set(
-      hotShadowed.map((row) => row.uuid.toLowerCase()),
+    const { hotSet, tombstoneByUuid } = await loadColdSampleMasks(
+      txClient,
+      streamId,
+      normalized.map((rec) => rec.uuid),
     );
-    const tombstoneByUuid = new Map<string, string | null>();
-    for (const row of tombstoneRows) {
-      tombstoneByUuid.set(row.uuid.toLowerCase(), row.activeMonthKey);
-    }
-    const survivors: ArchivedHealthSample[] = [];
-    for (const rec of normalized) {
-      if (shadowedSet.has(rec.uuid)) continue;
-      if (tombstoneByUuid.has(rec.uuid)) {
-        const activeMonth = tombstoneByUuid.get(rec.uuid);
-        if (activeMonth === null || activeMonth !== monthKey) continue;
-      }
-      survivors.push(rec);
-    }
-    return survivors;
+    return normalized.filter(
+      (rec) => !isColdSampleMasked(rec.uuid, monthKey, hotSet, tombstoneByUuid),
+    );
   };
 
   if (!isSortedDesc) {

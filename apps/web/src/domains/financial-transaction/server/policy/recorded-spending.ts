@@ -154,13 +154,9 @@ export function isInvalidLinkedSettlement(
   );
 }
 
-/** Reads: all live incurred vendor Expense costs/roles and every linked allocation's transaction/account validity, total allocations and reimbursement provenance. */
-export function availableSpendingMinor(
-  graph: CapacityRead | undefined,
-  amountMinor: bigint,
-  currentId?: string,
-) {
-  if (!graph) return null;
+function classifyIncurredVendorLines<TLine extends CapacityLine>(
+  graph: Omit<CapacityRead, "lines"> & { lines: readonly TLine[] },
+): { lines: TLine[]; sides: Map<CapacityLine, PurchaseExpenseSide> } | null {
   const lines = graph.lines.filter(
     (line) => !line.future && line.economicRole === "vendor",
   );
@@ -169,9 +165,22 @@ export function availableSpendingMinor(
     lines.some(
       (line) => line.costMinor === null || line.lineKind === "unclassified",
     )
-  )
+  ) {
     return null;
-  const sides = classifyCapacityLines(graph, NO_PURCHASE_FALLBACK);
+  }
+  return {
+    lines,
+    sides: classifyCapacityLines(graph, NO_PURCHASE_FALLBACK),
+  };
+}
+
+function availableSpendingMinorFromClassified(
+  graph: CapacityRead,
+  lines: readonly CapacityLine[],
+  sides: ReadonlyMap<CapacityLine, PurchaseExpenseSide>,
+  amountMinor: bigint,
+  currentId?: string,
+) {
   const targetSide: PurchaseExpenseSide =
     amountMinor < 0n ? "refund" : "charge";
   const matching = lines.filter(
@@ -201,6 +210,24 @@ export function availableSpendingMinor(
   );
 }
 
+/** Reads: all live incurred vendor Expense costs/roles and every linked allocation's transaction/account validity, total allocations and reimbursement provenance. */
+export function availableSpendingMinor(
+  graph: CapacityRead | undefined,
+  amountMinor: bigint,
+  currentId?: string,
+) {
+  if (!graph) return null;
+  const classified = classifyIncurredVendorLines(graph);
+  if (!classified) return null;
+  return availableSpendingMinorFromClassified(
+    graph,
+    classified.lines,
+    classified.sides,
+    amountMinor,
+    currentId,
+  );
+}
+
 export type AuthoritativeCapacityGraph = Omit<CapacityRead, "lines"> & {
   lines: readonly (CapacityLine & { offsetsExpenseId: string | null })[];
 };
@@ -224,18 +251,9 @@ export function computeAuthoritativeOrderCapacity(
   if (graph.lines.some((line) => line.offsetsExpenseId !== null)) {
     return null;
   }
-  const vendorLines = graph.lines.filter(
-    (line) => !line.future && line.economicRole === "vendor",
-  );
-  if (
-    vendorLines.length === 0 ||
-    vendorLines.some(
-      (line) => line.costMinor === null || line.lineKind === "unclassified",
-    )
-  ) {
-    return null;
-  }
-  const sides = classifyCapacityLines(graph, NO_PURCHASE_FALLBACK);
+  const classified = classifyIncurredVendorLines(graph);
+  if (!classified) return null;
+  const { lines: vendorLines, sides } = classified;
   if (vendorLines.some((line) => sides.get(line) !== "charge")) {
     return null;
   }
@@ -251,7 +269,12 @@ export function computeAuthoritativeOrderCapacity(
     return null;
   }
 
-  const remaining = availableSpendingMinor(graph, 1n);
+  const remaining = availableSpendingMinorFromClassified(
+    graph,
+    vendorLines,
+    sides,
+    1n,
+  );
   if (remaining === null || remaining <= 0n) return null;
 
   const incurredTotal = vendorLines.reduce(
